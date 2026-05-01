@@ -1,0 +1,48 @@
+# daecore-setup-template: v{{daecore_version}} sha:{{template_hash}} content_hash:{{installed_hash}}
+#
+# Codex CLI MCP wiring for Daecore. Setup merges this block into
+# ~/.codex/config.toml using tomlkit to preserve user comments and
+# adjacent table entries. The `_daecore_owned` sentinel comment makes
+# the block identifiable across version upgrades.
+
+# _daecore_owned: codex.mcp_servers.daecore@1
+# Paths are TOML literal strings ('...') so Windows backslashes pass through
+# without `\U` / `\\` ambiguity. Do not switch to basic-strings ("...") here.
+[mcp_servers.daecore]
+command = '{{python_executable}}'
+args = ['{{launcher_path}}']
+startup_timeout_sec = 60
+tool_timeout_sec = 30
+
+# _daecore_owned: codex.mcp_servers.daecore.env@1
+[mcp_servers.daecore.env]
+DAECORE_EMBED_MODEL = '{{embed_model}}'
+DAECORE_LORA_ONNX_DIR = '{{lora_onnx_dir}}'
+DAECORE_RERANKER = '{{reranker_model}}'
+DAECORE_LORA_RERANKER_DIR = '{{lora_reranker_dir}}'
+
+# Daecore tools default to interactive approval. Adopters who trust the
+# Daecore tool surface can flip these to "auto" — recall_* tools are
+# read-only over the local corpus; remember is local-only with
+# lifecycle gating. Setup leaves these on "approve" so the adopter
+# opts in explicitly.
+
+# _daecore_owned: codex.mcp_servers.daecore.tools.recall_lessons@1
+[mcp_servers.daecore.tools.recall_lessons]
+approval_mode = "approve"
+
+# _daecore_owned: codex.mcp_servers.daecore.tools.recall_errors@1
+[mcp_servers.daecore.tools.recall_errors]
+approval_mode = "approve"
+
+# _daecore_owned: codex.mcp_servers.daecore.tools.recall_decisions@1
+[mcp_servers.daecore.tools.recall_decisions]
+approval_mode = "approve"
+
+# _daecore_owned: codex.mcp_servers.daecore.tools.prepare_agent_context@1
+[mcp_servers.daecore.tools.prepare_agent_context]
+approval_mode = "approve"
+
+# _daecore_owned: codex.mcp_servers.daecore.tools.remember@1
+[mcp_servers.daecore.tools.remember]
+approval_mode = "approve"

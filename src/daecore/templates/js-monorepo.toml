@@ -1,0 +1,42 @@
+# daecore template: js-monorepo
+#
+# Targets a pnpm/turborepo style JS/TS monorepo:
+#   apps/*/README.md
+#   packages/*/README.md
+#   docs/rfcs/*.md
+#   README.md
+#
+# Indexes each workspace's README plus a central RFCs folder. Tune the
+# `path_glob` patterns if your monorepo uses different top-level names
+# (e.g. `services/` instead of `apps/`).
+
+schema_version = 1
+
+[fusion]
+mode = "rrf"
+alpha = 0.6
+
+[[sources]]
+name = "readme"
+path_glob = "README.md"
+parser = "auto"
+
+[[sources]]
+name = "package_docs"
+path_glob = "packages/*/README.md"
+parser = "auto"
+
+[[sources]]
+name = "app_docs"
+path_glob = "apps/*/README.md"
+parser = "auto"
+
+[[sources]]
+name = "rfcs"
+path = "docs/rfcs"
+recursive = true
+glob = "*.md"
+parser = "auto"
+
+[graph]
+enabled = false

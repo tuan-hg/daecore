@@ -1,0 +1,201 @@
+# `daecore setup` — wire Daecore into your agent hosts
+
+`daecore setup` is the third top-level verb alongside `daecore init` (corpus
+scaffolding) and `daecore serve` (HTTP daemon). It writes host-specific
+adapter files so every MCP-aware agent treats Daecore as the workspace's
+augmented memory layer — not a passive search server.
+
+Without `daecore setup`, the MCP `instructions=` block delivers framing at
+session handshake; that framing fades from the agent's working context
+after ~10-20 turns. `daecore setup` installs per-turn reinforcement
+(SessionStart banner, UserPromptSubmit hint, Stop-time write nudge,
+PreToolUse subagent reminder) plus a cross-host `AGENTS.md` primer.
+
+## Quick start
+
+```bash
+# Pick hosts interactively (auto-detects .claude/, .cursor/, etc.)
+daecore setup
+
+# Non-interactive: install all detected hosts, no confirmation prompt
+daecore setup --host all --yes
+
+# Just check whether installed artefacts are current
+daecore setup --check         # exit 0 if current, 1 if stale
+
+# Refresh stale templates after `pip install --upgrade daecore`
+daecore setup --upgrade
+
+# Re-derive the Claude risk-domain JSON after editing daecore.toml
+daecore setup --refresh-config
+```
+
+## What gets written
+
+The default install splits files between **user-scope** (universal
+agent discipline — install once per machine) and **project-scope**
+(per-project content — committed to the repo).
+
+| Host | Target | Default scope | Engine |
+|---|---|---|---|
+| Cross-host primer | `AGENTS.md` (project root) | project | section-marker merge |
+| Claude Code | `~/.claude/hooks/session/session-daecore-first-banner.js` | **user** | wholly owned |
+| Claude Code | `~/.claude/hooks/prompt/prompt-daecore-intent-hint.js` | **user** | wholly owned |
+| Claude Code | `~/.claude/hooks/stop/stop-daecore-write-nudge.js` | **user** | wholly owned |
+| Claude Code | `~/.claude/hooks/pre/pre-daecore-subagent-reminder.js` | **user** | wholly owned |
+| Claude Code | `~/.claude/settings.json` | **user** | sentinel-aware JSON patch |
+| Claude Code | `.claude/hooks/lib/daecore-risk-domains.json` | project | derived from `daecore.toml` |
+| Codex CLI | `~/.codex/config.toml` | user | sentinel-aware TOML block |
+| Cursor | `~/.cursor/rules/00-daecore-memory-layer.mdc` | **user** | whole-file (frontmatter-owned) |
+| Copilot | `.github/copilot-instructions.md` | project | section-marker merge |
+
+### Scope rationale
+
+- **User-scope** for hooks, settings patches, and the Cursor rule:
+  the agent discipline (intent->tool table, write nudge, subagent
+  reminder) is identical across every workspace. Installing once per
+  machine means a fresh `git clone` immediately has Daecore framing
+  without re-running setup.
+- **Project-scope** for AGENTS.md and copilot-instructions.md: these
+  files are committed by convention so teammates inherit them via the
+  repo.
+- **Project-scope** for `daecore-risk-domains.json`: derived from each
+  project's `daecore.toml` `[setup.risk_domains]` block, so it can't be
+  shared globally. The user-scope hook reads this file via
+  `${CLAUDE_PROJECT_DIR}` at hook-fire time.
+
+### Overriding scope
+
+```bash
+daecore setup --scope project    # legacy: everything in-repo
+daecore setup --scope user       # force user-scope for all hosts
+```
+
+### Disabling Daecore in a specific workspace
+
+Set `DAECORE_DISABLE=1` in a workspace env to silence the user-scope
+Claude hooks for that workspace. The hooks check this env first and
+exit silently before any other work. Note: Cursor MDC rules and
+Codex MCP wiring are config-only with no runtime kill-switch; to
+silence those, delete the Cursor rule file or disable the Codex
+MCP server entry — useful for OSS clones, sensitive
+repos, or per-project opt-out without removing the user-scope install.
+
+Adjacent user-authored content is never reordered or deleted. Each
+engine upserts by an ownership sentinel (`_daecore_owned: ...`) so a
+template rename across versions doesn't duplicate entries.
+
+## Adopter configuration — `daecore.toml`
+
+```toml
+[setup.risk_domains]
+# Keyword lists that trigger the Claude UserPromptSubmit hint. Add domains
+# your repo cares about so the per-prompt reinforcement fires on relevant
+# work, not random words.
+money_movement = ["webhook", "ledger", "payout", "refund", "settlement"]
+auth_session   = ["auth", "session", "jwt", "cookie", "csrf"]
+data_schema    = ["migration", "schema", "rls", "trigger", "partition"]
+
+[setup.injector]
+fire_on_planning = true       # fire on questions / debug prompts too
+fire_on_actionable = true
+
+[setup.daemon]
+port = 7424                   # changes propagate to Codex config.toml
+bind_host = "127.0.0.1"       # do not expose remotely without auth
+```
+
+`daecore setup --refresh-config` re-derives the Claude hook's JSON cache
+from this file. The single source of truth is `daecore.toml`; the JSON is
+cache-only.
+
+## Non-interactive (CI) workflow
+
+```bash
+$ daecore setup --emit-plan > setup.yaml
+$ $EDITOR setup.yaml         # adjust enabled hosts
+$ daecore setup --plan setup.yaml --yes
+```
+
+The plan file rejects unknown keys with an explicit error — typos can't
+silently disable a host.
+
+## Update flow
+
+1. `pip install --upgrade daecore`
+2. `daecore setup --check`
+   - Exit 0 → setup is current; nothing to do.
+   - Exit 1 → one or more files are stale or customised.
+3. `daecore setup --upgrade`
+   - Walks every stale file.
+   - For each, shows a diff and prompts `[y]es / [n]o / [a]ll / [q]uit`.
+   - `[a]ll` accepts the rest without prompting; `[q]uit` stops cleanly.
+
+Customisation detection compares an on-disk content hash against the
+hash recorded at install. If you edited a Daecore-owned section, the
+upgrade prompt surfaces the conflict so changes aren't clobbered.
+
+## Section markers — anatomy
+
+Every Daecore-owned section in Markdown / MDC carries a paired marker
+plus a template-version line:
+
+```markdown
+<!-- daecore-setup-template: v1.0.0 sha:aabbccdd content_hash:dead1234 -->
+<!-- daecore-setup:begin section=daecore-memory-layer -->
+... Daecore content ...
+<!-- daecore-setup:end section=daecore-memory-layer -->
+```
+
+To remove Daecore from a host: delete content between `begin` / `end`
+markers (or whole files for hosks that Daecore owns wholesale). The
+marker comments themselves are inert.
+
+## Adoption instrumentation
+
+Per-session adoption is recorded automatically at
+`~/.daecore/adoption-ledger.jsonl` by the Stop hook. One line per session:
+
+```json
+{"session_id": "...", "ts": "2026-05-12T...", "total_tool_calls": 47,
+ "edits": 12, "recall_calls": 8, "daecore_remember_calls": 3,
+ "prepare_context_calls": 1}
+```
+
+The session-start banner reads the last 5 entries and shows a rolling
+adoption rate at the top of every session — empirical pressure beats
+abstract exhortation. The Stop hook emits a `[DAECORE FINDING]` line at
+session end when a substantive session (>=12 tool calls or >=3 edits)
+called `remember` zero times.
+
+**Known limitation — deferred MCP tools.** Claude Code currently defers
+MCP tools beyond a certain count, so `mcp__daecore__remember` and
+the `recall_*` tools may need a `ToolSearch` prep call before invocation.
+The hooks always reference tools by their full `mcp__daecore__<name>` FQN
+so the agent can locate them via `ToolSearch(query="select:mcp__daecore__remember")`,
+but the extra round-trip is real friction. No host-side workaround
+exists today; Claude Code does not expose a `eagerLoad` / `toolPriority`
+knob in `settings.json`. Adopters using Codex CLI can flip per-tool
+`approval_mode = "auto"` to remove the approval-prompt friction (the
+Daecore Codex template comments document this).
+
+## Removing Daecore from a project
+
+There is no bundled `uninstall` command — `setup` only writes, never
+deletes. To remove:
+
+| Artefact | Removal |
+|---|---|
+| AGENTS.md / copilot-instructions.md section | Delete content between begin/end markers (or remove the markers + content together). |
+| `.claude/hooks/**/*.js` | Delete the four hook files Daecore created. |
+| `.claude/hooks/lib/daecore-risk-domains.json` | Delete the file. |
+| `.claude/settings.json` Daecore entries | Delete every object with a `_daecore_owned: claude.*` key. |
+| `~/.codex/config.toml` `[mcp_servers.daecore*]` | Delete every block preceded by `# _daecore_owned: codex.*`. |
+| `.cursor/rules/00-daecore-memory-layer.mdc` | Delete the whole file. |
+
+## See also
+
+- `docs/quickstart.md` — installing Daecore and running `daecore init` / `daecore serve`.
+- `docs/configuring.md` — full `daecore.toml` reference.
+- `docs/daecore/setup-architecture.md` (in the upstream sample-project
+  checkout) — full design pin with rejected alternatives.

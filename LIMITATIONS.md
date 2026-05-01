@@ -1,0 +1,30 @@
+# Limitations and non-goals
+
+Daecore is a local-first retrieval and memory workbench for coding agents. It is not a hosted knowledge platform, a multi-user service, or a general model registry.
+
+## Security and privacy
+
+- **Single-user local UI.** `daecore ui` is designed for `127.0.0.1` / `localhost`. Binding to any other host now requires `--allow-remote`; no authentication or CSRF layer is provided.
+- **Local query persistence is intentional.** Recalls and `prepare_*` calls are logged to `~/.daecore/queries.jsonl` by default so Cortex can render recent activity and coverage. Disable with `DAECORE_QUERY_LOG=0` or override with `DAECORE_QUERY_LOG_PATH`.
+- **No telemetry.** Daecore does not phone home or send usage data to a hosted service.
+- **Local files are the trust boundary.** If a user points Daecore at sensitive docs, those chunks are indexed locally and can be displayed by local CLI, MCP, and Cortex surfaces.
+
+## Retrieval and evaluation
+
+- **Golden-set scoring is only as honest as the golden set.** `daecore eval` supports unresolved-entry handling and bootstrap confidence intervals, but biased or stale expected substrings still produce biased metrics.
+- **Hybrid retrieval is not magic.** BM25 + dense + fusion + rerank helps common coding-memory queries, but a poorly structured corpus will still produce poor recall.
+- **LoRA is optional.** `daecore train` can help on a curated in-domain corpus, but it can also underperform the base model. Treat held-out eval lift as the gate, not the fact that training completed.
+- **Substring resolution is brittle.** Golden-set entries use source substrings to resolve expected chunks. Large doc rewrites can invalidate entries even when the intent still exists.
+
+## Operations
+
+- **No backup / restore wrapper.** The index is a single SQLite file; back it up like any other local artifact.
+- **No hosted synchronization.** Cross-machine sharing is outside the current product scope.
+- **No multi-tenant guarantees.** Cortex, query logs, bundle cache, and local indexes assume a trusted single-user workstation.
+- **Public mirror is downstream.** `tools/daecore` is canonical; the sibling OSS repo must be checked with `python scripts/sync_to_public.py --check` before release.
+- **Agentic maintenance does not edit source docs.** `daecore maintain --apply-safe` may write generated reports and golden-set candidates, but canonical memory/source docs still require explicit human-approved edits.
+
+## Bundle distribution
+
+- **Manifest hashes authenticate bundle files, not the whole release channel.** `daecore pull` verifies every installed file against the fetched manifest. For stronger provenance, prefer immutable tags, signed manifests, and pinned corpus / golden-set digests.
+- **`latest` is mutable.** Omit the tag only when you accept the registry's current latest release. Use explicit tags for reproducible installs.

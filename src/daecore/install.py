@@ -1,0 +1,430 @@
+"""One-shot bootstrap: `daecore install` runs the full new-workspace flow.
+
+Orchestrates the five individual verbs (init → warm → setup → refresh →
+doctor) so a fresh adopter goes from `pip install daecore` to a working,
+agent-wired, indexed workspace with a single command. Each step is
+delegated to the corresponding `cmd_*` handler so power users running
+the verbs individually see the same behaviour.
+
+Idempotent: re-running on an already-configured workspace re-checks
+each step, only acting when something has drifted. Failures in earlier
+steps don't auto-abort later ones — the orchestrator reports a
+summary and exits 1 if any required step failed.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+# Steps and their default skip flags. Ordering matters — earlier steps
+# create state that later steps consume (init → daecore.toml; warm →
+# embedder cache; setup → host hooks; refresh → index; doctor reads
+# everything above to verify).
+STEP_NAMES = ('init', 'warm', 'setup', 'refresh', 'doctor')
+
+
+@dataclass(frozen=True)
+class InstallOptions:
+    """Resolved flags for one `daecore install` run."""
+
+    skip: frozenset[str]
+    yes: bool
+    upgrade: bool
+    project_root: Path
+    config_path: Path | None
+    host: tuple[str, ...]
+    scope: str | None
+
+
+@dataclass
+class StepResult:
+    """One step's outcome — `status` is `ok` / `skipped` / `failed`."""
+
+    name: str
+    status: str
+    rc: int = 0
+    note: str = ''
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Argparse surface for `daecore install`. Reused by tests + delegate."""
+    p = argparse.ArgumentParser(
+        prog='daecore install',
+        description=(
+            'Bootstrap a working Daecore install in one shot — '
+            'init, warm, setup, refresh, doctor.'
+        ),
+    )
+    p.add_argument(
+        '--skip',
+        action='append',
+        choices=list(STEP_NAMES),
+        default=[],
+        help='Skip one or more steps. Repeatable.',
+    )
+    p.add_argument('--yes', action='store_true',
+                   help='Skip confirmation prompts (CI-friendly).')
+    p.add_argument('--upgrade', action='store_true',
+                   help='Run setup with --upgrade (refresh stale templates).')
+    p.add_argument(
+        '--host',
+        action='append',
+        default=[],
+        help='Restrict setup step to one or more named hosts. Repeatable.',
+    )
+    p.add_argument(
+        '--scope',
+        choices=['project', 'user'],
+        help='Pass-through to the setup step.',
+    )
+    p.add_argument(
+        '--project-root',
+        type=Path,
+        default=Path.cwd(),
+        help='Project root (defaults to CWD).',
+    )
+    p.add_argument('--config', type=Path, help='Path to daecore.toml.')
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entry — parses argv and runs the orchestrator."""
+    args = build_parser().parse_args(argv)
+    opts = InstallOptions(
+        skip=frozenset(args.skip),
+        yes=bool(args.yes),
+        upgrade=bool(args.upgrade),
+        project_root=args.project_root.resolve(),
+        config_path=args.config,
+        host=tuple(args.host) or ('all',),
+        scope=args.scope,
+    )
+    return run_install(opts)
+
+
+def run_install(opts: InstallOptions) -> int:
+    """Walk the five steps in order; return non-zero if any required step failed.
+
+    Before walking the steps, run the D10/D12 memory-store auto-detect
+    so a `daecore uninstall && daecore install` round-trip is lossless and
+    a newer-schema store fails install up-front (not after partial
+    state mutation).
+    """
+    _print_banner(opts)
+    detected = _detect_and_report_memory_store()
+    if detected is not None and detected.install_should_refuse:
+        return 1
+    _drift_audit(opts.project_root)
+    results: list[StepResult] = []
+    for name in STEP_NAMES:
+        if name in opts.skip:
+            results.append(StepResult(name=name, status='skipped',
+                                       note='--skip flag'))
+            _print_step_skipped(name)
+            continue
+        _print_step_header(name)
+        runner = _STEP_RUNNERS[name]
+        try:
+            rc = runner(opts)
+        except SystemExit as exc:
+            # Some delegates `sys.exit(...)` inside; treat as a regular rc.
+            rc = int(exc.code) if isinstance(exc.code, int) else 1
+        except Exception as exc:  # noqa: BLE001 — surface anything as a step failure
+            results.append(StepResult(name=name, status='failed', rc=1, note=str(exc)))
+            print(f'  step {name!r} raised: {exc}', file=sys.stderr)
+            continue
+        status = 'ok' if rc == 0 else 'failed'
+        results.append(StepResult(name=name, status=status, rc=rc))
+    _print_summary(results)
+    return 0 if all(r.status != 'failed' for r in results) else 1
+
+
+def _detect_and_report_memory_store():
+    """Run the D10/D12 detect step; print the install banner line.
+
+    Returns the DetectedStore on success (so `run_install` can branch
+    on `install_should_refuse`), or None when the detector itself
+    raised — in that case we log and continue rather than block install
+    on an internal probe failure.
+    """
+    try:
+        from daecore.memory.store_detect import (
+            detect_existing_store,
+            render_install_notice,
+        )
+        detected = detect_existing_store()
+        print(f'  {render_install_notice(detected)}')
+        return detected
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f'  [daecore install] memory-store detect failed ({exc}); '
+            f'continuing without auto-detect.',
+            file=sys.stderr,
+        )
+        return None
+
+
+def _drift_audit(project_root: Path) -> None:
+    """Pre-install self-heal: scrub orphan `_daecore_owned` blocks in
+    workspace settings.json + dispatcher entries whose target hook file
+    no longer exists. Findings logged to `~/.daecore/install_audit.jsonl`.
+    """
+    audit_entry: dict = {
+        'timestamp': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+        'project_root': str(project_root),
+        'scrubbed_settings_blocks': [],
+        'scrubbed_dispatcher_lines': [],
+        'errors': [],
+    }
+    try:
+        deleted_targets = _orphan_target_filenames(project_root)
+        if deleted_targets:
+            blocks, lines = _autofix_orphans(project_root, deleted_targets)
+            audit_entry['scrubbed_settings_blocks'] = blocks
+            audit_entry['scrubbed_dispatcher_lines'] = lines
+            if blocks or lines:
+                print(f'  [drift-audit] auto-fixed {len(blocks)} settings.json '
+                      f'block(s) + {sum(c for _, c in lines)} dispatcher line(s)')
+    except Exception as exc:  # noqa: BLE001 — drift-audit is best-effort
+        audit_entry['errors'].append(f'{type(exc).__name__}: {exc}')
+        print(f'  [drift-audit] aborted: {exc}', file=sys.stderr)
+
+    if (audit_entry['scrubbed_settings_blocks']
+            or audit_entry['scrubbed_dispatcher_lines']
+            or audit_entry['errors']):
+        _append_audit_log(audit_entry)
+
+
+def _orphan_target_filenames(project_root: Path) -> list[str]:
+    """Discover hook-file basenames referenced by sentinel-owned blocks /
+    dispatcher entries whose target no longer exists on disk."""
+    referenced: set[str] = set()
+    settings_path = project_root / '.claude' / 'settings.json'
+    if settings_path.is_file():
+        try:
+            data = json.loads(settings_path.read_text(encoding='utf-8'))
+            hooks_section = data.get('hooks')
+            if isinstance(hooks_section, dict):
+                for entries in hooks_section.values():
+                    if not isinstance(entries, list):
+                        continue
+                    for entry in entries:
+                        if not isinstance(entry, dict) or '_daecore_owned' not in entry:
+                            continue
+                        for cmd in entry.get('hooks', []) or []:
+                            if not isinstance(cmd, dict):
+                                continue
+                            command = str(cmd.get('command', ''))
+                            for token in command.split('"'):
+                                stem = token.strip().rsplit('/', 1)[-1].rsplit('\\', 1)[-1]
+                                if stem.endswith('.js'):
+                                    referenced.add(stem)
+        except (OSError, json.JSONDecodeError):
+            pass
+    chains_dir = project_root / '.claude' / 'hooks' / 'chains'
+    if chains_dir.is_dir():
+        try:
+            for dispatcher in chains_dir.glob('*.js'):
+                text = dispatcher.read_text(encoding='utf-8', errors='replace')
+                for token in text.split("'"):
+                    if token.startswith('../') and '/' in token:
+                        stem = token.rsplit('/', 1)[-1]
+                        if stem:
+                            referenced.add(stem if stem.endswith('.js') else stem + '.js')
+        except OSError:
+            pass
+
+    # Orphan = referenced but no longer present at project scope.
+    # The references audited here are all project-anchored:
+    # settings.json uses `${CLAUDE_PROJECT_DIR}/.claude/hooks/...` and
+    # chains/*.js uses `../<sub>/<stem>`. A same-named user-scope file
+    # at `~/.claude/hooks/<sub>/<name>` does not satisfy these paths.
+    orphans: list[str] = []
+    for name in referenced:
+        if not name.startswith(('session-daecore', 'prompt-daecore',
+                                 'stop-daecore', 'pre-daecore')):
+            continue  # only audit Daecore-owned filenames
+        candidates = [
+            project_root / '.claude' / 'hooks' / sub / name
+            for sub in ('session', 'prompt', 'stop', 'pre')
+        ]
+        if not any(c.is_file() for c in candidates):
+            orphans.append(name)
+    return orphans
+
+
+def _autofix_orphans(
+    project_root: Path, orphan_names: list[str],
+) -> tuple[list[str], list[tuple[str, int]]]:
+    """Delegate scrubbing to the migrate-self-heal helpers.
+
+    Builds synthetic `Path` objects so the helpers' file-name matching
+    fires; they don't need the paths to exist on disk (they were just
+    deleted, which is the whole point of this audit).
+    """
+    from daecore.setup.cli import (
+        _scrub_dispatcher_orphan_entries,
+        _scrub_settings_json_orphan_blocks,
+    )
+    synth_paths = [
+        project_root / '.claude' / 'hooks' / 'stop' / name
+        for name in orphan_names
+    ]
+    block_count = _scrub_settings_json_orphan_blocks(project_root, synth_paths)
+    line_count = _scrub_dispatcher_orphan_entries(project_root, synth_paths)
+    blocks = orphan_names if block_count else []
+    lines = [('<aggregate>', line_count)] if line_count else []
+    return blocks, lines
+
+
+def _append_audit_log(entry: dict) -> None:
+    """Append `entry` to `~/.daecore/install_audit.jsonl`. Best-effort —
+    silent on write failures so audit never blocks install."""
+    log_dir = Path.home() / '.daecore'
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_path = log_dir / 'install_audit.jsonl'
+        with log_path.open('a', encoding='utf-8') as f:
+            f.write(json.dumps(entry) + '\n')
+    except OSError:
+        pass
+
+
+def _print_banner(opts: InstallOptions) -> None:
+    print()
+    print('  Daecore install — bootstrap workspace')
+    print(f'  project root: {opts.project_root}')
+    print(f'  steps: {", ".join(s for s in STEP_NAMES if s not in opts.skip)}')
+    if opts.skip:
+        print(f'  skipping: {", ".join(sorted(opts.skip))}')
+    print()
+
+
+def _print_step_header(name: str) -> None:
+    print()
+    print(f'  ── [{name}] ────────────────────────────────────────')
+
+
+def _print_step_skipped(name: str) -> None:
+    print(f'  [{name}] skipped')
+
+
+def _print_summary(results: list[StepResult]) -> None:
+    print()
+    print('  Install summary:')
+    width = max(len(r.name) for r in results)
+    for r in results:
+        tag = {'ok': 'OK     ', 'skipped': 'SKIPPED', 'failed': 'FAILED '}[r.status]
+        suffix = f'  ({r.note})' if r.note else ''
+        print(f'    [{tag}] {r.name.ljust(width)}{suffix}')
+    failed = [r for r in results if r.status == 'failed']
+    if failed:
+        print()
+        print(f'  {len(failed)} step(s) failed. Re-run individual verbs to diagnose.')
+    else:
+        print()
+        print('  Daecore is wired and ready. Try: daecore search "<question>"')
+
+
+def _run_init(opts: InstallOptions) -> int:
+    """Skip if daecore.toml exists; else delegate to `daecore init --auto --no-prompt`.
+
+    Namespace fields here must match `init_p.add_argument(...)` in cli.py —
+    missing fields raise `AttributeError` inside `cmd_init` at runtime.
+    """
+    config_path = opts.config_path or (opts.project_root / 'daecore.toml')
+    if config_path.exists():
+        print(f'  daecore.toml present at {config_path} — skipping init.')
+        return 0
+    from daecore import cli as topcli  # late import to dodge circular load
+    init_args = argparse.Namespace(
+        template=None,
+        dir=str(opts.project_root),
+        force=False,
+        no_golden=False,
+        no_prompt=True,
+        auto=True,
+        preview=False,
+        ai=False,
+        mode=None,
+        config=str(opts.config_path) if opts.config_path else None,
+    )
+    return _safe_call(topcli.cmd_init, init_args)
+
+
+def _run_warm(opts: InstallOptions) -> int:
+    """Pre-fetch embedder + reranker bundles into the local cache."""
+    from daecore import cli as topcli
+    warm_args = argparse.Namespace(config=str(opts.config_path) if opts.config_path else None)
+    return _safe_call(topcli.cmd_warm, warm_args)
+
+
+def _run_setup(opts: InstallOptions) -> int:
+    """Wire host adapters by delegating to `daecore.setup.cli.main`."""
+    from daecore.setup.cli import main as setup_main
+    argv: list[str] = ['--yes' if opts.yes else None]
+    argv = [a for a in argv if a is not None]
+    if opts.upgrade:
+        argv.append('--upgrade')
+    if opts.scope:
+        argv.extend(['--scope', opts.scope])
+    for host in opts.host:
+        argv.extend(['--host', host])
+    argv.extend(['--project-root', str(opts.project_root)])
+    if opts.config_path:
+        argv.extend(['--config', str(opts.config_path)])
+    return setup_main(argv)
+
+
+def _run_refresh(opts: InstallOptions) -> int:
+    """Index the corpus. Skips silently if daecore.toml has no `[sources]` blocks."""
+    config_path = opts.config_path or (opts.project_root / 'daecore.toml')
+    if not config_path.exists():
+        print('  no daecore.toml — skipping refresh.')
+        return 0
+    from daecore import cli as topcli
+    # cmd_refresh signature: needs full / dry_run / verbose / config attrs
+    refresh_args = argparse.Namespace(
+        full=False,
+        dry_run=False,
+        verbose=False,
+        config=str(config_path),
+        delta=False,
+        sources=None,
+    )
+    return _safe_call(topcli.cmd_refresh, refresh_args)
+
+
+def _run_doctor(opts: InstallOptions) -> int:
+    """Final health check — non-zero exit propagates."""
+    from daecore import cli as topcli
+    doctor_args = argparse.Namespace(
+        json=False,
+        config=str(opts.config_path) if opts.config_path else None,
+    )
+    return _safe_call(topcli.cmd_doctor, doctor_args)
+
+
+def _safe_call(fn, ns) -> int:
+    """Coerce non-int return values to 0/1 so the orchestrator stays uniform."""
+    rc = fn(ns)
+    if rc is None:
+        return 0
+    try:
+        return int(rc)
+    except (TypeError, ValueError):
+        return 0 if rc else 1
+
+
+_STEP_RUNNERS = {
+    'init': _run_init,
+    'warm': _run_warm,
+    'setup': _run_setup,
+    'refresh': _run_refresh,
+    'doctor': _run_doctor,
+}

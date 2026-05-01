@@ -1,0 +1,1248 @@
+"""Daecore indexer — build/refresh the SQLite + sqlite-vec index from a Config.
+
+Reads `[[sources]]` from daecore.toml, dispatches each to its declared parser,
+embeds via fastembed (or a LoRA bundle), writes to SQLite via storage.py.
+Content-hash caching: chunks whose id (sha256(content + path + section))
+already produced an embedding under the current model are reused verbatim.
+"""
+from __future__ import annotations
+
+import os
+import sys
+import time
+from pathlib import Path
+
+from daecore import _profile_io, storage
+from daecore.config import Config
+from daecore.parsers import expand_paths
+from daecore.parsers.builtin import collect_for_source
+
+
+def _emit_embed_init(stage: str, dt_ms: float | None = None) -> None:
+    """Embedder-init profile line; same dual-sink shape as `server._profile`.
+
+    File sink always (durable trace for the next cold-start hang
+    reproduction); stderr gated on `DAECORE_PROFILE_WARMUP=1`. Prefix
+    `embed_init.` mirrors `rerank_init.` so traces grep apart cleanly.
+    """
+    if dt_ms is None:
+        line = f"daecore profile: embed_init.{stage}"
+    else:
+        line = f"daecore profile: embed_init.{stage} {dt_ms:.1f}ms"
+    _profile_io.profile_write(line)
+    if os.environ.get('DAECORE_PROFILE_WARMUP') == '1':
+        print(line, file=sys.stderr)
+
+# Tunable for memory pressure. fastembed default is 256 — far too large for
+# bge-large on 8-16GB Windows boxes. 32 fits comfortably in <2GB peak.
+EMBED_BATCH_SIZE = int(os.environ.get('DAECORE_EMBED_BATCH_SIZE', '32'))
+
+
+def _index_is_stale(config: Config) -> bool:
+    """True if the on-disk index is older than its sources or its config.
+
+    Two notions of staleness:
+      1. Source file mtime newer than `indexed_at` → re-embed those.
+      2. `Config.index_signature()` differs from the stored
+         `daecore_meta.config_hash` → the index was built under a
+         different config (different embedder, different sources,
+         different parser_options) and is now structurally wrong.
+
+    Returns False when the index file is missing — the caller (CLI or
+    server) should treat that as a separate "first-build" case rather
+    than a stale rebuild. Returns True conservatively on any read error
+    so a corrupt index can't masquerade as fresh.
+    """
+    p = Path(config.index_path)
+    if not p.exists():
+        return False
+    # Wrap the connection lifecycle in try/finally so an exception
+    # between `open_db` and the `close` call doesn't leak the SQLite
+    # handle. On Windows a leaked handle blocks the next index rebuild
+    # because the file stays locked.
+    conn = None
+    try:
+        conn = storage.open_db(str(config.index_path))
+        indexed_at = storage.get_meta(conn, 'indexed_at')
+        stored_config_hash = storage.get_meta(conn, 'config_hash')
+    except Exception:
+        return True
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    if not indexed_at:
+        return True
+    if stored_config_hash != config.index_signature():
+        # Either an older index that pre-dates the config-hash field, or
+        # genuine drift. Either way, rebuild — the cache layer reuses
+        # embeddings for unchanged chunks, so the cost is bounded.
+        if stored_config_hash is not None:
+            print(
+                f"daecore: config changed since last index "
+                f"({stored_config_hash} -> {config.index_signature()}); "
+                f"marking stale.",
+                file=sys.stderr,
+            )
+        return True
+    try:
+        index_epoch = float(indexed_at)
+    except ValueError:
+        return True
+
+    for source in config.sources:
+        for src in expand_paths(
+            source.path,
+            source.path_glob,
+            source.glob,
+            source.recursive,
+            config.repo_root,
+            exclude_globs=source.exclude_globs,
+        ):
+            try:
+                if src.is_file() and src.stat().st_mtime > index_epoch:
+                    return True
+            except OSError:
+                continue
+    return False
+
+
+def _detect_best_providers() -> list[str]:
+    """Auto-detect the best available ONNX Runtime execution provider.
+
+    Preference order: DML > CUDA > CPU. DML wins on Windows because it
+    works on any DX12 GPU (NVIDIA, AMD, Intel) and ships a single wheel
+    with no driver-version coupling. CUDA only matters on Linux/NVIDIA
+    where DML is unavailable.
+
+    Trusts `ort.get_available_providers()` — if the runtime advertises
+    a provider, the corresponding wheel was installed deliberately and
+    the hardware is presumed functional. Failures at session-create
+    time fall back to CPU silently in fastembed, so the worst-case is
+    "no faster than the explicit-CPU default."
+    """
+    try:
+        import onnxruntime as ort
+        available = set(ort.get_available_providers())
+    except ImportError:
+        return ['CPUExecutionProvider']
+    if 'DmlExecutionProvider' in available:
+        return ['DmlExecutionProvider', 'CPUExecutionProvider']
+    if 'CUDAExecutionProvider' in available:
+        return ['CUDAExecutionProvider', 'CPUExecutionProvider']
+    return ['CPUExecutionProvider']
+
+
+def _embedder_providers():
+    """ONNX execution providers for the indexer (bulk) path.
+
+    **Default is GPU** — when `DAECORE_USE_GPU` is unset, picks the best
+    available provider (DML > CUDA > CPU) via `_detect_best_providers()`.
+    Indexer uses GPU because it embeds 1000+ chunks at once; bulk
+    inference is where GPU dominates. Query path stays on CPU.
+
+    `DAECORE_USE_GPU` accepted values (case-insensitive):
+      *unset* / `gpu` / `auto` / `1` / `on` / `true` → auto-detect best GPU,
+                                                       fall back to CPU
+      `dml`  / `directml`                            → force DirectML
+      `cuda`                                         → force CUDA
+      `cpu`  / `0` / `off` / `false` / `no`          → force CPU
+
+    Override at the user level via `.mcp.json` env block or shell. The
+    auto-detect path is silent on success (no log spam); failures at
+    session-create time fall back to CPU inside fastembed.
+    """
+    mode = os.environ.get('DAECORE_USE_GPU', '').lower()
+    if mode in ('cpu', '0', 'off', 'false', 'no'):
+        return ['CPUExecutionProvider']
+    if mode in ('dml', 'directml'):
+        return ['DmlExecutionProvider', 'CPUExecutionProvider']
+    if mode == 'cuda':
+        return ['CUDAExecutionProvider', 'CPUExecutionProvider']
+    # *unset*, 'gpu', 'auto', '1', 'true', 'on', or any unrecognized value
+    # → auto-detect best GPU, fall back to CPU.
+    return _detect_best_providers()
+
+
+def query_path_providers():
+    """Providers for query-time embedding (single-shot inference).
+
+    Always CPU. DML/CUDA add ~50ms per-call dispatch overhead that
+    outweighs their compute speedup at single-query batch size.
+    """
+    return ['CPUExecutionProvider']
+
+
+def rerank_providers():
+    """Providers for query-time cross-encoder reranking (batched inference).
+
+    Distinct from `query_path_providers()`: the embedder runs single-query
+    where dispatch overhead dominates compute, but the reranker batches
+    20+ candidates of long real-corpus passages (~600+ tokens each padded
+    to max_length=512). At that scale ONNX session.run takes ~1200ms p50
+    on CPU (measured 2026-05-05 on n=270 v3-expanded eval), so DML compute
+    speedup easily dominates the ~50ms per-call dispatch overhead.
+
+    Auto-detects DML > CUDA > CPU. Honors `DAECORE_USE_GPU` for explicit
+    overrides (same env-var semantics as `_embedder_providers()`).
+    Failures at session-create time fall back to CPU inside the runtime.
+    """
+    mode = os.environ.get('DAECORE_USE_GPU', '').lower()
+    if mode in ('cpu', '0', 'off', 'false', 'no'):
+        return ['CPUExecutionProvider']
+    if mode in ('dml', 'directml'):
+        return ['DmlExecutionProvider', 'CPUExecutionProvider']
+    if mode == 'cuda':
+        return ['CUDAExecutionProvider', 'CPUExecutionProvider']
+    return _detect_best_providers()
+
+
+def make_embedder(providers=None, model_id: str | None = None):
+    """Return an embedder for `model_id` (defaults to `storage.EMBED_MODEL`).
+
+    Routes `daecore/*` model ids to `LoraOnnxEmbedder` (local ONNX bundle);
+    everything else goes through fastembed. Both share the
+    `.embed(texts, batch_size, parallel)` generator surface.
+
+    The explicit `model_id` parameter wires `Config.embedder_model`
+    through. Without it, the env-time `storage.EMBED_MODEL` wins and a
+    TOML `[embedder] model = ...` would be silently ignored.
+
+    Per-stage `_emit_embed_init` instrumentation captures where cold-start
+    cost lives: provider resolution / model id check / module import /
+    constructor call (the opaque part inside fastembed or LoraOnnxEmbedder).
+    The fastembed branch's `factory_call` is the one to watch on cold disk
+    — observed 1234s on Win11 reconnect 2026-05-09, even with CPU-only
+    `query_path_providers()` (DirectML JIT not in play).
+    """
+    t_total = time.perf_counter()
+    _emit_embed_init('entry')
+    if providers is None:
+        t = time.perf_counter()
+        providers = _embedder_providers()
+        _emit_embed_init('provider_resolve', (time.perf_counter() - t) * 1000)
+    effective = model_id or storage.EMBED_MODEL
+    t = time.perf_counter()
+    # Allow-list check before any download — guards against typo-squat
+    # model IDs reaching the network.
+    storage._check_model_allowed(effective, storage.ALLOWED_EMBEDDER_MODELS, 'embedder')
+    _emit_embed_init('allow_list_check', (time.perf_counter() - t) * 1000)
+    branch = 'lora' if effective.startswith('daecore/') else 'fastembed'
+    _profile_io.profile_write(
+        f"daecore profile: embed_init.state branch={branch} "
+        f"model={effective} providers={providers}"
+    )
+    if effective.startswith('daecore/'):
+        t = time.perf_counter()
+        from daecore.lora_embedder import LoraOnnxEmbedder
+        _emit_embed_init('lora_module_import', (time.perf_counter() - t) * 1000)
+        t = time.perf_counter()
+        result = LoraOnnxEmbedder(providers=providers)
+        _emit_embed_init('factory_call', (time.perf_counter() - t) * 1000)
+        _emit_embed_init('total', (time.perf_counter() - t_total) * 1000)
+        return result
+    t = time.perf_counter()
+    from fastembed import TextEmbedding
+    _emit_embed_init('fastembed_import', (time.perf_counter() - t) * 1000)
+    t = time.perf_counter()
+    result = TextEmbedding(effective, providers=providers)
+    _emit_embed_init('factory_call', (time.perf_counter() - t) * 1000)
+    _emit_embed_init('total', (time.perf_counter() - t_total) * 1000)
+    return result
+
+
+def _collect_chunks(config: Config) -> list[dict]:
+    """Walk every [[sources]] entry and return the flat chunk list."""
+    raw: list[dict] = []
+    for source in config.sources:
+        raw.extend(collect_for_source(source, config.repo_root))
+    return raw
+
+
+def _collect_source_files(config: Config) -> list[Path]:
+    """All resolved file paths backing the configured sources.
+
+    Used by the P4b auto-inducer to compute a corpus_signature so drift
+    detection can decide when the sidecar needs regeneration.
+    """
+    out: list[Path] = []
+    for source in config.sources:
+        for src in expand_paths(
+            source.path,
+            source.path_glob,
+            source.glob,
+            source.recursive,
+            config.repo_root,
+            exclude_globs=source.exclude_globs,
+        ):
+            if src.is_file():
+                out.append(src.resolve())
+    return out
+
+
+def _group_chunks_by_shape(chunks: list[dict]) -> dict[str, list[dict]]:
+    """Group chunks by their recorded `parser_trace.base_shape` so the
+    inducer can scan per-shape evidence.
+
+    `parser_trace` lives in `chunk['metadata']['parser_trace']` per P4a.
+    Chunks lacking the key (e.g. from a source still using a legacy
+    named parser instead of `parser = "auto"`) are dropped from the
+    induction scan; they won't gain induced fields until they migrate.
+    """
+    by_shape: dict[str, list[dict]] = {}
+    for c in chunks:
+        meta = c.get('metadata')
+        if not isinstance(meta, dict):
+            continue
+        trace = meta.get('parser_trace')
+        if not isinstance(trace, dict):
+            continue
+        shape = trace.get('base_shape')
+        if not isinstance(shape, str):
+            continue
+        by_shape.setdefault(shape, []).append(c)
+    return by_shape
+
+
+def _maybe_run_induction(
+    config: Config, raw: list[dict]
+) -> list[dict]:
+    """Run the P4b auto-inducer when `[induce] enabled = true`, then
+    re-apply the freshly-emitted sidecar's rules to `raw` in-place.
+
+    Two-step flow:
+      1. `inducer.run_induction_pass` examines the current chunks, decides
+         whether the sidecar needs regeneration (drift / first-run /
+         unreadable), and writes `.daecore/induced-rules.json`.
+      2. Clear the `induced_rules._LOADED_CACHE` so the just-emitted
+         sidecar is read fresh, then call `induced_rules.apply` on each
+         shape's chunks. This enriches metadata WITHOUT re-parsing every
+         source file — cheap, since apply is pure regex over `content`.
+
+    No-op when `enabled=false`, when chunks lack `parser_trace`, or when
+    the inducer reports `status=skipped` and the existing sidecar is
+    already applied at parse time.
+    """
+    if not config.induce.enabled:
+        return raw
+    if not config.induce.reinduce_on_index:
+        # `enabled=true, reinduce_on_index=false` means: trust whatever
+        # sidecar is already on disk. apply already ran at parse time via
+        # parse_auto → induced_rules.apply; do NOT regenerate the sidecar
+        # under the user. This is the realistic mode for hand-authored
+        # `.daecore/induced-rules.json` workflows or for keeping induction
+        # output stable across automated index passes.
+        return raw
+
+    # Local import: keep the indexer's hot path free of the inducer's
+    # ~50ms import cost when induction is off (the default).
+    from daecore.parsers import induced_rules, inducer
+
+    by_shape = _group_chunks_by_shape(raw)
+    if not by_shape:
+        # No chunks carry parser_trace — sources still pinned to legacy
+        # named parsers. Nothing to induce on.
+        return raw
+
+    result = inducer.run_induction_pass(
+        config.repo_root,
+        chunks_by_shape=by_shape,
+        file_paths=_collect_source_files(config),
+        config=inducer.InductionConfig(
+            confidence_threshold=config.induce.confidence_threshold,
+            min_corpus_size=config.induce.min_corpus_size,
+        ),
+    )
+    if result['status'] != 'emitted':
+        # Sidecar unchanged (status=skipped, reason=unchanged) or wasn't
+        # written. The chunks already have whatever rules the previous
+        # parse-time apply added (from the on-disk sidecar). Nothing else
+        # to do here.
+        return raw
+
+    # Fresh sidecar on disk; re-apply per shape so the chunks getting
+    # indexed pick up newly-promoted rules without a re-parse pass.
+    induced_rules._clear_cache()
+    loaded = induced_rules.load_sidecar(config.repo_root)
+    for shape, chunks in by_shape.items():
+        induced_rules.apply(
+            chunks, loaded,
+            base_shape=shape,
+            source_name=(chunks[0].get('source') if chunks else 'auto'),
+            parser_name='auto',
+        )
+    return raw
+
+
+def _maybe_run_classifier(
+    config: Config, raw: list[dict]
+) -> list[dict]:
+    """Run the P5a LoRA span classifier over uncovered chunks when
+    `[induce.classifier] enabled = true` AND the bundle exists.
+
+    Cost-control: the classifier itself skips chunks where regex induction
+    already extracted a field. So even when enabled, only the prose-only
+    minority of chunks pay inference cost.
+
+    No-op when: classifier disabled, bundle path missing, or model load
+    fails. All failure paths are non-fatal; indexing proceeds with no
+    induced_spans on those chunks.
+    """
+    cls_cfg = config.induce.classifier
+    if not cls_cfg.enabled:
+        return raw
+
+    bundle_path = Path(cls_cfg.bundle_path)
+    if not bundle_path.is_absolute():
+        bundle_path = config.repo_root / bundle_path
+    if not bundle_path.is_dir():
+        # Silent miss — opting in without a trained bundle is a common
+        # half-configured state during development.
+        return raw
+
+    # Local import keeps the indexer's hot path free of the ~3-5s
+    # transformers + peft + torch import cost when the classifier is off.
+    from daecore.parsers import span_classifier
+
+    # `skip_when_rules_applied=False` matches the coverage/precision
+    # gate the bundle was trained against (88.7% coverage / 96.3%
+    # precision on the n=ALL judged pool). The default in
+    # `span_classifier.apply` skips chunks where a regex rule already
+    # fired, which would miss prose-rich chunks that also happen to
+    # have one structured field. The eval scripts in `eval/p5_*.py`
+    # all pass False; producing matching production behavior is the
+    # only way the published precision number describes shipped output.
+    span_classifier.apply(
+        raw,
+        bundle_path=bundle_path,
+        score_threshold=cls_cfg.score_threshold,
+        skip_when_rules_applied=False,
+    )
+    return raw
+
+
+def _enrich_chunks_after_parse(
+    config: Config,
+    raw: list[dict],
+    *,
+    full_corpus: bool,
+) -> list[dict]:
+    """Single entry point for post-parse enrichment hooks.
+
+    Shared by full-rebuild (`build_index`, `build_index_into`) and the
+    delta path (`delta_update_for_file`). Without this seam, the three
+    paths diverged: the delta path silently skipped classifier
+    inference, so an edit to one file produced different metadata than
+    a full rebuild.
+
+    `full_corpus=True` runs corpus-wide hooks (induction) in addition
+    to per-chunk hooks. The delta path passes False because re-mining
+    a single file's chunks would compute wrong evidence totals; that
+    case is handled by `parse_auto`'s parse-time sidecar apply for the
+    `reinduce_on_index=False` mode and is the caller's responsibility
+    for `reinduce_on_index=True` (enqueue a full rebuild on corpus
+    signature change).
+    """
+    if full_corpus:
+        raw = _maybe_run_induction(config, raw)
+    raw = _maybe_run_classifier(config, raw)
+    return raw
+
+
+def files_modified_since_indexed(config: Config) -> list[Path]:
+    """Source files whose mtime is newer than the index's `indexed_at`.
+
+    Used by the live-reindex watcher to catch a small race window:
+    the period between warmup completing (when `indexed_at` was set
+    to "now") and `Observer.start()` firing. Edits made in that
+    window aren't a watchdog event for us — the file system event
+    happened before we registered. The mtime sweep replays them as
+    synthetic events at watcher startup.
+
+    Returns absolute paths. Empty list if the index doesn't exist
+    yet or the timestamp can't be read (caller decides what to do).
+    """
+    p = Path(config.index_path)
+    if not p.exists():
+        return []
+    conn = None
+    try:
+        conn = storage.open_db(str(config.index_path))
+        indexed_at = storage.get_meta(conn, 'indexed_at')
+    except Exception:
+        return []
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    if not indexed_at:
+        return []
+    try:
+        threshold = float(indexed_at)
+    except ValueError:
+        return []
+
+    out: list[Path] = []
+    for source in config.sources:
+        for src in expand_paths(
+            source.path,
+            source.path_glob,
+            source.glob,
+            source.recursive,
+            config.repo_root,
+            exclude_globs=source.exclude_globs,
+        ):
+            try:
+                if src.is_file() and src.stat().st_mtime > threshold:
+                    out.append(src.resolve())
+            except OSError:
+                continue
+    return out
+
+
+def normalize_source_path(abs_path: Path | str, repo_root: Path) -> str:
+    """POSIX repo-relative path matching the form stored in `chunks.source_path`.
+
+    The watcher receives absolute OS-native paths from watchdog; chunks
+    were inserted with `parsers.relpath(filepath, repo_root)` — POSIX
+    forward-slash form. Round-tripping watchdog → DB requires applying
+    the same transform here. Mismatch silently produces "all chunks new"
+    on every event (the DELETE finds nothing to delete and the INSERT
+    succeeds against a fresh chunk_id), so this helper is load-bearing.
+    """
+    from daecore.parsers import relpath as _parser_relpath
+    return _parser_relpath(Path(abs_path), Path(repo_root))
+
+
+def _matching_source(
+    config: Config, abs_path: Path
+) -> tuple[object, str] | None:
+    """Find the first `[[sources]]` block matching `abs_path` (post-exclude).
+
+    Returns `(source_config, normalized_source_path)` or None if no
+    source matches OR every match is excluded by `exclude_globs`.
+
+    First-match semantics: when multiple sources' globs cover the same
+    file, the one declared first in `daecore.toml` wins. Documented
+    in README; `daecore doctor` warns on overlap. Full `refresh_archive`
+    walks all sources and dedupes via chunk_id, preserving today's
+    behavior on the periodic-rebuild path.
+    """
+    from daecore.parsers import expand_paths
+    abs_path = abs_path.resolve()
+    for source in config.sources:
+        for resolved in expand_paths(
+            source.path,
+            source.path_glob,
+            source.glob,
+            source.recursive,
+            config.repo_root,
+            exclude_globs=source.exclude_globs,
+        ):
+            try:
+                if resolved.resolve() == abs_path:
+                    return source, normalize_source_path(abs_path, config.repo_root)
+            except OSError:
+                continue
+    return None
+
+
+def delta_update_for_file(
+    config: Config,
+    abs_path: Path,
+) -> dict:
+    """Apply a chunk-level diff for a single source file.
+
+    Returns: `{action, source_path, inserted, deleted, unchanged, chunk_count}`
+    where `action ∈ {'created', 'modified', 'deleted', 'no_match', 'no_chunks'}`.
+
+    Semantics:
+      - File missing on disk → DELETE all chunks where source_path matches.
+      - File present + no chunks in DB → CREATE (insert all parsed chunks).
+      - File present + chunks in DB → MODIFY (set diff by chunk_id).
+
+    Atomicity: all DELETE/INSERT/meta updates run in a single SQLite
+    transaction. On error, rollback leaves the index unchanged.
+
+    Caller responsibility:
+      - Hold `_rebuild_lock` to serialize against full rebuilds.
+      - Result-cache invalidation is the caller's concern (see
+        server._apply_delta_event).
+    """
+    abs_path = Path(abs_path)
+    repo_root = Path(config.repo_root)
+    file_exists = abs_path.exists() and abs_path.is_file()
+
+    # Normalize path even when the file is gone — the DELETE path
+    # still needs to know what `source_path` to target.
+    source_path_str = normalize_source_path(abs_path, repo_root)
+
+    parsed_chunks: list[dict] = []
+    if file_exists:
+        match = _matching_source(config, abs_path)
+        if match is None:
+            return {
+                'action': 'no_match',
+                'source_path': source_path_str,
+                'inserted': 0, 'deleted': 0, 'unchanged': 0,
+                'chunk_count': 0,
+            }
+        source, source_path_str = match
+        from daecore.parsers import get as get_parser
+        parser = get_parser(source.parser)
+        parsed_chunks = list(
+            parser(abs_path, source.name, source.parser_options, repo_root)
+        )
+        # Per-chunk enrichment (LoRA span classifier) must run on the
+        # delta path too — otherwise an edit produces a chunk shape that
+        # differs from `build_index`. Sidecar rules are already applied
+        # by `parse_auto`; full-corpus induction is skipped because it
+        # would compute wrong evidence on a single-file slice. When
+        # `reinduce_on_index=True` a corpus-signature change requires a
+        # full rebuild, handled at the watcher level.
+        parsed_chunks = _enrich_chunks_after_parse(
+            config, parsed_chunks, full_corpus=False,
+        )
+
+    new_ids = [
+        storage.chunk_id(
+            c['content'], c.get('source_path', ''), c.get('section_path'),
+        )
+        for c in parsed_chunks
+    ]
+    new_id_set = set(new_ids)
+
+    effective_embedder = config.embedder_model
+
+    db_path = str(config.index_path)
+    if not Path(db_path).exists():
+        # No index yet — nothing to delta against. Caller should run a
+        # full build_index first.
+        return {
+            'action': 'no_index',
+            'source_path': source_path_str,
+            'inserted': 0, 'deleted': 0, 'unchanged': 0,
+            'chunk_count': 0,
+        }
+
+    conn = storage.open_db(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT id, rowid FROM chunks WHERE source_path = ?",
+            (source_path_str,),
+        ).fetchall()
+        existing_ids = {r['id']: r['rowid'] for r in rows}
+        existing_id_set = set(existing_ids)
+
+        to_delete = existing_id_set - new_id_set
+        to_insert = [
+            c for c, cid in zip(parsed_chunks, new_ids, strict=True)
+            if cid not in existing_id_set
+        ]
+        unchanged = existing_id_set & new_id_set
+
+        # Embed inserts BEFORE the transaction. ONNX inference can take
+        # 100ms+ per chunk; doing it inside the transaction would hold
+        # SQLite write locks longer than necessary.
+        new_embeddings: dict[str, list[float]] = {}
+        if to_insert:
+            providers = _embedder_providers()
+            model = make_embedder(providers=providers, model_id=effective_embedder)
+            texts = [c['content'] for c in to_insert]
+            insert_ids = [
+                storage.chunk_id(
+                    c['content'], c.get('source_path', ''), c.get('section_path'),
+                )
+                for c in to_insert
+            ]
+            for cid, emb in zip(insert_ids, model.embed(texts, batch_size=EMBED_BATCH_SIZE, parallel=1), strict=False):
+                new_embeddings[cid] = emb.tolist()
+            del model
+
+        # Pre-compute graph reference extraction for inserted chunks so
+        # the work runs OUTSIDE the SQLite transaction (registry build
+        # walks the filesystem; pattern compile is regex). Keeping the
+        # write window short reduces lock contention with concurrent
+        # readers. When graph is disabled this is effectively a no-op.
+        graph_refs_to_insert: list[tuple[str, list[tuple[str, str, float]]]] = []
+        if config.graph.enabled and config.graph.patterns and to_insert:
+            try:
+                from daecore import graph_extract
+                indexed_files: list[Path] = []
+                for source in config.sources:
+                    indexed_files.extend(expand_paths(
+                        source.path, source.path_glob, source.glob,
+                        source.recursive, config.repo_root,
+                        exclude_globs=source.exclude_globs,
+                    ))
+                registry = graph_extract.build_reference_registry(
+                    config.repo_root, indexed_files,
+                )
+                compiled = graph_extract._compile_patterns(config.graph)
+                for chunk in to_insert:
+                    cid = storage.chunk_id(
+                        chunk['content'],
+                        chunk.get('source_path', ''),
+                        chunk.get('section_path'),
+                    )
+                    refs = graph_extract.extract_references(
+                        chunk['content'], registry, compiled,
+                    )
+                    own_path = chunk.get('source_path') or ''
+                    refs = [(d, t, c) for d, t, c in refs if d != own_path]
+                    graph_refs_to_insert.append((cid, refs))
+            except Exception as e:  # noqa: BLE001
+                # Reference extraction is best-effort. A graph-extract
+                # failure must not block the chunk insert path; the next
+                # full `refresh_archive` will reconcile.
+                print(
+                    f"  graph references skipped for delta ({e})",
+                    file=sys.stderr,
+                )
+                graph_refs_to_insert = []
+
+        # Single transaction: apply all deletes + inserts atomically.
+        cur = conn.cursor()
+        cur.execute('BEGIN')
+        try:
+            for chunk_id_val in to_delete:
+                rowid = existing_ids[chunk_id_val]
+                # FTS5 + vec0 require explicit DELETE-by-rowid; CASCADE
+                # only covers FK relationships, not virtual-table sidecars.
+                cur.execute('DELETE FROM chunks_fts WHERE rowid = ?', (rowid,))
+                cur.execute('DELETE FROM vec_chunks WHERE rowid = ?', (rowid,))
+                cur.execute(
+                    'DELETE FROM chunk_references WHERE src_chunk_id = ?',
+                    (chunk_id_val,),
+                )
+                cur.execute('DELETE FROM chunks WHERE id = ?', (chunk_id_val,))
+
+            # File-level dst-side cleanup: when a file is deleted from
+            # disk (no parsed chunks AND existing chunks for this path),
+            # references in OTHER files that pointed AT this path become
+            # orphans. The full rebuild rewrites all references and
+            # self-cleans; the delta path didn't, leaving stale
+            # `dst_source_path` rows visible to graph expansion queries.
+            file_was_deleted = not file_exists and existing_id_set
+            if file_was_deleted:
+                cur.execute(
+                    'DELETE FROM chunk_references WHERE dst_source_path = ?',
+                    (source_path_str,),
+                )
+
+            now_epoch = int(time.time())
+            for chunk in to_insert:
+                cid = storage.chunk_id(
+                    chunk['content'],
+                    chunk.get('source_path', ''),
+                    chunk.get('section_path'),
+                )
+                emb = new_embeddings[cid]
+                storage.insert_chunk(
+                    conn, chunk=chunk, embedding=emb, now_epoch=now_epoch,
+                )
+
+            # Insert pre-computed graph references for new chunks. Mirrors
+            # what `_populate_references` does at full-rebuild time so
+            # graph expansion stays consistent across delta vs full paths.
+            for cid, refs in graph_refs_to_insert:
+                storage.insert_references(conn, cid, refs)
+
+            # Bump freshness watermarks so `_index_is_stale` doesn't
+            # flag the index for rebuild on next process start. Preserve
+            # `config_hash` — only changes when the config itself does.
+            from uuid import uuid4 as _uuid4
+            storage.set_meta(conn, 'indexed_at', str(now_epoch))
+            storage.set_meta(conn, 'indexed_at_micro', repr(time.time()))
+            storage.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+        # Determine action label for the SSE event consumer.
+        if not file_exists:
+            action = 'deleted'
+        elif not existing_id_set:
+            action = 'created'
+        elif to_insert or to_delete:
+            action = 'modified'
+        else:
+            action = 'no_chunks'  # no-op (e.g., file touched but content unchanged)
+
+        # `inserted_ids` / `deleted_ids` let the SSE consumer (Cortex)
+        # animate the affected chunks specifically — pulse new nodes,
+        # red-flash deleted ones — instead of refetching the whole
+        # graph and diffing client-side. Keep counts too for log
+        # ergonomics (CHANGELOG, doctor, etc).
+        inserted_ids = [
+            storage.chunk_id(
+                c['content'], c.get('source_path', ''), c.get('section_path'),
+            )
+            for c in to_insert
+        ]
+        deleted_ids = list(to_delete)
+
+        return {
+            'action': action,
+            'source_path': source_path_str,
+            'inserted': len(to_insert),
+            'deleted': len(to_delete),
+            'unchanged': len(unchanged),
+            'chunk_count': storage.get_chunk_count(conn),
+            'inserted_ids': inserted_ids,
+            'deleted_ids': deleted_ids,
+        }
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def _read_existing_embeddings(
+    conn,
+    embedder_model: str | None = None,
+    embed_dim: int | None = None,
+) -> dict[str, list[float]]:
+    """Read {chunk_id: embedding} from the existing index for cache reuse.
+
+    Cache is invalidated (returned empty) if the stored embedder model or
+    dim doesn't match the current one — old vectors aren't comparable.
+
+    Explicit `embedder_model` / `embed_dim` parameters honor
+    `Config.embedder_model`. Defaults to env-time constants when no
+    Config is threaded through (rare).
+    """
+    import numpy as np
+    eff_model = embedder_model or storage.EMBED_MODEL
+    eff_dim = embed_dim if embed_dim is not None else storage.EMBED_DIM
+    try:
+        old_model = storage.get_meta(conn, 'embedder_model')
+        old_dim = storage.get_meta(conn, 'embedder_dim')
+    except Exception:
+        return {}
+    if old_model != eff_model or old_dim != str(eff_dim):
+        if old_model is not None:
+            print(
+                f"  cache invalidated: {old_model}/{old_dim} -> "
+                f"{eff_model}/{eff_dim}",
+                file=sys.stderr,
+            )
+        return {}
+    try:
+        rows = conn.execute(
+            "SELECT chunks.id, vec_chunks.embedding "
+            "FROM chunks JOIN vec_chunks ON chunks.rowid = vec_chunks.rowid"
+        ).fetchall()
+    except Exception:
+        return {}
+    cache = {}
+    for r in rows:
+        blob = r['embedding']
+        if blob is None:
+            continue
+        cache[r['id']] = np.frombuffer(blob, dtype=np.float32).tolist()
+    return cache
+
+
+class EmptyRebuildError(RuntimeError):
+    """Raised when a rebuild would produce zero chunks against an existing
+    non-empty index. The atomic-rebuild restore path will reinstate the
+    prior index from the snapshot. Set `DAECORE_ALLOW_EMPTY_REBUILD=1` to
+    explicitly proceed (e.g. when intentionally clearing an index).
+    """
+
+
+def build_index(config: Config) -> dict:
+    """Parse, embed, and write to SQLite with content-hash caching.
+
+    Atomicity: snapshots the existing index to `<db>.bak` before the
+    destructive `reset_corpus` / `init_schema` sequence. On any failure
+    (model load, embed, write) the snapshot is restored, preserving the
+    user's working index. On success the snapshot is discarded.
+
+    Empty-rebuild guard: if `_collect_chunks` returns zero chunks AND an
+    existing non-empty index is on disk, the rebuild is refused before
+    anything destructive runs. Without this guard a typo'd source path
+    or a too-restrictive glob would silently replace a working index
+    with an empty one. Override with `DAECORE_ALLOW_EMPTY_REBUILD=1`.
+
+    Performance contract:
+      - Cold rebuild: re-embeds every chunk in batches of EMBED_BATCH_SIZE.
+        Bounded RAM, monotonic SQLite writes.
+      - Warm rebuild: chunks whose id already produced an embedding under
+        the same EMBED_MODEL/EMBED_DIM are reused verbatim.
+    """
+    db_path = str(config.index_path)
+    raw = _collect_chunks(config)
+    # Single shared enrichment seam — runs induction (full-corpus
+    # pattern mining + sidecar emit) and the LoRA prose-span classifier.
+    # The delta path uses the same helper with `full_corpus=False` so
+    # an edited file gets the same per-chunk metadata as a rebuild.
+    raw = _enrich_chunks_after_parse(config, raw, full_corpus=True)
+
+    existing_populated = _existing_index_is_populated(db_path)
+    backup_path = _maybe_snapshot_existing_index(db_path)
+
+    # Empty-rebuild guard: if an existing populated index is on disk
+    # AND we'd rebuild to zero chunks, refuse before doing anything
+    # destructive. Decoupled from snapshot success: snapshot can fail
+    # (disk full, EBUSY) while the existing index is still populated;
+    # in that case we still MUST refuse the wipe.
+    allow_empty = os.environ.get('DAECORE_ALLOW_EMPTY_REBUILD') == '1'
+    if not raw and existing_populated and not allow_empty:
+        if backup_path is not None:
+            try:
+                backup_path.unlink()
+            except OSError:
+                pass
+        raise EmptyRebuildError(
+            "0 chunks parsed from your sources, but the existing index "
+            "is non-empty. Refusing to wipe a working index. "
+            "Likely causes: a typo in a `[[sources]].path`, a too-"
+            "restrictive `glob`, or a moved file. Run `daecore stats` "
+            "and check `[[sources]]` in your daecore.toml. To force the "
+            "wipe (e.g. you actually want to clear the index), set "
+            "DAECORE_ALLOW_EMPTY_REBUILD=1."
+        )
+
+    try:
+        result = _build_index_core(config, raw, db_path)
+    except Exception:
+        if backup_path is not None:
+            _restore_index_snapshot(db_path, backup_path)
+        raise
+
+    # Success: discard the snapshot. (The earlier try/except/else shape
+    # never reached `else` because the return in `try` short-circuits it.)
+    if backup_path is not None:
+        try:
+            backup_path.unlink()
+        except OSError:
+            pass
+    return result
+
+
+def build_index_into(config: Config, dest_path: str) -> dict:
+    """Build a fresh index at `dest_path`, reusing embeddings from
+    `config.index_path` (the live index) via the content-hash cache.
+
+    No snapshot/restore — caller manages atomicity (typical use:
+    background rebuild + `os.replace(dest_path, config.index_path)`
+    once the live searcher has released its handle).
+
+    The empty-rebuild guard does NOT apply here: caller decides whether
+    to swap in an empty index. Out-of-place builds are typically used
+    by the warmup path which has separate skip-rebuild semantics.
+    """
+    raw = _collect_chunks(config)
+    raw = _enrich_chunks_after_parse(config, raw, full_corpus=True)
+    return _build_index_core(
+        config, raw, dest_path,
+        cache_source_path=str(config.index_path),
+    )
+
+
+def _existing_index_is_populated(db_path: str) -> bool:
+    """RO probe: does an existing index file have ≥1 chunk row?
+
+    Independent of snapshot success — the empty-rebuild guard MUST refuse
+    to wipe a populated index even if `_maybe_snapshot_existing_index`
+    returned None due to a snapshot copy failure (disk full, EBUSY).
+    Treats corrupt/unreadable as "not populated" to avoid wedging a
+    legitimate rebuild on a broken file.
+    """
+    import sqlite3 as _sqlite3
+    p = Path(db_path)
+    if not p.exists():
+        return False
+    try:
+        ro_conn = _sqlite3.connect(
+            f'file:{db_path}?mode=ro', uri=True, check_same_thread=False,
+        )
+        try:
+            row = ro_conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunks'"
+            ).fetchone()
+            if not row:
+                return False
+            count = ro_conn.execute('SELECT COUNT(*) FROM chunks').fetchone()[0]
+            return count > 0
+        finally:
+            ro_conn.close()
+    except _sqlite3.Error:
+        return False
+
+
+def _maybe_snapshot_existing_index(db_path: str) -> Path | None:
+    """Copy db_path to db_path.bak if the existing index has chunks.
+
+    Returns the backup path on success, None when nothing to snapshot
+    (file missing, empty, or unreadable). Best-effort: a snapshot failure
+    falls back to "no safety net" rather than blocking the rebuild.
+    """
+    import shutil
+    import sqlite3 as _sqlite3
+    p = Path(db_path)
+    if not p.exists():
+        return None
+    try:
+        ro_conn = _sqlite3.connect(
+            f'file:{db_path}?mode=ro', uri=True, check_same_thread=False,
+        )
+        try:
+            row = ro_conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunks'"
+            ).fetchone()
+            if not row:
+                return None
+            count = ro_conn.execute('SELECT COUNT(*) FROM chunks').fetchone()[0]
+            if count == 0:
+                return None
+        finally:
+            ro_conn.close()
+    except _sqlite3.Error:
+        return None
+
+    backup_path = p.with_suffix(p.suffix + '.bak')
+    try:
+        shutil.copy2(p, backup_path)
+    except OSError as e:
+        print(
+            f"  WARNING: could not snapshot {p.name} -> {backup_path.name}: {e}; "
+            f"refresh will proceed without atomic safety",
+            file=sys.stderr,
+        )
+        return None
+    print(
+        f"  snapshot: {p.name} -> {backup_path.name} ({count} chunks); "
+        f"will restore on failure",
+        file=sys.stderr,
+    )
+    return backup_path
+
+
+def _restore_index_snapshot(db_path: str, backup_path: Path) -> None:
+    """Restore db_path from backup. Caller is unwinding an exception.
+
+    On Windows the destination may be locked if the conn wasn't closed
+    cleanly; in that case the .bak survives and the user is told to
+    move it back manually.
+    """
+    import shutil
+    p = Path(db_path)
+    try:
+        if p.exists():
+            p.unlink()
+        shutil.move(str(backup_path), str(p))
+    except OSError as e:
+        print(
+            f"  WARNING: could not restore {p.name} from {backup_path.name}: {e}; "
+            f"manually move {backup_path.name} back to {p.name} when safe",
+            file=sys.stderr,
+        )
+        return
+    print(
+        f"  restored: {p.name} from {backup_path.name} "
+        f"(build failed; original index preserved)",
+        file=sys.stderr,
+    )
+
+
+def _build_index_core(
+    config: Config,
+    raw: list[dict],
+    db_path: str,
+    cache_source_path: str | None = None,
+) -> dict:
+    """Destructive build body. Caller wraps for atomicity (see build_index).
+
+    `cache_source_path`: when set and != db_path, read the warm-rebuild
+    embedding cache from that path instead of `db_path`. Used by
+    `build_index_into` for the atomic-swap pattern — db_path is a fresh
+    temp file and the cache lives in the live index.
+
+    Owns the SQLite connection lifecycle so the file is closed before
+    `_restore_index_snapshot` may need to overwrite it on Windows.
+    """
+    # Resolve effective model/dim from Config (env > toml > default).
+    effective_embedder = config.embedder_model
+    effective_dim = storage.infer_embed_dim(effective_embedder)
+
+    pre_cache: dict[str, list[float]] = {}
+    out_of_place = (
+        cache_source_path is not None and cache_source_path != db_path
+    )
+    if out_of_place and Path(cache_source_path).exists():
+        cache_conn = storage.open_db(cache_source_path)
+        try:
+            pre_cache = _read_existing_embeddings(
+                cache_conn,
+                embedder_model=effective_embedder,
+                embed_dim=effective_dim,
+            )
+        finally:
+            try:
+                cache_conn.close()
+            except Exception:
+                pass
+
+    conn = storage.open_db(db_path)
+    try:
+        storage.init_schema(conn, embed_dim=effective_dim)
+        if out_of_place:
+            # db_path is a fresh temp file; cache came from elsewhere.
+            cache = pre_cache
+        else:
+            # In-place: read cache from the same conn, then reset.
+            cache = _read_existing_embeddings(
+                conn, embedder_model=effective_embedder, embed_dim=effective_dim,
+            )
+            storage.reset_corpus(conn)
+            storage.init_schema(conn, embed_dim=effective_dim)
+
+        if not raw:
+            return {'chunk_count': 0, 'cached': 0, 'embedded': 0, 'references': 0}
+
+        chunk_ids = [
+            storage.chunk_id(c['content'], c.get('source_path', ''), c.get('section_path'))
+            for c in raw
+        ]
+
+        # Dedupe by chunk_id: two bullets with identical content + path + section
+        # collapse to one chunk. Without this the second insert hits the FTS5/vec0
+        # rowid uniqueness constraint. First-write-wins matches the live indexer's
+        # ON CONFLICT(id) DO UPDATE semantics on the chunks table.
+        seen: set[str] = set()
+        deduped_raw: list[dict] = []
+        deduped_ids: list[str] = []
+        for chunk, cid in zip(raw, chunk_ids, strict=True):
+            if cid in seen:
+                continue
+            seen.add(cid)
+            deduped_raw.append(chunk)
+            deduped_ids.append(cid)
+        if len(deduped_raw) != len(raw):
+            print(
+                f"  dedup: dropped {len(raw) - len(deduped_raw)} duplicate "
+                f"chunk(s) (same content+path+section)",
+                file=sys.stderr,
+            )
+        raw = deduped_raw
+        chunk_ids = deduped_ids
+
+        needs_embed_idx = [i for i, cid in enumerate(chunk_ids) if cid not in cache]
+        cached_count = len(raw) - len(needs_embed_idx)
+        print(
+            f"  chunks: {len(raw)}; cached: {cached_count}; re-embedding: "
+            f"{len(needs_embed_idx)} (batch_size={EMBED_BATCH_SIZE})",
+            file=sys.stderr,
+        )
+
+        new_embeddings: dict[str, list[float]] = {}
+        if needs_embed_idx:
+            providers = _embedder_providers()
+            if providers:
+                print(f"  embedder providers: {providers}", file=sys.stderr)
+            model = make_embedder(providers=providers, model_id=effective_embedder)
+            texts_to_embed = [raw[i]['content'] for i in needs_embed_idx]
+            emb_iter = model.embed(texts_to_embed, batch_size=EMBED_BATCH_SIZE, parallel=1)
+            for idx_into_needs, emb in enumerate(emb_iter):
+                i = needs_embed_idx[idx_into_needs]
+                new_embeddings[chunk_ids[i]] = emb.tolist()
+            del model
+
+        now_epoch = int(time.time())
+        # Sub-second timestamp + per-rebuild UUID so the UI's
+        # `index_signature` can distinguish back-to-back refreshes.
+        # Whole-second `indexed_at` is kept for legacy callers
+        # (chunks.updated_at, _index_is_stale's mtime comparison) since
+        # those expect epoch seconds.
+        from uuid import uuid4 as _uuid4
+        now_micro = repr(time.time())
+        rebuild_nonce = _uuid4().hex
+        cur = conn.cursor()
+        cur.execute('BEGIN')
+        try:
+            for chunk, cid in zip(raw, chunk_ids, strict=True):
+                emb = cache.get(cid) or new_embeddings[cid]
+                storage.insert_chunk(
+                    conn, chunk=chunk, embedding=emb, now_epoch=now_epoch,
+                )
+            storage.set_meta(conn, 'embedder_model', effective_embedder)
+            storage.set_meta(conn, 'embedder_dim', str(effective_dim))
+            storage.set_meta(conn, 'indexed_at', str(now_epoch))
+            storage.set_meta(conn, 'indexed_at_micro', now_micro)
+            storage.set_meta(conn, 'rebuild_nonce', rebuild_nonce)
+            # Record the config signature so `_index_is_stale` can
+            # invalidate when daecore.toml changes (sources, parsers,
+            # embedder_model, graph patterns).
+            storage.set_meta(conn, 'config_hash', config.index_signature())
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+        n_refs = _populate_references(conn, raw, chunk_ids, config)
+
+        n = storage.get_chunk_count(conn)
+        return {
+            'chunk_count': n,
+            'cached': cached_count,
+            'embedded': len(needs_embed_idx),
+            'references': n_refs,
+        }
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def _populate_references(conn, raw_chunks, chunk_ids, config: Config) -> int:
+    """Build the reference registry, extract refs per chunk, bulk-insert."""
+    if not config.graph.enabled or not config.graph.patterns:
+        return 0
+
+    from daecore import graph_extract
+
+    indexed_files: list[Path] = []
+    for source in config.sources:
+        indexed_files.extend(expand_paths(
+            source.path,
+            source.path_glob,
+            source.glob,
+            source.recursive,
+            config.repo_root,
+            exclude_globs=source.exclude_globs,
+        ))
+
+    registry = graph_extract.build_reference_registry(
+        config.repo_root, indexed_files,
+    )
+    print(f"  reference registry: {len(registry)} keys", file=sys.stderr)
+    compiled = graph_extract._compile_patterns(config.graph)
+
+    n_inserted = 0
+    cur = conn.cursor()
+    cur.execute('BEGIN')
+    try:
+        for chunk, cid in zip(raw_chunks, chunk_ids, strict=True):
+            refs = graph_extract.extract_references(
+                chunk['content'], registry, compiled,
+            )
+            own_path = chunk.get('source_path') or ''
+            refs = [(d, t, c) for d, t, c in refs if d != own_path]
+            n_inserted += storage.insert_references(conn, cid, refs)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+    print(f"  chunk_references rows: {n_inserted} edges inserted", file=sys.stderr)
+    return n_inserted

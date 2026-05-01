@@ -1,0 +1,249 @@
+# Build backend: Hatchling (Python's de facto modern PEP-517 backend in 2026).
+# Migrated from setuptools at v0.2.0 so the wheel can cleanly bundle the
+# pre-built UI SPA via [tool.hatch.build.targets.wheel.force-include]
+# without resorting to MANIFEST.in.
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "daecore"
+# Version is dynamic so a release bump only edits src/daecore/_version.py;
+# Hatchling's regex-based [tool.hatch.version] reads it at build time, and
+# __init__.py re-exports it at runtime via importlib.metadata.
+dynamic = ["version"]
+description = "Local memory infrastructure for AI agents. Semantic recall over markdown corpora via MCP — hybrid BM25 + dense + cross-encoder rerank."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+authors = [{name = "Tuan Hoang", email = "tuanhoang571839@gmail.com"}]
+maintainers = [{name = "Tuan Hoang", email = "tuanhoang571839@gmail.com"}]
+keywords = [
+    "rag", "retrieval-augmented-generation", "mcp",
+    "claude-code", "semantic-search", "sqlite-vec", "fastembed",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    # PEP 639: license is expressed via the top-level `license = "Apache-2.0"`
+    # SPDX field. Adding a `License ::` classifier alongside it is rejected
+    # by modern setuptools (>=77).
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Topic :: Text Processing :: Indexing",
+    "Topic :: Scientific/Engineering :: Information Analysis",
+]
+dependencies = [
+    "mcp>=1.0.0",
+    "fastembed>=0.8.0",
+    # numpy upper bound deliberately unpinned: fastembed 0.8.0 requires
+    # numpy>=2.1 on Python 3.13 while the broader ecosystem has settled
+    # past the 1.x→2.x ABI break. The 1.24 floor is the API surface this
+    # codebase relies on.
+    "numpy>=1.24",
+    "sqlite-vec>=0.1.9",
+    # `daecore setup` deps. tomlkit handles round-trip parsing of Codex
+    # `config.toml`; pyyaml handles `--plan setup.yaml`; questionary
+    # drives the interactive TUI (falls back to plain stdin if absent).
+    "tomlkit>=0.13",
+    "pyyaml>=6.0",
+    "questionary>=2.0",
+]
+# `onnxruntime` is intentionally NOT a base dependency. fastembed pulls
+# the CPU runtime transitively, and listing it here would conflict with
+# the GPU variants in `[gpu-directml]` / `[gpu-cuda]` (they all install
+# into the same `onnxruntime/` namespace). Users who need GPU
+# acceleration install the matching extras and accept the standard
+# ONNX Runtime "install only one runtime variant" rule — see README.
+#
+# BM25 lives in SQLite FTS5 (no `bm25s` dep needed); scipy is only used
+# by the eval harness (bootstrap CIs), so it lives in the [eval] extras
+# instead of the wheel's runtime deps.
+
+[project.optional-dependencies]
+# Query-time deps for loading a custom-trained embedder/reranker via
+# DAECORE_EMBED_MODEL=daecore/<your-model>. Lighter than [training], which
+# adds the fine-tune toolchain on top.
+#
+# `transformers` was here for `AutoTokenizer.from_pretrained(bundle)`,
+# but the runtime path now uses `tokenizers.Tokenizer.from_file(...)`
+# directly — saves 4454 files / 102 MB of install cost AND eliminates
+# the 21 min cold-start spike on OneDrive-synced venvs (transformers
+# import was the entire hang, not the model load itself; see
+# CHANGELOG "Phase 8b Step 3 cut #3" 2026-05-09).
+# `tokenizers` is already transitively pulled by `fastembed` (base
+# dep) but listed explicitly here so a future fastembed dep change
+# can't quietly remove it from the [lora] install.
+lora = [
+    "tokenizers>=0.20",
+]
+# Heavy training/fine-tune deps. Required only for `daecore train` workflows.
+# Modernization pass 2026-05-01: peft / sentence-transformers / accelerate /
+# optimum / datasets all bumped to current. transformers held at 4.57.x
+# (latest 4.x) — three-layer block on transformers 5.x for BERT-family
+# models:
+#   1. `optimum-onnx 0.1.0` (the ONNX exporter Daecore uses) hard-pins
+#      `transformers<4.58`.
+#   2. transformers 5.x `BertModel.forward()` collides with the legacy
+#      `torch.jit.trace` positional dispatch (the `use_cache` collision).
+#   3. transformers 5.x `masking_utils.sdpa_mask` does dynamic shape ops
+#      that defeat both the legacy tracer AND the dynamo exporter (the
+#      strict path fails on the mask helper; strict=False silently
+#      specializes shapes despite `dynamic_shapes`).
+# Result: transformers 5.x bump is closed for BERT models until either
+# optimum-onnx ships 5.x-compat OR transformers' mask helpers become
+# export-friendly OR torch.export's strict mode handles sdpa_mask.
+# Hard-pinned because the SentenceTransformerTrainer + peft + ONNX export
+# chain is the most fragile surface in the project; silent point-release
+# bumps have historically broken `daecore train` without breaking
+# indexer/searcher.
+training = [
+    "sentence-transformers==5.4.1",
+    "transformers==4.57.6",
+    "peft==0.19.1",
+    "accelerate>=1.0",
+    "datasets>=3.0",
+    "optimum[onnxruntime]>=2.0",
+    "onnx>=1.16",
+    "pyarrow>=15,<22",
+]
+# Eval-harness deps (run_eval.py + bootstrap CIs in stats_utils.py).
+eval = [
+    "scipy>=1.11",
+]
+# File-watcher dep for `[live_reindex]`. Watchdog uses native FS events
+# (inotify / ReadDirectoryChangesW / FSEvents) so idle CPU is ~0; idle
+# polling at 500ms over a multi-source globbed corpus would burn cycles.
+# When this extra is missing, server.py degrades to "no live reindex"
+# with a stderr warning instead of crashing.
+live = [
+    "watchdog>=4.0",
+]
+# Daecore UI (`daecore ui`) — localhost FastAPI server + static
+# React bundle. Optional extra; no runtime dependency from the wheel
+# core. `uvicorn[standard]` adds h11 + httptools + watchfiles +
+# websockets for production-grade ASGI. `networkx` powers Louvain
+# community detection over the chunk graph (UI_DESIGN §6.8); without
+# it the UI still renders, just without cluster hulls.
+ui = [
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.27",
+    "networkx>=3.2",
+]
+# GPU acceleration for cold-rebuild path. Install at most ONE — the CPU
+# (`onnxruntime`, pulled transitively by fastembed) and GPU runtimes
+# all install into the `onnxruntime/` namespace and the LAST-installed
+# wins. For GPU, the recommended install order is:
+#   pip install daecore
+#   pip uninstall onnxruntime
+#   pip install daecore[gpu-directml]   # or [gpu-cuda]
+gpu-directml = ["onnxruntime-directml>=1.20.0"]
+gpu-cuda = ["onnxruntime-gpu>=1.20.0"]
+# Dev / test extras.
+dev = [
+    "pytest>=8",
+    # Cap on ruff to avoid CI red on unrelated PRs when ruff ships a new
+    # rule release. Bump the upper bound when intentionally adopting a
+    # new rule set; rerun `ruff check` first to confirm clean.
+    "ruff>=0.6,<0.10",
+]
+
+[project.urls]
+Homepage = "https://github.com/tuan-hg/daecore"
+Repository = "https://github.com/tuan-hg/daecore"
+Issues = "https://github.com/tuan-hg/daecore/issues"
+Documentation = "https://github.com/tuan-hg/daecore#readme"
+Changelog = "https://github.com/tuan-hg/daecore/blob/main/CHANGELOG.md"
+
+[project.scripts]
+daecore = "daecore.cli:main"
+daecore-mcp = "daecore.scripts.daecore_mcp_launcher:main"
+
+# ---------------------------------------------------------------------
+# Hatch build configuration
+# ---------------------------------------------------------------------
+
+[tool.hatch.version]
+# Single source of truth for the version string. Hatchling's regex
+# matches the assignment in _version.py without importing the module
+# (so the file stays free of sibling-module imports).
+path = "src/daecore/_version.py"
+
+[tool.hatch.build]
+# Excludes apply to BOTH wheel and sdist. The UI frontend source
+# tree (ui-source/) is intentionally not shipped — only the pre-built
+# dist/ artifacts are. End users `pip install daecore` and never
+# need pnpm/Node available.
+exclude = [
+    "src/daecore/ui-source/**",
+    "**/__pycache__",
+    "**/*.pyc",
+    "**/.DS_Store",
+    "tests/**",
+    "eval/**",
+    ".github/**",
+    ".venv/**",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/daecore"]
+# `artifacts` overrides VCS-aware exclusions — the Vite SPA output is
+# gitignored during dev (rebuilt by `pnpm --prefix src/daecore/ui-source
+# build` at release time) but MUST ship in the wheel so end users get
+# the dashboard without needing pnpm/Node available. Globs match the
+# package layout; Hatchling silently skips missing files in dev wheels.
+# `daecore/setup/templates/**` is included so `daecore setup` can resolve
+# template assets via `importlib.resources` from the installed wheel.
+# `daecore/scripts/**` ships the MCP auto-spawn launcher inside the
+# package so adopters get an absolute path that exists after
+# `pip install daecore` — without this, Codex `config.toml` bakes in a
+# nonexistent path and the MCP server fails to start.
+artifacts = [
+    "src/daecore/ui/static/dist/**",
+    "src/daecore/setup/templates/**",
+    "src/daecore/scripts/**",
+]
+
+[tool.hatch.build.targets.sdist]
+# Sdist mirrors the working layout — including the pre-built dist/ so
+# downstream packagers (conda-forge, distros) don't need pnpm to
+# re-build the SPA from source. Established practice in Streamlit/
+# Gradio/Jupyter.
+include = [
+    "src/daecore/**",
+    "pyproject.toml",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "LIMITATIONS.md",
+    "docs/**",
+]
+artifacts = [
+    "src/daecore/ui/static/dist/**",
+]
+
+# ---------------------------------------------------------------------
+# Tooling
+# ---------------------------------------------------------------------
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "UP", "B"]
+ignore = ["E501"]  # line-length handled separately
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["*Tests"]
+# Suppress DeprecationWarning noise from third-party deps (sentence-
+# transformers, optimum, transformers); we don't own those.
+filterwarnings = [
+    "ignore::DeprecationWarning",
+]

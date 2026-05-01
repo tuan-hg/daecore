@@ -1,0 +1,446 @@
+"""Universal `parser = "auto"` dispatcher (parsers/auto.py).
+
+P1 acceptance: shape detection routes each canonical input to the matching
+existing extractor, producing byte-identical ChunkDict output. Parity is
+guaranteed by construction; these tests verify the dispatch boundary holds.
+
+See: tools/daecore/docs/plans/universal-parser-v1.md
+"""
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from daecore import parsers
+from daecore.parsers import auto, builtin
+
+
+def _strip_parser_trace(chunks: list) -> list:
+    """Module-level helper: drop `metadata['parser_trace']` from each chunk
+    (and drop `metadata` entirely if it becomes empty).
+
+    Lets parity assertions in either dispatch-test class compare structural
+    chunks against the direct extractor (which doesn't run the P4a inducer).
+    """
+    out = []
+    for c in chunks:
+        c2 = dict(c)
+        meta = c2.get('metadata')
+        if isinstance(meta, dict) and 'parser_trace' in meta:
+            meta = {k: v for k, v in meta.items() if k != 'parser_trace'}
+            if meta:
+                c2['metadata'] = meta
+            else:
+                c2.pop('metadata', None)
+        out.append(c2)
+    return out
+
+
+class ShapeDetectorTests(unittest.TestCase):
+    """detect_shape classifies a markdown file by raw text + filename."""
+
+    def _detect(self, content: str, filename: str = 'test.md'):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / filename
+            p.write_text(content, encoding='utf-8')
+            return auto.detect_shape(p, content)
+
+    def test_bullet_lessons_with_trap(self):
+        c = (
+            '## 2026-01-01\n\n'
+            '- TRAP (2026-01-01): a real failure mode worth recording\n'
+        )
+        self.assertEqual(self._detect(c), 'dated_entries')
+
+    def test_bullet_lessons_with_pattern(self):
+        c = '- PATTERN (2026-02-01): a reusable approach\n'
+        self.assertEqual(self._detect(c), 'dated_entries')
+
+    def test_bullet_errors(self):
+        c = (
+            '## 2026-04-01 - Sample incident\n\n'
+            '- **Issue:** The thing broke in production\n'
+            '- **Fix:** Added a check\n'
+        )
+        self.assertEqual(self._detect(c), 'dated_incidents')
+
+    def test_bullet_errors_em_dash_separator(self):
+        c = (
+            '## 2026-04-01 — Em-dash title\n\n'
+            '- **Fix:** Did the thing\n'
+        )
+        self.assertEqual(self._detect(c), 'dated_incidents')
+
+    def test_h1_h2_adr_via_frontmatter(self):
+        c = (
+            '---\ntitle: Sample ADR\ndate: 2026-04-26\n---\n\n'
+            '# Heading\n\n## Context\n\nBody.\n'
+        )
+        self.assertEqual(self._detect(c, 'adr.md'), 'titled_sections')
+
+    def test_h1_h2_adr_via_filename_date(self):
+        c = '## Section\n\nBody.\n'
+        self.assertEqual(self._detect(c, '2026-05-13-decision.md'), 'titled_sections')
+
+    def test_section_generic_h2(self):
+        c = '# Guide\n\n## Step One\n\nDetail.\n'
+        self.assertEqual(self._detect(c, 'guide.md'), 'sections')
+
+    def test_unknown_prose_only(self):
+        # No H2 headers, no bullets, no frontmatter, no date-prefixed filename.
+        c = 'A paragraph of prose without any markdown structure at all.\n'
+        self.assertEqual(self._detect(c, 'notes.md'), 'unknown')
+
+    def test_bullet_errors_wins_over_section_when_both_match(self):
+        # The file has H2 headers AND `- **Label:**` bullets. The stricter
+        # bullet_errors classification wins so the bullet semantics apply.
+        c = (
+            '## 2026-04-01 - Sample incident\n\n'
+            '- **Issue:** The thing broke\n'
+            '- **Fix:** Did the fix\n'
+        )
+        self.assertEqual(self._detect(c), 'dated_incidents')
+
+
+class ParseAutoDispatchTests(unittest.TestCase):
+    """parse_auto produces byte-identical chunks to the dispatched extractor.
+
+    Parity is asserted modulo `metadata['parser_trace']`, which is the P4a
+    provenance layer (added unconditionally by the inducer apply pass when
+    no sidecar is present). Structural fields — content, source_path,
+    section_path, title, date, type — must match the direct extractor exactly.
+    """
+
+    def _write(self, tmp: str, name: str, content: str) -> Path:
+        p = Path(tmp) / name
+        p.write_text(content, encoding='utf-8')
+        return p
+
+    # Defers to module-level _strip_parser_trace for the JsonlPlaintext
+    # parity tests below to share the helper.
+    _strip_parser_trace = staticmethod(_strip_parser_trace)
+
+    def test_dispatch_to_bullet_lessons(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(tmp, 'lessons.md',
+                '## 2026-01-01\n\n'
+                '- TRAP (2026-01-01): a long enough trap entry to clear the 20-char floor\n'
+                '- PATTERN (2026-01-02): a long enough pattern entry to also pass\n'
+            )
+            via_auto = auto.parse_auto(f, 'lessons', {}, Path(tmp))
+            direct = builtin.parse_bullet_lessons(f, 'lessons', {}, Path(tmp))
+        self.assertEqual(self._strip_parser_trace(via_auto), direct)
+
+    def test_dispatch_to_bullet_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(tmp, 'errors.md',
+                '## 2026-04-01 - Sample incident\n\n'
+                '- **Issue:** The thing broke in production\n'
+                '- **Fix:** Added the check\n'
+            )
+            via_auto = auto.parse_auto(f, 'errors', {}, Path(tmp))
+            direct = builtin.parse_bullet_errors(f, 'errors', {}, Path(tmp))
+        self.assertEqual(self._strip_parser_trace(via_auto), direct)
+
+    def test_dispatch_to_markdown_h1_h2_via_frontmatter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(tmp, 'adr.md',
+                '---\ntitle: Sample ADR\ndate: 2026-04-26\n---\n\n'
+                '# ADR Heading\n\n'
+                'Preamble long enough to survive the chunk floor.\n\n'
+                '## Decision\n\n'
+                'Decision body that also survives the chunk floor.\n'
+            )
+            via_auto = auto.parse_auto(f, 'decisions', {}, Path(tmp))
+            direct = builtin.parse_markdown_h1_h2(f, 'decisions', {}, Path(tmp))
+        self.assertEqual(self._strip_parser_trace(via_auto), direct)
+
+    def test_dispatch_to_markdown_h1_h2_via_filename_date(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(tmp, '2026-05-13-decision.md',
+                '## Section\n\n'
+                'Body long enough to survive the 30-char chunk floor by far.\n'
+            )
+            via_auto = auto.parse_auto(f, 'decisions', {}, Path(tmp))
+            direct = builtin.parse_markdown_h1_h2(f, 'decisions', {}, Path(tmp))
+        self.assertEqual(self._strip_parser_trace(via_auto), direct)
+
+    def test_dispatch_to_markdown_section(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(tmp, 'guide.md',
+                '# Guide Title\n\n'
+                'Intro long enough to survive the chunk floor.\n\n'
+                '## Step One\n\n'
+                'Detail long enough to survive the chunk floor.\n'
+            )
+            via_auto = auto.parse_auto(f, 'docs', {}, Path(tmp))
+            direct = builtin.parse_markdown_section(f, 'docs', {}, Path(tmp))
+        self.assertEqual(self._strip_parser_trace(via_auto), direct)
+
+    def test_unknown_falls_back_to_section(self):
+        # No H2, no bullets, no frontmatter, no filename date — `unknown`.
+        # Section parser produces a single chunk for the whole body.
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(tmp, 'notes.md',
+                'A long-form note without any markdown structure that still '
+                'survives the 30-char chunk floor easily.\n'
+            )
+            via_auto = auto.parse_auto(f, 'docs', {}, Path(tmp))
+            direct = builtin.parse_markdown_section(f, 'docs', {}, Path(tmp))
+        self.assertEqual(self._strip_parser_trace(via_auto), direct)
+
+    def test_empty_file_yields_no_chunks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(tmp, 'empty.md', '')
+            chunks = auto.parse_auto(f, 'docs', {}, Path(tmp))
+        self.assertEqual(chunks, [])
+
+    def test_whitespace_only_yields_no_chunks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(tmp, 'ws.md', '   \n\n   \n')
+            chunks = auto.parse_auto(f, 'docs', {}, Path(tmp))
+        self.assertEqual(chunks, [])
+
+
+class AutoRegistryTests(unittest.TestCase):
+    def test_auto_is_registered(self):
+        self.assertIn('auto', parsers.names())
+
+    def test_auto_is_callable_via_registry(self):
+        fn = parsers.get('auto')
+        self.assertIs(fn, auto.parse_auto)
+
+
+class JsonlRecordsTests(unittest.TestCase):
+    """parse_jsonl_records: per-record chunking, typed metadata, nested objects."""
+
+    def _write(self, tmp, name, content):
+        p = Path(tmp) / name
+        p.write_text(content, encoding='utf-8')
+        return p
+
+    def test_basic_records_extracted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(tmp, 'events.jsonl',
+                '{"ts": "2026-04-22T14:33:00Z", "service": "queue-monitor", "summary": "Alert spam from noisy threshold"}\n'
+                '{"ts": "2026-04-23T09:00:00Z", "service": "job-router", "summary": "Provider returned 503 retried twice"}\n'
+            )
+            chunks = builtin.parse_jsonl_records(f, 'events', {}, Path(tmp))
+        self.assertEqual(len(chunks), 2)
+        # ISO timestamp trimmed to YYYY-MM-DD on the date field.
+        self.assertEqual(chunks[0]['date'], '2026-04-22')
+        self.assertEqual(chunks[0]['title'], 'Alert spam from noisy threshold')
+        # Rendered text uses `key: value` lines, not raw JSON.
+        self.assertIn('service: queue-monitor', chunks[0]['content'])
+        self.assertNotIn('{"ts"', chunks[0]['content'])
+
+    def test_nested_object_flattened_with_dot_notation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(tmp, 'inc.jsonl',
+                '{"event": "incident", "cause": {"category": "config-drift", "detail": "threshold diverged between stage and prod"}, "impact": {"users": 47, "duration_min": 8}}\n'
+            )
+            chunks = builtin.parse_jsonl_records(f, 'inc', {}, Path(tmp))
+        self.assertEqual(len(chunks), 1)
+        c = chunks[0]['content']
+        self.assertIn('cause.category: config-drift', c)
+        self.assertIn('cause.detail: threshold diverged', c)
+        self.assertIn('impact.users: 47', c)
+        self.assertIn('impact.duration_min: 8', c)
+
+    def test_list_values_indexed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(tmp, 'tags.jsonl',
+                '{"summary": "Decision record with multiple alternatives rejected for cause", "alternatives_rejected": ["Wise-first", "Round-robin", "Manual routing"]}\n'
+            )
+            chunks = builtin.parse_jsonl_records(f, 'adr', {}, Path(tmp))
+        c = chunks[0]['content']
+        self.assertIn('alternatives_rejected[0]: Wise-first', c)
+        self.assertIn('alternatives_rejected[1]: Round-robin', c)
+        self.assertIn('alternatives_rejected[2]: Manual routing', c)
+
+    def test_typed_metadata_severity_wins_over_category(self):
+        # _JSONL_TYPE_KEYS order = (type, severity, category, ...). The first
+        # present key wins: severity beats category here.
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(tmp, 'find.jsonl',
+                '{"finding_id": "AUDIT-2026-Q2-017", "category": "tenant-isolation", "severity": "medium", "title": "Missing tenant_id predicate in query"}\n'
+            )
+            chunks = builtin.parse_jsonl_records(f, 'audit', {}, Path(tmp))
+        self.assertEqual(chunks[0]['type'], 'medium')
+        self.assertEqual(chunks[0]['title'], 'Missing tenant_id predicate in query')
+
+    def test_malformed_lines_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(tmp, 'bad.jsonl',
+                '{"valid": true, "summary": "First valid record with enough text to clear floor"}\n'
+                '{bad-json-here\n'
+                '\n'
+                '"just-a-string"\n'
+                '{"valid": true, "summary": "Third valid record with enough text to clear floor"}\n'
+            )
+            chunks = builtin.parse_jsonl_records(f, 's', {}, Path(tmp))
+        self.assertEqual(len(chunks), 2)
+        self.assertEqual(chunks[0]['title'], 'First valid record with enough text to clear floor')
+        self.assertEqual(chunks[1]['title'], 'Third valid record with enough text to clear floor')
+
+    def test_short_record_dropped(self):
+        # Rendered as "x: 1" (5 chars) — below the 30-char floor.
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(tmp, 's.jsonl', '{"x": 1}\n')
+            chunks = builtin.parse_jsonl_records(f, 's', {}, Path(tmp))
+        self.assertEqual(chunks, [])
+
+    def test_iso_timestamp_normalized_to_date(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(tmp, 't.jsonl',
+                '{"created_at": "2026-05-13T12:30:45.123Z", "summary": "Record with full ISO timestamp to be trimmed"}\n'
+            )
+            chunks = builtin.parse_jsonl_records(f, 's', {}, Path(tmp))
+        self.assertEqual(chunks[0]['date'], '2026-05-13')
+
+    def test_section_path_indexes_records(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(tmp, 'multi.jsonl',
+                '{"summary": "first record long enough for floor"}\n'
+                '{"summary": "second record long enough for floor"}\n'
+                '{"summary": "third record long enough for floor"}\n'
+            )
+            chunks = builtin.parse_jsonl_records(f, 's', {}, Path(tmp))
+        paths = [c['section_path'] for c in chunks]
+        self.assertEqual(paths, ['record_1', 'record_2', 'record_3'])
+
+
+class PlaintextBlocksTests(unittest.TestCase):
+    """parse_plaintext_blocks: fixed-size + overlap, filename metadata."""
+
+    def _write(self, tmp, name, content):
+        p = Path(tmp) / name
+        p.write_text(content, encoding='utf-8')
+        return p
+
+    def test_short_file_single_chunk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(tmp, 'notes.txt',
+                'A short note that survives the 30-char floor easily.\n'
+            )
+            chunks = builtin.parse_plaintext_blocks(f, 'notes', {}, Path(tmp))
+        self.assertEqual(len(chunks), 1)
+        # Single-block files carry no `block N/M` section_path suffix.
+        self.assertIsNone(chunks[0].get('section_path'))
+
+    def test_long_file_multiple_blocks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paragraph = 'This is a sentence repeated to fill out a paragraph. ' * 30
+            body = '\n\n'.join([paragraph] * 10)  # ~16K chars total
+            f = self._write(tmp, 'long.txt', body)
+            chunks = builtin.parse_plaintext_blocks(f, 'docs', {}, Path(tmp))
+        self.assertGreater(len(chunks), 1)
+        # Every multi-block chunk has a `block N/M` section_path.
+        for c in chunks:
+            self.assertIn('block ', c.get('section_path', ''))
+
+    def test_filename_date_extracted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(tmp, '2026-04-22-postmortem.txt',
+                'Postmortem notes that survive the chunk floor.\n'
+            )
+            chunks = builtin.parse_plaintext_blocks(f, 'postmortems', {}, Path(tmp))
+        self.assertEqual(chunks[0]['date'], '2026-04-22')
+
+    def test_title_from_stem_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(tmp, 'my-note.txt',
+                'A note that survives the chunk floor easily by a wide margin.\n'
+            )
+            chunks = builtin.parse_plaintext_blocks(f, 'notes', {}, Path(tmp))
+        self.assertEqual(chunks[0]['title'], 'my-note')
+
+    def test_title_disabled_via_option(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(tmp, 'my-note.txt',
+                'A note that survives the chunk floor easily by a wide margin.\n'
+            )
+            chunks = builtin.parse_plaintext_blocks(
+                f, 'notes', {'title_from_filename': False}, Path(tmp),
+            )
+        self.assertNotIn('title', chunks[0])
+
+    def test_empty_file_no_chunks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(tmp, 'empty.txt', '')
+            chunks = builtin.parse_plaintext_blocks(f, 'notes', {}, Path(tmp))
+        self.assertEqual(chunks, [])
+
+
+class ShapeDetectorExtensionTests(unittest.TestCase):
+    """detect_shape dispatches non-markdown shapes by file extension."""
+
+    def _detect(self, name, content=''):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / name
+            p.write_text(content, encoding='utf-8')
+            return auto.detect_shape(p, content)
+
+    def test_jsonl_extension(self):
+        self.assertEqual(self._detect('events.jsonl', '{}\n'), 'jsonl_records')
+
+    def test_ndjson_extension(self):
+        self.assertEqual(self._detect('stream.ndjson', '{}\n'), 'jsonl_records')
+
+    def test_txt_extension(self):
+        self.assertEqual(self._detect('notes.txt', 'some text'), 'plaintext_blocks')
+
+    def test_extension_wins_over_content_signals(self):
+        # A `.txt` file containing what LOOKS like markdown should still
+        # route to plaintext_blocks because the user's file extension is
+        # an authoritative shape signal — content-based detection is for
+        # `.md` files where the user has not declared a parser.
+        c = '## H2 Header\n\nBody text.\n'
+        self.assertEqual(self._detect('notes.txt', c), 'plaintext_blocks')
+
+
+class JsonlPlaintextDispatchTests(unittest.TestCase):
+    """parse_auto routes .jsonl / .ndjson / .txt to the matching parser.
+
+    Same parity-modulo-`parser_trace` contract as ParseAutoDispatchTests.
+    """
+
+    _strip_parser_trace = staticmethod(_strip_parser_trace)
+
+    def _write(self, tmp, name, content):
+        p = Path(tmp) / name
+        p.write_text(content, encoding='utf-8')
+        return p
+
+    def test_dispatch_to_jsonl_records(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(tmp, 'events.jsonl',
+                '{"date": "2026-04-22", "summary": "first record long enough for floor"}\n'
+                '{"date": "2026-04-23", "summary": "second record long enough for floor"}\n'
+            )
+            via_auto = auto.parse_auto(f, 'events', {}, Path(tmp))
+            direct = builtin.parse_jsonl_records(f, 'events', {}, Path(tmp))
+        self.assertEqual(self._strip_parser_trace(via_auto), direct)
+
+    def test_dispatch_to_plaintext_blocks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(tmp, 'note.txt',
+                'A plain-text note that survives the chunk floor easily.\n'
+            )
+            via_auto = auto.parse_auto(f, 'notes', {}, Path(tmp))
+            direct = builtin.parse_plaintext_blocks(f, 'notes', {}, Path(tmp))
+        self.assertEqual(self._strip_parser_trace(via_auto), direct)
+
+    def test_ndjson_routes_to_jsonl_records(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(tmp, 'stream.ndjson',
+                '{"summary": "valid record with enough text to clear the chunk floor"}\n'
+            )
+            via_auto = auto.parse_auto(f, 'stream', {}, Path(tmp))
+            direct = builtin.parse_jsonl_records(f, 'stream', {}, Path(tmp))
+        self.assertEqual(self._strip_parser_trace(via_auto), direct)
+
+
+if __name__ == '__main__':
+    unittest.main()

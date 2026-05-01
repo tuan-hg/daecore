@@ -1,0 +1,25 @@
+# daecore template: default
+#
+# Zero-config baseline — index every `*.md` under `docs/` with the
+# universal parser. Drop in any repo with a docs folder;
+# `daecore refresh && daecore search "..."` works. Customize by editing or
+# replacing this file.
+
+schema_version = 1
+
+[fusion]
+mode = "rrf"
+alpha = 0.6
+
+[[sources]]
+name = "docs"
+path = "docs"
+recursive = true
+glob = "*.md"
+parser = "auto"
+# `auto` detects shape per file and dispatches internally. Pin a named
+# parser (e.g. `markdown_section`, `bullet_lessons`) only when shape
+# detection misclassifies; defaults handle markdown / JSONL / plain text.
+
+[graph]
+enabled = false

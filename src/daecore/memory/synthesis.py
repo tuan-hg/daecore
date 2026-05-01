@@ -1,0 +1,126 @@
+"""Coactivation-driven memory synthesis."""
+from __future__ import annotations
+
+from datetime import datetime
+
+from daecore.memory.schema import MemoryEdgeType, MemoryEventType, MemoryState, MemoryTier, utc_now
+
+SYNTHESIS_ALLOWED_STATES = {MemoryState.ACTIVE, MemoryState.CANDIDATE}
+
+
+def synthesize_coactivations(
+    store,
+    *,
+    now: datetime | None = None,
+    threshold: int = 2,
+    apply: bool = False,
+) -> list:
+    now = now or utc_now()
+    groups = _edge_groups(store, threshold)
+    created = []
+    existing_links = {
+        tuple(sorted(r.linked_memory_ids))
+        for r in store.list_records(include_inactive=True)
+        if r.source == 'coactivation' and r.linked_memory_ids
+    }
+    for group, graph in groups.items():
+        if group in existing_links:
+            continue
+        records = [store.get(record_id) for record_id in group]
+        records = [
+            r for r in records
+            if r is not None and r.state in SYNTHESIS_ALLOWED_STATES
+        ]
+        if len(records) < 2:
+            continue
+        count = graph['coactivation_count']
+        content = (
+            'Repeatedly co-activated memory cluster. '
+            'Agents should consider these memories together:\n'
+            + '\n'.join(f'- {r.content}' for r in records)
+        )
+        if apply:
+            synthesized = store.remember(
+                content,
+                tier=MemoryTier.LONG,
+                state=MemoryState.CANDIDATE,
+                source='coactivation',
+                type='synthesis',
+                confidence=min(0.95, 0.55 + (0.10 * count)),
+                linked_memory_ids=list(group),
+                tags=['coactivation', 'synthesis'],
+                now=now,
+                metadata={'coactivation_count': count, 'edge_ids': graph['edge_ids']},
+            )
+            synthesized = store.activate(
+                synthesized.id,
+                MemoryEventType.SYNTHESIZED,
+                now=now,
+                reason='created from repeated coactivation',
+                coactivated_ids=list(group),
+            )
+            created.append(synthesized)
+        else:
+            created.append({
+                'linked_memory_ids': list(group),
+                'coactivation_count': count,
+                'edge_ids': graph['edge_ids'],
+                'content': content,
+            })
+    return created
+
+
+def _edge_groups(store, threshold: int) -> dict[tuple[str, ...], dict]:
+    edges = [
+        edge for edge in store.list_edges()
+        if edge.edge_type == MemoryEdgeType.COACTIVATED
+        and edge.activation_count >= threshold
+    ]
+    adjacency: dict[str, set[str]] = {}
+    edge_map: dict[tuple[str, str], str] = {}
+    for edge in edges:
+        left = store.get(edge.source_id)
+        right = store.get(edge.target_id)
+        if (
+            left is None
+            or right is None
+            or left.state not in SYNTHESIS_ALLOWED_STATES
+            or right.state not in SYNTHESIS_ALLOWED_STATES
+        ):
+            continue
+        adjacency.setdefault(edge.source_id, set()).add(edge.target_id)
+        adjacency.setdefault(edge.target_id, set()).add(edge.source_id)
+        edge_map[tuple(sorted([edge.source_id, edge.target_id]))] = edge.id
+
+    groups: dict[tuple[str, ...], dict] = {}
+    seen: set[str] = set()
+    for record_id in sorted(adjacency):
+        if record_id in seen:
+            continue
+        stack = [record_id]
+        component: set[str] = set()
+        while stack:
+            current = stack.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            component.add(current)
+            stack.extend(sorted(adjacency.get(current, set()) - seen))
+        if len(component) < 2:
+            continue
+        group = tuple(sorted(component))
+        edge_ids = sorted(
+            edge_id
+            for pair, edge_id in edge_map.items()
+            if pair[0] in component and pair[1] in component
+        )
+        counts = [
+            edge.activation_count
+            for edge in edges
+            if edge.id in edge_ids
+        ]
+        groups[group] = {
+            'edge_ids': edge_ids,
+            'coactivation_count': min(counts) if counts else threshold,
+        }
+    return groups

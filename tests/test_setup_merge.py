@@ -1,0 +1,539 @@
+"""Unit coverage for the four merge engines under `daecore.setup.merge`.
+
+Every engine is tested across the six action paths documented in
+`docs/daecore/setup-architecture.md` § 5: CREATE, MERGE_SECTION /
+MERGE_KEYS, NOOP, STALE_UPGRADE, CUSTOMIZED.
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / 'src'
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from daecore.setup.merge import (  # noqa: E402
+    JsonPatchEngine,
+    MarkdownSectionEngine,
+    MdcEngine,
+    MergeAction,
+    SetupError,
+    TomlBlockEngine,
+    WholeFileSentinelEngine,
+)
+
+
+MD_TEMPLATE = (
+    '<!-- daecore-setup:begin section=daecore-memory-layer -->\n'
+    '## Daecore\nintent table\n'
+    '<!-- daecore-setup:end section=daecore-memory-layer -->\n'
+)
+
+
+class MarkdownSectionTests:
+    """Section-marker upsert preserves surrounding prose and detects edits."""
+
+    def test_create_when_file_absent(self):
+        plan = MarkdownSectionEngine().plan(
+            None, MD_TEMPLATE, '1.0.0', template_hash='aa11bb22'
+        )
+        assert plan.action == MergeAction.CREATE
+        assert '## Daecore' in plan.payload
+
+    def test_merge_section_preserves_existing_prose(self):
+        existing = '# Project\n\nSurrounding text.\n'
+        plan = MarkdownSectionEngine().plan(
+            existing, MD_TEMPLATE, '1.0.0', template_hash='aa11bb22'
+        )
+        assert plan.action == MergeAction.MERGE_SECTION
+        assert '# Project' in plan.payload
+        assert 'Surrounding text.' in plan.payload
+
+    def test_noop_after_install(self, tmp_path):
+        eng = MarkdownSectionEngine()
+        plan = eng.plan(None, MD_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        target = tmp_path / 'AGENTS.md'
+        eng.apply(target, plan)
+        plan2 = eng.plan(target.read_text(encoding='utf-8'),
+                         MD_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        assert plan2.action == MergeAction.NOOP
+
+    def test_customized_detection_on_section_edit(self, tmp_path):
+        eng = MarkdownSectionEngine()
+        plan = eng.plan(None, MD_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        target = tmp_path / 'AGENTS.md'
+        eng.apply(target, plan)
+        edited = target.read_text(encoding='utf-8').replace('intent table', 'USER EDIT')
+        plan2 = eng.plan(edited, MD_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        assert plan2.action == MergeAction.CUSTOMIZED
+
+    def test_stale_upgrade_on_new_template_hash(self, tmp_path):
+        eng = MarkdownSectionEngine()
+        plan = eng.plan(None, MD_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        target = tmp_path / 'AGENTS.md'
+        eng.apply(target, plan)
+        plan2 = eng.plan(target.read_text(encoding='utf-8'),
+                         MD_TEMPLATE, '1.0.1', template_hash='NEWHASH1')
+        assert plan2.action == MergeAction.STALE_UPGRADE
+
+
+JSON_PATCH = json.dumps({
+    'patches': [
+        {
+            'op': 'upsert-by-sentinel',
+            'path': '/hooks/SessionStart',
+            'sentinel': 's@1',
+            'value': {
+                '_daecore_owned': 's@1',
+                'matcher': '*',
+                'hooks': [{'type': 'command', 'command': 'node x.js'}],
+            },
+        }
+    ]
+})
+
+
+class JsonPatchTests:
+    """Sentinel-aware patches upsert without disturbing adjacent user keys."""
+
+    def test_create_when_settings_absent(self):
+        plan = JsonPatchEngine().plan(None, JSON_PATCH, '1.0.0', template_hash='aa11bb22')
+        assert plan.action == MergeAction.CREATE
+        assert '"s@1"' in plan.payload
+
+    def test_merge_preserves_user_keys(self):
+        existing = json.dumps({'permissions': {'allow': ['*']}}, indent=2)
+        plan = JsonPatchEngine().plan(existing, JSON_PATCH, '1.0.0', template_hash='aa11bb22')
+        assert plan.action == MergeAction.MERGE_KEYS
+        assert 'permissions' in plan.payload
+        assert 's@1' in plan.payload
+
+    def test_noop_round_trip(self, tmp_path):
+        eng = JsonPatchEngine()
+        plan = eng.plan(None, JSON_PATCH, '1.0.0', template_hash='aa11bb22')
+        target = tmp_path / 'settings.json'
+        eng.apply(target, plan)
+        plan2 = eng.plan(target.read_text(encoding='utf-8'),
+                         JSON_PATCH, '1.0.0', template_hash='aa11bb22')
+        assert plan2.action == MergeAction.NOOP
+
+    def test_customized_on_owned_edit(self, tmp_path):
+        eng = JsonPatchEngine()
+        plan = eng.plan(None, JSON_PATCH, '1.0.0', template_hash='aa11bb22')
+        target = tmp_path / 'settings.json'
+        eng.apply(target, plan)
+        doc = json.loads(target.read_text(encoding='utf-8'))
+        doc['hooks']['SessionStart'][0]['hooks'][0]['command'] = 'node EDITED.js'
+        edited = json.dumps(doc, indent=2)
+        plan2 = eng.plan(edited, JSON_PATCH, '1.0.0', template_hash='aa11bb22')
+        assert plan2.action == MergeAction.CUSTOMIZED
+
+    def test_stale_on_template_hash_change(self, tmp_path):
+        eng = JsonPatchEngine()
+        plan = eng.plan(None, JSON_PATCH, '1.0.0', template_hash='aa11bb22')
+        target = tmp_path / 'settings.json'
+        eng.apply(target, plan)
+        plan2 = eng.plan(target.read_text(encoding='utf-8'),
+                         JSON_PATCH, '1.0.1', template_hash='NEWHASH1')
+        assert plan2.action == MergeAction.STALE_UPGRADE
+
+
+MCP_KEY_PATCH = json.dumps({
+    'patches': [
+        {
+            'op': 'upsert-by-key',
+            'path': '/mcpServers/daecore',
+            'sentinel': 'claude.mcp.daecore@1',
+            'value': {
+                '_daecore_owned': 'claude.mcp.daecore@1',
+                'command': 'daecore-mcp',
+                'args': [],
+            },
+        }
+    ]
+})
+
+
+class JsonPatchKeyOpsTests:
+    """Object-key upsert/remove for paths like `/mcpServers/daecore`.
+
+    Companion to the array-upsert tests above; closes the D6 packaging
+    gap (Claude MCP server registration) that lived outside the existing
+    array-only patch surface.
+    """
+
+    def test_upsert_by_key_creates_when_mcp_json_absent(self):
+        plan = JsonPatchEngine().plan(None, MCP_KEY_PATCH, '1.0.0', template_hash='aa11bb22')
+        assert plan.action == MergeAction.CREATE
+        doc = json.loads(plan.payload)
+        assert doc['mcpServers']['daecore']['command'] == 'daecore-mcp'
+        assert doc['mcpServers']['daecore']['_daecore_owned'] == 'claude.mcp.daecore@1'
+
+    def test_upsert_by_key_preserves_sibling_mcp_servers(self):
+        existing = json.dumps({
+            'mcpServers': {
+                'brave-search': {'command': 'cmd', 'args': ['/c', 'npx', 'brave']},
+            },
+        }, indent=2)
+        plan = JsonPatchEngine().plan(existing, MCP_KEY_PATCH, '1.0.0', template_hash='aa11bb22')
+        assert plan.action == MergeAction.MERGE_KEYS
+        doc = json.loads(plan.payload)
+        # Sibling intact.
+        assert doc['mcpServers']['brave-search']['command'] == 'cmd'
+        # Daecore added.
+        assert doc['mcpServers']['daecore']['command'] == 'daecore-mcp'
+
+    def test_upsert_by_key_refuses_to_overwrite_foreign_sentinel(self):
+        """A peer entry with a different `_daecore_owned` sentinel is left alone."""
+        existing = json.dumps({
+            'mcpServers': {
+                'daecore': {
+                    '_daecore_owned': 'claude.mcp.daecore@OLDVERSION',
+                    'command': 'old-binary',
+                },
+            },
+        }, indent=2)
+        from daecore.setup.merge import SetupError as _SetupError
+        with pytest.raises(_SetupError, match='already owned'):
+            JsonPatchEngine().plan(
+                existing, MCP_KEY_PATCH, '1.0.0', template_hash='aa11bb22',
+            )
+
+    def test_remove_by_key_only_drops_owned_entry(self, tmp_path):
+        """`remove-by-key` must NOT touch a peer entry that lacks our sentinel."""
+        eng = JsonPatchEngine()
+        plan = eng.plan(None, MCP_KEY_PATCH, '1.0.0', template_hash='aa11bb22')
+        target = tmp_path / 'mcp.json'
+        eng.apply(target, plan)
+        # Now drop a user-authored peer alongside ours.
+        doc = json.loads(target.read_text(encoding='utf-8'))
+        doc['mcpServers']['user-tool'] = {'command': 'user', 'args': []}
+        target.write_text(json.dumps(doc, indent=2), encoding='utf-8')
+
+        # Apply a remove-by-key patch.
+        remove_patch = json.dumps({
+            'patches': [
+                {
+                    'op': 'remove-by-key',
+                    'path': '/mcpServers/daecore',
+                    'sentinel': 'claude.mcp.daecore@1',
+                }
+            ]
+        })
+        plan2 = eng.plan(target.read_text(encoding='utf-8'),
+                         remove_patch, '1.0.0', template_hash='aa11bb22')
+        eng.apply(target, plan2)
+        doc2 = json.loads(target.read_text(encoding='utf-8'))
+        # Daecore entry gone.
+        assert 'daecore' not in doc2['mcpServers']
+        # Peer entry survives.
+        assert doc2['mcpServers']['user-tool']['command'] == 'user'
+
+
+TOML_TEMPLATE = (
+    '# _daecore_owned: codex.mcp_servers.daecore@1\n'
+    '[mcp_servers.daecore]\n'
+    "command = 'py'\n"
+    "args = ['x.py']\n"
+)
+
+
+class TomlBlockTests:
+    """Sentinel-anchored block upsert; literal-string paths survive Windows."""
+
+    def test_create_when_config_absent(self):
+        plan = TomlBlockEngine().plan(None, TOML_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        assert plan.action == MergeAction.CREATE
+        assert '[mcp_servers.daecore]' in plan.payload
+
+    def test_merge_keys_with_unrelated_user_tables(self):
+        existing = "[mcp_servers.other]\ncommand = 'other'\n"
+        plan = TomlBlockEngine().plan(existing, TOML_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        assert plan.action == MergeAction.MERGE_KEYS
+        assert 'mcp_servers.other' in plan.payload
+        assert 'mcp_servers.daecore' in plan.payload
+
+    def test_noop_round_trip(self, tmp_path):
+        eng = TomlBlockEngine()
+        plan = eng.plan(None, TOML_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        target = tmp_path / 'config.toml'
+        eng.apply(target, plan)
+        plan2 = eng.plan(target.read_text(encoding='utf-8'),
+                         TOML_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        assert plan2.action == MergeAction.NOOP
+
+    def test_stale_on_template_hash_change(self, tmp_path):
+        eng = TomlBlockEngine()
+        plan = eng.plan(None, TOML_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        target = tmp_path / 'config.toml'
+        eng.apply(target, plan)
+        plan2 = eng.plan(target.read_text(encoding='utf-8'),
+                         TOML_TEMPLATE, '1.0.1', template_hash='NEWHASH1')
+        assert plan2.action == MergeAction.STALE_UPGRADE
+
+
+MDC_TEMPLATE = (
+    '---\n'
+    'description: Daecore\n'
+    'globs: ["**/*"]\n'
+    'alwaysApply: true\n'
+    '_daecore_owned: cursor.rules.memory-layer@1\n'
+    '_daecore_setup_version: "1.0.0"\n'
+    '---\n'
+    '\n'
+    '# Daecore\n'
+    '\n'
+    'Body.\n'
+)
+
+
+class MdcTests:
+    """Whole-file Cursor rule engine — owns by `_daecore_owned` frontmatter field."""
+
+    def test_create_when_rule_absent(self):
+        plan = MdcEngine().plan(None, MDC_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        assert plan.action == MergeAction.CREATE
+        assert '_daecore_owned: cursor.rules.memory-layer@1' in plan.payload
+
+    def test_refuses_to_overwrite_unowned_file(self, tmp_path):
+        eng = MdcEngine()
+        target = tmp_path / 'rule.mdc'
+        target.write_text(
+            '---\ndescription: user-authored\n---\n\nbody\n',
+            encoding='utf-8',
+        )
+        from daecore.setup.merge import SetupError
+        with pytest.raises(SetupError):
+            eng.plan(
+                target.read_text(encoding='utf-8'),
+                MDC_TEMPLATE,
+                '1.0.0',
+                template_hash='aa11bb22',
+            )
+
+    def test_noop_round_trip(self, tmp_path):
+        eng = MdcEngine()
+        plan = eng.plan(None, MDC_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        target = tmp_path / 'rule.mdc'
+        eng.apply(target, plan)
+        plan2 = eng.plan(target.read_text(encoding='utf-8'),
+                         MDC_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        assert plan2.action == MergeAction.NOOP
+
+    def test_customized_on_body_edit(self, tmp_path):
+        eng = MdcEngine()
+        plan = eng.plan(None, MDC_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        target = tmp_path / 'rule.mdc'
+        eng.apply(target, plan)
+        edited = target.read_text(encoding='utf-8').replace('Body.', 'USER EDIT')
+        plan2 = eng.plan(edited, MDC_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        assert plan2.action == MergeAction.CUSTOMIZED
+
+    def test_stale_on_template_hash_change(self, tmp_path):
+        eng = MdcEngine()
+        plan = eng.plan(None, MDC_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        target = tmp_path / 'rule.mdc'
+        eng.apply(target, plan)
+        plan2 = eng.plan(target.read_text(encoding='utf-8'),
+                         MDC_TEMPLATE, '1.0.1', template_hash='NEWHASH1')
+        assert plan2.action == MergeAction.STALE_UPGRADE
+
+
+JS_TEMPLATE = (
+    '#!/usr/bin/env node\n'
+    '// _daecore_owned: claude.hooks.stop-write-nudge@1\n'
+    "'use strict';\n"
+    'console.log("hello");\n'
+)
+
+
+class WholeFileSentinelJsTests:
+    """Whole-file engine for `.js` hook scripts — sentinel via `//` line comments.
+
+    Closes the JS-corruption path that `MarkdownSectionEngine.MERGE_SECTION`
+    would otherwise hit when a sentinel-missing file occupies the install
+    target (the failure that caused the 2026-05-14 adoption-ledger drift).
+    """
+
+    def test_create_when_file_absent(self):
+        eng = WholeFileSentinelEngine('.js')
+        plan = eng.plan(None, JS_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        assert plan.action == MergeAction.CREATE
+        assert '_daecore_owned: claude.hooks.stop-write-nudge@1' in plan.payload
+        assert plan.payload.startswith('#!/usr/bin/env node\n')
+        # Marker stamped on line 2 (after shebang).
+        lines = plan.payload.splitlines()
+        assert 'daecore-setup-template: v1.0.0 sha:aa11bb22' in lines[1]
+
+    def test_noop_round_trip(self, tmp_path):
+        eng = WholeFileSentinelEngine('.js')
+        plan = eng.plan(None, JS_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        target = tmp_path / 'stop-daecore-write-nudge.js'
+        eng.apply(target, plan)
+        plan2 = eng.plan(
+            target.read_text(encoding='utf-8'),
+            JS_TEMPLATE, '1.0.0', template_hash='aa11bb22',
+        )
+        assert plan2.action == MergeAction.NOOP
+        assert plan2.payload is None  # NOOP never writes
+
+    def test_stale_upgrade_on_template_hash_change(self, tmp_path):
+        eng = WholeFileSentinelEngine('.js')
+        plan = eng.plan(None, JS_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        target = tmp_path / 'stop-daecore-write-nudge.js'
+        eng.apply(target, plan)
+        plan2 = eng.plan(
+            target.read_text(encoding='utf-8'),
+            JS_TEMPLATE, '1.0.1', template_hash='NEWHASH1',
+        )
+        assert plan2.action == MergeAction.STALE_UPGRADE
+        assert plan2.payload is not None
+        assert 'daecore-setup-template: v1.0.1 sha:NEWHASH1' in plan2.payload
+
+    def test_customized_on_body_edit(self, tmp_path):
+        eng = WholeFileSentinelEngine('.js')
+        plan = eng.plan(None, JS_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        target = tmp_path / 'stop-daecore-write-nudge.js'
+        eng.apply(target, plan)
+        edited = target.read_text(encoding='utf-8').replace(
+            "'use strict';\n", "'use strict';\n// USER EDIT INJECTED\n",
+        )
+        plan2 = eng.plan(edited, JS_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        assert plan2.action == MergeAction.CUSTOMIZED
+        # CUSTOMIZED carries payload (the new rendered template) so the CLI can
+        # offer a 3-way merge; but `is_writable` is False on CUSTOMIZED so the
+        # engine refuses to auto-apply.
+        assert plan2.payload is not None
+        assert plan2.is_writable is False
+
+    def test_orphan_file_no_marker_refuses_overwrite(self, tmp_path):
+        """The load-bearing test: pre-marker installs must NOT be auto-overwritten.
+
+        This closes the 2026-05-14 adoption-ledger silent-fail class:
+        sentinel-missing `.js` files at the install target path would
+        otherwise be corrupted by `MarkdownSectionEngine.MERGE_SECTION`
+        appending HTML markers into JS syntax.
+        """
+        eng = WholeFileSentinelEngine('.js')
+        existing = (
+            '#!/usr/bin/env node\n'
+            "'use strict';\n"
+            'console.log("pre-daecore hand-rolled hook");\n'
+        )
+        plan = eng.plan(existing, JS_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        assert plan.action == MergeAction.ORPHAN_FILE_NO_MARKER
+        assert plan.payload is None
+        assert plan.is_writable is False
+        # Apply must be a no-op even if called.
+        target = tmp_path / 'stop-daecore-write-nudge.js'
+        target.write_text(existing, encoding='utf-8')
+        eng.apply(target, plan)
+        assert target.read_text(encoding='utf-8') == existing  # untouched
+
+    def test_unsupported_suffix_raises_on_construction(self):
+        with pytest.raises(SetupError):
+            WholeFileSentinelEngine('.xyz')
+
+    def test_python_suffix_uses_hash_comment_style(self):
+        """Cross-suffix smoke test: `.py` files get `#` markers, not `//`."""
+        py_template = (
+            '# _daecore_owned: claude.hooks.lib.helper@1\n'
+            'def hello():\n'
+            '    return "hi"\n'
+        )
+        eng = WholeFileSentinelEngine('.py')
+        plan = eng.plan(None, py_template, '1.0.0', template_hash='aa11bb22')
+        assert plan.action == MergeAction.CREATE
+        assert '# daecore-setup-template: v1.0.0 sha:aa11bb22' in plan.payload
+        # And the `//` form must NOT appear in a `.py` file.
+        assert '// daecore-setup-template' not in plan.payload
+
+
+class EngineRemoveTests:
+    """Symmetric remove() paths used by `daecore uninstall` (Phase 2a step 4)."""
+
+    def test_markdown_remove_strips_section_and_marker(self, tmp_path):
+        eng = MarkdownSectionEngine()
+        plan = eng.plan(
+            '# Project\n\nUser content above.\n',
+            MD_TEMPLATE, '1.0.0', template_hash='aa11bb22',
+        )
+        # MERGE_SECTION attaches the Daecore block after existing prose.
+        new_text = plan.payload
+        assert '<!-- daecore-setup:begin' in new_text
+        assert '# Project' in new_text
+        # Now remove the block — surrounding prose must survive untouched.
+        stripped, removed = eng.remove(new_text)
+        assert removed is True
+        assert '<!-- daecore-setup:begin' not in stripped
+        assert '<!-- daecore-setup-template:' not in stripped
+        assert '# Project' in stripped
+        assert 'User content above.' in stripped
+
+    def test_markdown_remove_is_idempotent_when_absent(self):
+        eng = MarkdownSectionEngine()
+        text = '# Project\n\nNothing daecore here.\n'
+        stripped, removed = eng.remove(text)
+        assert removed is False
+        assert stripped == text
+
+    def test_toml_remove_strips_only_named_sentinels(self, tmp_path):
+        """Other Daecore blocks AND non-Daecore tables must survive uninstall."""
+        eng = TomlBlockEngine()
+        # Install two Daecore-owned blocks plus a sibling user table.
+        two_block_template = (
+            '# _daecore_owned: codex.mcp_servers.daecore@1\n'
+            '[mcp_servers.daecore]\n'
+            "command = 'py'\n"
+            '\n'
+            '# _daecore_owned: codex.lifecycle.daecore@1\n'
+            '[lifecycle.daecore]\n'
+            'enabled = true\n'
+        )
+        existing = "[mcp_servers.user_tool]\ncommand = 'user'\n"
+        plan = eng.plan(existing, two_block_template, '1.0.0', template_hash='aa11bb22')
+        installed_text = plan.payload
+        assert 'mcp_servers.daecore' in installed_text
+        assert 'lifecycle.daecore' in installed_text
+        assert 'mcp_servers.user_tool' in installed_text
+
+        stripped, removed = eng.remove(
+            installed_text,
+            sentinels=['codex.mcp_servers.daecore@1'],
+        )
+        assert removed is True
+        assert 'mcp_servers.daecore' not in stripped
+        assert 'lifecycle.daecore' in stripped
+        # User table survives.
+        assert 'mcp_servers.user_tool' in stripped
+        # Template marker line survives because lifecycle block still owned.
+        assert 'daecore-setup-template:' in stripped
+
+    def test_toml_remove_drops_template_marker_when_last_block_gone(self):
+        eng = TomlBlockEngine()
+        plan = eng.plan(None, TOML_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        installed = plan.payload
+        stripped, removed = eng.remove(
+            installed,
+            sentinels=['codex.mcp_servers.daecore@1'],
+        )
+        assert removed is True
+        # No Daecore blocks left → template marker is meaningless and should
+        # be stripped too.
+        assert 'daecore-setup-template:' not in stripped
+
+    def test_toml_remove_idempotent_when_sentinel_absent(self):
+        eng = TomlBlockEngine()
+        plan = eng.plan(None, TOML_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        installed = plan.payload
+        stripped, removed = eng.remove(
+            installed,
+            sentinels=['codex.no.such.sentinel@1'],
+        )
+        assert removed is False
+        assert stripped == installed

@@ -1,0 +1,49 @@
+# daecore template: ml-research
+#
+# Targets an ML research workspace: experiment logs, paper notes, model
+# cards. Pairs with a free-form `EXPERIMENT_LOG.md` for chronological
+# learnings and structured `experiments/*.md` write-ups. `parser = "auto"`
+# detects those shapes at index time.
+#
+# Expected layout:
+#   experiments/<run>/notes.md   - per-run write-up
+#   papers/*.md                  - paper notes / annotations
+#   models/<name>.md             - model cards
+#   EXPERIMENT_LOG.md            - bullet list of dated learnings
+
+schema_version = 1
+
+[fusion]
+mode = "rrf"
+alpha = 0.6
+
+[[sources]]
+name = "experiments"
+path = "experiments"
+recursive = true
+glob = "*.md"
+parser = "auto"
+
+[[sources]]
+name = "papers"
+path = "papers"
+recursive = true
+glob = "*.md"
+parser = "auto"
+
+[[sources]]
+name = "model_cards"
+path = "models"
+recursive = true
+glob = "*.md"
+parser = "auto"
+
+[[sources]]
+name = "lessons"
+path = "EXPERIMENT_LOG.md"
+parser = "auto"
+[sources.parser_options]
+labels = ["LEARNING", "INSIGHT", "FAILED_HYPOTHESIS"]
+
+[graph]
+enabled = false

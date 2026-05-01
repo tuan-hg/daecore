@@ -1,0 +1,551 @@
+"""MCP launcher for a Daecore source checkout.
+
+MCP configs call this script through any suitable Python executable
+instead of depending on a generated virtualenv console script.
+
+Path resolution supports two layouts:
+  - canonical: `<repo>/tools/daecore/scripts/daecore_mcp_launcher.py`,
+    `daecore.toml` at `<repo>/daecore.toml` (one level above `tools/`)
+  - standalone public clone: `<repo>/scripts/daecore_mcp_launcher.py`,
+    `daecore.toml` at `<repo>/daecore.toml` (one level above `scripts/`)
+
+Strategy: anchor DAECORE_ROOT on the directory that contains the
+`src/daecore/` package. Walk upward from DAECORE_ROOT to find `daecore.toml`;
+first hit wins. The package import path and chdir target both follow
+from DAECORE_ROOT, so the launcher works regardless of checkout depth.
+
+Daemon-or-stdio routing
+-----------------------
+
+  auto (default)    — Probe for a Daecore HTTP daemon on the configured
+                      address. If alive, run as a stdio↔HTTP proxy
+                      forwarding MCP JSON-RPC. If absent, detach-spawn
+                      `daecore serve`, wait for it to bind, then proxy.
+                      The daemon stays alive across client spawns and
+                      self-shuts after idle, so per-spawn cold-start
+                      (ONNX load + BM25 hydration) collapses from
+                      minutes to a TCP handshake.
+  off               — Skip daemon entirely; run `run_stdio()` in this
+                      process. Identical to the pre-daemon behaviour
+                      and the right choice when a debugger needs the
+                      server in the same process.
+  force             — Assume daemon is up; proxy directly. Fail if not.
+                      Use when a system service supervises the daemon
+                      and silent respawns would mask the supervision
+                      problem.
+
+Env contract:
+
+  DAECORE_DAEMON_MODE        auto | off | force   (default: auto)
+  DAECORE_DAEMON_URL         override daemon URL (default: from pidfile)
+  DAECORE_DAEMON_PORT        port hint when no pidfile yet (default: 7424)
+  DAECORE_SPAWN_TIMEOUT      seconds to wait for spawn (default: 30)
+  DAECORE_HOME               override pidfile dir (default: ~/.daecore)
+"""
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+
+def _find_daecore_root(script: Path) -> Path:
+    """Find the nearest parent containing `src/daecore/`."""
+    for parent in script.resolve().parents:
+        if (parent / "src" / "daecore").is_dir():
+            return parent
+    raise SystemExit(
+        f"daecore_mcp_launcher: cannot locate `src/daecore/` upward from "
+        f"{script}; is this script being run from a Daecore checkout?"
+    )
+
+
+def _find_config(daecore_root: Path) -> Path | None:
+    """Locate `daecore.toml`. Resolution order:
+
+    1. Explicit `DAECORE_CONFIG` env var (operator override).
+    2. cwd parents (operator's workspace — works for pipx-installed launchers
+       called from a workspace dir).
+    3. DAECORE_ROOT parents (source-checkout layout).
+    """
+    explicit = os.environ.get("DAECORE_CONFIG")
+    if explicit:
+        path = Path(explicit).expanduser()
+        if path.is_file():
+            return path
+    cwd = Path.cwd().resolve()
+    for parent in (cwd, *cwd.parents):
+        candidate = parent / "daecore.toml"
+        if candidate.is_file():
+            return candidate
+    for parent in (daecore_root, *daecore_root.parents):
+        candidate = parent / "daecore.toml"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+DAECORE_ROOT = _find_daecore_root(Path(__file__))
+SRC_ROOT = DAECORE_ROOT / "src"
+sys.path.insert(0, str(SRC_ROOT))
+
+config = _find_config(DAECORE_ROOT)
+if config is not None:
+    os.environ.setdefault("DAECORE_CONFIG", str(config))
+    os.chdir(config.parent)
+else:
+    os.chdir(DAECORE_ROOT)
+
+
+def _daecore_home() -> Path:
+    home = os.environ.get("DAECORE_HOME")
+    return Path(home).expanduser() if home else Path.home() / ".daecore"
+
+
+def _pidfile_path() -> Path:
+    return _daecore_home() / "daemon.pid"
+
+
+def _spawn_lock_path() -> Path:
+    return _daecore_home() / "spawn.lock"
+
+
+def _read_pidfile() -> dict | None:
+    """Return parsed pidfile or None if absent / corrupt.
+
+    Tolerates a partial / mid-write file because the daemon uses
+    write-then-rename for atomicity; a launcher started mid-write on
+    a slow filesystem could still race the rename window.
+    """
+    try:
+        return json.loads(_pidfile_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _resolve_daemon_url() -> tuple[str, str, int, bool]:
+    """Return `(url, host, port)` for the daemon to probe / proxy.
+
+    Order: env override → pidfile → defaults. Fallback matters when
+    no daemon is running yet — the launcher needs a target for the
+    spawn it's about to start, and the daemon's default port has to
+    match where the launcher will probe. The final boolean marks an
+    explicit URL override, which is trusted as an operator decision.
+    """
+    explicit_url = os.environ.get("DAECORE_DAEMON_URL")
+    if explicit_url:
+        host, port = _parse_host_port(explicit_url)
+        return explicit_url, host, port, True
+
+    pidfile = _read_pidfile()
+    if pidfile and "host" in pidfile and "port" in pidfile:
+        host = str(pidfile["host"])
+        port = int(pidfile["port"])
+        return f"http://{host}:{port}/mcp", host, port, False
+
+    host = "127.0.0.1"
+    port = int(os.environ.get("DAECORE_DAEMON_PORT", "7424"))
+    return f"http://{host}:{port}/mcp", host, port, False
+
+
+def _parse_host_port(url: str) -> tuple[str, int]:
+    """Extract `(host, port)` from a `http://host:port/...` URL."""
+    from urllib.parse import urlparse
+    parsed = urlparse(url)
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port or 7424
+    return host, port
+
+
+def _tcp_alive(host: str, port: int, timeout: float = 2.0) -> bool:
+    """TCP-probe the daemon bind. Cheaper than an MCP handshake."""
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _paths_match(left: str | Path, right: str | Path) -> bool:
+    """Compare paths robustly across symlinks and missing files."""
+    try:
+        return Path(left).expanduser().resolve() == Path(right).expanduser().resolve()
+    except OSError:
+        return Path(left).expanduser() == Path(right).expanduser()
+
+
+def _same_python_environment(executable: str) -> bool:
+    """Return true when a daemon Python belongs to this launcher environment."""
+    daemon_python = Path(executable)
+    launcher_python = Path(sys.executable)
+    if _paths_match(daemon_python, launcher_python):
+        return True
+    if os.name == "nt":
+        python_bins = {"python.exe", "pythonw.exe"}
+        if daemon_python.name.lower() in python_bins and launcher_python.name.lower() in python_bins:
+            return _paths_match(daemon_python.parent, launcher_python.parent)
+    return False
+
+
+def _windows_process_handle(pid: int):
+    """Best-effort Windows process handle for liveness/executable checks."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+    except ImportError:
+        return None
+    process_query_limited_information = 0x1000
+    handle = ctypes.windll.kernel32.OpenProcess(
+        process_query_limited_information,
+        False,
+        pid,
+    )
+    return handle or None
+
+
+def _close_windows_handle(handle) -> None:
+    if os.name == "nt" and handle:
+        import ctypes
+        ctypes.windll.kernel32.CloseHandle(handle)
+
+
+def _process_alive(pid: int) -> bool:
+    """Return true when `pid` is currently alive without killing it."""
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        handle = _windows_process_handle(pid)
+        if not handle:
+            return False
+        _close_windows_handle(handle)
+        return True
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _process_executable(pid: int) -> str | None:
+    """Best-effort executable path lookup for the daemon process."""
+    if os.name == "nt":
+        handle = _windows_process_handle(pid)
+        if not handle:
+            return None
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            size = wintypes.DWORD(32768)
+            buffer = ctypes.create_unicode_buffer(size.value)
+            ok = ctypes.windll.kernel32.QueryFullProcessImageNameW(
+                handle,
+                0,
+                buffer,
+                ctypes.byref(size),
+            )
+            return buffer.value if ok else None
+        finally:
+            _close_windows_handle(handle)
+
+    proc_exe = Path("/proc") / str(pid) / "exe"
+    try:
+        return os.readlink(proc_exe)
+    except OSError:
+        return None
+
+
+def _pidfile_claims_daemon(host: str, port: int) -> bool:
+    """Verify that the pidfile describes the daemon bound on `host:port`."""
+    pidfile = _read_pidfile()
+    if not pidfile:
+        return False
+    try:
+        pid = int(pidfile["pid"])
+        claimed_port = int(pidfile["port"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    if str(pidfile.get("host")) != host or claimed_port != port:
+        return False
+    if not _process_alive(pid):
+        return False
+
+    executable = pidfile.get("python_executable") or _process_executable(pid)
+    if executable and not _same_python_environment(str(executable)):
+        return False
+
+    claimed_config = pidfile.get("config")
+    expected_config = os.environ.get("DAECORE_CONFIG")
+    if expected_config:
+        if not claimed_config or not _paths_match(str(claimed_config), expected_config):
+            return False
+    return True
+
+
+def _daemon_python_executable() -> str:
+    """Use pythonw.exe for detached Windows daemons when available."""
+    launcher_python = Path(sys.executable)
+    if os.name == "nt" and launcher_python.name.lower() == "python.exe":
+        pythonw = launcher_python.with_name("pythonw.exe")
+        if pythonw.is_file():
+            return str(pythonw)
+    return sys.executable
+
+
+def _daemon_alive_and_trusted(host: str, port: int, *, explicit_url: bool) -> bool:
+    """TCP liveness plus ownership checks for auto/force daemon routing."""
+    if not _tcp_alive(host, port):
+        return False
+    return explicit_url or _pidfile_claims_daemon(host, port)
+
+
+def _wait_for_daemon(host: str, port: int, timeout_sec: float) -> bool:
+    """Poll the TCP bind every 250ms until alive or timeout."""
+    deadline = time.monotonic() + timeout_sec
+    while time.monotonic() < deadline:
+        if _tcp_alive(host, port, timeout=1.0):
+            return True
+        time.sleep(0.25)
+    return False
+
+
+def _spawn_daemon_detached(host: str, port: int) -> None:
+    """Spawn `daecore serve` as a detached background process.
+
+    Stdio handles are redirected to DEVNULL so the daemon never
+    inherits the stdio MCP transport this launcher is about to use.
+    Windows uses DETACHED_PROCESS + CREATE_NEW_PROCESS_GROUP so the
+    daemon survives the launcher's exit and Ctrl+C doesn't propagate;
+    POSIX uses `start_new_session` for the same effect. The launcher's
+    full env is forwarded so DAECORE_CONFIG / DAECORE_LORA_* / PYTHONPATH
+    propagate — otherwise a custom-pathed launcher would spawn a
+    daemon reading stale defaults.
+    """
+    cmd = [
+        _daemon_python_executable(), "-m", "daecore.cli", "serve",
+        "--host", host,
+        "--port", str(port),
+    ]
+
+    kwargs: dict = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+        "cwd": os.getcwd(),
+        "env": os.environ.copy(),
+    }
+
+    if os.name == "nt":
+        kwargs["creationflags"] = (
+            subprocess.DETACHED_PROCESS  # type: ignore[attr-defined]
+            | subprocess.CREATE_NEW_PROCESS_GROUP
+        )
+    else:
+        kwargs["start_new_session"] = True
+
+    subprocess.Popen(cmd, **kwargs)
+
+
+def _acquire_spawn_lock(timeout_sec: float = 5.0) -> "int | None":
+    """Best-effort file lock so concurrent launchers don't double-spawn.
+
+    Two launchers booting in parallel both probe → both miss → both
+    spawn → second one fails to bind the port → daemon exit code 2 →
+    second launcher proxies to first daemon. The lock collapses that
+    race so only one launcher attempts the spawn. Stale-lock guard
+    drops a lockfile older than 60s — the previous holder crashed
+    without releasing.
+    """
+    lockfile = _spawn_lock_path()
+    try:
+        lockfile.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        print(
+            f"daecore launcher: cannot create spawn lock directory "
+            f"{lockfile.parent} ({exc.__class__.__name__}: {exc}).",
+            file=sys.stderr,
+        )
+        return None
+    deadline = time.monotonic() + timeout_sec
+    while time.monotonic() < deadline:
+        try:
+            fd = os.open(str(lockfile), os.O_CREAT | os.O_EXCL | os.O_RDWR)
+            return fd
+        except FileExistsError:
+            try:
+                age = time.time() - lockfile.stat().st_mtime
+                if age > 60:
+                    lockfile.unlink(missing_ok=True)
+                    continue
+            except OSError:
+                pass
+            time.sleep(0.1)
+        except OSError as exc:
+            print(
+                f"daecore launcher: cannot acquire spawn lock {lockfile} "
+                f"({exc.__class__.__name__}: {exc}).",
+                file=sys.stderr,
+            )
+            return None
+    return None
+
+
+def _release_spawn_lock(fd: int) -> None:
+    """Close + unlink the spawn lock. Pair with `_acquire_spawn_lock`."""
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+    try:
+        _spawn_lock_path().unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _run_in_process_stdio() -> None:
+    """Fallback: serve MCP in-process over stdio. Pre-daemon behaviour."""
+    from daecore.server import run_stdio
+    run_stdio()
+
+
+async def _run_proxy(url: str) -> None:
+    """Bridge stdio MCP ↔ HTTP MCP for the lifetime of one client connection.
+
+    The launcher becomes a pass-through: every JSON-RPC frame on
+    stdin is forwarded to the daemon over HTTP; every frame returned
+    by the daemon is written to stdout. MCP session affinity is
+    preserved by `streamablehttp_client` — each connection gets its
+    own session id from the daemon.
+    """
+    import anyio
+    from mcp.client.streamable_http import streamablehttp_client
+    from mcp.server.stdio import stdio_server
+
+    async with streamablehttp_client(url) as (up_read, up_write, _get_session_id):
+        async with stdio_server() as (down_read, down_write):
+            async with anyio.create_task_group() as tg:
+                async def _server_to_downstream():
+                    async for msg in up_read:
+                        if isinstance(msg, Exception):
+                            break
+                        await down_write.send(msg)
+
+                async def _downstream_to_server():
+                    async for msg in down_read:
+                        await up_write.send(msg)
+
+                tg.start_soon(_server_to_downstream)
+                tg.start_soon(_downstream_to_server)
+
+
+def _route_and_run() -> None:
+    """Dispatch by `DAECORE_DAEMON_MODE`. The single decision point.
+
+    Falls back to in-process stdio whenever the daemon path can't be
+    completed cleanly — better to degrade slow-but-working than fail
+    a session over an auto-start hiccup.
+    """
+    mode = os.environ.get("DAECORE_DAEMON_MODE", "auto").lower()
+    if mode == "off":
+        _run_in_process_stdio()
+        return
+
+    url, host, port, explicit_url = _resolve_daemon_url()
+
+    if _tcp_alive(host, port):
+        if explicit_url or _pidfile_claims_daemon(host, port):
+            _proxy_or_fallback(url)
+            return
+        if mode == "force":
+            print(
+                f"daecore launcher: daemon at {host}:{port} is alive but does not "
+                f"match the current launcher environment; refusing to proxy.",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        print(
+            f"daecore launcher: daemon at {host}:{port} is alive but does not "
+            f"match the current launcher environment; falling back to in-process stdio.",
+            file=sys.stderr,
+        )
+        _run_in_process_stdio()
+        return
+
+    if mode == "force":
+        print(
+            f"daecore launcher: DAECORE_DAEMON_MODE=force but no daemon at {host}:{port}; "
+            f"refusing to fall back to in-process stdio.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
+    lock_fd = _acquire_spawn_lock(timeout_sec=5.0)
+    if lock_fd is None:
+        print(
+            "daecore launcher: spawn lock unavailable; falling back to in-process stdio.",
+            file=sys.stderr,
+        )
+        _run_in_process_stdio()
+        return
+    try:
+        if not _tcp_alive(host, port):
+            _spawn_daemon_detached(host, port)
+            timeout = float(os.environ.get("DAECORE_SPAWN_TIMEOUT", "30"))
+            if not _wait_for_daemon(host, port, timeout_sec=timeout):
+                print(
+                    f"daecore launcher: daemon failed to bind {host}:{port} within "
+                    f"{timeout:.0f}s — falling back to in-process stdio.",
+                    file=sys.stderr,
+                )
+                _run_in_process_stdio()
+                return
+            if not _daemon_alive_and_trusted(host, port, explicit_url=explicit_url):
+                print(
+                    f"daecore launcher: daemon bound {host}:{port} but ownership "
+                    f"verification failed; falling back to in-process stdio.",
+                    file=sys.stderr,
+                )
+                _run_in_process_stdio()
+                return
+    finally:
+        if lock_fd is not None:
+            _release_spawn_lock(lock_fd)
+
+    _proxy_or_fallback(url)
+
+
+def _proxy_or_fallback(url: str) -> None:
+    """Run the stdio↔HTTP proxy; fall back to in-process on import / runtime fault.
+
+    ImportError typically means a stale `mcp` install — fall back so
+    a package skew doesn't kill the session.
+    """
+    try:
+        import anyio
+    except ImportError:
+        print(
+            "daecore launcher: `anyio` unavailable; falling back to in-process stdio.",
+            file=sys.stderr,
+        )
+        _run_in_process_stdio()
+        return
+
+    try:
+        anyio.run(_run_proxy, url)
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"daecore launcher: proxy to {url} failed ({exc.__class__.__name__}: {exc}); "
+            f"falling back to in-process stdio.",
+            file=sys.stderr,
+        )
+        _run_in_process_stdio()
+
+
+if __name__ == "__main__":
+    _route_and_run()

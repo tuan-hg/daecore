@@ -1,0 +1,164 @@
+"""Host detection — probe the filesystem for each adopter target.
+
+The detector never prompts and never writes; it only inspects the
+filesystem so the planner can decide which hosts to default-enable.
+"""
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+# AGENTS.md detection is case-insensitive AND singular/plural-aware.
+# Matches: AGENT.md, AGENTS.md, Agent.md, Agents.md, agent.md, agents.md.
+AGENTS_MD_RE = re.compile(r'^[Aa][Gg][Ee][Nn][Tt][Ss]?\.md$')
+
+
+@dataclass(frozen=True)
+class HostSignal:
+    """One host's detection result.
+
+    `detected` is the boolean default-enable signal. `notes` is surfaced
+    in the interactive TUI to explain *why* a host is on or off — e.g.
+    "Detected `.claude/` directory" or "No `.cursor/` rule directory".
+    """
+
+    host: str
+    detected: bool
+    project_paths: tuple[Path, ...] = ()
+    user_paths: tuple[Path, ...] = ()
+    notes: tuple[str, ...] = ()
+
+
+def detect_all(project_root: Path | None = None) -> dict[str, HostSignal]:
+    """Run every host probe and return a dict keyed by host id.
+
+    `project_root` defaults to CWD. User-home paths are derived from
+    `Path.home()` regardless of the project root.
+    """
+    root = (project_root or Path.cwd()).resolve()
+    home = Path.home()
+    return {
+        'agents_md': _detect_agents_md(root),
+        'claude': _detect_claude(root),
+        'codex': _detect_codex(home),
+        'cursor': _detect_cursor(root),
+        'copilot': _detect_copilot(root),
+    }
+
+
+def _detect_agents_md(root: Path) -> HostSignal:
+    """Find all AGENT(s).md variants in repo root, preferring plural when both exist."""
+    matches = sorted(
+        p for p in root.iterdir() if p.is_file() and AGENTS_MD_RE.match(p.name)
+    ) if root.exists() else []
+    if not matches:
+        return HostSignal(
+            host='agents_md',
+            detected=True,  # always default-enable; create AGENTS.md if absent
+            project_paths=(root / 'AGENTS.md',),
+            notes=('No AGENT(s).md present; will create AGENTS.md.',),
+        )
+    return HostSignal(
+        host='agents_md',
+        detected=True,
+        project_paths=tuple(matches),
+        notes=(f'Detected: {", ".join(m.name for m in matches)}',),
+    )
+
+
+def _detect_claude(root: Path) -> HostSignal:
+    """Claude Code is in scope when a `.claude/` directory exists at the project root."""
+    claude_dir = root / '.claude'
+    if claude_dir.is_dir():
+        return HostSignal(
+            host='claude',
+            detected=True,
+            project_paths=(claude_dir,),
+            notes=('Detected `.claude/` — 4 hooks + settings merge.',),
+        )
+    return HostSignal(
+        host='claude',
+        detected=False,
+        project_paths=(claude_dir,),
+        notes=('No `.claude/` directory at project root.',),
+    )
+
+
+def _detect_codex(home: Path) -> HostSignal:
+    """Codex CLI uses `~/.codex/config.toml`; absence still allows install (creates file)."""
+    codex_dir = home / '.codex'
+    config_path = codex_dir / 'config.toml'
+    override = os.environ.get('CODEX_HOME')
+    if override:
+        codex_dir = Path(override).expanduser()
+        config_path = codex_dir / 'config.toml'
+
+    if codex_dir.is_dir() or config_path.exists():
+        return HostSignal(
+            host='codex',
+            detected=True,
+            user_paths=(config_path,),
+            notes=(f'Detected `{config_path}`.',),
+        )
+    return HostSignal(
+        host='codex',
+        detected=False,
+        user_paths=(config_path,),
+        notes=('No `~/.codex/` directory; setup will create one if enabled.',),
+    )
+
+
+def _detect_cursor(root: Path) -> HostSignal:
+    """Cursor uses `.cursor/rules/` for project-scope rules."""
+    cursor_dir = root / '.cursor'
+    rules_dir = cursor_dir / 'rules'
+    if cursor_dir.is_dir():
+        return HostSignal(
+            host='cursor',
+            detected=True,
+            project_paths=(rules_dir / '00-daecore-memory-layer.mdc',),
+            notes=('Detected `.cursor/` directory.',),
+        )
+    return HostSignal(
+        host='cursor',
+        detected=False,
+        project_paths=(rules_dir / '00-daecore-memory-layer.mdc',),
+        notes=('No `.cursor/` directory at project root.',),
+    )
+
+
+def _detect_copilot(root: Path) -> HostSignal:
+    """Copilot reads `.github/copilot-instructions.md`."""
+    github_dir = root / '.github'
+    instructions = github_dir / 'copilot-instructions.md'
+    if github_dir.is_dir():
+        return HostSignal(
+            host='copilot',
+            detected=True,
+            project_paths=(instructions,),
+            notes=(f'Detected `.github/` — will merge into `{instructions.name}`.',),
+        )
+    return HostSignal(
+        host='copilot',
+        detected=False,
+        project_paths=(instructions,),
+        notes=('No `.github/` directory at project root.',),
+    )
+
+def detect_project_scope_artefacts(project_root: Path) -> list[Path]:
+    """Find project-scope artefacts that the user-scope default would have placed under home.
+
+    Under the user-scope default, project-scope copies sit alongside the
+    new user-scope install — hosts read both and fire hooks twice per
+    turn. `daecore setup --migrate` removes the project-scope copies.
+    """
+    candidates = [
+        project_root / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js',
+        project_root / '.claude' / 'hooks' / 'prompt' / 'prompt-daecore-intent-hint.js',
+        project_root / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js',
+        project_root / '.claude' / 'hooks' / 'pre' / 'pre-daecore-subagent-reminder.js',
+        project_root / '.cursor' / 'rules' / '00-daecore-memory-layer.mdc',
+    ]
+    return [p for p in candidates if p.exists()]

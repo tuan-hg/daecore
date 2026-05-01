@@ -1,0 +1,1592 @@
+# Changelog
+
+Notable changes to Daecore are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com); versioning follows
+[Semantic Versioning](https://semver.org).
+
+## [Unreleased]
+
+### Fixed
+
+- **Claude Reflex noise and write-recovery hardening (2026-05-17).**
+  The Claude prompt reflex path now suppresses legacy boilerplate when
+  richer Reflex injection is installed, treats empty-after-dedup as a
+  no-op instead of a reminder, emits only one compact availability
+  diagnostic per session, and recovers explicit failed
+  `daecore_remember` tool inputs through a local write outbox with
+  `daecore-write-recovery` producer attribution. `prepare_agent_context`
+  gained `source_profile` for automatic injectors:
+  `reflex_actionable` searches lessons/errors only, while
+  `reflex_planning` prefers decisions/rules/docs plus a small trap
+  budget, preventing stale handoffs from dominating automatic context.
+
+- **`prepare_agent_context` global-search latency fix (2026-05-17).**
+  The MCP context packet now honours `max_corpus` as a global corpus
+  budget with one unfiltered hybrid search, instead of running one
+  full-corpus search per configured source and trimming afterward. This
+  removes the multiplicative dense/BM25/rerank cost that could push cold
+  or rerank-enabled calls past Codex's 30s `tools/call` timeout. Added
+  regression coverage in `tests/test_server.py`.
+
+- **`daecore_remember` write contract hardening (2026-05-16).**
+  Generated-memory writes now use bounded non-blocking acquisition of
+  `.store.lock` instead of an indefinite blocking lock. `records.jsonl`
+  atomic replacement and `events.jsonl` append are flushed with `fsync`
+  before the MCP tool reports success, and lock/write failures now return
+  `ERROR: memory write was not persisted: ...` instead of hanging or
+  implying a stored memory. Updated the concurrency canon to remove the
+  unsafe fire-and-forget/drop-on-failure contract. Added regression
+  coverage in `tests/test_memory.py` and `tests/test_server.py`.
+
+- **MCP daemon ownership verification (2026-05-15).**
+  The stdio launcher no longer treats a live TCP listener on the
+  configured daemon port as sufficient proof that it is the right Daecore
+  daemon. It now verifies the pidfile claim, process liveness, Python
+  environment, and config path when available before proxying. If a
+  stale daemon from another Python environment owns the port, the
+  launcher falls back to in-process stdio instead of forwarding agent
+  traffic to the wrong runtime. `daecore serve` pidfiles now include
+  `python_executable` and `config` fields for this check. Spawn-lock
+  permission failures now fall back to in-process stdio instead of
+  crashing the MCP initialize handshake. Added regression coverage in
+  `tests/test_mcp_launcher.py`. On Windows, detached HTTP daemons are
+  spawned with `pythonw.exe` when available, preserving `python.exe`
+  for the stdio launcher process.
+
+### Added
+
+- **Memory-store auto-detect on `daecore install` (2026-05-14, Phase 2a step 6, D10=A + D12).**
+  Before the install orchestrator walks its five steps, `run_install`
+  probes `$DAECORE_HOME/memory/records.jsonl` and branches by schema
+  version vs. the package's `MEMORY_SCHEMA_VERSION`:
+    - **same** → continue install, emit `[daecore install] memory store
+      detected — N records, schema vK, continuing.`
+    - **older** → continue install, flag forward-migration in the banner.
+    - **newer** → REFUSE install (D10=A — no downgrade); exit 1 BEFORE
+      any state mutation, with `Refusing install. ... downgrade not supported.`
+    - **no-store** → continue install; a fresh store will be created on
+      first write.
+  Operational consequence: `daecore uninstall && daecore install` is
+  lossless because uninstall preserves `~/.daecore/` by default and
+  install recognises the survivor here. Implementation in
+  `src/daecore/memory/store_detect.py`: `detect_existing_store()`
+  returns a `DetectedStore` dataclass with `install_should_refuse` +
+  `needs_forward_migration` properties so the orchestrator branches
+  on intent rather than parsing strings. Robust to BOM, blank lines,
+  malformed leading lines, missing `schema_version` (pre-versioning →
+  v1), and non-integer `schema_version` (→ `unreadable` verdict).
+  Honors explicit `daecore_home=` arg, then `$DAECORE_HOME`, then
+  `~/.daecore/`. Detector failures fail-open: log + continue rather
+  than block install on an internal probe failure. 15 new tests in
+  `tests/test_store_detect.py` covering all four verdicts, env override,
+  argument-over-env precedence, missing/non-integer/blank schema
+  edge cases, record-count blank-line skipping, `render_install_notice`
+  per-verdict branches, and 3 `run_install` integration tests
+  verifying short-circuit on newer-schema + clean pass-through on
+  same-schema + clean pass-through on no-store. Sweep: 871/2 canonical
+  (was 856/1, +15 plus 1 conditional skip).
+
+- **`daecore disable` / `daecore enable` / `daecore status` verbs (2026-05-14, Phase 2a step 5, D8=A).**
+  Durable, reversible lifecycle toggle for Daecore hooks + MCP server
+  without touching the memory store. Mechanism: a sentinel file at
+  `$DAECORE_HOME/disabled` (user scope) or `<project_root>/.daecore/disabled`
+  (project scope). Survives shell reboot, new sessions, and toolchain
+  restarts — env vars don't. Composition: hooks/MCP stay quiet when
+  EITHER user-scope OR project-scope sentinel exists.
+    - `daecore disable [--scope {user,project,all}] [--project-root PATH] [--reason TEXT] [--dry-run]`
+    - `daecore enable [--scope {user,project,all}] [--project-root PATH] [--dry-run]`
+    - `daecore status [--project-root PATH] [--json]` — per-scope state +
+      memory-store presence + actionable notes
+  All 4 Daecore hook templates (`session-daecore-first-banner.js`,
+  `stop-daecore-write-nudge.js`, `prompt-daecore-intent-hint.js`,
+  `pre-daecore-subagent-reminder.js`) check the sentinel at startup and
+  exit 0 silently when present. The MCP stdio server (`daecore-mcp`)
+  emits one stderr line and exits 0 cleanly so MCP clients surface
+  the disconnect rather than block on a half-warm server. Memory
+  store reads/writes are unchanged — disable is a host-integration
+  toggle, not a memory wipe; reverse with `daecore enable`. Implementation
+  in `src/daecore/lifecycle.py` (sentinel helpers + composition rule
+  `is_disabled_any`). 17 new tests in `tests/test_lifecycle.py`:
+  user/project round-trips, idempotent disable + enable, dry-run
+  preserves disk, scope-all composition, status snapshots (both
+  scopes + memory-store presence + actionable notes), DAECORE_HOME
+  override honoured, sentinel records reason + timestamp, plus 2
+  Node-driven hook-integration tests verifying user-scope-only and
+  project-scope-only sentinel both silence the SessionStart hook
+  end-to-end. Sweep: 856/1 canonical (was 839/1).
+
+- **`daecore uninstall` verb (2026-05-14, Phase 2a step 4, D9 + D11).**
+  Symmetric undo for `daecore setup` that removes every Daecore-owned
+  setup artifact across both user and project scope while leaving the
+  memory store, `daecore.toml`, and consumer-owned files untouched. Flags:
+    - `--scope {user,project,all}` (default `all`)
+    - `--purge-memory` (opt-in; also removes `~/.daecore/` runtime data dir
+      — memory store, queries log, adoption ledger, eval candidates)
+    - `--dry-run` (report what would be removed without touching disk)
+    - `--yes` (CI-friendly confirmation skip)
+  Implementation lives in `src/daecore/uninstall.py` (`build_uninstall_plan`
+  + `apply_uninstall`). Strategy by target type: whole-file delete with
+  sentinel verification for hook scripts + Cursor MDC + risk-domains
+  JSON; `JsonPatchEngine` remove-by-sentinel/key for settings.json +
+  `.mcp.json`; new `MarkdownSectionEngine.remove()` for AGENTS.md +
+  copilot; new `TomlBlockEngine.remove()` for Codex config.toml.
+  Conservative: refuses to delete a sentinel-missing file at an install
+  target (that's `daecore doctor --fix` territory in Phase 2b). Idempotent —
+  re-running on partial state is a no-op for what's missing. Consumer
+  chain dispatchers (`.claude/hooks/chains/*`) are NEVER touched;
+  dangling refs surface via `daecore doctor`. 11 new tests in
+  `tests/test_uninstall.py` + 5 new engine-remove tests in
+  `EngineRemoveTests` covering preserve-memory, preserve-daecore.toml,
+  preserve-consumer-dispatcher, dry-run, idempotency, --purge-memory,
+  sentinel-missing-refusal, mcp-sibling-preservation, AGENTS.md prose
+  preservation, --scope variants. Sweep: 839/1 canonical (was 823/1).
+
+- **`daecore doctor` extended with 4 read-only setup-drift checks (2026-05-14, Phase 2a step 3).**
+  Surfaces the exact failure classes that produced the 2026-05-12 →
+  2026-05-14 adoption-ledger silent-fail and the split-scope mismatch
+  Codex flagged. All four are read-only — remediation hooks land in
+  `daecore doctor --fix` (Phase 2b). Checks:
+    - **`setup-split-scope`** — WARN when daecore hooks are installed
+      user-scope AND the project has a `.claude/hooks/chains/*`
+      dispatcher referencing project-scope paths. Suggests
+      `daecore setup --scope project` for the workspace.
+    - **`setup-sentinel-orphans`** — WARN per Daecore-owned hook target
+      file that lacks the `_daecore_owned` sentinel. Scans both user-
+      scope and project-scope, both pre- and post-rename naming.
+    - **`setup-ledger-writer`** — SKIP when no Stop hook; WARN when
+      hook is pre-2026-05-12 (no `appendLedger` reference) OR when
+      hook is current but `~/.daecore/adoption-ledger.jsonl` has not
+      been created; OK when ledger has entries.
+    - **`setup-schema-version`** — FAIL when memory-store
+      `schema_version` is newer than this runtime's
+      `MEMORY_SCHEMA_VERSION`; WARN when missing; SKIP when store
+      absent or empty; OK otherwise. Read-only counterpart to D12's
+      install-time refusal.
+  13 new tests in `tests/test_doctor_setup_checks.py` covering each
+  check across OK / WARN / FAIL / SKIP paths. Sweep: 823/1 canonical
+  (was 810/1).
+
+- **MCP server auto-registration for Claude Code on `daecore setup` (2026-05-14, D6).**
+  `daecore setup --host claude` now writes the Daecore MCP server entry into
+  `<project>/.mcp.json` (project-scope, like the derived risk-domains
+  JSON — Claude Code reads `.mcp.json` per-project). Closes the
+  packaging gap where the previous setup wired hooks but never wired
+  the MCP transport, leaving fresh installs with prompts referencing
+  recall tools the host couldn't actually reach. Invocation uses the
+  `daecore-mcp` console script (entry point `daecore.scripts.daecore_mcp_launcher:main`,
+  declared in `pyproject.toml`), so the registration is portable across
+  machines without hardcoded interpreter paths.
+- **`JsonPatchEngine` extended with `upsert-by-key` + `remove-by-key`
+  operations (2026-05-14).** The existing array-upsert ops (`upsert-by-
+  sentinel` / `remove-by-sentinel`) handle Claude's `settings.json`
+  hook arrays, but `.mcp.json`'s `mcpServers` field is an object keyed
+  by server name, not an array. The new key ops support that shape:
+  `upsert-by-key` sets `/mcpServers/<name>` directly, with the sentinel
+  carried inside the value's `_daecore_owned` field. `remove-by-key`
+  only drops the leaf when its value carries the expected sentinel —
+  peer entries (user-authored or third-party plugin) are never
+  touched. New template: `claude-code/mcp.json.patch`. 4 new tests in
+  `JsonPatchKeyOpsTests` (CREATE on absent file; preserve sibling
+  servers; refuse to overwrite foreign sentinel; remove-by-key
+  preserves peer entries). Plus 3 new assertions in
+  `test_user_scope_default_places_hooks_in_home` confirming `.mcp.json`
+  lands with the right structure on a fresh install. Sweep: 810/1
+  (was 806/1).
+
+### Changed
+
+- **Hook templates renamed to `<event>-daecore-<name>.js` convention (2026-05-14, D7=A).**
+  The four Claude Code hook templates now lead with their event prefix so
+  the event each hook handles is readable from the filename alone, without
+  reading the parent directory or the script's contents. This matches the
+  de facto convention used by chain-dispatcher orchestrators (Companion and
+  similar) in the wild — those orchestrators reference hooks by name, and
+  the pre-rename names elided the event tag, which left consumers
+  reconstructing the binding by hand.
+    - `session/session-daecore-first-banner.js` → `session/session-daecore-first-banner.js`
+    - `prompt/prompt-daecore-intent-hint.js`   → `prompt/prompt-daecore-intent-hint.js`
+    - `stop/stop-daecore-write-nudge.js`     → `stop/stop-daecore-write-nudge.js`
+    - `pre/pre-daecore-subagent-reminder.js` → `pre/pre-daecore-subagent-reminder.js`
+  `plan.py` `_plan_claude` hook target paths and `settings.json.patch`
+  command paths updated. `detection.py` legacy-artefact scanner keeps
+  BOTH the new and pre-rename names so `daecore setup --migrate` cleans up
+  installs done under either convention. Docs (`docs/setup.md`,
+  `docs/integration/claude.md`) refreshed. Pre-existing test assertions
+  on the install paths updated; the legacy-migration test deliberately
+  retains the old name to keep verifying the `--migrate` cleanup path.
+  Sweep: 806/1 canonical, 808/3 public — unchanged from Phase 2.0 (no
+  new tests in this step; existing coverage adapts to the new paths).
+
+### Added
+
+- **`WholeFileSentinelEngine` for code/config setup targets (2026-05-14).** New merge engine at
+  `src/daecore/setup/merge/whole_file_sentinel.py` for files that are
+  entirely Daecore-owned (hook scripts, generated helpers). Sentinel is a
+  line-comment line near the top of the file using the comment style
+  matching the suffix (`//` for `.js`/`.mjs`/`.cjs`/`.ts`; `#` for
+  `.py`/`.toml`). Implements the full plan/apply protocol with the
+  five action paths: `CREATE`, `NOOP`, `STALE_UPGRADE`, `CUSTOMIZED`,
+  and a new `ORPHAN_FILE_NO_MARKER` action that refuses to overwrite
+  a sentinel-missing target so sibling hooks still install. Closes the
+  `MarkdownSectionEngine.MERGE_SECTION` corruption path that would
+  otherwise inject HTML comment markers into JS files at sentinel-
+  missing target paths — the failure mode that silenced the adoption
+  ledger between 2026-05-12 and 2026-05-14. Wired into `_plan_claude`
+  for the four Claude hook templates (`session/session-daecore-first-banner.js`,
+  `prompt/prompt-daecore-intent-hint.js`, `stop/stop-daecore-write-nudge.js`,
+  `pre/pre-daecore-subagent-reminder.js`); replaces the markdown-section
+  whole-file piggyback. 7 new tests in `WholeFileSentinelJsTests`
+  (CREATE, NOOP, STALE_UPGRADE, CUSTOMIZED, ORPHAN_FILE_NO_MARKER,
+  unsupported-suffix construction guard, Python-suffix comment style).
+  Sweep: 806/1 (was 799/1).
+
+- **Adoption ledger + stronger Stop FINDING (2026-05-12).** The Stop hook now writes one
+  JSONL line per session to `~/.daecore/adoption-ledger.jsonl` with
+  `(session_id, ts, total_tool_calls, edits, recall_calls,
+  daecore_remember_calls, prepare_context_calls)`. The session-start
+  banner reads the last 5 entries and shows a rolling adoption rate
+  at the top of every session, replacing abstract exhortation with
+  empirical pressure. The Stop FINDING line is rewritten with
+  explicit counts and references the ledger so the framing is
+  evidence-based, not nag-based. MCP `instructions=` block now
+  leads with a WRITE CONTRACT section that treats `daecore_remember`
+  as a peer of `Edit`/`Write`, not an optional extra.
+
+### Fixed
+
+- **Five `daecore setup` defects from a 2026-05-12 adversarial review.**
+  (1) User-scope install no longer writes Claude settings.json with
+  ${CLAUDE_PROJECT_DIR} paths pointing at nonexistent project hook
+  files; a new {{claude_hooks_root}} render placeholder resolves to
+  the absolute user-home path under user-scope and to
+  ${CLAUDE_PROJECT_DIR} under --scope project. (2) daecore setup
+  --host X --upgrade no longer silently overwrites customized files
+  in non-interactive mode; non-TTY runs without --yes/--force abort
+  with exit 2 listing the customized targets. (3) --plan setup.yaml
+  honors per-host scope: from the plan file (was previously parsed
+  and discarded). (4) daecore_mcp_launcher.py ships inside the wheel
+  as daecore.scripts.daecore_mcp_launcher so daecore setup --host codex
+  resolves an absolute path that exists after pip install daecore.
+  (5) daecore setup --refresh-config actually executes — previously
+  parsed but never branched on. daecore setup --check also surfaces
+  a stale risk-domains JSON when daecore.toml is newer than the
+  cached JSON (design pin §6).
+
+- **User-scope default for universal agent discipline (2026-05-12).**
+  Claude hooks, `.claude/settings.json` patches, and the Cursor MDC
+  rule now install under `~/.claude/` and `~/.cursor/rules/` by
+  default. Rationale: agent discipline (intent->tool table, write
+  nudge, subagent reminder) is identical across every workspace, so
+  installing once per machine means a fresh `git clone` inherits Daecore
+  framing without re-running setup. Project-scope artefacts that are
+  per-project by nature stay project-scoped: AGENTS.md,
+  copilot-instructions.md, and the derived
+  `.claude/hooks/lib/daecore-risk-domains.json` (regenerated from each
+  project's `daecore.toml`). New `DAECORE_DISABLE=1` env silences
+  user-scope hooks in a specific workspace. Pass `--scope project` to
+  revert to the legacy in-repo install.
+
+### Added
+
+- **`daecore install` — one-shot bootstrap (2026-05-12).** Single command
+  that orchestrates `init` → `warm` → `setup` → `refresh` → `doctor` so
+  a fresh adopter goes from `pip install daecore` to a working,
+  agent-wired, indexed workspace in one step. Idempotent — re-running
+  re-checks each step. `--skip <step>` (repeatable) selectively skips;
+  `--yes` for CI; `--upgrade` runs setup with `--upgrade` semantics.
+  Individual verbs stay callable for power users + scripting.
+
+### Added
+
+- **`daecore setup` — wire Daecore into agent hosts (2026-05-12).** New
+  third top-level verb alongside `daecore init` and `daecore serve`.
+  Detects Claude Code, Codex CLI, Cursor, GitHub Copilot, and
+  AGENT(s).md (case-insensitive, singular/plural-aware) on the current
+  workspace and writes per-host adapter files so Daecore framing reaches
+  the agent on every turn, not only at MCP handshake. Per-host engines
+  upsert by an ownership sentinel (`_daecore_owned: ...`) rather than
+  filename/array index, so user-authored content adjacent to Daecore
+  artefacts is never reordered, and template renames across versions
+  don't duplicate entries. Includes:
+  - Interactive `questionary` TUI plus non-interactive
+    `--host`, `--plan setup.yaml`, `--dry-run`, `--yes`, `--force`.
+  - Update flow: `--check` (CI-friendly exit 0/1) and `--upgrade`
+    (per-file `[y/n/a/q]` prompt with diff preview).
+  - `--refresh-config` re-derives the Claude risk-domain JSON from
+    `daecore.toml [setup.risk_domains]`.
+  - `--emit-plan` writes a sample plan YAML to stdout for CI editing.
+  - Customisation detection via `content_hash:` markers — `--upgrade`
+    never silently clobbers Daecore-owned sections you've edited.
+  Adds runtime deps `tomlkit`, `pyyaml`, `questionary`. Bundles
+  template assets under `daecore.setup.templates` (wheel package data).
+  Design pin: `docs/daecore/setup-architecture.md` (upstream
+  sample-project checkout); user docs: `docs/setup.md` and
+  `docs/integration/{claude,codex,cursor,copilot}.md`.
+
+### Changed
+
+- **`daecore setup` is now host-wiring, not model pre-download
+  (2026-05-12).** The previous `daecore setup` (pre-download embedder +
+  reranker models) is renamed `daecore warm`. The `setup` verb is
+  repurposed for the new host-wiring command. (`daecore pull` already
+  existed for fetching a specific LoRA bundle by ref; `warm` describes
+  the goal of pre-filling the local model cache before first MCP call.)
+  Adopters who scripted the old behaviour should update to `daecore warm`.
+
+### Changed
+
+- **Daecore is now advertised as an active, agent-agnostic memory layer
+  (2026-05-12).** MCP init instructions now publish a default agent
+  loop: call `prepare_agent_context` / targeted `recall_<source>` before
+  non-trivial work, call `daecore_remember` for durable traps, patterns,
+  decisions, constraints, observations, and handoff state, and use the
+  conflict sidecars when generated memory disagrees with canonical
+  corpus evidence. README, quickstart, architecture docs, workflow
+  prompts, and repo adapters were updated away from Claude-only framing
+  so Codex, Cursor, Copilot, Claude Code, and other MCP-aware clients get
+  the same usage contract. A generic source-checkout MCP launcher
+  (`scripts/daecore_mcp_launcher.py` plus the Windows
+  `scripts/daecore_mcp_dev.cmd` resolver) now backs repo-local adapters;
+  the old Codex-named launcher remains as a compatibility alias.
+
+- **MCP warmup skips obsolete per-repo memory migration when no source
+  store exists (2026-05-11).** Generated memories already live in the
+  portable user-home store (`~/.daecore/memory`); the old
+  `<repo>/.daecore/memory` migration path is now bypassed before scope
+  detection when that source directory is absent. Scope detection also
+  reads `.git/config` directly instead of spawning `git`, removing a
+  Windows/OneDrive startup stall surface while preserving migrated-record
+  scope attribution when a real legacy store exists.
+
+- **`daecore health` now reports generated-memory store stats
+  (2026-05-11).** Health keeps SQLite corpus chunks and generated
+  memories separate: it prints the portable memory path, record count,
+  active-record count, event count, edge count, state breakdown, and tier
+  breakdown so agents can see whether `daecore_remember` / `recall_memory`
+  are actually populating the user-home store.
+
+- **`daecore doctor` now includes generated-memory diagnostics and
+  `--json` output (2026-05-11).** Doctor reports the portable memory
+  path, record/event/edge counts, active-record count, state/tier
+  breakdowns, and basic JSONL corruption/read errors. `daecore doctor
+  --json` emits a machine-readable report with summary counts, per-check
+  rows, and the same memory diagnostics for agents and support tooling.
+
+- **Weak-recall eval candidates are now mined automatically
+  (2026-05-11).** Every query-log append can emit lower-trust
+  `~/.daecore/eval_candidates.jsonl` rows when Daecore sees self-observable
+  weak signals: zero results, low top score, underfilled result sets, or
+  close-score ambiguity. Candidate rows keep the query, tool, producer
+  attribution, returned chunks, scores, reason signals, and a review-only
+  promotion marker; they do not mutate trusted golden sets. Disable with
+  `DAECORE_EVAL_CANDIDATES=0` or override the path with
+  `DAECORE_EVAL_CANDIDATES_PATH`.
+
+- **`daecore maintain` now manages weak-recall candidate hygiene
+  (2026-05-11).** Maintenance reports generated eval-candidate counts by
+  state, reason, and tool, detects duplicate fingerprints, stale
+  low-confidence rows, noisy low-signal rows, and high-confidence repeated
+  failures, and `--apply-safe` marks generated candidate rows as
+  `duplicate` or `expired` without deleting data or promoting anything to
+  trusted golden sets. Repeated weak-recall signals now update
+  `occurrence_count` / `last_seen` on the existing candidate row instead
+  of creating unbounded duplicates.
+
+- **MCP now exposes read-only inventory resources (2026-05-12).**
+  Agents can inspect `daecore://sources`, `daecore://index/stats`,
+  `daecore://memory/stats`, and `daecore://eval/candidates` without calling
+  recall tools as status probes. The resources summarize configured
+  sources, SQLite index health, generated-memory counts, and weak-recall
+  candidate hygiene state; they do not mutate stores or promote
+  candidates into trusted golden sets.
+
+- **Canonical and OSS memory lifecycle implementations reconciled
+  (2026-05-11).** The canonical tree now carries the public-only
+  hardening for generated-memory policy helpers, multi-signal conflict
+  detection, atomic/locked memory-store writes, reusable error-entry
+  reconstitution, and filtered memory-eval suppression metrics while
+  preserving the newer ADR-backed MCP write surface, producer
+  attribution, portable memory home, scoped recall, and distinct-query
+  candidate promotion gate. The public sync boundary was tightened so
+  rejected eval archives, generated results, workspaces, and internal
+  cleanup audits stay canonical-only.
+
+- **`eval/analyze_query_log.py` now separates organic adoption telemetry
+  from harness fixtures (2026-05-11).** The analyzer filters known test
+  probes by default, reports the nonzero-result proxy at requested K,
+  producer-attribution coverage, per-tool/per-runtime breakdowns, and
+  optional baseline/post windows. This keeps Step 4 adoption measurements
+  from being dominated by repeated fixture rows like `q` / `regional payout
+  fees` and avoids calling unlabeled telemetry true hit@K.
+
+### Rejected experiments
+
+- **HyDE v3 — REJECTED 2026-05-08.** Query-side retry of the Phase 8f
+  HyDE technique on the n=309 v3 paraphrase set under the patched
+  run_eval (production LoRA stack), generating 333 hypothetical formal
+  answers via 14-way parallel Sonnet subagent fan-out (~25 queries each;
+  2 batches required JSON-escape-discipline retries for unescaped
+  embedded quotes / invalid `\%` `\_` escapes). HyDE applied to dense
+  lane only; original query for BM25 + reranker (standard recipe).
+  Merger keyed by question text (not id) to handle 20 v3 paraphrase-pair
+  IDs (g600-g619) that share id but have distinct questions. Pre-
+  registered primary endpoint: **decision_rationale MRR@10**, where
+  HyDE had paired-real lift on n=208 under base bge (+5.84pp REAL
+  [+1.85, +15.97]). Paired bootstrap CIs (n_resamples=10000, BCa, 95%):
+    - **decision_rationale MRR@10 (PRIMARY): Δ +0.31pp [-0.74, +1.58]  null**  (lower bound <= 0 fires reject)
+    - Overall MRR@10  : Δ -1.24pp [-3.15, +0.44]  null
+    - Overall recall@5: Δ -2.35pp [-5.41, +0.59]  null
+    - multi_hop MRR@10 : Δ -2.63pp [-7.03, -0.54] REAL regression
+    - multi_hop nDCG@10: Δ -2.74pp [-6.36, -0.21] REAL regression
+    - paraphrase MRR@10: Δ -3.86pp [-11.80, +1.72] null
+  PRIMARY null at +0.31pp; pre-registered termination clause fires.
+  **Methodology insight:** the n=208 prior signal vanished under LoRA.
+  Prior point estimate was +5.84pp; current is +0.31pp. The point
+  estimate dropped from "real" to "essentially zero" despite a tighter
+  CI from larger n. Most consistent explanation: the LoRA fine-tune
+  already absorbs the casual-query / formal-chunk vocabulary alignment
+  HyDE was designed to provide; under base bge the gap was wide enough
+  for HyDE to lift, under LoRA the embedder has already learned to
+  bridge it. Multi_hop regression (HyDE adds noise from imperfect
+  hypotheticals) dominates with no compensating decision-stratum lift.
+  This generalizes: techniques that worked under base bge may be
+  redundant under LoRA. Future Daecore retrieval levers should validate
+  under the production LoRA stack, not against base-bge-era priors.
+  Per pre-registration, HyDE retired across pooling/expansion variants.
+  **Cumulative state on n=309: graph-1hop null + HQE REJECTED + late-
+  chunking REJECTED + HyDE REJECTED. Both corpus-side and query-side
+  embedding-vocabulary buckets now closed.** Plan + scripts + result
+  MDs + merged hypotheticals archived under
+  `eval/_archive/phase8k_hyde_v3_rejected/`. Workspace deleted.
+  Production unchanged.
+
+- **Late chunking CLS-pool v3 — REJECTED 2026-05-08.** Re-attempt of the
+  Phase 8b/8e late-chunking technique (CLS-pool variant, the principled
+  one for bge-base) on the n=309 v3 expanded golden set with paraphrase
+  stratum. Sandbox `index_phase8j_clspool.db` rebuilt over all 11
+  configured sources (2998 chunks, 4 dedup-dropped from 3002 raw) using
+  windowed late chunking — for each chunk, [CLS] + neighbor-left + chunk
+  + neighbor-right + [SEP] padded to 512 tokens, [CLS] hidden state as
+  the chunk embedding. Pre-registered primary endpoint: **multi_hop
+  recall@10**, the stratum the technique's mechanism (cross-section
+  context for ADR-style reasoning) targets. Paired bootstrap CIs
+  (n_resamples=10000, BCa, 95%) on treatment vs production-baseline:
+    - **multi_hop recall@10 (PRIMARY): Δ −3.38pp [−7.43, −1.35]  REAL regression**
+    - Overall   recall@5 : Δ −2.56pp [−5.15, −0.49]  REAL regression
+    - Overall   recall@10: Δ −4.40pp [−7.51, −1.82]  REAL regression
+    - Overall   nDCG@10  : Δ −2.85pp [−4.85, −1.45]  REAL regression
+    - Paraphrase recall@10: Δ −12.87pp [−23.55, −4.76] REAL regression
+  Primary CI lies entirely below 0; pre-registered termination clause
+  fires hard. Mechanism diagnosis: late chunking actively *hurts* the
+  paraphrase stratum (biggest stratum-level regression in the table)
+  because cross-chunk neighbor context dilutes the chunk's lexical
+  signal — the opposite of what paraphrase queries (vocabulary drift,
+  not cross-section reasoning) need preserved. Corroborates the n=208
+  prior result (multi_hop −33pp recall@5) and explains *why* it
+  generalized to n=309: the failure mode is structural, not noise.
+  Per pre-registration, late chunking is retired across both pooling
+  variants — no third pooling variant, no sweep. **Three corpus-side
+  embedding levers (graph 1-hop / HQE / late chunking) are now
+  rejected on n=309. That bucket is closed.** Plan + scripts + result
+  MDs archived under `eval/_archive/phase8j_late_chunking_v3_rejected/`.
+  Sandbox index + embedding cache deleted. Production unchanged.
+
+- **HQE multi-vector v6 — REJECTED 2026-05-08.** Re-attempt of the
+  Phase 7c hypothetical-question multi-vector lane on the augmented
+  golden set (`golden_set_v3_expanded_with_paraphrase.jsonl`, n=333
+  with 63-entry paraphrase stratum). Generated K=5 hypothetical
+  questions per chunk via 15-way parallel Sonnet 4.6 subagent fan-out
+  (~14.9k variants embedded into a sandbox `index_hqe_v6.db`),
+  max-pool retrieval over `vec_chunks` + `vec_variants` and over
+  `chunks_fts` + `chunk_variants_fts`. Pre-registered primary endpoint
+  was paraphrase hit@20 with a +5pp threshold (HQE_V6_PLAN.md Phase 0).
+  Paired bootstrap CIs (n_resamples=10000, BCa, 95%) on B (HQE+router)
+  vs A (current production):
+    - Overall hit@5 :  Δ −7.77pp [−13.27, −2.59]  REAL regression
+    - Overall hit@10:  Δ −4.85pp  [−9.71,  0.00]  directional negative
+    - Overall hit@20:  Δ −4.21pp  [−8.09, −0.65]  REAL regression
+    - Paraphrase hit@20 (PRIMARY): Δ −11.11pp [−23.81, +1.59] (point
+      ≤ 0 fires the pre-registered reject rule).
+  Config C (HQE without router) regresses identically with the router
+  off — confirming the variant lane itself is noise, not a router-
+  interaction artifact. The advisor-flagged "rerank-dominance
+  constraint" framing held: variants surface NEW chunks but not
+  BETTER chunks; rerank cannot distinguish them and variant text
+  dilutes top-K. Per the pre-registered termination clause, the
+  multi-vector retry sequence is retired. Win #2 (paraphrase router)
+  remains the durable answer for paraphrase. Future paraphrase work
+  goes to query-side levers (HyDE) or LoRA-rerun, not multi-vector.
+  Plan + scripts + per-config result MDs archived under
+  `eval/_archive/phase8h_hqe_v6_rejected/`. Source code reverted —
+  production schema unchanged, `chunk_variants` / `vec_variants` /
+  `chunk_variants_fts` stay in `_ORPHAN_TABLES` (cleaned on
+  `init_schema`). No public-repo port (sandbox-only experiment).
+
+### Fixed
+
+- **`run_eval.py` now threads `config.embedder_model` through to the
+  searcher and embedder (2026-05-08).** Previously
+  `get_searcher_and_embedder` constructed `SemanticSearcher(index_path)`
+  and `make_embedder(providers=...)` without the embedder-model arg,
+  so both fell back to `storage.EMBED_MODEL = BAAI/bge-base-en-v1.5`
+  — the BASE bge identifier, NOT the production LoRA model
+  (`daecore/bge-base-lora`). Effect: any LoRA-built index loaded by
+  `run_eval` either failed `verify_schema` outright (current behavior),
+  or — worse — had its dense path produce garbage when the bypass env
+  var was set. The patched function now calls
+  `load_config(repo_root=Path(__file__).resolve().parents[3])` and
+  passes `config.embedder_model` to both, mirroring the production
+  CLI surface (`cli.py:161-172`). **Methodology consequence:** prior
+  `eval/results/v3_fresh*.md` and `eval/results/*orig209.md` baselines
+  may not be apples-to-apples comparable to runs produced after this
+  fix — they predate the LoRA-as-default production decision and ran
+  on the base bge embedder. Treat older baselines as historical, not
+  reference, until re-measured under the patched runner. Discovered
+  while running the late-chunking-v3 retry; surfaced because both
+  baseline and treatment hit `EmbedderMismatchError` on the production
+  index.
+
+### Added
+
+- **`recall_memory(query, max_results=20)` MCP tool (2026-05-08).** New
+  per-source recall tool that exposes the generated adaptive memory
+  channel as a peer of the canonical `recall_<source>` family. Reuses
+  `retrieve_memory_context` so lifecycle gates (overload, unvalidated
+  candidates) apply by default; recall is itself an activation event
+  so the tool bypasses the result cache. Authority is signalled in
+  every rendered item (`tier`, `state`, `authority=generated_memory`,
+  `lifecycle_score`, `authority_score`) so callers can weigh memory
+  against canonical evidence. Locks ADR
+  `2026-05-08-daecore-recall-k-contract-and-memory-tool.md` Decision 2.
+- **INTENT-TO-TOOL TABLE updated** to include `recall_memory` and
+  `prepare_agent_context` rows with their distinct intents and the
+  authority-precedence framing the ADR pins.
+- **`docs/ARCHITECTURE.md` § MCP tool surface (2026-05-08)** — full
+  enumeration of every MCP tool with its K-budget contract and a new
+  "K-contract and authority" subsection that pins per-call K
+  semantics and the two authority-signaling layers (per-source vs
+  composer).
+- **`docs/quickstart.md` § Wire to your MCP host (2026-05-08)** — agent
+  now sees the full tool list (recall_memory + prepare_brief +
+  prepare_context + prepare_agent_context + refresh_archive + health)
+  with default budgets and the per-call K rule called out explicitly.
+- **Phase 3 budget regression tests (2026-05-08)** —
+  `test_context_composer.py::test_new_default_budget_caps_each_channel_independently`
+  pins the 10+10 cap on representative inputs (15 corpus + 12 memory →
+  10 + 10 = 20 total, canonical authority floor > memory ceiling).
+  `test_new_default_budget_no_regression_on_existing_baseline_cases`
+  recomposes the 4-fixture context-composition golden set under the new
+  budget and asserts `canonical_precedence_rate=1.0` and
+  `canonical_expected_rate=1.0` — confirms no precedence regression on
+  the existing baseline. Full suites green: 393 in-tree, 443 public.
+
+### Changed
+
+- **`prepare_agent_context` budget is now 10 corpus + 10 memory = 20
+  total (2026-05-08).** Was per-source quota (`max_per_source=4` ×
+  N sources, ~16-40 chunks total) plus `max_memory=6`. New shape is
+  a global cap across all corpus sources (top-K-by-composite, no
+  per-source quota inside the corpus channel). Legacy
+  `max_per_source` parameter kept as a back-compat alias — emits a
+  `DeprecationWarning` and maps to `max_corpus = max_per_source ×
+  len(sources)` to preserve pre-2026-05-08 behavior. Locks ADR
+  Decision 4.
+
+- **`max_results` field on `~/.daecore/queries.jsonl` entries (2026-05-08).**
+  Captures the `K` parameter the caller requested, separate from
+  `chunk_count` (results returned). Closes a telemetry gap that left
+  the K=20 vs K=5 framing un-validatable: pre-existing entries record
+  only what came back, so "asked for 5, got 5" and "asked for 20, got
+  5 (corpus under-recalled)" looked identical. Wired through every
+  MCP entry point (`recall_*`, `prepare_context`, `prepare_brief`,
+  `prepare_agent_context`). Field is optional — older log entries pass
+  through unchanged for back-compat.
+- **`tools/daecore/eval/analyze_query_log.py`** — operator script that
+  reports `max_results` distribution, result-pool saturation
+  (chunk_count == max_results), tool mix, latency percentiles, cache
+  hit rate, and zero-result rate against the live query log. Run
+  monthly to validate retrieval-tuning assumptions against real
+  agent behavior. First analysis 2026-05-08 (n=28 pre-instrumentation
+  entries) showed 64% zero-result rate and chunk_count never above 5
+  — surfacing both that the K=20 framing assumed defaults rather than
+  observed K AND that the threshold + corpus under-recall need a
+  separate look.
+
+- **`Daecore` public alias for `MemoryStore` (2026-05-08).** Top-level
+  `from daecore import Daecore` re-exports the orchestrator class so agent-facing
+  documentation can use the shorter, brand-aligned name on the public surface
+  (`Daecore.remember(...)`, `Daecore.activate(...)`, etc.). Internal modules
+  continue to import `MemoryStore` directly — no internal rename. Surfaced
+  via `__all__ = ["Daecore", "__version__"]`. Module docstring expanded to
+  describe the public-vs-internal split. Zero call-site changes; 437-test
+  sweep green.
+
+- **Memory-write policy ADR Phase 1 — schema + producer attribution
+  (2026-05-09).** Implements the recall-side half of the ADR
+  `2026-05-08-daecore-memory-write-policy.md` decisions; write-side
+  activation (MCP write tools) is a follow-up phase. Changes:
+  - `MemoryRecord.kind` → `MemoryRecord.type` (Decision 7). `from_dict`
+    accepts both `"kind"` and `"type"` keys for one-release back-compat;
+    `to_dict` emits `"type"` only.
+  - `MemoryRecord.source_origin` field added (Decision 5) with values
+    `'stamped' | 'override' | 'unknown'`. Locks the trust-state of the
+    `source` attribution so telemetry can filter by `source_origin =
+    'stamped'` for trustworthy cross-agent aggregation.
+  - `Daecore.remember()` accepts a `_stamped_source` internal channel
+    (server stamps from MCP `clientInfo.name`) and the public `source=`
+    override; resolution rules per Decision 5 set `source_origin`
+    accordingly. Soft-deprecated `kind=` kwarg accepted as alias for
+    `type=` with `DeprecationWarning`.
+  - `query_log.append_recall()` accepts new `agent_runtime` and
+    `agent_session` parameters; entries optionally carry both fields.
+    Pre-Phase-1 entries on disk read as missing-field, which the writer
+    tolerates (Decision 5 back-compat clause).
+  - `server.py` adds `_extract_agent_attribution(ctx)` reading
+    `ctx.session.client_params.clientInfo.name` from the MCP handshake;
+    normalises (`name.lower().strip()`, whitespace → `-`); stamps a
+    UUID-fallback session id on `ServerSession._daecore_session_id` once
+    per connection so Decision 3's "distinct sessions" promotion gate
+    has stable input. Wired through every existing `@mcp.tool()`
+    write-of-queries.jsonl call site (recall_X factory + `recall_memory`
+    + `prepare_brief` + `prepare_context` + `prepare_agent_context`).
+  - `tests/test_server.py:_stub_deps` extended with a `_FakeContext`
+    stub on the test-side `mcp.server.fastmcp` module so `from
+    mcp.server.fastmcp import Context, FastMCP` resolves under pytest.
+  - 13 new tests across `test_memory.py` (Phase1AttributionTests:
+    source_origin trust-state branches, kind-kwarg deprecation alias,
+    schema dual-key from_dict, type-only to_dict), `test_query_log.py`
+    (agent_runtime/agent_session round-trip + back-compat absence), and
+    `test_server.py` (Phase1AttributionExtractionTests: clientInfo.name
+    normalization, session-id stickiness, distinct-session distinctness,
+    fallback on missing clientInfo). Sweep: 450 passed / 1 skipped (was
+    437/1).
+  - **Second pass (2026-05-09, advisor review) — two real bugs + ADR
+    amendment.** Promotion gate simplified from "distinct sessions" to
+    "distinct queries (normalised: lowercase + whitespace-collapsed)" —
+    distinct-sessions overweighted the wrong signal and was fragile to
+    session-id misattribution. Two implementation bugs fixed: (1)
+    `Daecore.remember()` collision branch now appends new producer to
+    `metadata['producer_history']` (`{source, source_origin, ts}`) so
+    cross-agent attribution survives dedup; `source` itself remains
+    first-write-wins. (2) `_extract_agent_attribution` ctx-less branch
+    now returns a module-level `_PROCESS_SESSION_ID` (UUID stamped
+    once at import) instead of generating a fresh UUID per call —
+    keeps repeated CLI / warmup / test invocations within one process
+    attributable to one session. AGENTS.md § Memory writes corrected:
+    the five MCP workflow prompts are advisory templates, not
+    server-side writers — until MCP write tools ship there is no
+    sanctioned server-side write path. ADR amendment-log entry dated
+    2026-05-09 (second amendment) records all four changes. +2 tests
+    (`test_remember_collision_preserves_attribution_via_producer_history`,
+    `test_ctx_none_returns_stable_process_session_id`); existing
+    `test_session_id_is_stable_across_calls_in_same_session` rationale
+    refreshed (telemetry/coactivation, not promotion). Sweep: 452 passed
+    / 1 skipped.
+  - **Phase 1.5 (2026-05-09) — promotion gate in source, both grow-vectors
+    capped.** ADR Decision 3's `candidate → active` distinct-query gate
+    moved from docs to code. New `daecore.memory.schema.normalize_query`
+    helper (`lowercase + whitespace-collapse`); new
+    `MemoryRecord.distinct_recall_queries: list[str]` field with full
+    JSONL round-trip; `MemoryStore.activate()` accepts optional `query=`,
+    appends normalised form to `distinct_recall_queries` (FIFO capped at
+    32) on recall-bearing event types, and promotes `state` to `ACTIVE`
+    when the record is `CANDIDATE` and `len(distinct_recall_queries) ≥ 2`.
+    Promotion trail rides the existing recall `MemoryEvent` metadata
+    (`{'state_transition': 'candidate->active', 'gate': 'distinct_queries',
+    'distinct_query_count': N}`); no new `MemoryEventType` enum value.
+    Producer history cap (`_PRODUCER_HISTORY_CAP = 32`) and distinct-query
+    cap (`_DISTINCT_QUERIES_CAP = 32`) are explicit constants in
+    `store.py`. 9 new tests (`Phase15PromotionGateTests`) covering
+    normalisation, two-query promotion, repeat-query no-op, no-query
+    no-op, active-state no-op, both FIFO caps, promotion event
+    metadata, JSONL round-trip. Sweep: 461 passed / 1 skipped.
+    **NOT in scope:** recall-side MCP wiring — no `@mcp.tool()` recall
+    path calls `activate(query=...)` yet; the gate is fed by direct
+    `MemoryStore.activate()` calls only. Tiered-trust default for
+    freeform `remember()` writes (Decision 3) also deferred to the MCP
+    write-tool phase.
+  - **Phase 2.5 (2026-05-09) — agent-reachable write surface + multi-type
+    schema + auto-tier routing.** The full write-side activation: agents
+    can now persist memories via MCP, recorded memories actually feed
+    the promotion gate, and the type taxonomy supports the natural
+    multi-valued case (a record can be both a TRAP and a PATTERN).
+      - **MCP write tool `daecore_remember`** (`server.py`). Server-stamps
+        `source` from MCP `clientInfo.name`, forces `state='candidate'`
+        per Decision 3 tiered-trust, server-detects `scope` from
+        `git remote get-url origin` (absolute-path fallback), accepts
+        agent-override `scope=`. Discoverable via the standard MCP tool
+        list.
+      - **Recall-side `activate(query=)` wiring** at
+        `context_composer.retrieve_memory_context` — single edit point
+        covers both `recall_memory` MCP tool and `prepare_agent_context`
+        unified composer. Candidate → active promotion gate now fires
+        on live MCP traffic.
+      - **Schema rename `MemoryRecord.type: str` → `types: list[str]`.**
+        A single record can be both a TRAP and a PATTERN; single-value
+        `type` was the wrong shape. `MemoryRecord.type` survives as a
+        read-only property aliasing `types[0]` for downstream readers.
+        JSONL deserialiser triple-key reads — `'types'` (current),
+        `'type'` (one-rev legacy), `'kind'` (two-rev legacy). Library
+        `Daecore.remember()` accepts `types=` / `type=` / `kind=`;
+        multi-input ambiguity raises `TypeError`. Dedup branch unions
+        types so a second writer asserting a different type appends
+        rather than dropping.
+      - **Type → tier auto-routing** via new helper
+        `daecore.memory.schema.tier_for_types(types)`:
+        trap/pattern/decision/constraint/synthesis → LONG (90d),
+        observation → SHORT (7d), state → WORKING (24h). Unknown types
+        fall back to SHORT. Multi-type records take the highest-rank
+        tier across mapped types (durability is union-like). Explicit
+        `tier=` always wins.
+      - **WORKING tier default half-life raised 6h → 24h** in
+        `TIER_DEFAULT_HALF_LIFE_HOURS`. Existing records' baked
+        `base_half_life_hours` unchanged; only new records pick up the
+        new default.
+      - **`_detect_scope()` helper** in `server.py` runs
+        `git -C <cwd> remote get-url origin` with a 2s timeout; on
+        failure / no remote falls back to absolute working-directory
+        path.
+      - **Library `Daecore.remember()` default state stays `ACTIVE`.**
+        Trust-tier decision lives at the entry point — the MCP write
+        tool explicitly passes `state=CANDIDATE` because that's the
+        freeform-from-agent path Decision 3 specifies; in-process
+        Python callers (tests, internal composers) keep ACTIVE for
+        back-compat.
+      - 19 new tests across `Phase25MultiTypeAndAutoTierTests` (12) and
+        `Phase25McpRememberTests` + `Phase25RecallActivateWiringTests`
+        (7). Sweep: 481 passed / 1 skipped (was 462/1).
+      - **Bug found and fixed during implementation:** `tier_for_types`
+        pre-floored `best = MemoryTier.SHORT`, which suppressed WORKING
+        for `state`-only records (WORKING ranks below SHORT). Fix: pick
+        max from actual candidates only, no pre-floor. Recorded in
+        `docs/agents/logs/lessons.md` as a generic max-fold trap.
+  - **Phase 2 (2026-05-09) — store relocation + scope population +
+    recall scope filter.** Memory store moves from per-repo to a
+    portable user-home location with one-shot migration; recall side
+    accepts a `scope=` filter so agents can pin recall to a single
+    workspace's memories or span everything.
+      - **`Config.memory_root: Path | None = None`** — `load_config`
+        resolves `DAECORE_MEMORY_HOME` env var, else `Path.home() /
+        '.daecore' / 'memory'`. Production path now lives in user-home.
+      - **`MemoryStore.__init__` two-source path resolution.** Reads
+        `memory_root` attr from config when present; falls back to
+        `<repo_root>/.daecore/memory/` for tests + scripts. Raises
+        `TypeError` when neither is set rather than guessing.
+      - **Recall scope filter** through three layers:
+        `search_memory(..., scope=)` → `retrieve_memory_context(...,
+        scope=)` → `recall_memory(query, max_results, scope=, ctx)`.
+        Filter matches primary scope OR
+        `metadata['migration_alternate_scopes']` (migration collision
+        set). Zero-result with scope renders a body naming the scope
+        and hinting at the unscoped fallback.
+      - **Migration helper `migrate_per_repo_memory_if_needed`** —
+        one-shot, idempotent. Merges records/events/edges from
+        `<repo_root>/.daecore/memory/` into `home_memory_dir` via new
+        `MemoryStore.merge_from(other, source_scope=)`. Populates
+        `scope` on records that lacked it; on collision keeps primary
+        scope first-write-wins and appends to
+        `metadata['migration_alternate_scopes']`. Renames source dir to
+        `memory.migrated.<YYYY-MM-DD>` so re-runs are no-ops.
+      - **Server-side trigger** in `_warmup` runs the migration on
+        first process start; logs failures without blocking warmup.
+        Uses `_detect_scope(repo_root)` to derive source scope (git
+        remote URL with absolute-path fallback).
+      - **CLI test isolation pattern.** `MemoryCliTests` now scope
+        `DAECORE_MEMORY_HOME` to the tempdir so CLI-driven `load_config`
+        writes stay isolated. Canonical for any future CLI test that
+        exercises the production config-load path.
+      - 13 new tests: `Phase2StoreRelocationTests` (3),
+        `Phase2RecallScopeFilterTests` (3), `Phase2MigrationHelperTests`
+        (5 incl. rid-recompute pin), `Phase2RecallMemoryScopeMcpTests`
+        (2). Sweep: 495 passed / 1 skipped (was 482/1).
+  - **Phase 3 (2026-05-09) — conflict detection sidecar +
+    auto-heal resolution sidecar.** Two paired MCP tools that close
+    the loop on memory ↔ canonical disagreements; trust model is
+    "agent proposes, lifecycle disposes" so a wrong agent call is
+    recoverable via subsequent recalls.
+      - `MemoryEventType.CONFLICT_WITH_CANONICAL` enum (lighter
+        sibling of `CONTRADICTED` — no `ACTIVATION_PROFILES` strength
+        penalty).
+      - `daecore_flag_conflict(memory_record_id, canonical_chunk_id,
+        note, ctx)` MCP tool — appends a `conflict_with_canonical`
+        event with `{canonical_chunk_id, note, agent_runtime,
+        agent_session}` metadata; increments `conflict_count`;
+        leaves content / strength / state untouched. Note truncated
+        to 200 chars in `MemoryEvent.reason` for compact event-log
+        scanning; full note preserved in `metadata['note']`.
+      - `MemoryEventType.CONFLICT_RESOLVED` enum (closes the loop;
+        disposition in `metadata['resolution']`, not separate
+        event types per disposition).
+      - `daecore_resolve_conflict(memory_record_id, resolution, note,
+        ctx)` MCP tool. Three valid `resolution` values:
+        `canonical_stale` (+0.05 confidence, capped at 1.0),
+        `memory_outdated` (-0.10 confidence, floored at 0.0),
+        `both_valid` (no confidence change, pure annotation). All
+        three emit a `conflict_resolved` event with `{resolution,
+        note, agent_runtime, agent_session, prior_confidence,
+        new_confidence}`; `conflict_count` increments on every
+        resolution call.
+      - **Auto-heal mechanics.** The tool feeds `record.confidence`
+        (which weights `search_memory`'s composite score at 0.15)
+        rather than mutating lifecycle state directly. A
+        `memory_outdated` resolution drops the record's recall
+        ranking; if not re-recalled with high relevance it decays
+        via half-life. A `canonical_stale` resolution boosts
+        ranking; the existing distinct-queries promotion gate
+        absorbs the signal. Wrong agent calls are recoverable —
+        subsequent recalls re-rank the record back up.
+      - `AGENTS.md § Conflict flagging and resolution (auto-heal)`
+        shipped — agent-discovery surface for both tools with the
+        trust-model framing.
+      - 13 new tests in `Phase3FlagConflictTests`: 6 for
+        `flag_conflict` (registration, happy path, unknown record,
+        empty-input rejection, strength/state preservation, reason
+        truncation) + 7 for `resolve_conflict` (registration, each
+        of three resolutions, confidence clamp at bounds, invalid
+        resolution rejection, unknown record).
+      - **Advisor-found cold-start fix (post-impl, pre-declare):**
+        `recall_memory` now defaults `include_candidates=True`. The
+        old default (False) silently excluded freshly-written
+        CANDIDATE records from the recall path, so they never
+        reached `activate(query=)` — the Phase 1.5 promotion gate's
+        signal source — and `distinct_recall_queries` stayed empty
+        forever. The "agent proposes, lifecycle disposes" framing
+        was real for the API but the lifecycle disposal step never
+        fired. Memory-specific introspection wants to see
+        everything; `_memory_lifecycle_score` already penalises
+        CANDIDATE state at -0.14 so unvalidated records rank below
+        promoted ones. Caller can pass `include_candidates=False`
+        to match the stricter `prepare_agent_context` gating when
+        feeding canonical packets downstream. 3 round-trip tests
+        in `Phase3AutoHealRoundTripTests` pin the END-TO-END claim
+        (CANDIDATE write → recall → activate → state→ACTIVE).
+        Recorded as a generic trap in `docs/agents/logs/lessons.md`
+        ("lifecycle gate filters out records the lifecycle gate is
+        supposed to evaluate"). Sweep: 511 passed / 1 skipped (was
+        495/1 → +13 Phase 3 unit + 3 round-trip).
+  - **Phase 8b Step 1 (2026-05-09) — cold-start profiling
+    instrumentation (no surgery yet).** `DAECORE_PROFILE_WARMUP=1`
+    env-gated stderr emission across `_warmup`,
+    `_background_warmup`, and `run_stdio` so the next session has
+    a per-stage trace before deciding what to lazy-load. Stages
+    timed: `config_load`, `migration`, `index_path_check`,
+    `first_build` (conditional), `stale_check`, `searcher_open`,
+    `embedder_warmup`, `reranker_warmup`, `parallel_block` (max-
+    of-loads, not sum), `background_rebuild_dispatch` (conditional),
+    `total`, `warmup_outer`, `file_watcher_start`,
+    `query_log_prune`. One-line state dump emits before the
+    parallel block (`state first_build=… stale=… skip=…`) so
+    per-stage numbers are interpretable. Silent default — single
+    `os.environ.get` per call site, dominated by anything else
+    in warmup. 6 new tests in `Phase8bProfileWarmupTests` pin
+    silent-when-unset, silent-when-zero, emit-when-one,
+    state-dump emission, and the `\d+\.\dms` decimal-precision
+    contract that post-trace grep relies on. Sweep: 517 passed /
+    1 skipped (was 511/1 → +6 Phase 8b tests). Discipline: do
+    NOT skip ahead to lazy-load surgery before running Step 2
+    (clean cold-start trace) — most "Daecore is slow" intuitions
+    are wrong; the trace dictates the surgery. See
+    `.claude/handoffs/2026-05-09-daecore-latency-phase8b.md`.
+  - **Phase 8b Step 2 (2026-05-09) — first cold-start trace +
+    framing reframe.** Trace captured via `DAECORE_PROFILE_WARMUP=1`
+    one-shot Python invocation (Claude Code MCP log doesn't capture
+    subprocess stderr; Step 2 must run outside the MCP wrapper):
+    warmup `total` 1.88s, overall (import + warmup) 2.51s on warm
+    cache; cold-disk run 7.45s warmup, 8.19s overall. **Both well
+    under the 3s p95 acceptance criterion.** Cold-start is NOT the
+    adoption blocker. The 766s `recall_lessons` hang in
+    `mcp-logs-daecore/2026-05-09T20-50-16-420Z.jsonl:13-39` (called
+    22:46:11Z, user-cancelled 22:58:57Z) lives in the recall path,
+    not warmup — the connection completed in 798ms at 22:44:16Z,
+    then sat idle until the recall call hit the wall.
+  - **Phase 8b Step 1B (2026-05-09) — recall-path instrumentation
+    (Step 1 reframe — recall, not warmup, owns the latency tail).**
+    `DAECORE_PROFILE_RECALL=1` env-gated stderr emission distinct from
+    `DAECORE_PROFILE_WARMUP=1` (separate cardinality concern: warmup
+    fires once per process; recall fires per call). Distinct prefix
+    `daecore recall profile:` so traces grep apart cleanly. Stages:
+    (a) MCP wrapper layer in `_make_recall_tool` —
+    `cache_hit` / `cache_miss` markers (no duration), `query_embed`,
+    `search_total`, `format`, `total`. (b) `searcher.hybrid_search`
+    inner stages — `search_dense`, `search_bm25`, `search_fusion`
+    (per-lane accumulators summed across query variants),
+    `search_paraphrase_route` marker (no duration; fires when the
+    paraphrase router takes the early dense-order return),
+    `search_rerank` (only when `DAECORE_RERANK_MODE` in
+    `('replace','merge')`), `search_build`. `_profile_recall`
+    helper duplicated identically in `server.py` and `searcher.py`
+    so library code (searcher) doesn't import `server`. 6 new tests
+    in `Phase8bProfileRecallTests` pin silent-when-unset,
+    silent-when-warmup-only-set (env-cross-talk guard),
+    emit-timed-stage, emit-marker-stage (no-duration form),
+    searcher-module-helper-exists, searcher-silent-when-unset.
+    Live trace validation captured: 26ms search-internal on
+    representative natural-language query (18ms dense + 6ms bm25 +
+    0ms fusion + 1ms build via paraphrase-route early return);
+    72ms total including embed. Steady-state recall is 30× under
+    p95<3s. **The 766s production hang is therefore
+    transient/pathological** — not steady-state. Next time it
+    reproduces with `DAECORE_PROFILE_RECALL=1` set, the missing
+    end-of-stage timing names the surface that hung. Sweep:
+    523 passed / 1 skipped (was 517/1 → +6 Phase 8b recall tests).
+      - **Advisor-found refinement (post-impl, pre-declare):** `merge_from`
+        now recomputes `record.id` after stamping `scope` so legacy
+        `scope=None` records rekey under the post-stamp id; without
+        rekey, a subsequent agent write with the same `(content, tier,
+        scope)` would miss dedup and create a duplicate. Migration
+        merge also switched to **content-hash dedup** (per ADR
+        Decision 6: "merge by content_hash") so cross-scope content
+        unions into one home record with `migration_alternate_scopes`
+        rather than fragmenting into N records. Agent writes via
+        `Daecore.remember()` after migration retain scope-as-identity
+        semantic. New env-var guard `DAECORE_DISABLE_MIGRATION=1` for
+        tests. Trap recorded in `docs/agents/logs/lessons.md` ("stamped
+        fields in hashed identity must trigger rehash").
+  - **Phase 8b Step 3 cut #3 (2026-05-09) — drop `transformers` from
+    runtime hot path; load tokenizer via Rust `tokenizers` directly.**
+    Step 3 cut #2's `embed_init.lora.imports` instrumentation pinned the
+    actual 20m+ recall hang to a SINGLE line: `from transformers import
+    AutoTokenizer` inside `LoraOnnxEmbedder.__init__` — captured at
+    1281578.0ms (21m 22s) on cold disk, 73,621ms (74s) even on warm
+    cache. Root cause: the venv lives at
+    `C:\Users\you\projects\sample-project\tools\daecore\.venv`
+    (OneDrive-synced); `transformers` is 4454 files / 102 MB, and every
+    file read goes through OneDrive's filter driver (`cldflt.sys`) AND
+    Defender real-time scan AND the Python import machinery. Compounds
+    to minutes. **`onnxruntime` import was 326 ms warm — fast** —
+    isolating `transformers` as the sole expensive dep. Swap:
+    `lora_embedder.py` and `lora_reranker.py` now use
+    `tokenizers.Tokenizer.from_file(<bundle>/tokenizer.json)` with
+    padding/truncation read from the bundle's own JSON metadata
+    (handles BERT-style `[PAD]` id=0 AND RoBERTa-style `<pad>` id=1
+    without hard-coding either). Bit-identical input_ids /
+    attention_mask / token_type_ids verified pre-merge on (a) n=86 live
+    corpus chunks via SHA-256 hash equality, (b) n=20 query-prefix
+    embeddings, (c) n=9 reranker `(query, passage)` pairs (RoBERTa
+    correctly omits token_type_ids). 4 new tests in
+    `LoraTokenizerSwapTests`: 2 source-grep guards (no `from
+    transformers` in either module; `from tokenizers import Tokenizer`
+    must be present) + 2 end-to-end smokes (skip if bundle missing).
+    Live timing post-fix (warm cache): `tokenizers` import 23.8ms,
+    `LoraOnnxEmbedder` ctor 2463ms, `LoraOnnxReranker` ctor 2902ms,
+    2-text embed 141ms, 3-pair rerank 42ms. **208× speedup on warm
+    cache (74s → 356ms for the import + tokenizer load); cold disk
+    will be far more dramatic since the OneDrive + Defender amplifier
+    no longer applies (1 file `tokenizer.json` instead of 4454).**
+    `transformers` stays in `training/lora.py` for offline LoRA training
+    only — never on the runtime hot path. Sweep: 542 passed / 1 skipped
+    (was 538/1 → +4 new tests). Handoff updated; the durable file sink
+    at `~/.daecore/profile.log` is what made this diagnosis tractable —
+    without per-stage trace, the hang would have stayed mis-attributed
+    to "ONNX cold-start" or "DirectML JIT" forever.
+  - **Phase 8b Step 3 cut #2 (2026-05-09) — reranker init per-stage
+    instrumentation.** With Step 3 cut #1 the default-off path is fixed,
+    but the user opted to investigate where the 6m46s cold-disk reranker
+    load actually lives so the cost is understood (not just gated).
+    Added `_emit_init(stage, dt_ms)` to `lora_reranker.py` (same dual-sink
+    shape as `server._profile`: file sink always, stderr gated on
+    `DAECORE_PROFILE_WARMUP=1`). Stages: `entry`, `provider_check`,
+    `fastembed_import` (the `from fastembed.rerank.cross_encoder import
+    TextCrossEncoder` line — heavyweight import that pulls HF + ONNX +
+    deps), `factory_call` (the actual `TextCrossEncoder(...)` constructor
+    — opaque inside fastembed, but isolated as one stage),
+    `adaptive_wrap_total`, `nvml_init`, `total`. State line emits branch
+    (`fastembed` vs `lora`), model id, provider list, and
+    `gpu_available`. LoRA-bundle path (`daecore/...` model ids) gets
+    `lora.imports`, `lora.tokenizer`, `lora.session_create` —
+    `session_create` is the DirectML kernel JIT suspect for that path.
+    Live trace (warm cache, fastembed branch, `jinaai/jina-reranker-v1-
+    turbo-en` default model, providers=DML+CPU): `fastembed_import`
+    759.8ms, `factory_call` 695.0ms, `nvml_init` 38.7ms,
+    `adaptive_wrap_total` 734.0ms, `total` 1498.7ms. Cold disk projects
+    to ~3m26s import + ~3m08s ctor = ~6m34s, matching the observed
+    406909ms warmup cost from the file-sink trace 2026-05-09 (off by
+    ~12s — within measurement noise for a 6+ minute cold start). When
+    the user next reproduces on cold disk, the file sink at
+    `~/.daecore/profile.log` will capture the breakdown unambiguously.
+    No new tests — instrumentation is observability code with no
+    behavior change in the disabled path (verified: with mode unset,
+    profile.log shows 12 warmup lines, ZERO `rerank_init` lines).
+    Sweep unchanged: 538 / 1 skipped.
+  - **Phase 8b Step 3 cut #1 (2026-05-09) — gate reranker eager-load
+    on `DAECORE_RERANK_MODE`.** First trace from the file sink (Step 2B)
+    showed the source of the user-visible "766s recall hang": cold-disk
+    warmup ran `searcher._init_reranker()` for ~7 minutes (Win11 +
+    DirectML, trace shows `reranker_warmup 406909ms`) while a concurrent
+    recall's `_embed("warmup")` blocked 294687ms on shared compute. Win
+    #1 had already default-flipped rerank to opt-in (paired bootstrap
+    on n=309 shows rerank == hybrid at K≥10 — agents consuming top-K
+    don't feel the cross-encoder's MRR signal at agent-K), but the
+    warmup path still eager-loaded the reranker model regardless of the
+    runtime gate at `searcher.py:937-938`. Drift between feature gating
+    and warmup pre-loading: pure waste in the common path. New helper
+    `server._resolve_rerank_eager()` reads `DAECORE_RERANK_MODE` once and
+    returns `(mode, eager)` where `eager` is True only for the modes
+    `searcher.hybrid_search` actually consumes (`'replace'`, `'merge'`).
+    `_track_rerank` short-circuits when `eager=False` and emits
+    `reranker_warmup 0.0ms` plus a state line `state rerank_eager=False
+    rerank_mode=off` so the trace stays unambiguous (skipped vs instant).
+    Lazy-load via `searcher._rerank → _init_reranker` covers users who
+    set `DAECORE_RERANK_MODE` later — first reranked recall pays the
+    one-time load knowingly at point of use. **Effect:** with
+    `DAECORE_RERANK_MODE` unset (the production default since Win #1),
+    warmup-total drops from 2502.7ms (warm cache) / ~7 min (cold disk)
+    to 959.7ms (warm) / ~17.6s (cold) — embedder dominates. 6 helper
+    unit tests in `Phase8bRerankerEagerLoadTests` lock the env-var
+    contract (unset → skip, empty → skip, `replace`/`merge` → eager,
+    case-insensitive, anything else → skip); integration coverage of
+    the wiring left to live trace verification rather than fragile
+    `_warmup` mocking. Sweep: 538 passed / 1 skipped (was 532/1 → +6
+    helper tests). Live verification at `$TEMP/.../profile.log`:
+    unset env → `reranker_warmup 0.0ms`; `DAECORE_RERANK_MODE=replace`
+    → `reranker_warmup 1682.3ms` (warm cache; cold disk pays the
+    DirectML JIT tax once if mode ever flipped).
+  - **Phase 8b Step 2B (2026-05-09) — durable file sink for profile
+    instrumentation.** Stderr-gated emission alone misses any
+    real-world hang because Claude Code's MCP subprocess stderr isn't
+    surfaced anywhere readable, and `/mcp` reconnect respawns
+    `daecore-mcp` with the parent's launch-time env (so a post-launch
+    `DAECORE_PROFILE_RECALL=1` never reaches the child). New
+    `tools/daecore/src/daecore/_profile_io.py` adds a side channel that
+    appends every `_profile` / `_profile_state` / `_profile_recall`
+    line to `~/.daecore/profile.log` regardless of the stderr env gate.
+    Stderr emission stays env-gated as an independent control in case
+    the file path itself is later suspected. Implementation: single
+    held FD with `buffering=1` (line-buffered, every `\n` flushes);
+    rotation at handle-open time at 10MB to a single `.1` backup;
+    `DAECORE_DISABLE_PROFILE_FILE=1` opt-out;
+    `DAECORE_PROFILE_LOG_PATH=<file>` override (tests redirect to
+    tempdir; persistent capture can redirect to a custom location).
+    Best-effort error swallow — instrumentation must never break the
+    recall path. Per-call overhead bench (1000 invocations, Win11
+    SSD): file-sink ON 12.9us p50; OFF 1.0us p50; net file-sink
+    overhead ~12us per call ≈ 0.2% of the 72ms steady-state recall
+    p50. Both `server._profile_recall` and `searcher._profile_recall`
+    route through the shared sink; existing `Phase8bProfile{Warmup,
+    Recall}Tests` setUp/tearDown updated to redirect to a tempdir so
+    test runs never touch production `~/.daecore/profile.log`. 9 new
+    tests in `Phase8bProfileFileSinkTests` pin always-on behavior
+    (server + searcher + warmup + state + marker), disable opt-out,
+    UTC timestamp prefix shape, oversize rotation, and path-change
+    handle reopen. Live `_warmup` end-to-end verified: 11 timestamped
+    lines land at the configured log path with shape
+    `<UTC ISO-8601> daecore profile: <stage> <dt:.1f>ms`. Sweep:
+    532 passed / 1 skipped (was 523/1 → +9 file-sink tests).
+    **Effect:** the next 766s recall hang lands on disk
+    automatically. The LAST `daecore recall profile:` line names the
+    stage that completed; the NEXT stage (whose end-of-stage line
+    never landed) is the suspect. Reading instructions in
+    `.claude/handoffs/2026-05-09-daecore-latency-phase8b.md` Step 2B.
+  - **Scope note:** Phase 1 plumbs the write path's attribution channel
+    (`_stamped_source`) but does not add an MCP write tool that exercises
+    it. Server-side, no `@mcp.tool()` calls `Daecore.remember()` today —
+    the channel sits idle until a future phase adds MCP write tools.
+    Telemetry (read side / `queries.jsonl`) is meaningful as of this
+    commit; cross-agent producer attribution is captured on every recall.
+
+- **MCP `recall_X` default threshold lowered 0.35 → 0.20 (2026-05-08).**
+  Affects all `_make_recall_tool` factory tools (recall_lessons,
+  recall_errors, recall_decisions, recall_rules, recall_skills,
+  recall_research, recall_implementations, recall_handoffs,
+  recall_docs_general, recall_lessons_archive, recall_errors_archive).
+  `recall_memory` and `prepare_brief` are on separate code paths,
+  unchanged. Symmetric with `prepare_agent_context` (already 0.20).
+  Score-probe diagnosis on the 11 organic zero-result `recall_lessons`
+  queries from `~/.daecore/queries.jsonl` (n=22 organic of 126 total
+  entries; rest are test-harness fixtures) found the genuine
+  threshold-mistune band sits at cosine 0.22-0.28 — top-1 scores on
+  q2/q3/q5/q8 with topically-aligned chunks. Predicted post-change
+  outcome on the 11-query class: 7 surface ≥1 relevant chunk
+  (q1, q2, q3, q5, q6, q8, q10), 3 still return zero with routing
+  nudge (q4, q7, q11 — genuine topic gaps), 1 borderline (q9 surfaces
+  one wrong-intent chunk at 0.21; routing nudge would have caught at
+  0.22+ — manageable, address in future re-tune). Three of the eleven
+  (q1, q6, q10) would not have been zero-result today even at 0.35
+  because the corpus has grown since 2026-05-01 (q1's top match
+  dated 2026-05-06, fired 2026-05-01) — index-staleness was a
+  contributor to the historical "92% zero-result" rate, not just
+  threshold. server.py:1055; 49 server tests + 437-passed sweep
+  green. Lessons.md TRAP+PATTERN entries dated 2026-05-08 record the
+  BGE-score-distribution-vs-`[0,1]`-intuition trap and the
+  measure-before-tuning pattern.
+
+### Changed
+
+- **Production rerank default-flip ratified by K=20 / agent-consumption analysis (2026-05-08).**
+  Earlier "opt-in" CHANGELOG entry described the design but the
+  shipped code unconditionally invoked `_rerank` at the end of
+  `hybrid_search`. This commit implements the gate the CHANGELOG
+  promised. Evidence on `golden_set_v3_expanded_with_paraphrase.jsonl`
+  (n=328 scored; new paraphrase stratum n=63):
+  - **hit@20 (MCP `max_results` default) ties at 0.848** across hybrid,
+    hybrid_rerank cap=20, and rerank pool=40. When rerank cap == K,
+    output set is identical to fusion by construction; widening pool
+    to 40 nets to zero overall (multi_hop +2.5pp offset by
+    decision_rationale −2.4pp and error_resolution −4.0pp).
+  - **Paired bootstrap on hit@5 / hit@10 hybrid vs rerank: both
+    deltas straddle 0.** hit@5 Δ +0.013 [−0.032, +0.058]; hit@10 Δ
+    +0.010 [−0.026, +0.045]. Statistical tie at K<20 too. Rerank's
+    only durable non-noise benefit is MRR ranking inside top-K —
+    agents reading the full top-K don't feel it; CLI /
+    `max_results <= 10` callers do, and opt in via `DAECORE_RERANK_MODE`.
+  - **Latency: retrieve p50 196ms → 17ms (11× faster).** No agent-
+    visible recall change at the K agents consume.
+  - **Paraphrase stratum surfaces the dominant failure mode.** Dense
+    alone gives paraphrase hit@20 = 0.841 vs hybrid 0.730 — +11pp on
+    the natural-question / paraphrase regime. Adaptive routing
+    (paraphrase → dense, others → hybrid) is the queued follow-up.
+- **Production rerank is now opt-in.** `hybrid_search` skips the
+  cross-encoder by default and only invokes it when
+  `DAECORE_RERANK_MODE` is set to `merge` (weighted RRF, weights
+  `1.5`/`0.25`) or `replace` (legacy "rerank wins" semantics).
+  Rationale: against the LoRA-encoded index, the rerank's value is
+  query-type dependent — on the clean v3 set (n=60), `replace` mode
+  improves MRR@10 by +15pp (0.406 → 0.559) driven mostly by multi-hop
+  questions (MRR +29pp) and factual lookups (recall@10 +8pp), but
+  costs recall@10 on pattern-recognition (-13pp) and
+  decision-rationale (-11pp) types. On the canonical factoid set,
+  rerank gains are within bootstrap CI. Latency cost is ~190× (3.1s
+  vs 16ms p50). The hybrid-only default optimizes for the common case
+  (low latency, no type regresses); operators who need the multi-hop
+  / factual-lookup precision lift flip the env per-request. The
+  `_rerank` method stays callable from the eval harness, so
+  `pipeline=hybrid_rerank` keeps measuring the rerank lift regardless
+  of the env. `DAECORE_RERANK_FUSED_WEIGHT` / `DAECORE_RERANK_MODEL_WEIGHT`
+  tune the merge weights; `DAECORE_DISABLE_RERANKER=1` still
+  short-circuits inside `_rerank` for back-compat.
+- `daecore eval --unresolved` now defaults to `fail`. Unresolved expected
+  substrings count as misses (included in the recall denominator)
+  instead of being silently dropped from the metric set. `--unresolved
+  skip` is still available for diagnostic runs that need the legacy
+  behavior. Library callers of `run_evaluation` see the same default.
+- `eval/golden_set_v2.jsonl` now points repairable expectations at the
+  live source paths in the active corpus. Resolution failures dropped
+  from 10 to 2; the two remaining failures reference memories that are
+  not present in the live DB and are intentionally left visible.
+- Internal code organization now keeps shared retrieval helpers,
+  agentic maintenance/evidence code, MCP formatting, MCP prompts, and
+  MCP result-cache state in focused modules instead of growing the CLI
+  and MCP server entry points further.
+- Added generated working / short / long memory records under
+  `.daecore/memory/` with adaptive decay, reinforcement, conflict
+  resolution, coactivation synthesis, `daecore remember`, `daecore brief`,
+  and `daecore memory ...` lifecycle commands. Added `daecore memory eval`
+  and `daecore memory export-training` so memory-specific retrieval tuning
+  has measurable evals and labeled lifecycle data before any model
+  retrain/custom-model claim. Memory eval now reports recall@k, MRR@k,
+  NDCG@k, forbidden/stale/overload/candidate leakage, per-type
+  breakdowns, and configurable gates; training export can emit a
+  manifest-backed dataset with deterministic train/validation/holdout
+  splits for future retriever/reranker tuning. Added `daecore memory
+  bootstrap-golden` and `daecore memory baseline` so agents can derive a
+  real generated-memory eval corpus and save a pre-training baseline
+  report before any tuning attempt. Added MCP `prepare_agent_context`
+  as a two-channel composer: canonical corpus retrieval and generated
+  memory retrieval remain separate, memory lifecycle gates filter noisy
+  candidates, and rendered context labels generated memory as lower
+  authority than canonical source evidence. Added context-composition
+  eval support for saved `prepare_agent_context(..., format="json")`
+  bundles so golden cases can measure canonical-precedence and
+  memory-noise failures directly. Added a small checked-in context
+  baseline fixture under `eval/memory_context_*` covering Daecore mirror
+  parity, embedder-metadata, adversarial-seed caveats, and overload
+  suppression. Added `daecore memory capture-context` so the same context
+  golden set can be scored against live current-index/current-memory
+  bundles instead of only static fixtures.
+- Added agentic conflict packets and guarded decision application via
+  `daecore memory conflicts` and `daecore memory apply-resolution`, allowing
+  the primary coding agent to reason about generated-memory conflicts and
+  record its resolution evidence without mutating canonical docs.
+- Added durable coactivation graph edges, graph-backed synthesis, overload
+  intake probation for memory floods, per-memory content byte caps, and
+  `daecore memory graph` / `daecore memory budget` / `daecore memory compact`
+  reports for bounded self-maintaining generated memory.
+
+### Added
+
+- `EmbedderMismatchError` in `storage` plus a hard guard in
+  `verify_schema` that compares the active embedder model id against
+  the one recorded in `daecore_meta.embedder_model`. Same-dim embedders
+  (BGE-base 768 vs LoRA fine-tune 768) live in different latent spaces;
+  the prior `embedder_dim` check did not catch this and dense retrieval
+  silently returned garbage. `DAECORE_ALLOW_EMBEDDER_MISMATCH=1` bypasses
+  the guard for forensics on a known-mismatched corpus.
+- `daecore eval` subcommand — scores recall@k / MRR@k / nDCG@k / hit@k /
+  covers_all@k against a JSONL golden set with 95% bootstrap BCa
+  confidence intervals. Emits `schema_version=1` JSON (or markdown via
+  `--format markdown`); per-pipeline (`dense` / `hybrid` /
+  `hybrid_rerank`); deterministic CIs under `--seed`. Adds the `[eval]`
+  optional dependency (`scipy`).
+- `DAECORE_DISABLE_RERANKER=1` — query-time toggle that skips the cross-
+  encoder rerank step without rebuilding the index. Documented in
+  `eval/baseline.json` and `eval/README.md`; now actually wired in
+  `searcher._rerank`. Useful for measuring rerank lift on a single
+  index.
+- `daecore pull <namespace>/<name>[@<tag>]` — fetch + verify a LoRA
+  bundle from a GitHub Release. Resolves via the GitHub API, fetches
+  the SHA256-pinned manifest first, then the archive. Verifies every
+  required file's hash before installing into
+  `~/.cache/daecore/bundles/<ns>/<name>/<tag>/`; on mismatch the partial
+  download is moved to a `.rejected/` sibling for forensics and the
+  install path is left untouched. Default registry allow-list is
+  `tuan-hg`; opt out with `DAECORE_ALLOW_ARBITRARY_BUNDLES=1`.
+- `daecore publish <bundle-dir>` — publisher-only: stamps `manifest.json`
+  into a bundle directory after a held-out recall@k lift gate (default
+  `--lift-gate 3.0` percentage points over the base model). Fields
+  recorded: SHA256 hashes (model.onnx + tokenizer + config + side-cars),
+  base model id, LoRA hyperparams, training counts, corpus URL+SHA256,
+  golden-set SHA256+size, eval point estimates. Refuses to write a
+  manifest at all when lift is below the gate — a no-lift LoRA is
+  worse than shipping nothing. Network upload (`gh release upload`)
+  stays a separate step so CI can run it with scoped credentials.
+- `daecore.lora_bundle` module — public `BundleManifest` dataclass,
+  `verify_bundle`, `pull_bundle`, `publish_bundle`, `assert_lift_gate`.
+  `BUNDLE_SCHEMA_VERSION = 1`. Closes the v0.2 P2 hardening item from
+  `LAUNCH_PLAN_V2.md` line 179 ("No SHA256 hash-pinning for LoRA
+  bundles"). Trust chain: TLS to github.com authenticates the manifest
+  URL → manifest's `sha256` entries authenticate every bundle file.
+- Query decomposition for multi-hop hybrid retrieval: compound
+  questions now keep the original query and add conservative subqueries
+  for clear question-boundary / `and <WH-word>` clauses. CLI search,
+  MCP recall tools, and `daecore eval` batch-embed those variants, retrieve
+  per variant, dedupe/fuse candidates, then rerank once against the
+  original query. `daecore eval` records `query_variant_count` per entry
+  and a `query_decomposition` config flag so multi-hop by-type results
+  can be interpreted against the active retrieval behavior.
+
+
+### Documentation
+
+- `docs/lora-bundles.md` — manifest schema (`schema_version=1`), trust
+  chain, pull + publish recipes, lift-gate semantics, reproducibility
+  field-by-field.
+- `docs/agents-workflow-template.md` — the philosophy behind the
+  `engineering-kb` template. Covers the four logical shapes a
+  maintained AI knowledge corpus contains (live notes / resolved
+  errors / decisions / operational rules), parser-to-shape mapping,
+  per-shape failure modes, the archive-rotation threshold (~500
+  entries / ~50 KB), and the golden-set bootstrap recipe. The
+  *what* (the `[[sources]]` wiring) ships in `daecore init — template
+  engineering-kb`; this doc is the *why*.
+- README "Validated on a real corpus" block — surfaces the
+  recall@10 = 0.95 number from the private working corpus and
+  links the workflow-template doc as the structural reference.
+- README badges for PyPI, CI, supported Python versions, and
+  Apache-2.0 license. The GPU install path is now collapsed behind a
+  details block so CPU-first users see the simple install path first.
+
+### Fixed
+
+- **Reranker allow-list support gate** (`storage.ALLOWED_RERANKER_MODELS`):
+  removed `BAAI/bge-reranker-large` because FastEmbed's
+  `TextCrossEncoder` backend does not support it. Added supported
+  Apache/MIT alternatives (`Xenova/ms-marco-MiniLM-L-12-v2`,
+  `jinaai/jina-reranker-v1-tiny-en`) and regression tests that require
+  every allow-listed remote reranker to be both FastEmbed-loadable and
+  free of non-commercial license markers. `BAAI/bge-reranker-v2-m3`
+  remains out of scope until FastEmbed supports it or Daecore grows a
+  separate backend; `jinaai/jina-reranker-v2-base-multilingual` remains
+  opt-in because it is CC-BY-NC-4.0.
+- **Live-reindex adversarial-review patches** — five issues surfaced by
+  Codex adversarial review on the live-reindex diff:
+  - **Empty-rebuild swap guard** (`server.py:_background_rebuild_and_swap`):
+    the background rebuild path was `os.replace`ing the temp DB over
+    the live DB unconditionally. `build_index_into` skips the
+    `EmptyRebuildError` gate (caller is meant to manage atomicity),
+    so a typo'd `[[sources]]` path or a missing-on-boot synced corpus
+    dir during startup would silently wipe a populated index. Now
+    captures the rebuild result, refuses the swap when chunk_count=0
+    against a populated existing index, cleans up the temp file, and
+    logs the cause. Override stays `DAECORE_ALLOW_EMPTY_REBUILD=1`,
+    matching `build_index`'s gate.
+  - **First-build serialization** (`server.py:_warmup`,
+    `_get_searcher`): warmup's first-build branch and the lazy
+    first-build path inside `_get_searcher` both called
+    `build_index(config)` against the same DB without a shared lock.
+    A tool call landing during warmup could trigger a concurrent
+    `build_index`, racing on `chunks_fts` / `vec_chunks` UNIQUE
+    constraints and leaving a partial index. Both paths now wrap
+    the build in `_rebuild_lock` with double-checked locking, same
+    ordering as `_background_rebuild_and_swap` and `refresh_archive`.
+    The `SchemaMismatchError` recovery path inside `_get_searcher`
+    was hoisted out of `_singleton_lock` to preserve `_rebuild_lock`
+    → `_singleton_lock` ordering.
+  - **Searcher cache invalidation** (`searcher.py:invalidate_caches`,
+    `server.py:_apply_delta_event`): `SemanticSearcher._vocab_cache`
+    is materialized from `chunks_fts_vocab` once and cached for the
+    instance lifetime. After a delta inserted a chunk with a new
+    term, `_query_definitely_misses` still reported the OLD vocab as
+    authoritative and short queries containing only the just-added
+    term short-circuited to empty results — the chunk was committed
+    to SQLite but unretrievable until the next process restart. New
+    `Searcher.invalidate_caches()` drops `_vocab_cache` without
+    releasing the SQLite handle (in-place delta keeps the connection
+    valid). `_apply_delta_event` calls it under `_singleton_lock`
+    after every applied delta, alongside the existing result-cache
+    clear.
+  - **Graph references on delta** (`indexer.py:delta_update_for_file`):
+    full rebuilds run `_populate_references` to extract cross-doc
+    references; the delta path was deleting `chunk_references` for
+    removed chunks but never re-extracting refs for new chunks, so
+    users with `[graph] enabled = true` lost graph-pattern edges
+    until the next full refresh. Delta now runs the same registry +
+    pattern extraction inside the delta transaction. **Related fix:**
+    when a file is deleted from disk, `chunk_references` rows where
+    `dst_source_path` matches the deleted file are also dropped —
+    full rebuild self-cleans these via reset, but delta did not.
+  - **`.daecore/` in `.gitignore`**: per-repo index DB
+    (`<repo_root>/.daecore/index.db`) and its sibling generated
+    artifacts are now gitignored. Working trees no longer surface
+    untracked private corpus content.
+- **MCP startup timeout** (`server.py:run_stdio`): eager warmup now runs
+  in a daemon thread so the stdio `initialize` handshake answers in
+  <1s instead of waiting on embedder + reranker ONNX load + (worst
+  case) full index rebuild. Codex's 60s `startup_timeout_sec` was
+  tripping on Windows cold start with LoRA-merged ONNX models;
+  Claude Code masked it via a longer default. Tool calls that arrive
+  during warmup queue on `_singleton_lock` (same wait as lazy init);
+  warmup duration is now logged to stderr on completion.
+
+### Added
+
+- **Live reindex** (`server.py:_start_file_watcher` + `indexer.delta_update_for_file`)
+  — watchdog-driven incremental updates. When a `.md` file under any
+  `[[sources]]` glob is created / modified / deleted during a session,
+  Daecore re-parses and applies a chunk-level diff (insert new, delete
+  missing, leave unchanged via content-hash) instead of a full rebuild.
+  No manual `refresh_archive` required. Default ON; disable with
+  `[live_reindex] enabled = false` in `daecore.toml`. Debounce default
+  500ms; tune via `[live_reindex] debounce_ms`. New `[live]` install
+  extra adds `watchdog>=4.0`. Watcher dies → `watcher_failed` event
+  emitted to `~/.daecore/reindex_events.jsonl` so Cortex can show
+  "live updates paused"; restart daecore-mcp to resume. First-match
+  semantics on overlapping `[[sources]]` globs (full `refresh_archive`
+  preserves multi-source behavior). Path normalization runs through
+  the same `parsers.relpath` used at build time so DB-stored
+  `source_path` round-trips against watchdog's OS-native event paths.
+  Atomic per-file: DELETE + INSERT for one file commits as one
+  SQLite transaction; meta `indexed_at` + `rebuild_nonce` bumped so
+  next process start doesn't false-positive on `_index_is_stale`.
+  Lock ordering: `_rebuild_lock` then `_singleton_lock` — same as
+  the warmup-time `_background_rebuild_and_swap` and `refresh_archive`
+  so concurrent paths can't race the swap. Watcher boots at the END
+  of warmup (events queue on `_rebuild_lock` if a rebuild is still
+  in flight).
+- **Cortex live reindex visuals** (`useReindex`, `ReindexPulses`,
+  `ReindexToast`) — Cortex now reacts to `reindex_event` SSE in
+  real time. New chunks render a 600ms amber/gold (#e0c87f) ring
+  pulse on the 3D brain at the chunk's position, with a 50ms
+  stagger between siblings so adjacent inserts read as
+  "near-parallel" rather than a 30-frame roll. Deleted chunks
+  flash red opaque for 40% of their TTL then fade for 60% (1s
+  total). Concurrent 3D animations capped at 20; burst floods
+  (`git checkout`) skip the visual but still propagate to the graph
+  on the next `index_rebuilt`. One themed toast per file change
+  in the bottom-right (`docs/lessons.md` ▲ +N ▼ -M); 3s visible
+  + 600ms fade; not clickable; stacks vertically when rare
+  concurrent file changes overlap. Cyan-budget (UI_DESIGN §3.2)
+  preserved — recall activations stay cyan, reindex visuals use
+  amber + red exclusively. Two independent InstancedMeshes for
+  the rings so the cost stays the same as the existing Activations
+  pattern.
+- **`reindex_event` SSE** (`ui/sse.py`) — broker tails
+  `~/.daecore/reindex_events.jsonl` alongside `queries.jsonl` and
+  the index DB metadata. Each new line dispatches a typed
+  `reindex_event` to all connected Cortex clients. Payload
+  includes `inserted_ids` and `deleted_ids` so the frontend can
+  pulse the affected chunks specifically rather than diff the
+  graph client-side. Cursor initialized at EOF on broker start
+  so historical entries don't replay as fresh events.
+- **`query_log.reindex_log_path()`** — centralized helper for the
+  reindex log location (override: `DAECORE_REINDEX_LOG_PATH`); used
+  by the MCP server (writer) and the Cortex SSE broker (reader).
+- **Synthetic mtime sweep on watcher start** (`indexer.files_modified_since_indexed`)
+  — closes a race window: edits made between warmup completion (when
+  `indexed_at` is bumped to "now") and `Observer.start()` would
+  otherwise be lost because the FS event fired before the handler
+  was registered. At watcher boot, the sweep walks all source globs,
+  picks files whose mtime is newer than `indexed_at`, and replays
+  them through the same enqueue → debounce → delta path as a live
+  event. Logged to stderr when non-empty so the user sees what
+  caught up.
+- **`daecore doctor` checks for live-reindex** — two new rows:
+  - `live-reindex` — WARN if `[live_reindex].enabled = true` but
+    `watchdog` isn't installed (silent-degradation footgun: the
+    config says yes, the runtime says no, edits aren't picked up).
+    Suggests `pip install daecore[live]`.
+  - `source-globs` — WARN when two `[[sources]]` blocks resolve to
+    overlapping files. Live-reindex uses first-match (the cheap
+    delta path); `refresh_archive` walks all sources. The two paths
+    diverge on overlap, so flagging it lets the user reconcile the
+    config before drift surfaces.
+
+### Performance
+
+- **Parallel warmup ONNX init** (`server.py:_warmup`): embedder warmup +
+  reranker init now run in two threads concurrently. Independent ORT
+  session loads with no shared state — total warmup drops from
+  sum-of-loads to max-of-loads (~3-5s saved on cold start).
+- **Background rebuild + atomic swap** (`server.py:_background_rebuild_and_swap`,
+  `indexer.build_index_into`): when the index is stale at startup, the
+  rebuild now writes to `<index>.rebuild` while the existing snapshot
+  continues to serve queries. On completion, a brief lock window closes
+  the searcher, `os.replace`s the file, and clears the singleton so
+  `_get_searcher` lazy-reopens against the new index. First tool call
+  no longer waits on the rebuild — only on ONNX init (~5-10s) instead
+  of init + rebuild (5-60s). New `_rebuild_lock` serializes background
+  rebuilds against `refresh_archive` so the swap can't clobber a
+  concurrent in-place build. Empty-rebuild guard does not apply to
+  `build_index_into`; caller decides whether to swap in an empty index.
+- **NF-3** (`server.py:_collect_terms`): multi-capture-group patterns
+  in `prepare_context_patterns` no longer drop silently. `re.findall`
+  returns tuples for 2+ capture groups and the previous
+  `isinstance(match, str)` arm dropped them entirely; pattern
+  `(ADR|IDR)-(\d+)` against `IDR-007` now produces `007` instead of
+  nothing. Takes the LAST non-empty group (most-specific) when a
+  tuple is returned.
+- **NF-4** (`storage.verify_schema`): missing `chunks_fts` virtual table
+  is now surfaced as `SchemaMismatchError`. Without this the searcher's
+  BM25 lane silently degraded to dense-only on FTS corruption — ~10pp
+  recall drop with no log line. Both readers and writers go through
+  this check on first index access.
+
+### Performance
+
+- **§6.3 latency layer** — two cheap front-door gates on the hybrid
+  retrieval pipeline. Both fail open: any condition that can't be
+  verified (missing vocab table, edge-case tokenization) lets the
+  full pipeline run.
+  - **Vocabulary preflight** (`SemanticSearcher._query_definitely_misses`):
+    short queries (≤5 tokens) whose terms are entirely absent from
+    the corpus FTS vocabulary short-circuit to an empty result.
+    Saves the ~100-250ms full pipeline cost on queries that
+    couldn't possibly match. `_vocab` is materialized lazily from
+    the existing `chunks_fts_vocab` virtual table — zero new
+    storage. Long queries always pass through (off-topic noise
+    words shouldn't gate retrieval).
+  - **Reranker early-exit on weak fusion** (`searcher.hybrid_search`):
+    if the top-3 dense scores are all below `0.30`, skip the
+    cross-encoder rerank and return `[]`. The cross-encoder is
+    50-200ms — the dominant per-query cost; running it when no
+    candidate has reasonable dense affinity can't manufacture a
+    good answer. Threshold sits at the typical `dense_threshold`
+    callers pass, so candidates the user explicitly wanted are
+    never dropped.
+  - Verified against the in-tree golden set (179 scored / 209
+    authored, after substring resolution): recall@10 = 0.9484
+    (CI [0.92, 0.97]), point estimate matches the pre-6a smoke
+    check on the same corpus state. **What's locked: recall
+    non-regression.** The latency improvement itself is *by-design
+    unverified on this corpus* — the early-exit fires on queries
+    with no strong dense affinity, and the golden set is curated
+    such that every scored entry has one. Latency win is by
+    construction, not measurement, on this baseline.
+
+### Security
+
+- **NF-5** (`server.refresh_archive`): the only WRITE tool exposed
+  over MCP now defaults to refusing the call. A prompt-injected agent
+  could otherwise spam rebuilds (DoS) or coerce a refresh against an
+  attacker-controlled corpus snapshot. Set `DAECORE_MCP_ALLOW_REFRESH=1`
+  in the environment that launches the MCP server to opt in. CLI
+  `daecore refresh` is unaffected — that path runs as the user, not the
+  agent.
+- `BundleManifest.from_json` now rejects path-traversal-shaped keys in
+  `manifest.sha256` (`../etc/passwd`, `subdir/x`, absolute paths,
+  Windows `..\\` sequences). A hostile manifest could otherwise coerce
+  `verify_bundle` into hashing arbitrary files outside the bundle dir
+  — read-only side channel, but a real trust-chain break.
+  `_extract_tar_gz` already enforced the equivalent guard on archive
+  members; both paths are now negative-tested.
+
+### Changed
+
+- `[training]` extras modernized: `transformers` 4.45.2 → 4.57.6 (latest
+  4.x), `peft` 0.13.2 → 0.19.1, `sentence-transformers` 3.4.1 → 5.4.1,
+  `optimum` 1.24 → 2.x, `tokenizers` 0.20 → 0.22, `datasets` 2.x → 3.x.
+  transformers held at 4.x by a three-layer ecosystem block on 5.x for
+  BERT-family models: (1) `optimum-onnx 0.1.0` hard-pins
+  `transformers<4.58`; (2) transformers 5.x `BertModel.forward()`
+  collides with the legacy `torch.jit.trace` positional dispatch via the
+  output-capturing decorator chain (the `use_cache` collision); (3)
+  transformers 5.x's `masking_utils.sdpa_mask` does dynamic shape ops
+  that defeat both the legacy tracer AND the dynamo exporter — the
+  strict path fails on the mask helper, while `strict=False` silently
+  ignores `dynamic_shapes` and specializes inputs to the trace shape.
+  Bump in lockstep when either optimum-onnx ships 5.x-compat OR
+  transformers' mask helpers become export-friendly OR torch.export's
+  strict mode handles `sdpa_mask`.
+- `lora.py:_train_lora` now holds a direct reference to `peft_model`
+  for `merge_and_unload()` instead of going through `model[0].auto_model`.
+  Sentence-transformers 5.x restores `auto_model` to the inner BertModel
+  after training; the old indirect access raised
+  `AttributeError: 'BertModel' object has no attribute 'merge_and_unload'`.
+
+## [0.1.0]
+
+Initial public release.
+
+### Background
+
+Daecore was extracted from a private dev-tooling harness used for
+several months on a prior client engagement. The hybrid-retrieval
+pipeline, atomic-build defenses, schema-mismatch read path, and MCP
+per-source tool registration all shook out from real day-to-day use
+before this v0.1.0 commit landed publicly. The history starts here, but
+the project doesn't.
+
+### Added
+
+- Hybrid retrieval pipeline: BM25 (FTS5) + dense (sqlite-vec) + RRF/TM2C2 fusion + cross-encoder rerank.
+- Local-only SQLite single-file index. Default: `<repo_root>/.daecore/index.db` (per-repo so two checkouts can never share an index by accident); override via `[index].path` or `DAECORE_INDEX`.
+- 4 built-in parsers: `markdown_section`, `markdown_h1_h2`, `bullet_lessons`, `bullet_errors`.
+- 6 init templates: `default`, `python-package`, `js-monorepo`, `engineering-kb`, `ml-research`, `obsidian-vault`.
+- 6 scaffold-mode starter docs (`lessons`, `decisions`, `how-to`, `glossary`, `runbooks`, `changelog`) with parser-explaining headers.
+- 8-command CLI: `init`, `setup`, `refresh`, `search`, `stats`, `doctor`, `bootstrap-golden-set`, `train`.
+- `daecore init --ai` dual-persona heuristic (sparse vs existing workspace).
+- `daecore doctor` health check (10 checks, exits 1 on FAIL).
+- `daecore bootstrap-golden-set` for building eval/training data (interactive prompts by default; pass `--no-prompt` for scripted use).
+- `daecore train` BYO-LoRA fine-tune pipeline (resolve → mine_neg → train → export); ~8 min on consumer GPU; +5pp recall@10 typical lift.
+- MCP server with auto-registered `recall_<source>` tools per `[[sources]]` plus generic `prepare_context`, `refresh_archive`, `health`.
+- Schema versioning + `SchemaMismatchError` for non-destructive readers.
+- Atomic `build_index` (backup-and-restore on Windows EBUSY).
+- Source-path containment (escape hatch: `DAECORE_ALLOW_OUTSIDE_REPO=1`).
+- Embedder/reranker model allow-list (escape hatch: `DAECORE_ALLOW_ARBITRARY_MODELS=1`).
+- Config-aware staleness via `Config.index_signature()`.
+- MCP input clamps: query length 4000 chars, threshold `[0, 1]` rejecting NaN/Inf, max_results `[1, 100]`.
+- FTS5 sanitizer split-on-non-word (so `IDR-007` → `IDR OR 007` survives the unicode61 tokenizer).
+- Reranker retry-with-backoff (60 s) — single transient blip no longer permanently disables.
+- `setting-up-daecore` Claude Code skill at `.agent/skills/setting-up-daecore/SKILL.md`.
+
+### Documentation
+
+- `README.md` — quickstart + CLI overview + doc tree.
+- `docs/quickstart.md` — 90-second walkthrough.
+- `docs/why-daecore.md` — 5-minute "what problem does this solve."
+- `docs/configuring.md` — every `daecore.toml` field, every parser, every env var.
+- `docs/building-a-golden-set.md` — schema, minimum-size argument, type taxonomy.
+- `docs/fine-tuning-lora.md` — when to train, cost, eval methodology, "skip the LoRA" rule.
+- `docs/troubleshooting.md` — cryptic-error → fix table.
+- `docs/ARCHITECTURE.md` — durable architecture description (replaces `STATUS.md`).
+- `LIMITATIONS.md` — explicit non-goals.
+- `LICENSE`.
+
+### Agentic maintenance
+
+- `daecore explain` for retrieval provenance and evidence contracts.
+- `daecore maintain` for report-only memory health checks, with `--apply-safe` limited to generated artifacts.
+- MCP workflow prompts for maintenance, branch review, debugging, feature planning, and release checks.
+
+### Performance envelope (Tier 1, ~2,500 chunks)
+
+| | CPU | DML / CUDA |
+|---|---|---|
+| Cold rebuild | ~7 min | ~50 s |
+| Warm rebuild (≤10 changed chunks) | ~3-5 s | same |
+| Warm query (hybrid + rerank) | ~1.5 s | (query-path stays on CPU) |
+
+### Known limitations
+
+See [`LIMITATIONS.md`](LIMITATIONS.md). Summary: single-user
+local-only, English-only embedders by default, ~50K-100K chunk
+practical ceiling, no pre-trained LoRA distribution, markdown only.

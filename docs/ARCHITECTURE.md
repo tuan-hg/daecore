@@ -1,0 +1,175 @@
+# Daecore — architecture
+
+
+Long-term memory for MCP-aware agents: hybrid BM25 + dense retrieval over markdown corpora, adaptive generated memory under a portable user-home store, optional cross-encoder rerank, served via MCP, configured via `daecore.toml`.
+
+This doc describes the durable shape of the system. For the user-facing
+walkthrough see [`quickstart.md`](quickstart.md); for the full config
+surface see [`configuring.md`](configuring.md); for what daecore does
+NOT do see [`../LIMITATIONS.md`](../LIMITATIONS.md).
+
+## Pipeline
+
+```
+markdown corpus (per daecore.toml [[sources]])
+       │
+       ├─ universal parser — auto-dispatches Markdown variants,
+       │                     JSONL records, and plain text blocks
+       ▼
+   indexer.build_index()  ← content-hash cache; cold ~2 min on DML GPU,
+       │                    warm ~5s; atomic backup-and-restore on failure
+       ▼
+   SQLite + sqlite-vec + FTS5 single file
+       │  default: <repo_root>/.daecore/index.db
+       │  internal db schema = 4   (distinct from the user-facing
+       │                            `schema_version = 1` in daecore.toml)
+       ▼
+   searcher.hybrid_search()  → BM25 + dense → RRF/TM2C2 fusion
+       │                       → optional graph-1hop expansion
+       │                       → optional cross-encoder rerank
+       ▼
+   server.py  → FastMCP stdio
+                + auto-registers `recall_<source>` per [[sources]] entry
+                + generated-memory write/recall tools
+                + generic prepare_context / prepare_agent_context / health
+                + read-only inventory resources
+```
+
+## Configuration
+
+`daecore.toml` at the repo root drives everything. The full schema lives in
+[`configuring.md`](configuring.md); a minimum example:
+
+```toml
+schema_version = 1
+
+[[sources]]
+name = "docs"
+path = "docs"
+recursive = true
+glob = "*.md"
+parser = "auto"
+```
+
+When no `daecore.toml` exists, daecore falls back to a built-in default
+matching the schema above (`docs/**/*.md`, parser auto-detection).
+
+Built-in templates ship under `<package>/templates/`:
+- `default.toml`
+- `python-package.toml`
+- `js-monorepo.toml`
+- `engineering-kb.toml`
+- `ml-research.toml`
+- `obsidian-vault.toml`
+
+Use `daecore init --template <name>` to scaffold one, or `daecore init --auto`
+for content-aware sparse/adopt setup.
+
+## Built-in parsers
+
+| Name | Recognizes | Emits |
+|---|---|---|
+| `auto` | Markdown variants, JSONL records, and plain text blocks | dispatches to the best-fit built-in parser and records parser trace metadata |
+| `bullet_lessons` | `- TYPE (date): body` bullets, configurable label set | one chunk per bullet |
+| `bullet_errors` | `## YYYY-MM-DD - Title` + `- **Label:**` bullets | one chunk per bullet; `reconstitute = true` merges siblings at retrieval |
+| `markdown_section` | Generic `## H2` chunker | one chunk per section + preamble |
+| `markdown_h1_h2` | H1 doc-title + H2 sections + optional YAML frontmatter | one chunk per section, all carry doc title + date |
+
+Add parsers via `@register("name")` in `daecore/parsers/`; use named parsers directly only for advanced overrides.
+
+## MCP tool surface
+
+Auto-registered per `[[sources]]` entry in `daecore.toml`:
+
+- `recall_<source_name>(query, threshold, max_results)` — one per source. Per-call K contract: `max_results=K` is the cap on this single tool invocation, not on the agent's per-question budget. Cross-source orchestration is the agent's responsibility. Default `max_results=20` matches the eval framework's hit@K target so agents reading top-K see the same set evals score against.
+
+Always present:
+
+- `recall_memory(query, max_results)` — peer recall over the generated adaptive memory channel. Same per-call K shape as `recall_<source>`. By default, candidates are included so freshly written memories can surface and feed the distinct-query promotion gate; pass `include_candidates=false` for stricter promoted-memory-only recall. Overload-flagged memories are suppressed. Recall is itself a lifecycle event (recall_count++); the tool bypasses the result cache for this reason.
+- `remember(content, types, tier?, scope?, tags?, confidence?)` — generated-memory write path for reusable traps, patterns, decisions, constraints, observations, and handoff state. Records are stamped with MCP producer attribution, scoped to the current repo by default, stored under the portable memory home, and inserted as lower-trust candidates until lifecycle gates promote them. A success response is a confirmed persistence acknowledgement; lock, disk, or fsync failures return an explicit unpersisted-write error instead of silently dropping the memory.
+- `prepare_context(file_path, max_results)` — load any markdown file, query every source with extracted terms, return top-K per source.
+- `prepare_brief(query, max_per_source)` — corpus-only cross-source sweep. Runs `query` against every `[[sources]]` entry in parallel; returns chunks grouped by source label. No memory channel and no cross-source rerank — the source label is the semantic dimension.
+- `prepare_agent_context(query, max_corpus, max_memory, source_profile?)` — composed context packet. Default budget **10 canonical corpus + 10 generated memory = 20 chunks total**. Corpus side pools all `[[sources]]` and picks top-`max_corpus` by composite score (no per-source quota). Memory side returns up to `max_memory` lifecycle-gated items. Authority precedence (canonical > memory) is enforced at composition / render time, not at the per-source recall layer. Legacy `max_per_source` parameter is accepted as a deprecated alias and maps to `max_corpus = max_per_source × len(sources)` to preserve pre-2026-05-08 behavior. Automatic injectors may pass `source_profile="reflex_actionable"` to search lessons/errors only, or `source_profile="reflex_planning"` to prefer decisions/rules/docs plus a small trap budget; handoffs are intentionally excluded from both profiles unless the caller asks for handoff-specific recall directly.
+- `flag_conflict(memory_record_id, canonical_chunk_id, note)` / `resolve_conflict(memory_record_id, resolution, note)` — conflict sidecars for generated-memory versus canonical-corpus disagreement. They feed confidence/lifecycle signals rather than deleting records directly.
+- `refresh_archive()` — rebuild the index in-process (cache-hot)
+- `health()` — diagnostic: chunk_count, embedder, schema_version, fusion mode, per-source breakdown
+
+### K-contract and authority
+
+Per-call K means: each tool invocation returns up to its own `max_results`. An agent calling three `recall_*` tools for one question receives up to 3K chunks total — the cumulative budget is the agent's responsibility. Hit@K eval metrics are measured per tool call.
+
+Authority is signalled at two layers. Per-source recall tools (`recall_<source>`, `recall_memory`) return raw items with their own `authority` field — `canonical` for corpus, `generated_memory` for memory. The composer (`prepare_agent_context`) is the only path that enforces authority precedence in the rendered output: canonical chunks rank above memory on conflict, and the rendered bundle visibly labels each section's authority. Agents that bypass the composer and call `recall_memory` directly must remember that memory chunks are lower-authority than canonical evidence on the same topic.
+
+## Storage layer
+
+Single SQLite file with three coordinated tables:
+
+| Table | Role |
+|---|---|
+| `chunks` | canonical chunk content + provenance (source, source_path, section_path, date, type, title) |
+| `chunks_fts` | FTS5 virtual table over `chunks.content` for BM25 lookup |
+| `vec_chunks` | sqlite-vec virtual table holding the dense embeddings |
+| `chunk_references` | optional cross-reference graph; one row per outgoing `(src_chunk_id, dst_source_path, ref_type)` edge |
+| `daecore_meta` | versioned metadata: schema_version, embedder_model, embedder_dim, indexed_at, config_hash |
+
+Schema migrations live in `storage.init_schema`. Drift is detected via
+`daecore_meta.schema_version` and either auto-rebuilds (server path) or
+surfaces a hard `SchemaMismatchError` (CLI search path).
+
+The cache layer in `indexer.build_index` keys on `sha256(content)` per
+chunk, so re-running `daecore refresh` after editing one file only
+re-embeds chunks that changed.
+
+## CLI surface
+
+| Command | Purpose |
+|---|---|
+| `daecore init [--template] [--auto]` | Scaffold `daecore.toml` from a template or content-aware sparse/adopt flow |
+| `daecore warm` | Warm local cache with embedder + reranker bundles (~150 MB) |
+| `daecore setup` | Wire Daecore into agent hosts (.claude/, .codex/, .cursor/, AGENTS.md) |
+| `daecore refresh` | Re-index source files (incremental via content-hash cache) |
+| `daecore search QUERY` | Ad-hoc retrieval against the index |
+| `daecore stats` | Index health snapshot |
+| `daecore doctor` | 10 health checks (Python, deps, config, models, GPU, schema, sample query) |
+| `daecore bootstrap-golden-set --target N` | Interactively build an `eval/golden_set.jsonl` from indexed chunks |
+| `daecore train` | Fine-tune a LoRA against a golden set (requires `[training]` extras) |
+
+## Performance envelope
+
+Empirical on a ~2,500-chunk markdown corpus, 768-dimensional embeddings:
+
+|  | CPU only | DML (RTX 3060 Ti) |
+|---|---|---|
+| Cold rebuild | ~7 min | ~50 sec |
+| Warm rebuild (≤10 changed chunks) | ~3-5 sec | same (cache-bound) |
+| Warm query (hybrid + rerank) | ~1.5 sec | (query path stays on CPU) |
+
+`strategy.select_index_strategy()` defines tier thresholds. Tier 2
+(parallel embedding pool) activates when cold rebuild exceeds 4 h or
+peak RAM exceeds 8 GB — implementation deferred until a corpus hits
+those bounds.
+
+## Trust boundaries
+
+- **Source paths.** All `[[sources]]` paths must resolve inside `repo_root`. Escape hatch: `DAECORE_ALLOW_OUTSIDE_REPO=1` (NOT recommended — anything indexed becomes recallable via MCP).
+- **Model identifiers.** Embedder + reranker model names go through an allow-list (`storage.ALLOWED_EMBEDDER_MODELS` / `ALLOWED_RERANKER_MODELS`). Override with `DAECORE_ALLOW_ARBITRARY_MODELS=1` if you trust the source.
+- **MCP inputs.** `query` capped at 4000 chars, `threshold` clamped to `[0, 1]` (NaN/Inf rejected), `max_results` clamped to `[1, 100]`.
+- **LoRA bundles.** Files inside `DAECORE_LORA_ONNX_DIR` / `DAECORE_LORA_RERANKER_DIR` are loaded as ONNX models; the dirs must contain trusted bundles (no hash-pin yet).
+
+## Storage paths
+
+| Path | Purpose | Override |
+|---|---|---|
+| `<repo_root>/.daecore/index.db` | Default index location | `[index] path = ...` in daecore.toml, or `DAECORE_INDEX` env |
+| `~/.cache/huggingface/hub/` | Default HF model cache | `HF_HOME` / `HUGGINGFACE_HUB_CACHE` env |
+| `<repo>/eval/golden_set.jsonl` | Default golden-set location | `--golden` flag on `daecore train` |
+| `<repo>/models/<repo>-lora/` | Default LoRA output | `--output` flag on `daecore train` |
+
+## What Daecore is NOT
+
+- A vector database (use Qdrant/Milvus past ~100K chunks; sqlite-vec brute-force degrades).
+- Multilingual (English-only embedders by default).
+- A cloud service (single-machine, single-file storage; no multi-tenant story).
+- An LLM (optional cross-encoder rerankers are classifiers, not generative models, in the retrieval path).
+
+See [`../LIMITATIONS.md`](../LIMITATIONS.md) for the explicit non-goals list.
