@@ -472,6 +472,7 @@ def insert_chunk(
     chunk: dict,
     embedding: list[float],
     now_epoch: int,
+    full_rebuild: bool = True,
 ) -> int:
     """Insert one chunk + its embedding. Returns the chunks.rowid.
 
@@ -485,7 +486,20 @@ def insert_chunk(
     This is fine because `build_index` always runs `reset_corpus` first.
     Future incremental-update paths must handle FTS / vec replacement
     explicitly (e.g., DELETE-then-INSERT, or ALTER to INSERT OR REPLACE).
+
+    full_rebuild: When True (default), the caller guarantees this rowid
+        has been deleted from chunks_fts and vec_chunks before this call
+        (full-corpus rebuild semantics). When False, raises
+        NotImplementedError — incremental indexing must explicitly
+        DELETE the old FTS/vec rows before re-inserting. The guard
+        prevents silent duplicate-row FTS corruption.
     """
+    if not full_rebuild:
+        raise NotImplementedError(
+            "insert_chunk(full_rebuild=False) is not implemented; incremental "
+            "indexing must explicitly DELETE from chunks_fts and vec_chunks "
+            "before re-inserting at the same rowid."
+        )
     import json as _json
 
     cid = chunk_id(

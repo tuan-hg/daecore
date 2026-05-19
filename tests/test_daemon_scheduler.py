@@ -166,8 +166,8 @@ class StateFileCorruptionTests:
 
 
 class CallbackErrorTests:
-    def test_callback_error_does_not_roll_back_mark_run(self, tmp_path):
-        """A raising callback still counts as fired so the next interval starts now."""
+    def test_callback_error_schedules_near_term_retry(self, tmp_path):
+        """OPS-004 — a raising callback reschedules a near-term retry, not a full interval."""
         state = tmp_path / 'scheduler_state.json'
         s = Scheduler(state)
 
@@ -177,8 +177,36 @@ class CallbackErrorTests:
         s.register('auto_update_poll', interval_sec=3600.0, callback=raising_callback)
         result = s.replay_overdue(now=1000.0)
         assert result == ['auto_update_poll']
-        # mark_run was recorded BEFORE the callback ran, so persisted state survives.
-        assert s.last_run('auto_update_poll') == 1000.0
+        # last_run is set to now - interval + RETRY_SEC so the next replay fires
+        # after RETRY_SEC, not after a full interval.
+        expected = 1000.0 - 3600.0 + Scheduler.RETRY_SEC
+        assert s.last_run('auto_update_poll') == expected
+
+    def test_failed_callback_schedules_near_term_retry(self, tmp_path):
+        """OPS-004 — retry-timing math: last_run = now - interval + RETRY_SEC."""
+        state = tmp_path / 'scheduler_state.json'
+        s = Scheduler(state)
+
+        def raising_callback():
+            raise ValueError('network error')
+
+        # Use a 24-hour interval (auto-update poll default) so the math is meaningful.
+        s.register('bad-task', interval_sec=86400.0, callback=raising_callback)
+        s.replay_overdue(now=1000.0)
+        # After failure, next retry should fire in RETRY_SEC seconds, not 86400.
+        expected = 1000.0 - 86400.0 + Scheduler.RETRY_SEC
+        assert s.last_run('bad-task') == expected
+
+    def test_successful_callback_does_not_apply_retry_offset(self, tmp_path):
+        """Successful callback keeps last_run = now; retry offset only applies on failure."""
+        state = tmp_path / 'scheduler_state.json'
+        s = Scheduler(state)
+        fired: list[str] = []
+        s.register('good-task', interval_sec=3600.0, callback=lambda: fired.append('hit'))
+        s.replay_overdue(now=5000.0)
+        assert fired == ['hit']
+        # On success, last_run must equal now exactly — no retry offset applied.
+        assert s.last_run('good-task') == 5000.0
 
 
 class DefaultStatePathTests:

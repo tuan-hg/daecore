@@ -31,6 +31,8 @@ import time
 from enum import Enum
 from typing import Callable
 
+from daecore.daemon._version_util import parse_version_tuple as _parse
+
 
 DEFAULT_FORCE_CLOSE_TIMEOUT_SEC: float = 30.0
 """Force-close deadline: how long the drain loop waits for in-flight requests
@@ -194,17 +196,6 @@ def _is_downgrade(target: str, current: str) -> bool:
     auto-update layer would never trigger a replace in that case, so
     the endpoint should not flag it as one).
     """
-    def _parse(v: str) -> tuple[int, ...]:
-        parts: list[int] = []
-        for part in v.split('.'):
-            leading: list[str] = []
-            for ch in part:
-                if ch.isdigit():
-                    leading.append(ch)
-                else:
-                    break
-            parts.append(int(''.join(leading)) if leading else 0)
-        return tuple(parts)
     return _parse(target) < _parse(current)
 
 

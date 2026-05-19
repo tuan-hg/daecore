@@ -361,5 +361,97 @@ class ModelAllowListTests(unittest.TestCase):
         self.assertEqual(noncommercial, [])
 
 
+class InsertChunkFullRebuildFlagTests(unittest.TestCase):
+    """PST-009: insert_chunk full_rebuild guard.
+
+    The sqlite_vec C extension is stubbed by _stub_sqlite_vec() at module
+    load so serialize_float32 is a no-op and the vec_chunks INSERT stores
+    the raw list.  The schema is built by hand (same pattern as
+    VerifySchemaTests) so FTS5 and the fake vec_chunks table are available
+    without the real sqlite-vec extension.
+    """
+
+    def setUp(self):
+        self.conn = sqlite3.connect(':memory:')
+        self.conn.row_factory = sqlite3.Row
+        # Minimal full schema that insert_chunk writes into.
+        self.conn.executescript('''
+            CREATE TABLE chunks (
+                id TEXT PRIMARY KEY,
+                source TEXT NOT NULL,
+                source_path TEXT,
+                section_path TEXT,
+                content TEXT NOT NULL,
+                date TEXT,
+                type TEXT,
+                title TEXT,
+                metadata TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE vec_chunks (rowid INTEGER PRIMARY KEY, embedding BLOB);
+            CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE VIRTUAL TABLE chunks_fts USING fts5(content, section_path);
+        ''')
+
+    def tearDown(self):
+        self.conn.close()
+
+    @staticmethod
+    def _fake_embedding(dim: int = 3) -> bytes:
+        """Return a BLOB-compatible embedding.
+
+        The stub's serialize_float32 returns its input unchanged, so sqlite3
+        binding fails if we pass a list (type 'list' is not supported as BLOB).
+        Passing bytes directly works: it binds as BLOB and bypasses the stub.
+        """
+        import struct
+        return struct.pack(f'{dim}f', *([0.1] * dim))
+
+    def _minimal_chunk(self, content: str = 'test content') -> dict:
+        return {
+            'source': 'test_source',
+            'source_path': 'docs/test.md',
+            'section_path': '## Section',
+            'content': content,
+            'date': None,
+            'type': None,
+            'title': 'Test',
+        }
+
+    def test_full_rebuild_true_default_works(self):
+        """Existing call shape (no full_rebuild kwarg) still works — default True."""
+        rowid = storage.insert_chunk(
+            self.conn,
+            chunk=self._minimal_chunk(),
+            embedding=self._fake_embedding(),
+            now_epoch=1000,
+        )
+        self.assertGreater(rowid, 0)
+
+    def test_full_rebuild_false_raises_not_implemented(self):
+        """Explicit opt-out into incremental mode must raise NotImplementedError."""
+        with self.assertRaises(NotImplementedError) as cm:
+            storage.insert_chunk(
+                self.conn,
+                chunk=self._minimal_chunk('incremental content'),
+                embedding=self._fake_embedding(),
+                now_epoch=1000,
+                full_rebuild=False,
+            )
+        self.assertIn('DELETE from chunks_fts', str(cm.exception))
+
+    def test_full_rebuild_true_explicit_works(self):
+        """Explicit full_rebuild=True is equivalent to the default."""
+        rowid = storage.insert_chunk(
+            self.conn,
+            chunk=self._minimal_chunk('explicit true content'),
+            embedding=self._fake_embedding(),
+            now_epoch=2000,
+            full_rebuild=True,
+        )
+        self.assertGreater(rowid, 0)
+
+
 if __name__ == '__main__':
     unittest.main()

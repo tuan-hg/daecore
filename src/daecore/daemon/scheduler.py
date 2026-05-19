@@ -31,12 +31,14 @@ file never bricks daemon startup.
 from __future__ import annotations
 
 import json
+import logging
 import os
-import sys
 import threading
 import time
 from pathlib import Path
 from typing import Callable
+
+logger = logging.getLogger(__name__)
 
 
 SCHEDULER_STATE_VERSION = 1
@@ -60,6 +62,11 @@ class Scheduler:
     is driven by the daemon's existing idle-watcher loop or any explicit
     timer the caller maintains.
     """
+
+    #: When a callback raises, reschedule the retry this many seconds from now
+    #: rather than waiting a full interval.  5 minutes ensures transient errors
+    #: (network, disk) are retried quickly without hammering on every bootstrap.
+    RETRY_SEC: int = 300
 
     def __init__(self, state_path: Path) -> None:
         self._state_path = state_path
@@ -120,11 +127,21 @@ class Scheduler:
                 callback()
                 fired.append(name)
             except Exception as exc:  # noqa: BLE001
-                # Callback errors do not roll back the mark_run — next
-                # firing is interval-bounded regardless of success state.
-                print(
-                    f"daecore scheduler: task {name!r} callback raised: {exc}",
-                    file=sys.stderr,
+                # Re-acquire the lock and re-read fresh state so we don't
+                # clobber concurrent mark_run or sibling-task writes.
+                interval = self._registered[name][0]
+                retry_ts = now - interval + self.RETRY_SEC
+                with self._lock:
+                    retry_state = self._read_state()
+                    retry_state.setdefault('tasks', {})[name] = retry_ts
+                    self._write_state(retry_state)
+                logger.error(
+                    "daecore scheduler: task %r raised %s; "
+                    "scheduled retry in %ds (last_run set to %.1f)",
+                    name,
+                    type(exc).__name__,
+                    self.RETRY_SEC,
+                    retry_ts,
                 )
                 fired.append(name)
         return fired

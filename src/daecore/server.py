@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import json
+import uuid as _uuid_mod
 from pathlib import Path
 
 from mcp.server.fastmcp import Context, FastMCP
@@ -1274,7 +1275,6 @@ _UNKNOWN_RUNTIME = 'unknown'
 # original wiring generated a fresh UUID per ctx-less call, which made
 # every CLI/warmup/test call count as a separate session and corrupted
 # session-keyed analytics.
-import uuid as _uuid_mod
 _PROCESS_SESSION_ID = str(_uuid_mod.uuid4())
 
 
@@ -2143,17 +2143,21 @@ def remember(
         "_stamped_source": agent_runtime,
     }
 
-    # DECISION(IDR-001): scanner runs fail-open — a flagged record is still
-    # ingested (flag set, not blocked). Blocking writes on scanner hits would
-    # break normal operation when patterns match benign content.
-    # See: docs/decisions/2026-05-18-event-handler-best-effort-catches.md
+    # DECISION(IDR-001): fail-open w.r.t. blocking WRITES; two provenance markers:
+    #   _daecore_scanner_flagged = True     → scanner ran and matched a pattern
+    #   _daecore_scanner_unavailable = True → scanner absent (ImportError); record
+    #                                         admitted UNSCANNED, review REQUIRED
+    # ImportError is no longer silent: A2.1 indexer path fires on rebuilds only,
+    # not on remember() writes via WriteQueue → MemoryStore. Doctor surfaces both.
     try:
         from daecore.security.scanner import scan_content as _scan_content
         _scan_result = _scan_content(content)
         if _scan_result.flagged:
             wal_record['_daecore_scanner_flagged'] = True
-    except Exception:  # noqa: BLE001 — scanner must never block writes
-        pass
+    except ImportError:
+        wal_record['_daecore_scanner_unavailable'] = True
+    except Exception:  # noqa: BLE001 — unexpected scan failure; flag and continue
+        wal_record['_daecore_scanner_flagged'] = True
 
     try:
         wq: WriteQueue = _get_write_queue()
@@ -3235,7 +3239,7 @@ def _register_admin_routes_once() -> None:
                 )
             triggered = controller.request_drain()
             import asyncio as _asyncio
-            loop = _asyncio.get_event_loop()
+            loop = _asyncio.get_running_loop()
             final = await loop.run_in_executor(
                 None,
                 lambda: controller.wait_for_drain(_get_active_request_count),

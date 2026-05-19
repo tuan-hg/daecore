@@ -3,11 +3,12 @@
 MCP configs call this script through any suitable Python executable
 instead of depending on a generated virtualenv console script.
 
-Path resolution supports two layouts:
-  - canonical: `<repo>/tools/daecore/scripts/daecore_mcp_launcher.py`,
-    `daecore.toml` at `<repo>/daecore.toml` (one level above `tools/`)
-  - standalone public clone: `<repo>/scripts/daecore_mcp_launcher.py`,
-    `daecore.toml` at `<repo>/daecore.toml` (one level above `scripts/`)
+Path resolution:
+  - Wheel-shipped console script: `daecore-mcp` entrypoint runs
+    `daecore.scripts.daecore_mcp_launcher:main` from the installed package.
+  - Source checkout: `<repo>/src/daecore/scripts/daecore_mcp_launcher.py` or
+    this repo-root convenience copy may be invoked directly with any Python
+    interpreter; `daecore.toml` is resolved by walking upward from DAECORE_ROOT.
 
 Strategy: anchor DAECORE_ROOT on the directory that contains the
 `src/daecore/` package. Walk upward from DAECORE_ROOT to find `daecore.toml`;

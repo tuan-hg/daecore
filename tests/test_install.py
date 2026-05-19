@@ -81,6 +81,293 @@ class OrchestratorTests:
         rc = install.run_install(opts)
         assert rc == 1
 
+    def test_run_install_is_idempotent(self, tmp_path, capsys, monkeypatch):
+        """Second call on an already-configured workspace returns rc=0 and
+        setup reports 'nothing to do' (no file writes)."""
+        import os
+        from daecore import install
+
+        fake_home = tmp_path / '_home'
+        fake_home.mkdir()
+        codex_home = fake_home / '.codex'
+        codex_home.mkdir()
+        monkeypatch.setenv('CODEX_HOME', str(codex_home))
+        monkeypatch.setenv('HOME', str(fake_home))
+        monkeypatch.setenv('USERPROFILE', str(fake_home))
+        # Keep records.jsonl reads hermetic — no flagged-records noise.
+        mem_home = fake_home / '.daecore' / 'memory'
+        mem_home.mkdir(parents=True)
+        monkeypatch.setenv('DAECORE_MEMORY_HOME', str(mem_home))
+        (tmp_path / 'AGENTS.md').write_text('# Project\n', encoding='utf-8')
+
+        opts = install.InstallOptions(
+            skip=frozenset({'init', 'warm', 'refresh', 'doctor'}),
+            yes=True,
+            upgrade=False,
+            project_root=tmp_path,
+            config_path=None,
+            host=('all',),
+            scope=None,
+        )
+
+        # First call — wires the workspace.
+        rc1 = install.run_install(opts)
+        capsys.readouterr()  # discard first-call output
+        assert rc1 == 0
+
+        # Second call — workspace already configured; setup should be a no-op.
+        rc2 = install.run_install(opts)
+        out2 = capsys.readouterr().out
+        assert rc2 == 0
+        # _print_summary always emits [OK     ] for a step that returns 0.
+        assert '[OK     ] setup' in out2
+        # setup/cli.py emits this line when it detects no pending writes.
+        assert 'nothing to do' in out2
+
+    def test_partial_install_recovery_scrubs_orphan_block(
+        self, tmp_path, capsys, monkeypatch,
+    ):
+        """Seeding an orphan _daecore_owned block (hook file absent) and
+        running run_install triggers the pre-step drift-audit, which scrubs
+        the block from settings.json and logs the action. rc=0.
+
+        Drift-audit only scrubs; it does NOT re-create missing hook files.
+        """
+        import json
+        from pathlib import Path
+        from daecore import install
+
+        fake_home = tmp_path / '_home'
+        fake_home.mkdir()
+        monkeypatch.setenv('HOME', str(fake_home))
+        monkeypatch.setenv('USERPROFILE', str(fake_home))
+        monkeypatch.setattr(Path, 'home', classmethod(lambda cls: fake_home))
+        # Keep records scan hermetic.
+        mem_home = fake_home / '.daecore' / 'memory'
+        mem_home.mkdir(parents=True)
+        monkeypatch.setenv('DAECORE_MEMORY_HOME', str(mem_home))
+
+        project = tmp_path / 'project'
+        project.mkdir()
+
+        # Seed settings.json with an orphan daecore-owned block.
+        # The hook file it references does NOT exist on disk.
+        claude_dir = project / '.claude'
+        claude_dir.mkdir()
+        (claude_dir / 'settings.json').write_text(json.dumps({
+            'hooks': {'Stop': [{
+                '_daecore_owned': 'claude.hooks.stop-write-nudge@1',
+                'hooks': [{
+                    'command': (
+                        'node "${CLAUDE_PROJECT_DIR}/.claude/hooks/stop'
+                        '/stop-daecore-write-nudge.js"'
+                    ),
+                    'type': 'command',
+                }],
+                'matcher': '*',
+            }]},
+        }), encoding='utf-8')
+        # Confirm: hook file does NOT exist.
+        assert not (claude_dir / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js').exists()
+
+        # Skip all five named steps — only drift-audit (which is unconditional
+        # and runs before the step loop) will do any work.
+        opts = install.InstallOptions(
+            skip=frozenset({'init', 'warm', 'setup', 'refresh', 'doctor'}),
+            yes=True,
+            upgrade=False,
+            project_root=project,
+            config_path=None,
+            host=('all',),
+            scope=None,
+        )
+
+        rc = install.run_install(opts)
+        assert rc == 0
+
+        # Drift-audit must have scrubbed the orphan block from settings.json.
+        settings_after = json.loads(
+            (claude_dir / 'settings.json').read_text(encoding='utf-8')
+        )
+        assert settings_after['hooks']['Stop'] == []
+
+        # Drift-audit logs the action to ~/.daecore/install_audit.jsonl.
+        audit_log = fake_home / '.daecore' / 'install_audit.jsonl'
+        assert audit_log.is_file(), 'audit log must be written when orphans are scrubbed'
+        entries = [
+            json.loads(line)
+            for line in audit_log.read_text(encoding='utf-8').splitlines()
+            if line.strip()
+        ]
+        assert len(entries) >= 1
+        assert entries[-1]['scrubbed_settings_blocks'], (
+            'audit entry must list the scrubbed block name(s)'
+        )
+        assert entries[-1]['errors'] == []
+
+        # Drift-audit does NOT re-create the hook file — scrub-only semantics.
+        assert not (claude_dir / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js').exists()
+
+    def test_run_init_skips_when_daecore_toml_is_valid(self, tmp_path, capsys):
+        """_run_init returns 0 and prints the skip message when daecore.toml parses cleanly."""
+        from daecore import install
+
+        workspace = tmp_path / 'ws_valid_toml'
+        workspace.mkdir()
+        (workspace / 'daecore.toml').write_text(
+            '[sources]\n[sources.foo]\npath = "x"\n',
+            encoding='utf-8',
+        )
+        opts = install.InstallOptions(
+            skip=frozenset(),
+            yes=True,
+            upgrade=False,
+            project_root=workspace,
+            config_path=None,
+            host=('all',),
+            scope=None,
+        )
+        rc = install._run_init(opts)
+        out = capsys.readouterr().out
+        assert rc == 0
+        assert 'skipping init' in out
+
+    def test_run_init_falls_through_when_daecore_toml_is_corrupt(
+        self, tmp_path, capsys, monkeypatch,
+    ):
+        """_run_init backs up the bad file, calls cmd_init with force=True."""
+        from daecore import install
+        import daecore.cli as cli_mod
+
+        workspace = tmp_path / 'ws_corrupt_toml'
+        workspace.mkdir()
+        (workspace / 'daecore.toml').write_text(
+            'not valid toml [[[ \n',
+            encoding='utf-8',
+        )
+        calls: list = []
+
+        def fake_cmd_init(ns):
+            calls.append(ns)
+            return 0
+
+        monkeypatch.setattr(cli_mod, 'cmd_init', fake_cmd_init)
+        opts = install.InstallOptions(
+            skip=frozenset(),
+            yes=True,
+            upgrade=False,
+            project_root=workspace,
+            config_path=None,
+            host=('all',),
+            scope=None,
+        )
+        rc = install._run_init(opts)
+        out = capsys.readouterr().out
+        assert rc == 0
+        assert 'malformed' in out
+        assert len(calls) == 1, 'cmd_init must be called after malformed-toml fall-through'
+        # Regression guard: cmd_init must receive force=True so the file-exists
+        # guard in _run_auto_flow does not error out when the backup succeeded.
+        assert calls[0].force is True, (
+            'cmd_init must be invoked with force=True in the malformed-TOML recovery path'
+        )
+        # A backup file named daecore.toml.malformed.<ts> must exist alongside.
+        backups = list(workspace.glob('*.malformed.*'))
+        assert len(backups) == 1, f'expected one backup file, found: {backups}'
+
+    def test_run_init_recovery_replaces_corrupt_file_end_to_end(
+        self, tmp_path, capsys,
+    ):
+        """Integration: corrupt daecore.toml is replaced with valid TOML by the real cmd_init."""
+        import tomllib
+        from daecore import install
+
+        workspace = tmp_path / 'ws_e2e_recovery'
+        workspace.mkdir()
+        # Write a malformed config.
+        corrupt_toml = workspace / 'daecore.toml'
+        corrupt_toml.write_text('not valid toml [[[ \n', encoding='utf-8')
+        # Seed a markdown file so cmd_init auto-detect has at least one source.
+        (workspace / 'README.md').write_text('# Project\n', encoding='utf-8')
+
+        opts = install.InstallOptions(
+            skip=frozenset(),
+            yes=True,
+            upgrade=False,
+            project_root=workspace,
+            config_path=None,
+            host=('all',),
+            scope=None,
+        )
+        rc = install._run_init(opts)
+        capsys.readouterr()  # consume output
+
+        assert rc == 0, 'recovery path must return 0'
+        # The new daecore.toml must exist and be valid TOML.
+        assert corrupt_toml.exists(), 'daecore.toml must be (re)created by cmd_init'
+        try:
+            tomllib.loads(corrupt_toml.read_text(encoding='utf-8'))
+        except Exception as exc:
+            raise AssertionError(
+                f'daecore.toml written by recovery is still malformed: {exc}'
+            ) from exc
+        # A backup of the original malformed file must exist.
+        backups = list(workspace.glob('*.malformed.*'))
+        assert len(backups) == 1, (
+            f'expected exactly one *.malformed.* backup file, found: {backups}'
+        )
+
+    def test_run_init_recovery_proceeds_when_rename_fails(
+        self, tmp_path, capsys, monkeypatch,
+    ):
+        """If renaming the malformed file raises OSError, init still proceeds with force=True."""
+        from daecore import install
+        import daecore.cli as cli_mod
+
+        workspace = tmp_path / 'ws_rename_fail'
+        workspace.mkdir()
+        (workspace / 'daecore.toml').write_text(
+            'not valid toml [[[ \n',
+            encoding='utf-8',
+        )
+
+        # Simulate a locked-file rename failure.
+        original_rename = Path.rename
+
+        def patched_rename(self, target):
+            if self.name == 'daecore.toml':
+                raise OSError('locked')
+            return original_rename(self, target)
+
+        monkeypatch.setattr(Path, 'rename', patched_rename)
+
+        calls: list = []
+
+        def fake_cmd_init(ns):
+            calls.append(ns)
+            return 0
+
+        monkeypatch.setattr(cli_mod, 'cmd_init', fake_cmd_init)
+        opts = install.InstallOptions(
+            skip=frozenset(),
+            yes=True,
+            upgrade=False,
+            project_root=workspace,
+            config_path=None,
+            host=('all',),
+            scope=None,
+        )
+        rc = install._run_init(opts)
+        out = capsys.readouterr().out
+
+        assert rc == 0
+        assert 'malformed' in out
+        # Even when rename failed, cmd_init must still be called with force=True.
+        assert len(calls) == 1
+        assert calls[0].force is True, (
+            'force=True required even when rename fails, so cmd_init can overwrite in place'
+        )
+
 
 class DriftAuditTests:
     """Pre-install drift audit removes orphan refs from settings.json +
@@ -273,3 +560,58 @@ class CheckRecordsTests:
         assert rc == 1
         out = capsys.readouterr().out
         assert '1 flagged' in out
+
+
+import unittest  # noqa: E402
+
+
+class SafeCallTests(unittest.TestCase):
+    """Strict int-coercion contract for `_safe_call`."""
+
+    def setUp(self):
+        from daecore.install import _safe_call
+        self._safe_call = _safe_call
+
+    def test_none_returns_zero(self):
+        self.assertEqual(self._safe_call(lambda _ns: None, None), 0)
+
+    def test_int_returns_as_is(self):
+        self.assertEqual(self._safe_call(lambda _ns: 5, None), 5)
+
+    def test_zero_returns_zero(self):
+        self.assertEqual(self._safe_call(lambda _ns: 0, None), 0)
+
+    def test_negative_int_returns_as_is(self):
+        self.assertEqual(self._safe_call(lambda _ns: -2, None), -2)
+
+    def test_dict_return_treated_as_failure(self):
+        self.assertEqual(self._safe_call(lambda _ns: {'ok': True}, None), 1)
+
+    def test_list_return_treated_as_failure(self):
+        self.assertEqual(self._safe_call(lambda _ns: ['a'], None), 1)
+
+    def test_string_return_treated_as_failure(self):
+        self.assertEqual(self._safe_call(lambda _ns: 'ok', None), 1)
+
+    def test_bool_true_does_not_silently_pass(self):
+        # bool is int subclass; explicit reject prevents True→1 false-pass
+        self.assertEqual(self._safe_call(lambda _ns: True, None), 1)
+
+    def test_bool_false_does_not_silently_succeed(self):
+        # False would coerce to int(0)=success silently; reject
+        self.assertEqual(self._safe_call(lambda _ns: False, None), 1)
+
+    def test_warn_includes_step_name_on_unexpected_type(self):
+        # Capture stderr via redirect_stderr; assert function name and type appear
+        import contextlib
+        import io
+
+        def named_step(_ns):
+            return {'bogus': 1}
+
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            self._safe_call(named_step, None)
+        err = buf.getvalue()
+        self.assertIn('named_step', err)
+        self.assertIn('dict', err)

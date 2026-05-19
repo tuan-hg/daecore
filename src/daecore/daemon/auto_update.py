@@ -33,6 +33,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from daecore.daemon._version_util import parse_version_tuple
+
 
 PYPI_JSON_URL = 'https://pypi.org/pypi/daecore/json'
 """PyPI's per-project JSON metadata endpoint for daecore."""
@@ -177,27 +179,6 @@ def _release_age_from_response(
         return None
     earliest = min(timestamps)
     return (now if now is not None else time.time()) - earliest
-
-
-def parse_version_tuple(version: str) -> tuple[int, ...]:
-    """Numeric tuple of dot-parts; only leading digits per part count.
-
-    `'1.2.3a4'` becomes `(1, 2, 3)` — the `a4` suffix is dropped at the
-    first non-digit so a pre-release tag never inflates the comparison
-    above the matching release.  Mirrors ``drain._is_downgrade``'s
-    parser so the install policy and the `/admin/replace` downgrade
-    gate agree on what counts as "older".
-    """
-    parts: list[int] = []
-    for part in version.split('.'):
-        leading: list[str] = []
-        for ch in part:
-            if ch.isdigit():
-                leading.append(ch)
-            else:
-                break
-        parts.append(int(''.join(leading)) if leading else 0)
-    return tuple(parts)
 
 
 def is_same_major(target: str, current: str) -> bool:

@@ -241,7 +241,7 @@ ignore = ["E501"]  # line-length handled separately
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
-python_classes = ["*Tests"]
+python_classes = ["*Tests", "Test*"]
 # Suppress DeprecationWarning noise from third-party deps (sentence-
 # transformers, optimum, transformers); we don't own those.
 filterwarnings = [

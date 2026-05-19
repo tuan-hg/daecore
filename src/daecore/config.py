@@ -782,18 +782,17 @@ def _build_config(
     # the user so they don't silently get the wrong model. Surfacing
     # this once at config-load is the cheapest fix for what's otherwise
     # the most common silent-misconfig UX trap.
-    import sys as _sys
     if env_embed and toml_embed and env_embed != toml_embed:
         print(
             f"daecore: DAECORE_EMBED_MODEL={env_embed!r} (env) overrides "
             f"[embedder] model={toml_embed!r} (daecore.toml)",
-            file=_sys.stderr,
+            file=sys.stderr,
         )
     if env_rerank and toml_rerank and env_rerank != toml_rerank:
         print(
             f"daecore: DAECORE_RERANKER={env_rerank!r} (env) overrides "
             f"[reranker] model={toml_rerank!r} (daecore.toml)",
-            file=_sys.stderr,
+            file=sys.stderr,
         )
 
     fusion = _parse_fusion(data.get("fusion") or {})

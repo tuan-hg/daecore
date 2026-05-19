@@ -2618,32 +2618,50 @@ def _doctor_check_read_audit_rate(n_lines: int = 1000) -> tuple[str, str, str]:
 
 
 def _doctor_check_scanner_flagged() -> tuple[str, str, str]:
-    """Surface count of scanner-flagged records: quarantine tombstones +
-    remembered records with `metadata.scanner_flagged=true`.
+    """Surface scanner state and per-source record counts.
 
-    Two independent flag sources: indexer-time auto-detect quarantines
-    (counted via tombstones) and remember-time flags persisted on the
-    durable memory record's metadata. Both indicate injection markers
-    the operator should review.
+    Three states:
+      OK   — scanner imports, zero flagged, zero unavailable on disk
+      WARN — scanner imports but flagged or unavailable counts > 0,
+             OR scanner cannot be imported (current writes admit unscanned records)
+
+    Key name 'scanner-flagged' is preserved for external consumer compatibility.
     """
     try:
         from daecore.security.scanner import get_flagged_count
+        scanner_available = True
+        quarantine_count = get_flagged_count()
     except ImportError:
-        return ('scanner-flagged', 'SKIP', 'scanner not available')
-    quarantine_count = get_flagged_count()
+        scanner_available = False
+        quarantine_count = 0
+
     try:
-        from daecore.install import _count_flagged_records
-        remembered_count = _count_flagged_records()
+        from daecore.install import _count_flagged_records, _count_unavailable_records
+        remembered_flagged = _count_flagged_records()
+        remembered_unavailable = _count_unavailable_records()
     except Exception:
-        remembered_count = 0
-    total = quarantine_count + remembered_count
+        remembered_flagged = 0
+        remembered_unavailable = 0
+
+    if not scanner_available:
+        return (
+            'scanner-flagged',
+            'WARN',
+            'Scanner module unavailable — current writes admit records UNSCANNED. '
+            'Install daecore with security extras (`pip install daecore[security]`). '
+            f'{remembered_unavailable} historical unscanned record(s) on disk. '
+            'Run `daecore install --check-records` to review.',
+        )
+
+    total = quarantine_count + remembered_flagged + remembered_unavailable
     if total == 0:
-        return ('scanner-flagged', 'OK', 'no quarantine tombstones active')
+        return ('scanner-flagged', 'OK', 'no quarantine tombstones, no flagged or unscanned records')
     return (
         'scanner-flagged',
         'WARN',
         f'{quarantine_count} quarantine tombstone(s), '
-        f'{remembered_count} flagged remembered record(s). '
+        f'{remembered_flagged} flagged remembered record(s), '
+        f'{remembered_unavailable} unscanned record(s). '
         'Review ~/.daecore/quarantine/ and run `daecore install --check-records`.',
     )
 

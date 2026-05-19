@@ -11,99 +11,13 @@ import types
 import unittest
 from pathlib import Path
 
-
-def _stub_deps():
-    """Stub heavy deps so server module imports cheaply in CI."""
-    if 'sqlite_vec' not in sys.modules:
-        m = types.ModuleType('sqlite_vec')
-        m.load = lambda _c: None
-        m.serialize_float32 = lambda v: v
-        sys.modules['sqlite_vec'] = m
-    # mcp.server.fastmcp.FastMCP — stub for tests that don't actually run the server.
-    if 'mcp.server.fastmcp' not in sys.modules:
-        fm = types.ModuleType('mcp.server.fastmcp')
-
-        class _FakeFastMCP:
-            def __init__(self, *_args, **_kwargs):
-                self._tools: list[str] = []
-                self._prompts: list[str] = []
-                self._resources: list[str] = []
-
-            def tool(self, name=None):
-                def _decorator(fn):
-                    self._tools.append(name or fn.__name__)
-                    return fn
-                return _decorator
-
-            def prompt(self, name=None, **_kwargs):
-                def _decorator(fn):
-                    self._prompts.append(name or fn.__name__)
-                    return fn
-                return _decorator
-
-            def resource(self, uri, **_kwargs):
-                def _decorator(fn):
-                    self._resources.append(uri)
-                    return fn
-                return _decorator
-
-            def run(self, transport='stdio'):
-                pass
-
-        # Per-tool MCP Context stub. Production FastMCP injects a real
-        # Context instance with `.session.client_params.clientInfo.name`
-        # for producer-attribution; tests pass `ctx=None` (or omit) and
-        # `_extract_agent_attribution` falls back to 'unknown' / fresh UUID.
-        class _FakeContext:
-            session = None
-            request_context = None
-
-        fm.FastMCP = _FakeFastMCP
-        fm.Context = _FakeContext
-        ms = types.ModuleType('mcp.server')
-        ms.fastmcp = fm
-        m = types.ModuleType('mcp')
-        m.server = ms
-        sys.modules['mcp'] = m
-        sys.modules['mcp.server'] = ms
-        sys.modules['mcp.server.fastmcp'] = fm
-
+from tests._server_test_helpers import (  # noqa: E402
+    _BASIC_TOML,
+    _load_server_with_config,
+    _stub_deps,
+)
 
 _stub_deps()
-
-
-def _load_server_with_config(toml_text: str):
-    """Write a fresh daecore.toml, point DAECORE_CONFIG at it, fresh-import server."""
-    tmp = tempfile.NamedTemporaryFile(
-        mode='w', suffix='.toml', delete=False, encoding='utf-8',
-    )
-    tmp.write(toml_text)
-    tmp.close()
-    os.environ['DAECORE_CONFIG'] = tmp.name
-
-    # Ensure a clean import each call.
-    for mod_name in list(sys.modules):
-        if mod_name.startswith('daecore.server') or mod_name == 'daecore.server':
-            del sys.modules[mod_name]
-        elif mod_name.startswith('daecore.config'):
-            del sys.modules[mod_name]
-
-    from daecore import server  # noqa: WPS433
-    return server, tmp.name
-
-
-_BASIC_TOML = (
-    'schema_version = 1\n'
-    '[[sources]]\n'
-    'name = "lessons"\n'
-    'path = "docs/lessons.md"\n'
-    'parser = "bullet_lessons"\n'
-    '[[sources]]\n'
-    'name = "errors"\n'
-    'path = "docs/errors.md"\n'
-    'parser = "bullet_errors"\n'
-    'reconstitute = true\n'
-)
 
 
 class AutoToolRegistrationTests(unittest.TestCase):

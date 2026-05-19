@@ -51,10 +51,12 @@ KEYSTORE_KEY_BYTES: int = 32
 """Output key length in bytes.  SQLCipher accepts a 256-bit key directly
 via ``PRAGMA key="x'...'"``; 32 bytes matches that contract."""
 
-DAEMON_STATIC_PEPPER: bytes = b'daecore-keystore-v1'
+DAEMON_STATIC_PEPPER: bytes = hashlib.sha256(b'daecore-keystore-v1').digest()
 """Domain-separation pepper for the machine-derived fallback.  Distinct
 constant so future re-derivations under a different keystore version
-land on a different key without operator action."""
+land on a different key without operator action.  The raw label is
+hashed to 32 bytes so it fills a full HMAC-SHA256 block (block-friendly
+for the HMAC key slot)."""
 
 
 class KeystoreBackend(Enum):
@@ -157,14 +159,16 @@ def _try_os_keychain_backend() -> KeystoreVerdict | None:
 def _machine_derived_backend() -> KeystoreVerdict:
     """Deterministic-from-host-id fallback.
 
-    Computes ``HMAC-SHA256(host_id, DAEMON_STATIC_PEPPER)`` where
-    ``host_id`` is ``f"{hostname}|{username}"``.  Determinism is the
-    requirement: the daemon must derive the same key across restarts
-    on the same machine; otherwise an encrypted store becomes
-    permanently unreadable on the next launch.
+    Computes ``HMAC-SHA256(pepper, host_id)`` where ``pepper`` is the
+    fixed-key domain-separation constant and ``host_id`` is
+    ``f"{hostname}|{username}"``.  KDF convention: domain string is the
+    data, fixed secret is the key.  Determinism is required: the daemon
+    must derive the same key across restarts on the same machine;
+    otherwise an encrypted store becomes permanently unreadable on the
+    next launch.
     """
     host_id = _machine_host_id().encode('utf-8')
-    digest = hmac.new(host_id, DAEMON_STATIC_PEPPER, hashlib.sha256).digest()
+    digest = hmac.new(DAEMON_STATIC_PEPPER, host_id, hashlib.sha256).digest()
     return KeystoreVerdict(
         backend=KeystoreBackend.MACHINE_DERIVED,
         key=digest[:KEYSTORE_KEY_BYTES],
@@ -197,7 +201,6 @@ def _machine_host_id() -> str:
 
 
 __all__ = [
-    'DAEMON_STATIC_PEPPER',
     'KEYSTORE_KEY_BYTES',
     'KeystoreBackend',
     'KeystoreVerdict',

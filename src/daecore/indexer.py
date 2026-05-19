@@ -7,6 +7,7 @@ already produced an embedding under the current model are reused verbatim.
 """
 from __future__ import annotations
 
+import logging
 import os
 import sys
 import time
@@ -272,12 +273,26 @@ def _collect_chunks(config: Config) -> list[dict]:
 def _scan_and_filter_auto_chunks(chunks: list[dict]) -> list[dict]:
     """Scan auto-parser chunks; quarantine hits, return clean chunks only.
 
-    Fail-open: if the scanner import fails, all chunks pass through unchanged.
+    Raises ScannerUnavailableError if the scanner cannot be imported, so
+    callers can surface the failure rather than silently producing a
+    partial or empty index.
     """
     try:
         from daecore.security.scanner import quarantine_record, scan_content
-    except ImportError:
-        return chunks
+    except ImportError as exc:
+        logging.getLogger(__name__).error(
+            "Scanner module unavailable — refusing to admit %d chunk(s) to fail-closed. "
+            "Install daecore with security extras to enable injection scanning. "
+            "Error: %s",
+            len(chunks),
+            exc,
+        )
+        raise ScannerUnavailableError(
+            f"daecore.security.scanner could not be imported: {exc}. "
+            f"{len(chunks)} auto-parser chunk(s) would have been admitted unscanned. "
+            "Install daecore with the security extras, or set "
+            "DAECORE_ALLOW_EMPTY_REBUILD=1 to build without scannable sources."
+        ) from exc
 
     clean: list[dict] = []
     for chunk in chunks:
@@ -892,6 +907,30 @@ class EmptyRebuildError(RuntimeError):
     """
 
 
+class ScannerUnavailableError(RuntimeError):
+    """Raised when the injection scanner cannot be imported but auto-parser
+    sources require scanning. A rebuild that drops all auto-parser content
+    silently would turn a dependency-install bug into a silent recall outage.
+    Set `DAECORE_ALLOW_EMPTY_REBUILD=1` to explicitly proceed with a build
+    that excludes unscannable auto-parser content (intentional for testing).
+    """
+
+
+def _collect_chunks_no_auto(config: Config) -> list[dict]:
+    """Like _collect_chunks but excludes auto-parser sources entirely.
+
+    Used only by the DAECORE_ALLOW_EMPTY_REBUILD=1 opt-out path when the
+    scanner is unavailable and the user has explicitly chosen to proceed
+    with a partial index (testing / known-broken environments).
+    """
+    raw: list[dict] = []
+    for source in config.sources:
+        if getattr(source, 'parser', None) == 'auto':
+            continue
+        raw.extend(collect_for_source(source, config.repo_root))
+    return raw
+
+
 def build_index(config: Config) -> dict:
     """Parse, embed, and write to SQLite with content-hash caching.
 
@@ -906,6 +945,12 @@ def build_index(config: Config) -> dict:
     or a too-restrictive glob would silently replace a working index
     with an empty one. Override with `DAECORE_ALLOW_EMPTY_REBUILD=1`.
 
+    Scanner-unavailable guard: if the injection scanner cannot be imported
+    and auto-parser sources are present, ScannerUnavailableError is raised
+    before any destructive operation runs. Override with
+    `DAECORE_ALLOW_EMPTY_REBUILD=1` to build using only non-auto-parser
+    sources (explicit opt-out for testing or known-broken environments).
+
     Performance contract:
       - Cold rebuild: re-embeds every chunk in batches of EMBED_BATCH_SIZE.
         Bounded RAM, monotonic SQLite writes.
@@ -913,7 +958,16 @@ def build_index(config: Config) -> dict:
         the same EMBED_MODEL/EMBED_DIM are reused verbatim.
     """
     db_path = str(config.index_path)
-    raw = _collect_chunks(config)
+    try:
+        raw = _collect_chunks(config)
+    except ScannerUnavailableError:
+        if os.environ.get('DAECORE_ALLOW_EMPTY_REBUILD') == '1':
+            # User explicitly opted into proceeding without scannable content.
+            # Collect only non-auto-parser sources to avoid admitting
+            # unscanned chunks while still building a partial index.
+            raw = _collect_chunks_no_auto(config)
+        else:
+            raise
     # Single shared enrichment seam — runs induction (full-corpus
     # pattern mining + sidecar emit) and the LoRA prose-span classifier.
     # The delta path uses the same helper with `full_corpus=False` so
@@ -973,6 +1027,12 @@ def build_index_into(config: Config, dest_path: str) -> dict:
     The empty-rebuild guard does NOT apply here: caller decides whether
     to swap in an empty index. Out-of-place builds are typically used
     by the warmup path which has separate skip-rebuild semantics.
+
+    Raises ScannerUnavailableError when an auto-parser source is present
+    and the scanner is unavailable. DAECORE_ALLOW_EMPTY_REBUILD is NOT
+    consulted here — the warmup orchestrator is the right place to decide
+    whether to fall back. Out-of-place builds have separate semantics and
+    the user should not be silently warmed with an unscanned bundle.
     """
     raw = _collect_chunks(config)
     raw = _enrich_chunks_after_parse(config, raw, full_corpus=True)

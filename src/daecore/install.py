@@ -96,7 +96,8 @@ def build_parser() -> argparse.ArgumentParser:
         action='store_true',
         help=(
             'Scan ~/.daecore/memory/records.jsonl for flagged records '
-            '(_daecore_scanner_flagged=true). Exits 0 when none found, 1 if any.'
+            '(_daecore_scanner_flagged=true) and unscanned records '
+            '(_daecore_scanner_unavailable=true). Exits 0 when none found, 1 if any.'
         ),
     )
     return p
@@ -140,14 +141,65 @@ def _count_flagged_records() -> int:
     return count
 
 
-def cmd_check_records(argv: list[str] | None = None) -> int:
-    """Scan records.jsonl for scanner-flagged entries; exit 1 if any found."""
-    count = _count_flagged_records()
-    if count == 0:
-        print('  check-records: 0 flagged records — OK')
+def _count_unavailable_records() -> int:
+    """Count records in records.jsonl written while the scanner was unavailable.
+
+    Checks both the top-level `_daecore_scanner_unavailable` and the persisted
+    `metadata.scanner_unavailable` field. The top-level marker is set by
+    server.py:remember() on ImportError; the metadata field is the canonical
+    durable form written by the write-queue drain path. Both are checked for
+    compatibility with records written before the field moved into metadata.
+    """
+    _mem_home = os.environ.get('DAECORE_MEMORY_HOME')
+    records_path = (
+        Path(_mem_home).expanduser() / 'records.jsonl'
+        if _mem_home
+        else Path.home() / '.daecore' / 'memory' / 'records.jsonl'
+    )
+    if not records_path.exists():
         return 0
-    print(f'  check-records: {count} flagged record(s) found. '
-          'Review ~/.daecore/quarantine/ and re-run after fixing injection markers.')
+    count = 0
+    try:
+        for line in records_path.read_text(encoding='utf-8').splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+                if obj.get('_daecore_scanner_unavailable') is True:
+                    count += 1
+                    continue
+                meta = obj.get('metadata') if isinstance(obj.get('metadata'), dict) else None
+                if meta and meta.get('scanner_unavailable') is True:
+                    count += 1
+            except json.JSONDecodeError:
+                pass
+    except OSError:
+        pass
+    return count
+
+
+def cmd_check_records(argv: list[str] | None = None) -> int:
+    """Scan records.jsonl for scanner-flagged and scanner-unavailable entries.
+
+    Exits 0 when neither flagged nor unscanned records are found, 1 if any
+    are found. Unscanned records were admitted while the security extras were
+    not installed; they carry `_daecore_scanner_unavailable` / `metadata.scanner_unavailable`.
+    """
+    flagged = _count_flagged_records()
+    unavailable = _count_unavailable_records()
+    if flagged == 0 and unavailable == 0:
+        print('  check-records: 0 flagged records, 0 unscanned records — OK')
+        return 0
+    parts = []
+    if flagged:
+        parts.append(f'{flagged} flagged record(s) found — review ~/.daecore/quarantine/')
+    if unavailable:
+        parts.append(
+            f'{unavailable} unscanned record(s) found — install security extras '
+            'and re-index or re-remember affected content'
+        )
+    print(f'  check-records: {"; ".join(parts)}.')
     return 1
 
 
@@ -425,20 +477,52 @@ def _print_summary(results: list[StepResult]) -> None:
 
 
 def _run_init(opts: InstallOptions) -> int:
-    """Skip if daecore.toml exists; else delegate to `daecore init --auto --no-prompt`.
+    """Skip if daecore.toml exists and is valid; else delegate to `daecore init --auto --no-prompt`.
 
     Namespace fields here must match `init_p.add_argument(...)` in cli.py —
     missing fields raise `AttributeError` inside `cmd_init` at runtime.
+
+    When daecore.toml exists but is malformed (zero-byte, invalid TOML, unreadable),
+    a WARN is printed and execution falls through to cmd_init so the file is
+    regenerated rather than leaving _run_refresh to fail with a misleading error.
     """
+    import tomllib
+
     config_path = opts.config_path or (opts.project_root / 'daecore.toml')
+    recovering_from_malformed = False
     if config_path.exists():
-        print(f'  daecore.toml present at {config_path} — skipping init.')
-        return 0
+        try:
+            config_path.read_bytes()  # ensure readable before parse
+            tomllib.loads(config_path.read_text(encoding='utf-8'))
+            print(f'  daecore.toml present at {config_path} — skipping init.')
+            return 0
+        except Exception as exc:
+            # Back up the malformed file before letting init overwrite it so
+            # the operator can recover the original content if needed.
+            backup = config_path.with_suffix(
+                f'.toml.malformed.{int(time.time())}'
+            )
+            try:
+                config_path.rename(backup)
+                print(
+                    f'  WARN: daecore.toml at {config_path} exists but is malformed'
+                    f' ({type(exc).__name__}: {exc});'
+                    f' renamed to {backup.name} and re-running init.'
+                )
+            except OSError as rename_err:
+                # Rename failed (e.g. locked file, permission denied). Fall
+                # through with force=True so cmd_init can overwrite in place.
+                print(
+                    f'  WARN: daecore.toml at {config_path} exists but is malformed'
+                    f' ({type(exc).__name__}: {exc});'
+                    f' could not rename ({rename_err}); will overwrite in place.'
+                )
+            recovering_from_malformed = True
     from daecore import cli as topcli  # late import to dodge circular load
     init_args = argparse.Namespace(
         template=None,
         dir=str(opts.project_root),
-        force=False,
+        force=recovering_from_malformed,
         no_golden=False,
         no_prompt=True,
         auto=True,
@@ -504,14 +588,24 @@ def _run_doctor(opts: InstallOptions) -> int:
 
 
 def _safe_call(fn, ns) -> int:
-    """Coerce non-int return values to 0/1 so the orchestrator stays uniform."""
+    """Coerce non-int return values to 0/1 so the orchestrator stays uniform.
+
+    Strict policy:
+    - None  -> 0  (idiomatic "no explicit return == success")
+    - int   -> int as-is
+    - other -> 1 + warn on stderr (treat unexpected return as failure)
+    """
     rc = fn(ns)
     if rc is None:
         return 0
-    try:
-        return int(rc)
-    except (TypeError, ValueError):
-        return 0 if rc else 1
+    if isinstance(rc, int) and not isinstance(rc, bool):
+        return rc
+    print(
+        f"  WARN: step {getattr(fn, '__name__', fn)!r} returned unexpected "
+        f"type {type(rc).__name__!r}: {rc!r}; treating as failure",
+        file=sys.stderr,
+    )
+    return 1
 
 
 _STEP_RUNNERS = {

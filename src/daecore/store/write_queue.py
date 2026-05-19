@@ -447,10 +447,11 @@ class WriteQueue:
             tier = None
 
         stamped_source = record.get('_stamped_source')
-        # Carry the scanner verdict into durable storage — without this
-        # the WAL-side flag is dropped at flush time and `install
-        # --check-records` and doctor can't surface flagged records.
+        # Carry the scanner verdicts into durable storage — without this
+        # the WAL-side flags are dropped at flush time and `install
+        # --check-records` and doctor can't surface flagged or unscanned records.
         scanner_flagged = bool(record.get('_daecore_scanner_flagged'))
+        scanner_unavailable = bool(record.get('_daecore_scanner_unavailable'))
         if stamped_source is not None:
             self._memory_store.remember(
                 content=record.get('content', ''),
@@ -462,6 +463,7 @@ class WriteQueue:
                 state=MemoryState.CANDIDATE,
                 _stamped_source=stamped_source,
                 scanner_flagged=scanner_flagged,
+                scanner_unavailable=scanner_unavailable,
             )
         else:
             self._memory_store.remember(
@@ -474,6 +476,7 @@ class WriteQueue:
                 state=MemoryState.CANDIDATE,
                 source=record.get('source', 'agent'),
                 scanner_flagged=scanner_flagged,
+                scanner_unavailable=scanner_unavailable,
             )
 
     # ------------------------------------------------------------------

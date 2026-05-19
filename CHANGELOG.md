@@ -8,6 +8,15 @@ Notable changes to Daecore are recorded here. The format follows
 
 ### Fixed
 
+- **Claude hook setup legacy duplicate adoption (2026-05-19).**
+  Sentinel-aware JSON setup now adopts a single pre-sentinel hook group
+  when its matcher and command payload exactly match the Daecore-owned
+  template, instead of appending a duplicate on re-install. If a
+  sentinel-owned entry already exists, exact legacy peers and duplicate
+  entries with the same sentinel are removed; ambiguous multiple legacy
+  matches are preserved. Added regression coverage in
+  `tests/test_setup_merge.py`.
+
 - **MCP launcher/setup connectivity hardening (2026-05-19).**
   Source-checkout MCP launchers now prepend their `src` root to
   `PYTHONPATH` before spawning detached daemons, so the daemon subprocess

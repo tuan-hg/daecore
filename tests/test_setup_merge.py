@@ -113,6 +113,75 @@ class JsonPatchTests:
         assert 'permissions' in plan.payload
         assert 's@1' in plan.payload
 
+    def test_adopts_single_legacy_plain_entry(self):
+        existing = json.dumps({
+            'hooks': {
+                'SessionStart': [
+                    {
+                        'matcher': '*',
+                        'hooks': [{'type': 'command', 'command': 'node x.js'}],
+                    },
+                ],
+            },
+        }, indent=2)
+
+        plan = JsonPatchEngine().plan(existing, JSON_PATCH, '1.0.0', template_hash='aa11bb22')
+
+        doc = json.loads(plan.payload)
+        entries = doc['hooks']['SessionStart']
+        assert len(entries) == 1
+        assert entries[0]['_daecore_owned'] == 's@1'
+
+    def test_removes_exact_legacy_peer_when_owned_entry_exists(self):
+        plain = {
+            'matcher': '*',
+            'hooks': [{'type': 'command', 'command': 'node x.js'}],
+        }
+        owned = {
+            '_daecore_owned': 's@1',
+            'matcher': '*',
+            'hooks': [{'type': 'command', 'command': 'node x.js'}],
+        }
+        existing = json.dumps({'hooks': {'SessionStart': [plain, owned]}}, indent=2)
+
+        plan = JsonPatchEngine().plan(existing, JSON_PATCH, '1.0.0', template_hash='aa11bb22')
+
+        doc = json.loads(plan.payload)
+        entries = doc['hooks']['SessionStart']
+        assert len(entries) == 1
+        assert entries[0]['_daecore_owned'] == 's@1'
+
+    def test_collapses_duplicate_owned_entries(self):
+        owned = {
+            '_daecore_owned': 's@1',
+            'matcher': '*',
+            'hooks': [{'type': 'command', 'command': 'node x.js'}],
+        }
+        existing = json.dumps({'hooks': {'SessionStart': [owned, owned]}}, indent=2)
+
+        plan = JsonPatchEngine().plan(existing, JSON_PATCH, '1.0.0', template_hash='aa11bb22')
+
+        doc = json.loads(plan.payload)
+        entries = doc['hooks']['SessionStart']
+        assert len(entries) == 1
+        assert entries[0]['_daecore_owned'] == 's@1'
+
+    def test_ambiguous_legacy_entries_are_preserved(self):
+        plain = {
+            'matcher': '*',
+            'hooks': [{'type': 'command', 'command': 'node x.js'}],
+        }
+        existing = json.dumps({
+            'hooks': {'SessionStart': [plain, plain]},
+        }, indent=2)
+
+        plan = JsonPatchEngine().plan(existing, JSON_PATCH, '1.0.0', template_hash='aa11bb22')
+
+        doc = json.loads(plan.payload)
+        entries = doc['hooks']['SessionStart']
+        assert len(entries) == 3
+        assert sum(1 for entry in entries if entry.get('_daecore_owned') == 's@1') == 1
+
     def test_noop_round_trip(self, tmp_path):
         eng = JsonPatchEngine()
         plan = eng.plan(None, JSON_PATCH, '1.0.0', template_hash='aa11bb22')

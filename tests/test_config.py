@@ -200,6 +200,70 @@ class LoadConfigTests(unittest.TestCase):
         self.assertEqual(cfg.embedder_model, 'BAAI/bge-base-en-v1.5')
         self.assertEqual(cfg.reranker_model, 'jinaai/jina-reranker-v1-turbo-en')
 
+    def test_live_reindex_section_parses(self):
+        # [live_reindex] enabled + debounce_ms round-trip through the loader.
+        f = self._write(
+            'schema_version = 1\n'
+            '[live_reindex]\n'
+            'enabled = true\n'
+            'debounce_ms = 500\n'
+            '[[sources]]\nname = "x"\npath = "x"\n'
+        )
+        cfg = config.load_config(f)
+        self.assertIs(cfg.live_reindex.enabled, True)
+        self.assertEqual(cfg.live_reindex.debounce_ms, 500)
+
+    def test_daemon_idle_timeout_sec_parses(self):
+        # [daemon] idle_timeout_sec must survive as an int, not None.
+        f = self._write(
+            'schema_version = 1\n'
+            '[daemon]\n'
+            'idle_timeout_sec = 3600\n'
+            '[[sources]]\nname = "x"\npath = "x"\n'
+        )
+        cfg = config.load_config(f)
+        self.assertEqual(cfg.daemon.idle_timeout_sec, 3600)
+        self.assertIsInstance(cfg.daemon.idle_timeout_sec, int)
+
+    def test_scope_explicit_mode_beats_auto_detect(self):
+        # An explicit [scope] mode must win over auto-detect and must
+        # set _auto_detected = False.
+        for mode in ('strict', 'relaxed', 'all'):
+            with self.subTest(mode=mode):
+                f = self._write(
+                    'schema_version = 1\n'
+                    '[scope]\n'
+                    f'mode = "{mode}"\n'
+                    '[[sources]]\nname = "x"\npath = "x"\n'
+                )
+                cfg = config.load_config(f)
+                self.assertEqual(cfg.scope.mode, mode)
+                self.assertFalse(
+                    cfg.scope._auto_detected,
+                    'explicit [scope] mode must not be marked auto-detected',
+                )
+
+    def test_daecore_memory_home_env_overrides_memory_root(self):
+        # DAECORE_MEMORY_HOME env var must steer config.memory_root.
+        import tempfile
+        saved = os.environ.pop('DAECORE_MEMORY_HOME', None)
+        try:
+            with tempfile.TemporaryDirectory() as custom_home:
+                os.environ['DAECORE_MEMORY_HOME'] = custom_home
+                f = self._write(
+                    'schema_version = 1\n'
+                    '[[sources]]\nname = "x"\npath = "x"\n'
+                )
+                cfg = config.load_config(f)
+                self.assertEqual(
+                    cfg.memory_root.resolve(),
+                    Path(custom_home).expanduser().resolve(),
+                )
+        finally:
+            os.environ.pop('DAECORE_MEMORY_HOME', None)
+            if saved is not None:
+                os.environ['DAECORE_MEMORY_HOME'] = saved
+
 
 class SourceNameValidationTests(unittest.TestCase):
     """`source.name` regex.

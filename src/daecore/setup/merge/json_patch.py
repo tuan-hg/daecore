@@ -198,7 +198,6 @@ class JsonPatchEngine:
         if not isinstance(array, list):
             raise SetupError(f'JSON pointer {pointer} does not resolve to an array.')
 
-        existing_idx = _find_by_sentinel(array, sentinel)
         if op == 'upsert-by-sentinel':
             value = patch.get('value')
             if not isinstance(value, dict):
@@ -210,11 +209,23 @@ class JsonPatchEngine:
                     f'Patch value sentinel mismatch: value carries '
                     f'{value.get(SENTINEL_KEY)!r}, patch declares {sentinel!r}.'
                 )
+            existing_idx = _find_by_sentinel(array, sentinel)
             if existing_idx is None:
-                array.append(value)
+                legacy_matches = _find_legacy_equivalent_entries(array, value)
+                if len(legacy_matches) == 1:
+                    array[legacy_matches[0]] = value
+                else:
+                    array.append(value)
             else:
+                existing_idx = _remove_duplicate_sentinel_entries(
+                    array,
+                    sentinel,
+                    keep_idx=existing_idx,
+                )
                 array[existing_idx] = value
+                _remove_legacy_equivalent_entries(array, value, keep_idx=existing_idx)
         elif op == 'remove-by-sentinel':
+            existing_idx = _find_by_sentinel(array, sentinel)
             if existing_idx is not None:
                 array.pop(existing_idx)
 
@@ -307,6 +318,68 @@ def _find_by_sentinel(array: list[Any], sentinel: str) -> int | None:
         if isinstance(item, dict) and item.get(SENTINEL_KEY) == sentinel:
             return idx
     return None
+
+
+def _find_legacy_equivalent_entries(array: list[Any], value: dict[str, Any]) -> list[int]:
+    """Find pre-sentinel entries that are otherwise identical to `value`.
+
+    Early setup builds wrote the same hook groups without `_daecore_owned`.
+    A later sentinel-aware install should adopt exactly one such group
+    instead of appending a duplicate. Multiple matching peers are left
+    untouched because there is no safe way to infer which one is managed.
+    """
+    comparable = _without_sentinel(value)
+    matches: list[int] = []
+    for idx, item in enumerate(array):
+        if (
+            isinstance(item, dict)
+            and SENTINEL_KEY not in item
+            and _without_sentinel(item) == comparable
+        ):
+            matches.append(idx)
+    return matches
+
+
+def _remove_duplicate_sentinel_entries(
+    array: list[Any],
+    sentinel: str,
+    *,
+    keep_idx: int,
+) -> int:
+    for idx in range(len(array) - 1, -1, -1):
+        if idx == keep_idx:
+            continue
+        item = array[idx]
+        if isinstance(item, dict) and item.get(SENTINEL_KEY) == sentinel:
+            array.pop(idx)
+            if idx < keep_idx:
+                keep_idx -= 1
+    return keep_idx
+
+
+def _remove_legacy_equivalent_entries(
+    array: list[Any],
+    value: dict[str, Any],
+    *,
+    keep_idx: int,
+) -> None:
+    comparable = _without_sentinel(value)
+    for idx in range(len(array) - 1, -1, -1):
+        item = array[idx]
+        if idx == keep_idx:
+            continue
+        if (
+            isinstance(item, dict)
+            and SENTINEL_KEY not in item
+            and _without_sentinel(item) == comparable
+        ):
+            array.pop(idx)
+
+
+def _without_sentinel(value: dict[str, Any]) -> dict[str, Any]:
+    clone = copy.deepcopy(value)
+    clone.pop(SENTINEL_KEY, None)
+    return clone
 
 
 def _collect_owned_payload(doc: dict[str, Any]) -> dict[str, Any]:
