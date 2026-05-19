@@ -10,7 +10,15 @@
       "value": {
         "_daecore_owned": "claude.mcp.daecore@1",
         "command": "{{python_executable}}",
-        "args": ["{{launcher_path}}"]
+        "args": ["{{launcher_path}}"],
+        "env": {
+          "DAECORE_CONFIG": "{{config_path}}",
+          "DAECORE_DAEMON_PORT": "{{daemon_port}}",
+          "DAECORE_EMBED_MODEL": "{{embed_model}}",
+          "DAECORE_LORA_ONNX_DIR": "{{lora_onnx_dir}}",
+          "DAECORE_RERANKER": "{{reranker_model}}",
+          "DAECORE_LORA_RERANKER_DIR": "{{lora_reranker_dir}}"
+        }
       }
     }
   ]

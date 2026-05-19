@@ -1,0 +1,53 @@
+name: publish
+
+# Release to PyPI via Trusted Publishers (OIDC).
+#
+# Trigger: a GitHub Release published from a tag matching ``v*.*.*``.
+# Trusted Publishers wires the PyPI project to this exact workflow + repo
+# via OIDC; no long-lived API token lives in the repo or in Actions secrets.
+# A daemon-side Sigstore verification step is intentionally NOT shipped —
+# the install primitive trusts PyPI as the upstream of record;
+# extra verification would add ops surface without raising the trust floor.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch: {}
+
+permissions:
+  # `id-token: write` is the OIDC capability Trusted Publishers requires.
+  # `contents: read` is the standard checkout permission.
+  id-token: write
+  contents: read
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    environment:
+      # `release` environment is the recommended Trusted Publishers
+      # constraint: PyPI side only accepts uploads issued under this env,
+      # so a stolen workflow trigger from a different environment cannot
+      # ship a release.
+      name: release
+      url: https://pypi.org/p/daecore
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install build tooling
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install build
+
+      - name: Build sdist + wheel
+        run: python -m build
+
+      - name: Publish to PyPI
+        # Pin to the OIDC-aware official action.  No `password:` field —
+        # the action handles the token exchange via the GitHub OIDC
+        # provider that Trusted Publishers expects.
+        uses: pypa/gh-action-pypi-publish@release/v1

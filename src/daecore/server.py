@@ -3036,6 +3036,20 @@ _last_request_at: float | None = None
 _active_request_count: int = 0
 _idle_track_lock = threading.Lock()
 
+# Process start anchors — populated lazily so import-time side effects
+# stay minimal.  Wall-clock + monotonic captured together so /health can
+# translate the monotonic last_request_at back into a wall-clock value.
+_daemon_started_mono: float | None = None
+_daemon_started_wall: float | None = None
+
+
+def _ensure_daemon_start_times() -> None:
+    """Idempotent capture of the daemon's start instants."""
+    global _daemon_started_mono, _daemon_started_wall
+    if _daemon_started_mono is None:
+        _daemon_started_mono = time.monotonic()
+        _daemon_started_wall = time.time()
+
 
 def _common_boot() -> None:
     """Eager-warmup + query-log prune shared by stdio and http entries.
@@ -3088,8 +3102,19 @@ def run_http(host: str = '127.0.0.1', port: int = 7424) -> None:
     mcp.settings.host = host
     mcp.settings.port = port
     _register_idle_tracking_once()
+    _register_admin_routes_once()
     _common_boot()
     mcp.run(transport='streamable-http')
+
+
+def _get_active_request_count() -> int:
+    """Snapshot of the in-flight request counter for the drain controller.
+
+    The drain wait loop polls this every 50 ms; the lock keeps the read
+    consistent with the increment/decrement pair in `_mark_request_*`.
+    """
+    with _idle_track_lock:
+        return _active_request_count
 
 
 _idle_tracking_registered = False
@@ -3129,6 +3154,175 @@ def _register_idle_tracking_once() -> None:
         return app
 
     mcp.streamable_http_app = _wrapped_app_builder
+
+
+_admin_routes_registered = False
+
+
+def _register_admin_routes_once() -> None:
+    """Install drain-gate middleware + `/admin/replace` route on the Starlette app.
+
+    Composes with `_register_idle_tracking_once`; both wrap
+    `mcp.streamable_http_app` so the chain of wrappers stays additive.
+    Idempotent — multiple calls leave the existing wrap in place.
+
+    The drain gate runs FIRST on the request path (Starlette runs the
+    last-added middleware first) so requests blocked during DRAINING
+    never bump the in-flight counter.  The `/admin/*` prefix bypasses
+    the gate; the replace endpoint must remain reachable mid-drain to
+    serve idempotent retries from the auto-update poller.
+    """
+    global _admin_routes_registered
+    if _admin_routes_registered:
+        return
+    _admin_routes_registered = True
+
+    try:
+        original_app_builder = mcp.streamable_http_app
+    except AttributeError:
+        return
+
+    def _wrapped_app_builder(*a, **kw):
+        app = original_app_builder(*a, **kw)
+        from starlette.middleware.base import BaseHTTPMiddleware
+        from starlette.responses import JSONResponse
+        from starlette.routing import Route
+
+        from daecore.daemon.drain import (
+            _is_downgrade,
+            get_controller,
+        )
+
+        class _DrainGateMW(BaseHTTPMiddleware):
+            async def dispatch(self, request, call_next):
+                controller = get_controller()
+                path = request.url.path
+                # /admin/* and /health bypass the drain gate so the
+                # auto-update poller and monitoring tools stay reachable
+                # while the daemon is shutting down.
+                if path.startswith('/admin/') or path == '/health':
+                    return await call_next(request)
+                if not controller.is_accepting_requests():
+                    return JSONResponse(
+                        {
+                            'error': 'daemon draining',
+                            'state': controller.state.value,
+                        },
+                        status_code=503,
+                    )
+                return await call_next(request)
+
+        app.add_middleware(_DrainGateMW)
+
+        async def _admin_replace(request):
+            controller = get_controller()
+            try:
+                payload = await request.json()
+            except Exception:  # noqa: BLE001
+                payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
+            target_version = payload.get('target_version')
+            current = _daecore_version_inline()
+            if target_version and _is_downgrade(target_version, current):
+                return JSONResponse(
+                    {
+                        'error': 'downgrade refused',
+                        'current': current,
+                        'target': target_version,
+                    },
+                    status_code=409,
+                )
+            triggered = controller.request_drain()
+            import asyncio as _asyncio
+            loop = _asyncio.get_event_loop()
+            final = await loop.run_in_executor(
+                None,
+                lambda: controller.wait_for_drain(_get_active_request_count),
+            )
+            return JSONResponse({
+                'state': final.value,
+                'triggered': triggered,
+                'current_version': current,
+                'target_version': target_version,
+            })
+
+        async def _health(request):
+            return JSONResponse(_build_health_snapshot())
+
+        app.routes.append(
+            Route('/admin/replace', _admin_replace, methods=['POST']),
+        )
+        app.routes.append(
+            Route('/health', _health, methods=['GET']),
+        )
+        return app
+
+    mcp.streamable_http_app = _wrapped_app_builder
+
+
+def _build_health_snapshot() -> dict:
+    """Compose the /health response payload.
+
+    Pulls live tracking state under the idle-track lock, drain
+    controller state from the singleton, and the last upgrade event
+    via the auto_update reader.  Failure-tolerant: any sub-component
+    that raises is reported with its error string so /health stays
+    serializable even when one subsystem is broken.
+    """
+    _ensure_daemon_start_times()
+    started_wall = _daemon_started_wall or time.time()
+    started_mono = _daemon_started_mono or time.monotonic()
+    now_mono = time.monotonic()
+    uptime = max(0.0, now_mono - started_mono)
+
+    with _idle_track_lock:
+        in_flight = _active_request_count
+        last_req_mono = _last_request_at
+    last_request_at_wall = None
+    if last_req_mono is not None:
+        last_request_at_wall = started_wall + (last_req_mono - started_mono)
+
+    drain_block: dict
+    try:
+        from daecore.daemon.drain import get_controller as _drain_get
+        controller = _drain_get()
+        drain_block = {'state': controller.state.value}
+    except Exception as exc:  # noqa: BLE001
+        drain_block = {'state': 'unknown', 'error': str(exc)}
+
+    last_upgrade: dict | None
+    try:
+        from daecore.daemon.auto_update import read_upgrade_history
+        history = read_upgrade_history(limit=1)
+        last_upgrade = history[0] if history else None
+    except Exception:  # noqa: BLE001
+        last_upgrade = None
+
+    return {
+        'version': _daecore_version_inline(),
+        'started_at': started_wall,
+        'uptime_sec': uptime,
+        'in_flight': in_flight,
+        'last_request_at': last_request_at_wall,
+        'drain': drain_block,
+        'last_upgrade': last_upgrade,
+    }
+
+
+def _daecore_version_inline() -> str:
+    """Read the package version without importing the CLI module.
+
+    The CLI's `_daecore_version()` does the same lookup but pulls
+    argparse + a large dependency surface; the daemon prefers the
+    smaller `importlib.metadata` path so the admin endpoint stays
+    importable from a minimal subprocess context.
+    """
+    try:
+        from importlib.metadata import version as _v
+        return _v('daecore')
+    except Exception:  # noqa: BLE001
+        return '0.0.0'
 
 
 if __name__ == '__main__':

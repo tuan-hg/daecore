@@ -1,0 +1,218 @@
+"""Graceful drain state machine for the daecore HTTP daemon.
+
+The auto-update layer (PyPI poller and side-by-side venv install) drives
+a replacement cycle by POSTing to `/admin/replace`;
+this module owns the state machine that endpoint flips, the gate that
+rejects new requests once draining has begun, and the wait loop that
+either completes naturally (every in-flight request finished) or fires
+the force-close timeout (default 30 seconds).
+
+State transitions (one-way; reset only by process restart):
+
+    ACTIVE  → DRAINING   `/admin/replace` accepted, drain started
+    DRAINING → DRAINED   in-flight count reached zero before the deadline
+    DRAINING → FORCED    deadline fired with in-flight requests still open
+
+`ACTIVE` is the only state in which the request-gate middleware allows
+new traffic.  Once `DRAINING` (or later) the gate returns 503, so the
+auto-update layer's PyPI poller never points clients at a daemon that
+is about to vanish.
+
+Shutdown itself is intentionally NOT triggered from this module.  The
+endpoint handler decides whether to raise SIGINT to the main thread,
+call `os._exit`, or hand control back to the caller — coupling the
+state machine to a process-exit primitive would make the controller
+untestable without forking.
+"""
+from __future__ import annotations
+
+import threading
+import time
+from enum import Enum
+from typing import Callable
+
+
+DEFAULT_FORCE_CLOSE_TIMEOUT_SEC: float = 30.0
+"""Force-close deadline: how long the drain loop waits for in-flight requests
+to complete before flipping to FORCED.  30 s mirrors uvicorn's default
+graceful shutdown timeout."""
+
+
+class DrainState(Enum):
+    """Lifecycle states for the daemon's drain protocol."""
+
+    ACTIVE = 'active'
+    DRAINING = 'draining'
+    DRAINED = 'drained'
+    FORCED = 'forced'
+
+
+class DrainController:
+    """Coordinates the daemon's drain lifecycle.
+
+    One instance per daemon process; the module-level `get_controller()`
+    returns the singleton, but the class itself takes no globals so
+    tests construct fresh instances with synthetic time and in-flight
+    counters.
+    """
+
+    def __init__(
+        self,
+        *,
+        force_close_timeout_sec: float = DEFAULT_FORCE_CLOSE_TIMEOUT_SEC,
+        poll_interval_sec: float = 0.05,
+    ) -> None:
+        self._state: DrainState = DrainState.ACTIVE
+        self._lock = threading.Lock()
+        self._force_close_timeout_sec = force_close_timeout_sec
+        self._poll_interval_sec = poll_interval_sec
+        self._drain_started_at: float | None = None
+        self._drain_ended_at: float | None = None
+        self._drained_event = threading.Event()
+
+    @property
+    def state(self) -> DrainState:
+        with self._lock:
+            return self._state
+
+    @property
+    def drain_started_at(self) -> float | None:
+        with self._lock:
+            return self._drain_started_at
+
+    @property
+    def drain_ended_at(self) -> float | None:
+        with self._lock:
+            return self._drain_ended_at
+
+    def is_accepting_requests(self) -> bool:
+        """True when new HTTP requests should be accepted.
+
+        Called from the request-gate middleware on every inbound request,
+        so the lock is held for the read to avoid torn observations of
+        the state field across CPython implementations that don't
+        guarantee enum assignment atomicity.
+        """
+        return self.state == DrainState.ACTIVE
+
+    def request_drain(self) -> bool:
+        """Move ACTIVE → DRAINING.  Returns False if already past ACTIVE.
+
+        Idempotent in spirit: a second caller observes the in-flight
+        drain via `state` / `wait_for_drain`.  The boolean return is for
+        endpoint handlers that want to log "first caller" telemetry.
+        """
+        with self._lock:
+            if self._state != DrainState.ACTIVE:
+                return False
+            self._state = DrainState.DRAINING
+            self._drain_started_at = time.monotonic()
+        return True
+
+    def wait_for_drain(
+        self,
+        get_active_count: Callable[[], int],
+        *,
+        timeout_sec: float | None = None,
+    ) -> DrainState:
+        """Block until in-flight count reaches zero, or force-close fires.
+
+        `get_active_count` is supplied by the server module so the
+        controller stays test-friendly — tests inject a closure returning
+        a synthetic counter.  Returns the final state (DRAINED or FORCED).
+
+        Idempotent: if drain already completed, returns the recorded
+        terminal state without blocking.  If called from outside the
+        DRAINING window, returns the current state untouched.
+        """
+        with self._lock:
+            if self._state == DrainState.ACTIVE:
+                return DrainState.ACTIVE
+            if self._state in (DrainState.DRAINED, DrainState.FORCED):
+                return self._state
+            started_at = self._drain_started_at
+        assert started_at is not None  # invariant: set on DRAINING entry
+
+        budget = timeout_sec if timeout_sec is not None else self._force_close_timeout_sec
+        deadline = started_at + budget
+
+        while time.monotonic() < deadline:
+            if get_active_count() <= 0:
+                return self._finish(DrainState.DRAINED)
+            if self._drained_event.wait(timeout=self._poll_interval_sec):
+                # Another caller closed the drain window.
+                return self.state
+        return self._finish(DrainState.FORCED)
+
+    def _finish(self, terminal: DrainState) -> DrainState:
+        """Internal helper: flip DRAINING → terminal once, idempotent."""
+        with self._lock:
+            if self._state in (DrainState.DRAINED, DrainState.FORCED):
+                return self._state
+            self._state = terminal
+            self._drain_ended_at = time.monotonic()
+        self._drained_event.set()
+        return terminal
+
+
+_global_controller: DrainController | None = None
+_global_controller_lock = threading.Lock()
+
+
+def get_controller() -> DrainController:
+    """Return the singleton DrainController bound to the daemon process.
+
+    Imported by `server.py` middleware + the `/admin/replace` handler;
+    tests reach for the class directly rather than the singleton so two
+    test cases don't share state.
+    """
+    global _global_controller
+    with _global_controller_lock:
+        if _global_controller is None:
+            _global_controller = DrainController()
+        return _global_controller
+
+
+def reset_controller_for_tests() -> None:
+    """Drop the singleton so the next `get_controller()` returns a fresh one.
+
+    The drain state is one-way per process by design; tests that exercise
+    multiple state transitions need this escape hatch.
+    """
+    global _global_controller
+    with _global_controller_lock:
+        _global_controller = None
+
+
+def _is_downgrade(target: str, current: str) -> bool:
+    """Return True when `target` is a strictly older version than `current`.
+
+    Comparison is by numeric tuple of dot-separated parts; non-numeric
+    suffixes (e.g. `0.1.0a1`) are treated as their leading numeric
+    portion to keep the protocol forgiving when callers send a PEP 440
+    release-candidate string.  Equal versions are NOT a downgrade (the
+    auto-update layer would never trigger a replace in that case, so
+    the endpoint should not flag it as one).
+    """
+    def _parse(v: str) -> tuple[int, ...]:
+        parts: list[int] = []
+        for part in v.split('.'):
+            leading: list[str] = []
+            for ch in part:
+                if ch.isdigit():
+                    leading.append(ch)
+                else:
+                    break
+            parts.append(int(''.join(leading)) if leading else 0)
+        return tuple(parts)
+    return _parse(target) < _parse(current)
+
+
+__all__ = [
+    'DEFAULT_FORCE_CLOSE_TIMEOUT_SEC',
+    'DrainController',
+    'DrainState',
+    'get_controller',
+    'reset_controller_for_tests',
+    '_is_downgrade',
+]

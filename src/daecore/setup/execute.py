@@ -41,6 +41,10 @@ class ApplyReport:
         return sum(1 for o in self.outcomes if o.status == 'noop')
 
     @property
+    def sidecars(self) -> int:
+        return sum(1 for o in self.outcomes if o.status == 'sidecar')
+
+    @property
     def failed(self) -> int:
         return sum(1 for o in self.outcomes if o.status == 'failed')
 
@@ -54,13 +58,20 @@ def apply_plans(
     *,
     dry_run: bool = False,
     skip_customized: bool = True,
+    sidecar_customized: bool = False,
 ) -> ApplyReport:
     """Walk `plans` and write any items whose action requires it.
 
     `dry_run=True` records what would happen without touching disk.
+
+    `sidecar_customized=True` writes the rendered template next to the
+    customized file as `<target>.new` and refuses to overwrite the
+    customized file itself — NOT a 3-way merge; the operator resolves
+    the diff manually after the sidecar lands.  Takes precedence over
+    `skip_customized` when both are set.
+
     `skip_customized=True` (the default for non-`--upgrade` paths)
-    leaves CUSTOMIZED files in place — `--upgrade` is the only path
-    that explicitly clobbers them after a 3-way merge prompt.
+    leaves CUSTOMIZED files in place with a status='skipped' record.
     """
     report = ApplyReport()
     for host_plan in plans:
@@ -71,15 +82,20 @@ def apply_plans(
             if action == MergeAction.NOOP:
                 report.outcomes.append(ApplyOutcome(item=item, status='noop'))
                 continue
-            if action == MergeAction.CUSTOMIZED and skip_customized:
-                report.outcomes.append(
-                    ApplyOutcome(
-                        item=item,
-                        status='skipped',
-                        error='customised since install; re-run with --upgrade to resolve.',
+            if action == MergeAction.CUSTOMIZED:
+                if sidecar_customized:
+                    outcome = _write_sidecar(item, dry_run=dry_run)
+                    report.outcomes.append(outcome)
+                    continue
+                if skip_customized:
+                    report.outcomes.append(
+                        ApplyOutcome(
+                            item=item,
+                            status='skipped',
+                            error='customised since install; re-run with --upgrade to resolve.',
+                        )
                     )
-                )
-                continue
+                    continue
             if dry_run:
                 report.outcomes.append(ApplyOutcome(item=item, status='written'))
                 continue
@@ -96,6 +112,33 @@ def apply_plans(
                     ApplyOutcome(item=item, status='failed', error=f'I/O: {exc}')
                 )
     return report
+
+
+def _write_sidecar(item: PlanItem, *, dry_run: bool) -> ApplyOutcome:
+    """Write ``<target>.new`` next to a CUSTOMIZED file.
+
+    The sidecar carries the rendered template the engine would have
+    installed; the customized file on disk is untouched.  Operator
+    resolves the diff manually and removes ``.new`` once satisfied.
+
+    Returns status='sidecar' on success, status='failed' on I/O error.
+    """
+    payload = item.merge_plan.payload
+    if payload is None:
+        return ApplyOutcome(
+            item=item,
+            status='failed',
+            error='CUSTOMIZED plan carried no payload; cannot write sidecar',
+        )
+    sidecar_path = item.target_path.with_name(item.target_path.name + '.new')
+    if dry_run:
+        return ApplyOutcome(item=item, status='sidecar')
+    try:
+        sidecar_path.parent.mkdir(parents=True, exist_ok=True)
+        sidecar_path.write_text(payload, encoding='utf-8', newline='\n')
+    except OSError as exc:
+        return ApplyOutcome(item=item, status='failed', error=f'sidecar I/O: {exc}')
+    return ApplyOutcome(item=item, status='sidecar')
 
 
 def _ensure_writable(path: Path) -> None:

@@ -198,6 +198,8 @@ class CliTests:
         mcp_doc = _json.loads(mcp_path.read_text(encoding='utf-8'))
         assert mcp_doc['mcpServers']['daecore']['command'].endswith('python.exe')
         assert mcp_doc['mcpServers']['daecore']['args'][0].endswith('daecore_mcp_launcher.py')
+        assert mcp_doc['mcpServers']['daecore']['env']['DAECORE_CONFIG'].endswith('daecore.toml')
+        assert mcp_doc['mcpServers']['daecore']['env']['DAECORE_DAEMON_PORT'] == '7424'
         assert mcp_doc['mcpServers']['daecore']['_daecore_owned'] == 'claude.mcp.daecore@1'
 
     def test_project_scope_artefacts_warn_then_migrate(self, scaffolded, capsys):

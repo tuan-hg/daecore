@@ -231,10 +231,16 @@ def main(argv: list[str] | None = None) -> int:
 def _run(opts: CliOptions) -> int:
     setup_config = load_setup_config(opts.config_path)
     signals = detect_all(opts.project_root)
+    config_path = (
+        opts.config_path.resolve()
+        if opts.config_path is not None
+        else (opts.project_root / 'daecore.toml').resolve()
+    )
     render_params = build_render_params(
         daecore_version=_version.__version__,
         daemon_port=setup_config.daemon_port,
         daemon_bind_host=setup_config.daemon_bind_host,
+        config_path=str(config_path),
     )
 
     plan_file_scopes: dict[str, str] | None = None
@@ -364,7 +370,17 @@ def _run(opts: CliOptions) -> int:
             return 1
 
     skip_customized = not opts.upgrade and not opts.force
-    report = apply_plans(plans, dry_run=opts.dry_run, skip_customized=skip_customized)
+    # `--upgrade` refuses to overwrite CUSTOMIZED files; a `<target>.new`
+    # sidecar lands next to each one so the operator can diff and merge
+    # by hand.  `--force` is the explicit escape hatch that re-enables
+    # the overwrite path.
+    sidecar_customized = opts.upgrade and not opts.force
+    report = apply_plans(
+        plans,
+        dry_run=opts.dry_run,
+        skip_customized=skip_customized,
+        sidecar_customized=sidecar_customized,
+    )
     _print_apply_report(report, dry_run=opts.dry_run)
     return 0 if report.all_ok else 1
 

@@ -23,6 +23,15 @@ def load_launcher(monkeypatch, tmp_path):
     return module
 
 
+def test_source_checkout_launcher_exports_src_root_to_child_env(monkeypatch, tmp_path):
+    monkeypatch.setenv("PYTHONPATH", "existing-path")
+    load_launcher(monkeypatch, tmp_path)
+
+    parts = os.environ["PYTHONPATH"].split(os.pathsep)
+    assert parts[0] == str(ROOT / "src")
+    assert "existing-path" in parts
+
+
 def test_pidfile_claim_accepts_same_python_environment(monkeypatch, tmp_path):
     launcher = load_launcher(monkeypatch, tmp_path)
     config = tmp_path / "daecore.toml"
@@ -67,6 +76,35 @@ def test_pidfile_claim_rejects_wrong_python_environment(monkeypatch, tmp_path):
     monkeypatch.setattr(launcher, "_process_alive", lambda pid: True)
 
     assert not launcher._pidfile_claims_daemon("127.0.0.1", 7424)
+
+
+def test_wait_for_daemon_waits_for_trusted_pidfile(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    attempts = iter([False, False, True])
+
+    monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port, timeout=1.0: True)
+    monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port: next(attempts))
+    monkeypatch.setattr(launcher.time, "sleep", lambda seconds: None)
+
+    assert launcher._wait_for_daemon("127.0.0.1", 7424, timeout_sec=1.0)
+
+
+def test_wait_for_daemon_trusts_explicit_url_after_tcp_bind(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+
+    monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port, timeout=1.0: True)
+    monkeypatch.setattr(
+        launcher,
+        "_pidfile_claims_daemon",
+        lambda host, port: pytest.fail("explicit daemon URL should not require pidfile ownership"),
+    )
+
+    assert launcher._wait_for_daemon(
+        "127.0.0.1",
+        7424,
+        timeout_sec=1.0,
+        explicit_url=True,
+    )
 
 
 def test_route_exits_instead_of_proxying_untrusted_tcp_listener(monkeypatch, tmp_path):

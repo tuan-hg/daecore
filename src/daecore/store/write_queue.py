@@ -26,9 +26,11 @@ Tombstone design was chosen over WAL-rewrite because:
   - Rewriting the WAL on every flush requires a file-level rename-swap
     (temp write + os.replace) — on Windows this fails if any reader has the
     file open, and is expensive for high-write-rate bursts.
-  - A tombstone file is append-only (same fsync cost as the WAL) and the
-    compaction step (drop tombstoned IDs from both files) is deferred to
-    startup, where it can be done once with no concurrent readers.
+  - A tombstone file is append-only (same fsync cost as the WAL) and
+    compaction (drop tombstoned IDs from both files) is deferred until the
+    WAL grows past ``wal_compact_trigger_bytes`` (default 2 × ``max_bytes``).
+    Compaction also runs once at startup after WAL replay so a long-idle
+    process picks up the smaller WAL on the next launch.
 
 MemTable caps
 -------------
@@ -36,7 +38,9 @@ The MemTable is bounded by:
   - MAX_ENTRIES = 1000 records, OR
   - MAX_BYTES = 10 MiB total content size (whichever is hit first).
 Past either cap, write() raises MemTableFullError — callers must handle
-backpressure rather than silently losing writes.
+backpressure rather than silently losing writes.  Cap enforcement covers
+dedup writes too: replacing an existing record with a larger payload is
+rejected if the new byte delta would push past the byte cap.
 
 Drainer health
 --------------
@@ -63,6 +67,11 @@ from typing import Any
 # Default caps — callers may override for tests.
 MAX_ENTRIES: int = 1000
 MAX_BYTES: int = 10 * 1024 * 1024  # 10 MiB
+
+# WAL file size that triggers runtime compaction, as a multiple of max_bytes.
+# At this threshold at least half the WAL is tombstoned or dedup duplicates,
+# so a rewrite is guaranteed to shrink the file by a useful margin.
+WAL_COMPACT_TRIGGER_MULTIPLIER: int = 2
 
 # Default drainer interval in seconds.
 DEFAULT_DRAIN_INTERVAL: float = 0.3  # 300 ms
@@ -97,6 +106,9 @@ class WriteQueue:
         Hard cap on MemTable entry count.
     max_bytes:
         Hard cap on total MemTable content size in bytes.
+    wal_compact_trigger_bytes:
+        WAL file size at which runtime compaction fires after a drain
+        cycle.  Defaults to ``WAL_COMPACT_TRIGGER_MULTIPLIER × max_bytes``.
     _start_drainer:
         Internal flag for tests.  Set False to construct without starting
         the background thread.
@@ -110,6 +122,7 @@ class WriteQueue:
         drain_interval: float = DEFAULT_DRAIN_INTERVAL,
         max_entries: int = MAX_ENTRIES,
         max_bytes: int = MAX_BYTES,
+        wal_compact_trigger_bytes: int | None = None,
         _start_drainer: bool = True,
     ) -> None:
         if wal_path is None:
@@ -124,11 +137,16 @@ class WriteQueue:
         self._drain_interval = drain_interval
         self._max_entries = max_entries
         self._max_bytes = max_bytes
+        if wal_compact_trigger_bytes is None:
+            wal_compact_trigger_bytes = max_bytes * WAL_COMPACT_TRIGGER_MULTIPLIER
+        self._wal_compact_trigger_bytes = wal_compact_trigger_bytes
 
         # MemTable: dict keyed by record id for O(1) dedup and lookup.
         self._table: dict[str, dict] = {}
         # Approximate byte count across all content fields.
         self._table_bytes: int = 0
+        # Current on-disk WAL size in bytes; kept in sync with append + compact.
+        self._wal_bytes: int = 0
 
         self._lock = threading.Lock()
 
@@ -176,6 +194,7 @@ class WriteQueue:
             fh.write(encoded)
             fh.flush()
             os.fsync(fh.fileno())
+        self._wal_bytes += len(encoded)
 
     def _replay(self) -> None:
         """Read WAL + tombstone on startup and rebuild MemTable.
@@ -212,18 +231,22 @@ class WriteQueue:
         self._compact_wal()
 
     def _compact_wal(self) -> None:
-        """Rewrite WAL to only un-tombstoned entries and clear tombstone.
+        """Rewrite WAL to only the current MemTable entries and clear tombstone.
 
-        Called once at startup after replay.  No concurrent drainer is
-        running yet so no lock is needed.
+        Caller must either hold self._lock or run before the drainer thread
+        starts (startup replay).  After a successful rewrite, self._wal_bytes
+        is resynced from the new file's size on disk.
         """
         surviving = list(self._table.values())
         # Write new WAL content atomically via temp file + rename.
         tmp = self._wal_path.with_suffix('.wal.tmp')
+        new_size = 0
         try:
             with tmp.open('wb') as fh:
                 for rec in surviving:
-                    fh.write((json.dumps(rec, sort_keys=True) + '\n').encode('utf-8'))
+                    line = (json.dumps(rec, sort_keys=True) + '\n').encode('utf-8')
+                    fh.write(line)
+                    new_size += len(line)
                 fh.flush()
                 os.fsync(fh.fileno())
             os.replace(str(tmp), str(self._wal_path))
@@ -240,6 +263,18 @@ class WriteQueue:
             self._tombstone_path.unlink(missing_ok=True)
         except Exception:
             pass
+        self._wal_bytes = new_size
+
+    def _maybe_compact_wal(self) -> None:
+        """Trigger runtime compaction when the WAL has grown past threshold.
+
+        Re-checks the trigger under the lock to avoid a redundant rewrite
+        when two drain cycles race to compact the same WAL.
+        """
+        with self._lock:
+            if self._wal_bytes <= self._wal_compact_trigger_bytes:
+                return
+            self._compact_wal()
 
     # ------------------------------------------------------------------
     # Public write API
@@ -252,7 +287,9 @@ class WriteQueue:
         this return as a durable ack.
 
         Raises MemTableFullError if the MemTable is at capacity.  The WAL
-        is NOT written in that case (backpressure, not data loss).
+        is NOT written in that case (backpressure, not data loss).  The cap
+        applies to dedup writes too: a replacement with a larger payload is
+        rejected if the new byte delta would push past max_bytes.
         """
         record_id = record.get('id')
         if not record_id:
@@ -261,29 +298,30 @@ class WriteQueue:
         content_bytes = len(record.get('content', '').encode('utf-8'))
 
         with self._lock:
-            # Dedup: if same ID already in MemTable, collapse (last-write-wins).
+            # Project the post-write state for a unified cap check.  Dedup
+            # leaves the entry count unchanged and shifts bytes by the
+            # delta between old and new payloads; a fresh insert grows both.
             if record_id in self._table:
                 old_bytes = len(self._table[record_id].get('content', '').encode('utf-8'))
-                self._table[record_id] = record
-                self._table_bytes += content_bytes - old_bytes
-                # WAL already has an entry for this ID from the prior write;
-                # append a new line (drainer will flush the latest version).
-                self._append_wal(record)
-                return
+                delta_bytes = content_bytes - old_bytes
+                projected_entries = len(self._table)
+            else:
+                delta_bytes = content_bytes
+                projected_entries = len(self._table) + 1
+            projected_bytes = self._table_bytes + delta_bytes
 
-            # Cap check before writing.
-            new_entry_count = len(self._table) + 1
-            new_byte_total = self._table_bytes + content_bytes
-            if new_entry_count > self._max_entries or new_byte_total > self._max_bytes:
+            if projected_entries > self._max_entries or projected_bytes > self._max_bytes:
                 raise MemTableFullError(
                     f"MemTable at capacity: {len(self._table)} entries / "
                     f"{self._table_bytes} bytes. Drain pending writes first."
                 )
 
-            # WAL first, then MemTable (crash-safe ordering).
+            # WAL first, then MemTable (crash-safe ordering).  Dedup appends
+            # a new WAL line — last-write-wins on the next replay — and the
+            # extra line is reclaimed by the next runtime compaction.
             self._append_wal(record)
             self._table[record_id] = record
-            self._table_bytes += content_bytes
+            self._table_bytes += delta_bytes
 
     # ------------------------------------------------------------------
     # MemTable read API
@@ -382,6 +420,9 @@ class WriteQueue:
                         file=sys.stderr,
                     )
             self._last_flush_at = time.monotonic()
+            # Reclaim WAL space if the file has grown past threshold.
+            # No-op when the WAL is still small; cheap stat-free check.
+            self._maybe_compact_wal()
 
     def _flush_one(self, record: dict) -> None:
         """Persist one MemTable record to MemoryStore.
@@ -520,4 +561,5 @@ __all__ = [
     'DEFAULT_DRAIN_INTERVAL',
     'MAX_ENTRIES',
     'MAX_BYTES',
+    'WAL_COMPACT_TRIGGER_MULTIPLIER',
 ]

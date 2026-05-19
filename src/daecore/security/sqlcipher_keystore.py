@@ -1,0 +1,206 @@
+"""At-rest encryption keystore for the daecore daemon.
+
+Provides the platform abstraction over key storage for the deferred SQLCipher
+integration.
+
+Backend selection precedence:
+
+  1. TPM-sealed key (Linux: ``tpm2-tss``; Windows: TBS via ``ncrypt``;
+     Mac: Secure Enclave).  Preferred whenever available — the daemon
+     cannot extract the key, only call ``unseal`` to perform encrypt /
+     decrypt operations.  Not implemented at this layer; this module
+     defines the stable contract for a future backend.
+
+  2. OS keychain (Mac Keychain / Win Credential Manager / Linux
+     libsecret).  Used when TPM is unavailable.  The keychain entry is
+     scoped to the current user; daemon refuses to start under a
+     different user even when running as the same uid (per canon § 1
+     Principle 7b).
+
+  3. Machine-derived fallback.  HMAC(hostname + username, daemon-static
+     pepper) — weak by design because the key can be recovered from disk
+     alone, but doctor reports the warning and the rest of the integrity
+     chain stays consistent.  Suitable for development and experiments
+     only.
+
+Operators do not provide or hold a direct key.  Per canon § 1 Principle 7b
+"user holding key = user can tamper", so no ``--password`` flag is exposed,
+no passphrase prompt is used, and the keystore returns bytes through a sealed
+handle the daemon discards on shutdown.
+
+Encryption-at-rest itself is off by default until SQLCipher compatibility
+against sqlite-vec, libsqlcipher, and WAL mode is proven at scale.
+``encryption_enabled()`` reads
+``DAECORE_ENCRYPT_AT_REST`` and the ``[security].encrypt_at_rest``
+config flag; the default for both is ``False``.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import os
+import platform
+import socket
+import sys
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any
+
+
+KEYSTORE_KEY_BYTES: int = 32
+"""Output key length in bytes.  SQLCipher accepts a 256-bit key directly
+via ``PRAGMA key="x'...'"``; 32 bytes matches that contract."""
+
+DAEMON_STATIC_PEPPER: bytes = b'daecore-keystore-v1'
+"""Domain-separation pepper for the machine-derived fallback.  Distinct
+constant so future re-derivations under a different keystore version
+land on a different key without operator action."""
+
+
+class KeystoreBackend(Enum):
+    """Which key source the keystore resolved to.
+
+    The daemon emits this verdict to ``daecore doctor`` so the operator
+    can see at a glance whether their environment is on the strong
+    (TPM / keychain) or weak (machine-derived) branch.
+    """
+
+    TPM = 'tpm'
+    OS_KEYCHAIN = 'os_keychain'
+    MACHINE_DERIVED = 'machine_derived'
+    UNAVAILABLE = 'unavailable'
+
+
+@dataclass(frozen=True)
+class KeystoreVerdict:
+    """Result of a single keystore resolution attempt.
+
+    ``key`` is None when ``backend == UNAVAILABLE``; the daemon must
+    refuse to start in encrypt-at-rest mode with that verdict (per
+    canon § 6 fail-closed rule).
+    """
+
+    backend: KeystoreBackend
+    key: bytes | None = None
+    warning: str | None = None
+
+
+def encryption_enabled(*, config: Any | None = None) -> bool:
+    """Resolve whether encryption-at-rest is enabled for this daemon.
+
+    Precedence:
+      1. ``DAECORE_ENCRYPT_AT_REST`` env (``'1'``/``'true'``/``'yes'``/``'on'`` enables).
+      2. ``[security].encrypt_at_rest`` from the loaded config.
+      3. Default ``False`` — the compat-spike gate stays closed until
+         the operator opts in explicitly.
+
+    The bool flip is what triggers the deferred storage-side
+    integration; until either source returns ``True`` the daemon
+    behaves identically to the pre-encryption build.
+    """
+    raw = os.environ.get('DAECORE_ENCRYPT_AT_REST')
+    if raw is not None:
+        return raw.strip().lower() in {'1', 'true', 'yes', 'on'}
+    if config is not None:
+        section = getattr(config, 'security', None)
+        if section is not None:
+            cfg_value = getattr(section, 'encrypt_at_rest', None)
+            if cfg_value is not None:
+                return bool(cfg_value)
+    return False
+
+
+def resolve_key(*, prefer_machine_derived: bool = False) -> KeystoreVerdict:
+    """Resolve a key via the most-trusted backend the platform supports.
+
+    Order of attempts: TPM → OS keychain → machine-derived.  Each
+    backend's resolver is a small private function so a backend that
+    fails to import or raises at runtime degrades the verdict to the
+    next tier; the chain never crashes the caller.
+
+    ``prefer_machine_derived=True`` skips the secure backends and goes
+    straight to the deterministic fallback.  Tests use this to exercise
+    the weak path on a machine that may have a real keychain.
+    """
+    if not prefer_machine_derived:
+        verdict = _try_tpm_backend()
+        if verdict is not None:
+            return verdict
+        verdict = _try_os_keychain_backend()
+        if verdict is not None:
+            return verdict
+    return _machine_derived_backend()
+
+
+def _try_tpm_backend() -> KeystoreVerdict | None:
+    """Best-effort TPM key resolution.
+
+    Returns ``None`` when no TPM is available so the caller falls
+    through to the next backend.  Real TPM integration is deferred —
+    this scaffold documents the contract a future implementation must
+    satisfy without committing the daemon to a specific TPM SDK today.
+    """
+    return None
+
+
+def _try_os_keychain_backend() -> KeystoreVerdict | None:
+    """Best-effort OS keychain resolution.
+
+    Mirrors the TPM scaffold.  A real implementation routes per
+    ``sys.platform`` to ``keyring`` (Mac Keychain / Win Credential
+    Manager / Linux libsecret).  Until the compat spike lands, this
+    returns ``None`` so the chain falls through.
+    """
+    return None
+
+
+def _machine_derived_backend() -> KeystoreVerdict:
+    """Deterministic-from-host-id fallback.
+
+    Computes ``HMAC-SHA256(host_id, DAEMON_STATIC_PEPPER)`` where
+    ``host_id`` is ``f"{hostname}|{username}"``.  Determinism is the
+    requirement: the daemon must derive the same key across restarts
+    on the same machine; otherwise an encrypted store becomes
+    permanently unreadable on the next launch.
+    """
+    host_id = _machine_host_id().encode('utf-8')
+    digest = hmac.new(host_id, DAEMON_STATIC_PEPPER, hashlib.sha256).digest()
+    return KeystoreVerdict(
+        backend=KeystoreBackend.MACHINE_DERIVED,
+        key=digest[:KEYSTORE_KEY_BYTES],
+        warning=(
+            'keystore: using machine-derived fallback. '
+            'Run on a host with TPM or OS keychain support to upgrade '
+            'to the strong branch (sealed key, daemon cannot extract).'
+        ),
+    )
+
+
+def _machine_host_id() -> str:
+    """Return a stable hostname+username identifier for the local machine.
+
+    `socket.gethostname()` is used in preference to platform.node()
+    because the latter can return an empty string on some Windows
+    configurations.  Falls back to ``'unknown-host|unknown-user'`` only
+    when both resolution paths fail.
+    """
+    try:
+        host = socket.gethostname() or platform.node() or 'unknown-host'
+    except OSError:
+        host = 'unknown-host'
+    user = (
+        os.environ.get('USERNAME')
+        or os.environ.get('USER')
+        or 'unknown-user'
+    )
+    return f'{host}|{user}'
+
+
+__all__ = [
+    'DAEMON_STATIC_PEPPER',
+    'KEYSTORE_KEY_BYTES',
+    'KeystoreBackend',
+    'KeystoreVerdict',
+    'encryption_enabled',
+    'resolve_key',
+]

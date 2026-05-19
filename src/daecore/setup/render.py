@@ -26,6 +26,7 @@ class RenderParams:
 
     python_executable: str
     launcher_path: str
+    config_path: str
     daecore_version: str
     daemon_port: int
     daemon_bind_host: str
@@ -49,6 +50,7 @@ class RenderParams:
         return {
             'python_executable': _fwd(self.python_executable),
             'launcher_path': _fwd(self.launcher_path),
+            'config_path': _fwd(self.config_path),
             'daecore_version': self.daecore_version,
             'daemon_port': str(self.daemon_port),
             'daemon_bind_host': self.daemon_bind_host,
@@ -69,6 +71,7 @@ def build_render_params(
     reranker_model: str = 'daecore/bge-reranker-lora',
     lora_onnx_dir: str = '',
     lora_reranker_dir: str = '',
+    config_path: str = '',
     daecore_root: str = '',
 ) -> RenderParams:
     """Resolve render-time parameters from runtime + caller-provided values."""
@@ -77,6 +80,7 @@ def build_render_params(
     return RenderParams(
         python_executable=python,
         launcher_path=launcher,
+        config_path=config_path,
         daecore_version=daecore_version,
         daemon_port=daemon_port,
         daemon_bind_host=daemon_bind_host,

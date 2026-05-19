@@ -8,6 +8,16 @@ Notable changes to Daecore are recorded here. The format follows
 
 ### Fixed
 
+- **MCP launcher/setup connectivity hardening (2026-05-19).**
+  Source-checkout MCP launchers now prepend their `src` root to
+  `PYTHONPATH` before spawning detached daemons, so the daemon subprocess
+  imports the same checkout as the launcher. `daecore setup` now writes
+  explicit `DAECORE_CONFIG` and daemon port env into Codex and Claude MCP
+  wiring, and the launcher waits for trusted pidfile ownership instead of
+  mere pidfile existence after auto-spawn. Added regression coverage in
+  `tests/test_mcp_launcher.py`, `tests/test_setup_render.py`, and
+  `tests/test_setup_cli.py`.
+
 - **Claude Reflex noise and write-recovery hardening (2026-05-17).**
   The Claude prompt reflex path now suppresses legacy boilerplate when
   richer Reflex injection is installed, treats empty-after-dedup as a

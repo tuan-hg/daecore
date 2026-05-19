@@ -16,6 +16,8 @@ tool_timeout_sec = 30
 
 # _daecore_owned: codex.mcp_servers.daecore.env@1
 [mcp_servers.daecore.env]
+DAECORE_CONFIG = '{{config_path}}'
+DAECORE_DAEMON_PORT = '{{daemon_port}}'
 DAECORE_EMBED_MODEL = '{{embed_model}}'
 DAECORE_LORA_ONNX_DIR = '{{lora_onnx_dir}}'
 DAECORE_RERANKER = '{{reranker_model}}'

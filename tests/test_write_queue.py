@@ -362,6 +362,187 @@ def test_both_recall_paths_see_fresh_writes(tmp_path):
 # 14. Concurrent write + drain: no records lost
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# 15. Runtime WAL compaction fires once the WAL grows past the trigger
+# ---------------------------------------------------------------------------
+
+def test_runtime_wal_compaction_fires_above_trigger(tmp_path):
+    """After drains push the WAL past wal_compact_trigger_bytes, it shrinks."""
+    store = MagicMock()
+    store.remember = MagicMock(return_value=MagicMock(id='ok'))
+
+    # Small caps keep the test fast: trigger = 2 × 1024 = 2048 bytes.
+    wq = _make_wq(
+        tmp_path,
+        memory_store=store,
+        max_bytes=1024,
+        max_entries=1000,
+        start_drainer=False,
+    )
+
+    sizes_after_write: list[int] = []
+    sizes_after_drain: list[int] = []
+    for i in range(5):
+        wq.write(_record('x' * 500, record_id=f'r-{i}'))
+        sizes_after_write.append(wq._wal_path.stat().st_size)
+        wq._drain_once()
+        sizes_after_drain.append(wq._wal_path.stat().st_size)
+
+    # WAL crossed the trigger after a write but before drain compacted it.
+    assert max(sizes_after_write) >= 2048, sizes_after_write
+    # Compaction fired at least once and emptied the WAL (MemTable drained).
+    assert min(sizes_after_drain) == 0, sizes_after_drain
+    # Every record made it to the durable store.
+    assert store.remember.call_count == 5
+
+
+# ---------------------------------------------------------------------------
+# 16. Below trigger, drain does not rewrite the WAL
+# ---------------------------------------------------------------------------
+
+def test_no_runtime_compaction_below_trigger(tmp_path):
+    """When the WAL is below the trigger, compaction does not fire after drain."""
+    store = MagicMock()
+    store.remember = MagicMock(return_value=MagicMock(id='ok'))
+
+    # Default trigger (2 × 10 MiB) — a single small write never crosses it.
+    wq = _make_wq(tmp_path, memory_store=store, start_drainer=False)
+
+    wq.write(_record('small payload'))
+    wal_size_before_drain = wq._wal_path.stat().st_size
+
+    wq._drain_once()
+
+    # WAL line still on disk; only the tombstone changed.
+    assert wq._wal_path.stat().st_size == wal_size_before_drain
+    assert store.remember.call_count == 1
+
+
+# ---------------------------------------------------------------------------
+# 17. Runtime compaction preserves records that have not yet drained
+# ---------------------------------------------------------------------------
+
+def test_runtime_compaction_preserves_undrained(tmp_path):
+    """Compaction rewrites the WAL to only the current MemTable entries.
+
+    Records that fail to flush stay in MemTable, and the post-compaction WAL
+    still contains their lines while dropping the lines of drained records.
+    """
+    def selective_remember(content, **kwargs):
+        if 'STAYS' in content:
+            raise RuntimeError('intentional flush failure for stay-record')
+        return MagicMock(id='ok')
+
+    store = MagicMock()
+    store.remember = selective_remember
+
+    wq = _make_wq(
+        tmp_path,
+        memory_store=store,
+        max_bytes=1024,
+        start_drainer=False,
+    )
+
+    wq.write(_record('x' * 500, record_id='flushes-1'))
+    wq.write(_record('STAYS content padding', record_id='stays-1'))
+    wq.write(_record('y' * 500, record_id='flushes-2'))
+    # Drain so flushes-1 and flushes-2 leave MemTable; stays-1 remains.
+    # Required to free byte budget before the loop's writes.
+    wq._drain_once()
+
+    # Drive several drain cycles so the WAL crosses the trigger.
+    for i in range(5):
+        wq.write(_record('z' * 500, record_id=f'cycle-{i}'))
+        wq._drain_once()
+
+    # The stay record is still in the MemTable.
+    assert wq.get('stays-1') is not None
+
+    # WAL retains the stay record's line; flushed-and-compacted lines are gone.
+    wal_lines = wq._wal_path.read_text(encoding='utf-8').splitlines()
+    ids_in_wal = {json.loads(line)['id'] for line in wal_lines if line.strip()}
+    assert 'stays-1' in ids_in_wal
+    assert 'flushes-1' not in ids_in_wal
+    assert 'flushes-2' not in ids_in_wal
+
+
+# ---------------------------------------------------------------------------
+# 18. Dedup with a larger payload past the byte cap raises MemTableFullError
+# ---------------------------------------------------------------------------
+
+def test_dedup_larger_payload_rejected_at_cap(tmp_path):
+    """A dedup write that would push past max_bytes is rejected, not silently accepted."""
+    limit = 1024
+    wq = _make_wq(tmp_path, max_bytes=limit, max_entries=10_000)
+    rid = 'fixed-id'
+
+    # Initial write fills the budget exactly.
+    wq.write(_record('x' * 1024, record_id=rid))
+
+    # Same-size replacement is fine (delta = 0).
+    wq.write(_record('y' * 1024, record_id=rid))
+
+    # Larger replacement would push past cap — must raise.
+    with pytest.raises(MemTableFullError):
+        wq.write(_record('z' * 2048, record_id=rid))
+
+
+# ---------------------------------------------------------------------------
+# 19. A dedup cap failure leaves MemTable and WAL fully intact
+# ---------------------------------------------------------------------------
+
+def test_dedup_cap_failure_does_not_mutate(tmp_path):
+    """A rejected dedup write must not mutate MemTable, byte counter, or WAL."""
+    limit = 1024
+    wq = _make_wq(tmp_path, max_bytes=limit)
+    rid = 'stable-id'
+
+    wq.write(_record('x' * 500, record_id=rid))
+    entries_before, bytes_before = wq.memtable_size()
+    wal_size_before = wq._wal_path.stat().st_size
+
+    # Would push bytes from 500 to 2000 — past 1024 cap.
+    with pytest.raises(MemTableFullError):
+        wq.write(_record('y' * 2000, record_id=rid))
+
+    # MemTable still has the old content with the old byte total.
+    entries_after, bytes_after = wq.memtable_size()
+    assert entries_after == entries_before
+    assert bytes_after == bytes_before
+    assert wq.get(rid)['content'] == 'x' * 500
+
+    # No extra WAL line appended.
+    assert wq._wal_path.stat().st_size == wal_size_before
+
+
+# ---------------------------------------------------------------------------
+# 20. Dedup with a smaller payload frees bytes for subsequent writes
+# ---------------------------------------------------------------------------
+
+def test_dedup_smaller_payload_frees_bytes(tmp_path):
+    """Shrinking an existing record returns its bytes to the budget."""
+    limit = 1024
+    wq = _make_wq(tmp_path, max_bytes=limit)
+    rid = 'shrink-me'
+
+    wq.write(_record('x' * 900, record_id=rid))
+    _, bytes_after_initial = wq.memtable_size()
+    assert bytes_after_initial == 900
+
+    wq.write(_record('y' * 100, record_id=rid))
+    _, bytes_after_shrink = wq.memtable_size()
+    assert bytes_after_shrink == 100
+
+    # A fresh write that would have failed before now fits inside the budget.
+    wq.write(_record('z' * 800, record_id='different-id'))
+    _, final_bytes = wq.memtable_size()
+    assert final_bytes == 900
+
+
+# ---------------------------------------------------------------------------
+# 21. Concurrent write + drain: no records lost
+# ---------------------------------------------------------------------------
+
 def test_concurrent_write_and_drain(tmp_path):
     """Writing 100 records concurrently with the drainer loses none."""
     flushed_ids: list[str] = []

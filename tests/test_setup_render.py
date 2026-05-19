@@ -29,7 +29,11 @@ def _load_claude_mcp_template() -> str:
 
 def test_claude_mcp_command_is_launcher_script_not_console_script():
     """Rendered Claude Code mcp.json command must be the launcher script path, not 'daecore-mcp'."""
-    params = build_render_params(daecore_version="0.0.0-test")
+    config_path = ROOT / "daecore.toml"
+    params = build_render_params(
+        daecore_version="0.0.0-test",
+        config_path=str(config_path),
+    )
     template = _load_claude_mcp_template()
     rendered = render(template, params)
 
@@ -41,6 +45,7 @@ def test_claude_mcp_command_is_launcher_script_not_console_script():
     value = patches[0]["value"]
     command = value["command"]
     args = value.get("args", [])
+    env = value.get("env", {})
 
     # command must be an absolute Python executable path, NOT the bare console-script name
     assert command != "daecore-mcp", (
@@ -61,3 +66,5 @@ def test_claude_mcp_command_is_launcher_script_not_console_script():
     assert Path(launcher.replace("/", "\\") if sys.platform == "win32" else launcher).is_absolute(), (
         f"launcher path in args must be absolute (got {launcher!r})"
     )
+    assert env["DAECORE_CONFIG"] == str(config_path).replace("\\", "/")
+    assert env["DAECORE_DAEMON_PORT"] == "7424"

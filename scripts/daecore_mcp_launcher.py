@@ -64,6 +64,17 @@ def _find_daecore_root(script: Path) -> Path:
     )
 
 
+def _prepend_pythonpath(path: Path) -> None:
+    """Make a source checkout importable to this process and spawned daemons."""
+    path_text = str(path)
+    if path_text not in sys.path:
+        sys.path.insert(0, path_text)
+
+    existing = os.environ.get("PYTHONPATH")
+    parts = existing.split(os.pathsep) if existing else []
+    if path_text not in parts:
+        os.environ["PYTHONPATH"] = os.pathsep.join([path_text, *parts])
+
 def _find_config(daecore_root: Path) -> Path | None:
     """Locate `daecore.toml`. Resolution order:
 
@@ -91,7 +102,7 @@ def _find_config(daecore_root: Path) -> Path | None:
 
 DAECORE_ROOT = _find_daecore_root(Path(__file__))
 SRC_ROOT = DAECORE_ROOT / "src"
-sys.path.insert(0, str(SRC_ROOT))
+_prepend_pythonpath(SRC_ROOT)
 
 config = _find_config(DAECORE_ROOT)
 if config is not None:
@@ -304,22 +315,25 @@ def _daemon_alive_and_trusted(host: str, port: int, *, explicit_url: bool) -> bo
     return explicit_url or _pidfile_claims_daemon(host, port)
 
 
-def _wait_for_daemon(host: str, port: int, timeout_sec: float) -> bool:
-    """Poll TCP bind and pidfile every 250ms until both are alive or timeout.
+def _wait_for_daemon(
+    host: str,
+    port: int,
+    timeout_sec: float,
+    *,
+    explicit_url: bool = False,
+) -> bool:
+    """Poll until TCP is bound and ownership is trusted, or timeout.
 
-    Pidfile presence is checked after TCP is alive because the daemon
-    writes the pidfile in a thread that polls the port — TCP binds first,
-    pidfile appears within a few hundred milliseconds. Waiting for both
-    ensures `_daemon_alive_and_trusted` succeeds immediately after this
-    function returns without a race.
+    TCP can bind before the daemon's pidfile writer replaces stale state.
+    Waiting for the same trust predicate used before proxying prevents a
+    false ownership failure immediately after a successful spawn.
     """
     deadline = time.monotonic() + timeout_sec
     tcp_seen = False
     while time.monotonic() < deadline:
-        if not tcp_seen:
-            if _tcp_alive(host, port, timeout=1.0):
-                tcp_seen = True
-        if tcp_seen and _pidfile_path().exists():
+        if not tcp_seen and _tcp_alive(host, port, timeout=1.0):
+            tcp_seen = True
+        if tcp_seen and (explicit_url or _pidfile_claims_daemon(host, port)):
             return True
         time.sleep(0.25)
     return False
@@ -505,7 +519,12 @@ def _route_and_run() -> None:
         if not _tcp_alive(host, port):
             _spawn_daemon_detached(host, port)
             timeout = float(os.environ.get("DAECORE_SPAWN_TIMEOUT", "30"))
-            if not _wait_for_daemon(host, port, timeout_sec=timeout):
+            if not _wait_for_daemon(
+                host,
+                port,
+                timeout_sec=timeout,
+                explicit_url=explicit_url,
+            ):
                 print(
                     f"daecore launcher: daemon failed to bind {host}:{port} within "
                     f"{timeout:.0f}s.",

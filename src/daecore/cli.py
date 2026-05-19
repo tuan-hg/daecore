@@ -794,12 +794,68 @@ def cmd_enable(args):
     return _render_lifecycle_results(label, results)
 
 
+def cmd_version(args):
+    """Print the daecore version + last N hot-swap upgrades.
+
+    Reads upgrade events from ``~/.daecore/daemon_events.jsonl`` so the
+    operator can see which side-by-side venvs landed and when, without
+    chasing pipx logs.  Doctor stays silent on healthy upgrades; this
+    surface is the explicit "what happened recently" view.
+    """
+    from daecore.daemon.auto_update import read_upgrade_history
+
+    print(f'daecore {_daecore_version()}')
+    limit = int(getattr(args, 'limit', 5) or 5)
+    history = read_upgrade_history(limit=limit)
+    if not history:
+        print('  no auto-update events recorded')
+        return 0
+    print('  recent upgrades (newest first):')
+    for record in history:
+        ts = record.get('timestamp', '?')
+        ver = record.get('target_version', '?')
+        print(f'    {ts}  →  {ver}')
+    return 0
+
+
+def cmd_update(args):
+    """Toggle auto-update on or off by writing ``[update].auto`` to daecore.toml.
+
+    `--disable` writes ``auto = false``; `--enable` writes ``auto = true``.
+    The env var ``DAECORE_AUTO_UPDATE`` always wins over this config value
+    so an operator can temporarily disable mid-session without rewriting
+    the file.
+    """
+    from daecore.daemon.update_config import set_auto_update
+
+    project_root = Path(getattr(args, 'project_root', None) or Path.cwd()).resolve()
+    if getattr(args, 'enable', False):
+        enabled = True
+    elif getattr(args, 'disable', False):
+        enabled = False
+    else:
+        print('ERROR: daecore update requires --enable or --disable', file=sys.stderr)
+        return 2
+    changed_path = set_auto_update(project_root=project_root, enabled=enabled)
+    state = 'enabled' if enabled else 'disabled'
+    print(f'daecore update: auto-update {state} ({changed_path})')
+    return 0
+
+
 def cmd_status(args):
     """Report per-scope enabled/disabled state + memory-store presence.
 
-    Read-only. No flags besides `--project-root` (defaults to CWD) and
-    `--json` (machine-readable shape for doctor/tooling integration).
+    Read-only.  `--live` switches to an htop-style refresh-every-1s view
+    of the daemon's operational surface (version, uptime, heartbeat,
+    last upgrade, scope mode) sourced from on-disk artifacts.  Plain
+    `daecore status` keeps the lifecycle disabled/enabled view; `--json`
+    emits the same shape machine-readably.
     """
+    if getattr(args, 'live', False):
+        from daecore.doctor.live_status import run_live
+        refresh_sec = float(getattr(args, 'refresh', 1.0) or 1.0)
+        return run_live(refresh_sec=refresh_sec)
+
     from daecore.lifecycle import status as lifecycle_status
 
     project_root = Path(getattr(args, 'project_root', None) or Path.cwd()).resolve()
@@ -2213,8 +2269,14 @@ def _doctor_check_setup_split_scope(project_root: Path) -> tuple[str, str, str]:
         return ('setup-split-scope', 'OK', 'no scope mismatch detected')
 
     # Hook stems without `.js` so the search matches both `'../sub/name'`
-    # and `'../sub/name.js'` dispatcher import patterns.
-    hook_stems = {name.removesuffix('.js') for _sub, name in _HOOK_TARGETS}
+    # and `'../sub/name.js'` dispatcher import patterns.  Map stem → sub so
+    # the predicate can verify the dispatcher reference would actually fail
+    # to resolve (project-scope hook file absent) before flagging — a
+    # dispatcher reference with a working project-scope file in place is a
+    # dual-install, not a split-scope mismatch.
+    hook_stem_to_sub = {
+        name.removesuffix('.js'): sub for sub, name in _HOOK_TARGETS
+    }
     stale_targets: list[str] = []
     try:
         dispatcher_files = sorted(project_chains_dir.glob('*.js'))
@@ -2225,10 +2287,14 @@ def _doctor_check_setup_split_scope(project_root: Path) -> tuple[str, str, str]:
             text = dispatcher.read_text(encoding='utf-8', errors='replace')
         except OSError:
             continue
-        for stem in hook_stems:
-            if stem in text:
-                stale_targets.append(f'{dispatcher.name} -> {stem}')
-                break  # one mention per dispatcher is enough to flag
+        for stem, sub in hook_stem_to_sub.items():
+            if stem not in text:
+                continue
+            project_hook = project_root / '.claude' / 'hooks' / sub / f'{stem}.js'
+            if project_hook.exists():
+                continue  # dispatcher reference resolves at project-scope
+            stale_targets.append(f'{dispatcher.name} -> {stem}')
+            break  # one stale reference per dispatcher is enough to flag
 
     if stale_targets:
         sample = ', '.join(stale_targets[:3])
@@ -2630,6 +2696,93 @@ def _safe_run_check(check_fn, *args) -> tuple[str, str, str]:
         return (name, 'FAIL', f'check crashed: {type(exc).__name__}: {exc}')
 
 
+def _doctor_run_fix(
+    *,
+    checks: list[tuple[str, str, str]],
+    memory_stats: dict,
+    config,
+    project_root: Path,
+    yes: bool,
+    dry_run: bool,
+    emit_json: bool,
+) -> int:
+    """Drive the safety-tier remediation pass over ``checks``.
+
+    Returns 0 when every fixable finding is resolved (or there were no
+    fixable findings); 1 when at least one remediation failed or
+    required a prompt the operator didn't pass with --yes.
+    """
+    from daecore.doctor.remediation import (
+        RemediationContext,
+        RemediationOutcome,
+        classify,
+        dispatch,
+    )
+
+    ctx = RemediationContext(
+        project_root=project_root,
+        yes=yes,
+        dry_run=dry_run,
+        config=config,
+    )
+
+    fix_rows: list[dict] = []
+    any_unresolved = False
+    for name, status, msg in checks:
+        if status == 'OK':
+            fix_rows.append({
+                'name': name,
+                'status': status,
+                'tier': 'auto',
+                'remediation': 'noop',
+                'detail': '',
+            })
+            continue
+        entry = classify(name)
+        outcome: RemediationOutcome = dispatch(name, status, ctx=ctx)
+        if outcome.status in ('error', 'prompt-required', 'skipped'):
+            any_unresolved = True
+        fix_rows.append({
+            'name': name,
+            'status': status,
+            'tier': entry.tier.value,
+            'remediation': outcome.status,
+            'detail': outcome.detail,
+        })
+
+    if emit_json:
+        print(json.dumps({
+            'mode': 'fix',
+            'dry_run': dry_run,
+            'rows': fix_rows,
+            'unresolved': any_unresolved,
+        }, indent=2))
+        return 1 if any_unresolved else 0
+
+    print('daecore doctor --fix' + (' (dry-run)' if dry_run else ''))
+    for row in fix_rows:
+        marker = '  '
+        if row['remediation'] == 'fixed':
+            marker = '✓ '
+        elif row['remediation'] in ('error', 'prompt-required'):
+            marker = '! '
+        elif row['remediation'] in ('skipped', 'sidecar'):
+            marker = '~ '
+        print(
+            f"  {marker}[{row['status']:4s}] {row['name']:24s} "
+            f"({row['tier']}) {row['remediation']}"
+        )
+        if row['detail']:
+            print(f"      {row['detail']}")
+    print()
+    if any_unresolved:
+        print('summary: some findings need operator action; re-run with --yes '
+              'for PROMPT-tier items, or address UNFIXABLE rows manually.')
+        return 1
+    print('summary: all fixable findings resolved.')
+    return 0
+
+
 def cmd_doctor(args):
     """Run health checks on the install + workspace and surface anything broken.
 
@@ -2695,6 +2848,17 @@ def cmd_doctor(args):
     summary = _doctor_status_summary(checks)
     fails = summary['fail']
     warns = summary['warn']
+
+    if getattr(args, 'fix', False):
+        return _doctor_run_fix(
+            checks=checks,
+            memory_stats=memory_stats,
+            config=config,
+            project_root=project_root,
+            yes=bool(getattr(args, 'yes', False)),
+            dry_run=bool(getattr(args, 'dry_run', False)),
+            emit_json=bool(getattr(args, 'json', False)),
+        )
 
     if getattr(args, 'json', False):
         report = _doctor_report(checks, memory_stats)
@@ -3740,6 +3904,37 @@ def main():
         help='Report what would happen without touching disk.',
     )
 
+    version_p = sub.add_parser(
+        'version',
+        help='Print daecore version and recent hot-swap upgrade history.',
+    )
+    version_p.add_argument(
+        '--limit',
+        type=int,
+        default=5,
+        help='Maximum upgrade entries to show (default: 5).',
+    )
+
+    update_p = sub.add_parser(
+        'update',
+        help='Toggle auto-update by writing [update].auto in daecore.toml.',
+    )
+    update_p_group = update_p.add_mutually_exclusive_group(required=True)
+    update_p_group.add_argument(
+        '--enable',
+        action='store_true',
+        help='Enable auto-update.',
+    )
+    update_p_group.add_argument(
+        '--disable',
+        action='store_true',
+        help='Disable auto-update.',
+    )
+    update_p.add_argument(
+        '--project-root',
+        help='Project root holding daecore.toml (defaults to CWD).',
+    )
+
     enable_p = sub.add_parser(
         'enable',
         help='Re-enable Daecore hooks + MCP server (inverse of `daecore disable`).',
@@ -3773,6 +3968,22 @@ def main():
         action='store_true',
         help='Emit a machine-readable status report.',
     )
+    status_p.add_argument(
+        '--live',
+        action='store_true',
+        help=(
+            'htop-style refresh-every-1s view of the daemon\'s operational '
+            'surface (version, uptime, in-flight, drain state, last upgrade). '
+            'Reads /health when the daemon is alive; falls back to on-disk '
+            'snapshots when it is down.'
+        ),
+    )
+    status_p.add_argument(
+        '--refresh',
+        type=float,
+        default=1.0,
+        help='Refresh interval in seconds for --live (default: 1.0).',
+    )
 
     doctor_p = sub.add_parser(
         'doctor',
@@ -3782,6 +3993,30 @@ def main():
         '--json',
         action='store_true',
         help='Emit a machine-readable doctor report',
+    )
+    doctor_p.add_argument(
+        '--fix',
+        action='store_true',
+        help=(
+            'Remediate fixable findings using the safety-tier matrix '
+            '(auto / prompt / interactive). AUTO tier runs without '
+            'confirmation; PROMPT tier requires --yes; INTERACTIVE tier '
+            'writes a .new sidecar and refuses to overwrite CUSTOMIZED files.'
+        ),
+    )
+    doctor_p.add_argument(
+        '--yes',
+        action='store_true',
+        help='Confirm PROMPT-tier remediations (e.g. re-download HF caches).',
+    )
+    doctor_p.add_argument(
+        '--dry-run',
+        action='store_true',
+        help='Report what --fix would do without touching disk.',
+    )
+    doctor_p.add_argument(
+        '--project-root',
+        help='Project root for setup-layer remediations (defaults to CWD).',
     )
 
     serve_p = sub.add_parser(
@@ -4241,6 +4476,8 @@ def main():
         'uninstall': cmd_uninstall,
         'disable': cmd_disable,
         'enable': cmd_enable,
+        'version': cmd_version,
+        'update': cmd_update,
         'status': cmd_status,
         'doctor': cmd_doctor,
         'serve': cmd_serve,

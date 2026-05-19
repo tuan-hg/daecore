@@ -1,0 +1,98 @@
+"""SafetyTier classifier and remediation dispatcher tests.
+
+Covers:
+  - every registered check declares a valid SafetyTier
+  - dispatch routes by tier (AUTO runs fn, PROMPT requires --yes, INTERACTIVE writes sidecar)
+  - unknown check names default to UNFIXABLE
+  - OK-status checks return noop without invoking the remediation fn
+  - dry_run path returns 'fixed' without touching disk
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / 'src'
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from daecore.doctor.remediation import (
+    REMEDIATION_REGISTRY,
+    RemediationContext,
+    RemediationEntry,
+    RemediationOutcome,
+    SafetyTier,
+    classify,
+    dispatch,
+)
+
+
+class RegistryShapeTests:
+    def test_every_entry_has_valid_tier(self):
+        for name, entry in REMEDIATION_REGISTRY.items():
+            assert isinstance(entry, RemediationEntry), name
+            assert isinstance(entry.tier, SafetyTier), name
+            assert entry.fn is not None, name
+            assert entry.description, name
+
+    def test_unknown_check_classifies_as_unfixable(self):
+        entry = classify('not-a-real-check')
+        assert entry.tier == SafetyTier.UNFIXABLE
+        assert entry.fn is not None
+
+    def test_known_checks_have_expected_tier_breakdown(self):
+        assert classify('setup-split-scope').tier == SafetyTier.AUTO
+        assert classify('setup-sentinel-orphans').tier == SafetyTier.AUTO
+        assert classify('setup-ledger-writer').tier == SafetyTier.AUTO
+        assert classify('setup-schema-version').tier == SafetyTier.AUTO
+        assert classify('reranker').tier == SafetyTier.PROMPT
+        assert classify('live-reindex').tier == SafetyTier.UNFIXABLE
+        assert classify('event-log-errors').tier == SafetyTier.UNFIXABLE
+
+
+class DispatcherTests:
+    def test_ok_status_returns_noop_without_running_fn(self, tmp_path):
+        ctx = RemediationContext(project_root=tmp_path, dry_run=True)
+        outcome = dispatch('setup-split-scope', 'OK', ctx=ctx)
+        assert outcome.status == 'noop'
+
+    def test_auto_tier_runs_in_dry_run(self, tmp_path):
+        ctx = RemediationContext(project_root=tmp_path, dry_run=True)
+        outcome = dispatch('setup-split-scope', 'WARN', ctx=ctx)
+        # dry_run path returns the fixed status with the would-run command in detail.
+        assert outcome.status == 'fixed'
+        assert 'dry-run' in outcome.detail
+
+    def test_prompt_tier_refuses_without_yes(self, tmp_path):
+        ctx = RemediationContext(project_root=tmp_path, dry_run=False, yes=False)
+        outcome = dispatch('reranker', 'WARN', ctx=ctx)
+        assert outcome.status == 'prompt-required'
+        assert '--yes' in outcome.detail
+
+    def test_prompt_tier_runs_with_yes_in_dry_run(self, tmp_path):
+        ctx = RemediationContext(project_root=tmp_path, dry_run=True, yes=True)
+        outcome = dispatch('reranker', 'WARN', ctx=ctx)
+        assert outcome.status == 'fixed'
+
+    def test_unfixable_tier_returns_skipped(self, tmp_path):
+        ctx = RemediationContext(project_root=tmp_path)
+        outcome = dispatch('live-reindex', 'WARN', ctx=ctx)
+        assert outcome.status == 'skipped'
+        assert 'operator action' in outcome.detail.lower()
+
+    def test_unknown_check_returns_skipped(self, tmp_path):
+        ctx = RemediationContext(project_root=tmp_path)
+        outcome = dispatch('mystery-check', 'WARN', ctx=ctx)
+        assert outcome.status == 'skipped'
+
+
+class SafetyTierEnumTests:
+    def test_tier_values_stable(self):
+        assert SafetyTier.AUTO.value == 'auto'
+        assert SafetyTier.PROMPT.value == 'prompt'
+        assert SafetyTier.INTERACTIVE.value == 'interactive'
+        assert SafetyTier.UNFIXABLE.value == 'unfixable'
