@@ -234,3 +234,42 @@ class DriftAuditTests:
         audit_log = fake_home / '.daecore' / 'install_audit.jsonl'
         # No log file when no orphans (clean install = silent audit).
         assert not audit_log.exists()
+
+
+class CheckRecordsTests:
+    """--check-records flag scans records.jsonl for flagged entries."""
+
+    def test_check_records_zero_flagged_exits_0(self, tmp_path, monkeypatch, capsys):
+        """Zero flagged records → exit 0, OK message printed."""
+        import json
+        monkeypatch.setenv('DAECORE_MEMORY_HOME', str(tmp_path))
+        records = tmp_path / 'records.jsonl'
+        records.write_text(
+            json.dumps({'id': 'a', 'content': 'clean'}) + '\n'
+            + json.dumps({'id': 'b', 'content': 'also clean'}) + '\n',
+            encoding='utf-8',
+        )
+
+        from daecore.install import cmd_check_records
+        rc = cmd_check_records()
+        assert rc == 0
+        out = capsys.readouterr().out
+        assert '0 flagged' in out
+
+    def test_check_records_nonzero_exits_1(self, tmp_path, monkeypatch, capsys):
+        """Flagged records present → exit 1, count surfaced."""
+        import json
+        monkeypatch.setenv('DAECORE_MEMORY_HOME', str(tmp_path))
+        records = tmp_path / 'records.jsonl'
+        records.write_text(
+            json.dumps({'id': 'a', 'content': 'clean'}) + '\n'
+            + json.dumps({'id': 'b', 'content': 'bad',
+                          '_daecore_scanner_flagged': True}) + '\n',
+            encoding='utf-8',
+        )
+
+        from daecore.install import cmd_check_records
+        rc = cmd_check_records()
+        assert rc == 1
+        out = capsys.readouterr().out
+        assert '1 flagged' in out

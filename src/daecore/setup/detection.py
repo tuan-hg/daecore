@@ -42,7 +42,7 @@ def detect_all(project_root: Path | None = None) -> dict[str, HostSignal]:
     return {
         'agents_md': _detect_agents_md(root),
         'claude': _detect_claude(root),
-        'codex': _detect_codex(home),
+        'codex': _detect_codex(home, root),
         'cursor': _detect_cursor(root),
         'copilot': _detect_copilot(root),
     }
@@ -86,25 +86,35 @@ def _detect_claude(root: Path) -> HostSignal:
     )
 
 
-def _detect_codex(home: Path) -> HostSignal:
-    """Codex CLI uses `~/.codex/config.toml`; absence still allows install (creates file)."""
+def _detect_codex(home: Path, root: Path) -> HostSignal:
+    """Codex CLI uses `~/.codex/config.toml`; absence still allows install.
+
+    Some workspaces also carry a project-local `.codex/config.toml`.
+    Setup does not create that file, but it does surface an existing one
+    so the planner can repair stale Daecore MCP blocks that would shadow
+    the user-scope install.
+    """
     codex_dir = home / '.codex'
     config_path = codex_dir / 'config.toml'
+    project_config = root / '.codex' / 'config.toml'
     override = os.environ.get('CODEX_HOME')
     if override:
         codex_dir = Path(override).expanduser()
         config_path = codex_dir / 'config.toml'
+    project_paths = (project_config,) if project_config.exists() else ()
 
     if codex_dir.is_dir() or config_path.exists():
         return HostSignal(
             host='codex',
             detected=True,
+            project_paths=project_paths,
             user_paths=(config_path,),
             notes=(f'Detected `{config_path}`.',),
         )
     return HostSignal(
         host='codex',
         detected=False,
+        project_paths=project_paths,
         user_paths=(config_path,),
         notes=('No `~/.codex/` directory; setup will create one if enabled.',),
     )

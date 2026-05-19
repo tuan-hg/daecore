@@ -36,18 +36,27 @@ class RenderParams:
     daecore_root: str = ''
 
     def as_mapping(self) -> dict[str, str]:
-        """Return the flat string mapping the renderer needs."""
+        """Return the flat string mapping the renderer needs.
+
+        Path values use forward slashes so substitution into JSON templates
+        produces valid JSON on Windows (backslashes are invalid escape
+        sequences in JSON strings). Windows accepts forward slashes as path
+        separators, so the rendered paths remain executable.
+        """
+        def _fwd(p: str) -> str:
+            return p.replace('\\', '/')
+
         return {
-            'python_executable': self.python_executable,
-            'launcher_path': self.launcher_path,
+            'python_executable': _fwd(self.python_executable),
+            'launcher_path': _fwd(self.launcher_path),
             'daecore_version': self.daecore_version,
             'daemon_port': str(self.daemon_port),
             'daemon_bind_host': self.daemon_bind_host,
             'embed_model': self.embed_model,
             'reranker_model': self.reranker_model,
-            'lora_onnx_dir': self.lora_onnx_dir,
-            'lora_reranker_dir': self.lora_reranker_dir,
-            'daecore_root': self.daecore_root,
+            'lora_onnx_dir': _fwd(self.lora_onnx_dir),
+            'lora_reranker_dir': _fwd(self.lora_reranker_dir),
+            'daecore_root': _fwd(self.daecore_root),
         }
 
 

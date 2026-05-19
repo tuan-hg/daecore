@@ -1,0 +1,523 @@
+"""App-level write-ahead log (WAL), MemTable, and background drainer.
+
+Architecture
+------------
+Every `daecore_remember` write goes through WriteQueue instead of calling
+MemoryStore.remember() directly.  The flow is:
+
+  1. Caller calls WriteQueue.write(record).
+  2. write() appends a JSONL line to the App-WAL file and fsyncs.
+  3. The record is inserted into the in-memory MemTable.
+  4. write() returns — the caller's ack is guaranteed after step 2's fsync.
+  5. Background drainer thread wakes every `drain_interval` seconds, calls
+     MemoryStore.remember() for each MemTable entry, then removes flushed
+     entries from the MemTable and marks them in the tombstone file.
+  6. On startup, WriteQueue reads the App-WAL, skips tombstoned IDs, and
+     rebuilds the MemTable from the surviving lines.
+
+WAL lifecycle
+-------------
+The App-WAL is an append-only NDJSON file at ~/.daecore/write_queue.wal.jsonl.
+Flushed records are tracked in a companion tombstone file
+(~/.daecore/write_queue.wal.tombstone), which is a plain text file of
+newline-separated record IDs.
+
+Tombstone design was chosen over WAL-rewrite because:
+  - Rewriting the WAL on every flush requires a file-level rename-swap
+    (temp write + os.replace) — on Windows this fails if any reader has the
+    file open, and is expensive for high-write-rate bursts.
+  - A tombstone file is append-only (same fsync cost as the WAL) and the
+    compaction step (drop tombstoned IDs from both files) is deferred to
+    startup, where it can be done once with no concurrent readers.
+
+MemTable caps
+-------------
+The MemTable is bounded by:
+  - MAX_ENTRIES = 1000 records, OR
+  - MAX_BYTES = 10 MiB total content size (whichever is hit first).
+Past either cap, write() raises MemTableFullError — callers must handle
+backpressure rather than silently losing writes.
+
+Drainer health
+--------------
+is_stalled() returns True if the drainer thread has not completed a flush
+cycle in > 5 × drain_interval seconds.  Doctor (Batch 4) will wire this
+into the health report; this module only exposes the predicate.
+
+Searcher union
+--------------
+scan(query_text, limit) returns MemTable entries that token-match the query.
+Row shape mirrors SemanticSearcher._to_result so the union in server.py
+works without an adapter layer.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+# Default caps — callers may override for tests.
+MAX_ENTRIES: int = 1000
+MAX_BYTES: int = 10 * 1024 * 1024  # 10 MiB
+
+# Default drainer interval in seconds.
+DEFAULT_DRAIN_INTERVAL: float = 0.3  # 300 ms
+
+# Stall threshold multiplier.
+_STALL_MULTIPLIER: int = 5
+
+
+class MemTableFullError(RuntimeError):
+    """Raised when a write would exceed the MemTable hard cap.
+
+    Callers must handle backpressure — writes are never silently dropped.
+    """
+
+
+class WriteQueue:
+    """Crash-safe write buffer for daecore_remember writes.
+
+    Parameters
+    ----------
+    wal_path:
+        Path to the App-WAL NDJSON file.  Defaults to
+        ~/.daecore/write_queue.wal.jsonl.
+    memory_store:
+        A MemoryStore instance used by the drainer to flush records to the
+        durable JSONL store.  May be None for tests that only exercise the
+        WAL/MemTable layer.
+    drain_interval:
+        Drainer wake period in seconds.  Lower values reduce latency;
+        higher values reduce I/O pressure.  Default 0.3 s.
+    max_entries:
+        Hard cap on MemTable entry count.
+    max_bytes:
+        Hard cap on total MemTable content size in bytes.
+    _start_drainer:
+        Internal flag for tests.  Set False to construct without starting
+        the background thread.
+    """
+
+    def __init__(
+        self,
+        wal_path: Path | str | None = None,
+        *,
+        memory_store: Any | None = None,
+        drain_interval: float = DEFAULT_DRAIN_INTERVAL,
+        max_entries: int = MAX_ENTRIES,
+        max_bytes: int = MAX_BYTES,
+        _start_drainer: bool = True,
+    ) -> None:
+        if wal_path is None:
+            daecore_home = Path(
+                os.environ.get('DAECORE_HOME', Path.home() / '.daecore')
+            )
+            wal_path = daecore_home / 'write_queue.wal.jsonl'
+
+        self._wal_path = Path(wal_path)
+        self._tombstone_path = self._wal_path.with_suffix('.wal.tombstone')
+        self._memory_store = memory_store
+        self._drain_interval = drain_interval
+        self._max_entries = max_entries
+        self._max_bytes = max_bytes
+
+        # MemTable: dict keyed by record id for O(1) dedup and lookup.
+        self._table: dict[str, dict] = {}
+        # Approximate byte count across all content fields.
+        self._table_bytes: int = 0
+
+        self._lock = threading.Lock()
+
+        # Stall tracking.
+        self._last_flush_at: float | None = None
+        self._drainer_thread: threading.Thread | None = None
+        self._stop_event = threading.Event()
+
+        # Ensure WAL directory exists.
+        self._wal_path.parent.mkdir(parents=True, exist_ok=True)
+
+        # Replay WAL into MemTable on startup.
+        self._replay()
+
+        if _start_drainer and memory_store is not None:
+            self._start_drainer_thread()
+
+    # ------------------------------------------------------------------
+    # WAL helpers
+    # ------------------------------------------------------------------
+
+    def _read_tombstone(self) -> set[str]:
+        """Return the set of record IDs already flushed to the durable store."""
+        try:
+            text = self._tombstone_path.read_text(encoding='utf-8')
+            return {line.strip() for line in text.splitlines() if line.strip()}
+        except FileNotFoundError:
+            return set()
+
+    def _append_tombstone(self, record_id: str) -> None:
+        """Mark a record as flushed by appending its ID to the tombstone file."""
+        with self._tombstone_path.open('a', encoding='utf-8') as fh:
+            fh.write(record_id + '\n')
+            fh.flush()
+            os.fsync(fh.fileno())
+
+    def _append_wal(self, record: dict) -> None:
+        """Append one JSONL line to the WAL and fsync.
+
+        Caller must hold self._lock.
+        """
+        line = json.dumps(record, sort_keys=True) + '\n'
+        encoded = line.encode('utf-8')
+        with self._wal_path.open('ab') as fh:
+            fh.write(encoded)
+            fh.flush()
+            os.fsync(fh.fileno())
+
+    def _replay(self) -> None:
+        """Read WAL + tombstone on startup and rebuild MemTable.
+
+        Partial lines (crash mid-write) are skipped silently — a partial
+        JSON line is not a valid record and the write that created it never
+        returned to the caller, so it was never ack'd.
+        """
+        tombstoned = self._read_tombstone()
+        try:
+            raw = self._wal_path.read_bytes()
+        except FileNotFoundError:
+            return
+
+        for raw_line in raw.splitlines():
+            line = raw_line.decode('utf-8', errors='replace').strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                # Partial / corrupt line — skip (crash-replay tolerance).
+                continue
+            if not isinstance(record, dict):
+                continue
+            record_id = record.get('id')
+            if not record_id or record_id in tombstoned:
+                continue
+            # Re-insert without cap check (replay from durable WAL).
+            self._table[record_id] = record
+            self._table_bytes += len(record.get('content', '').encode('utf-8'))
+
+        # Compact: rewrite WAL to only surviving entries, reset tombstone.
+        self._compact_wal()
+
+    def _compact_wal(self) -> None:
+        """Rewrite WAL to only un-tombstoned entries and clear tombstone.
+
+        Called once at startup after replay.  No concurrent drainer is
+        running yet so no lock is needed.
+        """
+        surviving = list(self._table.values())
+        # Write new WAL content atomically via temp file + rename.
+        tmp = self._wal_path.with_suffix('.wal.tmp')
+        try:
+            with tmp.open('wb') as fh:
+                for rec in surviving:
+                    fh.write((json.dumps(rec, sort_keys=True) + '\n').encode('utf-8'))
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(str(tmp), str(self._wal_path))
+        except Exception:
+            # Compaction is best-effort; if it fails the WAL is still valid
+            # (old entries + tombstone covers them).
+            try:
+                tmp.unlink(missing_ok=True)
+            except Exception:
+                pass
+            return
+        # Clear tombstone only after WAL is compacted.
+        try:
+            self._tombstone_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------
+    # Public write API
+    # ------------------------------------------------------------------
+
+    def write(self, record: dict) -> None:
+        """Write a record to the WAL (fsync) and MemTable.
+
+        Returns only after the WAL line is fsynced — callers can treat
+        this return as a durable ack.
+
+        Raises MemTableFullError if the MemTable is at capacity.  The WAL
+        is NOT written in that case (backpressure, not data loss).
+        """
+        record_id = record.get('id')
+        if not record_id:
+            raise ValueError("record must have an 'id' field")
+
+        content_bytes = len(record.get('content', '').encode('utf-8'))
+
+        with self._lock:
+            # Dedup: if same ID already in MemTable, collapse (last-write-wins).
+            if record_id in self._table:
+                old_bytes = len(self._table[record_id].get('content', '').encode('utf-8'))
+                self._table[record_id] = record
+                self._table_bytes += content_bytes - old_bytes
+                # WAL already has an entry for this ID from the prior write;
+                # append a new line (drainer will flush the latest version).
+                self._append_wal(record)
+                return
+
+            # Cap check before writing.
+            new_entry_count = len(self._table) + 1
+            new_byte_total = self._table_bytes + content_bytes
+            if new_entry_count > self._max_entries or new_byte_total > self._max_bytes:
+                raise MemTableFullError(
+                    f"MemTable at capacity: {len(self._table)} entries / "
+                    f"{self._table_bytes} bytes. Drain pending writes first."
+                )
+
+            # WAL first, then MemTable (crash-safe ordering).
+            self._append_wal(record)
+            self._table[record_id] = record
+            self._table_bytes += content_bytes
+
+    # ------------------------------------------------------------------
+    # MemTable read API
+    # ------------------------------------------------------------------
+
+    def get(self, record_id: str) -> dict | None:
+        """Return a MemTable record by ID, or None if not present."""
+        with self._lock:
+            return self._table.get(record_id)
+
+    def scan(self, query_text: str, limit: int = 20) -> list[dict]:
+        """Return MemTable entries that token-match query_text.
+
+        Uses simple lowercase token-overlap (not BM25) — MemTable is bounded
+        to 1000 entries so full BM25 is not needed.
+
+        Row shape mirrors SemanticSearcher._to_result so the union in
+        server.py can concatenate results without an adapter:
+            {chunk_id, text, content, source, source_path, file,
+             section_path, date, type, title, score}
+        """
+        tokens = set(query_text.lower().split())
+        results = []
+        with self._lock:
+            snapshot = list(self._table.values())
+
+        for record in snapshot:
+            content = record.get('content', '')
+            content_lower = content.lower()
+            if any(t in content_lower for t in tokens if t):
+                results.append(_to_searcher_row(record))
+            if len(results) >= limit:
+                break
+        return results
+
+    def memtable_ids(self) -> set[str]:
+        """Return the set of record IDs currently in the MemTable."""
+        with self._lock:
+            return set(self._table.keys())
+
+    def memtable_size(self) -> tuple[int, int]:
+        """Return (entry_count, byte_total) for the current MemTable."""
+        with self._lock:
+            return len(self._table), self._table_bytes
+
+    # ------------------------------------------------------------------
+    # Drainer
+    # ------------------------------------------------------------------
+
+    def _start_drainer_thread(self) -> None:
+        self._stop_event.clear()
+        t = threading.Thread(target=self._drain_loop, daemon=True, name='daecore-drainer')
+        self._drainer_thread = t
+        t.start()
+
+    def _drain_loop(self) -> None:
+        """Background thread: flush MemTable entries to MemoryStore."""
+        while not self._stop_event.wait(timeout=self._drain_interval):
+            self._drain_once()
+
+    def _drain_once(self) -> None:
+        """Flush all current MemTable entries to MemoryStore."""
+        if self._memory_store is None:
+            return
+        with self._lock:
+            to_flush = list(self._table.items())
+
+        flushed_ids: list[str] = []
+        for record_id, record in to_flush:
+            try:
+                self._flush_one(record)
+                flushed_ids.append(record_id)
+            except Exception as exc:
+                # Log but do not abort the drainer — other records may succeed.
+                print(
+                    f"daecore drainer: flush failed for id={record_id!r}: {exc}",
+                    file=sys.stderr,
+                )
+
+        if flushed_ids:
+            # Remove from MemTable and write tombstones.
+            with self._lock:
+                for rid in flushed_ids:
+                    rec = self._table.pop(rid, None)
+                    if rec is not None:
+                        self._table_bytes -= len(rec.get('content', '').encode('utf-8'))
+                        if self._table_bytes < 0:
+                            self._table_bytes = 0
+            # Tombstone writes are outside the lock (I/O, not MemTable mutation).
+            for rid in flushed_ids:
+                try:
+                    self._append_tombstone(rid)
+                except Exception as exc:
+                    print(
+                        f"daecore drainer: tombstone write failed for {rid!r}: {exc}",
+                        file=sys.stderr,
+                    )
+            self._last_flush_at = time.monotonic()
+
+    def _flush_one(self, record: dict) -> None:
+        """Persist one MemTable record to MemoryStore.
+
+        Translates the flat record dict into MemoryStore.remember() kwargs.
+
+        When the record carries a ``_stamped_source`` field (set by the MCP
+        server's ``remember`` handler from the MCP ``clientInfo.name``
+        handshake), it is passed as ``_stamped_source=`` to
+        ``MemoryStore.remember`` so the record lands with
+        ``source_origin='stamped'``.  Without this pass-through the record
+        would arrive with the plain ``source=`` kwarg and be tagged as
+        ``source_origin='override'``, losing the trust-chain distinction.
+        """
+        from daecore.memory.schema import MemoryState, MemoryTier
+
+        types = record.get('types') or ['observation']
+        tier_val = record.get('tier')
+        try:
+            tier = MemoryTier(tier_val) if tier_val else None
+        except ValueError:
+            tier = None
+
+        stamped_source = record.get('_stamped_source')
+        # Carry the scanner verdict into durable storage — without this
+        # the WAL-side flag is dropped at flush time and `install
+        # --check-records` and doctor can't surface flagged records.
+        scanner_flagged = bool(record.get('_daecore_scanner_flagged'))
+        if stamped_source is not None:
+            self._memory_store.remember(
+                content=record.get('content', ''),
+                types=types,
+                tier=tier,
+                scope=record.get('scope'),
+                tags=record.get('tags'),
+                confidence=float(record.get('confidence', 0.70)),
+                state=MemoryState.CANDIDATE,
+                _stamped_source=stamped_source,
+                scanner_flagged=scanner_flagged,
+            )
+        else:
+            self._memory_store.remember(
+                content=record.get('content', ''),
+                types=types,
+                tier=tier,
+                scope=record.get('scope'),
+                tags=record.get('tags'),
+                confidence=float(record.get('confidence', 0.70)),
+                state=MemoryState.CANDIDATE,
+                source=record.get('source', 'agent'),
+                scanner_flagged=scanner_flagged,
+            )
+
+    # ------------------------------------------------------------------
+    # Health
+    # ------------------------------------------------------------------
+
+    def is_stalled(self) -> bool:
+        """Return True if the drainer has not flushed in 5× drain_interval.
+
+        Returns False when no flush has been attempted yet (nothing to drain),
+        or when the drainer is not running.
+        """
+        if self._drainer_thread is None or not self._drainer_thread.is_alive():
+            return False
+        if self._last_flush_at is None:
+            # No flush yet — only stalled if enough time has passed since start.
+            # We track thread start time via the stop_event cleared-at time;
+            # fall back to: not stalled until first flush opportunity has passed.
+            return False
+        elapsed = time.monotonic() - self._last_flush_at
+        threshold = self._drain_interval * _STALL_MULTIPLIER
+        return elapsed > threshold
+
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
+
+    def stop(self, *, timeout: float = 2.0) -> None:
+        """Signal the drainer to stop and wait for it to exit."""
+        self._stop_event.set()
+        if self._drainer_thread is not None:
+            self._drainer_thread.join(timeout=timeout)
+            self._drainer_thread = None
+
+    def restart_drainer(self) -> None:
+        """Restart the background drainer thread (used after a stop/stall)."""
+        if self._memory_store is None:
+            return
+        self.stop(timeout=1.0)
+        self._start_drainer_thread()
+
+
+# ------------------------------------------------------------------
+# Row shape adapter
+# ------------------------------------------------------------------
+
+def _to_searcher_row(record: dict) -> dict:
+    """Translate a MemTable record dict to SemanticSearcher result shape.
+
+    Fields:
+        chunk_id    — record['id']
+        text        — record['content']  (primary text field)
+        content     — record['content']  (alias)
+        source      — 'memory' (MemTable entries are from the memory lane)
+        source_path — None (no file path for memory records)
+        file        — None (legacy alias for source_path)
+        section_path — None
+        date        — record['created_at'] if present
+        type        — first element of record['types'], or 'observation'
+        title       — record.get('title')
+        score       — record['confidence'] (confidence as a proxy score)
+    """
+    types = record.get('types') or ['observation']
+    return {
+        'chunk_id': record.get('id'),
+        'text': record.get('content', ''),
+        'content': record.get('content', ''),
+        'source': 'memory',
+        'source_path': None,
+        'file': None,
+        'section_path': None,
+        'date': record.get('created_at'),
+        'type': types[0] if types else 'observation',
+        'title': record.get('title'),
+        'score': float(record.get('confidence', 0.70)),
+        # Carry scope so `_scope_filter_memtable_entries` can apply
+        # strict/relaxed/all gating against pending writes.
+        'scope': record.get('scope'),
+    }
+
+
+__all__ = [
+    'MemTableFullError',
+    'WriteQueue',
+    'DEFAULT_DRAIN_INTERVAL',
+    'MAX_ENTRIES',
+    'MAX_BYTES',
+]

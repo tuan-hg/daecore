@@ -1,0 +1,153 @@
+"""Structured event log writer for Daecore observability.
+
+Appends NDJSON records to per-purpose log files under ~/.daecore/.
+All writes go through ``append_with_rotation`` so logs are bounded.
+
+Schema for every event record
+------------------------------
+  timestamp  ISO-8601 UTC string
+  kind       short camel-case event classifier (e.g. "read_audit", "version_mismatch")
+  level      "debug" | "info" | "warn" | "error"
+  action_hint  optional human-readable next-action string
+
+Additional caller-supplied fields are merged in verbatim.
+
+Log file layout
+---------------
+  ~/.daecore/mcp_events.jsonl      — MCP tool call audit trail
+  ~/.daecore/daemon_events.jsonl   — daemon lifecycle events
+  ~/.daecore/reindex_events.jsonl  — index rebuild / live-reindex events
+
+All three are tailed by ``daecore doctor`` with ``level >= "error"`` filtering.
+"""
+from __future__ import annotations
+
+import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+
+from daecore.observability.rotate import append_with_rotation
+
+# Log file names rooted under DAECORE_HOME.
+_MCP_EVENTS = "mcp_events.jsonl"
+_DAEMON_EVENTS = "daemon_events.jsonl"
+_REINDEX_EVENTS = "reindex_events.jsonl"
+
+_LEVEL_RANK: dict[str, int] = {
+    "debug": 0,
+    "info": 1,
+    "warn": 2,
+    "error": 3,
+}
+
+_DEFAULT_MAX_BYTES = 10 * 1024 * 1024  # 10 MiB per log file
+
+
+def _daecore_home() -> Path:
+    return Path(os.environ.get("DAECORE_HOME", Path.home() / ".daecore"))
+
+
+def _utc_now() -> str:
+    return datetime.now(tz=timezone.utc).isoformat(timespec="seconds")
+
+
+def append_event(
+    path: Path,
+    kind: str,
+    level: str,
+    *,
+    action_hint: str | None = None,
+    max_bytes: int = _DEFAULT_MAX_BYTES,
+    **fields,
+) -> None:
+    """Append one structured event record to *path*.
+
+    Parameters
+    ----------
+    path:
+        Destination NDJSON file. Created (with parents) if absent.
+    kind:
+        Short camel-case classifier — e.g. ``"read_audit"``,
+        ``"version_mismatch"``, ``"scanner_quarantine"``.
+    level:
+        Severity string: ``"debug"``, ``"info"``, ``"warn"``, ``"error"``.
+        Unknown levels are stored verbatim.
+    action_hint:
+        Optional human-readable guidance surfaced by ``daecore doctor``
+        next to the error line — e.g. ``"run daecore refresh to rebuild"``.
+    **fields:
+        Any additional key-value pairs to merge into the record.
+    """
+    record: dict = {
+        "timestamp": _utc_now(),
+        "kind": kind,
+        "level": level,
+    }
+    if action_hint is not None:
+        record["action_hint"] = action_hint
+    record.update(fields)
+    line = json.dumps(record, default=str) + "\n"
+    append_with_rotation(path, line, max_bytes=max_bytes)
+
+
+def append_mcp_event(kind: str, level: str, *, action_hint: str | None = None, **fields) -> None:
+    """Convenience wrapper that targets ``mcp_events.jsonl``."""
+    append_event(_daecore_home() / _MCP_EVENTS, kind, level, action_hint=action_hint, **fields)
+
+
+def append_daemon_event(kind: str, level: str, *, action_hint: str | None = None, **fields) -> None:
+    """Convenience wrapper that targets ``daemon_events.jsonl``."""
+    append_event(_daecore_home() / _DAEMON_EVENTS, kind, level, action_hint=action_hint, **fields)
+
+
+def append_reindex_event(kind: str, level: str, *, action_hint: str | None = None, **fields) -> None:
+    """Convenience wrapper that targets ``reindex_events.jsonl``."""
+    append_event(_daecore_home() / _REINDEX_EVENTS, kind, level, action_hint=action_hint, **fields)
+
+
+def tail_errors(path: Path, n: int = 500) -> list[dict]:
+    """Return the last *n* lines of *path* that have ``level >= "error"``.
+
+    Parses NDJSON; malformed lines are skipped silently. Returns records
+    in file order (oldest to newest within the tail window).
+    """
+    if not path.exists():
+        return []
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return []
+
+    lines = raw.decode("utf-8", errors="replace").splitlines()
+    tail = lines[-n:] if len(lines) > n else lines
+    results: list[dict] = []
+    error_rank = _LEVEL_RANK.get("error", 3)
+    for line in tail:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        level = obj.get("level", "debug")
+        rank = _LEVEL_RANK.get(level, 0)
+        if rank >= error_rank:
+            results.append(obj)
+    return results
+
+
+__all__ = [
+    "append_event",
+    "append_mcp_event",
+    "append_daemon_event",
+    "append_reindex_event",
+    "tail_errors",
+    "_MCP_EVENTS",
+    "_DAEMON_EVENTS",
+    "_REINDEX_EVENTS",
+    "_daecore_home",
+]

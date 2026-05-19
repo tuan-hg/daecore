@@ -468,6 +468,7 @@ class MemoryStore:
         overload_window_hours: float = DEFAULT_OVERLOAD_WINDOW_HOURS,
         source_origin: str | None = None,
         _stamped_source: str | None = None,
+        scanner_flagged: bool = False,
     ) -> MemoryRecord:
         # Type-taxonomy resolution. Canonical kwarg is `types=` (list); the
         # single-value `type=` and the legacy `kind=` aliases lift to a
@@ -531,6 +532,11 @@ class MemoryStore:
                 state = MemoryState.CANDIDATE
             confidence = min(confidence, 0.65)
         record_id = memory_id(content, tier, scope)
+        if scanner_flagged:
+            # Persist the scanner verdict on the durable record so
+            # `install --check-records` and doctor can surface flagged
+            # records after the async drainer has run.
+            metadata['scanner_flagged'] = True
         with self._locked():
             records = self._read_records()
             existing = records.get(record_id)

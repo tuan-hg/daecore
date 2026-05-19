@@ -258,6 +258,51 @@ class TomlBlockTests:
         assert 'mcp_servers.other' in plan.payload
         assert 'mcp_servers.daecore' in plan.payload
 
+    def test_merge_replaces_legacy_daecore_table_without_sentinel(self):
+        existing = (
+            "[mcp_servers.other]\n"
+            "command = 'other'\n"
+            "\n"
+            "[mcp_servers.daecore]\n"
+            "command = 'old-python'\n"
+            "args = ['old-launcher.py']\n"
+        )
+        plan = TomlBlockEngine().plan(existing, TOML_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        assert plan.action == MergeAction.MERGE_KEYS
+        assert "[mcp_servers.other]" in plan.payload
+        assert "command = 'other'" in plan.payload
+        assert plan.payload.count('[mcp_servers.daecore]') == 1
+        assert "command = 'old-python'" not in plan.payload
+        assert "args = ['old-launcher.py']" not in plan.payload
+        assert "command = 'py'" in plan.payload
+
+    def test_merge_replaces_legacy_daecore_child_tables_without_sentinel(self):
+        template = (
+            TOML_TEMPLATE
+            + '\n'
+            + '# _daecore_owned: codex.mcp_servers.daecore.env@1\n'
+            + '[mcp_servers.daecore.env]\n'
+            + "DAECORE_EMBED_MODEL = 'new-model'\n"
+        )
+        existing = (
+            "[mcp_servers.daecore]\n"
+            "command = 'old-python'\n"
+            "\n"
+            "[mcp_servers.daecore.env]\n"
+            "DAECORE_EMBED_MODEL = 'old-model'\n"
+            "\n"
+            "[mcp_servers.other]\n"
+            "command = 'other'\n"
+        )
+        plan = TomlBlockEngine().plan(existing, template, '1.0.0', template_hash='aa11bb22')
+        assert plan.action == MergeAction.MERGE_KEYS
+        assert plan.payload.count('[mcp_servers.daecore]') == 1
+        assert plan.payload.count('[mcp_servers.daecore.env]') == 1
+        assert "old-python" not in plan.payload
+        assert "old-model" not in plan.payload
+        assert "new-model" in plan.payload
+        assert "[mcp_servers.other]" in plan.payload
+
     def test_noop_round_trip(self, tmp_path):
         eng = TomlBlockEngine()
         plan = eng.plan(None, TOML_TEMPLATE, '1.0.0', template_hash='aa11bb22')

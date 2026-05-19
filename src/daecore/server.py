@@ -53,6 +53,7 @@ _model = None
 _searcher: SemanticSearcher | None = None
 _stale_check_done = False
 _singleton_lock = threading.RLock()
+_write_queue = None  # WriteQueue singleton; initialised lazily by _get_write_queue()
 # Serializes index-write paths against each other. Held by:
 #   - `_background_rebuild_and_swap` for the full build + swap window
 #   - `refresh_archive` for the duration of its in-place build
@@ -574,13 +575,13 @@ def _append_reindex_event(event: dict) -> None:
     import json as _json
     from datetime import UTC as _UTC
     from datetime import datetime as _dt
+    from daecore.observability.rotate import append_with_rotation as _rotate_append
     try:
         path = query_log.reindex_log_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         full = {'ts': _dt.now(_UTC).strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3] + 'Z', **event}
-        with open(path, 'a', encoding='utf-8') as f:
-            f.write(_json.dumps(full, ensure_ascii=False, separators=(',', ':')))
-            f.write('\n')
+        line = _json.dumps(full, ensure_ascii=False, separators=(',', ':')) + '\n'
+        _rotate_append(path, line)
     except OSError as e:
         print(
             f"daecore reindex_log: append failed "
@@ -927,6 +928,24 @@ def _get_config() -> Config:
         return _config
 
 
+def _get_write_queue():
+    """Lazy singleton WriteQueue for the remember handler.
+
+    Shares the MemoryStore that the ``remember`` handler would otherwise
+    construct per-call.  The drainer runs in the background and flushes
+    WAL entries to the durable JSONL store after ``write()`` returns.
+    """
+    global _write_queue
+    with _singleton_lock:
+        if _write_queue is None:
+            from daecore.store.write_queue import WriteQueue
+            from daecore.memory import MemoryStore
+            cfg = _get_config()
+            ms = MemoryStore(cfg)
+            _write_queue = WriteQueue(memory_store=ms)
+        return _write_queue
+
+
 def _get_model():
     global _model
     with _singleton_lock:
@@ -1034,6 +1053,72 @@ def _query_variant_pairs(query_text: str, query_embedding) -> list[tuple[str, ob
 # name for back-compat with any external consumer that imported it.
 
 
+def _scope_filter_memtable_entries(
+    entries: list[dict],
+    scope_mode: str,
+    current_scope: str,
+) -> list[dict]:
+    """Filter MemTable scan results by scope mode (Delta 2 — Item 9 integration).
+
+    Modes:
+      ``strict``   only entries whose scope matches current_scope
+      ``relaxed``  entries matching current_scope OR with no scope set
+      ``all``      no filtering
+
+    Unknown modes fall back to ``relaxed``.
+    """
+    if scope_mode == "all":
+        return entries
+    result: list[dict] = []
+    for entry in entries:
+        entry_scope = entry.get("scope") or ""
+        if scope_mode == "strict":
+            if entry_scope == current_scope:
+                result.append(entry)
+        else:  # relaxed (default)
+            if not entry_scope or entry_scope == current_scope:
+                result.append(entry)
+    return result
+
+
+def _union_memtable(
+    results: list[dict],
+    query_text: str,
+    top_k: int,
+) -> list[dict]:
+    """Union *results* with MemTable entries from the WriteQueue.
+
+    Fresh writes that have not yet been flushed to SQLite are surfaced
+    via ``WriteQueue.scan()`` (lexical token-overlap).  Scope filter is
+    applied using the current config's scope mode.  Results are
+    deduplicated by ``chunk_id`` (index results) or ``id`` (MemTable).
+    MemTable entries are appended after index results and the combined
+    list is capped at ``top_k``.
+    """
+    try:
+        wq = _get_write_queue()
+    except Exception:
+        return results
+
+    config = _get_config()
+    scope_mode = config.scope.mode
+    current_scope = _detect_scope(Path(config.repo_root))
+
+    raw_memtable = wq.scan(query_text, limit=top_k)
+    filtered = _scope_filter_memtable_entries(raw_memtable, scope_mode, current_scope)
+
+    seen_ids: set = {r.get("chunk_id") or r.get("id") for r in results}
+    extra: list[dict] = []
+    for entry in filtered:
+        eid = entry.get("chunk_id") or entry.get("id")
+        if eid and eid not in seen_ids:
+            seen_ids.add(eid)
+            extra.append(entry)
+
+    combined = results + extra
+    return combined[:top_k]
+
+
 def _search_source(
     query_text: str,
     query_embedding,
@@ -1059,6 +1144,9 @@ def _search_source(
     )
     if reconstitute:
         raw = _reconstitute_errors_entries(raw)
+    # Per-source recalls query specific corpora; MemTable entries are
+    # memory-source records and must not appear under another source's
+    # authority. Pending memory writes surface via `recall_memory` only.
     return attach_evidence(raw[:top_k], config, pipeline='hybrid_rerank')
 
 
@@ -1346,7 +1434,13 @@ def _routing_nudge(current_source_name: str, all_sources) -> str:
 
 
 def _make_recall_tool(source, all_sources):
-    """Build a `recall_<name>` MCP tool function for one source."""
+    """Build a `recall_<name>` MCP tool function for one source.
+
+    Note: per-source ``recall_<name>`` tools do not accept a ``scope=``
+    parameter (deferred). Scope filtering is applied automatically from
+    the server-detected current scope. Only ``recall_memory`` and
+    ``remember`` accept an explicit ``scope=`` override.
+    """
     label = source.name.replace('_', ' ').title()
     tool_name = f'recall_{source.name}'
     routing_nudge = _routing_nudge(source.name, all_sources)
@@ -1425,6 +1519,30 @@ def _make_recall_tool(source, all_sources):
             agent_runtime=agent_runtime,
             agent_session=agent_session,
         )
+        # Item 15 — read audit: one record per recall call in mcp_events.jsonl.
+        try:
+            from daecore.observability.event_log import append_mcp_event
+            _scope_cfg = _get_config().scope
+            _scope_info = {
+                "mode": _scope_cfg.mode,
+                "auto_detected": _scope_cfg._auto_detected,
+            }
+            _top_scores = [
+                r.get("score") for r in (results or [])[:5]
+                if r.get("score") is not None
+            ]
+            append_mcp_event(
+                "read_audit",
+                "info",
+                tool=tool_name,
+                records_read=hits,
+                scores=_top_scores,
+                scope=_scope_info,
+                requester=agent_runtime or "unknown",
+                duration_ms=round(elapsed_ms, 1),
+            )
+        except Exception:  # noqa: BLE001 — audit must never break recall
+            pass
         return _wrap_with_banner(tool_name, body, hits, elapsed_ms)
 
     _tool.__name__ = f'recall_{source.name}'
@@ -1826,6 +1944,41 @@ def recall_memory(
         include_candidates=include_candidates,
     )
     items = memory_context.get('items', [])
+
+    # Pending MemTable writes are durable in the WAL but not yet flushed
+    # to SQLite (drainer interval ~100-500ms). Surface them here so a
+    # write→recall round-trip is visible immediately. Best-effort: a
+    # failure on the MemTable side never blocks the canonical path.
+    try:
+        wq = _get_write_queue()
+        raw_memtable = wq.scan(query, limit=max_results)
+        if scope is not None:
+            filtered = [e for e in raw_memtable if e.get('scope') == scope]
+        else:
+            filtered = _scope_filter_memtable_entries(
+                raw_memtable,
+                config.scope.mode,
+                _detect_scope(Path(config.repo_root)),
+            )
+        seen_ids = {it.get('memory_id') for it in items}
+        for row in filtered:
+            rid = row.get('chunk_id')
+            if not rid or rid in seen_ids:
+                continue
+            seen_ids.add(rid)
+            items.append({
+                'authority': 'generated_memory',
+                'memory_id': rid,
+                'content': row.get('content', ''),
+                'tier': None,
+                'state': 'pending',
+                'linked_memory_ids': [],
+                'composite_score': float(row.get('score', 0.5)),
+            })
+        items = items[:max_results]
+    except Exception:
+        pass
+
     parts = _format_memory_results('Generated Memory', items)
     if parts:
         body = '\n'.join(parts)
@@ -1931,48 +2084,94 @@ def remember(
     Returns: the new (or dedup-reinforced) memory record's id and a
     one-line summary of its lifecycle state.
     """
-    from daecore.memory import MemoryStore, MemoryStoreWriteError
+    # Delta 1 — route through WriteQueue so WAL fsyncs before ack.
+    # The drainer persists to MemoryStore in the background; the caller's
+    # return is guaranteed after the WAL fsync (crash-safe ack).
+    from daecore.memory import MemoryStoreWriteError
+    from daecore.store.write_queue import MemTableFullError, WriteQueue
 
     config = _get_config()
-    store = MemoryStore(config)
-
     agent_runtime, _agent_session = _extract_agent_attribution(ctx)
     resolved_scope = scope if scope is not None else _detect_scope(Path(config.repo_root))
-    tier_arg: MemoryTier | str | None
-    if tier is None:
-        tier_arg = None
-    else:
+
+    if tier is not None:
         try:
-            tier_arg = MemoryTier(tier)
+            MemoryTier(tier)  # validate only; WriteQueue carries the string
         except ValueError:
             return (
                 f"ERROR: invalid tier {tier!r}; expected one of "
                 f"{[t.value for t in MemoryTier]}."
             )
 
+    # Compute the canonical durable record_id synchronously so the value
+    # returned to the caller matches what MemoryStore will compute on
+    # drain. Without this match, follow-up tools (flag_conflict, get)
+    # called with the returned id fail after the drainer runs.
+    from daecore.memory.schema import (
+        memory_id as _memory_id,
+        tier_for_types as _tier_for_types,
+        MemoryTier as _MemoryTier,
+    )
+    from daecore.memory.store import (
+        _constrain_content as _mem_constrain,
+        TIER_CONTENT_BYTE_LIMITS as _MEM_LIMITS,
+    )
+
+    resolved_types_for_id = list(types) if types is not None else ["observation"]
+    if tier is None:
+        resolved_tier_for_id = _tier_for_types(resolved_types_for_id)
+    else:
+        try:
+            resolved_tier_for_id = _MemoryTier(tier)
+        except ValueError:
+            resolved_tier_for_id = _tier_for_types(resolved_types_for_id)
+    constrained_content_for_id, _ = _mem_constrain(
+        content, _MEM_LIMITS[resolved_tier_for_id],
+    )
+    record_id = _memory_id(constrained_content_for_id, resolved_tier_for_id, resolved_scope)
+
+    wal_record = {
+        "id": record_id,
+        "content": content,
+        "types": resolved_types_for_id,
+        "tier": tier,
+        "scope": resolved_scope,
+        "tags": list(tags) if tags is not None else None,
+        "confidence": float(confidence),
+        # Carry _stamped_source so _flush_one can call MemoryStore with it
+        # and the record lands with source_origin='stamped' (not 'override').
+        "_stamped_source": agent_runtime,
+    }
+
+    # DECISION(IDR-001): scanner runs fail-open — a flagged record is still
+    # ingested (flag set, not blocked). Blocking writes on scanner hits would
+    # break normal operation when patterns match benign content.
+    # See: docs/decisions/2026-05-18-event-handler-best-effort-catches.md
     try:
-        record = store.remember(
-            content,
-            types=list(types) if types is not None else None,
-            tier=tier_arg,
-            scope=resolved_scope,
-            tags=list(tags) if tags is not None else None,
-            confidence=confidence,
-            state=MemoryState.CANDIDATE,
-            _stamped_source=agent_runtime,
-        )
+        from daecore.security.scanner import scan_content as _scan_content
+        _scan_result = _scan_content(content)
+        if _scan_result.flagged:
+            wal_record['_daecore_scanner_flagged'] = True
+    except Exception:  # noqa: BLE001 — scanner must never block writes
+        pass
+
+    try:
+        wq: WriteQueue = _get_write_queue()
+        wq.write(wal_record)
+    except MemTableFullError as e:
+        return f"ERROR: write queue full — drain pending writes first: {e}"
     except (MemoryStoreWriteError, OSError) as e:
         return f"ERROR: memory write was not persisted: {e}"
     except (TypeError, ValueError) as e:
         return f"ERROR: {e}"
 
     body = (
-        f"Stored memory `{record.id}`\n"
-        f"  types: {record.types}\n"
-        f"  tier:  {record.tier.value}  state: {record.state.value}\n"
-        f"  scope: {record.scope}\n"
-        f"  source: {record.source} ({record.source_origin})\n"
-        "  persistence: confirmed"
+        f"Stored memory `{record_id}` (WAL-acked, drainer pending)\n"
+        f"  types: {wal_record['types']}\n"
+        f"  tier:  {tier or 'auto'}  state: candidate\n"
+        f"  scope: {resolved_scope}\n"
+        f"  source: {agent_runtime or 'unknown'} (stamped)\n"
+        "  persistence: WAL confirmed — durable after drainer flush"
     )
     return _wrap_with_banner('remember', body, hits=1, ms=None)
 

@@ -176,6 +176,19 @@ class LiveReindexConfig:
 
 
 @dataclass(frozen=True)
+class DaemonConfig:
+    """`[daemon]` table — runtime daemon behaviour.
+
+    `idle_timeout_sec = None` means "unset in daecore.toml"; the CLI
+    argparse default (28800) then applies. A toml value overrides the
+    argparse default but is itself overridden by the
+    `DAECORE_IDLE_TIMEOUT_SEC` env var (highest precedence).
+    Set to 0 (env or toml) to disable idle shutdown entirely.
+    """
+    idle_timeout_sec: int | None = None
+
+
+@dataclass(frozen=True)
 class InduceClassifierConfig:
     """`[induce.classifier]` table — P5a LoRA span-classifier opt-in.
 
@@ -235,6 +248,32 @@ class InduceConfig:
     classifier: InduceClassifierConfig = field(default_factory=InduceClassifierConfig)
 
 
+VALID_SCOPE_MODES = {"strict", "relaxed", "all"}
+
+
+@dataclass(frozen=True)
+class ScopeConfig:
+    """`[scope]` table — recall scope filter behaviour.
+
+    Three modes:
+      ``strict``   current project only (scope == current workspace scope)
+      ``relaxed``  current project + records with no scope set
+      ``all``      every opted-in project (no scope filtering)
+
+    ``mode`` is the active mode.  ``_auto_detected`` records whether the
+    mode was set by the toml override (False) or by auto-detect logic
+    (True).  Auto-detect fires at install time and on
+    ``daecore install --check``.
+
+    Auto-detect rule:
+      * Empty store or one distinct scope → ``relaxed``
+      * ≥2 distinct scopes → ``strict``
+    Explicit ``[scope] mode = ...`` in ``daecore.toml`` always wins.
+    """
+    mode: str = "relaxed"
+    _auto_detected: bool = True
+
+
 @dataclass(frozen=True)
 class Config:
     repo_root: Path
@@ -248,6 +287,8 @@ class Config:
     prepare_context_patterns: tuple[str, ...]
     live_reindex: LiveReindexConfig = field(default_factory=LiveReindexConfig)
     induce: InduceConfig = field(default_factory=InduceConfig)
+    daemon: DaemonConfig = field(default_factory=DaemonConfig)
+    scope: ScopeConfig = field(default_factory=ScopeConfig)
     # Per ADR `2026-05-08-daecore-memory-write-policy.md` Decision 6 the
     # generated-memory store moves from `<repo_root>/.daecore/memory/` to a
     # user-home location so memories are portable across workspaces. None
@@ -655,6 +696,53 @@ def load_config(
     return _build_config(data, found_path, explicit_root)
 
 
+def count_distinct_scopes(records_path: Path) -> int:
+    """Count distinct non-empty scope values in *records_path*.
+
+    Returns 0 when the file is absent or unreadable.  Used by scope
+    auto-detect to decide between ``relaxed`` (0 or 1 scope) and
+    ``strict`` (≥2 scopes) defaults.
+    """
+    if not records_path.exists():
+        return 0
+    scopes: set[str] = set()
+    try:
+        for line in records_path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            scope_val = obj.get("scope") or ""
+            if scope_val:
+                scopes.add(scope_val)
+    except OSError:
+        return 0
+    return len(scopes)
+
+
+def auto_detect_scope_mode(records_path: Path) -> str:
+    """Return ``"strict"`` when ≥2 distinct scopes are in the store, else ``"relaxed"``."""
+    return "strict" if count_distinct_scopes(records_path) >= 2 else "relaxed"
+
+
+def _build_scope_config(raw: dict, records_path: Path) -> ScopeConfig:
+    """Parse ``[scope]`` TOML section; apply auto-detect when no explicit mode."""
+    explicit_mode = raw.get("mode")
+    if explicit_mode is not None:
+        explicit_mode = str(explicit_mode)
+        if explicit_mode not in VALID_SCOPE_MODES:
+            raise ConfigError(
+                f"scope.mode must be one of {sorted(VALID_SCOPE_MODES)} "
+                f"(got {explicit_mode!r})"
+            )
+        return ScopeConfig(mode=explicit_mode, _auto_detected=False)
+    detected = auto_detect_scope_mode(records_path)
+    return ScopeConfig(mode=detected, _auto_detected=True)
+
+
 def _build_config(
     data: dict,
     config_path: Path | None,
@@ -796,6 +884,21 @@ def _build_config(
         else Path.home() / '.daecore' / 'memory'
     )
 
+    daemon_section = data.get("daemon") or {}
+    raw_daemon_timeout = daemon_section.get("idle_timeout_sec")
+    daemon_cfg = DaemonConfig(
+        idle_timeout_sec=int(raw_daemon_timeout) if raw_daemon_timeout is not None else None,
+    )
+
+    # Scope default: env > toml > auto-detect from records file.
+    memory_home_env_scope = os.environ.get('DAECORE_MEMORY_HOME')
+    _records_path_for_scope = (
+        Path(memory_home_env_scope).expanduser() / 'records.jsonl'
+        if memory_home_env_scope
+        else Path.home() / '.daecore' / 'memory' / 'records.jsonl'
+    )
+    scope_cfg = _build_scope_config(data.get("scope") or {}, _records_path_for_scope)
+
     return Config(
         repo_root=repo_root,
         config_path=config_path,
@@ -808,5 +911,7 @@ def _build_config(
         prepare_context_patterns=prepare_context_patterns,
         live_reindex=live_reindex,
         induce=induce_cfg,
+        daemon=daemon_cfg,
+        scope=scope_cfg,
         memory_root=memory_root,
     )

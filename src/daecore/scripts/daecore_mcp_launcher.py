@@ -295,10 +295,21 @@ def _daemon_alive_and_trusted(host: str, port: int, *, explicit_url: bool) -> bo
 
 
 def _wait_for_daemon(host: str, port: int, timeout_sec: float) -> bool:
-    """Poll the TCP bind every 250ms until alive or timeout."""
+    """Poll TCP bind and pidfile every 250ms until both are alive or timeout.
+
+    Pidfile presence is checked after TCP is alive because the daemon
+    writes the pidfile in a thread that polls the port — TCP binds first,
+    pidfile appears within a few hundred milliseconds. Waiting for both
+    ensures `_daemon_alive_and_trusted` succeeds immediately after this
+    function returns without a race.
+    """
     deadline = time.monotonic() + timeout_sec
+    tcp_seen = False
     while time.monotonic() < deadline:
-        if _tcp_alive(host, port, timeout=1.0):
+        if not tcp_seen:
+            if _tcp_alive(host, port, timeout=1.0):
+                tcp_seen = True
+        if tcp_seen and _pidfile_path().exists():
             return True
         time.sleep(0.25)
     return False
@@ -437,9 +448,9 @@ async def _run_proxy(url: str) -> None:
 def _route_and_run() -> None:
     """Dispatch by `DAECORE_DAEMON_MODE`. The single decision point.
 
-    Falls back to in-process stdio whenever the daemon path can't be
-    completed cleanly — better to degrade slow-but-working than fail
-    a session over an auto-start hiccup.
+    auto (default) — probe for a running daemon; spawn one if absent; proxy.
+    off            — run in-process over stdio (operator's explicit choice).
+    force          — proxy to daemon; fail hard if not reachable.
     """
     mode = os.environ.get("DAECORE_DAEMON_MODE", "auto").lower()
     if mode == "off":
@@ -450,7 +461,7 @@ def _route_and_run() -> None:
 
     if _tcp_alive(host, port):
         if explicit_url or _pidfile_claims_daemon(host, port):
-            _proxy_or_fallback(url)
+            _run_proxy_hard(url)
             return
         if mode == "force":
             print(
@@ -461,16 +472,14 @@ def _route_and_run() -> None:
             sys.exit(2)
         print(
             f"daecore launcher: daemon at {host}:{port} is alive but does not "
-            f"match the current launcher environment; falling back to in-process stdio.",
+            f"match the current launcher environment; exiting.",
             file=sys.stderr,
         )
-        _run_in_process_stdio()
-        return
+        sys.exit(2)
 
     if mode == "force":
         print(
-            f"daecore launcher: DAECORE_DAEMON_MODE=force but no daemon at {host}:{port}; "
-            f"refusing to fall back to in-process stdio.",
+            f"daecore launcher: DAECORE_DAEMON_MODE=force but no daemon at {host}:{port}.",
             file=sys.stderr,
         )
         sys.exit(2)
@@ -478,11 +487,10 @@ def _route_and_run() -> None:
     lock_fd = _acquire_spawn_lock(timeout_sec=5.0)
     if lock_fd is None:
         print(
-            "daecore launcher: spawn lock unavailable; falling back to in-process stdio.",
+            "daecore launcher: spawn lock unavailable; cannot start daemon.",
             file=sys.stderr,
         )
-        _run_in_process_stdio()
-        return
+        sys.exit(2)
     try:
         if not _tcp_alive(host, port):
             _spawn_daemon_detached(host, port)
@@ -490,51 +498,47 @@ def _route_and_run() -> None:
             if not _wait_for_daemon(host, port, timeout_sec=timeout):
                 print(
                     f"daecore launcher: daemon failed to bind {host}:{port} within "
-                    f"{timeout:.0f}s — falling back to in-process stdio.",
+                    f"{timeout:.0f}s.",
                     file=sys.stderr,
                 )
-                _run_in_process_stdio()
-                return
+                sys.exit(2)
             if not _daemon_alive_and_trusted(host, port, explicit_url=explicit_url):
                 print(
                     f"daecore launcher: daemon bound {host}:{port} but ownership "
-                    f"verification failed; falling back to in-process stdio.",
+                    f"verification failed.",
                     file=sys.stderr,
                 )
-                _run_in_process_stdio()
-                return
+                sys.exit(2)
     finally:
         if lock_fd is not None:
             _release_spawn_lock(lock_fd)
 
-    _proxy_or_fallback(url)
+    _run_proxy_hard(url)
 
 
-def _proxy_or_fallback(url: str) -> None:
-    """Run the stdio↔HTTP proxy; fall back to in-process on import / runtime fault.
+def _run_proxy_hard(url: str) -> None:
+    """Run the stdio↔HTTP proxy; exit with code 2 on import or runtime fault.
 
-    ImportError typically means a stale `mcp` install — fall back so
-    a package skew doesn't kill the session.
+    Hard errors replace silent in-process fallback so orphaned in-process
+    daecore instances cannot accumulate when the proxy path is unavailable.
     """
     try:
         import anyio
     except ImportError:
         print(
-            "daecore launcher: `anyio` unavailable; falling back to in-process stdio.",
+            "daecore launcher: `anyio` unavailable; cannot run proxy.",
             file=sys.stderr,
         )
-        _run_in_process_stdio()
-        return
+        sys.exit(2)
 
     try:
         anyio.run(_run_proxy, url)
     except Exception as exc:  # noqa: BLE001
         print(
-            f"daecore launcher: proxy to {url} failed ({exc.__class__.__name__}: {exc}); "
-            f"falling back to in-process stdio.",
+            f"daecore launcher: proxy to {url} failed ({exc.__class__.__name__}: {exc}).",
             file=sys.stderr,
         )
-        _run_in_process_stdio()
+        sys.exit(2)
 
 
 def main() -> None:

@@ -1,0 +1,81 @@
+"""Item 7 — FIFO log rotation helper."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / 'src'
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from daecore.observability.rotate import append_with_rotation  # noqa: E402
+
+
+class RotateOnSizeTests:
+    def test_rotate_on_size_creates_roll_file(self, tmp_path):
+        log = tmp_path / 'events.jsonl'
+        # Fill file so next write crosses threshold.
+        log.write_text('x' * 10, encoding='utf-8')
+        append_with_rotation(log, 'newline\n', max_bytes=10, max_rolls=3)
+        roll = log.with_suffix(log.suffix + '.1')
+        assert roll.exists(), '.1 roll must exist after rotation'
+        assert log.read_text(encoding='utf-8') == 'newline\n'
+
+    def test_no_rotation_when_below_threshold(self, tmp_path):
+        log = tmp_path / 'events.jsonl'
+        log.write_text('tiny\n', encoding='utf-8')
+        append_with_rotation(log, 'more\n', max_bytes=1024, max_rolls=3)
+        assert not log.with_suffix(log.suffix + '.1').exists()
+        assert log.read_text(encoding='utf-8') == 'tiny\nmore\n'
+
+
+class FifoOrderTests:
+    def test_fifo_roll_order_newest_is_one(self, tmp_path):
+        log = tmp_path / 'events.jsonl'
+        # Three successive rotations with DISTINCT pre-rotation content
+        # per generation, so .1/.2/.3 carry generation tags.
+        for i in range(3):
+            log.write_text(f'gen-{i}\ngen-{i}\n', encoding='utf-8')
+            append_with_rotation(log, f'new-{i}\n', max_bytes=5, max_rolls=3)
+
+        roll1 = log.with_suffix(log.suffix + '.1')
+        roll2 = log.with_suffix(log.suffix + '.2')
+        roll3 = log.with_suffix(log.suffix + '.3')
+        assert roll1.exists() and roll2.exists() and roll3.exists()
+        content1 = roll1.read_text(encoding='utf-8')
+        content2 = roll2.read_text(encoding='utf-8')
+        content3 = roll3.read_text(encoding='utf-8')
+        # FIFO: .1 = newest rotated (gen-2 was live just before final rotation),
+        # .2 = previous (gen-1), .3 = oldest (gen-0).
+        assert 'gen-2' in content1, f'.1 must hold newest gen: {content1!r}'
+        assert 'gen-1' in content2, f'.2 must hold previous gen: {content2!r}'
+        assert 'gen-0' in content3, f'.3 must hold oldest gen: {content3!r}'
+
+    def test_oldest_roll_dropped_at_max_rolls(self, tmp_path):
+        log = tmp_path / 'events.jsonl'
+        max_rolls = 2
+        # Fill and rotate enough times to push past max_rolls.
+        for i in range(max_rolls + 2):
+            log.write_text(f'data-{i}\n' * 3, encoding='utf-8')
+            append_with_rotation(log, f'line-{i}\n', max_bytes=5, max_rolls=max_rolls)
+
+        oldest = log.with_suffix(log.suffix + f'.{max_rolls + 1}')
+        assert not oldest.exists(), f'.{max_rolls + 1} must not exist (oldest dropped by FIFO)'
+
+
+class AppendAfterRotateTests:
+    def test_new_line_survives_rotation(self, tmp_path):
+        log = tmp_path / 'events.jsonl'
+        log.write_text('A' * 20, encoding='utf-8')
+        sentinel = '{"id":42}\n'
+        append_with_rotation(log, sentinel, max_bytes=10, max_rolls=3)
+        assert log.read_text(encoding='utf-8') == sentinel
+
+    def test_append_to_fresh_file_no_rotation(self, tmp_path):
+        log = tmp_path / 'fresh.jsonl'
+        append_with_rotation(log, 'first\n', max_bytes=1024, max_rolls=3)
+        assert log.read_text(encoding='utf-8') == 'first\n'
+        assert not log.with_suffix(log.suffix + '.1').exists()

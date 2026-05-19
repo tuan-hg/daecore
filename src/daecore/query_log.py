@@ -63,6 +63,8 @@ import tempfile
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+
+from daecore.observability.rotate import append_with_rotation as _rotate_append
 from typing import Any
 
 # 30 days; matches UI_DESIGN.md §5.5 retention contract.
@@ -163,12 +165,9 @@ def append_recall(
             agent_runtime=agent_runtime,
             agent_session=agent_session,
         )
-        # Append with newline. Open as text so encoding is consistent
-        # across OSes; line-buffered so concurrent agents don't corrupt
-        # each other's writes within the kernel buffer.
-        with open(path, 'a', encoding='utf-8') as f:
-            f.write(json.dumps(entry, ensure_ascii=False, separators=(',', ':')))
-            f.write('\n')
+        # Append with newline; rotation guards against unbounded growth.
+        line = json.dumps(entry, ensure_ascii=False, separators=(',', ':')) + '\n'
+        _rotate_append(path, line)
         _maybe_append_eval_candidate(entry)
         return entry['id']
     except OSError as e:
@@ -271,9 +270,8 @@ def _maybe_append_eval_candidate(entry: dict[str, Any]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         if _update_existing_eval_candidate(path, candidate):
             return
-        with path.open('a', encoding='utf-8') as f:
-            f.write(json.dumps(candidate, ensure_ascii=False, separators=(',', ':')))
-            f.write('\n')
+        line = json.dumps(candidate, ensure_ascii=False, separators=(',', ':')) + '\n'
+        _rotate_append(path, line)
     except OSError as e:
         print(
             f'daecore eval candidates: append failed ({type(e).__name__}: {e})',

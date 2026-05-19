@@ -24,6 +24,7 @@ SENTINEL_RE = re.compile(r'^\s*#\s*_daecore_owned:\s*(?P<sentinel>[A-Za-z0-9_.@-
 TEMPLATE_MARKER_RE = re.compile(
     r'^\s*#\s*daecore-setup-template:\s*(?P<body>.+?)\s*$'
 )
+TABLE_HEADER_RE = re.compile(r'^\s*\[(?!\[)(?P<table>[^\]]+)\]\s*(?:#.*)?$')
 
 
 @dataclass(frozen=True)
@@ -254,9 +255,10 @@ def _scan_sentinel_blocks(text: str) -> list[SentinelBlock]:
 
     Boundary rule: a block starts at its `_daecore_owned:` line and ends
     at the first blank line that follows, OR at the next `_daecore_owned:`
-    line (back-to-back blocks with no separator), OR at EOF. This
-    matches the template shape — one sentinel comment per table, with
-    a blank line between tables.
+    line (back-to-back blocks with no separator), OR at the next table
+    header after this block's own table header, OR at EOF. This matches
+    the template shape — one sentinel comment per table — while also
+    tolerating configs where a following user table lacks a blank separator.
     """
     lines = text.splitlines(keepends=True)
     blocks: list[SentinelBlock] = []
@@ -269,12 +271,17 @@ def _scan_sentinel_blocks(text: str) -> list[SentinelBlock]:
         sentinel = match.group('sentinel')
         start = i
         j = i + 1
+        seen_table_header = False
         while j < len(lines):
             stripped = lines[j].strip()
             if not stripped:
                 break  # blank line ends the block
             if SENTINEL_RE.match(lines[j].rstrip('\n')):
                 break  # next sentinel
+            if TABLE_HEADER_RE.match(lines[j].rstrip('\n')):
+                if seen_table_header:
+                    break  # next non-sentinel table
+                seen_table_header = True
             j += 1
         block_text = ''.join(lines[start:j])
         if not block_text.endswith('\n'):
@@ -325,6 +332,8 @@ def _splice_blocks(
             end += 1
         del lines[marker_idx:end]
 
+    lines = _replace_legacy_table_collisions(lines, template_blocks)
+
     # Re-scan blocks after marker deletion (indices shift).
     existing_after_marker = _scan_sentinel_blocks(''.join(lines))
     existing_index_after = {b.sentinel: b for b in existing_after_marker}
@@ -370,6 +379,73 @@ def _splice_blocks(
         final_index[b.sentinel].text for b in template_blocks if b.sentinel in final_index
     )
     return final, owned_text
+
+
+def _replace_legacy_table_collisions(
+    lines: list[str],
+    template_blocks: list[SentinelBlock],
+) -> list[str]:
+    """Upgrade pre-sentinel Daecore TOML tables in place.
+
+    Old setup builds and hand-written examples created
+    `[mcp_servers.daecore]` without an ownership comment. Appending the
+    modern sentinel block would produce duplicate TOML tables, so exact
+    table-name collisions are replaced before the normal sentinel splice
+    runs. Unrelated user tables remain untouched.
+    """
+    template_by_table: dict[str, SentinelBlock] = {}
+    for block in template_blocks:
+        table = _first_table_name(block.text)
+        if table is not None:
+            template_by_table[table] = block
+    if not template_by_table:
+        return lines
+
+    text = ''.join(lines)
+    owned_ranges = [
+        range(block.start_line, block.end_line)
+        for block in _scan_sentinel_blocks(text)
+    ]
+    replacements: list[tuple[int, int, SentinelBlock]] = []
+    for idx, raw in enumerate(lines):
+        table = _table_name_from_line(raw)
+        if table is None or table not in template_by_table:
+            continue
+        if any(idx in owned_range for owned_range in owned_ranges):
+            continue
+        replacements.append((idx, _table_end(lines, idx + 1), template_by_table[table]))
+
+    if not replacements:
+        return lines
+
+    updated = list(lines)
+    for start, end, block in sorted(replacements, key=lambda item: item[0], reverse=True):
+        updated[start:end] = block.text.splitlines(keepends=True)
+    return updated
+
+
+def _first_table_name(text: str) -> str | None:
+    for line in text.splitlines():
+        table = _table_name_from_line(line)
+        if table is not None:
+            return table
+    return None
+
+
+def _table_name_from_line(line: str) -> str | None:
+    match = TABLE_HEADER_RE.match(line.rstrip('\n'))
+    if not match:
+        return None
+    return match.group('table').strip()
+
+
+def _table_end(lines: list[str], start: int) -> int:
+    idx = start
+    while idx < len(lines):
+        if TABLE_HEADER_RE.match(lines[idx].rstrip('\n')):
+            break
+        idx += 1
+    return idx
 
 
 def _find_template_marker_line(lines: list[str]) -> int | None:

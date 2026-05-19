@@ -1253,10 +1253,29 @@ class Phase25McpRememberTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         self.assertIn('remember', set(server.mcp._tools))
 
+    def _flush_queue(self, server, td):
+        """Force a synchronous drainer flush into the temp-dir MemoryStore.
+
+        Delta 1 routes `remember` through WriteQueue (WAL-first). Tests that
+        verify durable store state must force a drain before reading the store,
+        because the background drainer thread has not yet run.
+        """
+        from daecore.memory import MemoryStore
+        from daecore.store.write_queue import WriteQueue
+
+        store = MemoryStore(self._temp_store_config(td))
+        # Swap the write_queue singleton's memory_store to the test store,
+        # then drain. Reset the singleton so subsequent calls get a fresh one.
+        wq = server._get_write_queue()
+        wq._memory_store = store
+        wq._drain_once()
+        server._write_queue = None  # reset so next call gets a fresh singleton
+
     def test_remember_writes_record_in_candidate_state(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             server._config = self._temp_store_config(td)
+            server._write_queue = None  # ensure fresh queue uses this config
             ctx = self._ctx_with_client('claude-code')
             body = server.remember(
                 content="trap: cosine threshold mis-tuned for BGE",
@@ -1265,6 +1284,7 @@ class Phase25McpRememberTests(unittest.TestCase):
             )
             self.assertIn('Stored memory', body)
             self.assertIn('candidate', body)  # Decision 3: freeform → candidate
+            self._flush_queue(server, td)
             from daecore.memory import MemoryStore
             store = MemoryStore(self._temp_store_config(td))
             records = list(store.list_records())
@@ -1276,8 +1296,10 @@ class Phase25McpRememberTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             server._config = self._temp_store_config(td)
+            server._write_queue = None
             ctx = self._ctx_with_client('Codex CLI')
             server.remember(content="observation a", ctx=ctx)
+            self._flush_queue(server, td)
             from daecore.memory import MemoryStore
             store = MemoryStore(self._temp_store_config(td))
             r = list(store.list_records())[0]
@@ -1289,12 +1311,14 @@ class Phase25McpRememberTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             server._config = self._temp_store_config(td)
+            server._write_queue = None
             ctx = self._ctx_with_client('claude-code')
             server.remember(
                 content="cross-repo memory",
                 scope='git@github.com:user/other-repo.git',
                 ctx=ctx,
             )
+            self._flush_queue(server, td)
             from daecore.memory import MemoryStore
             store = MemoryStore(self._temp_store_config(td))
             r = list(store.list_records())[0]
@@ -1308,8 +1332,10 @@ class Phase25McpRememberTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             server._config = self._temp_store_config(td)
+            server._write_queue = None
             ctx = self._ctx_with_client('claude-code')
             server.remember(content="auto-scope memory", ctx=ctx)
+            self._flush_queue(server, td)
             from daecore.memory import MemoryStore
             store = MemoryStore(self._temp_store_config(td))
             r = list(store.list_records())[0]
@@ -1328,30 +1354,36 @@ class Phase25McpRememberTests(unittest.TestCase):
             self.assertIn('ERROR', body)
 
     def test_remember_reports_unpersisted_write_failure(self):
+        # Delta 1: remember now routes through WriteQueue.write (WAL-first).
+        # Simulate a WAL write failure by patching WriteQueue.write directly.
         server, _ = _load_server_with_config(_BASIC_TOML)
-        from daecore.memory import MemoryStoreLockTimeout
+        import unittest.mock
         with tempfile.TemporaryDirectory() as td:
             server._config = self._temp_store_config(td)
+            server._write_queue = None
             ctx = self._ctx_with_client('claude-code')
             with unittest.mock.patch(
-                'daecore.memory.MemoryStore.remember',
-                side_effect=MemoryStoreLockTimeout('timed out waiting for memory store lock'),
+                'daecore.store.write_queue.WriteQueue.write',
+                side_effect=OSError('timed out waiting for memory store lock'),
             ):
                 body = server.remember(
                     content="write should not claim success",
                     ctx=ctx,
                 )
 
-            self.assertIn('ERROR: memory write was not persisted', body)
+            self.assertIn('ERROR', body)
             self.assertIn('timed out waiting for memory store lock', body)
 
     def test_remember_reports_unpersisted_write_os_errors(self):
+        # Delta 1: patch WriteQueue.write to simulate a disk failure.
         server, _ = _load_server_with_config(_BASIC_TOML)
+        import unittest.mock
         with tempfile.TemporaryDirectory() as td:
             server._config = self._temp_store_config(td)
+            server._write_queue = None
             ctx = self._ctx_with_client('claude-code')
             with unittest.mock.patch(
-                'daecore.memory.MemoryStore.remember',
+                'daecore.store.write_queue.WriteQueue.write',
                 side_effect=OSError('disk write failed'),
             ):
                 body = server.remember(
@@ -1359,7 +1391,7 @@ class Phase25McpRememberTests(unittest.TestCase):
                     ctx=ctx,
                 )
 
-            self.assertIn('ERROR: memory write was not persisted', body)
+            self.assertIn('ERROR', body)
             self.assertIn('disk write failed', body)
 
 

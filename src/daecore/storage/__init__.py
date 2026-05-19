@@ -190,6 +190,14 @@ def open_db(db_path: str | Path) -> sqlite3.Connection:
     conn.enable_load_extension(True)
     sqlite_vec.load(conn)
     conn.enable_load_extension(False)
+    # WAL mode persists at the database level; idempotent on re-open.
+    # synchronous=NORMAL and wal_autocheckpoint are connection-scoped; safe to
+    # set every open. Together these cut fsync stalls without sacrificing
+    # crash-consistency: WAL+NORMAL guarantees durability after the next
+    # checkpoint even if the process is killed mid-write.
+    conn.execute('PRAGMA journal_mode=WAL')
+    conn.execute('PRAGMA synchronous=NORMAL')
+    conn.execute('PRAGMA wal_autocheckpoint=1000')
     return conn
 
 

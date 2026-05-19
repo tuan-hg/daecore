@@ -960,6 +960,52 @@ def cmd_init(args):
     return 0
 
 
+def _resolve_idle_timeout(argparse_default: int) -> int:
+    """Resolve idle-timeout with env > daecore.toml [daemon] > argparse default.
+
+    Precedence (highest to lowest):
+      1. DAECORE_IDLE_TIMEOUT_SEC environment variable
+      2. [daemon].idle_timeout_sec in daecore.toml
+      3. argparse default (28800 = 8h)
+    Value 0 disables idle shutdown regardless of source.
+    """
+    import os as _os
+    env_val = _os.environ.get('DAECORE_IDLE_TIMEOUT_SEC')
+    if env_val is not None:
+        try:
+            return int(env_val)
+        except ValueError:
+            print(
+                f"WARN: DAECORE_IDLE_TIMEOUT_SEC={env_val!r} is not an integer; "
+                f"falling back to daecore.toml / argparse default.",
+                file=sys.stderr,
+            )
+    try:
+        cfg = _load_config(None)
+        if cfg.daemon.idle_timeout_sec is not None:
+            return cfg.daemon.idle_timeout_sec
+    except Exception:
+        pass
+    return argparse_default
+
+
+def _preflight_embed_warmup() -> None:
+    """Fire a synthetic embed call to amortize ONNX InferenceSession init.
+
+    Deferred import of daecore.server keeps this helper patchable from
+    tests without forcing server module-level code to run at import time.
+    Best-effort: any exception logs a single warning and returns.
+    """
+    try:
+        from daecore.server import _embed as _server_embed
+        _server_embed("warmup")
+    except Exception as exc:
+        print(
+            f"daecore daemon: pre-flight embedder warmup skipped ({exc})",
+            file=sys.stderr,
+        )
+
+
 def cmd_serve(args):
     """`daecore serve` — run the MCP server as a singleton HTTP daemon.
 
@@ -983,7 +1029,15 @@ def cmd_serve(args):
 
     host = args.host
     port = args.port
-    idle_timeout = args.idle_timeout_sec
+    idle_timeout = _resolve_idle_timeout(args.idle_timeout_sec)
+
+    pidfile = Path(args.pidfile).expanduser() if args.pidfile else _default_pidfile_path()
+
+    # Singleton guard — must run before the bind probe so that a pre-existing
+    # daemon owning the port produces a clean exit rather than an OSError.
+    rc = _check_singleton(host, port, pidfile)
+    if rc is not None:
+        return rc
 
     if host not in ('127.0.0.1', 'localhost', '::1'):
         if not getattr(args, 'allow_remote', False):
@@ -1017,11 +1071,43 @@ def cmd_serve(args):
     finally:
         probe.close()
 
-    # Pidfile records enough for the launcher to probe + verify before
-    # spawning. JSON shape stays additive — old launchers that read
-    # {pid, host, port} only ignore newer fields.
-    pidfile = Path(args.pidfile).expanduser() if args.pidfile else _default_pidfile_path()
-    pidfile.parent.mkdir(parents=True, exist_ok=True)
+    print(
+        f"daecore daemon: pid={_os.getpid()} bind=http://{host}:{port}/mcp "
+        f"idle_timeout={idle_timeout}s pidfile={pidfile}",
+        file=sys.stderr,
+    )
+
+    # Embedder warmup runs on a background thread so it cannot block the
+    # bind-and-pidfile readiness path. The launcher's TCP+pidfile probe
+    # has a fixed budget; a cold ONNX model load (especially first-run
+    # download) can exceed it and would otherwise fail auto-start hard.
+    # First real recall may briefly wait on the model lock if warmup
+    # hasn't finished — acceptable; orphan-proc accumulation from a
+    # failed launcher is the worse outcome.
+    import threading as _warmup_threading
+    _warmup_threading.Thread(
+        target=_preflight_embed_warmup,
+        name='daecore-warmup',
+        daemon=True,
+    ).start()
+
+    # Idle-shutdown watcher — wakes every 60s, calls `os._exit(0)` when
+    # `(now - last_request_at) > idle_timeout` AND no in-flight requests.
+    # The server module exposes `_last_request_at` + `_active_request_count`
+    # for this purpose (added in the same commit as `run_http`).
+    if idle_timeout > 0:
+        _start_idle_watcher(idle_timeout, pidfile)
+
+    # Heartbeat thread — writes wall-clock timestamp every 60s so downstream
+    # tooling can compute offline duration without querying the daemon.
+    last_seen_path = _default_last_seen_path()
+    last_seen_path.parent.mkdir(parents=True, exist_ok=True)
+    _start_heartbeat(last_seen_path)
+
+    # Pidfile is written inside a startup thread that polls until the port is
+    # actually bound. This ensures the launcher never reads a pidfile pointing
+    # at a daemon that hasn't finished booting — the ownership check in
+    # `_daemon_alive_and_trusted` only succeeds after the port is live.
     pidfile_data = {
         'pid': _os.getpid(),
         'host': host,
@@ -1032,27 +1118,33 @@ def cmd_serve(args):
         'python_executable': sys.executable,
         'config': _os.environ.get('DAECORE_CONFIG'),
     }
-    try:
-        # Write-then-rename for atomicity — a launcher that reads the
-        # pidfile mid-write must never see a partial JSON document.
-        tmp = pidfile.with_suffix('.tmp')
-        tmp.write_text(_json.dumps(pidfile_data, indent=2))
-        tmp.replace(pidfile)
-    except OSError as e:
-        print(f"WARN: cannot write pidfile {pidfile}: {e}", file=sys.stderr)
 
-    print(
-        f"daecore daemon: pid={_os.getpid()} bind=http://{host}:{port}/mcp "
-        f"idle_timeout={idle_timeout}s pidfile={pidfile}",
-        file=sys.stderr,
-    )
+    def _write_pidfile_after_bind():
+        import time as _t
+        import socket as _sock
+        deadline = _t.monotonic() + 30.0
+        while _t.monotonic() < deadline:
+            try:
+                with _sock.create_connection((host, port), timeout=1.0):
+                    break
+            except OSError:
+                _t.sleep(0.1)
+        pidfile.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            # Write-then-rename for atomicity — a launcher reading the
+            # pidfile mid-write must never see a partial JSON document.
+            tmp = pidfile.with_suffix('.tmp')
+            tmp.write_text(_json.dumps(pidfile_data, indent=2))
+            tmp.replace(pidfile)
+        except OSError as e:
+            print(f"WARN: cannot write pidfile {pidfile}: {e}", file=sys.stderr)
 
-    # Idle-shutdown watcher — wakes every 60s, calls `os._exit(0)` when
-    # `(now - last_request_at) > idle_timeout` AND no in-flight requests.
-    # The server module exposes `_last_request_at` + `_active_request_count`
-    # for this purpose (added in the same commit as `run_http`).
-    if idle_timeout > 0:
-        _start_idle_watcher(idle_timeout, pidfile)
+    import threading as _threading
+    _threading.Thread(
+        target=_write_pidfile_after_bind,
+        name='daecore-pidfile-writer',
+        daemon=True,
+    ).start()
 
     try:
         from daecore.server import run_http
@@ -1075,6 +1167,151 @@ def _default_pidfile_path():
     if home:
         return Path(home).expanduser() / 'daemon.pid'
     return Path.home() / '.daecore' / 'daemon.pid'
+
+
+def _default_last_seen_path():
+    """Heartbeat file: $DAECORE_HOME/daemon.last_seen or ~/.daecore/daemon.last_seen."""
+    import os as _os
+    home = _os.environ.get('DAECORE_HOME')
+    if home:
+        return Path(home).expanduser() / 'daemon.last_seen'
+    return Path.home() / '.daecore' / 'daemon.last_seen'
+
+
+def _check_singleton(host: str, port: int, pidfile: Path) -> 'int | None':
+    """Check whether a daemon is already running on host:port.
+
+    Reads the pidfile and validates the running daemon's ownership.
+    Returns an exit code to short-circuit `cmd_serve`, or None to continue.
+
+    Exit codes:
+      0 — daemon already running with matching interpreter + config; nothing to do.
+      2 — pidfile claims a different interpreter or config; manual intervention needed.
+      None — no valid daemon found; proceed with clean start.
+    """
+    import json as _json
+    import os as _os
+    import socket as _socket
+
+    try:
+        data = _json.loads(pidfile.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None  # absent or corrupt — clean start
+
+    try:
+        pid = int(data['pid'])
+        claimed_host = str(data['host'])
+        claimed_port = int(data['port'])
+    except (KeyError, TypeError, ValueError):
+        return None  # unreadable shape — treat as stale
+
+    # Check process liveness
+    alive = False
+    if pid > 0:
+        if _os.name == 'nt':
+            import ctypes as _ctypes
+            handle = _ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
+            if handle:
+                _ctypes.windll.kernel32.CloseHandle(handle)
+                alive = True
+        else:
+            try:
+                _os.kill(pid, 0)
+                alive = True
+            except OSError:
+                pass
+
+    if not alive:
+        return None  # stale pidfile — clean start
+
+    # Check interpreter match
+    claimed_python = data.get('python_executable')
+    if claimed_python:
+        try:
+            same_env = Path(claimed_python).expanduser().resolve() == Path(sys.executable).expanduser().resolve()
+            if not same_env and _os.name == 'nt':
+                # pythonw.exe vs python.exe in same dir counts as same env
+                cp = Path(claimed_python).expanduser()
+                lp = Path(sys.executable).expanduser()
+                python_bins = {'python.exe', 'pythonw.exe'}
+                if cp.name.lower() in python_bins and lp.name.lower() in python_bins:
+                    try:
+                        same_env = cp.resolve().parent == lp.resolve().parent
+                    except OSError:
+                        same_env = cp.parent == lp.parent
+        except OSError:
+            same_env = False
+    else:
+        same_env = True  # no executable recorded — treat as match
+
+    # Check config match
+    claimed_config = data.get('config')
+    expected_config = _os.environ.get('DAECORE_CONFIG')
+    if expected_config and claimed_config:
+        try:
+            config_match = (
+                Path(claimed_config).expanduser().resolve()
+                == Path(expected_config).expanduser().resolve()
+            )
+        except OSError:
+            config_match = str(claimed_config) == str(expected_config)
+    else:
+        config_match = True  # one or both absent — no conflict to declare
+
+    if not same_env or not config_match:
+        print(
+            f"daecore daemon: pidfile claims a different interpreter / config — "
+            f"refusing to start; manually clear {pidfile} to override.",
+            file=sys.stderr,
+        )
+        return 2
+
+    # Check TCP liveness — is the daemon actually serving?
+    tcp_alive = False
+    try:
+        with _socket.create_connection((claimed_host, claimed_port), timeout=2.0):
+            tcp_alive = True
+    except OSError:
+        pass
+
+    if tcp_alive and claimed_host == host and claimed_port == port:
+        print(
+            f"daecore daemon: already running at {claimed_host}:{claimed_port} "
+            f"(pid {pid}) — exiting.",
+        )
+        return 0
+
+    # Pidfile present but TCP dead — stale; proceed
+    return None
+
+
+def _start_heartbeat(last_seen_path: Path, cadence_sec: int = 60, stop_event=None) -> None:
+    """Spawn a daemon thread that writes wall-clock time to last_seen_path every cadence_sec.
+
+    The file contains a single float (seconds since epoch) written atomically
+    via rename. Downstream tooling computes offline duration as
+    `time.time() - float(last_seen_path.read_text())`.
+    """
+    import threading as _threading
+    import time as _time
+
+    def _beat():
+        while True:
+            if stop_event is not None and stop_event.is_set():
+                break
+            try:
+                tmp = last_seen_path.with_suffix('.tmp')
+                tmp.write_text(str(_time.time()), encoding='utf-8')
+                tmp.replace(last_seen_path)
+            except OSError:
+                pass
+            for _ in range(cadence_sec * 10):
+                if stop_event is not None and stop_event.is_set():
+                    return
+                _time.sleep(0.1)
+
+    t = _threading.Thread(target=_beat, name='daecore-heartbeat', daemon=True)
+    t.start()
 
 
 def _daecore_version():
@@ -2150,6 +2387,201 @@ def _doctor_check_setup_schema_version(config) -> tuple[str, str, str]:
     )
 
 
+def _doctor_event_log_errors(n_lines: int = 500) -> list[dict]:
+    """Return error-level records from the three Daecore event logs.
+
+    Returns the union of ``mcp_events.jsonl``, ``daemon_events.jsonl``,
+    and ``reindex_events.jsonl`` filtered to ``level >= "error"``,
+    ordered by file then by position within the tail window.
+    """
+    try:
+        from daecore.observability.event_log import (
+            _DAEMON_EVENTS,
+            _MCP_EVENTS,
+            _REINDEX_EVENTS,
+            _daecore_home,
+            tail_errors,
+        )
+    except ImportError:
+        return []
+    home = _daecore_home()
+    results: list[dict] = []
+    for fname in (_MCP_EVENTS, _DAEMON_EVENTS, _REINDEX_EVENTS):
+        results.extend(tail_errors(home / fname, n_lines))
+    return results
+
+
+def _doctor_check_event_log_errors() -> tuple[str, str, str]:
+    """Item 8 — healthy-silent event log error filter.
+
+    Tails the three Daecore event logs.  When no error-level records
+    exist, returns OK with a minimal message (healthy = silent: no
+    error block printed).  When errors are found, surfaces each with
+    its ``action_hint`` (if present) so the operator knows what to do.
+    """
+    errors = _doctor_event_log_errors()
+    if not errors:
+        return ('event-log-errors', 'OK', 'no errors in event logs')
+    # Render a compact summary.
+    lines = []
+    for rec in errors[:10]:  # cap display at 10 to keep doctor readable
+        kind = rec.get('kind', '?')
+        ts = rec.get('timestamp', '?')
+        hint = rec.get('action_hint', '')
+        msg = f"[{ts}] {kind}"
+        if hint:
+            msg += f" — {hint}"
+        lines.append(msg)
+    total = len(errors)
+    tail = f" (+{total - 10} more)" if total > 10 else ""
+    return (
+        'event-log-errors',
+        'WARN',
+        f"{total} error event(s){tail}: {'; '.join(lines[:3])}",
+    )
+
+
+def _scope_state_path() -> Path:
+    """Path to the scope-mode state file used for first-transition gating."""
+    home = Path(
+        __import__('os').environ.get('DAECORE_HOME', str(Path.home() / '.daecore'))
+    )
+    return home / 'scope_state.json'
+
+
+def _load_scope_state() -> dict:
+    p = _scope_state_path()
+    try:
+        return json.loads(p.read_text(encoding='utf-8'))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _save_scope_state(state: dict) -> None:
+    p = _scope_state_path()
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(state), encoding='utf-8')
+    except OSError:
+        pass
+
+
+def _doctor_check_scope_default(config) -> tuple[str, str, str]:
+    """Surface scope_default_auto_flipped_to_strict on first strict transition only.
+
+    Fires INFO exactly once: when the current mode is strict + auto-detected
+    AND the prior persisted mode was relaxed (or absent). Subsequent runs in
+    steady-state strict return OK without noise.
+    """
+    scope = getattr(config, 'scope', None)
+    if scope is None:
+        return ('scope-default', 'SKIP', 'no scope config')
+    mode = getattr(scope, 'mode', 'relaxed')
+    auto = getattr(scope, '_auto_detected', False)
+
+    state = _load_scope_state()
+    prior_mode = state.get('mode')
+
+    # Persist current mode for next run.
+    _save_scope_state({'mode': mode})
+
+    # Fire INFO only on the first relaxed → strict transition.
+    if mode == 'strict' and auto and prior_mode == 'relaxed':
+        return (
+            'scope-default',
+            'INFO',
+            'scope_default_auto_flipped_to_strict: ≥2 project scopes detected. '
+            'recall_* now filters to current project only. '
+            'Override with [scope] mode = "relaxed" or "all" in daecore.toml.',
+        )
+    return ('scope-default', 'OK', f'scope.mode={mode} (auto_detected={auto})')
+
+
+def _doctor_check_read_audit_rate(n_lines: int = 1000) -> tuple[str, str, str]:
+    """Surface read_audit_rate_anomaly when any per-minute bucket exceeds 100 calls.
+
+    Tails ``mcp_events.jsonl`` and counts ``read_audit`` events per minute over
+    the trailing window.  Any bucket with more than 100 events triggers INFO.
+    """
+    try:
+        from datetime import datetime, timezone
+        from daecore.observability.event_log import _MCP_EVENTS, _daecore_home
+    except ImportError:
+        return ('read-audit-rate', 'SKIP', 'observability module not available')
+
+    path = _daecore_home() / _MCP_EVENTS
+    if not path.exists():
+        return ('read-audit-rate', 'OK', 'no mcp_events.jsonl')
+
+    buckets: dict[str, int] = {}
+    try:
+        lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError as exc:
+        return ('read-audit-rate', 'SKIP', f'could not read mcp_events.jsonl: {exc}')
+
+    for line in lines[-n_lines:]:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if obj.get('kind') != 'read_audit':
+            continue
+        ts_str = obj.get('timestamp', '')
+        try:
+            dt = datetime.fromisoformat(ts_str)
+            minute_key = dt.strftime('%Y-%m-%dT%H:%M')
+        except (ValueError, TypeError):
+            minute_key = 'unknown'
+        buckets[minute_key] = buckets.get(minute_key, 0) + 1
+
+    if not buckets:
+        return ('read-audit-rate', 'OK', 'no read_audit events in tail window')
+
+    max_per_min = max(buckets.values())
+    if max_per_min > 100:
+        return (
+            'read-audit-rate',
+            'INFO',
+            f'read_audit_rate_anomaly: {max_per_min} read_audit calls in one minute '
+            '(threshold=100). Possible agent loop or misconfigured recall.',
+        )
+    return ('read-audit-rate', 'OK', f'max read_audit rate: {max_per_min}/min')
+
+
+def _doctor_check_scanner_flagged() -> tuple[str, str, str]:
+    """Surface count of scanner-flagged records: quarantine tombstones +
+    remembered records with `metadata.scanner_flagged=true`.
+
+    Two independent flag sources: indexer-time auto-detect quarantines
+    (counted via tombstones) and remember-time flags persisted on the
+    durable memory record's metadata. Both indicate injection markers
+    the operator should review.
+    """
+    try:
+        from daecore.security.scanner import get_flagged_count
+    except ImportError:
+        return ('scanner-flagged', 'SKIP', 'scanner not available')
+    quarantine_count = get_flagged_count()
+    try:
+        from daecore.install import _count_flagged_records
+        remembered_count = _count_flagged_records()
+    except Exception:
+        remembered_count = 0
+    total = quarantine_count + remembered_count
+    if total == 0:
+        return ('scanner-flagged', 'OK', 'no quarantine tombstones active')
+    return (
+        'scanner-flagged',
+        'WARN',
+        f'{quarantine_count} quarantine tombstone(s), '
+        f'{remembered_count} flagged remembered record(s). '
+        'Review ~/.daecore/quarantine/ and run `daecore install --check-records`.',
+    )
+
+
 def _doctor_status_summary(checks: list[tuple[str, str, str]]) -> dict[str, int]:
     return {
         'ok': sum(1 for c in checks if c[1] == 'OK'),
@@ -2250,6 +2682,14 @@ def cmd_doctor(args):
         _safe_run_check(_doctor_check_setup_sentinel_orphans, project_root),
         _safe_run_check(_doctor_check_setup_ledger_writer),
         _safe_run_check(_doctor_check_setup_schema_version, config),
+        # Item 8 — event log error surface (healthy = silent)
+        _safe_run_check(_doctor_check_event_log_errors),
+        # Item 9 — scope default signal
+        _safe_run_check(_doctor_check_scope_default, config),
+        # Item 11 — injection scanner flagged records
+        _safe_run_check(_doctor_check_scanner_flagged),
+        # Item 12 — read audit rate anomaly
+        _safe_run_check(_doctor_check_read_audit_rate),
     ]
 
     summary = _doctor_status_summary(checks)
@@ -3365,12 +3805,15 @@ def main():
         help='Bind port (default: 7424; 1024 + 0x1A30 = "daecore" mnemonic).',
     )
     serve_p.add_argument(
-        '--idle-timeout-sec', type=int, default=3600,
+        '--idle-timeout-sec', type=int, default=28800,
         help=(
             'Self-exit after this many seconds with no client requests. '
-            'Set to 0 to disable. Default: 3600s = 1h. The auto-spawn '
+            'Set to 0 to disable. Default: 28800s = 8h. The auto-spawn '
             'launcher re-starts the daemon on the next client call, so '
-            'idle shutdown is invisible to clients.'
+            'idle shutdown is invisible to clients. '
+            'Override precedence (highest to lowest): '
+            'DAECORE_IDLE_TIMEOUT_SEC env > [daemon].idle_timeout_sec '
+            'in daecore.toml > this flag.'
         ),
     )
     serve_p.add_argument(

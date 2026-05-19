@@ -21,6 +21,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore.observability.rotate import append_with_rotation as _rotate_append
+
 # Steps and their default skip flags. Ordering matters — earlier steps
 # create state that later steps consume (init → daecore.toml; warm →
 # embedder cache; setup → host hooks; refresh → index; doctor reads
@@ -89,12 +91,71 @@ def build_parser() -> argparse.ArgumentParser:
         help='Project root (defaults to CWD).',
     )
     p.add_argument('--config', type=Path, help='Path to daecore.toml.')
+    p.add_argument(
+        '--check-records',
+        action='store_true',
+        help=(
+            'Scan ~/.daecore/memory/records.jsonl for flagged records '
+            '(_daecore_scanner_flagged=true). Exits 0 when none found, 1 if any.'
+        ),
+    )
     return p
+
+
+def _count_flagged_records() -> int:
+    """Count records in records.jsonl carrying a scanner-flagged verdict.
+
+    Checks both the top-level `_daecore_scanner_flagged` and the persisted
+    `metadata.scanner_flagged` field. The latter is the canonical durable
+    location after the write-queue drain path persists scanner verdicts;
+    the top-level check preserves compatibility with any records written
+    before the field moved into metadata.
+    """
+    _mem_home = os.environ.get('DAECORE_MEMORY_HOME')
+    records_path = (
+        Path(_mem_home).expanduser() / 'records.jsonl'
+        if _mem_home
+        else Path.home() / '.daecore' / 'memory' / 'records.jsonl'
+    )
+    if not records_path.exists():
+        return 0
+    count = 0
+    try:
+        for line in records_path.read_text(encoding='utf-8').splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+                if obj.get('_daecore_scanner_flagged') is True:
+                    count += 1
+                    continue
+                meta = obj.get('metadata') if isinstance(obj.get('metadata'), dict) else None
+                if meta and meta.get('scanner_flagged') is True:
+                    count += 1
+            except json.JSONDecodeError:
+                pass
+    except OSError:
+        pass
+    return count
+
+
+def cmd_check_records(argv: list[str] | None = None) -> int:
+    """Scan records.jsonl for scanner-flagged entries; exit 1 if any found."""
+    count = _count_flagged_records()
+    if count == 0:
+        print('  check-records: 0 flagged records — OK')
+        return 0
+    print(f'  check-records: {count} flagged record(s) found. '
+          'Review ~/.daecore/quarantine/ and re-run after fixing injection markers.')
+    return 1
 
 
 def main(argv: list[str] | None = None) -> int:
     """CLI entry — parses argv and runs the orchestrator."""
     args = build_parser().parse_args(argv)
+    if args.check_records:
+        return cmd_check_records()
     opts = InstallOptions(
         skip=frozenset(args.skip),
         yes=bool(args.yes),
@@ -117,6 +178,26 @@ def run_install(opts: InstallOptions) -> int:
     """
     _print_banner(opts)
     detected = _detect_and_report_memory_store()
+    # Scope default auto-detect — disclose chosen default + opt-out.
+    try:
+        from daecore.config import auto_detect_scope_mode, count_distinct_scopes
+        from pathlib import Path as _Path
+        import os as _os
+        _mem_home = _os.environ.get('DAECORE_MEMORY_HOME')
+        _records = (
+            _Path(_mem_home).expanduser() / 'records.jsonl'
+            if _mem_home
+            else _Path.home() / '.daecore' / 'memory' / 'records.jsonl'
+        )
+        _scope_count = count_distinct_scopes(_records)
+        _scope_mode = auto_detect_scope_mode(_records)
+        print(
+            f'  scope default: auto-detected → {_scope_mode!r} '
+            f'({_scope_count} distinct scope(s) in store). '
+            f'Override: add [scope] mode = "strict|relaxed|all" in daecore.toml.'
+        )
+    except Exception:
+        pass
     if detected is not None and detected.install_should_refuse:
         return 1
     _drift_audit(opts.project_root)
@@ -289,8 +370,7 @@ def _append_audit_log(entry: dict) -> None:
     try:
         log_dir.mkdir(parents=True, exist_ok=True)
         log_path = log_dir / 'install_audit.jsonl'
-        with log_path.open('a', encoding='utf-8') as f:
-            f.write(json.dumps(entry) + '\n')
+        _rotate_append(log_path, json.dumps(entry) + '\n')
     except OSError:
         pass
 
@@ -302,6 +382,19 @@ def _print_banner(opts: InstallOptions) -> None:
     print(f'  steps: {", ".join(s for s in STEP_NAMES if s not in opts.skip)}')
     if opts.skip:
         print(f'  skipping: {", ".join(sorted(opts.skip))}')
+    # Layer 4 injection scanner disclosure — canon § 4 mandate.
+    # Static disclosure (scanner always ships); the flagged-records warning
+    # is suppressed once the workspace has zero flagged records.
+    print()
+    flagged = _count_flagged_records()
+    if flagged > 0:
+        print(
+            '  NOTE: Layer 4 injection scanner has flagged records in this workspace. '
+            'Review canonical memory paths for injection markers before use. '
+            f'Run `daecore install --check-records` to verify ({flagged} flagged).'
+        )
+    else:
+        print('  Layer 4 injection scanner active — no flagged records detected.')
     print()
 
 

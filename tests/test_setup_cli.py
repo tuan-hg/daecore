@@ -107,6 +107,71 @@ class CliTests:
                        '--project-root', str(scaffolded)])
         assert rc == 1
 
+    def test_codex_setup_replaces_existing_non_sentinel_daecore_block(self, scaffolded):
+        from daecore.setup import cli
+
+        codex_config = scaffolded / '_home' / '.codex' / 'config.toml'
+        codex_config.write_text(
+            "[mcp_servers.other]\n"
+            "command = 'other'\n"
+            "\n"
+            "[mcp_servers.daecore]\n"
+            "command = 'old-python'\n"
+            "args = ['missing-launcher.py']\n"
+            "\n"
+            "[mcp_servers.daecore.env]\n"
+            "DAECORE_EMBED_MODEL = 'old-model'\n",
+            encoding='utf-8',
+        )
+
+        rc = cli.main(['--host', 'codex', '--yes',
+                       '--project-root', str(scaffolded)])
+        assert rc == 0
+
+        text = codex_config.read_text(encoding='utf-8')
+        assert '# _daecore_owned: codex.mcp_servers.daecore@1' in text
+        assert text.count('[mcp_servers.daecore]') == 1
+        assert text.count('[mcp_servers.daecore.env]') == 1
+        assert "[mcp_servers.other]" in text
+        assert "command = 'other'" in text
+        assert "old-python" not in text
+        assert "missing-launcher.py" not in text
+        assert "old-model" not in text
+
+    def test_codex_setup_repairs_existing_project_local_daecore_shadow(self, scaffolded):
+        from daecore.setup import cli
+
+        project_codex = scaffolded / '.codex'
+        project_codex.mkdir()
+        project_config = project_codex / 'config.toml'
+        project_config.write_text(
+            "# Repo-local Codex config.\n"
+            "\n"
+            "[mcp_servers.other]\n"
+            "command = 'other'\n"
+            "\n"
+            "[mcp_servers.daecore]\n"
+            "command = 'old-python'\n"
+            "args = ['missing-project-launcher.py']\n",
+            encoding='utf-8',
+        )
+
+        rc = cli.main(['--host', 'codex', '--yes',
+                       '--project-root', str(scaffolded)])
+        assert rc == 0
+
+        text = project_config.read_text(encoding='utf-8')
+        assert '# _daecore_owned: codex.mcp_servers.daecore@1' in text
+        assert text.count('[mcp_servers.daecore]') == 1
+        assert "[mcp_servers.other]" in text
+        assert "old-python" not in text
+        assert "missing-project-launcher.py" not in text
+
+        home_config = scaffolded / '_home' / '.codex' / 'config.toml'
+        assert '# _daecore_owned: codex.mcp_servers.daecore@1' in (
+            home_config.read_text(encoding='utf-8')
+        )
+
     def test_user_scope_default_places_hooks_in_home(self, scaffolded):
         from daecore.setup import cli
         rc = cli.main(['--host', 'all', '--yes',
@@ -131,7 +196,8 @@ class CliTests:
         mcp_path = scaffolded / '.mcp.json'
         assert mcp_path.exists()
         mcp_doc = _json.loads(mcp_path.read_text(encoding='utf-8'))
-        assert mcp_doc['mcpServers']['daecore']['command'] == 'daecore-mcp'
+        assert mcp_doc['mcpServers']['daecore']['command'].endswith('python.exe')
+        assert mcp_doc['mcpServers']['daecore']['args'][0].endswith('daecore_mcp_launcher.py')
         assert mcp_doc['mcpServers']['daecore']['_daecore_owned'] == 'claude.mcp.daecore@1'
 
     def test_project_scope_artefacts_warn_then_migrate(self, scaffolded, capsys):

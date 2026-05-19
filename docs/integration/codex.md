@@ -1,14 +1,26 @@
 # Codex CLI integration
 
 `daecore setup --host codex` writes one sentinel-anchored block into
-`~/.codex/config.toml`. User-scope only (Codex MCP wiring lives in the
-user's home, not per-project).
+`~/.codex/config.toml`. That user-scope file is the normal install
+target.
+
+If the current workspace already has a project-local `.codex/config.toml`
+that mentions Daecore, setup repairs that existing project-local entry
+too. This prevents a stale workspace block from shadowing the healthy
+user-scope install. Setup does not create project-local Codex config from
+scratch.
 
 ## Files written
 
 ```
 ~/.codex/
 └── config.toml    # [mcp_servers.daecore] + [mcp_servers.daecore.env] + tool approval blocks
+```
+
+Optional shadow repair:
+
+```
+<workspace>/.codex/config.toml    # only touched when it already contains a Daecore block
 ```
 
 Codex uses the auto-spawn launcher (`scripts/daecore_mcp_launcher.py`)
@@ -57,17 +69,20 @@ is local-only with lifecycle gating — both are safe candidates for
 
 If `~/.codex/config.toml` already has a hand-written `[mcp_servers.daecore]`
 table without the `# _daecore_owned: codex.mcp_servers.daecore@1` comment,
-`daecore setup` reports a planning error rather than producing a TOML
-file with duplicate keys. Resolution:
+`daecore setup` upgrades the matching Daecore tables in place. Unrelated
+MCP server entries are preserved, and the upgraded Daecore tables receive
+the sentinel comments required for future idempotent upgrades.
 
-1. Move the existing block to a backup name (`[mcp_servers.daecore_legacy]`).
-2. Re-run `daecore setup --host codex --yes`.
-3. Delete the backup once the new block validates.
+This repair covers older setup output and hand-written Daecore examples
+that used the right table name but did not yet carry ownership markers.
+It does not rename or remove unrelated MCP servers.
 
 ## Troubleshooting
 
-- **`KeyAlreadyPresent` planning error** — see "Handling an existing
-  non-sentinel block" above.
+- **`KeyAlreadyPresent` planning error** — run `daecore setup --host codex
+  --yes` with the current Daecore release. Current setup upgrades legacy
+  Daecore tables in place; a remaining duplicate-key error means the file
+  has a malformed or non-standard TOML shape that needs manual cleanup.
 - **Daemon never starts** — Codex calls the launcher on first MCP
   invocation. Run `daecore serve --http` once manually to confirm the
   daemon is healthy; then a Codex restart picks it up via TCP probe.

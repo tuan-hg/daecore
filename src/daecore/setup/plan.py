@@ -349,31 +349,56 @@ def _plan_codex(
     *,
     scope: str = 'user',
 ) -> HostPlan:
-    """One config.toml block upsert. Codex MCP wiring is always
-    user-scope by Codex CLI convention (`~/.codex/config.toml`); the
-    `scope` arg is accepted for API symmetry but ignored.
+    """Codex MCP config upsert.
+
+    The normal install target is user-scope by Codex CLI convention
+    (`~/.codex/config.toml`). If a project-local `.codex/config.toml`
+    already exists and already mentions Daecore, repair that entry too:
+    otherwise the project-local server block can shadow the good
+    user-scope install. Setup never creates project-local Codex config
+    from scratch.
     """
-    target = signal.user_paths[0]
     tmpl_path = template_root() / 'codex' / 'config.toml.patch'
     tmpl = render(tmpl_path.read_text(encoding='utf-8'), params)
     tmpl_hash = hash_content(normalise_newlines(tmpl_path.read_text(encoding='utf-8')))
     engine = TomlBlockEngine()
-    existing = target.read_text(encoding='utf-8') if target.exists() else None
-    plan = engine.plan(existing, tmpl, params.daecore_version, template_hash=tmpl_hash)
-    plan.target_path = target
-    return HostPlan(
-        host='codex',
-        enabled=True,
-        items=[
+
+    targets: list[tuple[Path, str]] = [(signal.user_paths[0], 'user')]
+    for project_path in signal.project_paths:
+        if (
+            project_path.exists()
+            and _codex_config_mentions_daecore(
+                project_path.read_text(encoding='utf-8')
+            )
+        ):
+            targets.append((project_path, 'project'))
+
+    items: list[PlanItem] = []
+    for target, item_scope in targets:
+        existing = target.read_text(encoding='utf-8') if target.exists() else None
+        plan = engine.plan(existing, tmpl, params.daecore_version, template_hash=tmpl_hash)
+        plan.target_path = target
+        items.append(
             PlanItem(
                 target_path=target,
                 engine=engine,
                 template_text=tmpl,
                 template_hash=tmpl_hash,
                 merge_plan=plan,
-                scope='user',
+                scope=item_scope,
             )
-        ],
+        )
+    return HostPlan(
+        host='codex',
+        enabled=True,
+        items=items,
+    )
+
+
+def _codex_config_mentions_daecore(text: str) -> bool:
+    return (
+        '[mcp_servers.daecore' in text
+        or '_daecore_owned: codex.mcp_servers.daecore' in text
     )
 
 

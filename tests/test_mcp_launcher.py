@@ -69,9 +69,8 @@ def test_pidfile_claim_rejects_wrong_python_environment(monkeypatch, tmp_path):
     assert not launcher._pidfile_claims_daemon("127.0.0.1", 7424)
 
 
-def test_route_falls_back_instead_of_proxying_untrusted_tcp_listener(monkeypatch, tmp_path):
+def test_route_exits_instead_of_proxying_untrusted_tcp_listener(monkeypatch, tmp_path):
     launcher = load_launcher(monkeypatch, tmp_path)
-    calls = []
 
     monkeypatch.delenv("DAECORE_DAEMON_URL", raising=False)
     monkeypatch.setenv("DAECORE_DAEMON_MODE", "auto")
@@ -82,16 +81,16 @@ def test_route_falls_back_instead_of_proxying_untrusted_tcp_listener(monkeypatch
     )
     monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port: True)
     monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port: False)
-    monkeypatch.setattr(launcher, "_run_in_process_stdio", lambda: calls.append("stdio"))
     monkeypatch.setattr(
         launcher,
-        "_proxy_or_fallback",
+        "_run_proxy_hard",
         lambda url: pytest.fail("untrusted daemon should not be proxied"),
     )
 
-    launcher._route_and_run()
+    with pytest.raises(SystemExit) as exc_info:
+        launcher._route_and_run()
 
-    assert calls == ["stdio"]
+    assert exc_info.value.code == 2
 
 
 def test_route_trusts_explicit_daemon_url(monkeypatch, tmp_path):
@@ -107,16 +106,15 @@ def test_route_trusts_explicit_daemon_url(monkeypatch, tmp_path):
     monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port: True)
     monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port: False)
     monkeypatch.setattr(launcher, "_run_in_process_stdio", lambda: pytest.fail("explicit URL should proxy"))
-    monkeypatch.setattr(launcher, "_proxy_or_fallback", lambda url: calls.append(url))
+    monkeypatch.setattr(launcher, "_run_proxy_hard", lambda url: calls.append(url))
 
     launcher._route_and_run()
 
     assert calls == ["http://127.0.0.1:7424/mcp"]
 
 
-def test_route_falls_back_when_spawn_lock_unavailable(monkeypatch, tmp_path):
+def test_route_exits_when_spawn_lock_unavailable(monkeypatch, tmp_path):
     launcher = load_launcher(monkeypatch, tmp_path)
-    calls = []
 
     monkeypatch.delenv("DAECORE_DAEMON_URL", raising=False)
     monkeypatch.setenv("DAECORE_DAEMON_MODE", "auto")
@@ -127,13 +125,13 @@ def test_route_falls_back_when_spawn_lock_unavailable(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port: False)
     monkeypatch.setattr(launcher, "_acquire_spawn_lock", lambda timeout_sec: None)
-    monkeypatch.setattr(launcher, "_run_in_process_stdio", lambda: calls.append("stdio"))
     monkeypatch.setattr(
         launcher,
         "_spawn_daemon_detached",
         lambda host, port: pytest.fail("spawn should not run without a lock"),
     )
 
-    launcher._route_and_run()
+    with pytest.raises(SystemExit) as exc_info:
+        launcher._route_and_run()
 
-    assert calls == ["stdio"]
+    assert exc_info.value.code == 2

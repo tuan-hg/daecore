@@ -254,11 +254,45 @@ def make_embedder(providers=None, model_id: str | None = None):
 
 
 def _collect_chunks(config: Config) -> list[dict]:
-    """Walk every [[sources]] entry and return the flat chunk list."""
+    """Walk every [[sources]] entry and return the flat chunk list.
+
+    Chunks from auto-parser sources are scanned for injection patterns.
+    Flagged chunks are routed to quarantine and excluded from the index.
+    Non-auto sources are passed through unchanged.
+    """
     raw: list[dict] = []
     for source in config.sources:
-        raw.extend(collect_for_source(source, config.repo_root))
+        chunks = collect_for_source(source, config.repo_root)
+        if getattr(source, 'parser', None) == 'auto':
+            chunks = _scan_and_filter_auto_chunks(chunks)
+        raw.extend(chunks)
     return raw
+
+
+def _scan_and_filter_auto_chunks(chunks: list[dict]) -> list[dict]:
+    """Scan auto-parser chunks; quarantine hits, return clean chunks only.
+
+    Fail-open: if the scanner import fails, all chunks pass through unchanged.
+    """
+    try:
+        from daecore.security.scanner import quarantine_record, scan_content
+    except ImportError:
+        return chunks
+
+    clean: list[dict] = []
+    for chunk in chunks:
+        content = chunk.get('content', '')
+        result = scan_content(content)
+        if result.flagged:
+            quarantine_record(
+                content=content,
+                source_path=chunk.get('source_path'),
+                content_hash=result.content_hash,
+                matched_patterns=result.matched_patterns,
+            )
+        else:
+            clean.append(chunk)
+    return clean
 
 
 def _collect_source_files(config: Config) -> list[Path]:
