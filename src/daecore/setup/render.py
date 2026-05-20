@@ -95,10 +95,10 @@ def build_render_params(
 def _resolve_launcher_path() -> str:
     """Return absolute path to the MCP auto-spawn launcher script.
 
-    Resolution order:
-    1. `daecore.scripts.daecore_mcp_launcher` package resource (wheel install).
-    2. Legacy `daecore.scripts/...` path (older installs).
-    3. Source-tree `<repo>/scripts/daecore_mcp_launcher.py` for dev checkouts.
+    Resolution order: `daecore.scripts.mcp_launcher` package resource
+    (wheel install) first, then the legacy `daecore.scripts/...` path
+    for older installs, finally the source-tree
+    `<repo>/scripts/mcp_launcher.py` for dev checkouts.
 
     Returned string is OS-native. Raises `FileNotFoundError` if all
     three locations miss — this is fatal because Codex config.toml
@@ -107,8 +107,8 @@ def _resolve_launcher_path() -> str:
     for module_name in ('daecore.scripts', 'daecore'):
         try:
             ref = resources.files(module_name).joinpath(
-                'daecore_mcp_launcher.py' if module_name == 'daecore.scripts'
-                else 'scripts/daecore_mcp_launcher.py'
+                'mcp_launcher.py' if module_name == 'daecore.scripts'
+                else 'scripts/mcp_launcher.py'
             )
             if ref.is_file():
                 return str(Path(str(ref)).resolve())
@@ -117,11 +117,11 @@ def _resolve_launcher_path() -> str:
 
     here = Path(__file__).resolve()
     for parent in here.parents:
-        candidate = parent / 'scripts' / 'daecore_mcp_launcher.py'
+        candidate = parent / 'scripts' / 'mcp_launcher.py'
         if candidate.is_file():
             return str(candidate)
     raise FileNotFoundError(
-        'Could not locate daecore_mcp_launcher.py — not in package data, not in source tree.',
+        'Could not locate mcp_launcher.py — not in package data, not in source tree.',
     )
 
 

@@ -23,7 +23,7 @@ Optional shadow repair:
 <workspace>/.codex/config.toml    # only touched when it already contains a Daecore block
 ```
 
-Codex uses the auto-spawn launcher (`scripts/daecore_mcp_launcher.py`)
+Codex uses the auto-spawn launcher (`scripts/mcp_launcher.py`)
 so a single shared daemon serves every Codex subagent rather than
 each subagent spawning its own MCP server.
 
@@ -35,7 +35,7 @@ each subagent spawning its own MCP server.
 # _daecore_owned: codex.mcp_servers.daecore@1
 [mcp_servers.daecore]
 command = 'C:\Users\You\.venvs\daecore\Scripts\python.exe'
-args = ['C:\Users\You\.venvs\daecore\Lib\site-packages\daecore\scripts\daecore_mcp_launcher.py']
+args = ['C:\Users\You\.venvs\daecore\Lib\site-packages\daecore\scripts\mcp_launcher.py']
 startup_timeout_sec = 60
 tool_timeout_sec = 30
 
@@ -79,6 +79,26 @@ It does not rename or remove unrelated MCP servers.
 
 ## Troubleshooting
 
+- **`codex mcp list` says no MCP servers after setup** — check the
+  environment that launches Codex. Some Windows shells and GUI launchers
+  do not resolve the same Codex home unless `CODEX_HOME` is set. Run:
+
+  ```powershell
+  $env:CODEX_HOME="$HOME\.codex"
+  codex mcp list
+  ```
+
+  If Daecore appears only with `CODEX_HOME` set, persist that environment
+  variable in the launcher/shell that starts Codex and restart Codex.
+  `daecore doctor` includes a `codex-cli-config-home` check for this
+  exact mismatch.
+- **Daecore appears in `codex mcp list` but tools are absent in the
+  current chat** — MCP tools are loaded when Codex starts. Re-run
+  `daecore setup --host codex --upgrade`, confirm `codex mcp list`
+  shows the current `mcp_launcher.py` path, then restart Codex. On
+  Windows, current launchers tolerate `OpenProcess` access denial from
+  sandboxed clients as long as the daemon pidfile's interpreter and
+  config still match.
 - **`KeyAlreadyPresent` planning error** — run `daecore setup --host codex
   --yes` with the current Daecore release. Current setup upgrades legacy
   Daecore tables in place; a remaining duplicate-key error means the file

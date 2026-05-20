@@ -29,6 +29,10 @@ def _stub_deps():
 
 
 _stub_deps()
+
+from daecore.doctor.checks import (  # noqa: E402
+    _check_source_quality as _doctor_check_source_quality,
+)
 from daecore.auto_init import (  # noqa: E402
     SEED_MODE_THRESHOLD,
     GroupedSource,
@@ -571,7 +575,7 @@ class DoctorSourceQualityTests(unittest.TestCase):
             'errors': [150, 250, 350, 450],
         })
         try:
-            name, status, msg = cli._doctor_check_source_quality(cfg)
+            name, status, msg = _doctor_check_source_quality(cfg)
             self.assertEqual(status, 'OK', f'expected OK, got {status} ({msg})')
         finally:
             db.unlink()
@@ -583,7 +587,7 @@ class DoctorSourceQualityTests(unittest.TestCase):
             'silent_source': [],  # zero chunks — parser misfire
         })
         try:
-            name, status, msg = cli._doctor_check_source_quality(cfg)
+            name, status, msg = _doctor_check_source_quality(cfg)
             self.assertEqual(status, 'FAIL')
             self.assertIn('silent_source', msg)
         finally:
@@ -595,7 +599,7 @@ class DoctorSourceQualityTests(unittest.TestCase):
             'fragmented': [10, 20, 30, 15, 25, 12, 18, 22, 14, 28],  # all <50
         })
         try:
-            name, status, msg = cli._doctor_check_source_quality(cfg)
+            name, status, msg = _doctor_check_source_quality(cfg)
             self.assertEqual(status, 'WARN')
             self.assertIn('fragmented', msg)
             self.assertIn('short', msg)
@@ -608,7 +612,7 @@ class DoctorSourceQualityTests(unittest.TestCase):
             'collapsed': [200],  # only one chunk — likely shape mismatch
         })
         try:
-            name, status, msg = cli._doctor_check_source_quality(cfg)
+            name, status, msg = _doctor_check_source_quality(cfg)
             self.assertEqual(status, 'WARN')
             self.assertIn('collapsed', msg)
         finally:
@@ -622,7 +626,7 @@ class DoctorSourceQualityTests(unittest.TestCase):
         cfg = _Stub()
         cfg.index_path = '/nonexistent/path/to/index.db'
         cfg.sources = []
-        name, status, msg = cli._doctor_check_source_quality(cfg)
+        name, status, msg = _doctor_check_source_quality(cfg)
         self.assertEqual(status, 'SKIP')
 
 

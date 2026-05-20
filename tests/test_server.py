@@ -618,9 +618,9 @@ class BannerTests(unittest.TestCase):
         self.assertFalse(b.startswith('**'))
 
     def test_unknown_style_falls_back_to_badge(self):
-        # User input via env var — we can't crash on garbage, but we
-        # also can't silently render it (would mean any string becomes
-        # a style alias). Fall back to the safe default.
+        # User input via env var — crashing on garbage is unsafe, but
+        # silently rendering it would let any string become a style
+        # alias. Fall back to the safe default.
         os.environ['DAECORE_BANNER_STYLE'] = 'rainbow'
         b = self.server._format_banner('health', 2537, 4.2)
         self.assertTrue(b.startswith('**`Daecore`**'))
@@ -1183,13 +1183,13 @@ class Phase25McpRememberTests(unittest.TestCase):
         wq = server._get_write_queue()
         wq._memory_store = store
         wq._drain_once()
-        server._write_queue = None  # reset so next call gets a fresh singleton
+        server._state._write_queue = None  # reset so next call gets a fresh singleton
 
     def test_remember_writes_record_in_candidate_state(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
-            server._config = self._temp_store_config(td)
-            server._write_queue = None  # ensure fresh queue uses this config
+            server._state._config = self._temp_store_config(td)
+            server._state._write_queue = None  # ensure fresh queue uses this config
             ctx = self._ctx_with_client('claude-code')
             body = server.remember(
                 content="trap: cosine threshold mis-tuned for BGE",
@@ -1209,8 +1209,8 @@ class Phase25McpRememberTests(unittest.TestCase):
     def test_remember_stamps_source_from_clientinfo(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
-            server._config = self._temp_store_config(td)
-            server._write_queue = None
+            server._state._config = self._temp_store_config(td)
+            server._state._write_queue = None
             ctx = self._ctx_with_client('Codex CLI')
             server.remember(content="observation a", ctx=ctx)
             self._flush_queue(server, td)
@@ -1224,8 +1224,8 @@ class Phase25McpRememberTests(unittest.TestCase):
     def test_remember_agent_scope_override(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
-            server._config = self._temp_store_config(td)
-            server._write_queue = None
+            server._state._config = self._temp_store_config(td)
+            server._state._write_queue = None
             ctx = self._ctx_with_client('claude-code')
             server.remember(
                 content="cross-repo memory",
@@ -1245,8 +1245,8 @@ class Phase25McpRememberTests(unittest.TestCase):
         # launchers often start outside the target workspace.
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
-            server._config = self._temp_store_config(td)
-            server._write_queue = None
+            server._state._config = self._temp_store_config(td)
+            server._state._write_queue = None
             ctx = self._ctx_with_client('claude-code')
             server.remember(content="auto-scope memory", ctx=ctx)
             self._flush_queue(server, td)
@@ -1258,7 +1258,7 @@ class Phase25McpRememberTests(unittest.TestCase):
     def test_remember_invalid_tier_returns_error(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
-            server._config = self._temp_store_config(td)
+            server._state._config = self._temp_store_config(td)
             ctx = self._ctx_with_client('claude-code')
             body = server.remember(
                 content="broken tier",
@@ -1273,8 +1273,8 @@ class Phase25McpRememberTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         import unittest.mock
         with tempfile.TemporaryDirectory() as td:
-            server._config = self._temp_store_config(td)
-            server._write_queue = None
+            server._state._config = self._temp_store_config(td)
+            server._state._write_queue = None
             ctx = self._ctx_with_client('claude-code')
             with unittest.mock.patch(
                 'daecore.store.write_queue.WriteQueue.write',
@@ -1293,8 +1293,8 @@ class Phase25McpRememberTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         import unittest.mock
         with tempfile.TemporaryDirectory() as td:
-            server._config = self._temp_store_config(td)
-            server._write_queue = None
+            server._state._config = self._temp_store_config(td)
+            server._state._write_queue = None
             ctx = self._ctx_with_client('claude-code')
             with unittest.mock.patch(
                 'daecore.store.write_queue.WriteQueue.write',
@@ -1368,7 +1368,7 @@ class Phase3AutoHealRoundTripTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             cfg = self._temp_store_config(td)
-            server._config = cfg
+            server._state._config = cfg
             store = MemoryStore(cfg)
             seeded = store.remember(
                 "circuit breaker timeout retry policy stripe",
@@ -1398,7 +1398,7 @@ class Phase3AutoHealRoundTripTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             cfg = self._temp_store_config(td)
-            server._config = cfg
+            server._state._config = cfg
             store = MemoryStore(cfg)
             seeded = store.remember(
                 "memory says use exponential backoff with full jitter",
@@ -1449,7 +1449,7 @@ class Phase3AutoHealRoundTripTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             cfg = self._temp_store_config(td)
-            server._config = cfg
+            server._state._config = cfg
             store = MemoryStore(cfg)
             store.remember(
                 "candidate-only content about X",
@@ -1529,7 +1529,7 @@ class Phase3FlagConflictTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             cfg = self._temp_store_config(td)
-            server._config = cfg
+            server._state._config = cfg
             store = MemoryStore(cfg)
             seeded = store.remember(
                 "memory says recipe uses Stripe.id",
@@ -1570,7 +1570,7 @@ class Phase3FlagConflictTests(unittest.TestCase):
     def test_flag_conflict_unknown_record_returns_error(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
-            server._config = self._temp_store_config(td)
+            server._state._config = self._temp_store_config(td)
             ctx = self._ctx_with_client('claude-code')
             body = server.flag_conflict(
                 memory_record_id='mem_does_not_exist',
@@ -1605,7 +1605,7 @@ class Phase3FlagConflictTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             cfg = self._temp_store_config(td)
-            server._config = cfg
+            server._state._config = cfg
             store = MemoryStore(cfg)
             r = store.remember("disputed claim", tier=MemoryTier.SHORT)
             initial_strength = r.strength
@@ -1638,7 +1638,7 @@ class Phase3FlagConflictTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             cfg = self._temp_store_config(td)
-            server._config = cfg
+            server._state._config = cfg
             store = MemoryStore(cfg)
             r = store.remember(
                 "memory says X",
@@ -1677,7 +1677,7 @@ class Phase3FlagConflictTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             cfg = self._temp_store_config(td)
-            server._config = cfg
+            server._state._config = cfg
             store = MemoryStore(cfg)
             r = store.remember(
                 "memory says X",
@@ -1700,7 +1700,7 @@ class Phase3FlagConflictTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             cfg = self._temp_store_config(td)
-            server._config = cfg
+            server._state._config = cfg
             store = MemoryStore(cfg)
             r = store.remember(
                 "context-dependent claim",
@@ -1724,7 +1724,7 @@ class Phase3FlagConflictTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             cfg = self._temp_store_config(td)
-            server._config = cfg
+            server._state._config = cfg
             store = MemoryStore(cfg)
             high = store.remember("high-conf", tier=MemoryTier.SHORT, confidence=0.98)
             low = store.remember("low-conf", tier=MemoryTier.SHORT, confidence=0.05)
@@ -1748,7 +1748,7 @@ class Phase3FlagConflictTests(unittest.TestCase):
     def test_resolve_rejects_invalid_resolution(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
-            server._config = self._temp_store_config(td)
+            server._state._config = self._temp_store_config(td)
             ctx = self._ctx_with_client('claude-code')
             body = server.resolve_conflict(
                 memory_record_id='m', resolution='made_up', note='n', ctx=ctx,
@@ -1759,7 +1759,7 @@ class Phase3FlagConflictTests(unittest.TestCase):
     def test_resolve_unknown_record_returns_error(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
-            server._config = self._temp_store_config(td)
+            server._state._config = self._temp_store_config(td)
             ctx = self._ctx_with_client('claude-code')
             body = server.resolve_conflict(
                 memory_record_id='mem_does_not_exist',
@@ -1778,7 +1778,7 @@ class Phase3FlagConflictTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             cfg = self._temp_store_config(td)
-            server._config = cfg
+            server._state._config = cfg
             store = MemoryStore(cfg)
             r = store.remember("disputed", tier=MemoryTier.SHORT)
             ctx = self._ctx_with_client('claude-code')
@@ -1883,16 +1883,15 @@ class Phase8bProfileWarmupTests(unittest.TestCase):
         self.assertEqual(out.strip(), 'daecore profile: embedder_warmup 8400.2ms')
 
 
-class Phase8bProfileRecallTests(unittest.TestCase):
+class ProfileRecallInstrumentationTests(unittest.TestCase):
     """Per-call recall instrumentation — `DAECORE_PROFILE_RECALL=1` env gate.
 
-    Phase 8b reframe (2026-05-09): warmup trace showed cold-start is
-    1.9s (well under 3s p95); the 766s hangs in the MCP debug log
-    live in the recall path, not warmup. `_profile_recall` distinct
-    prefix (`daecore recall profile:`) so warmup and recall traces
-    grep apart cleanly. Marker stages (cache_hit / cache_miss) emit
-    without a duration; timed stages share warmup's `\\d+\\.\\dms`
-    decimal contract.
+    Cold-start tracing showed warmup at ~1.9s (well under 3s p95); the
+    multi-minute hangs in the MCP debug log live in the recall path,
+    not warmup. `_profile_recall` uses a distinct prefix (`daecore
+    recall profile:`) so warmup and recall traces grep apart cleanly.
+    Marker stages (cache_hit / cache_miss) emit without a duration;
+    timed stages share warmup's `\\d+\\.\\dms` decimal contract.
 
     File sink is always-on (see `_profile_io`); these tests assert the
     stderr surface specifically. The fixture redirects the file sink
@@ -1974,13 +1973,13 @@ class Phase8bProfileRecallTests(unittest.TestCase):
         self.assertEqual(out, '')
 
 
-class Phase8bRerankerEagerLoadTests(unittest.TestCase):
+class RerankerEagerLoadGateTests(unittest.TestCase):
     """Win #1 default-flipped rerank to opt-in (`DAECORE_RERANK_MODE` ∈
     {'replace','merge'} required), but warmup was still eagerly loading
-    the reranker model — Phase 8b trace 2026-05-09 caught this costing
-    ~7 minutes on cold disk Windows + DirectML while a concurrent
-    recall's `_embed` blocked 294687ms on shared compute. Gate eager
-    load on the same env contract the recall path uses; lazy-load via
+    the reranker model — cold-start tracing caught this costing ~7
+    minutes on cold disk Windows + DirectML while a concurrent recall's
+    `_embed` blocked ~295s on shared compute. Gate eager load on the
+    same env contract the recall path uses; lazy-load via
     `searcher._rerank -> _init_reranker` covers the case where mode is
     enabled later.
     """

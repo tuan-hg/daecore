@@ -30,6 +30,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from daecore.paths import home
 from daecore.setup.merge import (
     JsonPatchEngine,
     MarkdownSectionEngine,
@@ -98,6 +99,33 @@ def build_uninstall_plan(
     return items
 
 
+# Canonical Daecore-owned Claude-hook filenames. The full list lives
+# here because uninstall already enumerates every installed target;
+# install.py's drift audit consumes :func:`daecore_hook_prefixes` so the
+# two surfaces cannot drift apart.
+_DAECORE_HOOK_FILES: tuple[tuple[str, str], ...] = (
+    ('session', 'session-daecore-first-banner.js'),
+    ('prompt', 'prompt-daecore-intent-hint.js'),
+    ('stop', 'stop-daecore-write-nudge.js'),
+    ('pre', 'pre-daecore-subagent-reminder.js'),
+)
+
+
+def daecore_hook_prefixes() -> tuple[str, ...]:
+    """Return the filename prefixes that identify Daecore-owned hooks.
+
+    Derived from the canonical install/uninstall target list so adding
+    a new hook in one place automatically updates the drift-audit
+    surface in :mod:`daecore.install`.
+    """
+    return tuple(name.split('.', 1)[0] for _sub, name in _DAECORE_HOOK_FILES)
+
+
+def is_daecore_owned_hook(name: str) -> bool:
+    """True if ``name`` matches the canonical Daecore hook-filename prefixes."""
+    return name.startswith(daecore_hook_prefixes())
+
+
 def _user_scope_targets() -> list[UninstallItem]:
     user_claude = Path.home() / '.claude'
     user_cursor = Path.home() / '.cursor'
@@ -144,6 +172,13 @@ def _user_scope_targets() -> list[UninstallItem]:
         kind='delete-file',
         sentinel_substring='_daecore_owned: cursor.rules.memory-layer',
         rationale='Daecore Cursor MDC rule',
+    ))
+    out.append(UninstallItem(
+        target_path=user_cursor / 'mcp.json',
+        kind='json-remove-by-key',
+        sentinels=['cursor.mcp.daecore@1'],
+        json_paths=['/mcpServers/daecore'],
+        rationale='Daecore Cursor MCP server entry in mcp.json',
     ))
 
     # Codex config.toml — TOML block by sentinel.
@@ -208,6 +243,13 @@ def _project_scope_targets(project_root: Path) -> list[UninstallItem]:
         json_paths=['/mcpServers/daecore'],
         rationale='Daecore MCP server entry in .mcp.json',
     ))
+    out.append(UninstallItem(
+        target_path=project_root / '.cursor' / 'mcp.json',
+        kind='json-remove-by-key',
+        sentinels=['cursor.mcp.daecore@1'],
+        json_paths=['/mcpServers/daecore'],
+        rationale='Daecore Cursor MCP server entry in project .cursor/mcp.json',
+    ))
 
     # AGENTS.md daecore framing section.
     out.append(UninstallItem(
@@ -216,6 +258,19 @@ def _project_scope_targets(project_root: Path) -> list[UninstallItem]:
         md_section='daecore-memory-layer',
         rationale='Daecore framing section in AGENTS.md',
     ))
+
+    # CLAUDE.md instruction files — root + every scoped CLAUDE.md under the
+    # project (matches the install walk so uninstall is symmetric). The
+    # engine's `remove()` is idempotent, so listing paths that never had
+    # the section installed degrades to noop without error.
+    from daecore.setup.detection import iter_claude_md_paths  # local import: avoids cycle at module load
+    for claude_md in iter_claude_md_paths(project_root):
+        out.append(UninstallItem(
+            target_path=claude_md,
+            kind='markdown-remove-section',
+            md_section='daecore-memory-layer',
+            rationale=f'Daecore framing section in {claude_md.relative_to(project_root) if claude_md.is_relative_to(project_root) else claude_md}',
+        ))
 
     # Copilot instructions daecore section.
     out.append(UninstallItem(
@@ -271,9 +326,8 @@ def _apply_delete_file(item: UninstallItem, *, dry_run: bool) -> UninstallReport
     expected = item.sentinel_substring or '_daecore_owned:'
     if expected not in text:
         # Sentinel-missing file — refuse to delete blindly. The sentinel-
-        # orphan path is handled by `daecore doctor --fix` (Phase 2b),
-        # which can offer a backup + delete flow. Uninstall stays
-        # conservative.
+        # orphan path is handled by `daecore doctor --fix`, which can
+        # offer a backup + delete flow. Uninstall stays conservative.
         return UninstallReport(
             item=item, status='skip',
             detail=f'lacks expected sentinel substring {expected!r}; refusing to delete',
@@ -359,7 +413,7 @@ def purge_memory_dir(daecore_home: Path | None = None, *, dry_run: bool = False)
     must explicitly request this — the default uninstall preserves the
     memory store so re-installing resumes from prior state.
     """
-    target = daecore_home if daecore_home is not None else (Path.home() / '.daecore')
+    target = daecore_home if daecore_home is not None else (home())
     if not target.exists():
         return ('noop', f'{target} absent')
     if dry_run:

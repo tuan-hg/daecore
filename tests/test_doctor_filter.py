@@ -17,7 +17,7 @@ def _write_events(path: Path, records: list[dict]) -> None:
 def test_healthy_silent_no_errors(tmp_path, monkeypatch):
     """When no error-level records exist, doctor returns OK (healthy = silent)."""
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
-    from daecore.cli import _doctor_check_event_log_errors
+    from daecore.doctor.checks import _check_event_log_errors as _doctor_check_event_log_errors
 
     # Write only info-level events.
     _write_events(tmp_path / "mcp_events.jsonl", [
@@ -34,7 +34,7 @@ def test_healthy_silent_no_errors(tmp_path, monkeypatch):
 def test_error_surfaces(tmp_path, monkeypatch):
     """An error-level record in an event log surfaces as WARN in doctor."""
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
-    from daecore.cli import _doctor_check_event_log_errors
+    from daecore.doctor.checks import _check_event_log_errors as _doctor_check_event_log_errors
 
     _write_events(tmp_path / "mcp_events.jsonl", [
         {"timestamp": "2026-05-19T00:00:00+00:00", "kind": "drainer_fail", "level": "error"},
@@ -48,7 +48,7 @@ def test_error_surfaces(tmp_path, monkeypatch):
 def test_action_hint_round_trip(tmp_path, monkeypatch):
     """action_hint field in an error record is rendered in the doctor message."""
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
-    from daecore.cli import _doctor_check_event_log_errors
+    from daecore.doctor.checks import _check_event_log_errors as _doctor_check_event_log_errors
 
     _write_events(tmp_path / "daemon_events.jsonl", [
         {
@@ -67,7 +67,7 @@ def test_action_hint_round_trip(tmp_path, monkeypatch):
 def test_version_mismatch_surfaces(tmp_path, monkeypatch):
     """kind=version_mismatch error record is surfaced by doctor."""
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
-    from daecore.cli import _doctor_check_event_log_errors
+    from daecore.doctor.checks import _check_event_log_errors as _doctor_check_event_log_errors
 
     _write_events(tmp_path / "reindex_events.jsonl", [
         {

@@ -1,16 +1,16 @@
 # Cursor integration
 
-`daecore setup --host cursor` writes one wholly-Daecore-owned MDC rule
-file. Project-scope (`.cursor/rules/`); v1 does not write to
-`~/.cursor/rules/`.
+`daecore setup --host cursor` writes both Cursor surfaces Daecore needs:
+the always-apply MDC rule and the MCP server registration.
 
 ## Files written
 
-By default, the rule lands in **`~/.cursor/rules/`** (user-scope)
-so a single install applies to every workspace.
+By default, both files land under **`~/.cursor/`** (user-scope) so a
+single install applies to every workspace.
 
 ```
 ~/.cursor/
+├── mcp.json                            # mcpServers.daecore
 └── rules/
     └── 00-daecore-memory-layer.mdc    # always-apply rule with intent table
 ```
@@ -21,7 +21,12 @@ matching. Other rule files in `~/.cursor/rules/` (and any project
 `.cursor/rules/`) are never touched.
 
 For the legacy in-repo install (`<project>/.cursor/rules/`), pass
-`--scope project`.
+`--scope project`; setup then writes `<project>/.cursor/mcp.json` too.
+
+If a project already has `.cursor/mcp.json` with a Daecore server block,
+the default user-scope setup repairs that project-local shadow as well.
+That prevents a stale project config from hiding the healthy user-scope
+MCP entry.
 
 ## Behavior
 
@@ -36,10 +41,10 @@ The rule applies on every Cursor turn (`alwaysApply: true`, `globs: ["**/*"]`):
 
 ## Upgrade
 
-`daecore setup --upgrade` compares the file's `content_hash:` marker
-to its current on-disk hash. If they match, the file is overwritten
-with the new template. If they differ (you edited it), `--upgrade`
-prompts before clobbering.
+`daecore setup --upgrade` compares the rule file's `content_hash:`
+marker and the MCP JSON setup hashes to their current on-disk state. If
+they match, the files are refreshed from the current templates. If they
+differ (you edited them), `--upgrade` prompts before clobbering.
 
 To customise: edit between the section markers; `--upgrade` will
 prompt rather than silently overwrite.
@@ -47,7 +52,8 @@ prompt rather than silently overwrite.
 ## Removing
 
 ```bash
-rm .cursor/rules/00-daecore-memory-layer.mdc
+daecore uninstall --scope user
 ```
 
-The file is wholly owned by Daecore, so a clean delete is safe.
+The uninstall command removes only sentinel-owned Daecore entries and
+preserves sibling Cursor MCP servers.

@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from daecore.daemon._version_util import parse_version_tuple
+from daecore import envconf
 
 
 PYPI_JSON_URL = 'https://pypi.org/pypi/daecore/json'
@@ -69,9 +70,11 @@ def auto_update_enabled(*, config: Any | None = None) -> bool:
     nested ``update.auto`` attribute via ``getattr`` keeps the
     contract loose.
     """
-    raw_env = os.environ.get('DAECORE_AUTO_UPDATE')
-    if raw_env is not None:
-        return raw_env.strip().lower() not in _FALSE_TOKENS
+    # Env presence (set to anything, including empty) wins over config
+    # so an operator can force-disable without editing daecore.toml.
+    if 'DAECORE_AUTO_UPDATE' in os.environ:
+        raw = os.environ['DAECORE_AUTO_UPDATE']
+        return raw.strip().lower() not in _FALSE_TOKENS
     if config is not None:
         update_section = getattr(config, 'update', None)
         if update_section is not None:
@@ -256,10 +259,8 @@ def evaluate_install_policy(
 
 def default_runtime_root() -> Path:
     """Resolve ``~/.daecore/runtime/`` honoring DAECORE_HOME."""
-    home = os.environ.get('DAECORE_HOME')
-    if home:
-        return Path(home).expanduser() / 'runtime'
-    return Path.home() / '.daecore' / 'runtime'
+    from daecore.paths import home
+    return home() / 'runtime'
 
 
 @dataclass
@@ -321,6 +322,12 @@ def install_side_by_side(
             detail=f'install failed: {exc}',
         )
 
+    # Capture the previously-active target BEFORE the flip so the
+    # upgrade.installed event carries the rollback target for `daecore
+    # version` consumers.
+    from daecore import runtime as _runtime
+    prior_dir = _runtime.current_target()
+
     current_link = root / 'current'
     try:
         flip_fn(current_link, target_dir)
@@ -330,7 +337,11 @@ def install_side_by_side(
             target_dir=target_dir,
             detail=f'symlink flip failed: {exc}',
         )
-    _emit_install_event(target_version=target_version, target_dir=target_dir)
+    _emit_install_event(
+        target_version=target_version,
+        target_dir=target_dir,
+        prior_dir=prior_dir,
+    )
     return InstallOutcome(
         status='installed',
         target_dir=target_dir,
@@ -338,12 +349,20 @@ def install_side_by_side(
     )
 
 
-def _emit_install_event(*, target_version: str, target_dir: Path) -> None:
+def _emit_install_event(
+    *,
+    target_version: str,
+    target_dir: Path,
+    prior_dir: Path | None = None,
+) -> None:
     """Record a successful side-by-side install to daemon_events.jsonl.
 
     ``daecore version`` consumes these records for upgrade history.
     Best-effort: a failed write does not roll back the install
     — the on-disk venv is the durable artifact.
+
+    When the install replaced a previously-active target, ``prior_dir``
+    surfaces as the rollback target on the event record.
     """
     try:
         from daecore.observability.event_log import append_daemon_event
@@ -352,6 +371,7 @@ def _emit_install_event(*, target_version: str, target_dir: Path) -> None:
             'info',
             target_version=target_version,
             target_dir=str(target_dir),
+            prior_dir=str(prior_dir) if prior_dir is not None else None,
         )
     except Exception:  # noqa: BLE001
         pass
@@ -370,9 +390,8 @@ def read_upgrade_history(
     surface must never crash ``daecore version`` for a corrupt log.
     """
     if events_path is None:
-        home = os.environ.get('DAECORE_HOME')
-        base = Path(home).expanduser() if home else Path.home() / '.daecore'
-        events_path = base / 'daemon_events.jsonl'
+        from daecore.paths import home
+        events_path = home() / 'daemon_events.jsonl'
     if not events_path.exists():
         return []
     records: list[dict] = []
@@ -414,30 +433,16 @@ def _venv_pip_executable(venv_dir: Path) -> Path:
 
 
 def _default_flip_current_symlink(link: Path, target: Path) -> None:
-    """Atomic symlink replace.
+    """Production default — delegate to ``runtime.flip_to``.
 
-    On POSIX: ``os.symlink`` into a temp name + ``os.replace``.
-    On Windows: ``os.symlink`` requires admin or developer mode;
-    fall back to writing a plain text marker file that the launcher
-    reads on next spawn — the daemon doesn't follow the symlink
-    itself, so a marker is a valid stand-in.
+    The ``link`` parameter is vestigial under this default: ``runtime.flip_to``
+    resolves the pointer path itself (``home() / 'runtime' / 'current'``).
+    Tests that inject a custom flip via ``flip_current_symlink=`` keep
+    the ``(link, target)`` calling convention; the seam is preserved
+    purely for that ergonomic.
     """
-    tmp = link.with_name(link.name + '.daecore-tmp')
-    if tmp.exists() or tmp.is_symlink():
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
-    if sys.platform != 'win32':
-        os.symlink(target, tmp)
-        os.replace(tmp, link)
-        return
-    try:
-        os.symlink(target, tmp, target_is_directory=True)
-        os.replace(tmp, link)
-    except (OSError, NotImplementedError):
-        tmp.write_text(str(target), encoding='utf-8')
-        os.replace(tmp, link)
+    from daecore import runtime as _runtime
+    _runtime.flip_to(target)
 
 
 def _safe_remove_tree(path: Path) -> None:

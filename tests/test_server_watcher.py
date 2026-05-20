@@ -300,14 +300,15 @@ class EnqueueEventDebounceTests(unittest.TestCase):
 
     def test_timer_is_scheduled_after_enqueue(self):
         self.server._enqueue_event('/repo/docs/lessons.md')
-        self.assertIsNotNone(self.server._debounce_timer)
+        # _debounce_timer is reassigned state; read via _state after extraction.
+        self.assertIsNotNone(self.server._state._debounce_timer)
 
     def test_repeated_enqueue_reschedules_timer(self):
         """Each enqueue cancels the previous timer and creates a new one."""
         self.server._enqueue_event('/repo/docs/a.md')
-        first_timer = self.server._debounce_timer
+        first_timer = self.server._state._debounce_timer
         self.server._enqueue_event('/repo/docs/b.md')
-        second_timer = self.server._debounce_timer
+        second_timer = self.server._state._debounce_timer
         self.assertIsNot(first_timer, second_timer)
 
 
@@ -348,10 +349,11 @@ class DrainPendingEventsTests(unittest.TestCase):
                 self.server._pending_events[p] = 'event'
 
         called_with = []
-        # _drain_pending_events calls _apply_delta_event at module scope;
-        # patch via the module's attribute so the call is intercepted.
-        with patch.object(self.server, '_apply_delta_event',
-                          side_effect=lambda p: called_with.append(p)):
+        # _drain_pending_events and _apply_delta_event are co-located in
+        # daecore.server.watcher; patch the watcher module so the call is
+        # intercepted at the call site.
+        with patch('daecore.server.watcher._apply_delta_event',
+                   side_effect=lambda p: called_with.append(p)):
             self.server._drain_pending_events()
 
         self.assertEqual(len(called_with), 2)
@@ -366,7 +368,7 @@ class DrainPendingEventsTests(unittest.TestCase):
         with self.server._pending_events_lock:
             self.server._pending_events['/repo/docs/a.md'] = 'event'
 
-        with patch.object(self.server, '_apply_delta_event', return_value=None):
+        with patch('daecore.server.watcher._apply_delta_event', return_value=None):
             self.server._drain_pending_events()
 
         with self.server._pending_events_lock:
@@ -375,8 +377,8 @@ class DrainPendingEventsTests(unittest.TestCase):
     def test_drain_empty_buffer_is_noop(self):
         """Draining an empty buffer doesn't error and calls apply zero times."""
         called = []
-        with patch.object(self.server, '_apply_delta_event',
-                          side_effect=lambda p: called.append(p)):
+        with patch('daecore.server.watcher._apply_delta_event',
+                   side_effect=lambda p: called.append(p)):
             self.server._drain_pending_events()
         self.assertEqual(called, [])
 
@@ -428,15 +430,15 @@ class ApplyDeltaEventTests(unittest.TestCase):
             live_reindex=LiveReindexConfig(enabled=False),
         )
         with self.server._singleton_lock:
-            self.server._config = cfg
+            self.server._state._config = cfg
 
     def tearDown(self):
         _cancel_debounce(self.server)
         with self.server._pending_events_lock:
             self.server._pending_events.clear()
         with self.server._singleton_lock:
-            self.server._config = None
-            self.server._searcher = None
+            self.server._state._config = None
+            self.server._state._searcher = None
         try:
             os.unlink(self.toml_path)
         except OSError:
@@ -468,7 +470,7 @@ class ApplyDeltaEventTests(unittest.TestCase):
         with patch('daecore.indexer.delta_update_for_file',
                    return_value=self._make_delta_result(inserted=1)), \
              patch.object(self.server, '_cache_clear') as mock_clear, \
-             patch.object(self.server, '_append_reindex_event'):
+             patch('daecore.server.watcher._append_reindex_event'):
             self.server._apply_delta_event(test_file)
         mock_clear.assert_called_once()
 
@@ -478,7 +480,7 @@ class ApplyDeltaEventTests(unittest.TestCase):
         with patch('daecore.indexer.delta_update_for_file',
                    return_value=self._make_delta_result(deleted=1)), \
              patch.object(self.server, '_cache_clear') as mock_clear, \
-             patch.object(self.server, '_append_reindex_event'):
+             patch('daecore.server.watcher._append_reindex_event'):
             self.server._apply_delta_event(test_file)
         mock_clear.assert_called_once()
 
@@ -488,7 +490,7 @@ class ApplyDeltaEventTests(unittest.TestCase):
         with patch('daecore.indexer.delta_update_for_file',
                    return_value=self._make_delta_result(unchanged=3)), \
              patch.object(self.server, '_cache_clear') as mock_clear, \
-             patch.object(self.server, '_append_reindex_event'):
+             patch('daecore.server.watcher._append_reindex_event'):
             self.server._apply_delta_event(test_file)
         mock_clear.assert_not_called()
 
@@ -497,23 +499,23 @@ class ApplyDeltaEventTests(unittest.TestCase):
         test_file = self._make_test_file()
         mock_searcher = MagicMock()
         with self.server._singleton_lock:
-            self.server._searcher = mock_searcher
+            self.server._state._searcher = mock_searcher
         try:
             with patch('daecore.indexer.delta_update_for_file',
                        return_value=self._make_delta_result(inserted=1)), \
                  patch.object(self.server, '_cache_clear'), \
-                 patch.object(self.server, '_append_reindex_event'):
+                 patch('daecore.server.watcher._append_reindex_event'):
                 self.server._apply_delta_event(test_file)
             mock_searcher.invalidate_caches.assert_called_once()
         finally:
             with self.server._singleton_lock:
-                self.server._searcher = None
+                self.server._state._searcher = None
 
     def test_outside_repo_path_skips_delta(self):
         """A path outside repo_root is skipped -- delta never called."""
         outside_path = Path(tempfile.gettempdir()) / 'outside_repo' / 'file.md'
         with patch('daecore.indexer.delta_update_for_file') as mock_delta, \
-             patch.object(self.server, '_append_reindex_event'):
+             patch('daecore.server.watcher._append_reindex_event'):
             self.server._apply_delta_event(outside_path)
         mock_delta.assert_not_called()
 
@@ -543,11 +545,11 @@ class ApplyDeltaEventTests(unittest.TestCase):
             live_reindex=LiveReindexConfig(enabled=False),
         )
         with self.server._singleton_lock:
-            self.server._config = cfg
+            self.server._state._config = cfg
 
         excluded_file = self._make_test_file('docs/drafts/scratch.md')
         with patch('daecore.indexer.delta_update_for_file') as mock_delta, \
-             patch.object(self.server, '_append_reindex_event'):
+             patch('daecore.server.watcher._append_reindex_event'):
             self.server._apply_delta_event(excluded_file)
         mock_delta.assert_not_called()
 
@@ -555,10 +557,12 @@ class ApplyDeltaEventTests(unittest.TestCase):
         """When delta_update_for_file raises, an error reindex event is appended."""
         test_file = self._make_test_file()
         appended: list[dict] = []
+        # _apply_delta_event calls _append_reindex_event within watcher.py;
+        # patch at the watcher module so the call is intercepted.
         with patch('daecore.indexer.delta_update_for_file',
                    side_effect=RuntimeError('db locked')), \
-             patch.object(self.server, '_append_reindex_event',
-                          side_effect=lambda e: appended.append(e)):
+             patch('daecore.server.watcher._append_reindex_event',
+                   side_effect=lambda e: appended.append(e)):
             self.server._apply_delta_event(test_file)
 
         self.assertTrue(any(e.get('kind') == 'error' for e in appended))

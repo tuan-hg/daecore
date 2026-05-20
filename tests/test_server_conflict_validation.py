@@ -121,7 +121,7 @@ class ConflictToolValidationTests(unittest.TestCase):
     def test_resolve_conflict_rejects_unrecognised_resolution(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
-            server._config = _temp_cfg(td)
+            server._state._config = _temp_cfg(td)
             result = server.resolve_conflict(
                 memory_record_id='mem_any',
                 resolution='made_up_resolution',
@@ -134,7 +134,7 @@ class ConflictToolValidationTests(unittest.TestCase):
         """Error must name the offending value and list the valid options."""
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
-            server._config = _temp_cfg(td)
+            server._state._config = _temp_cfg(td)
             result = server.resolve_conflict(
                 memory_record_id='m',
                 resolution='bogus',
@@ -155,7 +155,7 @@ class ConflictToolValidationTests(unittest.TestCase):
         """
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
-            server._config = _temp_cfg(td)
+            server._state._config = _temp_cfg(td)
             for valid_res in ('canonical_stale', 'memory_outdated', 'both_valid'):
                 with self.subTest(resolution=valid_res):
                     result = server.resolve_conflict(
@@ -172,7 +172,7 @@ class ConflictToolValidationTests(unittest.TestCase):
         """Empty string is also an invalid resolution (caught before the set-check)."""
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
-            server._config = _temp_cfg(td)
+            server._state._config = _temp_cfg(td)
             result = server.resolve_conflict(
                 memory_record_id='m',
                 resolution='',
@@ -188,7 +188,7 @@ class ConflictToolValidationTests(unittest.TestCase):
     def test_resolve_conflict_rejects_nonexistent_memory_record_id(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
-            server._config = _temp_cfg(td)
+            server._state._config = _temp_cfg(td)
             result = server.resolve_conflict(
                 memory_record_id='mem_does_not_exist',
                 resolution='canonical_stale',
@@ -202,7 +202,7 @@ class ConflictToolValidationTests(unittest.TestCase):
         """Pin the exact not-found message format."""
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
-            server._config = _temp_cfg(td)
+            server._state._config = _temp_cfg(td)
             result = server.resolve_conflict(
                 memory_record_id='mem_phantom',
                 resolution='both_valid',
@@ -219,7 +219,7 @@ class ConflictToolValidationTests(unittest.TestCase):
         """
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
-            server._config = _temp_cfg(td)
+            server._state._config = _temp_cfg(td)
             result = server.resolve_conflict(
                 memory_record_id='mem_anything',
                 resolution='totally_wrong',

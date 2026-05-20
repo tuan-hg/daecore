@@ -37,6 +37,12 @@ Bundle trust model:
   The corpus URL+SHA appears in the manifest so users can audit; Daecore
   does not adjudicate corpus trust.
 """
+# Status: DEPRECATED / dormant — LoRA retrieval research did not produce
+# a quality lift over fastembed defaults on the daecore eval set. The
+# module is retained so an existing bundle can still be distributed or
+# verified if the LoRA path is revived; no production callers exercise
+# it on the default install. The training pipeline that produces these
+# bundles is archived to ``attic/training/``.
 from __future__ import annotations
 
 import hashlib
@@ -50,6 +56,7 @@ import urllib.request
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+from daecore import envconf
 
 BUNDLE_SCHEMA_VERSION = 1
 
@@ -78,8 +85,10 @@ DEFAULT_REGISTRY_REPO = "daecore"
 # Cache root for downloaded bundles. Per-namespace subdirs keep multiple
 # pulls coexisting without collision.
 def _default_cache_root() -> Path:
-    return Path(os.environ.get("DAECORE_BUNDLE_CACHE",
-                               str(Path.home() / ".cache" / "daecore" / "bundles")))
+    override = envconf.get('DAECORE_BUNDLE_CACHE')
+    if override is not None:
+        return Path(override)
+    return Path.home() / ".cache" / "daecore" / "bundles"
 
 
 # Lift gate: by default refuse to publish a LoRA whose held-out recall@10
@@ -282,9 +291,9 @@ def parse_bundle_ref(ref: str) -> tuple[str, str, str]:
 
 def is_allowed_pull(namespace: str) -> bool:
     """Domain allow-list for pull sources. Bypassed by env opt-out."""
-    if os.environ.get("DAECORE_ALLOW_ARBITRARY_BUNDLES") == "1":
+    if bool(envconf.get('DAECORE_ALLOW_ARBITRARY_BUNDLES')):
         return True
-    allowed_owner = os.environ.get("DAECORE_BUNDLE_REGISTRY_OWNER", DEFAULT_REGISTRY_OWNER)
+    allowed_owner = envconf.get('DAECORE_BUNDLE_REGISTRY_OWNER')
     return namespace == allowed_owner
 
 
@@ -386,7 +395,7 @@ def pull_bundle(
             f"your process), set DAECORE_ALLOW_ARBITRARY_BUNDLES=1."
         )
 
-    repo = os.environ.get("DAECORE_BUNDLE_REGISTRY_REPO", DEFAULT_REGISTRY_REPO)
+    repo = envconf.get('DAECORE_BUNDLE_REGISTRY_REPO')
     cache_root = cache_root or _default_cache_root()
     dest = cache_root / namespace / name / tag
 

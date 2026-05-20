@@ -34,6 +34,7 @@ DEFAULT_HOST_SCOPE: dict[str, str] = {
     'cursor': 'user',
     'codex': 'user',
     'agents_md': 'project',
+    'claude_md': 'project',
     'copilot': 'project',
 }
 """Scope chosen when the CLI / plan-file doesn't override.
@@ -101,6 +102,13 @@ def build_plan(
         plans.append(safely('agents_md', lambda: _plan_agents_md(
             signals['agents_md'], render_params, project_root, strategy=agents_md_strategy,
         )))
+
+    if enabled_hosts.get('claude_md', False):
+        plans.append(safely('claude_md', lambda: _plan_claude_md(
+            signals['claude_md'], render_params, project_root,
+        )))
+    else:
+        plans.append(HostPlan(host='claude_md', enabled=False, skip_reason='not selected'))
 
     if enabled_hosts.get('claude', False):
         plans.append(safely('claude', lambda: _plan_claude(
@@ -193,6 +201,51 @@ def _resolve_agents_md_target(
     if singular:
         return singular[0]
     return existing[0]
+
+
+def _plan_claude_md(
+    signal: HostSignal,
+    params: RenderParams,
+    project_root: Path,
+) -> HostPlan:
+    """Install the Daecore-managed section into every detected CLAUDE.md.
+
+    Each detected path (root + scoped) receives an idempotent marker-bounded
+    block via the markdown-section engine. The section name reuses
+    `daecore-memory-layer` (same as AGENTS.md); the engine is per-file, so
+    there is no collision — only the AGENTS.md template body is longer.
+    Empty detection → empty plan (host stays enabled but does nothing).
+    """
+    if not signal.project_paths:
+        return HostPlan(host='claude_md', enabled=True, items=[])
+
+    template_path = template_root() / 'CLAUDE.md.tmpl'
+    raw_template = template_path.read_text(encoding='utf-8')
+    template_text = render(raw_template, params)
+    template_hash = hash_content(normalise_newlines(raw_template))
+
+    items: list[PlanItem] = []
+    for target in signal.project_paths:
+        engine = MarkdownSectionEngine()
+        existing = target.read_text(encoding='utf-8') if target.exists() else None
+        merge_plan = engine.plan(
+            existing,
+            template_text,
+            params.daecore_version,
+            template_hash=template_hash,
+        )
+        merge_plan.target_path = target
+        items.append(
+            PlanItem(
+                target_path=target,
+                engine=engine,
+                template_text=template_text,
+                template_hash=template_hash,
+                merge_plan=merge_plan,
+                scope='project',
+            )
+        )
+    return HostPlan(host='claude_md', enabled=True, items=items)
 
 
 def _plan_claude(
@@ -409,9 +462,17 @@ def _plan_cursor(
     *,
     scope: str = 'user',
 ) -> HostPlan:
-    """One .mdc rule. `scope='user'` writes to `~/.cursor/rules/` so the
-    rule applies to every workspace; `scope='project'` writes to the
-    in-repo path.
+    """Cursor rules + MCP config.
+
+    `scope='user'` writes the rule to `~/.cursor/rules/` and the MCP
+    server entry to `~/.cursor/mcp.json` so every workspace can reach
+    Daecore. If a project-local `.cursor/mcp.json` already contains a
+    Daecore server block, repair that shadow copy too; otherwise Cursor
+    may keep loading the stale project server before the good user entry.
+
+    `scope='project'` writes both artifacts under the repository's
+    `.cursor/` directory for adopters who intentionally keep all editor
+    config in-project.
     """
     if scope == 'user':
         target = Path.home() / '.cursor' / 'rules' / '00-daecore-memory-layer.mdc'
@@ -424,20 +485,76 @@ def _plan_cursor(
     existing = target.read_text(encoding='utf-8') if target.exists() else None
     plan = engine.plan(existing, tmpl, params.daecore_version, template_hash=tmpl_hash)
     plan.target_path = target
+
+    items = [
+        PlanItem(
+            target_path=target,
+            engine=engine,
+            template_text=tmpl,
+            template_hash=tmpl_hash,
+            merge_plan=plan,
+            scope=scope,
+        )
+    ]
+
+    mcp_targets: list[tuple[Path, str]] = []
+    user_mcp = Path.home() / '.cursor' / 'mcp.json'
+    project_mcp = project_root / '.cursor' / 'mcp.json'
+    if scope == 'user':
+        mcp_targets.append((user_mcp, 'user'))
+        if (
+            project_mcp.exists()
+            and _cursor_mcp_mentions_daecore(project_mcp.read_text(encoding='utf-8'))
+        ):
+            mcp_targets.append((project_mcp, 'project'))
+    else:
+        mcp_targets.append((project_mcp, 'project'))
+
+    mcp_tmpl_path = template_root() / 'cursor' / 'mcp.json.patch'
+    mcp_tmpl_raw = mcp_tmpl_path.read_text(encoding='utf-8')
+    mcp_tmpl = render(mcp_tmpl_raw, params)
+    mcp_tmpl_hash = hash_content(normalise_newlines(mcp_tmpl_raw))
+    mcp_engine = JsonPatchEngine()
+    for mcp_target, item_scope in mcp_targets:
+        existing_mcp = (
+            mcp_target.read_text(encoding='utf-8') if mcp_target.exists() else None
+        )
+        mcp_plan = mcp_engine.plan(
+            existing_mcp,
+            mcp_tmpl,
+            params.daecore_version,
+            template_hash=mcp_tmpl_hash,
+        )
+        mcp_plan.target_path = mcp_target
+        items.append(
+            PlanItem(
+                target_path=mcp_target,
+                engine=mcp_engine,
+                template_text=mcp_tmpl,
+                template_hash=mcp_tmpl_hash,
+                merge_plan=mcp_plan,
+                scope=item_scope,
+            )
+        )
+
     return HostPlan(
         host='cursor',
         enabled=True,
-        items=[
-            PlanItem(
-                target_path=target,
-                engine=engine,
-                template_text=tmpl,
-                template_hash=tmpl_hash,
-                merge_plan=plan,
-                scope=scope,
-            )
-        ],
+        items=items,
     )
+
+
+def _cursor_mcp_mentions_daecore(text: str) -> bool:
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return 'daecore' in text
+    if not isinstance(data, dict):
+        return False
+    mcp_servers = data.get('mcpServers')
+    if isinstance(mcp_servers, dict) and 'daecore' in mcp_servers:
+        return True
+    return 'cursor.mcp.daecore@1' in text
 
 
 def _plan_copilot(signal: HostSignal, params: RenderParams, project_root: Path) -> HostPlan:

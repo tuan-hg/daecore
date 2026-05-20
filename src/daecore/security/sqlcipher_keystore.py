@@ -45,6 +45,7 @@ import sys
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
+from daecore import envconf
 
 
 KEYSTORE_KEY_BYTES: int = 32
@@ -100,9 +101,11 @@ def encryption_enabled(*, config: Any | None = None) -> bool:
     integration; until either source returns ``True`` the daemon
     behaves identically to the pre-encryption build.
     """
-    raw = os.environ.get('DAECORE_ENCRYPT_AT_REST')
-    if raw is not None:
-        return raw.strip().lower() in {'1', 'true', 'yes', 'on'}
+    # Env presence wins over config so a security override is reachable
+    # without editing daecore.toml. envconf's registry default is the
+    # empty string, so guard on actual env presence.
+    if 'DAECORE_ENCRYPT_AT_REST' in os.environ:
+        return os.environ['DAECORE_ENCRYPT_AT_REST'].strip().lower() in {'1', 'true', 'yes', 'on'}
     if config is not None:
         section = getattr(config, 'security', None)
         if section is not None:
@@ -200,10 +203,37 @@ def _machine_host_id() -> str:
     return f'{host}|{user}'
 
 
+class KeystoreUnavailableError(RuntimeError):
+    """Raised when the daemon needs a key but the keystore cannot deliver one.
+
+    The intended caller is the encrypt-at-rest startup gate: when
+    ``encryption_enabled()`` returns True but :func:`resolve_key`
+    surfaces an UNAVAILABLE verdict (or a None key), refuse to proceed
+    rather than silently fall through to an unencrypted store.
+    """
+
+
+def require_key(verdict: KeystoreVerdict) -> bytes:
+    """Return ``verdict.key`` or raise :class:`KeystoreUnavailableError`.
+
+    Use at the daemon startup boundary when encryption is enabled —
+    callers downstream can then assume the returned bytes are real
+    keying material without a None check at every use site.
+    """
+    if verdict.backend == KeystoreBackend.UNAVAILABLE or verdict.key is None:
+        raise KeystoreUnavailableError(
+            'daemon refuses to start in encrypt-at-rest mode without a keystore key '
+            f'(verdict.backend={verdict.backend.value}, key={"None" if verdict.key is None else "present"})'
+        )
+    return verdict.key
+
+
 __all__ = [
     'KEYSTORE_KEY_BYTES',
     'KeystoreBackend',
+    'KeystoreUnavailableError',
     'KeystoreVerdict',
     'encryption_enabled',
+    'require_key',
     'resolve_key',
 ]

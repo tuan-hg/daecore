@@ -1,4 +1,4 @@
-﻿"""Tests for scanner provenance markers set by server.remember().
+"""Tests for scanner provenance markers set by server.remember().
 
 Covers IDR-001 semantics:
   - ImportError  -> _daecore_scanner_unavailable=True  (record admitted UNSCANNED)
@@ -59,7 +59,7 @@ def _install_fake_wq(server):
     a finally block to avoid leaking the patch across tests.
     """
     fake_wq = _CapturingWriteQueue()
-    server._write_queue = None
+    server._state._write_queue = None
 
     original_get = server._get_write_queue
 
@@ -72,7 +72,7 @@ def _install_fake_wq(server):
 
 def _restore_get_wq(server, original):
     server._get_write_queue = original
-    server._write_queue = None
+    server._state._write_queue = None
 
 
 # ---------------------------------------------------------------------------

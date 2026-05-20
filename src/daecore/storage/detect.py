@@ -1,8 +1,8 @@
 """Detect an existing Daecore memory store at install time.
 
-Phase 2a step 6 of `docs/daecore/2026-05-14-daecore-fresh-install-parity.md`.
-Decisions D10=A + D12: `daecore install` auto-detects pre-existing
-`$DAECORE_HOME/memory/records.jsonl`. Behavior matrix:
+`daecore install` auto-detects a pre-existing
+`$DAECORE_HOME/memory/records.jsonl` and refuses to overwrite a survivor
+from a newer version. Behavior matrix:
 
 | Detected schema vs. package | Action |
 |---|---|
@@ -15,6 +15,10 @@ Why `daecore uninstall && daecore install` should be lossless: by default
 uninstall preserves `~/.daecore/` (memory store + ledger + queries log).
 A subsequent install must recognise the survivor and not silently
 overwrite or corrupt it.
+
+Lives under `storage/` (not `memory/`) because the helper inspects on-disk
+store shape + schema_version. Zero `MemoryStore` import; the only runtime
+caller is `install.py`.
 """
 from __future__ import annotations
 
@@ -55,10 +59,8 @@ class DetectedStore:
 def _resolve_daecore_home(daecore_home: Path | None) -> Path:
     if daecore_home is not None:
         return daecore_home.expanduser().resolve()
-    override = os.environ.get('DAECORE_HOME')
-    if override:
-        return Path(override).expanduser().resolve()
-    return (Path.home() / '.daecore').resolve()
+    from daecore.paths import home
+    return home().resolve()
 
 
 def _read_first_jsonl_record(path: Path) -> dict | None:

@@ -84,8 +84,8 @@ def test_union_memtable_combines_vector_and_memtable(tmp_path, monkeypatch):
         scope = _FakeScope()
         repo_root = str(tmp_path)
 
-    monkeypatch.setattr(_server, "_write_queue", wq)
-    monkeypatch.setattr(_server, "_config", _FakeConfig())
+    monkeypatch.setattr(_server, "_get_write_queue", lambda: wq)
+    monkeypatch.setattr(_server, "_get_config", lambda: _FakeConfig())
     # _detect_scope reads git remote; redirect to a no-op for this test.
     monkeypatch.setattr(_server, "_detect_scope", lambda _p: None)
 

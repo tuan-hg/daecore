@@ -1,0 +1,451 @@
+"""Declarative ``DAECORE_*`` env-var registry.
+
+Every env var Daecore reads must appear in :data:`REGISTRY`. The doctor
+``_check_unknown_env_vars`` walks ``os.environ`` and warns on any
+``DAECORE_*`` key not in the registry — typos like
+``DAECORE_RERANK_MOD=cross-encoder`` would otherwise be silently ignored.
+
+Type coercion (str → int/bool/float/Path/list) lives here; callers go
+through :func:`get` and receive a typed value. Defaults live alongside
+the spec so every consumer reads the same fallback.
+
+Public surface:
+  - :class:`EnvVar` — one registry entry.
+  - :class:`OwnerCategory` — enum of allowed owner tags.
+  - :data:`REGISTRY` — read-only ``MappingProxyType`` over the entries.
+  - :func:`get` — typed read of one var.
+  - :func:`unknown_env_vars` — list ``DAECORE_*`` keys present but unregistered.
+  - :func:`deprecated_in_use` — list deprecated-and-set entries.
+"""
+from __future__ import annotations
+
+import os
+import warnings
+from dataclasses import dataclass
+from enum import Enum
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any, Mapping
+
+
+# === Owner taxonomy (P-D2) ===
+
+class OwnerCategory(str, Enum):
+    """Functional owner of a registry entry.
+
+    Free-string ownership would let a typo (``"sercurity"``) silently
+    create an 11th category; the enum surfaces typos in code review.
+    """
+
+    PATHS = 'paths'
+    CONFIG = 'config'
+    SEARCH = 'search'
+    DAEMON = 'daemon'
+    SCANNER = 'scanner'
+    UI = 'ui'
+    OBSERVABILITY = 'observability'
+    MEMORY = 'memory'
+    SERVER = 'server'
+    SECURITY = 'security'
+
+
+# === Coercion ===
+
+def _bool(raw: str) -> bool:
+    return raw.strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def _coerce(raw: str, type_: type) -> Any:
+    if type_ is str:
+        return raw
+    if type_ is int:
+        return int(raw)
+    if type_ is float:
+        return float(raw)
+    if type_ is bool:
+        return _bool(raw)
+    if type_ is Path:
+        return Path(raw).expanduser()
+    if type_ is list:
+        # Convention: comma-separated str list. No list[int] / list[Path]
+        # for now — typed lists would need explicit (list, int)-tuple
+        # registry encoding, not a coercion-side change.
+        return [s.strip() for s in raw.split(',') if s.strip()]
+    raise ValueError(f'unsupported envconf type: {type_}')
+
+
+# === Schema ===
+
+@dataclass(frozen=True)
+class EnvVar:
+    """One registry entry.
+
+    ``default`` of ``None`` means "no default — caller's burden". For
+    typed defaults (``int``, ``bool``, etc.) the default value is type-
+    checked at dataclass construction (P-D1) so a typo like
+    ``EnvVar('X', int, 'abc', ...)`` fails at module-load time instead
+    of at the first :func:`get` call.
+    """
+
+    name: str
+    type_: type
+    default: Any
+    description: str
+    owner: OwnerCategory
+    deprecated: bool = False
+    deprecated_since: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.default is None:
+            return  # None is the explicit "no default" sentinel
+        # ``bool`` is a subclass of ``int`` in Python, so the isinstance
+        # check accepts a bool for an int-typed field. That's a known
+        # quirk — the registry has no entries where that ambiguity
+        # actually matters.
+        if not isinstance(self.default, self.type_):
+            raise TypeError(
+                f'EnvVar({self.name!r}): default {self.default!r} is not a {self.type_.__name__}'
+            )
+
+
+# === Registry ===
+#
+# Single dense table keyed by env-var name. Entries are sorted by owner
+# block so a grep on a category finds them adjacent. Adding an entry is
+# a single-line change; the OwnerCategory enum gate prevents a typo'd
+# category from silently growing the taxonomy.
+
+_REGISTRY: dict[str, EnvVar] = {
+    # === Paths ===
+    'DAECORE_HOME': EnvVar(
+        'DAECORE_HOME', Path, None,
+        'Override for ~/.daecore', OwnerCategory.PATHS,
+    ),
+    'DAECORE_ROOT': EnvVar(
+        'DAECORE_ROOT', Path, None,
+        'Alias for DAECORE_HOME used by some legacy scripts',
+        OwnerCategory.PATHS, deprecated=True, deprecated_since='2026-05-09',
+    ),
+
+    # === Config / index ===
+    'DAECORE_CONFIG': EnvVar(
+        'DAECORE_CONFIG', Path, None,
+        'Path to daecore.toml (overrides repo-walk search)',
+        OwnerCategory.CONFIG,
+    ),
+    'DAECORE_INDEX': EnvVar(
+        'DAECORE_INDEX', Path, None,
+        'SQLite index path (overrides [storage] path)',
+        OwnerCategory.CONFIG,
+    ),
+    'DAECORE_MEMORY_HOME': EnvVar(
+        'DAECORE_MEMORY_HOME', Path, None,
+        'Override for memory store root',
+        OwnerCategory.CONFIG,
+    ),
+    'DAECORE_ALLOW_OUTSIDE_REPO': EnvVar(
+        'DAECORE_ALLOW_OUTSIDE_REPO', bool, False,
+        'Allow daecore.toml sources outside the repo root',
+        OwnerCategory.CONFIG,
+    ),
+    'DAECORE_ALLOW_EMPTY_REBUILD': EnvVar(
+        'DAECORE_ALLOW_EMPTY_REBUILD', bool, False,
+        'Allow `daecore refresh` to produce an empty index',
+        OwnerCategory.CONFIG,
+    ),
+
+    # === Embedder / reranker / search ===
+    'DAECORE_EMBED_MODEL': EnvVar(
+        'DAECORE_EMBED_MODEL', str, None,
+        'Embedder model ID (env overrides daecore.toml when set)',
+        OwnerCategory.SEARCH,
+    ),
+    'DAECORE_RERANKER': EnvVar(
+        'DAECORE_RERANKER', str, None,
+        'Reranker model ID (env overrides daecore.toml when set)',
+        OwnerCategory.SEARCH,
+    ),
+    'DAECORE_RERANK_MODE': EnvVar(
+        'DAECORE_RERANK_MODE', str, '',
+        'Rerank mode: "" (unset / inherit) | off | cross-encoder',
+        OwnerCategory.SEARCH,
+    ),
+    'DAECORE_RERANK_CAP': EnvVar(
+        'DAECORE_RERANK_CAP', int, 50,
+        'Max docs to rerank per query', OwnerCategory.SEARCH,
+    ),
+    'DAECORE_RERANK_KEYWORD_CAP': EnvVar(
+        'DAECORE_RERANK_KEYWORD_CAP', int, 100,
+        'Max keyword-mode rerank docs', OwnerCategory.SEARCH,
+    ),
+    'DAECORE_RERANK_KEYWORD_MODE': EnvVar(
+        'DAECORE_RERANK_KEYWORD_MODE', str, 'off',
+        'Keyword-mode rerank: off | on', OwnerCategory.SEARCH,
+    ),
+    'DAECORE_RERANK_GPU_THRESHOLD': EnvVar(
+        'DAECORE_RERANK_GPU_THRESHOLD', int, 5,
+        'Min docs to trigger GPU rerank', OwnerCategory.SEARCH,
+    ),
+    'DAECORE_RERANK_STICKY_CPU_SECONDS': EnvVar(
+        'DAECORE_RERANK_STICKY_CPU_SECONDS', int, 300,
+        'Sticky-CPU window after GPU failure', OwnerCategory.SEARCH,
+    ),
+    'DAECORE_RERANK_DECISION_CACHE_SEC': EnvVar(
+        'DAECORE_RERANK_DECISION_CACHE_SEC', int, 60,
+        'GPU/CPU decision cache TTL', OwnerCategory.SEARCH,
+    ),
+    'DAECORE_RERANK_FUNCWORD_THRESHOLD': EnvVar(
+        'DAECORE_RERANK_FUNCWORD_THRESHOLD', float, 0.4,
+        'Function-word ratio threshold for keyword-mode rerank gating',
+        OwnerCategory.SEARCH,
+    ),
+    'DAECORE_DISABLE_RERANKER': EnvVar(
+        'DAECORE_DISABLE_RERANKER', bool, False,
+        'Hard-disable reranker entirely', OwnerCategory.SEARCH,
+    ),
+    'DAECORE_PARAPHRASE_ROUTE': EnvVar(
+        'DAECORE_PARAPHRASE_ROUTE', bool, True,
+        'Enable paraphrase router (default ON)', OwnerCategory.SEARCH,
+    ),
+    'DAECORE_USE_GPU': EnvVar(
+        'DAECORE_USE_GPU', str, '',
+        'Provider override: "" (auto) | cuda | dml | directml | cpu | off',
+        OwnerCategory.SEARCH,
+    ),
+    'DAECORE_EMBED_BATCH_SIZE': EnvVar(
+        'DAECORE_EMBED_BATCH_SIZE', int, 64,
+        'Embedder batch size', OwnerCategory.SEARCH,
+    ),
+    'DAECORE_RESULT_CACHE': EnvVar(
+        'DAECORE_RESULT_CACHE', bool, True,
+        'Enable in-memory recall result cache', OwnerCategory.SEARCH,
+    ),
+    'DAECORE_WARMUP_SKIP_REBUILD': EnvVar(
+        'DAECORE_WARMUP_SKIP_REBUILD', bool, False,
+        'Skip rebuild during warmup (debug)', OwnerCategory.SEARCH,
+    ),
+    'DAECORE_EAGER_LOAD': EnvVar(
+        'DAECORE_EAGER_LOAD', bool, False,
+        'Pre-load models at startup instead of lazy', OwnerCategory.SEARCH,
+    ),
+
+    # === LoRA bundles (opt-in; modules dormant) ===
+    'DAECORE_LORA_ONNX_DIR': EnvVar(
+        'DAECORE_LORA_ONNX_DIR', Path, None,
+        'Local LoRA embedder bundle directory (opt-in)',
+        OwnerCategory.SEARCH,
+    ),
+    'DAECORE_LORA_RERANKER_DIR': EnvVar(
+        'DAECORE_LORA_RERANKER_DIR', Path, None,
+        'Local LoRA reranker bundle directory (opt-in)',
+        OwnerCategory.SEARCH,
+    ),
+    'DAECORE_BUNDLE_CACHE': EnvVar(
+        'DAECORE_BUNDLE_CACHE', Path, None,
+        'Override bundle download cache dir', OwnerCategory.SEARCH,
+    ),
+    'DAECORE_BUNDLE_REGISTRY_OWNER': EnvVar(
+        'DAECORE_BUNDLE_REGISTRY_OWNER', str, 'tuan-hg',
+        'GitHub namespace for bundle distribution', OwnerCategory.SEARCH,
+    ),
+    'DAECORE_BUNDLE_REGISTRY_REPO': EnvVar(
+        'DAECORE_BUNDLE_REGISTRY_REPO', str, 'daecore',
+        'GitHub repo name for bundle distribution', OwnerCategory.SEARCH,
+    ),
+    'DAECORE_ALLOW_ARBITRARY_BUNDLES': EnvVar(
+        'DAECORE_ALLOW_ARBITRARY_BUNDLES', bool, False,
+        'Disable bundle namespace allow-list (UNSAFE)',
+        OwnerCategory.SEARCH,
+    ),
+    'DAECORE_ALLOW_ARBITRARY_MODELS': EnvVar(
+        'DAECORE_ALLOW_ARBITRARY_MODELS', bool, False,
+        'Allow non-fastembed, non-LoRA model IDs', OwnerCategory.SEARCH,
+    ),
+    'DAECORE_ALLOW_EMBEDDER_MISMATCH': EnvVar(
+        'DAECORE_ALLOW_EMBEDDER_MISMATCH', bool, False,
+        'Allow embedder mismatch vs index signature',
+        OwnerCategory.SEARCH,
+    ),
+
+    # === Profiling / observability ===
+    'DAECORE_PROFILE_WARMUP': EnvVar(
+        'DAECORE_PROFILE_WARMUP', bool, False,
+        'Emit warmup profile events', OwnerCategory.OBSERVABILITY,
+    ),
+    'DAECORE_PROFILE_RECALL': EnvVar(
+        'DAECORE_PROFILE_RECALL', bool, False,
+        'Emit per-recall profile events', OwnerCategory.OBSERVABILITY,
+    ),
+    'DAECORE_PROFILE_LOG_PATH': EnvVar(
+        'DAECORE_PROFILE_LOG_PATH', Path, None,
+        'Override profile.log path', OwnerCategory.OBSERVABILITY,
+    ),
+    'DAECORE_DISABLE_PROFILE_FILE': EnvVar(
+        'DAECORE_DISABLE_PROFILE_FILE', bool, False,
+        'Suppress profile.log writes', OwnerCategory.OBSERVABILITY,
+    ),
+    'DAECORE_QUERY_LOG': EnvVar(
+        'DAECORE_QUERY_LOG', bool, True,
+        'Enable query log writes', OwnerCategory.OBSERVABILITY,
+    ),
+    'DAECORE_QUERY_LOG_PATH': EnvVar(
+        'DAECORE_QUERY_LOG_PATH', Path, None,
+        'Override queries.jsonl path', OwnerCategory.OBSERVABILITY,
+    ),
+    'DAECORE_REINDEX_LOG_PATH': EnvVar(
+        'DAECORE_REINDEX_LOG_PATH', Path, None,
+        'Override reindex.jsonl path', OwnerCategory.OBSERVABILITY,
+    ),
+    'DAECORE_EVAL_CANDIDATES': EnvVar(
+        'DAECORE_EVAL_CANDIDATES', bool, True,
+        'Enable eval-candidate mining', OwnerCategory.OBSERVABILITY,
+    ),
+    'DAECORE_EVAL_CANDIDATES_PATH': EnvVar(
+        'DAECORE_EVAL_CANDIDATES_PATH', Path, None,
+        'Override eval_candidates.jsonl path',
+        OwnerCategory.OBSERVABILITY,
+    ),
+    'DAECORE_EVAL_CANDIDATE_LOW_SCORE': EnvVar(
+        'DAECORE_EVAL_CANDIDATE_LOW_SCORE', float, 0.45,
+        'Score below which a candidate is flagged as weak-recall',
+        OwnerCategory.OBSERVABILITY,
+    ),
+    'DAECORE_EVAL_CANDIDATE_AMBIGUITY_CEILING': EnvVar(
+        'DAECORE_EVAL_CANDIDATE_AMBIGUITY_CEILING', float, 0.05,
+        'Max top-2 score delta to flag as ambiguous result',
+        OwnerCategory.OBSERVABILITY,
+    ),
+    'DAECORE_EVAL_CANDIDATE_AMBIGUITY_DELTA': EnvVar(
+        'DAECORE_EVAL_CANDIDATE_AMBIGUITY_DELTA', float, 0.02,
+        'Min absolute score required between top-1 and top-2 to mark non-ambiguous',
+        OwnerCategory.OBSERVABILITY,
+    ),
+    'DAECORE_EVAL_CANDIDATE_UNDERFILLED_FLOOR': EnvVar(
+        'DAECORE_EVAL_CANDIDATE_UNDERFILLED_FLOOR', int, 3,
+        'Minimum chunk count below which the response is flagged underfilled',
+        OwnerCategory.OBSERVABILITY,
+    ),
+    'DAECORE_LIVE_REINDEX_DEBUG': EnvVar(
+        'DAECORE_LIVE_REINDEX_DEBUG', bool, False,
+        'Verbose live-reindex tracing', OwnerCategory.OBSERVABILITY,
+    ),
+
+    # === UI banner ===
+    'DAECORE_BANNER': EnvVar(
+        'DAECORE_BANNER', bool, True,
+        'Show CLI banner on subcommand boot', OwnerCategory.UI,
+    ),
+    'DAECORE_BANNER_STYLE': EnvVar(
+        'DAECORE_BANNER_STYLE', str, 'minimal',
+        'Banner style: minimal | classic | none', OwnerCategory.UI,
+    ),
+
+    # === Memory store ===
+    'DAECORE_DISABLE_MIGRATION': EnvVar(
+        'DAECORE_DISABLE_MIGRATION', bool, False,
+        'Skip auto-migration on store open (debug)', OwnerCategory.MEMORY,
+    ),
+
+    # === Server / MCP ===
+    'DAECORE_MCP_ALLOW_REFRESH': EnvVar(
+        'DAECORE_MCP_ALLOW_REFRESH', bool, False,
+        'Allow the MCP refresh_archive tool to mutate',
+        OwnerCategory.SERVER,
+    ),
+    'DAECORE_AUTO_REFRESH_ON_STALE': EnvVar(
+        'DAECORE_AUTO_REFRESH_ON_STALE', bool, False,
+        'Auto-trigger refresh when index is stale on capture-context',
+        OwnerCategory.SERVER,
+    ),
+
+    # === Daemon ===
+    'DAECORE_DAEMON_MODE': EnvVar(
+        'DAECORE_DAEMON_MODE', str, 'auto',
+        'Daemon mode: auto | stdio | http', OwnerCategory.DAEMON,
+    ),
+    'DAECORE_DAEMON_URL': EnvVar(
+        'DAECORE_DAEMON_URL', str, None,
+        'Override daemon URL for client connections',
+        OwnerCategory.DAEMON,
+    ),
+    'DAECORE_DAEMON_PORT': EnvVar(
+        'DAECORE_DAEMON_PORT', int, 7424,
+        'Daemon HTTP port', OwnerCategory.DAEMON,
+    ),
+    'DAECORE_SPAWN_TIMEOUT': EnvVar(
+        'DAECORE_SPAWN_TIMEOUT', int, 60,
+        'Daemon spawn /health probe timeout (sec); ONNX cold start can take '
+        '30-60s on first daemon spawn, so 15s was insufficient',
+        OwnerCategory.DAEMON,
+    ),
+    'DAECORE_IDLE_TIMEOUT_SEC': EnvVar(
+        'DAECORE_IDLE_TIMEOUT_SEC', int, 1800,
+        'Idle-timeout before auto-shutdown', OwnerCategory.DAEMON,
+    ),
+    'DAECORE_AUTO_UPDATE': EnvVar(
+        'DAECORE_AUTO_UPDATE', bool, False,
+        'Opt in to auto-update polling', OwnerCategory.DAEMON,
+    ),
+
+    # === Security ===
+    'DAECORE_ENCRYPT_AT_REST': EnvVar(
+        'DAECORE_ENCRYPT_AT_REST', str, '',
+        'Enable SQLCipher encryption (requires keystore). Truthy values: 1/true/yes/on.',
+        OwnerCategory.SECURITY,
+    ),
+}
+
+
+# Read-only view (P-D3): tests and downstream code can't mutate the
+# registry without raising TypeError; mutation must go through
+# _REGISTRY (private) which signals "do not touch from outside the
+# module".
+REGISTRY: Mapping[str, EnvVar] = MappingProxyType(_REGISTRY)
+
+
+# === Public API ===
+
+def get(name: str, default: Any = None) -> Any:
+    """Type-coerced env-var read going through the registry.
+
+    Raises ``KeyError`` if ``name`` is not registered.
+
+    Emits a ``DeprecationWarning`` (P-D4) when a deprecated entry is
+    actually set in the environment — keeps the signal visible without
+    a separate doctor pass.
+    """
+    spec = REGISTRY[name]
+    if spec.deprecated and name in os.environ:
+        since = f' (deprecated since {spec.deprecated_since})' if spec.deprecated_since else ''
+        warnings.warn(
+            f'DAECORE_* env var {name!r} is deprecated{since}; remove from environment.',
+            DeprecationWarning,
+            stacklevel=2,
+        )
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == '':
+        return spec.default if default is None else default
+    return _coerce(raw, spec.type_)
+
+
+def unknown_env_vars() -> list[str]:
+    """Return ``DAECORE_*`` env vars present in os.environ but not registered."""
+    return sorted(k for k in os.environ if k.startswith('DAECORE_') and k not in REGISTRY)
+
+
+def deprecated_in_use() -> list[str]:
+    """Return registered + deprecated vars currently set in os.environ."""
+    return sorted(
+        name for name, spec in REGISTRY.items()
+        if spec.deprecated and name in os.environ
+    )
+
+
+__all__ = [
+    'EnvVar',
+    'OwnerCategory',
+    'REGISTRY',
+    'get',
+    'unknown_env_vars',
+    'deprecated_in_use',
+]

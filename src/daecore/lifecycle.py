@@ -1,8 +1,8 @@
 """Daecore lifecycle: enable/disable sentinel + status reporting.
 
-Phase 2a step 5 of `docs/daecore/2026-05-14-daecore-fresh-install-parity.md`.
-Decision D8=A: durable, sentinel-file mechanism — survives shell reboot,
-new sessions, and toolchain restarts.
+Durable sentinel-file mechanism: silenced state survives shell reboot, new
+sessions, and toolchain restarts. The sentinel is the source of truth for
+whether hooks and the MCP stdio server should run.
 
 Two scopes:
 
@@ -36,14 +36,11 @@ _SENTINEL_FILENAME = 'disabled'
 def user_daecore_home() -> Path:
     """Resolve the user-scope Daecore home dir.
 
-    Honors `$DAECORE_HOME` so users that relocated their memory store
-    (e.g. off a cloud-sync mount) keep a single source of truth. Falls
-    back to `~/.daecore/` per Daecore convention.
+    Thin wrapper over :func:`daecore.paths.home`; kept as a public name
+    because callers in this module read it as a scope-typed accessor.
     """
-    override = os.environ.get('DAECORE_HOME')
-    if override:
-        return Path(override).expanduser().resolve()
-    return (Path.home() / '.daecore').resolve()
+    from daecore.paths import home
+    return home()
 
 
 def project_daecore_dir(project_root: Path) -> Path:

@@ -22,10 +22,11 @@ from pathlib import Path
 import sqlite_vec
 
 from daecore import _profile_io, storage
+from daecore import envconf
 
 
 def _profile_recall(stage: str, dt_ms: float | None = None) -> None:
-    """Per-call recall profile — Phase 8b reframe (recall path, not warmup).
+    """Per-call recall profile — recall path, not warmup.
 
     Same dual-sink shape as `server._profile_recall`; duplicated here so
     `searcher.py` (library code) stays free of `server.py` imports
@@ -39,7 +40,7 @@ def _profile_recall(stage: str, dt_ms: float | None = None) -> None:
     else:
         line = f"daecore recall profile: {stage} {dt_ms:.1f}ms"
     _profile_io.profile_write(line)
-    if os.environ.get('DAECORE_PROFILE_RECALL') != '1':
+    if not envconf.get('DAECORE_PROFILE_RECALL'):
         return
     print(line, file=sys.stderr)
 
@@ -129,10 +130,7 @@ def _classify_query_shape(query_text: str) -> str:
     Returns 'keyword' only if all three fail.
     """
     import os as _os
-    threshold = float(_os.environ.get(
-        "DAECORE_RERANK_FUNCWORD_THRESHOLD",
-        _FUNCWORD_RATIO_THRESHOLD,
-    ))
+    threshold = float(envconf.get('DAECORE_RERANK_FUNCWORD_THRESHOLD'))
     text = (query_text or "").strip()
     if not text:
         # Empty/whitespace queries don't reach rerank in practice, but
@@ -177,6 +175,7 @@ class SemanticSearcher:
         self._reranker = None
         self._reranker_init_attempted = False
         self._reranker_failed_at: float | None = None
+        self._rowids_cache: dict[str, set[int]] = {}
         self._load()
 
     def _effective_embedder_model(self) -> str:
@@ -216,6 +215,7 @@ class SemanticSearcher:
         """Re-open after an out-of-process reindex."""
         self.close()
         self._vocab_cache = None
+        self._rowids_cache: dict[str, set[int]] = {}
         self._load()
 
     def invalidate_caches(self):
@@ -235,6 +235,7 @@ class SemanticSearcher:
         belong here too.
         """
         self._vocab_cache = None
+        self._rowids_cache: dict[str, set[int]] = {}
 
     def close(self):
         """Release the SQLite handle. Required on Windows before unlinking."""
@@ -245,6 +246,7 @@ class SemanticSearcher:
                 pass
             self.conn = None
         self._vocab_cache = None
+        self._rowids_cache: dict[str, set[int]] = {}
 
     @property
     def _vocab(self) -> set[str]:
@@ -365,7 +367,7 @@ class SemanticSearcher:
             # sys.path) but silently fails under `pip install daecore`
             # — the `ModuleNotFoundError` would be swallowed by the
             # broad `except` below, leaving rerank invisibly disabled.
-            from daecore.indexer import rerank_providers
+            from daecore.providers import rerank_providers
             from daecore.lora_reranker import make_reranker
             self._reranker = make_reranker(
                 providers=rerank_providers(),
@@ -493,7 +495,7 @@ class SemanticSearcher:
         # index signature (rerank is purely a reordering of fused
         # candidates), so toggling this is safe across runs.
         import os as _os
-        if _os.environ.get('DAECORE_DISABLE_RERANKER'):
+        if envconf.get('DAECORE_DISABLE_RERANKER'):
             return candidate_rowids
         self._init_reranker()
         if self._reranker is None or not candidate_rowids:
@@ -509,8 +511,7 @@ class SemanticSearcher:
         # +0.24pp keyword MRR@10 lift; tightening the cap preserves the
         # rerank ordering on the highest-confidence candidates while
         # limiting how far the cross-encoder can disrupt fused order.
-        keyword_mode = _os.environ.get(
-            'DAECORE_RERANK_KEYWORD_MODE', 'cap').lower()
+        keyword_mode = envconf.get('DAECORE_RERANK_KEYWORD_MODE').lower()
         shape = _classify_query_shape(query_text)
         if shape == 'keyword' and keyword_mode == 'skip':
             return candidate_rowids
@@ -521,13 +522,17 @@ class SemanticSearcher:
         # loss (paired n=270: mrr@10/ndcg@10 within CI, 88% latency cut
         # on DML). DAECORE_RERANK_CAP=0 disables the cap.
         if shape == 'keyword' and keyword_mode == 'cap':
-            cap_env = _os.environ.get('DAECORE_RERANK_KEYWORD_CAP')
+            cap_env = envconf.get('DAECORE_RERANK_KEYWORD_CAP')
             cap_default = 10
         else:
-            cap_env = _os.environ.get('DAECORE_RERANK_CAP')
+            cap_env = envconf.get('DAECORE_RERANK_CAP')
             cap_default = 20
-        if cap_env and cap_env.isdigit():
-            cap = int(cap_env) if int(cap_env) > 0 else None
+        # envconf returns the registry default (an int) when the env is
+        # unset; a positive int means "use that cap", zero / negative
+        # means "no cap", and the original env-unset semantics map to
+        # the cap_default fallback below.
+        if isinstance(cap_env, int) and cap_env > 0:
+            cap = cap_env
         else:
             cap = cap_default
         if cap and len(candidate_rowids) > cap:
@@ -625,31 +630,46 @@ class SemanticSearcher:
             return candidate_rowids
 
         edges = sorted(edge_rows, key=lambda r: -r['conf'])
+        dst_paths = [er['dst_source_path'] for er in edges]
+
+        # Batch the per-destination count + rowid lookups into two
+        # bounded queries to remove the N+1 pattern. SQLite caps `IN`
+        # parameters at SQLITE_MAX_VARIABLE_NUMBER; the edge fan-out is
+        # already capped by chunk_references row count + the configured
+        # per-query candidate ceiling, so a single IN-clause is safe.
+        dst_placeholders = ','.join('?' * len(dst_paths))
+        count_rows = self.conn.execute(
+            f"SELECT source_path, COUNT(*) AS n FROM chunks "
+            f"WHERE source_path IN ({dst_placeholders}) GROUP BY source_path",
+            tuple(dst_paths),
+        ).fetchall()
+        n_by_path = {row['source_path']: int(row['n']) for row in count_rows}
+
+        eligible_paths = [
+            p for p in dst_paths
+            if 0 < n_by_path.get(p, 0) <= self.GRAPH_DST_MAX_CHUNKS
+        ]
+        rowids_by_path: dict[str, list[int]] = {p: [] for p in eligible_paths}
+        if eligible_paths:
+            elig_placeholders = ','.join('?' * len(eligible_paths))
+            row_rows = self.conn.execute(
+                f"SELECT rowid, source_path FROM chunks "
+                f"WHERE source_path IN ({elig_placeholders}) ORDER BY rowid",
+                tuple(eligible_paths),
+            ).fetchall()
+            for r in row_rows:
+                rowids_by_path[r['source_path']].append(int(r['rowid']))
+
         new_rowids: list[int] = []
-        for er in edges:
+        for dst_path in dst_paths:  # preserve edge-confidence order
             if len(new_rowids) >= max_new:
                 break
-            dst_path = er['dst_source_path']
-
-            # Skip destinations whose chunk count is too high — the
-            # reference is "see this big file", not a section-level edge.
-            cnt_row = self.conn.execute(
-                "SELECT COUNT(*) AS n FROM chunks WHERE source_path = ?",
-                (dst_path,),
-            ).fetchone()
-            n_at_path = int(cnt_row['n']) if cnt_row else 0
-            if n_at_path == 0 or n_at_path > self.GRAPH_DST_MAX_CHUNKS:
+            if dst_path not in rowids_by_path:
                 continue
-
-            chunks_at_path = self.conn.execute(
-                "SELECT rowid FROM chunks WHERE source_path = ? ORDER BY rowid",
-                (dst_path,),
-            ).fetchall()
             per_dst_added = 0
-            for cr in chunks_at_path:
+            for rid in rowids_by_path[dst_path]:
                 if per_dst_added >= self.GRAPH_PER_DST_LIMIT:
                     break
-                rid = int(cr['rowid'])
                 if rid in existing or rid in new_rowids:
                     continue
                 new_rowids.append(rid)
@@ -830,8 +850,8 @@ class SemanticSearcher:
         # decomposition variants are not the paraphrase regime.
         primary_dense_pairs: list[tuple[int, float]] | None = None
         primary_bm25_pairs: list[tuple[int, float]] | None = None
-        # Phase 8b recall profile — per-lane accumulators across variants.
-        # Sum, not max, because the lanes run sequentially per variant.
+        # Per-lane time accumulators across variants. Sum, not max,
+        # because the lanes run sequentially per variant.
         dense_dt = 0.0
         bm25_dt = 0.0
         fusion_dt = 0.0
@@ -907,7 +927,7 @@ class SemanticSearcher:
         # the rerank early-exit so weak-dense queries with paraphrase signal
         # can still surface results. Disable via DAECORE_PARAPHRASE_ROUTE=0.
         import os as _os
-        if (_os.environ.get('DAECORE_PARAPHRASE_ROUTE', '1') != '0'
+        if (bool(envconf.get('DAECORE_PARAPHRASE_ROUTE'))
                 and primary_bm25_pairs and primary_dense_pairs
                 and primary_bm25_pairs[0][1] > _PARAPHRASE_BM25_WEAK_THRESHOLD
                 and primary_dense_pairs[0][1] > _PARAPHRASE_DENSE_MIN):
@@ -936,7 +956,7 @@ class SemanticSearcher:
         # Modes: 'replace' = full cross-encoder reorder (legacy default);
         # 'merge' = weighted RRF of fused order + rerank order. Anything
         # else (incl. unset) keeps the agent-friendly fused order.
-        rerank_mode = _os.environ.get('DAECORE_RERANK_MODE', '').lower()
+        rerank_mode = envconf.get('DAECORE_RERANK_MODE').lower()
         if rerank_mode in ('replace', 'merge'):
             # Reranker early-exit (§6.3). If the top-3 dense scores are all
             # below the early-exit floor, the cross-encoder has nothing
@@ -977,10 +997,15 @@ class SemanticSearcher:
         return built
 
     def _rowids_for_source(self, source):
+        cached = self._rowids_cache.get(source)
+        if cached is not None:
+            return cached
         rows = self.conn.execute(
             'SELECT rowid FROM chunks WHERE source = ?', (source,),
         ).fetchall()
-        return {int(r['rowid']) for r in rows}
+        result = {int(r['rowid']) for r in rows}
+        self._rowids_cache[source] = result
+        return result
 
 
 _FTS_MAX_TERMS = 32  # cap to keep the FTS5 query bounded (DoS guard).

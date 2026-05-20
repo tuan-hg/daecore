@@ -5,8 +5,8 @@ instead of depending on a generated virtualenv console script.
 
 Path resolution:
   - Wheel-shipped console script: `daecore-mcp` entrypoint runs
-    `daecore.scripts.daecore_mcp_launcher:main` from the installed package.
-  - Source checkout: `<repo>/src/daecore/scripts/daecore_mcp_launcher.py` or
+    `daecore.scripts.mcp_launcher:main` from the installed package.
+  - Source checkout: `<repo>/src/daecore/scripts/mcp_launcher.py` or
     this repo-root convenience copy may be invoked directly with any Python
     interpreter; `daecore.toml` is resolved by walking upward from DAECORE_ROOT.
 
@@ -40,7 +40,7 @@ Env contract:
   DAECORE_DAEMON_MODE        auto | off | force   (default: auto)
   DAECORE_DAEMON_URL         override daemon URL (default: from pidfile)
   DAECORE_DAEMON_PORT        port hint when no pidfile yet (default: 7424)
-  DAECORE_SPAWN_TIMEOUT      seconds to wait for spawn (default: 30)
+  DAECORE_SPAWN_TIMEOUT      seconds to wait for spawn (default: 60)
   DAECORE_HOME               override pidfile dir (default: ~/.daecore)
 """
 from __future__ import annotations
@@ -60,7 +60,7 @@ def _find_daecore_root(script: Path) -> Path:
         if (parent / "src" / "daecore").is_dir():
             return parent
     raise SystemExit(
-        f"daecore_mcp_launcher: cannot locate `src/daecore/` upward from "
+        f"mcp_launcher: cannot locate `src/daecore/` upward from "
         f"{script}; is this script being run from a Daecore checkout?"
     )
 
@@ -139,6 +139,21 @@ def _read_pidfile() -> dict | None:
         return None
 
 
+def _ensure_mcp_path(url: str) -> str:
+    """Normalise a daemon URL to include the /mcp path.
+
+    If the URL has no path or just '/', append '/mcp'. URLs that already
+    carry a path (e.g. '/mcp', '/v1/mcp') are returned unchanged — the
+    operator may proxy the MCP endpoint under a non-default prefix and
+    that decision must be respected.
+    """
+    from urllib.parse import urlparse, urlunparse
+    parsed = urlparse(url)
+    if parsed.path in ('', '/'):
+        return urlunparse(parsed._replace(path='/mcp'))
+    return url
+
+
 def _resolve_daemon_url() -> tuple[str, str, int, bool]:
     """Return `(url, host, port)` for the daemon to probe / proxy.
 
@@ -147,11 +162,17 @@ def _resolve_daemon_url() -> tuple[str, str, int, bool]:
     spawn it's about to start, and the daemon's default port has to
     match where the launcher will probe. The final boolean marks an
     explicit URL override, which is trusted as an operator decision.
+
+    Explicit URLs are normalised: a bare root URL such as
+    ``http://127.0.0.1:7424`` or ``http://127.0.0.1:7424/`` has '/mcp'
+    appended so that the MCP streamablehttp_client POSTs to the correct
+    endpoint instead of receiving a 404 from the root handler.
     """
     explicit_url = os.environ.get("DAECORE_DAEMON_URL")
     if explicit_url:
         host, port = _parse_host_port(explicit_url)
-        return explicit_url, host, port, True
+        normalized = _ensure_mcp_path(explicit_url)
+        return normalized, host, port, True
 
     pidfile = _read_pidfile()
     if pidfile and "host" in pidfile and "port" in pidfile:
@@ -203,21 +224,30 @@ def _same_python_environment(executable: str) -> bool:
     return False
 
 
-def _windows_process_handle(pid: int):
-    """Best-effort Windows process handle for liveness/executable checks."""
+def _windows_process_handle_with_error(pid: int):
+    """Best-effort Windows process handle plus the OpenProcess error code."""
     if os.name != "nt":
-        return None
+        return None, None
     try:
         import ctypes
     except ImportError:
-        return None
+        return None, None
     process_query_limited_information = 0x1000
-    handle = ctypes.windll.kernel32.OpenProcess(
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = kernel32.OpenProcess(
         process_query_limited_information,
         False,
         pid,
     )
-    return handle or None
+    if handle:
+        return handle, 0
+    return None, ctypes.get_last_error()
+
+
+def _windows_process_handle(pid: int):
+    """Best-effort Windows process handle for liveness/executable checks."""
+    handle, _error = _windows_process_handle_with_error(pid)
+    return handle
 
 
 def _close_windows_handle(handle) -> None:
@@ -231,13 +261,18 @@ def _process_alive(pid: int) -> bool:
     if pid <= 0:
         return False
     if os.name == "nt":
-        handle = _windows_process_handle(pid)
+        handle, error = _windows_process_handle_with_error(pid)
         if not handle:
-            return False
+            # ERROR_ACCESS_DENIED means the process exists but this sandboxed
+            # client cannot inspect it. Treat that as live and let the pidfile
+            # interpreter/config checks decide whether the daemon is trusted.
+            return error == 5
         _close_windows_handle(handle)
         return True
     try:
         os.kill(pid, 0)
+        return True
+    except PermissionError:
         return True
     except OSError:
         return False
@@ -470,6 +505,40 @@ async def _run_proxy(url: str) -> None:
                 tg.start_soon(_downstream_to_server)
 
 
+def _spawn_and_wait_with_backoff(host: str, port: int, explicit_url: bool) -> bool:
+    """Spawn the daemon and wait for bind; retry with exponential backoff.
+
+    Why backoff: cold ONNX/sqlite_vec loads can spike past the configured
+    DAECORE_SPAWN_TIMEOUT on a busy or slow disk. A single attempt is
+    fail-fast in a way that surprises operators when the daemon WOULD have
+    come up given more time. Three attempts with exponential backoff caps
+    total wait at ~7x the per-attempt timeout (1+2+4) while staying
+    bounded so a genuinely broken install fails before frustrating the
+    operator further. A hard per-attempt ceiling of 300s prevents an
+    operator-configured DAECORE_SPAWN_TIMEOUT=600 from inflating the
+    total wait to 70 minutes.
+    """
+    _ATTEMPT_CEILING = 300.0
+    base_timeout = float(os.environ.get("DAECORE_SPAWN_TIMEOUT", "30"))
+    for attempt in range(1, 4):  # 3 attempts total
+        if attempt > 1:
+            # Don't re-spawn if a previous attempt's daemon eventually bound
+            # while we were waiting between attempts.
+            if _tcp_alive(host, port):
+                return _daemon_alive_and_trusted(host, port, explicit_url=explicit_url)
+        if not _tcp_alive(host, port):
+            _spawn_daemon_detached(host, port)
+        timeout = min(base_timeout * (2 ** (attempt - 1)), _ATTEMPT_CEILING)
+        if _wait_for_daemon(host, port, timeout_sec=timeout, explicit_url=explicit_url):
+            return _daemon_alive_and_trusted(host, port, explicit_url=explicit_url)
+        print(
+            f"daecore launcher: attempt {attempt} timed out after {timeout:.0f}s; "
+            f"{'retrying' if attempt < 3 else 'giving up'}.",
+            file=sys.stderr,
+        )
+    return False
+
+
 def _route_and_run() -> None:
     """Dispatch by `DAECORE_DAEMON_MODE`. The single decision point.
 
@@ -518,24 +587,10 @@ def _route_and_run() -> None:
         sys.exit(2)
     try:
         if not _tcp_alive(host, port):
-            _spawn_daemon_detached(host, port)
-            timeout = float(os.environ.get("DAECORE_SPAWN_TIMEOUT", "30"))
-            if not _wait_for_daemon(
-                host,
-                port,
-                timeout_sec=timeout,
-                explicit_url=explicit_url,
-            ):
+            if not _spawn_and_wait_with_backoff(host, port, explicit_url):
                 print(
-                    f"daecore launcher: daemon failed to bind {host}:{port} within "
-                    f"{timeout:.0f}s.",
-                    file=sys.stderr,
-                )
-                sys.exit(2)
-            if not _daemon_alive_and_trusted(host, port, explicit_url=explicit_url):
-                print(
-                    f"daecore launcher: daemon bound {host}:{port} but ownership "
-                    f"verification failed.",
+                    f"daecore launcher: daemon failed to bind {host}:{port} after "
+                    f"retries.",
                     file=sys.stderr,
                 )
                 sys.exit(2)

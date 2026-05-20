@@ -31,10 +31,8 @@ is a stale tombstone."""
 
 
 def default_daecore_home() -> Path:
-    home = os.environ.get('DAECORE_HOME')
-    if home:
-        return Path(home).expanduser()
-    return Path.home() / '.daecore'
+    from daecore.paths import home
+    return home()
 
 
 def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None) -> dict:

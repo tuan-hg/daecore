@@ -112,7 +112,7 @@ The default `max_results=20` matches the eval framework's hit@K target.
 
 ### Shared daemon for parallel-subagent fanout (optional)
 
-The default `daecore-mcp` (or `daecore_mcp_launcher.py`) runs in stdio
+The default `daecore-mcp` (or `mcp_launcher.py`) runs in stdio
 mode — one Daecore process per MCP client. For solo workflows that's
 fine. For parallel-subagent fanout (Codex, GSD orchestrators) every
 spawned subagent pays a fresh ONNX model load and index hydration;

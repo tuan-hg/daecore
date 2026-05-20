@@ -14,6 +14,25 @@ from pathlib import Path
 # Matches: AGENT.md, AGENTS.md, Agent.md, Agents.md, agent.md, agents.md.
 AGENTS_MD_RE = re.compile(r'^[Aa][Gg][Ee][Nn][Tt][Ss]?\.md$')
 
+# Directories the CLAUDE.md walker never descends into. Common build,
+# cache, virtualenv, IDE-state, dependency, and test-fixture dirs that
+# never carry an agent-authored CLAUDE.md - only representative samples,
+# vendored copies, or generated artifacts that would corrupt their host
+# corpus if a Daecore section were appended.
+_CLAUDE_MD_SKIP_DIRS = frozenset({
+    # VCS, virtualenvs, package managers.
+    '.git', '.venv', 'venv', '__pycache__', 'node_modules', 'attic',
+    # Build / dist / cache.
+    'dist', 'build', 'target', '.next', '.nuxt', 'out', 'coverage',
+    '.tox', '.mypy_cache', '.pytest_cache', '.ruff_cache', '.cache',
+    # IDE state.
+    '.idea', '.vscode', '.gradle', '.terraform',
+    # Test-data conventions. A CLAUDE.md inside these is always a sample
+    # (often demonstrating an anti-pattern) - never authored instruction
+    # content the workspace expects Daecore to manage.
+    'fixtures', 'test-fixtures', '__fixtures__', 'examples',
+})
+
 
 @dataclass(frozen=True)
 class HostSignal:
@@ -42,10 +61,73 @@ def detect_all(project_root: Path | None = None) -> dict[str, HostSignal]:
     return {
         'agents_md': _detect_agents_md(root),
         'claude': _detect_claude(root),
+        'claude_md': _detect_claude_md(root),
         'codex': _detect_codex(home, root),
         'cursor': _detect_cursor(root),
         'copilot': _detect_copilot(root),
     }
+
+
+def iter_claude_md_paths(root: Path) -> list[Path]:
+    """Return every `CLAUDE.md` under `root` (sorted), skipping build/cache dirs.
+
+    Shared between the detector (`_detect_claude_md`) and the uninstall
+    enumerator. Walk is iterative-DFS, symlink-safe, and deterministic via
+    a sort on the returned list. Permission errors on individual entries
+    are swallowed and that subtree is skipped — the walk never fails the
+    whole call because one directory is unreadable.
+    """
+    if not root.exists():
+        return []
+    matches: list[Path] = []
+    stack: list[Path] = [root]
+    while stack:
+        current = stack.pop()
+        try:
+            entries = list(current.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                if entry.is_symlink():
+                    continue
+                if entry.is_dir():
+                    if entry.name in _CLAUDE_MD_SKIP_DIRS:
+                        continue
+                    stack.append(entry)
+                elif entry.name == 'CLAUDE.md':
+                    matches.append(entry)
+            except OSError:
+                continue
+    matches.sort()
+    return matches
+
+
+def _detect_claude_md(root: Path) -> HostSignal:
+    """Find every CLAUDE.md instruction file under the project root.
+
+    Daecore manages a short marker-bounded section in each one (so install +
+    uninstall are idempotent). Detection includes the project-root CLAUDE.md
+    and every scoped CLAUDE.md under subdirectories, except common build /
+    cache / IDE-state dirs that never carry authored instruction files.
+    The host stays disabled when no CLAUDE.md exists anywhere — Daecore
+    never sprinkles new CLAUDE.md files; it only joins ones the workspace
+    already authors.
+    """
+    matches = iter_claude_md_paths(root)
+    if not matches:
+        return HostSignal(
+            host='claude_md',
+            detected=False,
+            project_paths=(),
+            notes=('No CLAUDE.md files at project root or any subdirectory.',),
+        )
+    return HostSignal(
+        host='claude_md',
+        detected=True,
+        project_paths=tuple(matches),
+        notes=(f'Detected {len(matches)} CLAUDE.md file(s) — section merge into each.',),
+    )
 
 
 def _detect_agents_md(root: Path) -> HostSignal:

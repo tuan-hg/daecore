@@ -42,7 +42,7 @@ def _read_index_summary(config) -> dict[str, Any]:
 
 
 def _query_log_summary(limit: int = 500) -> dict[str, Any]:
-    from daecore import query_log
+    from daecore.observability import query_log
 
     entries, total = query_log.read_entries(limit=limit, offset=0)
     tools = Counter(e.get('tool') or '?' for e in entries)
@@ -120,7 +120,7 @@ def _candidate_hygiene_summary(
     min_keep_confidence: float = 0.5,
     limit: int = 5000,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    from daecore import query_log
+    from daecore.observability import query_log
 
     candidates, total = query_log.read_eval_candidates(limit=limit)
     by_state: Counter[str] = Counter()

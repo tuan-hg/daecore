@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from daecore.observability.rotate import append_with_rotation as _rotate_append
+from daecore.paths import home
+from daecore import envconf
 
 # Steps and their default skip flags. Ordering matters — earlier steps
 # create state that later steps consume (init → daecore.toml; warm →
@@ -112,11 +114,11 @@ def _count_flagged_records() -> int:
     the top-level check preserves compatibility with any records written
     before the field moved into metadata.
     """
-    _mem_home = os.environ.get('DAECORE_MEMORY_HOME')
+    _mem_home = envconf.get('DAECORE_MEMORY_HOME')
     records_path = (
         Path(_mem_home).expanduser() / 'records.jsonl'
         if _mem_home
-        else Path.home() / '.daecore' / 'memory' / 'records.jsonl'
+        else home() / 'memory' / 'records.jsonl'
     )
     if not records_path.exists():
         return 0
@@ -150,11 +152,11 @@ def _count_unavailable_records() -> int:
     durable form written by the write-queue drain path. Both are checked for
     compatibility with records written before the field moved into metadata.
     """
-    _mem_home = os.environ.get('DAECORE_MEMORY_HOME')
+    _mem_home = envconf.get('DAECORE_MEMORY_HOME')
     records_path = (
         Path(_mem_home).expanduser() / 'records.jsonl'
         if _mem_home
-        else Path.home() / '.daecore' / 'memory' / 'records.jsonl'
+        else home() / 'memory' / 'records.jsonl'
     )
     if not records_path.exists():
         return 0
@@ -235,11 +237,11 @@ def run_install(opts: InstallOptions) -> int:
         from daecore.config import auto_detect_scope_mode, count_distinct_scopes
         from pathlib import Path as _Path
         import os as _os
-        _mem_home = _os.environ.get('DAECORE_MEMORY_HOME')
+        _mem_home = envconf.get('DAECORE_MEMORY_HOME')
         _records = (
             _Path(_mem_home).expanduser() / 'records.jsonl'
             if _mem_home
-            else _Path.home() / '.daecore' / 'memory' / 'records.jsonl'
+            else home() / 'memory' / 'records.jsonl'
         )
         _scope_count = count_distinct_scopes(_records)
         _scope_mode = auto_detect_scope_mode(_records)
@@ -286,7 +288,7 @@ def _detect_and_report_memory_store():
     on an internal probe failure.
     """
     try:
-        from daecore.memory.store_detect import (
+        from daecore.storage.detect import (
             detect_existing_store,
             render_install_notice,
         )
@@ -377,10 +379,11 @@ def _orphan_target_filenames(project_root: Path) -> list[str]:
     # settings.json uses `${CLAUDE_PROJECT_DIR}/.claude/hooks/...` and
     # chains/*.js uses `../<sub>/<stem>`. A same-named user-scope file
     # at `~/.claude/hooks/<sub>/<name>` does not satisfy these paths.
+    from daecore.uninstall import is_daecore_owned_hook
+
     orphans: list[str] = []
     for name in referenced:
-        if not name.startswith(('session-daecore', 'prompt-daecore',
-                                 'stop-daecore', 'pre-daecore')):
+        if not is_daecore_owned_hook(name):
             continue  # only audit Daecore-owned filenames
         candidates = [
             project_root / '.claude' / 'hooks' / sub / name
@@ -400,16 +403,16 @@ def _autofix_orphans(
     fires; they don't need the paths to exist on disk (they were just
     deleted, which is the whole point of this audit).
     """
-    from daecore.setup.cli import (
-        _scrub_dispatcher_orphan_entries,
-        _scrub_settings_json_orphan_blocks,
+    from daecore.setup.self_heal import (
+        scrub_dispatcher_orphan_entries,
+        scrub_settings_json_orphan_blocks,
     )
     synth_paths = [
         project_root / '.claude' / 'hooks' / 'stop' / name
         for name in orphan_names
     ]
-    block_count = _scrub_settings_json_orphan_blocks(project_root, synth_paths)
-    line_count = _scrub_dispatcher_orphan_entries(project_root, synth_paths)
+    block_count = scrub_settings_json_orphan_blocks(project_root, synth_paths)
+    line_count = scrub_dispatcher_orphan_entries(project_root, synth_paths)
     blocks = orphan_names if block_count else []
     lines = [('<aggregate>', line_count)] if line_count else []
     return blocks, lines
@@ -418,7 +421,7 @@ def _autofix_orphans(
 def _append_audit_log(entry: dict) -> None:
     """Append `entry` to `~/.daecore/install_audit.jsonl`. Best-effort —
     silent on write failures so audit never blocks install."""
-    log_dir = Path.home() / '.daecore'
+    log_dir = home()
     try:
         log_dir.mkdir(parents=True, exist_ok=True)
         log_path = log_dir / 'install_audit.jsonl'

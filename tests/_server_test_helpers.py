@@ -68,13 +68,15 @@ def _stub_deps() -> None:
 
     Idempotent — safe to call from multiple test files in the same session;
     each check guards against double-insertion.
-    """
-    if 'sqlite_vec' not in sys.modules:
-        m = types.ModuleType('sqlite_vec')
-        m.load = lambda _c: None
-        m.serialize_float32 = lambda v: v
-        sys.modules['sqlite_vec'] = m
 
+    sqlite_vec is NOT stubbed: it is a hard runtime dependency (storage/__init__.py
+    imports it at module load and CREATE VIRTUAL TABLE USING vec0 requires the
+    real extension at SQL execution time). Stubbing it with a no-op load() bakes
+    a non-functional reference into daecore.storage's module-level imports, which
+    then poisons any test that exercises real SQLite vec0 tables (test_delta_update,
+    test_storage, server tests that hit storage). The venv installs the real
+    package as a declared dep, so no stub is needed.
+    """
     if 'mcp.server.fastmcp' not in sys.modules:
         fm = types.ModuleType('mcp.server.fastmcp')
 
@@ -173,11 +175,34 @@ def _load_server_with_config(toml_text: str):
     os.environ['DAECORE_CONFIG'] = tmp.name
 
     try:
+        # Pre-reload: clear singleton state so the module-level _get_config()
+        # call inside the reloaded __init__.py sees a clean slate and reads
+        # from DAECORE_CONFIG (set above), not a leftover from the previous test.
+        _st = sys.modules.get('daecore.server._state')
+        if _st is not None:
+            with _st._singleton_lock:
+                _st._config = None
+                _st._searcher = None
+                _st._model = None
+                _st._write_queue = None
+                _st._stale_check_done = False
+
         # Reload config first so server's top-level imports see a fresh namespace.
         if 'daecore.config' in sys.modules:
             importlib.reload(sys.modules['daecore.config'])
         else:
             import daecore.config  # noqa: F401  (ensure it is loaded before server)
+
+        # Drop daecore.server.tools submodules from sys.modules so importlib.reload
+        # on daecore.server's __init__ triggers FRESH import of the tool modules
+        # where @mcp.tool() decorators fire. importlib.reload(daecore.server) only
+        # re-executes __init__.py; cached tool submodules keep their old decorator
+        # registrations bound to the OLD mcp instance, leaving the new mcp empty.
+        # Restricted to daecore.server.tools.* to avoid invalidating tests that
+        # hold imported references to daecore.server.watcher / daemon / lifecycle.
+        for _key in list(sys.modules):
+            if _key.startswith('daecore.server.tools'):
+                del sys.modules[_key]
 
         if 'daecore.server' in sys.modules:
             server = importlib.reload(sys.modules['daecore.server'])
@@ -193,26 +218,26 @@ def _load_server_with_config(toml_text: str):
         raise
 
     # Belt-and-suspenders: explicitly reset singleton state that tests may
-    # have mutated directly (e.g. ``server._config = cfg`` in a setUp).
-    # reload() already re-ran the module body (which sets these to None/False),
-    # but an in-test direct assignment bypasses the module body — so we reset
-    # here too, defensively.
+    # have mutated directly (e.g. ``server._state._config = cfg`` in a setUp).
+    # reload() already re-ran the module body (which rebinds _state refs),
+    # but an in-test direct assignment to _state bypasses that — reset here
+    # defensively so the next test starts clean.
     try:
-        with server._singleton_lock:
-            server._config = None
-            server._searcher = None
-            server._model = None
-            server._write_queue = None
+        with server._state._singleton_lock:
+            server._state._config = None
+            server._state._searcher = None
+            server._state._model = None
+            server._state._write_queue = None
     except AttributeError:
         pass  # very early import failure; let the test surface the real error
 
     # Cancel any live debounce timer so it cannot fire during a later test.
     _cancel_debounce(server)
 
-    # Reset watcher state (set directly in watcher tests).
+    # Reset watcher-started flag (reassignable singleton on _state).
     try:
-        with server._watcher_started_lock:
-            server._watcher_started = False
+        with server._state._watcher_started_lock:
+            server._state._watcher_started = False
     except AttributeError:
         pass
 
@@ -245,17 +270,33 @@ def _load_server_with_config(toml_text: str):
 
 
 def _cancel_debounce(server_mod) -> None:
-    """Cancel any live debounce timer and null the module reference."""
-    timer = getattr(server_mod, '_debounce_timer', None)
-    if timer is not None:
+    """Cancel any live debounce timer and null the state reference."""
+    # _debounce_timer is reassigned state that lives in _state, not on the
+    # server module itself. Try _state first; fall back to the legacy
+    # module attribute for any pre-extraction server object.
+    _st = getattr(server_mod, '_state', None)
+    if _st is not None:
+        timer = getattr(_st, '_debounce_timer', None)
+        if timer is not None:
+            try:
+                timer.cancel()
+            except Exception:  # noqa: BLE001
+                pass
         try:
-            timer.cancel()
-        except Exception:  # noqa: BLE001
+            _st._debounce_timer = None
+        except AttributeError:
             pass
-    try:
-        server_mod._debounce_timer = None
-    except AttributeError:
-        pass
+    else:
+        timer = getattr(server_mod, '_debounce_timer', None)
+        if timer is not None:
+            try:
+                timer.cancel()
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            server_mod._debounce_timer = None
+        except AttributeError:
+            pass
 
 
 # ---------------------------------------------------------------------------

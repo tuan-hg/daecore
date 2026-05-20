@@ -1,5 +1,9 @@
 """App-level write-ahead log (WAL), MemTable, and background drainer.
 
+Distinct from SQLite WAL (enabled in ``storage/__init__.py`` via
+``PRAGMA journal_mode=WAL``). See ``store/RESPONSIBILITY.md`` for the
+two-layer distinction.
+
 Architecture
 ------------
 Every `daecore_remember` write goes through WriteQueue instead of calling
@@ -64,6 +68,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from daecore.memory.schema import MemoryState, MemoryTier
+
 # Default caps — callers may override for tests.
 MAX_ENTRIES: int = 1000
 MAX_BYTES: int = 10 * 1024 * 1024  # 10 MiB
@@ -126,10 +132,8 @@ class WriteQueue:
         _start_drainer: bool = True,
     ) -> None:
         if wal_path is None:
-            daecore_home = Path(
-                os.environ.get('DAECORE_HOME', Path.home() / '.daecore')
-            )
-            wal_path = daecore_home / 'write_queue.wal.jsonl'
+            from daecore.paths import home
+            wal_path = home() / 'write_queue.wal.jsonl'
 
         self._wal_path = Path(wal_path)
         self._tombstone_path = self._wal_path.with_suffix('.wal.tombstone')
@@ -437,8 +441,6 @@ class WriteQueue:
         would arrive with the plain ``source=`` kwarg and be tagged as
         ``source_origin='override'``, losing the trust-chain distinction.
         """
-        from daecore.memory.schema import MemoryState, MemoryTier
-
         types = record.get('types') or ['observation']
         tier_val = record.get('tier')
         try:

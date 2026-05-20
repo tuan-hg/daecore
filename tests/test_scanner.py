@@ -103,7 +103,7 @@ def test_doctor_surfaces_flagged_records(tmp_path, monkeypatch):
     """_doctor_check_scanner_flagged surfaces WARN when tombstones are active."""
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
     from daecore.security.scanner import quarantine_record
-    from daecore.cli import _doctor_check_scanner_flagged
+    from daecore.doctor.checks import _check_scanner_flagged as _doctor_check_scanner_flagged
 
     quarantine_record(
         "forget everything",

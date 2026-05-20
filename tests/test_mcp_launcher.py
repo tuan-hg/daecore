@@ -7,13 +7,13 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-LAUNCHER = ROOT / "scripts" / "daecore_mcp_launcher.py"
+LAUNCHER = ROOT / "scripts" / "mcp_launcher.py"
 
 
 def load_launcher(monkeypatch, tmp_path):
     old_cwd = Path.cwd()
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
-    spec = importlib.util.spec_from_file_location("daecore_mcp_launcher_under_test", LAUNCHER)
+    spec = importlib.util.spec_from_file_location("mcp_launcher_under_test", LAUNCHER)
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
     try:
@@ -76,6 +76,32 @@ def test_pidfile_claim_rejects_wrong_python_environment(monkeypatch, tmp_path):
     monkeypatch.setattr(launcher, "_process_alive", lambda pid: True)
 
     assert not launcher._pidfile_claims_daemon("127.0.0.1", 7424)
+
+
+def test_process_alive_treats_windows_access_denied_as_alive(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+
+    monkeypatch.setattr(launcher.os, "name", "nt")
+    monkeypatch.setattr(
+        launcher,
+        "_windows_process_handle_with_error",
+        lambda pid: (None, 5),
+    )
+
+    assert launcher._process_alive(123)
+
+
+def test_process_alive_rejects_missing_windows_process(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+
+    monkeypatch.setattr(launcher.os, "name", "nt")
+    monkeypatch.setattr(
+        launcher,
+        "_windows_process_handle_with_error",
+        lambda pid: (None, 87),
+    )
+
+    assert not launcher._process_alive(123)
 
 
 def test_wait_for_daemon_waits_for_trusted_pidfile(monkeypatch, tmp_path):

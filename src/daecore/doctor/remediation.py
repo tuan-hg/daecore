@@ -19,6 +19,7 @@ unsentinel'd file at a Daecore-owned path is never touched.
 """
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -138,6 +139,204 @@ def _remediate_unfixable(ctx: RemediationContext) -> RemediationOutcome:
     )
 
 
+def _remediate_repair_runtime_current(ctx: RemediationContext) -> RemediationOutcome:
+    """Repoint ``runtime/current`` to the newest valid ``daecore-*/`` target.
+
+    Idempotent: running against a healthy state is a no-op (the check
+    only surfaces this finding when the pointer's target is missing).
+    Falls back to ``skipped`` when no repair candidate exists — the
+    operator must reinstall.
+    """
+    if ctx.dry_run:
+        return RemediationOutcome(
+            status='fixed',
+            detail='dry-run: would repoint runtime/current to newest valid target',
+        )
+    from daecore import runtime
+    target = runtime.find_repair_target()
+    if target is None:
+        return RemediationOutcome(
+            status='skipped',
+            detail='no valid runtime/daecore-*/ target found; reinstall required',
+        )
+    try:
+        runtime.flip_to(target)
+    except Exception as exc:  # noqa: BLE001
+        return RemediationOutcome(
+            status='error',
+            detail=f'flip_to failed: {type(exc).__name__}: {exc}',
+        )
+    return RemediationOutcome(
+        status='fixed',
+        detail=f'repointed runtime/current → {target}',
+    )
+
+
+def _find_pid_owning_port(host: str, port: int) -> 'int | None':
+    """Return the PID owning the TCP listener on host:port, or None.
+
+    Windows: parse ``netstat -ano`` output. POSIX: run ``lsof``.
+    Returns None on any failure rather than raising so the caller can
+    degrade gracefully.
+    """
+    import subprocess
+    import sys as _sys
+
+    if _sys.platform == 'win32':
+        try:
+            out = subprocess.run(
+                ['netstat', '-ano', '-p', 'TCP'],
+                capture_output=True, text=True, timeout=5.0, check=False,
+            )
+            for line in out.stdout.splitlines():
+                # Format: "  TCP    127.0.0.1:<port>   ...  LISTENING   <pid>"
+                parts = line.split()
+                if (
+                    len(parts) >= 5
+                    and parts[0] == 'TCP'
+                    and parts[1].endswith(f':{port}')
+                    and parts[3] == 'LISTENING'
+                ):
+                    try:
+                        return int(parts[4])
+                    except ValueError:
+                        return None
+        except (subprocess.SubprocessError, OSError):
+            return None
+        return None
+
+    # POSIX
+    try:
+        out = subprocess.run(
+            ['lsof', '-i', f':{port}', '-t', '-sTCP:LISTEN'],
+            capture_output=True, text=True, timeout=5.0, check=False,
+        )
+        first_lines = out.stdout.strip().splitlines()
+        if first_lines:
+            return int(first_lines[0])
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return None
+    return None
+
+
+def _remediate_daemon_pidfile(ctx: RemediationContext) -> RemediationOutcome:
+    """Write daemon.pid from the bound port's observed PID (best-effort).
+
+    Discovers the PID owning the configured port via ``netstat``/``lsof``
+    and writes a recovery entry to ``~/.daecore/daemon.pid``. The written
+    file carries ``_recovered=True`` so operators can identify it, and
+    ``python_executable=None`` so ``_pidfile_claims_daemon`` treats the
+    interpreter field as unrecorded (match-all). If PID discovery fails,
+    surfaces operator instructions rather than writing an empty file.
+    """
+    import json
+    import socket
+    from daecore.envconf import get as envconf_get
+    from daecore.paths import home
+
+    port = int(envconf_get('DAECORE_DAEMON_PORT'))
+    host = '127.0.0.1'
+
+    # Confirm a daemon is actually bound; otherwise this check shouldn't
+    # have fired and there's nothing to write.
+    try:
+        with socket.create_connection((host, port), timeout=1.0):
+            pass
+    except OSError:
+        return RemediationOutcome(
+            status='skipped',
+            detail='daemon no longer bound; pidfile irrelevant',
+        )
+
+    pidfile = home() / 'daemon.pid'
+    if pidfile.exists():
+        return RemediationOutcome(
+            status='skipped',
+            detail=f'{pidfile} reappeared between check and fix',
+        )
+
+    try:
+        owning_pid = _find_pid_owning_port(host, port)
+    except Exception:  # noqa: BLE001
+        owning_pid = None
+
+    if owning_pid is None:
+        return RemediationOutcome(
+            status='prompt-required',
+            detail=(
+                f'Cannot determine PID owning {host}:{port} automatically. '
+                f'Run `Get-NetTCPConnection -LocalPort {port}` (Windows) or '
+                f'`lsof -i:{port}` (POSIX), then stop the daemon so the '
+                f'launcher can respawn cleanly with a fresh pidfile.'
+            ),
+        )
+
+    if ctx.dry_run:
+        return RemediationOutcome(
+            status='fixed',
+            detail=f'[dry-run] would write {pidfile} with pid={owning_pid}',
+        )
+
+    # Fields mirror cli.py:_write_pidfile_after_bind; python_executable=None
+    # so _pidfile_claims_daemon treats interpreter as unrecorded (match-all).
+    data = {
+        'pid': owning_pid,
+        'host': host,
+        'port': port,
+        'started_at': None,
+        'idle_timeout_sec': None,
+        'version': None,
+        'python_executable': None,
+        'config': None,
+        '_recovered': True,
+        '_recovered_at': time.time(),
+    }
+    try:
+        pidfile.parent.mkdir(parents=True, exist_ok=True)
+        tmp = pidfile.with_suffix('.tmp')
+        tmp.write_text(json.dumps(data, indent=2, default=str))
+        tmp.replace(pidfile)
+        return RemediationOutcome(
+            status='fixed',
+            detail=f'wrote {pidfile} from observed PID {owning_pid}',
+        )
+    except OSError as exc:
+        return RemediationOutcome(
+            status='error',
+            detail=f'failed to write {pidfile}: {exc}',
+        )
+
+
+def _remediate_mcp_json_paths(ctx: RemediationContext) -> RemediationOutcome:
+    """Stale .mcp.json paths — surface setup --upgrade pointer to operator.
+
+    Running ``daecore setup --upgrade`` writes outside doctor's domain
+    (project root, host configs, hooks). Doctor surfaces the instruction;
+    the operator invokes it.
+    """
+    return RemediationOutcome(
+        status='prompt-required',
+        detail=(
+            '.mcp.json references missing files. Run `daecore setup --upgrade` '
+            'to refresh the template against the current daecore install. '
+            'If the issue persists after upgrade, run `daecore setup --check` '
+            'to see what daecore expects vs. what is on disk.'
+        ),
+    )
+
+
+def _remediate_mcp_json_template_hash(ctx: RemediationContext) -> RemediationOutcome:
+    """Template hash drift — suggest ``daecore setup --upgrade``."""
+    return RemediationOutcome(
+        status='prompt-required',
+        detail=(
+            '.mcp.json template hash drift detected. Run `daecore setup '
+            '--upgrade` to refresh against the current template, or '
+            '`daecore setup --upgrade --force` to overwrite hand-edits.'
+        ),
+    )
+
+
 # Registry — check name → entry.
 # ----------------------------------------------------------------------
 # Check names are the strings the doctor checks emit as their first
@@ -145,6 +344,11 @@ def _remediate_unfixable(ctx: RemediationContext) -> RemediationOutcome:
 # UNFIXABLE and surface as informational rows in the --fix output.
 
 REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
+    'runtime-current': RemediationEntry(
+        tier=SafetyTier.AUTO,
+        fn=_remediate_repair_runtime_current,
+        description='Repoint runtime/current to the newest valid daecore-*/ target.',
+    ),
     'setup-split-scope': RemediationEntry(
         tier=SafetyTier.AUTO,
         fn=_remediate_setup_drift,
@@ -169,6 +373,22 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         tier=SafetyTier.PROMPT,
         fn=_remediate_warm_reranker,
         description='Re-download the reranker bundle; touches HF cache on disk.',
+    ),
+    # MCP-wiring checks — daemon pidfile recovery and .mcp.json freshness.
+    'daemon-pidfile': RemediationEntry(
+        tier=SafetyTier.AUTO,
+        fn=_remediate_daemon_pidfile,
+        description='Write daemon.pid from the bound port\'s observed PID.',
+    ),
+    'mcp-json-paths': RemediationEntry(
+        tier=SafetyTier.PROMPT,
+        fn=_remediate_mcp_json_paths,
+        description='Stale .mcp.json paths — operator runs `daecore setup --upgrade`.',
+    ),
+    'mcp-json-template-hash': RemediationEntry(
+        tier=SafetyTier.PROMPT,
+        fn=_remediate_mcp_json_template_hash,
+        description='Template hash drift — operator runs `daecore setup --upgrade`.',
     ),
     # Informational signals — --fix surfaces them but cannot resolve.
     'live-reindex': RemediationEntry(
@@ -195,6 +415,15 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
         description='Scope mode is operator-configured via [scope] in daecore.toml.',
+    ),
+    # Internal smoke entry — exercises the INTERACTIVE dispatch path so
+    # the tier remains covered even when no real INTERACTIVE check is
+    # registered. INTERACTIVE remediations have ``fn=None``; dispatch
+    # surfaces the description to the user and refuses to auto-apply.
+    '__interactive_smoke__': RemediationEntry(
+        tier=SafetyTier.INTERACTIVE,
+        fn=None,
+        description='Internal smoke entry — INTERACTIVE remediations surface their description but never auto-apply.',
     ),
 }
 

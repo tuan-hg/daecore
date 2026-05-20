@@ -25,6 +25,11 @@ def _stub_deps():
 _stub_deps()
 from daecore import cli  # noqa: E402
 from daecore.config import load_config  # noqa: E402
+from daecore.doctor.checks import safe_run_check as _safe_run_check  # noqa: E402
+from daecore.init_flows import (  # noqa: E402
+    _ask_multi_select,
+    _scaffold_daecore_toml_for_starters,
+)
 
 
 class TruncateAtSentenceBoundaryTests(unittest.TestCase):
@@ -102,7 +107,7 @@ class ScaffoldTomlGenerationTests(unittest.TestCase):
     """
 
     def _round_trip(self, categories: list[str]):
-        toml_text = cli._scaffold_daecore_toml_for_starters(categories)
+        toml_text = _scaffold_daecore_toml_for_starters(categories)
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             (tmp_path / 'daecore.toml').write_text(toml_text, encoding='utf-8')
@@ -180,7 +185,7 @@ class AskMultiSelectTests(unittest.TestCase):
     paths are exercised by cli smoke runs."""
 
     def test_no_prompt_returns_default(self):
-        out = cli._ask_multi_select(
+        out = _ask_multi_select(
             'pick', ['a', 'b', 'c'],
             no_prompt=True,
             default=['a', 'c'],
@@ -190,7 +195,7 @@ class AskMultiSelectTests(unittest.TestCase):
     def test_no_prompt_default_is_copy(self):
         # Default list MUST not be mutated by callers.
         default = ['a']
-        out = cli._ask_multi_select('q', ['a', 'b'], no_prompt=True, default=default)
+        out = _ask_multi_select('q', ['a', 'b'], no_prompt=True, default=default)
         out.append('mutated')
         self.assertEqual(default, ['a'])
 
@@ -208,12 +213,12 @@ class SafeRunCheckTests(unittest.TestCase):
     def test_passing_check_returns_unchanged(self):
         def _ok():
             return ('python', 'OK', '3.12.0')
-        self.assertEqual(cli._safe_run_check(_ok), ('python', 'OK', '3.12.0'))
+        self.assertEqual(_safe_run_check(_ok), ('python', 'OK', '3.12.0'))
 
     def test_check_that_raises_returns_fail(self):
         def _doctor_check_explosive():
             raise RuntimeError('boom')
-        name, status, msg = cli._safe_run_check(_doctor_check_explosive)
+        name, status, msg = _safe_run_check(_doctor_check_explosive)
         self.assertEqual(name, 'explosive')  # `_doctor_check_` prefix stripped
         self.assertEqual(status, 'FAIL')
         self.assertIn('RuntimeError', msg)
@@ -225,14 +230,14 @@ class SafeRunCheckTests(unittest.TestCase):
         # to ImportError inside a check.
         def _doctor_check_schema(_cfg):
             raise ImportError('No module named sqlite_vec')
-        result = cli._safe_run_check(_doctor_check_schema, object())
+        result = _safe_run_check(_doctor_check_schema, object())
         self.assertEqual(result[1], 'FAIL')
         self.assertIn('sqlite_vec', result[2])
 
     def test_check_args_are_forwarded(self):
         def _doctor_check_with_args(a, b):
             return ('args', 'OK', f'{a}+{b}')
-        result = cli._safe_run_check(_doctor_check_with_args, 1, 2)
+        result = _safe_run_check(_doctor_check_with_args, 1, 2)
         self.assertEqual(result, ('args', 'OK', '1+2'))
 
 
@@ -304,7 +309,8 @@ class CaptureContextSourceResultsTests(unittest.TestCase):
         )
         source = types.SimpleNamespace(name='errors', reconstitute=True)
 
-        results = cli._capture_context_source_results(
+        from daecore.retrieval import capture_context_source_results
+        results = capture_context_source_results(
             _FakeSearcher(),
             cfg,
             source,

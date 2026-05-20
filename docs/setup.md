@@ -47,6 +47,7 @@ agent discipline — install once per machine) and **project-scope**
 | Claude Code | `.claude/hooks/lib/daecore-risk-domains.json` | project | derived from `daecore.toml` |
 | Codex CLI | `~/.codex/config.toml` | user | sentinel-aware TOML block |
 | Cursor | `~/.cursor/rules/00-daecore-memory-layer.mdc` | **user** | whole-file (frontmatter-owned) |
+| Cursor | `~/.cursor/mcp.json` | **user** | sentinel-aware JSON patch |
 | Copilot | `.github/copilot-instructions.md` | project | section-marker merge |
 
 ### Scope rationale
@@ -76,10 +77,10 @@ daecore setup --scope user       # force user-scope for all hosts
 Set `DAECORE_DISABLE=1` in a workspace env to silence the user-scope
 Claude hooks for that workspace. The hooks check this env first and
 exit silently before any other work. Note: Cursor MDC rules and
-Codex MCP wiring are config-only with no runtime kill-switch; to
-silence those, delete the Cursor rule file or disable the Codex
-MCP server entry — useful for OSS clones, sensitive
-repos, or per-project opt-out without removing the user-scope install.
+Codex/Cursor MCP wiring are config-only with no runtime kill-switch; to
+silence those, delete the Cursor rule file or disable the MCP server
+entry — useful for OSS clones, sensitive repos, or per-project opt-out
+without removing the user-scope install.
 
 Adjacent user-authored content is never reordered or deleted. Each
 engine upserts by an ownership sentinel (`_daecore_owned: ...`) so a
@@ -181,8 +182,14 @@ Daecore Codex template comments document this).
 
 ## Removing Daecore from a project
 
-There is no bundled `uninstall` command — `setup` only writes, never
-deletes. To remove:
+Use `daecore uninstall` to remove sentinel-owned Daecore setup
+artifacts while preserving the memory store by default:
+
+```bash
+daecore uninstall --scope all
+```
+
+Manual removal is also safe when you preserve sibling user entries:
 
 | Artefact | Removal |
 |---|---|
@@ -192,10 +199,77 @@ deletes. To remove:
 | `.claude/settings.json` Daecore entries | Delete every object with a `_daecore_owned: claude.*` key. |
 | `~/.codex/config.toml` `[mcp_servers.daecore*]` | Delete every block preceded by `# _daecore_owned: codex.*`. |
 | `.cursor/rules/00-daecore-memory-layer.mdc` | Delete the whole file. |
+| `~/.cursor/mcp.json` / `.cursor/mcp.json` Daecore entry | Delete only the `mcpServers.daecore` object carrying `_daecore_owned: cursor.mcp.daecore@1`. |
+
+## Troubleshooting
+
+### `daecore: command not recognized` after install (Windows)
+
+If pipx installed Daecore successfully but `daecore setup` (or any
+`daecore <verb>` invocation) reports
+`The term 'daecore' is not recognized as the name of a cmdlet`,
+the pipx apps-bin directory is missing from the user PATH.
+
+This commonly affects Windows users whose username contains a space
+(for example `C:\Users\First Last`). pipx prints a warning at install
+time about the space in the home path and the `ensurepath` step
+degrades — the shim is created at `%USERPROFILE%\.local\bin\daecore.exe`
+but never appended to the user PATH environment variable.
+
+**Chicken-and-egg note.** The `daecore-on-path` doctor check only fires
+after `daecore` is invocable, which is the very problem this section
+describes. Until the manual fix below lands, drive the CLI through
+Python directly — works without the shim on PATH because pipx still
+installed the package into its venv:
+
+```powershell
+# Windows — use the pipx venv interpreter by absolute path
+& "$env:USERPROFILE\pipx\venvs\daecore\Scripts\python.exe" -m daecore doctor
+```
+
+```bash
+# macOS / Linux
+~/.local/share/pipx/venvs/daecore/bin/python -m daecore doctor
+```
+
+The doctor run reports this case as a `WARN` under the
+`daecore-on-path` check with the exact remediation command inlined, so
+a follow-up run after the manual fix below should show `OK`.
+
+Manual remediation — run once in any current PowerShell, then reopen
+PowerShell:
+
+```powershell
+$add = "$env:USERPROFILE\.local\bin"
+$entries = ([Environment]::GetEnvironmentVariable('Path','User') -split ';') | Where-Object { $_ }
+if ($add -notin $entries) {
+    [Environment]::SetEnvironmentVariable('Path', (($entries + $add) -join ';'), 'User')
+}
+```
+
+Idempotent (skip-if-present). Writes to USER scope only — no admin
+required. Uses `SetEnvironmentVariable` instead of `setx` to avoid the
+1024-character truncation `setx` imposes on legacy Windows.
+
+After running, **close and reopen PowerShell** — environment variable
+changes are inherited at process start, not by already-running shells.
+Then verify:
+
+```powershell
+where.exe daecore
+daecore doctor
+```
+
+Both should succeed.
+
+### Other platforms
+
+macOS and Linux installs rarely hit this — pipx `ensurepath` appends
+`~/.local/bin` to the shell rc file (zsh / bash) at install time. If
+`daecore` is still not found after install, run `pipx ensurepath` and
+reopen the shell.
 
 ## See also
 
 - `docs/quickstart.md` — installing Daecore and running `daecore init` / `daecore serve`.
 - `docs/configuring.md` — full `daecore.toml` reference.
-- `docs/daecore/setup-architecture.md` (in the upstream sample-project
-  checkout) — full design pin with rejected alternatives.

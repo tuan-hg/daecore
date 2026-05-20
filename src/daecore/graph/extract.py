@@ -78,7 +78,7 @@ def build_reference_registry(
 # ---------------------------------------------------------------------------
 
 
-def _compile_patterns(graph_config) -> list[tuple[str, re.Pattern]]:
+def compile_patterns(graph_config) -> list[tuple[str, re.Pattern]]:
     """Compile user-supplied regex patterns; skip any that fail to compile."""
     out: list[tuple[str, re.Pattern]] = []
     for p in graph_config.patterns:
@@ -107,7 +107,7 @@ def extract_references(
 
     for ref_type, pattern in compiled_patterns:
         for m in pattern.finditer(chunk_content):
-            # Try the full match first; if we have capture groups, stitch
+            # Try the full match first; if any capture groups exist, stitch
             # them back together as a candidate key (handles regexes like
             # r"\b(IDR|ADR)-(\d{3,4})\b").
             candidates = [m.group(0).lower()]

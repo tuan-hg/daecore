@@ -22,92 +22,14 @@ from .plan import HostPlan, PlanItem, build_plan
 from .plan_file import SAMPLE_PLAN_YAML, ParsedPlan, load_plan_file
 from .render import build_render_params
 
-HOST_NAMES = ('agents_md', 'claude', 'codex', 'cursor', 'copilot')
+HOST_NAMES = ('agents_md', 'claude_md', 'claude', 'codex', 'cursor', 'copilot')
 
 
-def _scrub_settings_json_orphan_blocks(
-    project_root: Path, removed_files: list[Path],
-) -> int:
-    """Remove `_daecore_owned` hook blocks from workspace `.claude/settings.json`
-    whose `hooks[].command` references a just-deleted file.
+from .self_heal import (
+    scrub_dispatcher_orphan_entries as _scrub_dispatcher_orphan_entries,
+    scrub_settings_json_orphan_blocks as _scrub_settings_json_orphan_blocks,
+)
 
-    Returns the number of blocks scrubbed. Idempotent: no-op when
-    settings.json is absent, malformed, or contains no matching orphans.
-    """
-    settings_path = project_root / '.claude' / 'settings.json'
-    if not settings_path.is_file():
-        return 0
-    try:
-        data = json.loads(settings_path.read_text(encoding='utf-8'))
-    except (OSError, json.JSONDecodeError):
-        return 0
-    hooks_section = data.get('hooks')
-    if not isinstance(hooks_section, dict):
-        return 0
-
-    removed_names = {p.name for p in removed_files}
-    scrubbed = 0
-    for event_name, entries in list(hooks_section.items()):
-        if not isinstance(entries, list):
-            continue
-        kept = []
-        for entry in entries:
-            if not isinstance(entry, dict) or '_daecore_owned' not in entry:
-                kept.append(entry)
-                continue
-            commands = entry.get('hooks', [])
-            references_removed = any(
-                isinstance(cmd, dict)
-                and any(name in str(cmd.get('command', '')) for name in removed_names)
-                for cmd in commands
-            )
-            if references_removed:
-                scrubbed += 1
-            else:
-                kept.append(entry)
-        hooks_section[event_name] = kept
-
-    if scrubbed > 0:
-        tmp = settings_path.with_suffix(settings_path.suffix + '.daecore-migrate.tmp')
-        tmp.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
-        os.replace(tmp, settings_path)
-    return scrubbed
-
-
-def _scrub_dispatcher_orphan_entries(
-    project_root: Path, removed_files: list[Path],
-) -> int:
-    """Remove `['name', '../sub/<stem>']` lines from `.claude/hooks/chains/*.js`
-    when `<stem>` is a just-deleted hook. Returns total lines removed.
-    Line-based to avoid a JS parser dep; adjacent comments may be orphaned.
-    """
-    chains_dir = project_root / '.claude' / 'hooks' / 'chains'
-    if not chains_dir.is_dir():
-        return 0
-    stems = {p.stem for p in removed_files}
-    if not stems:
-        return 0
-
-    total_removed = 0
-    for dispatcher in sorted(chains_dir.glob('*.js')):
-        try:
-            text = dispatcher.read_text(encoding='utf-8')
-        except OSError:
-            continue
-        lines = text.splitlines(keepends=True)
-        kept = []
-        dropped = 0
-        for line in lines:
-            if any(f'/{stem}\'' in line or f'/{stem}"' in line for stem in stems):
-                dropped += 1
-                continue
-            kept.append(line)
-        if dropped > 0:
-            tmp = dispatcher.with_suffix('.js.daecore-migrate.tmp')
-            tmp.write_text(''.join(kept), encoding='utf-8')
-            os.replace(tmp, dispatcher)
-            total_removed += dropped
-    return total_removed
 
 ACTION_SYMBOL = {
     MergeAction.CREATE: 'CREATE',
@@ -392,6 +314,14 @@ def _interactive_upgrade_prompt(plans: list[HostPlan]) -> None:
     (leave action intact; the caller's `skip_customized=False` already
     permits writes). `[q]uit` flags subsequent items as skipped by
     forcing their action to NOOP. `[n]o` flags this item only.
+
+    ``MergePlan`` is mutable-by-design here: each item's
+    ``merge_plan.action`` transitions ``MergeAction.PROMPT`` →
+    ``MergeAction.NOOP`` (or stays as-is for `[y]es`) in place as the
+    operator answers. Callers downstream of this prompt should not
+    assume read-only semantics post-prompt; build the plan, run the
+    prompt, then inspect the (possibly-mutated) actions before
+    dispatch.
     """
     accept_all = False
     for host_plan in plans:
@@ -535,6 +465,7 @@ def _confirm(prompt: str) -> bool:
 def _host_label(host: str) -> str:
     return {
         'agents_md': 'AGENTS.md   ',
+        'claude_md': 'CLAUDE.md   ',
         'claude':    'Claude Code ',
         'codex':     'Codex CLI   ',
         'cursor':    'Cursor      ',

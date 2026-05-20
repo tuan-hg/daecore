@@ -20,7 +20,7 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.cli import _doctor_run_fix
+from daecore.doctor.checks import run_fix as _doctor_run_fix
 
 
 class DoctorFixOrchestratorTests:

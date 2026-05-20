@@ -5,6 +5,8 @@ import os
 from collections import OrderedDict
 from pathlib import Path
 
+from daecore import envconf
+
 _CACHE_MAX = 64
 CACHE_MAX = _CACHE_MAX
 _RESULT_CACHE: OrderedDict[tuple, tuple[str, int | None, list[dict] | None]] = OrderedDict()
@@ -12,7 +14,7 @@ _CACHE_INDEX_MTIME: float = 0.0
 
 
 def enabled() -> bool:
-    return os.environ.get('DAECORE_RESULT_CACHE', '1') != '0'
+    return bool(envconf.get('DAECORE_RESULT_CACHE'))
 
 
 def _check_mtime(index_path: str | Path) -> None:

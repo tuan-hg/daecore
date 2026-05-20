@@ -1,0 +1,1607 @@
+"""Doctor diagnostic checks.
+
+Each ``_check_*`` function inspects one slice of install + workspace state
+and returns a ``(name, status, message)`` tuple where ``status`` is one of
+``OK``, ``WARN``, ``FAIL``, ``SKIP``, or ``INFO``. Checks are pure
+read-only inspectors of disk + process state. Remediations live in
+:mod:`daecore.doctor.remediation` and are keyed by the same ``name`` so
+``daecore doctor --fix`` can route findings to fixers.
+
+Public surface:
+  - :func:`run_all_checks` — run every check in the registry; returns
+    ``(checks, memory_stats)`` for the orchestrator to consume.
+  - :func:`find_check` — look up a single check function by its
+    registered name (used by ``--fix`` retry paths).
+  - :data:`CHECK_REGISTRY` — ordered ``(name, callable)`` pairs.
+  - :func:`status_summary`, :func:`report`, :func:`safe_run_check`,
+    :func:`run_fix` — rendering + dispatch helpers used by ``cmd_doctor``.
+
+The 22 ``_check_*`` functions stay underscored: callers go through
+:func:`run_all_checks` or :data:`CHECK_REGISTRY` rather than naming the
+individual checks. Test files that need to exercise one check in
+isolation may import the underscored symbol directly; that is an
+explicit test-only hook, not a public API.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Callable
+
+from daecore import envconf
+from daecore.paths import home
+
+
+# Hook installation targets used by the setup-drift checks. Each entry
+# pairs a hook subdirectory with the canonical filename installed by
+# ``daecore setup``.
+_HOOK_TARGETS = (
+    ('session', 'session-daecore-first-banner.js'),
+    ('prompt', 'prompt-daecore-intent-hint.js'),
+    ('stop', 'stop-daecore-write-nudge.js'),
+    ('pre', 'pre-daecore-subagent-reminder.js'),
+)
+
+
+# === Individual checks ===
+
+
+def _check_python() -> tuple[str, str, str]:
+    import sys as _s
+    v = _s.version_info
+    if (v.major, v.minor) < (3, 12):
+        return ('python', 'FAIL', f'{v.major}.{v.minor} — daecore requires Python ≥ 3.12')
+    return ('python', 'OK', f'{v.major}.{v.minor}.{v.micro}')
+
+
+def _check_runtime_current() -> tuple[str, str, str]:
+    """Report on ``runtime/current`` health via :mod:`daecore.runtime`.
+
+    Outcomes:
+
+    - ``OK`` when no pointer exists (auto-update not configured — normal
+      on fresh installs).
+    - ``OK`` when the pointer resolves to an existing target.
+    - ``FAIL`` when the pointer exists but the target is gone (BROKEN).
+      The registered remediation calls ``runtime.find_repair_target`` +
+      ``runtime.flip_to`` to repoint to the newest valid candidate.
+    """
+    from daecore import runtime
+    h = runtime.health()
+    if h.state == runtime.RuntimeState.BROKEN:
+        msg = f'pointer → {h.current_target} (target missing)'
+        if h.has_repair_target:
+            msg += '; repair target available'
+        return ('runtime-current', 'FAIL', msg)
+    if h.current_target is None:
+        return ('runtime-current', 'OK', 'no runtime pointer (auto-update not configured)')
+    return ('runtime-current', 'OK', f'pointer → {h.current_target}')
+
+
+def _check_sqlite_vec() -> tuple[str, str, str]:
+    try:
+        import sqlite_vec  # noqa: F401
+    except ImportError as e:
+        return ('sqlite-vec', 'FAIL', f'import failed ({e}); reinstall daecore')
+    return ('sqlite-vec', 'OK', 'importable')
+
+
+def _check_embedder_cache(config) -> tuple[str, str, str]:
+    """Best-effort: check if the configured embedder is locally cached."""
+    name = config.embedder_model
+    # `daecore/...` is a local LoRA bundle — check the ONNX dir env or default.
+    if name.startswith('daecore/'):
+        import os as _os
+        bundle_dir = envconf.get('DAECORE_LORA_ONNX_DIR')
+        if not bundle_dir:
+            try:
+                from daecore.lora_embedder import DEFAULT_ONNX_DIR
+                bundle_dir = str(DEFAULT_ONNX_DIR)
+            except Exception:
+                return ('embedder', 'WARN', f'{name} (LoRA path unresolvable; set DAECORE_LORA_ONNX_DIR)')
+        bundle_path = Path(bundle_dir)
+        if not bundle_path.exists():
+            return ('embedder', 'FAIL', f'{name} bundle missing at {bundle_path}')
+        return ('embedder', 'OK', f'{name} bundle at {bundle_path}')
+    # Hugging Face / fastembed model — heuristic on the HF cache.
+    import os as _os
+    hf_home = _os.environ.get('HF_HOME') or _os.environ.get('HUGGINGFACE_HUB_CACHE')
+    if hf_home:
+        cache_path = Path(hf_home).expanduser()
+    else:
+        cache_path = Path.home() / '.cache' / 'huggingface'
+    # fastembed and sentence-transformers normalize the slashes differently;
+    # accept either dir shape as a hit.
+    name_norm = name.replace('/', _os.sep)
+    candidates = [
+        cache_path / 'hub' / f'models--{name.replace("/", "--")}',
+        cache_path / 'fastembed_cache' / name_norm,
+        cache_path / name_norm,
+    ]
+    for c in candidates:
+        if c.exists():
+            return ('embedder', 'OK', f'{name} cached at {c}')
+    return (
+        'embedder', 'WARN',
+        f'{name} not found in {cache_path} — run `daecore setup` to pre-download',
+    )
+
+
+def _check_reranker_cache(config) -> tuple[str, str, str]:
+    name = config.reranker_model
+    if name.startswith('daecore/'):
+        import os as _os
+        bundle_dir = envconf.get('DAECORE_LORA_RERANKER_DIR')
+        if not bundle_dir:
+            return ('reranker', 'WARN', f'{name} (set DAECORE_LORA_RERANKER_DIR)')
+        if not Path(bundle_dir).exists():
+            return ('reranker', 'FAIL', f'{name} bundle missing at {bundle_dir}')
+        return ('reranker', 'OK', f'{name} at {bundle_dir}')
+    # Same heuristic as embedder.
+    import os as _os
+    hf_home = _os.environ.get('HF_HOME') or _os.environ.get('HUGGINGFACE_HUB_CACHE')
+    cache_path = Path(hf_home).expanduser() if hf_home else Path.home() / '.cache' / 'huggingface'
+    candidate = cache_path / 'hub' / f'models--{name.replace("/", "--")}'
+    if candidate.exists():
+        return ('reranker', 'OK', f'{name} cached')
+    return (
+        'reranker', 'WARN',
+        f'{name} not found in HF cache — run `daecore setup`',
+    )
+
+
+def _check_index(config) -> tuple[str, str, str]:
+    p = Path(config.index_path)
+    if not p.exists():
+        return ('index', 'WARN', f'{p} does not exist — run `daecore refresh` to build it')
+    try:
+        size_mb = p.stat().st_size / (1024 * 1024)
+    except OSError as e:
+        return ('index', 'FAIL', f'cannot stat {p}: {e}')
+    return ('index', 'OK', f'{p} ({size_mb:.1f} MB)')
+
+
+def _check_schema(config) -> tuple[str, str, str]:
+    from daecore import storage
+    p = Path(config.index_path)
+    if not p.exists():
+        return ('schema', 'SKIP', 'no index yet')
+    try:
+        conn = storage.open_db(str(p))
+    except Exception as e:
+        return ('schema', 'FAIL', f'open_db failed: {e}')
+    try:
+        try:
+            stored_version = storage.get_meta(conn, 'schema_version')
+        except Exception as e:
+            return ('schema', 'FAIL', f'meta read failed: {e}')
+        chunks = storage.get_chunk_count(conn)
+        # Fail-closed: if daecore.storage stops exposing SCHEMA_VERSION as a
+        # module-level constant the check has nothing to compare against.
+        # Default-to-stored would silently always pass; surface the bug.
+        if not hasattr(storage, 'SCHEMA_VERSION'):
+            return (
+                'schema', 'FAIL',
+                'daecore.storage missing SCHEMA_VERSION — package corruption?',
+            )
+        expected = str(storage.SCHEMA_VERSION)
+        if stored_version is None:
+            return ('schema', 'FAIL', 'no schema_version recorded — corrupt index')
+        if stored_version != expected:
+            return (
+                'schema', 'FAIL',
+                f'index schema_version={stored_version}, package expects {expected} '
+                f'— run `daecore refresh` to rebuild',
+            )
+        return ('schema', 'OK', f'v{stored_version} ({chunks} chunks)')
+    finally:
+        conn.close()
+
+
+def _check_config(config) -> tuple[str, str, str]:
+    if config.config_path is None:
+        return ('config', 'WARN', 'no daecore.toml found — using package default')
+    n_sources = len(config.sources)
+    return ('config', 'OK', f'{config.config_path} ({n_sources} source[s])')
+
+
+def _check_env_shadow(config) -> tuple[str, str, str]:
+    """Surface any env-var that's overriding the toml-declared model."""
+    import os as _os
+    shadows = []
+    env_embed = envconf.get('DAECORE_EMBED_MODEL')
+    env_rerank = envconf.get('DAECORE_RERANKER')
+    if env_embed:
+        shadows.append(f'DAECORE_EMBED_MODEL={env_embed}')
+    if env_rerank:
+        shadows.append(f'DAECORE_RERANKER={env_rerank}')
+    if not shadows:
+        return ('env-shadow', 'OK', 'no env-vars overriding toml')
+    return ('env-shadow', 'WARN', '; '.join(shadows) + ' (env overrides toml)')
+
+
+def _check_gpu() -> tuple[str, str, str]:
+    """Heuristic GPU-provider detection — informational, never fails."""
+    try:
+        import onnxruntime as ort
+        providers = ort.get_available_providers()
+    except ImportError:
+        return ('gpu', 'WARN', 'onnxruntime not importable')
+    accel = [p for p in providers if p != 'CPUExecutionProvider']
+    if accel:
+        return ('gpu', 'OK', f'available: {accel}')
+    return ('gpu', 'WARN', 'CPU-only (install daecore[gpu-directml] or [gpu-cuda] for cold-build speedup)')
+
+
+def _check_source_quality(config) -> tuple[str, str, str]:
+    """Per-source post-refresh quality audit.
+
+    For every ``[[sources]]`` block in ``daecore.toml``, surface anomalies
+    that suggest the parser misfired or the auto-detect picked the wrong
+    arm:
+
+      - chunk_count == 0          → FAIL  (parser produced no output)
+      - >80% chunks <50 chars     → WARN  (parser fragmenting or stub content)
+      - chunk_count == 1          → WARN  (parser collapsed everything; likely shape mismatch)
+
+    Skipped silently when the config has no ``[[sources]]`` (default-template
+    install) or when the index doesn't exist yet (``daecore refresh`` not run).
+    """
+    p = Path(config.index_path)
+    if not p.exists():
+        return ('source-quality', 'SKIP', 'no index')
+    if not config.sources:
+        return ('source-quality', 'SKIP', 'no [[sources]] in config')
+
+    from daecore import storage
+    try:
+        conn = storage.open_db(str(p))
+    except Exception as e:
+        return ('source-quality', 'FAIL', f'open_db failed: {e}')
+
+    try:
+        cur = conn.cursor()
+        try:
+            rows = cur.execute(
+                "SELECT source, COUNT(*) AS n, "
+                "SUM(CASE WHEN length(content) < 50 THEN 1 ELSE 0 END) AS short_n "
+                "FROM chunks GROUP BY source"
+            ).fetchall()
+        except Exception as e:
+            return ('source-quality', 'FAIL', f'query failed: {e}')
+        per_source = {row[0]: (row[1], row[2] or 0) for row in rows}
+
+        zero_chunks: list[str] = []
+        short_dominant: list[str] = []
+        single_chunk: list[str] = []
+        for src in config.sources:
+            n, short_n = per_source.get(src.name, (0, 0))
+            if n == 0:
+                zero_chunks.append(src.name)
+                continue
+            if n == 1:
+                single_chunk.append(src.name)
+                continue
+            if short_n / n > 0.80:
+                short_dominant.append(f'{src.name} ({100 * short_n // n}% short)')
+
+        problems: list[str] = []
+        if zero_chunks:
+            problems.append(f"{len(zero_chunks)} zero-chunk: {', '.join(zero_chunks)}")
+        if single_chunk:
+            problems.append(f"{len(single_chunk)} single-chunk: {', '.join(single_chunk)}")
+        if short_dominant:
+            problems.append(f"{len(short_dominant)} short-dominant: {', '.join(short_dominant)}")
+
+        if zero_chunks:
+            return ('source-quality', 'FAIL', '; '.join(problems))
+        if problems:
+            return ('source-quality', 'WARN', '; '.join(problems))
+        return (
+            'source-quality', 'OK',
+            f'{len(config.sources)} source(s) producing chunks',
+        )
+    finally:
+        conn.close()
+
+
+def _check_live_reindex(config) -> tuple[str, str, str]:
+    """Live reindex needs ``watchdog``; warn loudly if enabled-but-missing.
+
+    Without this, ``[live_reindex] enabled = true`` silently degrades to
+    "no auto-refresh" with only a stderr line at daecore-mcp boot. The
+    user might not see that line until they wonder why edits aren't
+    picked up.
+    """
+    if not config.live_reindex.enabled:
+        return ('live-reindex', 'OK', 'disabled in [live_reindex]')
+    try:
+        import watchdog  # noqa: F401
+    except ImportError:
+        return (
+            'live-reindex',
+            'WARN',
+            '[live_reindex].enabled=true but `watchdog` not installed; '
+            'install with `pip install daecore[live]`',
+        )
+    return ('live-reindex', 'OK', f'watchdog ready (debounce {config.live_reindex.debounce_ms}ms)')
+
+
+def _check_overlapping_sources(config) -> tuple[str, str, str]:
+    """Warn when two ``[[sources]]`` blocks resolve to overlapping files.
+
+    Live-reindex uses first-match semantics on overlapping globs (the
+    cheaper ``delta_update_for_file`` path); full ``refresh_archive``
+    walks all sources and dedupes by chunk_id. The two paths diverge
+    on overlap, so flagging it lets the user fix the config before
+    drift surfaces as missing chunks. README documents the contract
+    in the live-reindex section.
+    """
+    from daecore.parsers import expand_paths
+
+    file_sets: list[tuple[str, set[Path]]] = []
+    for source in config.sources:
+        try:
+            paths = {
+                p.resolve()
+                for p in expand_paths(
+                    source.path,
+                    source.path_glob,
+                    source.glob,
+                    source.recursive,
+                    config.repo_root,
+                    exclude_globs=source.exclude_globs,
+                )
+                if p.is_file()
+            }
+        except OSError:
+            continue
+        file_sets.append((source.name, paths))
+
+    overlaps: list[str] = []
+    for i, (name_a, set_a) in enumerate(file_sets):
+        for name_b, set_b in file_sets[i + 1:]:
+            shared = set_a & set_b
+            if shared:
+                # Show one example file so the user can grep their
+                # config for the offending entry.
+                example = next(iter(shared))
+                overlaps.append(f'{name_a} ↔ {name_b} ({example.name})')
+
+    if not overlaps:
+        return ('source-globs', 'OK', f'{len(file_sets)} source(s); no overlaps')
+    return (
+        'source-globs',
+        'WARN',
+        'overlapping sources (first-match on live-reindex): ' + '; '.join(overlaps[:3]),
+    )
+
+
+def _check_sample_query(config) -> tuple[str, str, str]:
+    """Run one tiny query to confirm the searcher pipeline is wired."""
+    p = Path(config.index_path)
+    if not p.exists():
+        return ('sample-query', 'SKIP', 'no index')
+    from daecore import storage
+    try:
+        conn = storage.open_db(str(p))
+        try:
+            chunks = storage.get_chunk_count(conn)
+        finally:
+            conn.close()
+    except Exception as e:
+        return ('sample-query', 'FAIL', f'pre-query check failed: {e}')
+    if chunks == 0:
+        return ('sample-query', 'SKIP', 'index empty')
+    # Skip the actual embedding+search to keep doctor fast (<1s typical).
+    # `doctor` only needs to confirm the wiring is plausible; full
+    # search rehearsal lives in `daecore search`.
+    return ('sample-query', 'OK', f'{chunks} chunks ready')
+
+
+# === Memory store helpers + checks ===
+
+
+def _jsonl_summary(path: Path, count_fields: tuple[str, ...] = ()) -> dict:
+    summary = {
+        'path': str(path),
+        'exists': path.exists(),
+        'valid_lines': 0,
+        'invalid_lines': 0,
+        'read_error': None,
+        'field_counts': {field: {} for field in count_fields},
+    }
+    if not path.exists():
+        return summary
+
+    try:
+        with path.open('r', encoding='utf-8') as handle:
+            for raw in handle:
+                line = raw.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    summary['invalid_lines'] += 1
+                    continue
+                if not isinstance(obj, dict):
+                    summary['invalid_lines'] += 1
+                    continue
+                summary['valid_lines'] += 1
+                for field in count_fields:
+                    value = str(obj.get(field) or 'unknown')
+                    counts = summary['field_counts'][field]
+                    counts[value] = counts.get(value, 0) + 1
+    except OSError as exc:
+        summary['read_error'] = f'{type(exc).__name__}: {exc}'
+    return summary
+
+
+def _memory_stats(config) -> dict:
+    stats = {
+        'status': 'OK',
+        'path': None,
+        'exists': False,
+        'records': 0,
+        'active_records': 0,
+        'events': 0,
+        'edges': 0,
+        'states': {},
+        'tiers': {},
+        'files': {},
+        'issues': [],
+    }
+    try:
+        from daecore.memory import MemoryStore
+        store = MemoryStore(config)
+    except Exception as exc:  # noqa: BLE001 — doctor should report, not crash.
+        stats['status'] = 'FAIL'
+        stats['issues'].append(f'memory store unavailable: {type(exc).__name__}: {exc}')
+        return stats
+
+    stats['path'] = str(store.memory_dir)
+    stats['exists'] = store.memory_dir.exists()
+
+    files = {
+        'records': _jsonl_summary(store.records_path, ('state', 'tier')),
+        'events': _jsonl_summary(store.events_path),
+        'edges': _jsonl_summary(store.edges_path),
+    }
+    stats['files'] = files
+    stats['records'] = files['records']['valid_lines']
+    stats['events'] = files['events']['valid_lines']
+    stats['edges'] = files['edges']['valid_lines']
+    stats['states'] = dict(sorted(files['records']['field_counts']['state'].items()))
+    stats['tiers'] = dict(sorted(files['records']['field_counts']['tier'].items()))
+    stats['active_records'] = stats['states'].get('active', 0)
+
+    for label, file_stats in files.items():
+        read_error = file_stats.get('read_error')
+        if read_error:
+            stats['issues'].append(f'{label}.jsonl read failed: {read_error}')
+        invalid = file_stats.get('invalid_lines', 0)
+        if invalid:
+            stats['issues'].append(f'{label}.jsonl has {invalid} invalid JSONL line(s)')
+
+    if any('read failed' in issue for issue in stats['issues']):
+        stats['status'] = 'FAIL'
+    elif stats['issues']:
+        stats['status'] = 'WARN'
+    return stats
+
+
+def _format_count_map(counts: dict) -> str:
+    if not counts:
+        return 'none'
+    return ', '.join(f'{key}={value}' for key, value in sorted(counts.items()))
+
+
+def _check_memory_store_from_stats(stats: dict) -> tuple[str, str, str]:
+    path = stats.get('path') or 'unavailable'
+    msg = (
+        f"{path} ({stats['records']} records, {stats['active_records']} active; "
+        f"{stats['events']} events; {stats['edges']} edges; "
+        f"states: {_format_count_map(stats['states'])}; "
+        f"tiers: {_format_count_map(stats['tiers'])})"
+    )
+    issues = stats.get('issues') or []
+    if issues:
+        msg += '; ' + '; '.join(str(issue) for issue in issues)
+    return ('memory-store', str(stats['status']), msg)
+
+
+def _check_memory_store(config) -> tuple[str, str, str]:
+    return _check_memory_store_from_stats(_memory_stats(config))
+
+
+# === Setup-layer drift checks (read-only) ===
+#
+# These four checks surface drift between the canonical Daecore setup
+# templates and what is actually installed on the consumer's machine.
+# Each returns the standard ``(name, status, message)`` tuple consumed
+# by the orchestrator. Remediations are wired through
+# :mod:`daecore.doctor.remediation`.
+#
+# Status semantics:
+#   OK   — no drift
+#   WARN — drift detected, manual intervention suggested
+#   FAIL — drift detected AND state is operationally broken (e.g.,
+#          memory store from a newer Daecore version than this runtime
+#          can read)
+#   SKIP — check is not applicable (e.g., memory store absent)
+
+
+def _check_setup_split_scope(project_root: Path) -> tuple[str, str, str]:
+    """WARN when a chain dispatcher references daecore hooks that live user-scope.
+
+    A project's ``.claude/hooks/chains/*`` dispatcher references hook
+    files by name. If the user installed daecore user-scope (default)
+    AND a dispatcher entry still names a project-scope daecore hook,
+    the dispatcher won't find it — "everything says installed, nothing
+    fires." Detect that exact mismatch (not merely the directory layout)
+    so the WARN clears once the operator scrubs stale dispatcher refs.
+    """
+    user_hooks_dir = Path.home() / '.claude' / 'hooks'
+    user_hooks_present = any(
+        (user_hooks_dir / sub / name).exists()
+        for sub, name in _HOOK_TARGETS
+    )
+    project_chains_dir = project_root / '.claude' / 'hooks' / 'chains'
+    if not (user_hooks_present and project_chains_dir.is_dir()):
+        return ('setup-split-scope', 'OK', 'no scope mismatch detected')
+
+    # Hook stems without `.js` so the search matches both `'../sub/name'`
+    # and `'../sub/name.js'` dispatcher import patterns.  Map stem → sub so
+    # the predicate can verify the dispatcher reference would actually fail
+    # to resolve (project-scope hook file absent) before flagging — a
+    # dispatcher reference with a working project-scope file in place is a
+    # dual-install, not a split-scope mismatch.
+    hook_stem_to_sub = {
+        name.removesuffix('.js'): sub for sub, name in _HOOK_TARGETS
+    }
+    stale_targets: list[str] = []
+    try:
+        dispatcher_files = sorted(project_chains_dir.glob('*.js'))
+    except OSError:
+        dispatcher_files = []
+    for dispatcher in dispatcher_files:
+        try:
+            text = dispatcher.read_text(encoding='utf-8', errors='replace')
+        except OSError:
+            continue
+        for stem, sub in hook_stem_to_sub.items():
+            if stem not in text:
+                continue
+            project_hook = project_root / '.claude' / 'hooks' / sub / f'{stem}.js'
+            if project_hook.exists():
+                continue  # dispatcher reference resolves at project-scope
+            stale_targets.append(f'{dispatcher.name} -> {stem}')
+            break  # one stale reference per dispatcher is enough to flag
+
+    if stale_targets:
+        sample = ', '.join(stale_targets[:3])
+        return (
+            'setup-split-scope', 'WARN',
+            f'user-scope daecore hooks at {user_hooks_dir} but project chain '
+            f'dispatcher still references project-scope paths ({sample}). '
+            f'Re-run `daecore setup --upgrade --migrate` to scrub stale '
+            f'refs, or `daecore setup --scope project` to keep hooks '
+            f'project-scope so the dispatcher reaches them.',
+        )
+    return ('setup-split-scope', 'OK', 'no scope mismatch detected')
+
+
+def _check_setup_sentinel_orphans(project_root: Path) -> tuple[str, str, str]:
+    """WARN per Daecore-owned target file that lacks the ``_daecore_owned`` sentinel.
+
+    A sentinel-missing file at an install target path is a silent-fail
+    surface: the install engine has no way to detect such a file needs
+    upgrading because it cannot recognise it as Daecore-owned. Scan
+    both user-scope and project-scope install targets across pre- and
+    post-rename naming.
+    """
+    bases = [
+        Path.home() / '.claude' / 'hooks',
+        project_root / '.claude' / 'hooks',
+    ]
+    orphans: list[Path] = []
+    for base in bases:
+        for sub, name in _HOOK_TARGETS:
+            target = base / sub / name
+            if not target.exists():
+                continue
+            try:
+                text = target.read_text(encoding='utf-8')
+            except OSError:
+                continue
+            if '_daecore_owned:' not in text:
+                orphans.append(target)
+    if not orphans:
+        return ('setup-sentinel-orphans', 'OK', 'no orphan hook files')
+    rel = ', '.join(str(p) for p in orphans[:3])
+    suffix = f' (+{len(orphans) - 3} more)' if len(orphans) > 3 else ''
+    return (
+        'setup-sentinel-orphans', 'WARN',
+        f'{len(orphans)} hook file(s) lack `_daecore_owned` sentinel: '
+        f'{rel}{suffix}. Back up + delete, then re-run `daecore setup` '
+        f'(``--fix`` will automate this).',
+    )
+
+
+def _check_setup_ledger_writer() -> tuple[str, str, str]:
+    """Surface the adoption-ledger silent-fail class.
+
+    States:
+        OK     — ``~/.daecore/adoption-ledger.jsonl`` exists and has entries.
+        WARN   — Stop hook installed but lacks ``appendLedger``; ledger
+                 writes will silently no-op.
+        WARN   — Stop hook code is current but ledger file empty/missing
+                 (no Stop boundary fired yet, or hook chain not wired).
+        SKIP   — No Stop hook installed at any known target path.
+    """
+    ledger = home() / 'adoption-ledger.jsonl'
+    stop_hook = Path.home() / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
+    if not stop_hook.exists():
+        stop_hook = None  # type: ignore[assignment]
+    if stop_hook is None:
+        return ('setup-ledger-writer', 'SKIP', 'no user-scope Stop hook installed')
+    try:
+        hook_src = stop_hook.read_text(encoding='utf-8')
+    except OSError as exc:
+        return ('setup-ledger-writer', 'WARN', f'could not read {stop_hook}: {exc}')
+    has_writer = 'appendLedger' in hook_src or 'adoption-ledger.jsonl' in hook_src
+    if not has_writer:
+        return (
+            'setup-ledger-writer', 'WARN',
+            f'{stop_hook} lacks ledger-writing code. '
+            f'Re-run `daecore setup --upgrade` to refresh.',
+        )
+    if not ledger.exists():
+        return (
+            'setup-ledger-writer', 'WARN',
+            f'Stop hook is current but {ledger} has not been created. '
+            f'The hook fires on Stop boundaries — confirm the hook chain '
+            f'dispatcher is wired and fire one Claude Code Stop event.',
+        )
+    try:
+        line_count = sum(1 for _ in ledger.open(encoding='utf-8'))
+    except OSError as exc:
+        return ('setup-ledger-writer', 'WARN', f'could not read {ledger}: {exc}')
+    if line_count == 0:
+        return (
+            'setup-ledger-writer', 'WARN',
+            f'{ledger} exists but is empty.',
+        )
+    return ('setup-ledger-writer', 'OK', f'{ledger} ({line_count} entries)')
+
+
+def _check_setup_schema_version(config) -> tuple[str, str, str]:
+    """FAIL if the memory store is from a newer Daecore than this runtime supports.
+
+    Read-only counterpart to the install-time schema-version auto-detect.
+    The actual refusal-to-install happens in ``daecore install``; this
+    check surfaces the same drift in ``daecore doctor`` output so a user
+    who notices the install error can confirm it via ``doctor``.
+    """
+    try:
+        from daecore.memory.schema import MEMORY_SCHEMA_VERSION
+    except ImportError as exc:
+        return (
+            'setup-schema-version', 'FAIL',
+            f'cannot import MEMORY_SCHEMA_VERSION: {exc}',
+        )
+    records_path = home() / 'memory' / 'records.jsonl'
+    if not records_path.exists():
+        return ('setup-schema-version', 'SKIP', 'no memory store on disk')
+    try:
+        with records_path.open(encoding='utf-8') as fh:
+            first_line = fh.readline().strip()
+    except OSError as exc:
+        return ('setup-schema-version', 'WARN', f'could not read {records_path}: {exc}')
+    if not first_line:
+        return ('setup-schema-version', 'SKIP', 'memory store empty')
+    try:
+        record = json.loads(first_line)
+    except json.JSONDecodeError as exc:
+        return (
+            'setup-schema-version', 'WARN',
+            f'first record at {records_path} is not valid JSON: {exc}',
+        )
+    found_version = record.get('schema_version')
+    if found_version is None:
+        return (
+            'setup-schema-version', 'WARN',
+            f'no schema_version field in first record at {records_path} '
+            f'(pre-versioned store; auto-migration will fill on next write)',
+        )
+    try:
+        found_int = int(found_version)
+    except (TypeError, ValueError):
+        return (
+            'setup-schema-version', 'WARN',
+            f'schema_version {found_version!r} is not an integer',
+        )
+    if found_int > MEMORY_SCHEMA_VERSION:
+        return (
+            'setup-schema-version', 'FAIL',
+            f'memory store schema_version={found_int} is newer than this '
+            f'runtime supports (max={MEMORY_SCHEMA_VERSION}). Upgrade '
+            f'`daecore` to a version that supports this store, or remove '
+            f'{records_path.parent} to reset.',
+        )
+    return (
+        'setup-schema-version', 'OK',
+        f'schema_version={found_int} (max supported={MEMORY_SCHEMA_VERSION})',
+    )
+
+
+# === Event-log + scope + audit-rate + scanner ===
+
+
+def _event_log_errors(n_lines: int = 500) -> list[dict]:
+    """Return error-level records from the three Daecore event logs.
+
+    Returns the union of ``mcp_events.jsonl``, ``daemon_events.jsonl``,
+    and ``reindex_events.jsonl`` filtered to ``level >= "error"``,
+    ordered by file then by position within the tail window.
+    """
+    try:
+        from daecore.observability.event_log import (
+            _DAEMON_EVENTS,
+            _MCP_EVENTS,
+            _REINDEX_EVENTS,
+            _daecore_home,
+            tail_errors,
+        )
+    except ImportError:
+        return []
+    home = _daecore_home()
+    results: list[dict] = []
+    for fname in (_MCP_EVENTS, _DAEMON_EVENTS, _REINDEX_EVENTS):
+        results.extend(tail_errors(home / fname, n_lines))
+    return results
+
+
+def _check_event_log_errors() -> tuple[str, str, str]:
+    """Healthy-silent event log error filter.
+
+    Tails the three Daecore event logs.  When no error-level records
+    exist, returns OK with a minimal message (healthy = silent: no
+    error block printed).  When errors are found, surfaces each with
+    its ``action_hint`` (if present) so the operator knows what to do.
+    """
+    errors = _event_log_errors()
+    if not errors:
+        return ('event-log-errors', 'OK', 'no errors in event logs')
+    # Render a compact summary.
+    lines = []
+    for rec in errors[:10]:  # cap display at 10 to keep doctor readable
+        kind = rec.get('kind', '?')
+        ts = rec.get('timestamp', '?')
+        hint = rec.get('action_hint', '')
+        msg = f"[{ts}] {kind}"
+        if hint:
+            msg += f" — {hint}"
+        lines.append(msg)
+    total = len(errors)
+    tail = f" (+{total - 10} more)" if total > 10 else ""
+    return (
+        'event-log-errors',
+        'WARN',
+        f"{total} error event(s){tail}: {'; '.join(lines[:3])}",
+    )
+
+
+def _scope_state_path() -> Path:
+    """Path to the scope-mode state file used for first-transition gating."""
+    from daecore.paths import home
+    return home() / 'scope_state.json'
+
+
+def _load_scope_state() -> dict:
+    p = _scope_state_path()
+    try:
+        return json.loads(p.read_text(encoding='utf-8'))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _save_scope_state(state: dict) -> None:
+    p = _scope_state_path()
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(state), encoding='utf-8')
+    except OSError:
+        pass
+
+
+def _check_scope_default(config) -> tuple[str, str, str]:
+    """Surface ``scope_default_auto_flipped_to_strict`` on first strict transition.
+
+    Fires INFO exactly once: when the current mode is strict + auto-detected
+    AND the prior persisted mode was relaxed (or absent). Subsequent runs in
+    steady-state strict return OK without noise.
+    """
+    scope = getattr(config, 'scope', None)
+    if scope is None:
+        return ('scope-default', 'SKIP', 'no scope config')
+    mode = getattr(scope, 'mode', 'relaxed')
+    auto = getattr(scope, '_auto_detected', False)
+
+    state = _load_scope_state()
+    prior_mode = state.get('mode')
+
+    # Persist current mode for next run.
+    _save_scope_state({'mode': mode})
+
+    # Fire INFO only on the first relaxed → strict transition.
+    if mode == 'strict' and auto and prior_mode == 'relaxed':
+        return (
+            'scope-default',
+            'INFO',
+            'scope_default_auto_flipped_to_strict: ≥2 project scopes detected. '
+            'recall_* now filters to current project only. '
+            'Override with [scope] mode = "relaxed" or "all" in daecore.toml.',
+        )
+    return ('scope-default', 'OK', f'scope.mode={mode} (auto_detected={auto})')
+
+
+def _check_read_audit_rate(n_lines: int = 1000) -> tuple[str, str, str]:
+    """Surface ``read_audit_rate_anomaly`` when any per-minute bucket exceeds 100 calls.
+
+    Tails ``mcp_events.jsonl`` and counts ``read_audit`` events per minute over
+    the trailing window.  Any bucket with more than 100 events triggers INFO.
+    """
+    try:
+        from datetime import datetime
+        from daecore.observability.event_log import _MCP_EVENTS, _daecore_home
+    except ImportError:
+        return ('read-audit-rate', 'SKIP', 'observability module not available')
+
+    path = _daecore_home() / _MCP_EVENTS
+    if not path.exists():
+        return ('read-audit-rate', 'OK', 'no mcp_events.jsonl')
+
+    buckets: dict[str, int] = {}
+    try:
+        lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError as exc:
+        return ('read-audit-rate', 'SKIP', f'could not read mcp_events.jsonl: {exc}')
+
+    for line in lines[-n_lines:]:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if obj.get('kind') != 'read_audit':
+            continue
+        ts_str = obj.get('timestamp', '')
+        try:
+            dt = datetime.fromisoformat(ts_str)
+            minute_key = dt.strftime('%Y-%m-%dT%H:%M')
+        except (ValueError, TypeError):
+            minute_key = 'unknown'
+        buckets[minute_key] = buckets.get(minute_key, 0) + 1
+
+    if not buckets:
+        return ('read-audit-rate', 'OK', 'no read_audit events in tail window')
+
+    max_per_min = max(buckets.values())
+    if max_per_min > 100:
+        return (
+            'read-audit-rate',
+            'INFO',
+            f'read_audit_rate_anomaly: {max_per_min} read_audit calls in one minute '
+            '(threshold=100). Possible agent loop or misconfigured recall.',
+        )
+    return ('read-audit-rate', 'OK', f'max read_audit rate: {max_per_min}/min')
+
+
+def _check_unknown_env_vars() -> tuple[str, str, str]:
+    """Warn on ``DAECORE_*`` env vars not in the envconf registry.
+
+    A typo (``DAECORE_RERANK_MOD=cross-encoder``) would otherwise be
+    silently ignored. This check enumerates the registry and reports
+    any ``DAECORE_*`` keys present in ``os.environ`` that the registry
+    does not know about.
+
+    Also surfaces deprecated-but-set entries — the user gets a single
+    line per offending name with the deprecation date.
+    """
+    try:
+        from daecore import envconf
+    except ImportError:
+        return ('env-vars', 'SKIP', 'envconf module not importable')
+
+    unknown = envconf.unknown_env_vars()
+    deprecated = envconf.deprecated_in_use()
+
+    if not unknown and not deprecated:
+        return ('env-vars', 'OK', 'all DAECORE_* env vars are registered')
+
+    parts: list[str] = []
+    if unknown:
+        parts.append(f'unknown: {", ".join(unknown)}')
+    if deprecated:
+        parts.append(f'deprecated-in-use: {", ".join(deprecated)}')
+    return ('env-vars', 'WARN', '; '.join(parts))
+
+
+def _check_scanner_flagged() -> tuple[str, str, str]:
+    """Surface scanner state and per-source record counts.
+
+    Three states:
+      OK   — scanner imports, zero flagged, zero unavailable on disk
+      WARN — scanner imports but flagged or unavailable counts > 0,
+             OR scanner cannot be imported (current writes admit unscanned records)
+
+    Key name ``scanner-flagged`` is the stable external surface.
+    """
+    try:
+        from daecore.security.scanner import get_flagged_count
+        scanner_available = True
+        quarantine_count = get_flagged_count()
+    except ImportError:
+        scanner_available = False
+        quarantine_count = 0
+
+    try:
+        from daecore.install import _count_flagged_records, _count_unavailable_records
+        remembered_flagged = _count_flagged_records()
+        remembered_unavailable = _count_unavailable_records()
+    except Exception:
+        remembered_flagged = 0
+        remembered_unavailable = 0
+
+    if not scanner_available:
+        return (
+            'scanner-flagged',
+            'WARN',
+            'Scanner module unavailable — current writes admit records UNSCANNED. '
+            'Install daecore with security extras (`pip install daecore[security]`). '
+            f'{remembered_unavailable} historical unscanned record(s) on disk. '
+            'Run `daecore install --check-records` to review.',
+        )
+
+    total = quarantine_count + remembered_flagged + remembered_unavailable
+    if total == 0:
+        return ('scanner-flagged', 'OK', 'no quarantine tombstones, no flagged or unscanned records')
+    return (
+        'scanner-flagged',
+        'WARN',
+        f'{quarantine_count} quarantine tombstone(s), '
+        f'{remembered_flagged} flagged remembered record(s), '
+        f'{remembered_unavailable} unscanned record(s). '
+        'Review ~/.daecore/quarantine/ and run `daecore install --check-records`.',
+    )
+
+
+# === MCP-wiring health checks ===
+#
+# These three checks surface daemon pidfile consistency and .mcp.json
+# path + template-hash drift — the exact failure modes that produce
+# silent /mcp reconnect failures (-32000) without any clear operator
+# signal.
+
+
+def _check_daemon_pidfile() -> tuple[str, str, str]:
+    """Surface a bound-but-no-pidfile gap before it breaks MCP launchers.
+
+    The launcher relies on ``daemon.pid`` to verify process ownership
+    before proxying. A daemon that is TCP-bound but whose pidfile is
+    missing or unparseable means the pidfile writer crashed or never ran.
+    Launchers will refuse to proxy and ``/mcp`` reconnect will fail with
+    -32000 until the daemon is restarted or ``DAECORE_DAEMON_URL`` is set
+    explicitly to bypass the ownership check.
+    """
+    import socket
+
+    try:
+        from daecore import envconf as _envconf
+        port = int(_envconf.get('DAECORE_DAEMON_PORT'))
+    except Exception:
+        port = 7424
+
+    host = '127.0.0.1'
+    try:
+        with socket.create_connection((host, port), timeout=1.0):
+            tcp_alive = True
+    except OSError:
+        tcp_alive = False
+
+    pidfile = home() / 'daemon.pid'
+
+    if not tcp_alive:
+        return ('daemon-pidfile', 'OK', 'no daemon listening; pidfile state n/a')
+
+    if not pidfile.exists():
+        return (
+            'daemon-pidfile', 'WARN',
+            f'daemon listening on {host}:{port} but {pidfile} is missing. '
+            'MCP launchers cannot verify ownership and will refuse to proxy. '
+            'Restart the daemon or set DAECORE_DAEMON_URL explicitly to bypass '
+            'the ownership check.',
+        )
+
+    # Pidfile present — confirm it is parseable (both legacy int and JSON forms).
+    try:
+        raw = pidfile.read_text(encoding='utf-8').strip()
+    except OSError as exc:
+        return (
+            'daemon-pidfile', 'WARN',
+            f'{pidfile} exists but cannot be read ({exc.__class__.__name__}: {exc}). '
+            'Remove the file and restart the daemon.',
+        )
+
+    if not raw:
+        return (
+            'daemon-pidfile', 'WARN',
+            f'{pidfile} is empty. Remove the file and restart the daemon.',
+        )
+
+    # Try legacy bare-integer form first, then JSON form.
+    recorded_pid: int | None = None
+    try:
+        recorded_pid = int(raw)
+    except ValueError:
+        pass
+
+    if recorded_pid is None:
+        try:
+            data = json.loads(raw)
+            recorded_pid = int(data.get('pid', 0))
+        except (json.JSONDecodeError, ValueError, TypeError) as exc:
+            return (
+                'daemon-pidfile', 'WARN',
+                f'{pidfile} exists but is unparseable ({exc.__class__.__name__}). '
+                'Remove the file and restart the daemon.',
+            )
+
+    return ('daemon-pidfile', 'OK', f'daemon.pid present (pid={recorded_pid})')
+
+
+def _check_mcp_json_paths(project_root: Path) -> tuple[str, str, str]:
+    """Verify ``.mcp.json`` command and script args resolve to files on disk.
+
+    A stale ``.mcp.json`` (renamed launcher, moved venv) breaks MCP
+    reconnect with cryptic JSON-RPC errors. This check surfaces the
+    missing file before the operator encounters the launcher's
+    ``can't find __main__`` trace.
+    """
+    mcp_json = project_root / '.mcp.json'
+    if not mcp_json.exists():
+        return ('mcp-json-paths', 'OK', 'no .mcp.json at project root')
+
+    try:
+        data = json.loads(mcp_json.read_text(encoding='utf-8'))
+    except (OSError, json.JSONDecodeError) as exc:
+        return (
+            'mcp-json-paths', 'FAIL',
+            f'{mcp_json} unparseable: {exc.__class__.__name__}: {exc}',
+        )
+
+    servers = data.get('mcpServers', {})
+    if not isinstance(servers, dict):
+        return ('mcp-json-paths', 'OK', f'no mcpServers object in {mcp_json.name}')
+
+    missing: list[str] = []
+    for server_name, spec in servers.items():
+        if not isinstance(spec, dict):
+            continue
+        command = spec.get('command')
+        if isinstance(command, str) and ('/' in command or '\\' in command):
+            if not Path(command).expanduser().exists():
+                missing.append(f'{server_name}.command: {command!r}')
+        for i, arg in enumerate(spec.get('args', [])):
+            if isinstance(arg, str) and arg.endswith(('.py', '.js', '.mjs')):
+                if not Path(arg).expanduser().exists():
+                    missing.append(f'{server_name}.args[{i}]: {arg!r}')
+
+    if missing:
+        return (
+            'mcp-json-paths', 'FAIL',
+            f'{mcp_json} references missing files: {"; ".join(missing)}. '
+            'Run `daecore setup --upgrade` to refresh the template.',
+        )
+    return ('mcp-json-paths', 'OK', f'all paths in {mcp_json.name} resolve')
+
+
+def _check_mcp_json_template_hash(project_root: Path) -> tuple[str, str, str]:
+    """Detect template hash drift in ``.mcp.json``.
+
+    When the daecore setup template changes (launcher renamed, env vars
+    added), existing ``.mcp.json`` files become stale. The
+    ``_daecore_setup_template_hash`` key records the hash of the template
+    as it shipped. Comparing against the current bundled template exposes
+    staleness so the operator can act before hitting -32000 at ``/mcp``
+    reconnect time.
+    """
+    mcp_json = project_root / '.mcp.json'
+    if not mcp_json.exists():
+        return ('mcp-json-template-hash', 'OK', 'no .mcp.json at project root')
+
+    try:
+        data = json.loads(mcp_json.read_text(encoding='utf-8'))
+    except (OSError, json.JSONDecodeError):
+        # Covered by mcp-json-paths; avoid double-reporting.
+        return ('mcp-json-template-hash', 'SKIP', '.mcp.json unparseable; see mcp-json-paths')
+
+    recorded_template_hash = data.get('_daecore_setup_template_hash')
+    if recorded_template_hash is None:
+        return (
+            'mcp-json-template-hash', 'SKIP',
+            'no setup hash recorded (legacy or non-daecore-managed .mcp.json)',
+        )
+
+    # Compute the expected template hash from the bundled patch template.
+    try:
+        from daecore.setup import template_root as _template_root
+        from daecore.setup.merge.version_marker import hash_content, normalise_newlines
+        tmpl_path = _template_root() / 'claude-code' / 'mcp.json.patch'
+        expected_template_hash = hash_content(normalise_newlines(
+            tmpl_path.read_text(encoding='utf-8')
+        ))
+    except Exception as exc:  # noqa: BLE001 — fail-soft; don't break doctor
+        return (
+            'mcp-json-template-hash', 'SKIP',
+            f'could not compute expected template hash: {exc.__class__.__name__}: {exc}',
+        )
+
+    if recorded_template_hash != expected_template_hash:
+        return (
+            'mcp-json-template-hash', 'WARN',
+            f'.mcp.json template hash drift '
+            f'(recorded={recorded_template_hash}, expected={expected_template_hash}). '
+            'Run `daecore setup --upgrade` to refresh the daecore env block.',
+        )
+
+    # Template hash matches. Now check whether the daecore-owned section
+    # has been hand-edited since install (content hash drift).
+    recorded_content_hash = data.get('_daecore_setup_content_hash')
+    if recorded_content_hash is not None:
+        try:
+            from daecore.setup.merge.json_patch import (
+                _canonical_json,
+                _collect_owned_payload,
+            )
+            owned = _collect_owned_payload(data)
+            current_content_hash = hash_content(_canonical_json(owned)) if owned else None
+        except Exception as exc:  # noqa: BLE001
+            current_content_hash = None
+
+        if current_content_hash is not None and recorded_content_hash != current_content_hash:
+            return (
+                'mcp-json-template-hash', 'WARN',
+                '.mcp.json daecore-owned section has been hand-edited since install '
+                '(content hash drift). Run `daecore setup --check` to review the diff, '
+                'then `--upgrade` to reset to the template or `--upgrade --force` to '
+                're-stamp the hash while keeping your edits.',
+            )
+
+    return (
+        'mcp-json-template-hash', 'OK',
+        f'.mcp.json matches current daecore setup template (hash={recorded_template_hash})',
+    )
+
+
+def _check_codex_cli_config_home(project_root: Path) -> tuple[str, str, str]:
+    """Detect the Codex CLI home mismatch that hides a good Daecore config.
+
+    Daecore setup can write the correct ``[mcp_servers.daecore]`` block,
+    but Codex will still show no tools if the launching environment points
+    Codex at a different home. This check compares ``codex mcp list`` in
+    the current environment with the same command under the config home
+    Daecore manages.
+    """
+    import os as _os
+
+    codex_home_env = _os.environ.get('CODEX_HOME')
+    codex_home = Path(codex_home_env).expanduser() if codex_home_env else Path.home() / '.codex'
+    codex_config = codex_home / 'config.toml'
+    project_config = project_root / '.codex' / 'config.toml'
+
+    has_daecore_config = (
+        _codex_config_mentions_daecore(codex_config)
+        or _codex_config_mentions_daecore(project_config)
+    )
+    if not has_daecore_config:
+        return ('codex-cli-config-home', 'SKIP', 'no Daecore Codex config found')
+
+    if codex_home_env:
+        return (
+            'codex-cli-config-home',
+            'OK',
+            f'CODEX_HOME={codex_home}; Codex should read the Daecore config there',
+        )
+
+    rc, out, err = _run_codex_mcp_list()
+    if rc is None:
+        return (
+            'codex-cli-config-home',
+            'WARN',
+            f'Daecore Codex config exists at {codex_config}, but Codex CLI '
+            f'could not be checked: {err}',
+        )
+    if rc == 0 and 'daecore' in out:
+        return ('codex-cli-config-home', 'OK', 'Codex CLI lists Daecore without CODEX_HOME')
+
+    override_env = dict(_os.environ)
+    override_env['CODEX_HOME'] = str(codex_home)
+    override_rc, override_out, override_err = _run_codex_mcp_list(env=override_env)
+    if override_rc == 0 and 'daecore' in override_out:
+        return (
+            'codex-cli-config-home',
+            'WARN',
+            f'Daecore config is present at {codex_config}, but current '
+            f'`codex mcp list` does not see it. Set CODEX_HOME={codex_home} '
+            f'in the environment that launches Codex, then restart Codex.',
+        )
+
+    detail = (err or out or '').strip()
+    if override_err:
+        detail = f'{detail}; with CODEX_HOME: {override_err}'.strip('; ')
+    if 'EPERM' in detail and 'C:\\Users\\you' in detail:
+        return (
+            'codex-cli-config-home',
+            'WARN',
+            f'Daecore Codex config exists at {codex_config}, but the `codex` '
+            f'executable on PATH fails before reading MCP config. This usually '
+            f'means a stale Windows shim or path-with-space home mismatch. Put '
+            f'the correct Codex shim earlier on PATH, set CODEX_HOME={codex_home} '
+            f'in the environment that launches Codex, then restart Codex.',
+        )
+    return (
+        'codex-cli-config-home',
+        'WARN',
+        f'Daecore Codex config exists at {codex_config}, but Codex CLI did '
+        f'not list Daecore. Run `daecore setup --host codex --upgrade --yes` '
+        f'and restart Codex. Detail: {detail[:240]}',
+    )
+
+
+def _codex_config_mentions_daecore(path: Path) -> bool:
+    try:
+        text = path.read_text(encoding='utf-8')
+    except OSError:
+        return False
+    return (
+        '[mcp_servers.daecore' in text
+        or '_daecore_owned: codex.mcp_servers.daecore' in text
+    )
+
+
+def _run_codex_mcp_list(env: dict[str, str] | None = None) -> tuple[int | None, str, str]:
+    import shutil
+    import subprocess
+
+    codex = shutil.which('codex')
+    if not codex:
+        return (None, '', 'codex executable not found on PATH')
+    try:
+        proc = subprocess.run(
+            [codex, 'mcp', 'list'],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            env=env,
+            check=False,
+        )
+    except OSError as exc:
+        return (None, '', f'{type(exc).__name__}: {exc}')
+    except subprocess.TimeoutExpired:
+        return (None, '', 'codex mcp list timed out after 8s')
+    return (proc.returncode, proc.stdout, proc.stderr)
+
+
+def _check_daecore_on_path() -> tuple[str, str, str]:
+    """Verify the `daecore` shim is invokable from a fresh shell.
+
+    pipx installs the CLI shim at the apps-bin path (Windows
+    ``%USERPROFILE%\\.local\\bin\\daecore.exe``; POSIX
+    ``~/.local/bin/daecore``) and the standard ``pipx ensurepath`` step
+    appends that directory to the user PATH. On Windows when the user
+    profile contains a space (for example ``C:\\Users\\First Last``),
+    pipx prints a warning and the ensurepath step degrades - the
+    apps-bin is created but never added to USER ``Path``. Result: the
+    shim exists on disk; a fresh PowerShell cannot find it;
+    ``daecore <verb>`` reports "term not recognized" until the operator
+    runs an explicit setx-equivalent.
+
+    This check probes both halves and emits the exact remediation when
+    the shim is present-on-disk but invisible-on-PATH.
+    """
+    import shutil
+    import sys
+
+    found = shutil.which('daecore')
+    if found:
+        return ('daecore-on-path', 'OK', f'daecore shim on PATH at {found}')
+
+    # Shim absent from session PATH. Where should it be?
+    home = Path.home()
+    if sys.platform == 'win32':
+        candidates = [
+            home / '.local' / 'bin' / 'daecore.exe',
+            home / 'AppData' / 'Roaming' / 'Python' / 'Scripts' / 'daecore.exe',
+        ]
+    else:
+        candidates = [home / '.local' / 'bin' / 'daecore']
+
+    on_disk = next((p for p in candidates if p.exists()), None)
+    if on_disk is None:
+        return (
+            'daecore-on-path',
+            'SKIP',
+            'daecore shim not found in any expected pipx bin location; '
+            'CLI may not have been installed via pipx.',
+        )
+
+    bin_dir = str(on_disk.parent)
+    if sys.platform == 'win32':
+        remediation = (
+            f"Run in any current PowerShell, then reopen PowerShell: "
+            f"$add = '{bin_dir}'; "
+            f"$entries = ([Environment]::GetEnvironmentVariable('Path','User') "
+            f"-split ';') | Where-Object {{ $_ }}; "
+            f"if ($add -notin $entries) {{ "
+            f"[Environment]::SetEnvironmentVariable('Path', "
+            f"(($entries + $add) -join ';'), 'User') }}"
+        )
+    else:
+        remediation = (
+            f'Add {bin_dir} to your shell PATH (or run `pipx ensurepath` '
+            f'and reopen the shell).'
+        )
+
+    return (
+        'daecore-on-path',
+        'WARN',
+        f'daecore shim exists at {on_disk} but is not on PATH for the '
+        f'current process. A fresh shell would not find `daecore <verb>` — '
+        f'invoke via `python -m daecore <verb>` until the PATH fix below '
+        f'lands. {remediation}',
+    )
+
+
+# === Reporting helpers ===
+
+
+def status_summary(checks: list[tuple[str, str, str]]) -> dict[str, int]:
+    return {
+        'ok': sum(1 for c in checks if c[1] == 'OK'),
+        'warn': sum(1 for c in checks if c[1] == 'WARN'),
+        'fail': sum(1 for c in checks if c[1] == 'FAIL'),
+        'skip': sum(1 for c in checks if c[1] == 'SKIP'),
+    }
+
+
+def report(checks: list[tuple[str, str, str]], memory_stats: dict) -> dict:
+    summary = status_summary(checks)
+    if summary['fail']:
+        status = 'fail'
+    elif summary['warn']:
+        status = 'warn'
+    else:
+        status = 'ok'
+    return {
+        'status': status,
+        'summary': summary,
+        'checks': [
+            {'name': name, 'status': check_status, 'message': message}
+            for name, check_status, message in checks
+        ],
+        'memory': memory_stats,
+    }
+
+
+def safe_run_check(check_fn, *args) -> tuple[str, str, str]:
+    """Run a doctor check, converting any unexpected exception into a FAIL.
+
+    Without this wrapper a check that raises (typically a missing
+    transitive dependency like ``sqlite_vec`` causing an ImportError on
+    ``from daecore import storage``) would propagate up out of the
+    ``checks`` list comprehension and crash the entire ``cmd_doctor``
+    command — the exact opposite of what doctor is for. Surfacing
+    the exception class + message keeps the rest of the report
+    visible and actionable.
+    """
+    name = check_fn.__name__
+    if name.startswith('_check_'):
+        name = name[len('_check_'):]
+    elif name.startswith('_doctor_check_'):
+        name = name[len('_doctor_check_'):]
+    try:
+        return check_fn(*args)
+    except Exception as exc:  # noqa: BLE001 — broad by design
+        return (name, 'FAIL', f'check crashed: {type(exc).__name__}: {exc}')
+
+
+# === Registry + orchestrator ===
+
+
+# Arg-kind constants. Each registry entry carries one so the orchestrator
+# knows how to invoke its check without consulting a name-keyed if-else
+# block (which used to drift from the registry when checks were added).
+ARG_NONE: str = 'none'              # check takes no args
+ARG_CONFIG: str = 'config'          # check takes (config,)
+ARG_PROJECT_ROOT: str = 'project_root'  # check takes (project_root,)
+ARG_MEMORY_STATS: str = 'memory_stats'  # check takes (memory_stats,) — precomputed by orchestrator
+
+_VALID_ARG_KINDS: frozenset[str] = frozenset({
+    ARG_NONE, ARG_CONFIG, ARG_PROJECT_ROOT, ARG_MEMORY_STATS,
+})
+
+
+# Ordered registry. Each entry pairs (name, callable, arg_kind). The
+# arg_kind tells :func:`run_all_checks` how to invoke the callable; the
+# order is preserved in the rendered report so output stays stable across
+# releases.
+CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
+    ('python', _check_python, ARG_NONE),
+    ('sqlite-vec', _check_sqlite_vec, ARG_NONE),
+    ('runtime-current', _check_runtime_current, ARG_NONE),
+    ('daemon-pidfile', _check_daemon_pidfile, ARG_NONE),
+    ('mcp-json-paths', _check_mcp_json_paths, ARG_PROJECT_ROOT),
+    ('mcp-json-template-hash', _check_mcp_json_template_hash, ARG_PROJECT_ROOT),
+    ('codex-cli-config-home', _check_codex_cli_config_home, ARG_PROJECT_ROOT),
+    ('config', _check_config, ARG_CONFIG),
+    ('env-shadow', _check_env_shadow, ARG_CONFIG),
+    ('embedder', _check_embedder_cache, ARG_CONFIG),
+    ('reranker', _check_reranker_cache, ARG_CONFIG),
+    ('gpu', _check_gpu, ARG_NONE),
+    ('index', _check_index, ARG_CONFIG),
+    ('schema', _check_schema, ARG_CONFIG),
+    ('source-quality', _check_source_quality, ARG_CONFIG),
+    ('live-reindex', _check_live_reindex, ARG_CONFIG),
+    ('source-globs', _check_overlapping_sources, ARG_CONFIG),
+    ('sample-query', _check_sample_query, ARG_CONFIG),
+    ('memory-store', _check_memory_store_from_stats, ARG_MEMORY_STATS),
+    ('setup-split-scope', _check_setup_split_scope, ARG_PROJECT_ROOT),
+    ('setup-sentinel-orphans', _check_setup_sentinel_orphans, ARG_PROJECT_ROOT),
+    ('setup-ledger-writer', _check_setup_ledger_writer, ARG_NONE),
+    ('setup-schema-version', _check_setup_schema_version, ARG_CONFIG),
+    ('daecore-on-path', _check_daecore_on_path, ARG_NONE),
+    ('event-log-errors', _check_event_log_errors, ARG_NONE),
+    ('scope-default', _check_scope_default, ARG_CONFIG),
+    ('scanner-flagged', _check_scanner_flagged, ARG_NONE),
+    ('env-vars', _check_unknown_env_vars, ARG_NONE),
+    ('read-audit-rate', _check_read_audit_rate, ARG_NONE),
+)
+
+
+def find_check(name: str) -> Callable | None:
+    """Return the check callable registered under ``name``, or ``None``.
+
+    Used by ``daecore doctor --fix`` per-check retry paths and by tests
+    that want to invoke a single check without walking the whole
+    registry.
+    """
+    for registered_name, fn, _arg_kind in CHECK_REGISTRY:
+        if registered_name == name:
+            return fn
+    return None
+
+
+def run_all_checks(config, project_root: Path) -> tuple[list[tuple[str, str, str]], dict]:
+    """Run every check in :data:`CHECK_REGISTRY` and gather memory stats.
+
+    Returns ``(checks, memory_stats)``. ``memory_stats`` is computed once
+    here so callers (renderer, ``--fix`` dispatcher) reuse the same
+    snapshot. The ``memory-store`` row in ``checks`` is built from this
+    snapshot rather than calling the store a second time.
+
+    Dispatch is driven by each registry entry's ``arg_kind`` so adding a
+    new check is a single-line registry edit; no parallel update to a
+    name-keyed if-else block.
+    """
+    memory_stats = _memory_stats(config)
+
+    checks: list[tuple[str, str, str]] = []
+    for name, fn, arg_kind in CHECK_REGISTRY:
+        if arg_kind == ARG_NONE:
+            checks.append(safe_run_check(fn))
+        elif arg_kind == ARG_CONFIG:
+            checks.append(safe_run_check(fn, config))
+        elif arg_kind == ARG_PROJECT_ROOT:
+            checks.append(safe_run_check(fn, project_root))
+        elif arg_kind == ARG_MEMORY_STATS:
+            # Reuse the precomputed snapshot rather than re-reading the store.
+            checks.append(fn(memory_stats))
+        else:
+            raise ValueError(
+                f"check {name!r} has unknown arg_kind {arg_kind!r}; "
+                f"expected one of {sorted(_VALID_ARG_KINDS)}"
+            )
+
+    return checks, memory_stats
+
+
+def run_fix(
+    *,
+    checks: list[tuple[str, str, str]],
+    memory_stats: dict,
+    config,
+    project_root: Path,
+    yes: bool,
+    dry_run: bool,
+    emit_json: bool,
+) -> int:
+    """Drive the safety-tier remediation pass over ``checks``.
+
+    Returns 0 when every fixable finding is resolved (or there were no
+    fixable findings); 1 when at least one remediation failed or
+    required a prompt the operator didn't pass with --yes.
+    """
+    from daecore.doctor.remediation import (
+        RemediationContext,
+        RemediationOutcome,
+        classify,
+        dispatch,
+    )
+
+    ctx = RemediationContext(
+        project_root=project_root,
+        yes=yes,
+        dry_run=dry_run,
+        config=config,
+    )
+
+    fix_rows: list[dict] = []
+    any_unresolved = False
+    for name, status, msg in checks:
+        if status == 'OK':
+            fix_rows.append({
+                'name': name,
+                'status': status,
+                'tier': 'auto',
+                'remediation': 'noop',
+                'detail': '',
+            })
+            continue
+        entry = classify(name)
+        outcome: RemediationOutcome = dispatch(name, status, ctx=ctx)
+        if outcome.status in ('error', 'prompt-required', 'skipped'):
+            any_unresolved = True
+        fix_rows.append({
+            'name': name,
+            'status': status,
+            'tier': entry.tier.value,
+            'remediation': outcome.status,
+            'detail': outcome.detail,
+        })
+
+    if emit_json:
+        print(json.dumps({
+            'mode': 'fix',
+            'dry_run': dry_run,
+            'rows': fix_rows,
+            'unresolved': any_unresolved,
+        }, indent=2))
+        return 1 if any_unresolved else 0
+
+    print('daecore doctor --fix' + (' (dry-run)' if dry_run else ''))
+    for row in fix_rows:
+        marker = '  '
+        if row['remediation'] == 'fixed':
+            marker = '✓ '
+        elif row['remediation'] in ('error', 'prompt-required'):
+            marker = '! '
+        elif row['remediation'] in ('skipped', 'sidecar'):
+            marker = '~ '
+        print(
+            f"  {marker}[{row['status']:4s}] {row['name']:24s} "
+            f"({row['tier']}) {row['remediation']}"
+        )
+        if row['detail']:
+            print(f"      {row['detail']}")
+    print()
+    if any_unresolved:
+        print('summary: some findings need operator action; re-run with --yes '
+              'for PROMPT-tier items, or address UNFIXABLE rows manually.')
+        return 1
+    print('summary: all fixable findings resolved.')
+    return 0

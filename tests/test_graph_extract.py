@@ -1,9 +1,9 @@
-"""daecore.graph_extract — registry build + reference extraction."""
+"""daecore.graph.extract — registry build + reference extraction."""
 import tempfile
 import unittest
 from pathlib import Path
 
-from daecore import graph_extract
+from daecore.graph import extract as graph_extract
 from daecore.config import GraphConfig, GraphPattern
 
 
@@ -29,7 +29,7 @@ class ExtractTests(unittest.TestCase):
             enabled=True,
             patterns=tuple(GraphPattern(type=t, regex=r) for t, r in triples),
         )
-        return graph_extract._compile_patterns(gc)
+        return graph_extract.compile_patterns(gc)
 
     def test_code_match_with_capture_group(self):
         registry = {

@@ -16,6 +16,25 @@ Daecore is a local-first retrieval and memory workbench for coding agents. It is
 - **LoRA is optional.** `daecore train` can help on a curated in-domain corpus, but it can also underperform the base model. Treat held-out eval lift as the gate, not the fact that training completed.
 - **Substring resolution is brittle.** Golden-set entries use source substrings to resolve expected chunks. Large doc rewrites can invalidate entries even when the intent still exists.
 
+## Scope filtering — coverage gap
+
+Daecore's strict-scope mode (set via `[scope].mode = "strict"` in
+`daecore.toml`) filters generated memory recall but does NOT filter
+per-source canonical-corpus `recall_*` tools.
+
+That means a multi-project deployment with strict scope:
+
+- `recall_memory(query, scope="projectA")` correctly filters to
+  `projectA`'s generated memory only.
+- `recall_lessons(query)` (and every other `recall_<source>` tool)
+  returns matches from EVERY indexed source regardless of current
+  scope.
+
+If you operate multi-project with sensitive cross-project isolation
+requirements, deploy one Daecore instance per project until this gap
+is closed. Closing it would require per-source scope metadata on every
+chunk, which is tracked as future work.
+
 ## Operations
 
 - **No backup / restore wrapper.** The index is a single SQLite file; back it up like any other local artifact.

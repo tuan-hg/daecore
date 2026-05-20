@@ -1,0 +1,587 @@
+"""Lifecycle engine: state transitions, scoring, confidence, and edge maintenance.
+
+The Engine operates on a MemoryStore owner for locking and a JsonlBackend
+for file I/O. All locking is acquired via ``store._locked()`` so that tests
+can patch ``store._locked`` or ``store._acquire_file_lock_nonblocking``
+and have the intercept fire correctly.
+"""
+from __future__ import annotations
+
+from itertools import combinations
+from typing import TYPE_CHECKING, Any
+
+from daecore.memory.decay import current_strength
+from daecore.memory.policy import ACTIVATABLE_STATES, TERMINAL_STATES, clamp_half_life
+from daecore.memory.schema import (
+    TIER_CONTENT_BYTE_LIMITS,
+    TIER_DEFAULT_HALF_LIFE_HOURS,
+    TIER_DEFAULT_STRENGTH,
+    MemoryEdge,
+    MemoryEdgeType,
+    MemoryEvent,
+    MemoryEventType,
+    MemoryRecord,
+    MemoryState,
+    MemoryTier,
+    memory_edge_id,
+    memory_id,
+    normalize_query,
+    tier_for_types,
+    utc_now,
+)
+
+if TYPE_CHECKING:
+    from daecore.memory.store import MemoryStore
+
+DEFAULT_OVERLOAD_THRESHOLD = 25
+DEFAULT_OVERLOAD_WINDOW_HOURS = 1.0
+
+# Soft caps so re-assertion loops cannot bloat per-record metadata. ADR
+# `2026-05-08-daecore-memory-write-policy.md` 2026-05-09 amendment: producer
+# history is durable but bounded; distinct-query history feeds the gate
+# but doesn't need infinite history to satisfy the threshold of 2.
+_PRODUCER_HISTORY_CAP = 32
+_DISTINCT_QUERIES_CAP = 32
+
+# Promotion threshold for `candidate → active`. ADR Decision 3 / 2026-05-09
+# amendment: "recall_count ≥ 2 across distinct queries (normalised)."
+_PROMOTION_DISTINCT_QUERIES_THRESHOLD = 2
+
+# Event types that bump `recall_count` and therefore admit a query string
+# into the distinct-query gate. Matches the set enumerated inside `activate`.
+_QUERY_BEARING_EVENT_TYPES = frozenset({
+    MemoryEventType.RECALLED,
+    MemoryEventType.BRIEF,
+    MemoryEventType.USED,
+    MemoryEventType.VALIDATED,
+    MemoryEventType.SYNTHESIZED,
+})
+
+ACTIVATION_PROFILES: dict[MemoryEventType, tuple[float, float]] = {
+    MemoryEventType.RECALLED: (0.03, 1.03),
+    MemoryEventType.BRIEF: (0.08, 1.08),
+    MemoryEventType.USED: (0.15, 1.15),
+    MemoryEventType.VALIDATED: (0.25, 1.25),
+    MemoryEventType.CONTRADICTED: (-0.20, 0.92),
+    MemoryEventType.SYNTHESIZED: (0.20, 1.20),
+    MemoryEventType.DECAYED: (0.0, 1.0),
+    MemoryEventType.EXPIRED: (0.0, 1.0),
+    MemoryEventType.ARCHIVED: (0.0, 1.0),
+    MemoryEventType.RESOLVED: (0.05, 1.05),
+}
+
+
+def _fit_utf8(value: str, max_bytes: int) -> str:
+    while len(value.encode('utf-8')) > max_bytes and value:
+        value = value[:-1]
+    return value
+
+
+def _constrain_content(content: str, max_bytes: int) -> tuple[str, dict[str, Any] | None]:
+    content = str(content)
+    original_bytes = len(content.encode('utf-8'))
+    if original_bytes <= max_bytes:
+        return content, None
+    marker = '\n...[truncated by Daecore content budget]...\n'
+    marker_bytes = len(marker.encode('utf-8'))
+    if max_bytes <= marker_bytes + 8:
+        truncated = _fit_utf8(content, max_bytes)
+    else:
+        allowance = max_bytes - marker_bytes
+        encoded = content.encode('utf-8')
+        head = encoded[: allowance // 2].decode('utf-8', errors='ignore')
+        tail = encoded[-(allowance - (allowance // 2)):].decode('utf-8', errors='ignore')
+        truncated = _fit_utf8(head + marker + tail, max_bytes)
+    return truncated, {
+        'truncated': True,
+        'original_bytes': original_bytes,
+        'stored_bytes': len(truncated.encode('utf-8')),
+        'max_bytes': max_bytes,
+    }
+
+
+class Engine:
+    """Lifecycle engine.
+
+    Receives the owning ``MemoryStore`` instance so all locking flows through
+    ``store._locked()`` — preserving the invariant that test patches applied
+    to ``store._locked`` or ``store._acquire_file_lock_nonblocking`` intercept
+    every lock acquisition initiated by this engine.
+    """
+
+    def __init__(self, store: 'MemoryStore') -> None:
+        self._store = store
+
+    @property
+    def _b(self):
+        """Shorthand accessor to the backend."""
+        return self._store._backend
+
+    # ------------------------------------------------------------------
+    # Read-only accessors
+    # ------------------------------------------------------------------
+
+    def get(self, record_id: str) -> MemoryRecord | None:
+        return self._b._read_records().get(record_id)
+
+    def list_records(self, *, include_inactive: bool = False) -> list[MemoryRecord]:
+        records = list(self._b._read_records().values())
+        if include_inactive:
+            return records
+        inactive = {
+            MemoryState.EXPIRED,
+            MemoryState.ARCHIVED,
+            MemoryState.SUPERSEDED,
+            MemoryState.QUARANTINED,
+        }
+        return [r for r in records if r.state not in inactive]
+
+    def intake_pressure(
+        self,
+        *,
+        now=None,
+        threshold: int = DEFAULT_OVERLOAD_THRESHOLD,
+        window_hours: float = DEFAULT_OVERLOAD_WINDOW_HOURS,
+    ) -> dict[str, Any]:
+        at = now or utc_now()
+        threshold = max(1, int(threshold))
+        window_hours = max(0.01, float(window_hours))
+        window_seconds = window_hours * 3600.0
+        recent_created = [
+            event for event in self._b._recent_events()
+            if event.event_type == MemoryEventType.CREATED
+            and 0 <= (at - event.created_at).total_seconds() <= window_seconds
+        ]
+        projected_count = len(recent_created) + 1
+        pressure = max(0.0, (projected_count - threshold) / threshold)
+        return {
+            'overloaded': pressure > 0,
+            'pressure': round(min(1.0, pressure), 4),
+            'recent_created': len(recent_created),
+            'projected_created': projected_count,
+            'threshold': threshold,
+            'window_hours': window_hours,
+        }
+
+    # ------------------------------------------------------------------
+    # Edge reinforcement
+    # ------------------------------------------------------------------
+
+    def reinforce_edges(
+        self,
+        record_ids: list[str],
+        *,
+        now=None,
+        edge_type: MemoryEdgeType = MemoryEdgeType.COACTIVATED,
+        weight_delta: float = 1.0,
+    ) -> list[MemoryEdge]:
+        with self._store._locked():
+            records = self._b._read_records()
+            return self._reinforce_edges_locked(
+                records,
+                record_ids,
+                now=now,
+                edge_type=edge_type,
+                weight_delta=weight_delta,
+            )
+
+    def _reinforce_edges_locked(
+        self,
+        records: dict[str, MemoryRecord],
+        record_ids: list[str],
+        *,
+        now=None,
+        edge_type: MemoryEdgeType = MemoryEdgeType.COACTIVATED,
+        weight_delta: float = 1.0,
+    ) -> list[MemoryEdge]:
+        at = now or utc_now()
+        active_ids = sorted({
+            record_id for record_id in record_ids
+            if (record := records.get(record_id)) is not None
+            and record.state in ACTIVATABLE_STATES
+        })
+        if len(active_ids) < 2:
+            return []
+        edges = self._b._read_edges()
+        changed: list[MemoryEdge] = []
+        for source_id, target_id in combinations(active_ids, 2):
+            edge_id = memory_edge_id(source_id, target_id, edge_type)
+            edge = edges.get(edge_id)
+            if edge is None:
+                edge = MemoryEdge(
+                    id=edge_id,
+                    source_id=source_id,
+                    target_id=target_id,
+                    edge_type=edge_type,
+                    weight=weight_delta,
+                    activation_count=1,
+                    created_at=at,
+                    updated_at=at,
+                    last_activated_at=at,
+                )
+            else:
+                edge.weight += weight_delta
+                edge.activation_count += 1
+                edge.updated_at = at
+                edge.last_activated_at = at
+            edges[edge.id] = edge
+            changed.append(edge)
+        self._b._write_edges(edges)
+        return changed
+
+    # ------------------------------------------------------------------
+    # Writes
+    # ------------------------------------------------------------------
+
+    def save_record(
+        self,
+        record: MemoryRecord,
+        *,
+        event_type: MemoryEventType | None = None,
+        reason: str | None = None,
+    ) -> MemoryRecord:
+        with self._store._locked():
+            records = self._b._read_records()
+            records[record.id] = record
+            self._b._write_records(records)
+            if event_type:
+                self._b._append_event_unlocked(MemoryEvent(
+                    record_id=record.id,
+                    event_type=event_type,
+                    created_at=record.updated_at,
+                    reason=reason,
+                ))
+        return record
+
+    def remember(
+        self,
+        content: str,
+        *,
+        tier: MemoryTier | str | None = None,
+        source: str = 'agent',
+        types: list[str] | None = None,
+        type: str | None = None,
+        kind: str | None = None,
+        scope: str | None = None,
+        confidence: float = 0.70,
+        tags: list[str] | None = None,
+        evidence: dict[str, Any] | None = None,
+        now=None,
+        state: MemoryState = MemoryState.ACTIVE,
+        linked_memory_ids: list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
+        content_byte_limit: int | None = None,
+        overload_threshold: int = DEFAULT_OVERLOAD_THRESHOLD,
+        overload_window_hours: float = DEFAULT_OVERLOAD_WINDOW_HOURS,
+        source_origin: str | None = None,
+        _stamped_source: str | None = None,
+        scanner_flagged: bool = False,
+        scanner_unavailable: bool = False,
+    ) -> MemoryRecord:
+        # Type-taxonomy resolution. Canonical kwarg is `types=` (list); the
+        # single-value `type=` and the legacy `kind=` aliases lift to a
+        # one-element list. Multi-input ambiguity is rejected loudly so a
+        # caller passing both can't silently drop one. See ADR
+        # `2026-05-08-daecore-memory-write-policy.md` Decision 2 amendment +
+        # Decision 7 (renamed kind → type, then type → types).
+        if kind is not None:
+            import warnings as _warnings
+            _warnings.warn(
+                "Daecore.remember(kind=...) is deprecated; use types= instead.",
+                DeprecationWarning, stacklevel=2,
+            )
+        provided = sum(1 for x in (types, type, kind) if x is not None)
+        if provided > 1:
+            raise TypeError(
+                'Daecore.remember accepts only one of types= / type= / kind=, '
+                f'got {provided}.'
+            )
+        if types is not None:
+            resolved_types = list(types) or ['observation']
+        elif type is not None:
+            resolved_types = [type]
+        elif kind is not None:
+            resolved_types = [kind]
+        else:
+            resolved_types = ['observation']
+        # Auto-tier from types when caller didn't pin one. Explicit `tier=`
+        # always wins. Single source of truth for the mapping is
+        # schema.tier_for_types — recall-side composers may need the same
+        # rule to surface tier-aware bundles.
+        if tier is None:
+            tier = tier_for_types(resolved_types)
+
+        # Resolve `source` + `source_origin`. Three branches per ADR Decision 5:
+        # `_stamped_source` set → server stamped from MCP clientInfo (trustworthy)
+        # caller-overridden `source`  → 'override' (captured but not trusted as
+        #                               cross-agent attribution)
+        # neither                     → 'unknown' (no attribution available)
+        # An explicit `source_origin=` from the caller wins over the inferred
+        # value; that is how the MCP-side helper labels stamps unambiguously.
+        if _stamped_source is not None:
+            source = _stamped_source
+            inferred_origin = 'stamped'
+        elif source != 'agent':
+            inferred_origin = 'override'
+        else:
+            inferred_origin = 'unknown'
+        resolved_origin = source_origin if source_origin is not None else inferred_origin
+
+        tier = MemoryTier(tier)
+        created_at = now or utc_now()
+        metadata = dict(metadata or {})
+        content, content_budget = _constrain_content(
+            content,
+            content_byte_limit or TIER_CONTENT_BYTE_LIMITS[tier],
+        )
+        if content_budget:
+            metadata['content_budget'] = content_budget
+            if state == MemoryState.ACTIVE:
+                state = MemoryState.CANDIDATE
+            confidence = min(confidence, 0.65)
+        record_id = memory_id(content, tier, scope)
+        if scanner_flagged:
+            # Persist the scanner verdict on the durable record so
+            # `install --check-records` and doctor can surface flagged
+            # records after the async drainer has run.
+            metadata['scanner_flagged'] = True
+        if scanner_unavailable:
+            # Persist the unavailable marker on the durable record so
+            # `install --check-records` and doctor can surface records
+            # admitted unscanned (scanner absent at write time).
+            metadata['scanner_unavailable'] = True
+        with self._store._locked():
+            records = self._b._read_records()
+            existing = records.get(record_id)
+            if existing:
+                if tags:
+                    existing.tags = sorted(set(existing.tags).union(tags))
+                if evidence:
+                    existing.evidence.update(evidence)
+                attempted_confidence = max(0.0, min(1.0, float(confidence)))
+                existing.metadata.setdefault('confidence_sources', []).append({
+                    'source': source,
+                    'source_origin': resolved_origin,
+                    'attempted_confidence': attempted_confidence,
+                    'accepted_confidence': existing.confidence,
+                    'reason': 'duplicate remember cannot raise confidence',
+                    'ts': created_at.isoformat(),
+                })
+                new_types = [t for t in resolved_types if t not in existing.types]
+                if new_types:
+                    existing.types = list(existing.types) + new_types
+                history = list(existing.metadata.get('producer_history', []))
+                history.append({
+                    'source': source,
+                    'source_origin': resolved_origin,
+                    'ts': created_at.isoformat(),
+                })
+                if len(history) > _PRODUCER_HISTORY_CAP:
+                    history = history[-_PRODUCER_HISTORY_CAP:]
+                existing.metadata['producer_history'] = history
+                records[record_id] = existing
+                self._b._write_records(records)
+                return self.activate(
+                    record_id,
+                    MemoryEventType.RECALLED,
+                    now=created_at,
+                    reason='duplicate remember reinforced existing memory',
+                )
+            overload = self.intake_pressure(
+                now=created_at,
+                threshold=overload_threshold,
+                window_hours=overload_window_hours,
+            )
+            strength = None
+            half_life = None
+            if overload['overloaded']:
+                pressure = overload['pressure']
+                metadata['overload'] = overload
+                if state == MemoryState.ACTIVE:
+                    state = MemoryState.CANDIDATE
+                strength = TIER_DEFAULT_STRENGTH[tier] * max(0.25, 1.0 - (0.75 * pressure))
+                half_life = TIER_DEFAULT_HALF_LIFE_HOURS[tier] * max(0.10, 1.0 - (0.85 * pressure))
+            record = MemoryRecord(
+                id=record_id,
+                content=content,
+                tier=tier,
+                state=state,
+                source=source,
+                source_origin=resolved_origin,
+                types=list(resolved_types),
+                scope=scope,
+                confidence=confidence,
+                strength=strength,
+                base_half_life_hours=half_life,
+                tags=list(tags or []),
+                evidence=dict(evidence or {}),
+                created_at=created_at,
+                updated_at=created_at,
+                last_activated_at=created_at,
+                linked_memory_ids=list(linked_memory_ids or []),
+                metadata=metadata,
+            )
+            records[record.id] = record
+            self._b._write_records(records)
+            self._b._append_event_unlocked(MemoryEvent(
+                record_id=record.id,
+                event_type=MemoryEventType.CREATED,
+                created_at=created_at,
+                reason='memory created',
+                metadata={
+                    'content_bytes': len(record.content.encode('utf-8')),
+                    **({'content_budget': content_budget} if content_budget else {}),
+                    **({'overload': overload} if overload['overloaded'] else {}),
+                },
+            ))
+            return record
+
+    def activate(
+        self,
+        record_id: str,
+        event_type: MemoryEventType | str,
+        *,
+        now=None,
+        reason: str | None = None,
+        coactivated_ids: list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
+        query: str | None = None,
+    ) -> MemoryRecord:
+        event_type = MemoryEventType(event_type)
+        at = now or utc_now()
+        with self._store._locked():
+            records = self._b._read_records()
+            record = records[record_id]
+            if record.state not in ACTIVATABLE_STATES or record.state in TERMINAL_STATES:
+                self._b._append_event_unlocked(MemoryEvent(
+                    record_id=record.id,
+                    event_type=MemoryEventType.BLOCKED,
+                    created_at=at,
+                    reason=reason or f'activation blocked for {record.state.value} memory',
+                    metadata={
+                        'requested_event_type': event_type.value,
+                        'state': record.state.value,
+                        **dict(metadata or {}),
+                    },
+                ))
+                return record
+            delta, multiplier = ACTIVATION_PROFILES.get(event_type, (0.0, 1.0))
+            record.strength = current_strength(record, now=at)
+            record.strength = max(0.0, min(1.0, record.strength + delta))
+            record.base_half_life_hours = clamp_half_life(
+                record.tier,
+                record.base_half_life_hours * multiplier,
+            )
+            record.updated_at = at
+            record.last_activated_at = at
+            record.activation_count += 1
+            if event_type in _QUERY_BEARING_EVENT_TYPES:
+                record.recall_count += 1
+                if query is not None:
+                    normalised = normalize_query(query)
+                    if normalised and normalised not in record.distinct_recall_queries:
+                        record.distinct_recall_queries.append(normalised)
+                        if len(record.distinct_recall_queries) > _DISTINCT_QUERIES_CAP:
+                            record.distinct_recall_queries = (
+                                record.distinct_recall_queries[-_DISTINCT_QUERIES_CAP:]
+                            )
+            if event_type in {
+                MemoryEventType.USED,
+                MemoryEventType.VALIDATED,
+                MemoryEventType.SYNTHESIZED,
+            }:
+                record.successful_use_count += 1
+            if event_type == MemoryEventType.VALIDATED:
+                record.validated_use_count += 1
+                record.confidence = min(1.0, max(record.confidence, record.confidence + 0.05))
+            if event_type == MemoryEventType.CONTRADICTED:
+                record.conflict_count += 1
+            if coactivated_ids:
+                record.linked_memory_ids = sorted(set(record.linked_memory_ids).union(coactivated_ids))
+            if metadata:
+                record.metadata.update(metadata)
+
+            promotion_metadata: dict[str, Any] | None = None
+            if (
+                event_type in _QUERY_BEARING_EVENT_TYPES
+                and record.state == MemoryState.CANDIDATE
+                and len(record.distinct_recall_queries) >= _PROMOTION_DISTINCT_QUERIES_THRESHOLD
+            ):
+                record.state = MemoryState.ACTIVE
+                promotion_metadata = {
+                    'state_transition': 'candidate->active',
+                    'gate': 'distinct_queries',
+                    'distinct_query_count': len(record.distinct_recall_queries),
+                }
+            records[record_id] = record
+            self._b._write_records(records)
+            event_metadata = dict(metadata or {})
+            if promotion_metadata:
+                event_metadata.update(promotion_metadata)
+            self._b._append_event_unlocked(MemoryEvent(
+                record_id=record.id,
+                event_type=event_type,
+                created_at=at,
+                reason=reason,
+                delta_strength=delta,
+                half_life_multiplier=multiplier,
+                coactivated_ids=list(coactivated_ids or []),
+                metadata=event_metadata,
+            ))
+            if coactivated_ids and event_type in {
+                MemoryEventType.BRIEF,
+                MemoryEventType.USED,
+                MemoryEventType.VALIDATED,
+            }:
+                self._reinforce_edges_locked(records, [record.id, *coactivated_ids], now=at)
+            return record
+
+    def activate_many(
+        self,
+        record_ids: list[str],
+        event_type: MemoryEventType | str,
+        *,
+        now=None,
+        reason: str | None = None,
+        coactivate_all: bool = False,
+    ) -> list[MemoryRecord]:
+        event_type = MemoryEventType(event_type)
+        at = now or utc_now()
+        activated: list[MemoryRecord] = []
+        unique_ids = list(dict.fromkeys(record_ids))
+        with self._store._locked():
+            for record_id in unique_ids:
+                if record_id not in self._b._read_records():
+                    continue
+                coactivated = [rid for rid in unique_ids if rid != record_id] if coactivate_all else []
+                activated.append(
+                    self.activate(
+                        record_id,
+                        event_type,
+                        now=at,
+                        reason=reason,
+                        coactivated_ids=coactivated,
+                    )
+                )
+        return activated
+
+    def update_many(
+        self,
+        records_to_update: list[MemoryRecord],
+        *,
+        event_type: MemoryEventType | None = None,
+        reason: str | None = None,
+    ) -> None:
+        with self._store._locked():
+            records = self._b._read_records()
+            for record in records_to_update:
+                records[record.id] = record
+            self._b._write_records(records)
+            if event_type:
+                for record in records_to_update:
+                    self._b._append_event_unlocked(MemoryEvent(
+                        record_id=record.id,
+                        event_type=event_type,
+                        created_at=record.updated_at,
+                        reason=reason,
+                    ))

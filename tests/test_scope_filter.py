@@ -148,7 +148,7 @@ def test_project_a_does_not_surface_project_b_under_strict():
 def test_relaxed_to_strict_transition_signal(tmp_path, monkeypatch):
     """_doctor_check_scope_default surfaces INFO on first relaxed→strict transition."""
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
-    from daecore.cli import _doctor_check_scope_default, _save_scope_state
+    from daecore.doctor.checks import _check_scope_default as _doctor_check_scope_default, _save_scope_state
     from daecore.config import ScopeConfig
 
     # Seed prior state as relaxed so transition fires.
@@ -167,7 +167,7 @@ def test_relaxed_to_strict_transition_signal(tmp_path, monkeypatch):
 def test_first_transition_fires_signal(tmp_path, monkeypatch):
     """INFO fires exactly when prior=relaxed and current=strict+auto."""
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
-    from daecore.cli import _doctor_check_scope_default, _save_scope_state
+    from daecore.doctor.checks import _check_scope_default as _doctor_check_scope_default, _save_scope_state
     from daecore.config import ScopeConfig
 
     _save_scope_state({"mode": "relaxed"})
@@ -182,7 +182,7 @@ def test_first_transition_fires_signal(tmp_path, monkeypatch):
 def test_steady_state_no_signal(tmp_path, monkeypatch):
     """No INFO on steady-state strict (prior already strict)."""
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
-    from daecore.cli import _doctor_check_scope_default, _save_scope_state
+    from daecore.doctor.checks import _check_scope_default as _doctor_check_scope_default, _save_scope_state
     from daecore.config import ScopeConfig
 
     _save_scope_state({"mode": "strict"})

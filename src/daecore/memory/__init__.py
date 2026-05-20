@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from daecore.memory.budget import memory_budget_report, memory_compaction_plan
 from daecore.memory.decay import apply_decay, current_strength
-from daecore.memory.evaluation import (
+from daecore.eval.memory import (
     build_memory_eval_baseline,
     build_memory_golden_cases,
     evaluate_memory_cases,

@@ -119,7 +119,7 @@ def test_doctor_surfaces_read_audit_rate_anomaly(tmp_path, monkeypatch):
                      timestamp=(ts.isoformat(timespec="seconds")))
 
     # Exercise the production doctor check (not manual file inspection).
-    from daecore.cli import _doctor_check_read_audit_rate
+    from daecore.doctor.checks import _check_read_audit_rate as _doctor_check_read_audit_rate
     name, status, msg = _doctor_check_read_audit_rate()
     assert name == "read-audit-rate"
     assert status == "INFO", f"expected INFO for spike >100, got {status!r}: {msg}"

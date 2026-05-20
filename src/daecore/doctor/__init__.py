@@ -1,7 +1,45 @@
-"""Doctor remediation primitives.
+"""Doctor — diagnostic checks + remediation + live status.
 
-`daecore doctor` itself lives in `daecore.cli`; this subpackage owns the
-classification table that decides how each finding may be auto-fixed,
-prompted, or punted to a human.  Kept separate so the SafetyTier surface
-is unit-testable without spinning up argparse or the full check stack.
+This subpackage owns the full ``daecore doctor`` surface:
+
+- :mod:`daecore.doctor.checks` — diagnostic check registry + orchestrator.
+- :mod:`daecore.doctor.remediation` — safety-tier classification + fixers
+  consumed by ``daecore doctor --fix``.
+- :mod:`daecore.doctor.live_status` — running-process snapshot used by
+  doctor and by the live UI.
+
+``cmd_doctor`` in :mod:`daecore.cli` is a thin caller of
+:func:`run_all_checks` + :func:`report` + :func:`run_fix`.
 """
+
+from daecore.doctor.checks import (
+    CHECK_REGISTRY,
+    find_check,
+    report,
+    run_all_checks,
+    run_fix,
+    safe_run_check,
+    status_summary,
+)
+from daecore.doctor.remediation import (
+    RemediationContext,
+    RemediationOutcome,
+    SafetyTier,
+    classify,
+    dispatch,
+)
+
+__all__ = [
+    'CHECK_REGISTRY',
+    'find_check',
+    'report',
+    'run_all_checks',
+    'run_fix',
+    'safe_run_check',
+    'status_summary',
+    'RemediationContext',
+    'RemediationOutcome',
+    'SafetyTier',
+    'classify',
+    'dispatch',
+]

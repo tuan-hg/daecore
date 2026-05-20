@@ -45,7 +45,8 @@ _DEFAULT_MAX_BYTES = 10 * 1024 * 1024  # 10 MiB per log file
 
 
 def _daecore_home() -> Path:
-    return Path(os.environ.get("DAECORE_HOME", Path.home() / ".daecore"))
+    from daecore.paths import home
+    return home()
 
 
 def _utc_now() -> str:

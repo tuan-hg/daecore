@@ -46,10 +46,8 @@ SCHEDULER_STATE_VERSION = 1
 
 def default_state_path() -> Path:
     """Resolve ~/.daecore/scheduler_state.json honoring DAECORE_HOME."""
-    home = os.environ.get('DAECORE_HOME')
-    if home:
-        return Path(home).expanduser() / 'scheduler_state.json'
-    return Path.home() / '.daecore' / 'scheduler_state.json'
+    from daecore.paths import home
+    return home() / 'scheduler_state.json'
 
 
 class Scheduler:

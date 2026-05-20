@@ -1,15 +1,14 @@
 """Durable profile-line sink.
 
-Phase 8b reframe (2026-05-09): stderr-only profile output doesn't survive
-`/mcp` reconnect because the MCP subprocess stderr isn't captured anywhere
-readable by Claude Code, and `/mcp` reconnect respawns daecore-mcp with the
-parent's launch-time env (so a post-launch `DAECORE_PROFILE_RECALL=1` never
-reaches the child).
+Stderr-only profile output doesn't survive `/mcp` reconnect: the MCP
+subprocess stderr isn't captured anywhere readable by the host agent, and
+`/mcp` reconnect respawns daecore-mcp with the parent's launch-time env (so
+a post-launch `DAECORE_PROFILE_RECALL=1` never reaches the child).
 
 This module gives the warmup and recall instrumentation a side channel that
-captures every trace going forward — when the next 766s hang reproduces, the
-LAST line in the log names the stage that completed before the stall, and
-the absent next-stage line locates the hang.
+captures every trace going forward — when a multi-minute hang reproduces,
+the LAST line in the log names the stage that completed before the stall,
+and the absent next-stage line locates the hang.
 
 Path resolution:
   * `DAECORE_PROFILE_LOG_PATH=<file>` — explicit override (tests redirect to
@@ -42,6 +41,8 @@ import pathlib
 import threading
 import time
 from typing import TextIO
+from daecore.paths import home
+from daecore import envconf
 
 _lock = threading.Lock()
 _state: tuple[pathlib.Path, TextIO] | None = None
@@ -50,12 +51,12 @@ _failed = False
 
 def _resolve_path() -> pathlib.Path | None:
     """Return the desired log path, or None if disabled."""
-    if os.environ.get('DAECORE_DISABLE_PROFILE_FILE') == '1':
+    if bool(envconf.get('DAECORE_DISABLE_PROFILE_FILE')):
         return None
-    custom = os.environ.get('DAECORE_PROFILE_LOG_PATH')
+    custom = envconf.get('DAECORE_PROFILE_LOG_PATH')
     if custom:
         return pathlib.Path(custom)
-    return pathlib.Path.home() / '.daecore' / 'profile.log'
+    return home() / 'profile.log'
 
 
 def profile_write(line: str) -> None:

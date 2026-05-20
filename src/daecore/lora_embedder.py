@@ -19,6 +19,11 @@ Bit-identical input_ids / attention_mask / token_type_ids on n=86 corpus
 chunks across both BERT-style ([PAD] id=0) and RoBERTa-style (<pad>
 id=1) bundles, by reading the pad config from `tokenizer.json` itself.
 """
+# Status: DORMANT — no active LoRA bundles ship by default. Wiring is
+# retained for opt-in via ``DAECORE_EMBED_MODEL=daecore/<name>``; the
+# default install routes through fastembed (``BAAI/bge-base-en-v1.5``).
+# Retrieval research did not produce a quality lift over fastembed on
+# the daecore eval corpora, so no production caller exercises this path.
 from __future__ import annotations
 
 # Default location of the exported LoRA ONNX bundle.
@@ -42,6 +47,8 @@ import time as _time
 from pathlib import Path
 
 from daecore import _profile_io
+from daecore.paths import home
+from daecore import envconf
 
 
 def _emit_init(stage: str, dt_ms: float | None = None) -> None:
@@ -55,7 +62,7 @@ def _emit_init(stage: str, dt_ms: float | None = None) -> None:
     else:
         line = f"daecore profile: embed_init.lora.{stage} {dt_ms:.1f}ms"
     _profile_io.profile_write(line)
-    if _os.environ.get('DAECORE_PROFILE_WARMUP') == '1':
+    if bool(envconf.get('DAECORE_PROFILE_WARMUP')):
         print(line, file=_sys.stderr)
 
 def _resolve_default_onnx_dir() -> Path:
@@ -72,10 +79,10 @@ def _resolve_default_onnx_dir() -> Path:
     behaviour of deferring the "path not found" error to `__init__`,
     where the missing `tokenizer.json` gives a clearer trace.
     """
-    explicit = _os.environ.get("DAECORE_LORA_ONNX_DIR")
+    explicit = envconf.get('DAECORE_LORA_ONNX_DIR')
     if explicit:
         return Path(explicit)
-    runtime = Path.home() / ".daecore" / "models" / "bge-base-lora"
+    runtime = home() / "models" / "bge-base-lora"
     if runtime.is_dir():
         return runtime
     return Path(__file__).resolve().parents[2] / "models" / "bge-base-lora"

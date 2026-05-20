@@ -172,6 +172,48 @@ class CliTests:
             home_config.read_text(encoding='utf-8')
         )
 
+    def test_cursor_setup_repairs_existing_project_local_mcp_shadow(self, scaffolded):
+        from daecore.setup import cli
+
+        project_mcp = scaffolded / '.cursor' / 'mcp.json'
+        project_mcp.write_text(json.dumps({
+            'mcpServers': {
+                'brave-search': {
+                    'command': 'cmd',
+                    'args': ['/c', 'npx', '@modelcontextprotocol/server-brave-search'],
+                },
+                'daecore': {
+                    'command': 'old-python',
+                    'args': ['missing/daecore_mcp_launcher.py'],
+                    'env': {'DAECORE_EMBED_MODEL': 'old-model'},
+                },
+            },
+        }, indent=2), encoding='utf-8')
+
+        user_mcp = scaffolded / '_home' / '.cursor' / 'mcp.json'
+        user_mcp.parent.mkdir(parents=True)
+        user_mcp.write_text(json.dumps({
+            'mcpServers': {
+                'puppeteer': {'command': 'node', 'args': ['puppeteer.js']},
+            },
+        }, indent=2), encoding='utf-8')
+
+        rc = cli.main(['--host', 'cursor', '--yes',
+                       '--project-root', str(scaffolded)])
+        assert rc == 0
+
+        user_doc = json.loads(user_mcp.read_text(encoding='utf-8'))
+        assert user_doc['mcpServers']['puppeteer']['command'] == 'node'
+        assert user_doc['mcpServers']['daecore']['args'][0].endswith('mcp_launcher.py')
+        assert user_doc['mcpServers']['daecore']['_daecore_owned'] == 'cursor.mcp.daecore@1'
+
+        project_doc = json.loads(project_mcp.read_text(encoding='utf-8'))
+        assert project_doc['mcpServers']['brave-search']['command'] == 'cmd'
+        assert project_doc['mcpServers']['daecore']['args'][0].endswith('mcp_launcher.py')
+        project_text = project_mcp.read_text(encoding='utf-8')
+        assert 'daecore_mcp_launcher.py' not in project_text
+        assert 'old-model' not in project_text
+
     def test_user_scope_default_places_hooks_in_home(self, scaffolded):
         from daecore.setup import cli
         rc = cli.main(['--host', 'all', '--yes',
@@ -184,6 +226,12 @@ class CliTests:
         assert (fake_home / '.claude' / 'hooks' / 'lib' / 'daecore-write-outbox.js').exists()
         assert (fake_home / '.claude' / 'settings.json').exists()
         assert (fake_home / '.cursor' / 'rules' / '00-daecore-memory-layer.mdc').exists()
+        cursor_mcp = fake_home / '.cursor' / 'mcp.json'
+        assert cursor_mcp.exists()
+        cursor_mcp_doc = json.loads(cursor_mcp.read_text(encoding='utf-8'))
+        assert cursor_mcp_doc['mcpServers']['daecore']['command'].endswith('python.exe')
+        assert cursor_mcp_doc['mcpServers']['daecore']['args'][0].endswith('mcp_launcher.py')
+        assert cursor_mcp_doc['mcpServers']['daecore']['_daecore_owned'] == 'cursor.mcp.daecore@1'
         # Project still owns AGENTS.md, copilot, and the risk-domains JSON.
         assert (scaffolded / 'AGENTS.md').exists()
         assert (scaffolded / '.github' / 'copilot-instructions.md').exists()
@@ -197,7 +245,7 @@ class CliTests:
         assert mcp_path.exists()
         mcp_doc = _json.loads(mcp_path.read_text(encoding='utf-8'))
         assert mcp_doc['mcpServers']['daecore']['command'].endswith('python.exe')
-        assert mcp_doc['mcpServers']['daecore']['args'][0].endswith('daecore_mcp_launcher.py')
+        assert mcp_doc['mcpServers']['daecore']['args'][0].endswith('mcp_launcher.py')
         assert mcp_doc['mcpServers']['daecore']['env']['DAECORE_CONFIG'].endswith('daecore.toml')
         assert mcp_doc['mcpServers']['daecore']['env']['DAECORE_DAEMON_PORT'] == '7424'
         assert mcp_doc['mcpServers']['daecore']['_daecore_owned'] == 'claude.mcp.daecore@1'
@@ -335,10 +383,12 @@ class CliTests:
         assert (scaffolded / '.claude' / 'hooks' / 'lib' / 'daecore-write-outbox.js').exists()
         assert (scaffolded / '.claude' / 'settings.json').exists()
         assert (scaffolded / '.cursor' / 'rules' / '00-daecore-memory-layer.mdc').exists()
+        assert (scaffolded / '.cursor' / 'mcp.json').exists()
         # Fake home should be empty of daecore artefacts under --scope project.
         fake_home = scaffolded / '_home'
         assert not (fake_home / '.claude' / 'hooks').exists()
         assert not (fake_home / '.cursor' / 'rules').exists()
+        assert not (fake_home / '.cursor' / 'mcp.json').exists()
 
 
 class PlanFileTests:
@@ -461,6 +511,7 @@ class ScopeAndDelegationRegressionTests:
                 / 'session-daecore-first-banner.js').exists()
         assert (scaffolded / '.cursor' / 'rules'
                 / '00-daecore-memory-layer.mdc').exists()
+        assert (scaffolded / '.cursor' / 'mcp.json').exists()
 
     def test_refresh_config_regenerates_risk_domains_only(self, scaffolded):
         from daecore.setup import cli
@@ -476,8 +527,8 @@ class ScopeAndDelegationRegressionTests:
 
     def test_launcher_resolves_from_package_data(self):
         from importlib import resources
-        ref = resources.files('daecore.scripts').joinpath('daecore_mcp_launcher.py')
+        ref = resources.files('daecore.scripts').joinpath('mcp_launcher.py')
         assert ref.is_file(), 'launcher missing from daecore.scripts package data'
         from daecore.setup.render import _resolve_launcher_path
         path = _resolve_launcher_path()
-        assert 'daecore_mcp_launcher.py' in path
+        assert 'mcp_launcher.py' in path

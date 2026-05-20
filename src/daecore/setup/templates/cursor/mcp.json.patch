@@ -1,0 +1,26 @@
+{
+  "$schema": "https://daecore.dev/schemas/setup/settings-patch-v1.json",
+  "_daecore_setup_version": "{{daecore_version}}",
+  "description": "MCP server registration for Cursor. Uses the absolute launcher script path so GUI-launched Cursor can start Daecore without relying on PATH. The sentinel allows `daecore setup --upgrade` to refresh the entry without touching sibling MCP servers, and `daecore uninstall` to remove the entry while preserving other MCP wiring.",
+  "patches": [
+    {
+      "op": "upsert-by-key",
+      "path": "/mcpServers/daecore",
+      "sentinel": "cursor.mcp.daecore@1",
+      "value": {
+        "_daecore_owned": "cursor.mcp.daecore@1",
+        "command": "{{python_executable}}",
+        "args": ["{{launcher_path}}"],
+        "env": {
+          "DAECORE_CONFIG": "{{config_path}}",
+          "DAECORE_DAEMON_PORT": "{{daemon_port}}",
+          "DAECORE_SPAWN_TIMEOUT": "60",
+          "DAECORE_EMBED_MODEL": "{{embed_model}}",
+          "DAECORE_LORA_ONNX_DIR": "{{lora_onnx_dir}}",
+          "DAECORE_RERANKER": "{{reranker_model}}",
+          "DAECORE_LORA_RERANKER_DIR": "{{lora_reranker_dir}}"
+        }
+      }
+    }
+  ]
+}

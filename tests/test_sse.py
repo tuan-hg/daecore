@@ -16,7 +16,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from daecore import query_log
+from daecore.observability import query_log
 from daecore.ui.sse import EventBroadcaster, _safe_json, _sse_format
 
 

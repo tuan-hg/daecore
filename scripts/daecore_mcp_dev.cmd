@@ -21,19 +21,19 @@ if "%PY_EXE%"=="" (
 )
 
 if not "%PY_EXE%"=="" (
-  "%PY_EXE%" "%SCRIPT_DIR%daecore_mcp_launcher.py" %*
+  "%PY_EXE%" "%SCRIPT_DIR%mcp_launcher.py" %*
   exit /b %ERRORLEVEL%
 )
 
 py -3.12 -c "import sys" >nul 2>nul
 if not errorlevel 1 (
-  py -3.12 "%SCRIPT_DIR%daecore_mcp_launcher.py" %*
+  py -3.12 "%SCRIPT_DIR%mcp_launcher.py" %*
   exit /b %ERRORLEVEL%
 )
 
 python -c "import sys" >nul 2>nul
 if not errorlevel 1 (
-  python "%SCRIPT_DIR%daecore_mcp_launcher.py" %*
+  python "%SCRIPT_DIR%mcp_launcher.py" %*
   exit /b %ERRORLEVEL%
 )
 

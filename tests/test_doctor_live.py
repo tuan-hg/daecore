@@ -17,6 +17,8 @@ def _stub_sqlite_vec():
 
 
 _stub_sqlite_vec()
+from daecore.doctor.checks import _check_live_reindex as _doctor_check_live_reindex
+from daecore.doctor.checks import _check_overlapping_sources as _doctor_check_overlapping_sources
 from daecore import cli  # noqa: E402
 from daecore.config import (  # noqa: E402
     Config,
@@ -46,7 +48,7 @@ class LiveReindexDoctorTests(unittest.TestCase):
     def test_disabled_is_ok(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = _cfg(Path(tmp).resolve(), (), live_enabled=False)
-            name, status, msg = cli._doctor_check_live_reindex(cfg)
+            name, status, msg = _doctor_check_live_reindex(cfg)
             self.assertEqual(name, 'live-reindex')
             self.assertEqual(status, 'OK')
             self.assertIn('disabled', msg)
@@ -54,7 +56,7 @@ class LiveReindexDoctorTests(unittest.TestCase):
     def test_enabled_with_watchdog_present_is_ok(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = _cfg(Path(tmp).resolve(), (), live_enabled=True)
-            name, status, msg = cli._doctor_check_live_reindex(cfg)
+            name, status, msg = _doctor_check_live_reindex(cfg)
             self.assertEqual(status, 'OK')
             self.assertIn('500ms', msg)
 
@@ -71,7 +73,7 @@ class OverlappingSourcesDoctorTests(unittest.TestCase):
                 SourceConfig(name='aa', path_glob='a/**/*.md', parser='markdown_section'),
                 SourceConfig(name='bb', path_glob='b/**/*.md', parser='markdown_section'),
             ))
-            name, status, _msg = cli._doctor_check_overlapping_sources(cfg)
+            name, status, _msg = _doctor_check_overlapping_sources(cfg)
             self.assertEqual(status, 'OK')
 
     def test_overlapping_sources_warns(self):
@@ -85,7 +87,7 @@ class OverlappingSourcesDoctorTests(unittest.TestCase):
                 SourceConfig(name='broad', path_glob='docs/**/*.md', parser='markdown_section'),
                 SourceConfig(name='narrow', path='docs/lessons.md', parser='markdown_section'),
             ))
-            name, status, msg = cli._doctor_check_overlapping_sources(cfg)
+            name, status, msg = _doctor_check_overlapping_sources(cfg)
             self.assertEqual(status, 'WARN')
             self.assertIn('broad ↔ narrow', msg)
 

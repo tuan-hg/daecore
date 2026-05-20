@@ -1,7 +1,6 @@
-"""Coverage for `daecore uninstall` (Phase 2a step 4).
+"""Coverage for `daecore uninstall`.
 
-Verifies the contract from `docs/daecore/2026-05-14-daecore-fresh-install-
-parity.md` §3:
+Verifies the uninstall contract:
 
 - Sentinel-marked install surface is removed.
 - Memory store (`~/.daecore/`) is preserved by default.
@@ -62,6 +61,17 @@ def _seed_install(fake_home: Path, project_root: Path) -> None:
         '---\n_daecore_owned: cursor.rules.memory-layer@1\n---\n\nbody\n',
         encoding='utf-8',
     )
+    cursor_mcp = fake_home / '.cursor' / 'mcp.json'
+    cursor_mcp.write_text(json.dumps({
+        'mcpServers': {
+            'daecore': {
+                '_daecore_owned': 'cursor.mcp.daecore@1',
+                'command': 'daecore-mcp',
+                'args': [],
+            },
+            'puppeteer': {'command': 'node', 'args': ['puppeteer.js']},
+        },
+    }, indent=2), encoding='utf-8')
 
     # User-scope Codex config.toml with daecore block + sibling user table.
     codex = fake_home / '.codex' / 'config.toml'
@@ -90,6 +100,20 @@ def _seed_install(fake_home: Path, project_root: Path) -> None:
             'brave-search': {
                 'command': 'cmd', 'args': ['/c', 'npx', 'brave'],
             },
+        },
+    }, indent=2), encoding='utf-8')
+
+    # Project-scope Cursor MCP with daecore + sibling.
+    project_cursor_mcp = project_root / '.cursor' / 'mcp.json'
+    project_cursor_mcp.parent.mkdir(parents=True)
+    project_cursor_mcp.write_text(json.dumps({
+        'mcpServers': {
+            'daecore': {
+                '_daecore_owned': 'cursor.mcp.daecore@1',
+                'command': 'daecore-mcp',
+                'args': [],
+            },
+            'brave-search': {'command': 'cmd', 'args': ['/c', 'npx', 'brave']},
         },
     }, indent=2), encoding='utf-8')
 
@@ -223,7 +247,7 @@ def test_uninstall_refuses_to_delete_sentinel_missing_file(fake_home, tmp_path):
 
     A pre-marker Stop hook (no `_daecore_owned` line) at the install
     target should NOT be unlinked blindly. That's `daecore doctor --fix`
-    territory (Phase 2b) once the safety-tier matrix is in place.
+    territory once the safety-tier matrix is in place.
     """
     project = tmp_path / 'project'
     project.mkdir()
@@ -260,6 +284,11 @@ def test_uninstall_unwinds_mcp_server_entry_preserves_siblings(fake_home, tmp_pa
     assert 'daecore' not in doc['mcpServers']
     assert doc['mcpServers']['brave-search']['command'] == 'cmd'
 
+    cursor_mcp = project / '.cursor' / 'mcp.json'
+    cursor_doc = json.loads(cursor_mcp.read_text(encoding='utf-8'))
+    assert 'daecore' not in cursor_doc['mcpServers']
+    assert cursor_doc['mcpServers']['brave-search']['command'] == 'cmd'
+
 
 def test_uninstall_strips_agents_md_section_preserves_user_prose(fake_home, tmp_path):
     project = tmp_path / 'project'
@@ -286,7 +315,16 @@ def test_scope_user_only_skips_project_targets(fake_home, tmp_path):
     apply_uninstall(items, dry_run=False)
     # User-scope file gone.
     assert not (fake_home / '.cursor' / 'rules' / '00-daecore-memory-layer.mdc').exists()
+    cursor_mcp = fake_home / '.cursor' / 'mcp.json'
+    cursor_doc = json.loads(cursor_mcp.read_text(encoding='utf-8'))
+    assert 'daecore' not in cursor_doc['mcpServers']
+    assert cursor_doc['mcpServers']['puppeteer']['command'] == 'node'
     # Project-scope `.mcp.json` UNTOUCHED.
     mcp = project / '.mcp.json'
     doc = json.loads(mcp.read_text(encoding='utf-8'))
     assert 'daecore' in doc['mcpServers'], 'project scope --scope=user must skip .mcp.json'
+    project_cursor_mcp = project / '.cursor' / 'mcp.json'
+    project_cursor_doc = json.loads(project_cursor_mcp.read_text(encoding='utf-8'))
+    assert 'daecore' in project_cursor_doc['mcpServers'], (
+        'project scope --scope=user must skip .cursor/mcp.json'
+    )

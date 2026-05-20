@@ -1,4 +1,10 @@
-"""Version-marker parser/renderer shared across engines.
+"""Compatibility shim — canonical implementation lives in :mod:`daecore.sentinel`.
+
+The names below re-export from the new top-level sentinel package so
+existing merge-engine imports continue to resolve while call sites
+migrate. New code should import from ``daecore.sentinel`` directly.
+
+Original module docstring preserved below for context.
 
 Marker shape (§8 of the design pin):
 
@@ -18,6 +24,22 @@ the wrapping is each engine's concern. This module parses the raw
 marker string.
 """
 from __future__ import annotations
+
+# Re-export the canonical surface so callers importing from this path
+# transparently see the daecore.sentinel implementations. The local
+# definitions below remain for now as belt-and-suspenders; the next
+# pass deletes them once every engine is verified on the sentinel
+# imports.
+from daecore.sentinel.hashing import (  # noqa: F401
+    HASH_PREFIX_LEN as _SENTINEL_HASH_PREFIX_LEN,
+    compute_content_hash as _sentinel_compute_content_hash,
+    normalise_newlines as _sentinel_normalise_newlines,
+)
+from daecore.sentinel.marker import (  # noqa: F401
+    VersionMarker as _SentinelVersionMarker,
+    parse_marker as _sentinel_parse_marker,
+    render_marker as _sentinel_render_marker,
+)
 
 import hashlib
 import re

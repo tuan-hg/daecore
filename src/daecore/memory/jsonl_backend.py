@@ -1,0 +1,269 @@
+"""JSONL file I/O layer for generated-memory records, events, and edges.
+
+Handles file paths, atomic writes, file locking, and parse-skip reads.
+Contains no business rules — callers (Engine, migration helpers) make
+all decisions about what to persist.
+"""
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+from daecore.memory.schema import (
+    MemoryEdge,
+    MemoryEvent,
+    MemoryEventType,
+    MemoryRecord,
+    utc_now,
+)
+
+if os.name == 'nt':
+    import msvcrt
+else:
+    import fcntl
+
+DEFAULT_RECENT_EVENT_SCAN_BYTES = 2_000_000
+DEFAULT_LOCK_TIMEOUT_SECONDS = 5.0
+DEFAULT_LOCK_RETRY_INTERVAL_SECONDS = 0.05
+
+
+class MemoryStoreWriteError(RuntimeError):
+    """Raised when generated-memory storage cannot confirm persistence."""
+
+
+class MemoryStoreLockTimeout(MemoryStoreWriteError, TimeoutError):
+    """Raised when the memory store lock cannot be acquired quickly."""
+
+
+class JsonlBackend:
+    """File I/O and locking for records.jsonl / events.jsonl / edges.jsonl.
+
+    Handles atomic writes, file locking, and skip-on-parse-error reads.
+    Contains no business rules — callers (Engine, migration helpers) make
+    all decisions about what to persist.
+    """
+
+    def __init__(self, config_or_root):
+        memory_root = getattr(config_or_root, 'memory_root', None)
+        repo_root_attr = getattr(config_or_root, 'repo_root', None)
+        if repo_root_attr is None and not hasattr(config_or_root, 'memory_root'):
+            repo_root_attr = config_or_root
+        self.repo_root = Path(repo_root_attr) if repo_root_attr is not None else None
+        if memory_root is not None:
+            self.memory_dir = Path(memory_root)
+        elif self.repo_root is not None:
+            self.memory_dir = self.repo_root / '.daecore' / 'memory'
+        else:
+            raise TypeError(
+                'MemoryStore requires either memory_root or repo_root on '
+                'the config; both were absent.'
+            )
+        self.records_path = self.memory_dir / 'records.jsonl'
+        self.events_path = self.memory_dir / 'events.jsonl'
+        self.edges_path = self.memory_dir / 'edges.jsonl'
+        self.lock_path = self.memory_dir / '.store.lock'
+        self._thread_lock = threading.RLock()
+        self._lock_depth = 0
+        self._lock_handle = None
+        self.lock_timeout_seconds = max(
+            0.0,
+            float(getattr(
+                config_or_root,
+                'lock_timeout_seconds',
+                DEFAULT_LOCK_TIMEOUT_SECONDS,
+            )),
+        )
+        self.lock_retry_interval_seconds = max(
+            0.001,
+            float(getattr(
+                config_or_root,
+                'lock_retry_interval_seconds',
+                DEFAULT_LOCK_RETRY_INTERVAL_SECONDS,
+            )),
+        )
+
+    def _ensure_dir(self) -> None:
+        self.memory_dir.mkdir(parents=True, exist_ok=True)
+
+    def _acquire_file_lock_nonblocking(self, handle) -> bool:
+        try:
+            if os.name == 'nt':
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False
+        return True
+
+    def _release_file_lock(self, handle) -> None:
+        handle.seek(0)
+        if os.name == 'nt':
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+    def _fsync_parent_dir(self, path: Path) -> None:
+        if os.name == 'nt':
+            return
+        try:
+            flags = getattr(os, 'O_DIRECTORY', 0) | os.O_RDONLY
+            dir_fd = os.open(path.parent, flags)
+        except OSError:
+            return
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+
+    @contextmanager
+    def _locked(self):
+        self._ensure_dir()
+        with self._thread_lock:
+            if self._lock_depth == 0:
+                handle = self.lock_path.open('a+b')
+                try:
+                    if handle.tell() == 0:
+                        handle.write(b'\0')
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                    handle.seek(0)
+                    deadline = time.monotonic() + self.lock_timeout_seconds
+                    while not self._acquire_file_lock_nonblocking(handle):
+                        if time.monotonic() >= deadline:
+                            raise MemoryStoreLockTimeout(
+                                'timed out waiting for memory store lock '
+                                f'{self.lock_path} after '
+                                f'{self.lock_timeout_seconds:.3f}s'
+                            )
+                        time.sleep(self.lock_retry_interval_seconds)
+                except Exception:
+                    handle.close()
+                    raise
+                self._lock_handle = handle
+            self._lock_depth += 1
+            try:
+                yield
+            finally:
+                self._lock_depth -= 1
+                if self._lock_depth == 0 and self._lock_handle is not None:
+                    handle = self._lock_handle
+                    self._lock_handle = None
+                    try:
+                        self._release_file_lock(handle)
+                    finally:
+                        handle.close()
+
+    def _atomic_write_text(self, path: Path, text: str) -> None:
+        self._ensure_dir()
+        tmp = path.with_name(f'.{path.name}.{os.getpid()}.{threading.get_ident()}.tmp')
+        try:
+            with tmp.open('w', encoding='utf-8') as f:
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+            self._fsync_parent_dir(path)
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+
+    def _read_records(self) -> dict[str, MemoryRecord]:
+        if not self.records_path.exists():
+            return {}
+        records: dict[str, MemoryRecord] = {}
+        for line in self.records_path.read_text(encoding='utf-8').splitlines():
+            if line.strip():
+                record = MemoryRecord.from_dict(json.loads(line))
+                records[record.id] = record
+        return records
+
+    def _write_records(self, records: dict[str, MemoryRecord]) -> None:
+        ordered = sorted(records.values(), key=lambda r: (r.created_at, r.id))
+        self._atomic_write_text(
+            self.records_path,
+            ''.join(json.dumps(r.to_dict(), sort_keys=True) + '\n' for r in ordered),
+        )
+
+    def _read_edges(self) -> dict[str, MemoryEdge]:
+        if not self.edges_path.exists():
+            return {}
+        edges: dict[str, MemoryEdge] = {}
+        for line in self.edges_path.read_text(encoding='utf-8').splitlines():
+            if line.strip():
+                edge = MemoryEdge.from_dict(json.loads(line))
+                edges[edge.id] = edge
+        return edges
+
+    def _write_edges(self, edges: dict[str, MemoryEdge]) -> None:
+        ordered = sorted(edges.values(), key=lambda e: (e.created_at, e.id))
+        self._atomic_write_text(
+            self.edges_path,
+            ''.join(json.dumps(e.to_dict(), sort_keys=True) + '\n' for e in ordered),
+        )
+
+    def _append_event_unlocked(self, event: MemoryEvent) -> None:
+        self._ensure_dir()
+        with self.events_path.open('a', encoding='utf-8') as f:
+            f.write(json.dumps(event.to_dict(), sort_keys=True) + '\n')
+            f.flush()
+            os.fsync(f.fileno())
+
+    def append_event(self, event: MemoryEvent) -> None:
+        with self._locked():
+            self._append_event_unlocked(event)
+
+    def append_event_type(
+        self,
+        record_id: str,
+        event_type: MemoryEventType,
+        *,
+        created_at=None,
+        reason: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> None:
+        self.append_event(MemoryEvent(
+            record_id=record_id,
+            event_type=event_type,
+            created_at=created_at or utc_now(),
+            reason=reason,
+            metadata=dict(metadata or {}),
+        ))
+
+    def list_events(self) -> list[MemoryEvent]:
+        if not self.events_path.exists():
+            return []
+        return [
+            MemoryEvent.from_dict(json.loads(line))
+            for line in self.events_path.read_text(encoding='utf-8').splitlines()
+            if line.strip()
+        ]
+
+    def list_edges(self) -> list[MemoryEdge]:
+        return list(self._read_edges().values())
+
+    def _recent_events(self, *, max_bytes: int = DEFAULT_RECENT_EVENT_SCAN_BYTES) -> list[MemoryEvent]:
+        if not self.events_path.exists():
+            return []
+        size = self.events_path.stat().st_size
+        with self.events_path.open('rb') as f:
+            if size > max_bytes:
+                f.seek(-max_bytes, os.SEEK_END)
+                f.readline()
+            data = f.read().decode('utf-8', errors='ignore')
+        events: list[MemoryEvent] = []
+        for line in data.splitlines():
+            if not line.strip():
+                continue
+            try:
+                events.append(MemoryEvent.from_dict(json.loads(line)))
+            except (json.JSONDecodeError, ValueError):
+                continue
+        return events

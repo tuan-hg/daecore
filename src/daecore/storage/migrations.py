@@ -1,5 +1,10 @@
 """Forward-only SQLite migration runner using PRAGMA user_version for tracking.
 
+See ``docs/schema-versioning.md`` for how ``PRAGMA user_version``
+relates to :data:`daecore.storage.SCHEMA_VERSION` and
+:data:`daecore.memory.schema.MEMORY_SCHEMA_VERSION` — each governs a
+different on-disk surface; bumps do not cascade.
+
 Design:
   - Each Migration is a dataclass with a from_version, to_version, a list of
     SQL statements, and a description.

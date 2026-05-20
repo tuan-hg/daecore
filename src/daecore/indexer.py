@@ -13,7 +13,7 @@ import sys
 import time
 from pathlib import Path
 
-from daecore import _profile_io, storage
+from daecore import _profile_io, envconf, storage
 from daecore.config import Config
 from daecore.parsers import expand_paths
 from daecore.parsers.builtin import collect_for_source
@@ -31,12 +31,12 @@ def _emit_embed_init(stage: str, dt_ms: float | None = None) -> None:
     else:
         line = f"daecore profile: embed_init.{stage} {dt_ms:.1f}ms"
     _profile_io.profile_write(line)
-    if os.environ.get('DAECORE_PROFILE_WARMUP') == '1':
+    if bool(envconf.get('DAECORE_PROFILE_WARMUP')):
         print(line, file=sys.stderr)
 
 # Tunable for memory pressure. fastembed default is 256 — far too large for
 # bge-large on 8-16GB Windows boxes. 32 fits comfortably in <2GB peak.
-EMBED_BATCH_SIZE = int(os.environ.get('DAECORE_EMBED_BATCH_SIZE', '32'))
+EMBED_BATCH_SIZE = int(envconf.get('DAECORE_EMBED_BATCH_SIZE'))
 
 
 def _index_is_stale(config: Config) -> bool:
@@ -110,94 +110,12 @@ def _index_is_stale(config: Config) -> bool:
     return False
 
 
-def _detect_best_providers() -> list[str]:
-    """Auto-detect the best available ONNX Runtime execution provider.
-
-    Preference order: DML > CUDA > CPU. DML wins on Windows because it
-    works on any DX12 GPU (NVIDIA, AMD, Intel) and ships a single wheel
-    with no driver-version coupling. CUDA only matters on Linux/NVIDIA
-    where DML is unavailable.
-
-    Trusts `ort.get_available_providers()` — if the runtime advertises
-    a provider, the corresponding wheel was installed deliberately and
-    the hardware is presumed functional. Failures at session-create
-    time fall back to CPU silently in fastembed, so the worst-case is
-    "no faster than the explicit-CPU default."
-    """
-    try:
-        import onnxruntime as ort
-        available = set(ort.get_available_providers())
-    except ImportError:
-        return ['CPUExecutionProvider']
-    if 'DmlExecutionProvider' in available:
-        return ['DmlExecutionProvider', 'CPUExecutionProvider']
-    if 'CUDAExecutionProvider' in available:
-        return ['CUDAExecutionProvider', 'CPUExecutionProvider']
-    return ['CPUExecutionProvider']
-
-
-def _embedder_providers():
-    """ONNX execution providers for the indexer (bulk) path.
-
-    **Default is GPU** — when `DAECORE_USE_GPU` is unset, picks the best
-    available provider (DML > CUDA > CPU) via `_detect_best_providers()`.
-    Indexer uses GPU because it embeds 1000+ chunks at once; bulk
-    inference is where GPU dominates. Query path stays on CPU.
-
-    `DAECORE_USE_GPU` accepted values (case-insensitive):
-      *unset* / `gpu` / `auto` / `1` / `on` / `true` → auto-detect best GPU,
-                                                       fall back to CPU
-      `dml`  / `directml`                            → force DirectML
-      `cuda`                                         → force CUDA
-      `cpu`  / `0` / `off` / `false` / `no`          → force CPU
-
-    Override at the user level via `.mcp.json` env block or shell. The
-    auto-detect path is silent on success (no log spam); failures at
-    session-create time fall back to CPU inside fastembed.
-    """
-    mode = os.environ.get('DAECORE_USE_GPU', '').lower()
-    if mode in ('cpu', '0', 'off', 'false', 'no'):
-        return ['CPUExecutionProvider']
-    if mode in ('dml', 'directml'):
-        return ['DmlExecutionProvider', 'CPUExecutionProvider']
-    if mode == 'cuda':
-        return ['CUDAExecutionProvider', 'CPUExecutionProvider']
-    # *unset*, 'gpu', 'auto', '1', 'true', 'on', or any unrecognized value
-    # → auto-detect best GPU, fall back to CPU.
-    return _detect_best_providers()
-
-
-def query_path_providers():
-    """Providers for query-time embedding (single-shot inference).
-
-    Always CPU. DML/CUDA add ~50ms per-call dispatch overhead that
-    outweighs their compute speedup at single-query batch size.
-    """
-    return ['CPUExecutionProvider']
-
-
-def rerank_providers():
-    """Providers for query-time cross-encoder reranking (batched inference).
-
-    Distinct from `query_path_providers()`: the embedder runs single-query
-    where dispatch overhead dominates compute, but the reranker batches
-    20+ candidates of long real-corpus passages (~600+ tokens each padded
-    to max_length=512). At that scale ONNX session.run takes ~1200ms p50
-    on CPU (measured 2026-05-05 on n=270 v3-expanded eval), so DML compute
-    speedup easily dominates the ~50ms per-call dispatch overhead.
-
-    Auto-detects DML > CUDA > CPU. Honors `DAECORE_USE_GPU` for explicit
-    overrides (same env-var semantics as `_embedder_providers()`).
-    Failures at session-create time fall back to CPU inside the runtime.
-    """
-    mode = os.environ.get('DAECORE_USE_GPU', '').lower()
-    if mode in ('cpu', '0', 'off', 'false', 'no'):
-        return ['CPUExecutionProvider']
-    if mode in ('dml', 'directml'):
-        return ['DmlExecutionProvider', 'CPUExecutionProvider']
-    if mode == 'cuda':
-        return ['CUDAExecutionProvider', 'CPUExecutionProvider']
-    return _detect_best_providers()
+from daecore.providers import (
+    _detect_best_providers,
+    _embedder_providers,
+    query_path_providers,
+    rerank_providers,
+)
 
 
 def make_embedder(providers=None, model_id: str | None = None):
@@ -720,7 +638,7 @@ def delta_update_for_file(
         graph_refs_to_insert: list[tuple[str, list[tuple[str, str, float]]]] = []
         if config.graph.enabled and config.graph.patterns and to_insert:
             try:
-                from daecore import graph_extract
+                from daecore.graph import extract as graph_extract
                 indexed_files: list[Path] = []
                 for source in config.sources:
                     indexed_files.extend(expand_paths(
@@ -731,7 +649,7 @@ def delta_update_for_file(
                 registry = graph_extract.build_reference_registry(
                     config.repo_root, indexed_files,
                 )
-                compiled = graph_extract._compile_patterns(config.graph)
+                compiled = graph_extract.compile_patterns(config.graph)
                 for chunk in to_insert:
                     cid = storage.chunk_id(
                         chunk['content'],
@@ -961,7 +879,7 @@ def build_index(config: Config) -> dict:
     try:
         raw = _collect_chunks(config)
     except ScannerUnavailableError:
-        if os.environ.get('DAECORE_ALLOW_EMPTY_REBUILD') == '1':
+        if bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD')):
             # User explicitly opted into proceeding without scannable content.
             # Collect only non-auto-parser sources to avoid admitting
             # unscanned chunks while still building a partial index.
@@ -982,7 +900,7 @@ def build_index(config: Config) -> dict:
     # destructive. Decoupled from snapshot success: snapshot can fail
     # (disk full, EBUSY) while the existing index is still populated;
     # in that case we still MUST refuse the wipe.
-    allow_empty = os.environ.get('DAECORE_ALLOW_EMPTY_REBUILD') == '1'
+    allow_empty = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
     if not raw and existing_populated and not allow_empty:
         if backup_path is not None:
             try:
@@ -1303,7 +1221,7 @@ def _populate_references(conn, raw_chunks, chunk_ids, config: Config) -> int:
     if not config.graph.enabled or not config.graph.patterns:
         return 0
 
-    from daecore import graph_extract
+    from daecore.graph import extract as graph_extract
 
     indexed_files: list[Path] = []
     for source in config.sources:
@@ -1320,7 +1238,7 @@ def _populate_references(conn, raw_chunks, chunk_ids, config: Config) -> int:
         config.repo_root, indexed_files,
     )
     print(f"  reference registry: {len(registry)} keys", file=sys.stderr)
-    compiled = graph_extract._compile_patterns(config.graph)
+    compiled = graph_extract.compile_patterns(config.graph)
 
     n_inserted = 0
     cur = conn.cursor()

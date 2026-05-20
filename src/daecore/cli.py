@@ -15,6 +15,7 @@ import json
 import sys
 import time
 from pathlib import Path
+from daecore import envconf
 
 # Windows cp1252 default stdout chokes on ≤, →, em-dash. Make stdout/err utf-8.
 try:
@@ -127,6 +128,7 @@ def cmd_search(args):
 
     from daecore import storage
     from daecore.indexer import _index_is_stale, build_index, make_embedder, query_path_providers
+    from daecore.retrieval import capture_context_source_results
     from daecore.searcher import SemanticSearcher
 
     config = _load_config(args)
@@ -140,7 +142,7 @@ def cmd_search(args):
     # cross-config index. The MCP server has the same check; keeping
     # CLI in parity prevents the two surfaces from diverging silently.
     if _index_is_stale(config):
-        if _os.environ.get('DAECORE_AUTO_REFRESH_ON_STALE') == '1':
+        if bool(envconf.get('DAECORE_AUTO_REFRESH_ON_STALE')):
             print(
                 "daecore: index is stale; auto-refreshing "
                 "(DAECORE_AUTO_REFRESH_ON_STALE=1).",
@@ -354,199 +356,6 @@ def _ask_yes_no(prompt: str, default: bool, no_prompt: bool) -> bool:
     return raw in ('y', 'yes')
 
 
-def _ask_multi_select(prompt: str, options: list[str], no_prompt: bool, default: list[str]) -> list[str]:
-    """Comma-separated multi-select. Returns a non-empty subset of options."""
-    if no_prompt:
-        return list(default)
-    print(prompt)
-    for i, opt in enumerate(options, start=1):
-        marker = '*' if opt in default else ' '
-        print(f"  {i}.{marker} {opt}")
-    print("  (* = default selection)")
-    raw = input(
-        "Pick by number (comma-separated, e.g. 1,2,5) or name. Empty = default: "
-    ).strip()
-    if not raw:
-        return list(default)
-    chosen: list[str] = []
-    for tok in (t.strip() for t in raw.split(',')):
-        if not tok:
-            continue
-        if tok.isdigit():
-            idx = int(tok) - 1
-            if 0 <= idx < len(options):
-                chosen.append(options[idx])
-        elif tok in options:
-            chosen.append(tok)
-    # de-dupe preserving order
-    seen: set[str] = set()
-    out = []
-    for c in chosen:
-        if c not in seen:
-            seen.add(c)
-            out.append(c)
-    return out or list(default)
-
-
-def _scaffold_daecore_toml_for_starters(categories: list[str]) -> str:
-    """Generate a minimal daecore.toml for scaffold mode given chosen starter categories."""
-    from daecore.templates import STARTER_SOURCE_CONFIG
-    lines: list[str] = [
-        "# daecore.toml — scaffold-mode init.",
-        "# Each [[sources]] block points at a starter doc seeded by `daecore init --auto`.",
-        "# parser = \"auto\" lets Daecore detect each file's shape; pin a parser only for advanced overrides.",
-        "# Replace placeholder content in docs/ with your real notes as they accumulate.",
-        "",
-        "schema_version = 1",
-        "",
-        "[fusion]",
-        'mode = "rrf"',
-        "alpha = 0.6",
-        "",
-    ]
-    for cat in categories:
-        cfg = STARTER_SOURCE_CONFIG[cat]
-        # Source name must match _SOURCE_NAME_RE (a-z0-9_, lowercase).
-        # 'how-to' has a hyphen — sanitize.
-        name = cat.replace('-', '_')
-        lines.append("[[sources]]")
-        lines.append(f'name = "{name}"')
-        lines.append(f'path = "docs/{cat}.md"')
-        lines.append(f'parser = "{cfg["parser"]}"')
-        if 'parser_options' in cfg:
-            lines.append("[sources.parser_options]")
-            for k, v in cfg['parser_options'].items():
-                if isinstance(v, list):
-                    rendered = '[' + ', '.join(f'"{x}"' for x in v) + ']'
-                    lines.append(f'{k} = {rendered}')
-                else:
-                    lines.append(f'{k} = "{v}"')
-        lines.append("")
-    lines.append("[graph]")
-    lines.append("enabled = false")
-    lines.append("")
-    return '\n'.join(lines)
-
-
-def _run_scaffold_flow(target_dir: Path, args) -> int:
-    """Empty/sparse workspace — seed starter docs + auto-parser daecore.toml."""
-    from daecore.templates import (
-        STARTER_CATEGORIES,
-        read_starter,
-    )
-    print(
-        "\nScaffold mode: this repo has few markdown files. "
-        "Daecore will seed `docs/` with starter content matching the categories you pick."
-    )
-    default_categories = ['lessons', 'decisions', 'how-to']
-    categories = _ask_multi_select(
-        "\nWhich categories of knowledge do you want Daecore to remember?",
-        list(STARTER_CATEGORIES),
-        args.no_prompt,
-        default_categories,
-    )
-    print(f"  selected: {categories}")
-
-    docs_dir = target_dir / 'docs'
-    docs_dir.mkdir(exist_ok=True)
-    for cat in categories:
-        target = docs_dir / f'{cat}.md'
-        if target.exists() and not args.force:
-            print(f"  skipped docs/{cat}.md  (already exists; --force to overwrite)")
-            continue
-        target.write_text(read_starter(cat), encoding='utf-8')
-        print(f"  wrote   docs/{cat}.md")
-
-    toml_path = target_dir / 'daecore.toml'
-    if toml_path.exists() and not args.force:
-        print(
-            "  skipped daecore.toml  (already exists; --force to overwrite)"
-        )
-    else:
-        toml_path.write_text(
-            _scaffold_daecore_toml_for_starters(categories), encoding='utf-8',
-        )
-        print("  wrote   daecore.toml")
-
-    print("\nNext:")
-    print("  1. Open docs/*.md and replace the placeholder entries with real content.")
-    print("  2. `daecore setup`     — pre-download embedder + reranker (~150 MB).")
-    print("  3. `daecore refresh`   — index the seeded content.")
-    print("  4. `daecore search 'your query'` once you've added real entries.")
-    print(
-        "  5. Skip LoRA training for now — your corpus is below the ~100-chunk floor "
-        "for meaningful fine-tuning."
-    )
-    print()
-    print("To wire into an MCP host, add this to .mcp.json:")
-    for line in _MCP_JSON_SNIPPET.splitlines():
-        print(f"  {line}")
-    return 0
-
-
-def _run_adopt_flow(target_dir: Path, args, count: int, sample: list[str]) -> int:
-    """Existing workspace — pick a broad source layout; parser=auto handles file shape."""
-    from daecore.templates import (
-        TEMPLATE_NAMES,
-        read_golden_set_example,
-        read_template,
-    )
-    print(
-        f"\nAdopt mode: detected {count} markdown files (sample: "
-        f"{', '.join(sample[:5]) or '(none)'}). Daecore will index the existing docs."
-    )
-
-    # Single critical question for adopt: which source layout best matches?
-    print("\nWhich source layout best matches your repo?")
-    for i, name in enumerate(TEMPLATE_NAMES, start=1):
-        print(f"  {i}. {name}")
-    if args.no_prompt:
-        chosen = TEMPLATE_NAMES[0]  # default
-    else:
-        raw = input("Choose (number or name) [1]: ").strip() or '1'
-        if raw.isdigit() and 1 <= int(raw) <= len(TEMPLATE_NAMES):
-            chosen = TEMPLATE_NAMES[int(raw) - 1]
-        elif raw in TEMPLATE_NAMES:
-            chosen = raw
-        else:
-            print(f"ERROR: unknown template {raw!r}", file=sys.stderr)
-            return 1
-    print(f"  selected: {chosen}")
-
-    toml_path = target_dir / 'daecore.toml'
-    if toml_path.exists() and not args.force:
-        print(f"\nERROR: {toml_path} exists. Re-run with --force to overwrite.", file=sys.stderr)
-        return 1
-    toml_path.write_text(read_template(chosen), encoding='utf-8')
-    print(f"  wrote   daecore.toml  (template: {chosen})")
-
-    if not args.no_golden:
-        eval_dir = target_dir / 'eval'
-        eval_dir.mkdir(exist_ok=True)
-        golden_path = eval_dir / 'golden_set.example.jsonl'
-        if golden_path.exists() and not args.force:
-            print("  skipped eval/golden_set.example.jsonl  (already exists)")
-        else:
-            golden_path.write_text(read_golden_set_example(chosen), encoding='utf-8')
-            print("  wrote   eval/golden_set.example.jsonl")
-
-    print("\nNext:")
-    print("  1. Open daecore.toml and adjust source paths to match your repo if needed.")
-    print("  2. `daecore setup`     — pre-download the default embedder + reranker.")
-    print("  3. `daecore refresh`   — build the index. Watch for `chunks: 0` warnings.")
-    print("  4. `daecore search 'your query'`  — sanity-check retrieval.")
-    print(
-        "  5. Once you have ~100+ chunks indexed: copy the example golden set to "
-        "`eval/golden_set.jsonl`, fill in real questions, then run `daecore train` "
-        "(~8 min on a consumer GPU)."
-    )
-    print()
-    print("To wire into an MCP host, add this to .mcp.json:")
-    for line in _MCP_JSON_SNIPPET.splitlines():
-        print(f"  {line}")
-    return 0
-
-
 def _run_auto_flow(target_dir: Path, args) -> int:
     """`daecore init --auto`: real content-aware auto-detect.
 
@@ -586,7 +395,12 @@ def _run_auto_flow(target_dir: Path, args) -> int:
             f"  falling through to seed mode.",
             file=sys.stderr,
         )
-        return _run_scaffold_flow(target_dir, args)
+        from daecore.init_flows import run_scaffold_flow
+        return run_scaffold_flow(
+            target_dir,
+            no_prompt=bool(getattr(args, 'no_prompt', False)),
+            force=bool(getattr(args, 'force', False)),
+        )
 
     # Always print the discovery report — the spec is "no silent magic."
     print(result.report_text)
@@ -704,8 +518,9 @@ def cmd_uninstall(args):
         status, detail = purge_memory_dir(dry_run=dry_run)
         # Tack on as a synthetic report so the summary covers it.
         from daecore.uninstall import UninstallItem as _UI, UninstallReport as _UR
+        from daecore.paths import home as _daecore_home
         synthetic = _UI(
-            target_path=Path.home() / '.daecore',
+            target_path=_daecore_home(),
             kind='purge-memory-dir',
             rationale='Daecore runtime data directory',
         )
@@ -1026,13 +841,18 @@ def _resolve_idle_timeout(argparse_default: int) -> int:
     Value 0 disables idle shutdown regardless of source.
     """
     import os as _os
-    env_val = _os.environ.get('DAECORE_IDLE_TIMEOUT_SEC')
-    if env_val is not None:
+    # Env presence wins, but only when actually set — envconf returns
+    # the registry default for unset, which would collapse the precedence
+    # chain (env > toml > argparse). Read the raw env directly for the
+    # presence check + isolate coercion errors so the warning message
+    # surfaces the invalid value verbatim.
+    if 'DAECORE_IDLE_TIMEOUT_SEC' in _os.environ:
+        raw = _os.environ['DAECORE_IDLE_TIMEOUT_SEC']
         try:
-            return int(env_val)
+            return int(raw)
         except ValueError:
             print(
-                f"WARN: DAECORE_IDLE_TIMEOUT_SEC={env_val!r} is not an integer; "
+                f"WARN: DAECORE_IDLE_TIMEOUT_SEC={raw!r} is not an integer; "
                 f"falling back to daecore.toml / argparse default.",
                 file=sys.stderr,
             )
@@ -1164,6 +984,12 @@ def cmd_serve(args):
     # actually bound. This ensures the launcher never reads a pidfile pointing
     # at a daemon that hasn't finished booting — the ownership check in
     # `_daemon_alive_and_trusted` only succeeds after the port is live.
+    # All values must be JSON-serializable. `envconf.get('DAECORE_CONFIG')`
+    # returns a Path (registry type=Path), which json.dumps cannot encode —
+    # stringify at construction time. The `default=str` on the dumps call
+    # below is belt-and-suspenders for any future Path-typed fields, but
+    # explicit conversion here keeps the pidfile schema stable.
+    _config_path = envconf.get('DAECORE_CONFIG')
     pidfile_data = {
         'pid': _os.getpid(),
         'host': host,
@@ -1172,7 +998,7 @@ def cmd_serve(args):
         'idle_timeout_sec': idle_timeout,
         'version': _daecore_version(),
         'python_executable': sys.executable,
-        'config': _os.environ.get('DAECORE_CONFIG'),
+        'config': str(_config_path) if _config_path is not None else None,
     }
 
     def _write_pidfile_after_bind():
@@ -1190,7 +1016,7 @@ def cmd_serve(args):
             # Write-then-rename for atomicity — a launcher reading the
             # pidfile mid-write must never see a partial JSON document.
             tmp = pidfile.with_suffix('.tmp')
-            tmp.write_text(_json.dumps(pidfile_data, indent=2))
+            tmp.write_text(_json.dumps(pidfile_data, indent=2, default=str))
             tmp.replace(pidfile)
         except OSError as e:
             print(f"WARN: cannot write pidfile {pidfile}: {e}", file=sys.stderr)
@@ -1218,20 +1044,14 @@ def _default_pidfile_path():
     Co-locates with the queries.jsonl / memory store written by the
     server, so a `cat ~/.daecore/daemon.pid` doctor check just works.
     """
-    import os as _os
-    home = _os.environ.get('DAECORE_HOME')
-    if home:
-        return Path(home).expanduser() / 'daemon.pid'
-    return Path.home() / '.daecore' / 'daemon.pid'
+    from daecore.paths import home
+    return home() / 'daemon.pid'
 
 
 def _default_last_seen_path():
     """Heartbeat file: $DAECORE_HOME/daemon.last_seen or ~/.daecore/daemon.last_seen."""
-    import os as _os
-    home = _os.environ.get('DAECORE_HOME')
-    if home:
-        return Path(home).expanduser() / 'daemon.last_seen'
-    return Path.home() / '.daecore' / 'daemon.last_seen'
+    from daecore.paths import home
+    return home() / 'daemon.last_seen'
 
 
 def _check_singleton(host: str, port: int, pidfile: Path) -> 'int | None':
@@ -1266,13 +1086,18 @@ def _check_singleton(host: str, port: int, pidfile: Path) -> 'int | None':
     if pid > 0:
         if _os.name == 'nt':
             import ctypes as _ctypes
-            handle = _ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
+            kernel32 = _ctypes.WinDLL('kernel32', use_last_error=True)
+            handle = kernel32.OpenProcess(0x1000, False, pid)
             if handle:
-                _ctypes.windll.kernel32.CloseHandle(handle)
+                kernel32.CloseHandle(handle)
+                alive = True
+            elif _ctypes.get_last_error() == 5:
                 alive = True
         else:
             try:
                 _os.kill(pid, 0)
+                alive = True
+            except PermissionError:
                 alive = True
             except OSError:
                 pass
@@ -1302,7 +1127,7 @@ def _check_singleton(host: str, port: int, pidfile: Path) -> 'int | None':
 
     # Check config match
     claimed_config = data.get('config')
-    expected_config = _os.environ.get('DAECORE_CONFIG')
+    expected_config = envconf.get('DAECORE_CONFIG')
     if expected_config and claimed_config:
         try:
             config_match = (
@@ -1446,7 +1271,25 @@ def cmd_ui(args):
 
     if args.demo:
         try:
-            _seed_demo_queries(args)
+            from daecore.observability import query_log
+            from daecore.storage.dev_queries import seed_demo_queries
+
+            config = _load_config(args)
+            result = seed_demo_queries(config.index_path, query_log.log_path())
+            if result.status == 'seeded':
+                print(
+                    f'daecore ui --demo: seeded {result.written} synthetic queries '
+                    f'{result.detail}',
+                    file=sys.stderr,
+                )
+            elif result.status == 'no_index':
+                print(
+                    f"WARN: demo seed skipped — {result.detail}.\n"
+                    "  Run `daecore refresh` first, then re-launch with --demo.",
+                    file=sys.stderr,
+                )
+            elif result.status == 'no_chunks':
+                print(f'WARN: demo seed skipped — {result.detail}.', file=sys.stderr)
         except OSError as e:
             print(f"WARN: demo seed failed: {e}", file=sys.stderr)
 
@@ -1542,8 +1385,8 @@ def cmd_ui(args):
 
 
 def _spawn_vite_dev_server():
-    """Start `pnpm dev` in a new process group so we can take the
-    whole tree (pnpm shim → node → Vite) down on backend exit.
+    """Start `pnpm dev` in a new process group so the whole tree
+    (pnpm shim → node → Vite) can be taken down on backend exit.
 
     Returns the Popen handle, or None if dev mode is unavailable
     (no ui-source/, no pnpm on PATH) — the caller has already printed
@@ -1647,1160 +1490,6 @@ def _wait_for_port(host: str, port: int, timeout: float = 15.0) -> bool:
     return False
 
 
-def _seed_demo_queries(args) -> None:
-    """Synthesize a screenshot-grade queries.jsonl for `daecore ui --demo`.
-
-    Resolves chunk_ids against the live index, varies tools and timestamps
-    over the last 7 days, mixes cache_hit/duration_ms, and includes one
-    `prepare_context` row to exercise the file-path renderer (UI_DESIGN
-    §14a). Refuses to run without an index — empty rows degrade the demo.
-
-    Determinism: random.Random(0xDEAD_BEEF) so successive runs produce
-    the same output, useful for reproducible screenshots.
-    """
-    import json
-    import random
-    from datetime import UTC, datetime, timedelta
-
-    from daecore import query_log
-    from daecore.storage import open_db
-
-    config = _load_config(args)
-    if not config.index_path.exists():
-        print(
-            f"WARN: demo seed skipped — no index at {config.index_path}.\n"
-            "  Run `daecore refresh` first, then re-launch with --demo.",
-            file=sys.stderr,
-        )
-        return
-
-    rng = random.Random(0xDEAD_BEEF)
-    conn = open_db(config.index_path)
-    try:
-        # Deterministic id-order so the rng's chunk picks are stable
-        # across runs; SQLite's RANDOM() is not seedable, so source-side
-        # randomness would break screenshot reproducibility.
-        rows = conn.execute(
-            'SELECT id, source, source_path, section_path FROM chunks '
-            'ORDER BY id LIMIT 40'
-        ).fetchall()
-    finally:
-        conn.close()
-    if not rows:
-        print('WARN: demo seed skipped — index has zero chunks.', file=sys.stderr)
-        return
-
-    chunks = [
-        {
-            'id': r[0],
-            'source': r[1] or '?',
-            'source_path': r[2] or '',
-            'section_path': r[3],
-        }
-        for r in rows
-    ]
-
-    # Tool/query templates. `prepare_context` is intentionally one of the
-    # tools so the Queries panel renders its file-path discriminator.
-    markdown_context_sample = next(
-        (
-            c['source_path']
-            for c in chunks
-            if c['source_path'].replace('\\', '/').endswith('.md')
-        ),
-        'api/src/payments/stripe.ts',
-    )
-    samples: list[tuple[str, str]] = [
-        ('recall_lessons', 'stripe webhook signature verification'),
-        ('recall_lessons', 'idempotency key collision under retries'),
-        ('recall_lessons', 'jwt token rotation grace window'),
-        ('recall_errors', 'payment failure recovery'),
-        ('recall_errors', 'database deadlock under high contention'),
-        ('recall_decisions', 'rail switch deadline'),
-        ('recall_decisions', 'sqlite vs postgres for embeddings'),
-        ('recall_research', 'late chunking for retrieval quality'),
-        ('recall_handoffs', 'compliance migration phase 2 status'),
-        ('prepare_context', 'api/src/payments/stripe.ts'),
-        ('prepare_context', markdown_context_sample),
-    ]
-
-    log = query_log.log_path()
-    log.parent.mkdir(parents=True, exist_ok=True)
-
-    now = datetime.now(UTC)
-    written = 0
-    with open(log, 'a', encoding='utf-8') as f:
-        for i in range(30):
-            tool, q = rng.choice(samples)
-            # Spread over last 7 days, weighted toward recent so the
-            # 7d Coverage heatmap has a realistic taper.
-            hours_back = rng.choices(
-                [rng.uniform(0, 6), rng.uniform(6, 48), rng.uniform(48, 168)],
-                weights=[5, 3, 2],
-            )[0]
-            ts_dt = now - timedelta(hours=hours_back)
-            iso_ts = (
-                ts_dt.strftime('%Y-%m-%dT%H:%M:%S.')
-                + f'{ts_dt.microsecond // 1000:03d}Z'
-            )
-            entry_id = (
-                f'q-{ts_dt.strftime("%Y-%m-%dT%H%M%S-%f")}-demo{i}'
-            )
-            n_results = rng.randint(2, 5)
-            picked = rng.sample(chunks, min(n_results, len(chunks)))
-            entry_chunks = []
-            for rank, c in enumerate(picked):
-                score = round(rng.uniform(0.55, 0.95) - rank * 0.05, 4)
-                entry_chunks.append(
-                    {
-                        'chunk_id': c['id'],
-                        'source': c['source'],
-                        'source_path': c['source_path'],
-                        'section_path': c['section_path'],
-                        'score': score,
-                        'score_layers': {'final': score},
-                    }
-                )
-            entry = {
-                'id': entry_id,
-                'ts': iso_ts,
-                'tool': tool,
-                'query': q,
-                'chunk_count': len(entry_chunks),
-                'duration_ms': rng.choice([18, 31, 42, 67, 89, 124, 203]),
-                'cache_hit': rng.random() < 0.25,
-                'chunks': entry_chunks,
-            }
-            f.write(json.dumps(entry, ensure_ascii=False, separators=(',', ':')))
-            f.write('\n')
-            written += 1
-    print(
-        f'daecore ui --demo: seeded {written} synthetic queries from {len(chunks)} chunks → {log}',
-        file=sys.stderr,
-    )
-
-
-def _doctor_check_python() -> tuple[str, str, str]:
-    import sys as _s
-    v = _s.version_info
-    if (v.major, v.minor) < (3, 12):
-        return ('python', 'FAIL', f'{v.major}.{v.minor} — daecore requires Python ≥ 3.12')
-    return ('python', 'OK', f'{v.major}.{v.minor}.{v.micro}')
-
-
-def _doctor_check_sqlite_vec() -> tuple[str, str, str]:
-    try:
-        import sqlite_vec  # noqa: F401
-    except ImportError as e:
-        return ('sqlite-vec', 'FAIL', f'import failed ({e}); reinstall daecore')
-    return ('sqlite-vec', 'OK', 'importable')
-
-
-def _doctor_check_embedder_cache(config) -> tuple[str, str, str]:
-    """Best-effort: check if the configured embedder is locally cached."""
-    name = config.embedder_model
-    # `daecore/...` is a local LoRA bundle — check the ONNX dir env or default.
-    if name.startswith('daecore/'):
-        import os as _os
-        bundle_dir = _os.environ.get('DAECORE_LORA_ONNX_DIR')
-        if not bundle_dir:
-            try:
-                from daecore.lora_embedder import DEFAULT_ONNX_DIR
-                bundle_dir = str(DEFAULT_ONNX_DIR)
-            except Exception:
-                return ('embedder', 'WARN', f'{name} (LoRA path unresolvable; set DAECORE_LORA_ONNX_DIR)')
-        bundle_path = Path(bundle_dir)
-        if not bundle_path.exists():
-            return ('embedder', 'FAIL', f'{name} bundle missing at {bundle_path}')
-        return ('embedder', 'OK', f'{name} bundle at {bundle_path}')
-    # Hugging Face / fastembed model — heuristic on the HF cache.
-    import os as _os
-    hf_home = _os.environ.get('HF_HOME') or _os.environ.get('HUGGINGFACE_HUB_CACHE')
-    if hf_home:
-        cache_path = Path(hf_home).expanduser()
-    else:
-        cache_path = Path.home() / '.cache' / 'huggingface'
-    # fastembed and sentence-transformers normalize the slashes differently;
-    # accept either dir shape as a hit.
-    name_norm = name.replace('/', _os.sep)
-    candidates = [
-        cache_path / 'hub' / f'models--{name.replace("/", "--")}',
-        cache_path / 'fastembed_cache' / name_norm,
-        cache_path / name_norm,
-    ]
-    for c in candidates:
-        if c.exists():
-            return ('embedder', 'OK', f'{name} cached at {c}')
-    return (
-        'embedder', 'WARN',
-        f'{name} not found in {cache_path} — run `daecore setup` to pre-download',
-    )
-
-
-def _doctor_check_reranker_cache(config) -> tuple[str, str, str]:
-    name = config.reranker_model
-    if name.startswith('daecore/'):
-        import os as _os
-        bundle_dir = _os.environ.get('DAECORE_LORA_RERANKER_DIR')
-        if not bundle_dir:
-            return ('reranker', 'WARN', f'{name} (set DAECORE_LORA_RERANKER_DIR)')
-        if not Path(bundle_dir).exists():
-            return ('reranker', 'FAIL', f'{name} bundle missing at {bundle_dir}')
-        return ('reranker', 'OK', f'{name} at {bundle_dir}')
-    # Same heuristic as embedder.
-    import os as _os
-    hf_home = _os.environ.get('HF_HOME') or _os.environ.get('HUGGINGFACE_HUB_CACHE')
-    cache_path = Path(hf_home).expanduser() if hf_home else Path.home() / '.cache' / 'huggingface'
-    candidate = cache_path / 'hub' / f'models--{name.replace("/", "--")}'
-    if candidate.exists():
-        return ('reranker', 'OK', f'{name} cached')
-    return (
-        'reranker', 'WARN',
-        f'{name} not found in HF cache — run `daecore setup`',
-    )
-
-
-def _doctor_check_index(config) -> tuple[str, str, str]:
-    p = Path(config.index_path)
-    if not p.exists():
-        return ('index', 'WARN', f'{p} does not exist — run `daecore refresh` to build it')
-    try:
-        size_mb = p.stat().st_size / (1024 * 1024)
-    except OSError as e:
-        return ('index', 'FAIL', f'cannot stat {p}: {e}')
-    return ('index', 'OK', f'{p} ({size_mb:.1f} MB)')
-
-
-def _doctor_check_schema(config) -> tuple[str, str, str]:
-    from daecore import storage
-    p = Path(config.index_path)
-    if not p.exists():
-        return ('schema', 'SKIP', 'no index yet')
-    try:
-        conn = storage.open_db(str(p))
-    except Exception as e:
-        return ('schema', 'FAIL', f'open_db failed: {e}')
-    try:
-        try:
-            stored_version = storage.get_meta(conn, 'schema_version')
-        except Exception as e:
-            return ('schema', 'FAIL', f'meta read failed: {e}')
-        chunks = storage.get_chunk_count(conn)
-        # Fail-closed: if daecore.storage stops exposing SCHEMA_VERSION as a
-        # module-level constant the check has nothing to compare against.
-        # Default-to-stored would silently always pass; surface the bug.
-        if not hasattr(storage, 'SCHEMA_VERSION'):
-            return (
-                'schema', 'FAIL',
-                'daecore.storage missing SCHEMA_VERSION — package corruption?',
-            )
-        expected = str(storage.SCHEMA_VERSION)
-        if stored_version is None:
-            return ('schema', 'FAIL', 'no schema_version recorded — corrupt index')
-        if stored_version != expected:
-            return (
-                'schema', 'FAIL',
-                f'index schema_version={stored_version}, package expects {expected} '
-                f'— run `daecore refresh` to rebuild',
-            )
-        return ('schema', 'OK', f'v{stored_version} ({chunks} chunks)')
-    finally:
-        conn.close()
-
-
-def _doctor_check_config(config) -> tuple[str, str, str]:
-    if config.config_path is None:
-        return ('config', 'WARN', 'no daecore.toml found — using package default')
-    n_sources = len(config.sources)
-    return ('config', 'OK', f'{config.config_path} ({n_sources} source[s])')
-
-
-def _doctor_check_env_shadow(config) -> tuple[str, str, str]:
-    """Surface any env-var that's overriding the toml-declared model."""
-    import os as _os
-    shadows = []
-    env_embed = _os.environ.get('DAECORE_EMBED_MODEL')
-    env_rerank = _os.environ.get('DAECORE_RERANKER')
-    if env_embed:
-        shadows.append(f'DAECORE_EMBED_MODEL={env_embed}')
-    if env_rerank:
-        shadows.append(f'DAECORE_RERANKER={env_rerank}')
-    if not shadows:
-        return ('env-shadow', 'OK', 'no env-vars overriding toml')
-    return ('env-shadow', 'WARN', '; '.join(shadows) + ' (env overrides toml)')
-
-
-def _doctor_check_gpu() -> tuple[str, str, str]:
-    """Heuristic GPU-provider detection — informational, never fails."""
-    try:
-        import onnxruntime as ort
-        providers = ort.get_available_providers()
-    except ImportError:
-        return ('gpu', 'WARN', 'onnxruntime not importable')
-    accel = [p for p in providers if p != 'CPUExecutionProvider']
-    if accel:
-        return ('gpu', 'OK', f'available: {accel}')
-    return ('gpu', 'WARN', 'CPU-only (install daecore[gpu-directml] or [gpu-cuda] for cold-build speedup)')
-
-
-def _doctor_check_source_quality(config) -> tuple[str, str, str]:
-    """Per-source post-refresh quality audit (Tier 1 supplement).
-
-    For every `[[sources]]` block in `daecore.toml`, surface anomalies that
-    suggest the parser misfired or the auto-detect picked the wrong arm:
-
-      - chunk_count == 0          → FAIL  (parser produced no output)
-      - >80% chunks <50 chars     → WARN  (parser fragmenting or stub content)
-      - chunk_count == 1          → WARN  (parser collapsed everything; likely shape mismatch)
-
-    Skipped silently when the config has no `[[sources]]` (default-template
-    install) or when the index doesn't exist yet (`daecore refresh` not run).
-    """
-    p = Path(config.index_path)
-    if not p.exists():
-        return ('source-quality', 'SKIP', 'no index')
-    if not config.sources:
-        return ('source-quality', 'SKIP', 'no [[sources]] in config')
-
-    from daecore import storage
-    try:
-        conn = storage.open_db(str(p))
-    except Exception as e:
-        return ('source-quality', 'FAIL', f'open_db failed: {e}')
-
-    try:
-        cur = conn.cursor()
-        try:
-            rows = cur.execute(
-                "SELECT source, COUNT(*) AS n, "
-                "SUM(CASE WHEN length(content) < 50 THEN 1 ELSE 0 END) AS short_n "
-                "FROM chunks GROUP BY source"
-            ).fetchall()
-        except Exception as e:
-            return ('source-quality', 'FAIL', f'query failed: {e}')
-        per_source = {row[0]: (row[1], row[2] or 0) for row in rows}
-
-        zero_chunks: list[str] = []
-        short_dominant: list[str] = []
-        single_chunk: list[str] = []
-        for src in config.sources:
-            n, short_n = per_source.get(src.name, (0, 0))
-            if n == 0:
-                zero_chunks.append(src.name)
-                continue
-            if n == 1:
-                single_chunk.append(src.name)
-                continue
-            if short_n / n > 0.80:
-                short_dominant.append(f'{src.name} ({100 * short_n // n}% short)')
-
-        problems: list[str] = []
-        if zero_chunks:
-            problems.append(f"{len(zero_chunks)} zero-chunk: {', '.join(zero_chunks)}")
-        if single_chunk:
-            problems.append(f"{len(single_chunk)} single-chunk: {', '.join(single_chunk)}")
-        if short_dominant:
-            problems.append(f"{len(short_dominant)} short-dominant: {', '.join(short_dominant)}")
-
-        if zero_chunks:
-            return ('source-quality', 'FAIL', '; '.join(problems))
-        if problems:
-            return ('source-quality', 'WARN', '; '.join(problems))
-        return (
-            'source-quality', 'OK',
-            f'{len(config.sources)} source(s) producing chunks',
-        )
-    finally:
-        conn.close()
-
-
-def _doctor_check_live_reindex(config) -> tuple[str, str, str]:
-    """Live reindex needs `watchdog`; warn loudly if enabled-but-missing.
-
-    Without this, `[live_reindex] enabled = true` silently degrades to
-    "no auto-refresh" with only a stderr line at daecore-mcp boot. The
-    user might not see that line until they wonder why edits aren't
-    picked up.
-    """
-    if not config.live_reindex.enabled:
-        return ('live-reindex', 'OK', 'disabled in [live_reindex]')
-    try:
-        import watchdog  # noqa: F401
-    except ImportError:
-        return (
-            'live-reindex',
-            'WARN',
-            '[live_reindex].enabled=true but `watchdog` not installed; '
-            'install with `pip install daecore[live]`',
-        )
-    return ('live-reindex', 'OK', f'watchdog ready (debounce {config.live_reindex.debounce_ms}ms)')
-
-
-def _doctor_check_overlapping_sources(config) -> tuple[str, str, str]:
-    """Warn when two `[[sources]]` blocks resolve to overlapping files.
-
-    Live-reindex uses first-match semantics on overlapping globs (the
-    cheaper `delta_update_for_file` path); full `refresh_archive`
-    walks all sources and dedupes by chunk_id. The two paths diverge
-    on overlap, so flagging it lets the user fix the config before
-    drift surfaces as missing chunks. README documents the contract
-    in the live-reindex section.
-    """
-    from daecore.parsers import expand_paths
-
-    file_sets: list[tuple[str, set[Path]]] = []
-    for source in config.sources:
-        try:
-            paths = {
-                p.resolve()
-                for p in expand_paths(
-                    source.path,
-                    source.path_glob,
-                    source.glob,
-                    source.recursive,
-                    config.repo_root,
-                    exclude_globs=source.exclude_globs,
-                )
-                if p.is_file()
-            }
-        except OSError:
-            continue
-        file_sets.append((source.name, paths))
-
-    overlaps: list[str] = []
-    for i, (name_a, set_a) in enumerate(file_sets):
-        for name_b, set_b in file_sets[i + 1:]:
-            shared = set_a & set_b
-            if shared:
-                # Show one example file so the user can grep their
-                # config for the offending entry.
-                example = next(iter(shared))
-                overlaps.append(f'{name_a} ↔ {name_b} ({example.name})')
-
-    if not overlaps:
-        return ('source-globs', 'OK', f'{len(file_sets)} source(s); no overlaps')
-    return (
-        'source-globs',
-        'WARN',
-        'overlapping sources (first-match on live-reindex): ' + '; '.join(overlaps[:3]),
-    )
-
-
-def _doctor_check_sample_query(config) -> tuple[str, str, str]:
-    """Run one tiny query to confirm the searcher pipeline is wired."""
-    p = Path(config.index_path)
-    if not p.exists():
-        return ('sample-query', 'SKIP', 'no index')
-    from daecore import storage
-    try:
-        conn = storage.open_db(str(p))
-        try:
-            chunks = storage.get_chunk_count(conn)
-        finally:
-            conn.close()
-    except Exception as e:
-        return ('sample-query', 'FAIL', f'pre-query check failed: {e}')
-    if chunks == 0:
-        return ('sample-query', 'SKIP', 'index empty')
-    # Skip the actual embedding+search to keep doctor fast (<1s typical).
-    # `doctor` only needs to confirm the wiring is plausible; full
-    # search rehearsal lives in `daecore search`.
-    return ('sample-query', 'OK', f'{chunks} chunks ready')
-
-
-def _doctor_jsonl_summary(path: Path, count_fields: tuple[str, ...] = ()) -> dict:
-    summary = {
-        'path': str(path),
-        'exists': path.exists(),
-        'valid_lines': 0,
-        'invalid_lines': 0,
-        'read_error': None,
-        'field_counts': {field: {} for field in count_fields},
-    }
-    if not path.exists():
-        return summary
-
-    try:
-        with path.open('r', encoding='utf-8') as handle:
-            for raw in handle:
-                line = raw.strip()
-                if not line:
-                    continue
-                try:
-                    obj = json.loads(line)
-                except json.JSONDecodeError:
-                    summary['invalid_lines'] += 1
-                    continue
-                if not isinstance(obj, dict):
-                    summary['invalid_lines'] += 1
-                    continue
-                summary['valid_lines'] += 1
-                for field in count_fields:
-                    value = str(obj.get(field) or 'unknown')
-                    counts = summary['field_counts'][field]
-                    counts[value] = counts.get(value, 0) + 1
-    except OSError as exc:
-        summary['read_error'] = f'{type(exc).__name__}: {exc}'
-    return summary
-
-
-def _doctor_memory_stats(config) -> dict:
-    stats = {
-        'status': 'OK',
-        'path': None,
-        'exists': False,
-        'records': 0,
-        'active_records': 0,
-        'events': 0,
-        'edges': 0,
-        'states': {},
-        'tiers': {},
-        'files': {},
-        'issues': [],
-    }
-    try:
-        from daecore.memory import MemoryStore
-        store = MemoryStore(config)
-    except Exception as exc:  # noqa: BLE001 — doctor should report, not crash.
-        stats['status'] = 'FAIL'
-        stats['issues'].append(f'memory store unavailable: {type(exc).__name__}: {exc}')
-        return stats
-
-    stats['path'] = str(store.memory_dir)
-    stats['exists'] = store.memory_dir.exists()
-
-    files = {
-        'records': _doctor_jsonl_summary(store.records_path, ('state', 'tier')),
-        'events': _doctor_jsonl_summary(store.events_path),
-        'edges': _doctor_jsonl_summary(store.edges_path),
-    }
-    stats['files'] = files
-    stats['records'] = files['records']['valid_lines']
-    stats['events'] = files['events']['valid_lines']
-    stats['edges'] = files['edges']['valid_lines']
-    stats['states'] = dict(sorted(files['records']['field_counts']['state'].items()))
-    stats['tiers'] = dict(sorted(files['records']['field_counts']['tier'].items()))
-    stats['active_records'] = stats['states'].get('active', 0)
-
-    for label, file_stats in files.items():
-        read_error = file_stats.get('read_error')
-        if read_error:
-            stats['issues'].append(f'{label}.jsonl read failed: {read_error}')
-        invalid = file_stats.get('invalid_lines', 0)
-        if invalid:
-            stats['issues'].append(f'{label}.jsonl has {invalid} invalid JSONL line(s)')
-
-    if any('read failed' in issue for issue in stats['issues']):
-        stats['status'] = 'FAIL'
-    elif stats['issues']:
-        stats['status'] = 'WARN'
-    return stats
-
-
-def _format_count_map(counts: dict) -> str:
-    if not counts:
-        return 'none'
-    return ', '.join(f'{key}={value}' for key, value in sorted(counts.items()))
-
-
-def _doctor_check_memory_store_from_stats(stats: dict) -> tuple[str, str, str]:
-    path = stats.get('path') or 'unavailable'
-    msg = (
-        f"{path} ({stats['records']} records, {stats['active_records']} active; "
-        f"{stats['events']} events; {stats['edges']} edges; "
-        f"states: {_format_count_map(stats['states'])}; "
-        f"tiers: {_format_count_map(stats['tiers'])})"
-    )
-    issues = stats.get('issues') or []
-    if issues:
-        msg += '; ' + '; '.join(str(issue) for issue in issues)
-    return ('memory-store', str(stats['status']), msg)
-
-
-def _doctor_check_memory_store(config) -> tuple[str, str, str]:
-    return _doctor_check_memory_store_from_stats(_doctor_memory_stats(config))
-
-
-# ---------------------------------------------------------------------
-# Setup-layer doctor checks (read-only)
-# ---------------------------------------------------------------------
-#
-# These four checks surface drift between the canonical Daecore setup
-# templates and what's actually installed on the consumer's machine.
-# They are READ-ONLY in this phase — remediation hooks land in
-# `daecore doctor --fix` (Phase 2b). Each returns the standard
-# `(name, status, message)` tuple consumed by `cmd_doctor`.
-#
-# Status semantics:
-#   OK   — no drift
-#   WARN — drift detected, manual intervention suggested (and a
-#          `--fix` will be available in Phase 2b)
-#   FAIL — drift detected AND state is operationally broken (e.g.,
-#          memory store from a newer Daecore version that this runtime
-#          cannot read)
-#   SKIP — check is not applicable (e.g., memory store absent)
-
-
-_HOOK_TARGETS = (
-    ('session', 'session-daecore-first-banner.js'),
-    ('prompt', 'prompt-daecore-intent-hint.js'),
-    ('stop', 'stop-daecore-write-nudge.js'),
-    ('pre', 'pre-daecore-subagent-reminder.js'),
-)
-
-
-def _doctor_check_setup_split_scope(project_root: Path) -> tuple[str, str, str]:
-    """WARN when a chain dispatcher references daecore hooks that live user-scope.
-
-    A project's `.claude/hooks/chains/*` dispatcher references hook
-    files by name. If the user installed daecore user-scope (default)
-    AND a dispatcher entry still names a project-scope daecore hook,
-    the dispatcher won't find it — "everything says installed, nothing
-    fires." Detect that exact mismatch (not merely the directory layout)
-    so the WARN clears once the operator scrubs stale dispatcher refs.
-    """
-    user_hooks_dir = Path.home() / '.claude' / 'hooks'
-    user_hooks_present = any(
-        (user_hooks_dir / sub / name).exists()
-        for sub, name in _HOOK_TARGETS
-    )
-    project_chains_dir = project_root / '.claude' / 'hooks' / 'chains'
-    if not (user_hooks_present and project_chains_dir.is_dir()):
-        return ('setup-split-scope', 'OK', 'no scope mismatch detected')
-
-    # Hook stems without `.js` so the search matches both `'../sub/name'`
-    # and `'../sub/name.js'` dispatcher import patterns.  Map stem → sub so
-    # the predicate can verify the dispatcher reference would actually fail
-    # to resolve (project-scope hook file absent) before flagging — a
-    # dispatcher reference with a working project-scope file in place is a
-    # dual-install, not a split-scope mismatch.
-    hook_stem_to_sub = {
-        name.removesuffix('.js'): sub for sub, name in _HOOK_TARGETS
-    }
-    stale_targets: list[str] = []
-    try:
-        dispatcher_files = sorted(project_chains_dir.glob('*.js'))
-    except OSError:
-        dispatcher_files = []
-    for dispatcher in dispatcher_files:
-        try:
-            text = dispatcher.read_text(encoding='utf-8', errors='replace')
-        except OSError:
-            continue
-        for stem, sub in hook_stem_to_sub.items():
-            if stem not in text:
-                continue
-            project_hook = project_root / '.claude' / 'hooks' / sub / f'{stem}.js'
-            if project_hook.exists():
-                continue  # dispatcher reference resolves at project-scope
-            stale_targets.append(f'{dispatcher.name} -> {stem}')
-            break  # one stale reference per dispatcher is enough to flag
-
-    if stale_targets:
-        sample = ', '.join(stale_targets[:3])
-        return (
-            'setup-split-scope', 'WARN',
-            f'user-scope daecore hooks at {user_hooks_dir} but project chain '
-            f'dispatcher still references project-scope paths ({sample}). '
-            f'Re-run `daecore setup --upgrade --migrate` to scrub stale '
-            f'refs, or `daecore setup --scope project` to keep hooks '
-            f'project-scope so the dispatcher reaches them.',
-        )
-    return ('setup-split-scope', 'OK', 'no scope mismatch detected')
-
-
-def _doctor_check_setup_sentinel_orphans(project_root: Path) -> tuple[str, str, str]:
-    """WARN per Daecore-owned target file that lacks the `_daecore_owned` sentinel.
-
-    A sentinel-missing file at an install target path is the load-bearing
-    failure mode that caused the 2026-05-14 adoption-ledger silent-fail
-    (pre-ledger Stop hook lacked the sentinel, so the install engine had
-    no way to detect it needed upgrading). Scan both user-scope and
-    project-scope install targets across pre- and post-rename naming.
-    """
-    bases = [
-        Path.home() / '.claude' / 'hooks',
-        project_root / '.claude' / 'hooks',
-    ]
-    orphans: list[Path] = []
-    for base in bases:
-        for sub, name in _HOOK_TARGETS:
-            target = base / sub / name
-            if not target.exists():
-                continue
-            try:
-                text = target.read_text(encoding='utf-8')
-            except OSError:
-                continue
-            if '_daecore_owned:' not in text:
-                orphans.append(target)
-    if not orphans:
-        return ('setup-sentinel-orphans', 'OK', 'no orphan hook files')
-    rel = ', '.join(str(p) for p in orphans[:3])
-    suffix = f' (+{len(orphans) - 3} more)' if len(orphans) > 3 else ''
-    return (
-        'setup-sentinel-orphans', 'WARN',
-        f'{len(orphans)} hook file(s) lack `_daecore_owned` sentinel: '
-        f'{rel}{suffix}. Back up + delete, then re-run `daecore setup` '
-        f'(Phase 2b `--fix` will automate this).',
-    )
-
-
-def _doctor_check_setup_ledger_writer() -> tuple[str, str, str]:
-    """Surface the 2026-05-12 adoption-ledger silent-fail class.
-
-    States:
-        OK     — `~/.daecore/adoption-ledger.jsonl` exists and has entries.
-        WARN   — Stop hook installed but lacks `appendLedger` (pre-2026-
-                 05-12 version); ledger writes will silently no-op.
-        WARN   — Stop hook code is current but ledger file empty/missing
-                 (no Stop boundary fired yet, or hook chain not wired).
-        SKIP   — No Stop hook installed at any known target path.
-    """
-    ledger = Path.home() / '.daecore' / 'adoption-ledger.jsonl'
-    stop_hook = Path.home() / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
-    if not stop_hook.exists():
-        stop_hook = None  # type: ignore[assignment]
-    if stop_hook is None:
-        return ('setup-ledger-writer', 'SKIP', 'no user-scope Stop hook installed')
-    try:
-        hook_src = stop_hook.read_text(encoding='utf-8')
-    except OSError as exc:
-        return ('setup-ledger-writer', 'WARN', f'could not read {stop_hook}: {exc}')
-    has_writer = 'appendLedger' in hook_src or 'adoption-ledger.jsonl' in hook_src
-    if not has_writer:
-        return (
-            'setup-ledger-writer', 'WARN',
-            f'{stop_hook} lacks ledger-writing code (pre-2026-05-12 install). '
-            f'Re-run `daecore setup --upgrade` to refresh.',
-        )
-    if not ledger.exists():
-        return (
-            'setup-ledger-writer', 'WARN',
-            f'Stop hook is current but {ledger} has not been created. '
-            f'The hook fires on Stop boundaries — confirm the hook chain '
-            f'dispatcher is wired and fire one Claude Code Stop event.',
-        )
-    try:
-        line_count = sum(1 for _ in ledger.open(encoding='utf-8'))
-    except OSError as exc:
-        return ('setup-ledger-writer', 'WARN', f'could not read {ledger}: {exc}')
-    if line_count == 0:
-        return (
-            'setup-ledger-writer', 'WARN',
-            f'{ledger} exists but is empty.',
-        )
-    return ('setup-ledger-writer', 'OK', f'{ledger} ({line_count} entries)')
-
-
-def _doctor_check_setup_schema_version(config) -> tuple[str, str, str]:
-    """FAIL if the memory store is from a newer Daecore than this runtime supports.
-
-    Read-only counterpart to D12's install-time auto-detect. The actual
-    refusal-to-install happens in `daecore install`; this check surfaces
-    the same drift in `daecore doctor` output so a user who notices the
-    install error can confirm it via `doctor`.
-    """
-    try:
-        from daecore.memory.schema import MEMORY_SCHEMA_VERSION
-    except ImportError as exc:
-        return (
-            'setup-schema-version', 'FAIL',
-            f'cannot import MEMORY_SCHEMA_VERSION: {exc}',
-        )
-    records_path = Path.home() / '.daecore' / 'memory' / 'records.jsonl'
-    if not records_path.exists():
-        return ('setup-schema-version', 'SKIP', 'no memory store on disk')
-    try:
-        with records_path.open(encoding='utf-8') as fh:
-            first_line = fh.readline().strip()
-    except OSError as exc:
-        return ('setup-schema-version', 'WARN', f'could not read {records_path}: {exc}')
-    if not first_line:
-        return ('setup-schema-version', 'SKIP', 'memory store empty')
-    try:
-        record = json.loads(first_line)
-    except json.JSONDecodeError as exc:
-        return (
-            'setup-schema-version', 'WARN',
-            f'first record at {records_path} is not valid JSON: {exc}',
-        )
-    found_version = record.get('schema_version')
-    if found_version is None:
-        return (
-            'setup-schema-version', 'WARN',
-            f'no schema_version field in first record at {records_path} '
-            f'(pre-2026-05-09 store; auto-migration will fill on next write)',
-        )
-    try:
-        found_int = int(found_version)
-    except (TypeError, ValueError):
-        return (
-            'setup-schema-version', 'WARN',
-            f'schema_version {found_version!r} is not an integer',
-        )
-    if found_int > MEMORY_SCHEMA_VERSION:
-        return (
-            'setup-schema-version', 'FAIL',
-            f'memory store schema_version={found_int} is newer than this '
-            f'runtime supports (max={MEMORY_SCHEMA_VERSION}). Upgrade '
-            f'`daecore` to a version that supports this store, or remove '
-            f'{records_path.parent} to reset.',
-        )
-    return (
-        'setup-schema-version', 'OK',
-        f'schema_version={found_int} (max supported={MEMORY_SCHEMA_VERSION})',
-    )
-
-
-def _doctor_event_log_errors(n_lines: int = 500) -> list[dict]:
-    """Return error-level records from the three Daecore event logs.
-
-    Returns the union of ``mcp_events.jsonl``, ``daemon_events.jsonl``,
-    and ``reindex_events.jsonl`` filtered to ``level >= "error"``,
-    ordered by file then by position within the tail window.
-    """
-    try:
-        from daecore.observability.event_log import (
-            _DAEMON_EVENTS,
-            _MCP_EVENTS,
-            _REINDEX_EVENTS,
-            _daecore_home,
-            tail_errors,
-        )
-    except ImportError:
-        return []
-    home = _daecore_home()
-    results: list[dict] = []
-    for fname in (_MCP_EVENTS, _DAEMON_EVENTS, _REINDEX_EVENTS):
-        results.extend(tail_errors(home / fname, n_lines))
-    return results
-
-
-def _doctor_check_event_log_errors() -> tuple[str, str, str]:
-    """Item 8 — healthy-silent event log error filter.
-
-    Tails the three Daecore event logs.  When no error-level records
-    exist, returns OK with a minimal message (healthy = silent: no
-    error block printed).  When errors are found, surfaces each with
-    its ``action_hint`` (if present) so the operator knows what to do.
-    """
-    errors = _doctor_event_log_errors()
-    if not errors:
-        return ('event-log-errors', 'OK', 'no errors in event logs')
-    # Render a compact summary.
-    lines = []
-    for rec in errors[:10]:  # cap display at 10 to keep doctor readable
-        kind = rec.get('kind', '?')
-        ts = rec.get('timestamp', '?')
-        hint = rec.get('action_hint', '')
-        msg = f"[{ts}] {kind}"
-        if hint:
-            msg += f" — {hint}"
-        lines.append(msg)
-    total = len(errors)
-    tail = f" (+{total - 10} more)" if total > 10 else ""
-    return (
-        'event-log-errors',
-        'WARN',
-        f"{total} error event(s){tail}: {'; '.join(lines[:3])}",
-    )
-
-
-def _scope_state_path() -> Path:
-    """Path to the scope-mode state file used for first-transition gating."""
-    home = Path(
-        __import__('os').environ.get('DAECORE_HOME', str(Path.home() / '.daecore'))
-    )
-    return home / 'scope_state.json'
-
-
-def _load_scope_state() -> dict:
-    p = _scope_state_path()
-    try:
-        return json.loads(p.read_text(encoding='utf-8'))
-    except (OSError, json.JSONDecodeError):
-        return {}
-
-
-def _save_scope_state(state: dict) -> None:
-    p = _scope_state_path()
-    try:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(state), encoding='utf-8')
-    except OSError:
-        pass
-
-
-def _doctor_check_scope_default(config) -> tuple[str, str, str]:
-    """Surface scope_default_auto_flipped_to_strict on first strict transition only.
-
-    Fires INFO exactly once: when the current mode is strict + auto-detected
-    AND the prior persisted mode was relaxed (or absent). Subsequent runs in
-    steady-state strict return OK without noise.
-    """
-    scope = getattr(config, 'scope', None)
-    if scope is None:
-        return ('scope-default', 'SKIP', 'no scope config')
-    mode = getattr(scope, 'mode', 'relaxed')
-    auto = getattr(scope, '_auto_detected', False)
-
-    state = _load_scope_state()
-    prior_mode = state.get('mode')
-
-    # Persist current mode for next run.
-    _save_scope_state({'mode': mode})
-
-    # Fire INFO only on the first relaxed → strict transition.
-    if mode == 'strict' and auto and prior_mode == 'relaxed':
-        return (
-            'scope-default',
-            'INFO',
-            'scope_default_auto_flipped_to_strict: ≥2 project scopes detected. '
-            'recall_* now filters to current project only. '
-            'Override with [scope] mode = "relaxed" or "all" in daecore.toml.',
-        )
-    return ('scope-default', 'OK', f'scope.mode={mode} (auto_detected={auto})')
-
-
-def _doctor_check_read_audit_rate(n_lines: int = 1000) -> tuple[str, str, str]:
-    """Surface read_audit_rate_anomaly when any per-minute bucket exceeds 100 calls.
-
-    Tails ``mcp_events.jsonl`` and counts ``read_audit`` events per minute over
-    the trailing window.  Any bucket with more than 100 events triggers INFO.
-    """
-    try:
-        from datetime import datetime, timezone
-        from daecore.observability.event_log import _MCP_EVENTS, _daecore_home
-    except ImportError:
-        return ('read-audit-rate', 'SKIP', 'observability module not available')
-
-    path = _daecore_home() / _MCP_EVENTS
-    if not path.exists():
-        return ('read-audit-rate', 'OK', 'no mcp_events.jsonl')
-
-    buckets: dict[str, int] = {}
-    try:
-        lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
-    except OSError as exc:
-        return ('read-audit-rate', 'SKIP', f'could not read mcp_events.jsonl: {exc}')
-
-    for line in lines[-n_lines:]:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            obj = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if obj.get('kind') != 'read_audit':
-            continue
-        ts_str = obj.get('timestamp', '')
-        try:
-            dt = datetime.fromisoformat(ts_str)
-            minute_key = dt.strftime('%Y-%m-%dT%H:%M')
-        except (ValueError, TypeError):
-            minute_key = 'unknown'
-        buckets[minute_key] = buckets.get(minute_key, 0) + 1
-
-    if not buckets:
-        return ('read-audit-rate', 'OK', 'no read_audit events in tail window')
-
-    max_per_min = max(buckets.values())
-    if max_per_min > 100:
-        return (
-            'read-audit-rate',
-            'INFO',
-            f'read_audit_rate_anomaly: {max_per_min} read_audit calls in one minute '
-            '(threshold=100). Possible agent loop or misconfigured recall.',
-        )
-    return ('read-audit-rate', 'OK', f'max read_audit rate: {max_per_min}/min')
-
-
-def _doctor_check_scanner_flagged() -> tuple[str, str, str]:
-    """Surface scanner state and per-source record counts.
-
-    Three states:
-      OK   — scanner imports, zero flagged, zero unavailable on disk
-      WARN — scanner imports but flagged or unavailable counts > 0,
-             OR scanner cannot be imported (current writes admit unscanned records)
-
-    Key name 'scanner-flagged' is preserved for external consumer compatibility.
-    """
-    try:
-        from daecore.security.scanner import get_flagged_count
-        scanner_available = True
-        quarantine_count = get_flagged_count()
-    except ImportError:
-        scanner_available = False
-        quarantine_count = 0
-
-    try:
-        from daecore.install import _count_flagged_records, _count_unavailable_records
-        remembered_flagged = _count_flagged_records()
-        remembered_unavailable = _count_unavailable_records()
-    except Exception:
-        remembered_flagged = 0
-        remembered_unavailable = 0
-
-    if not scanner_available:
-        return (
-            'scanner-flagged',
-            'WARN',
-            'Scanner module unavailable — current writes admit records UNSCANNED. '
-            'Install daecore with security extras (`pip install daecore[security]`). '
-            f'{remembered_unavailable} historical unscanned record(s) on disk. '
-            'Run `daecore install --check-records` to review.',
-        )
-
-    total = quarantine_count + remembered_flagged + remembered_unavailable
-    if total == 0:
-        return ('scanner-flagged', 'OK', 'no quarantine tombstones, no flagged or unscanned records')
-    return (
-        'scanner-flagged',
-        'WARN',
-        f'{quarantine_count} quarantine tombstone(s), '
-        f'{remembered_flagged} flagged remembered record(s), '
-        f'{remembered_unavailable} unscanned record(s). '
-        'Review ~/.daecore/quarantine/ and run `daecore install --check-records`.',
-    )
-
-
-def _doctor_status_summary(checks: list[tuple[str, str, str]]) -> dict[str, int]:
-    return {
-        'ok': sum(1 for c in checks if c[1] == 'OK'),
-        'warn': sum(1 for c in checks if c[1] == 'WARN'),
-        'fail': sum(1 for c in checks if c[1] == 'FAIL'),
-        'skip': sum(1 for c in checks if c[1] == 'SKIP'),
-    }
-
-
-def _doctor_report(checks: list[tuple[str, str, str]], memory_stats: dict) -> dict:
-    summary = _doctor_status_summary(checks)
-    if summary['fail']:
-        status = 'fail'
-    elif summary['warn']:
-        status = 'warn'
-    else:
-        status = 'ok'
-    return {
-        'status': status,
-        'summary': summary,
-        'checks': [
-            {'name': name, 'status': check_status, 'message': message}
-            for name, check_status, message in checks
-        ],
-        'memory': memory_stats,
-    }
-
-
-def _safe_run_check(check_fn, *args) -> tuple[str, str, str]:
-    """Run a doctor check, converting any unexpected exception into a FAIL.
-
-    Without this wrapper a check that raises (typically a missing
-    transitive dependency like `sqlite_vec` causing an ImportError on
-    `from daecore import storage`) would propagate up out of the
-    `checks` list comprehension and crash the entire `cmd_doctor`
-    command — the exact opposite of what doctor is for. Surfacing
-    the exception class + message keeps the rest of the report
-    visible and actionable.
-    """
-    name = check_fn.__name__
-    if name.startswith('_doctor_check_'):
-        name = name[len('_doctor_check_'):]
-    try:
-        return check_fn(*args)
-    except Exception as exc:  # noqa: BLE001 — broad by design
-        return (name, 'FAIL', f'check crashed: {type(exc).__name__}: {exc}')
-
-
-def _doctor_run_fix(
-    *,
-    checks: list[tuple[str, str, str]],
-    memory_stats: dict,
-    config,
-    project_root: Path,
-    yes: bool,
-    dry_run: bool,
-    emit_json: bool,
-) -> int:
-    """Drive the safety-tier remediation pass over ``checks``.
-
-    Returns 0 when every fixable finding is resolved (or there were no
-    fixable findings); 1 when at least one remediation failed or
-    required a prompt the operator didn't pass with --yes.
-    """
-    from daecore.doctor.remediation import (
-        RemediationContext,
-        RemediationOutcome,
-        classify,
-        dispatch,
-    )
-
-    ctx = RemediationContext(
-        project_root=project_root,
-        yes=yes,
-        dry_run=dry_run,
-        config=config,
-    )
-
-    fix_rows: list[dict] = []
-    any_unresolved = False
-    for name, status, msg in checks:
-        if status == 'OK':
-            fix_rows.append({
-                'name': name,
-                'status': status,
-                'tier': 'auto',
-                'remediation': 'noop',
-                'detail': '',
-            })
-            continue
-        entry = classify(name)
-        outcome: RemediationOutcome = dispatch(name, status, ctx=ctx)
-        if outcome.status in ('error', 'prompt-required', 'skipped'):
-            any_unresolved = True
-        fix_rows.append({
-            'name': name,
-            'status': status,
-            'tier': entry.tier.value,
-            'remediation': outcome.status,
-            'detail': outcome.detail,
-        })
-
-    if emit_json:
-        print(json.dumps({
-            'mode': 'fix',
-            'dry_run': dry_run,
-            'rows': fix_rows,
-            'unresolved': any_unresolved,
-        }, indent=2))
-        return 1 if any_unresolved else 0
-
-    print('daecore doctor --fix' + (' (dry-run)' if dry_run else ''))
-    for row in fix_rows:
-        marker = '  '
-        if row['remediation'] == 'fixed':
-            marker = '✓ '
-        elif row['remediation'] in ('error', 'prompt-required'):
-            marker = '! '
-        elif row['remediation'] in ('skipped', 'sidecar'):
-            marker = '~ '
-        print(
-            f"  {marker}[{row['status']:4s}] {row['name']:24s} "
-            f"({row['tier']}) {row['remediation']}"
-        )
-        if row['detail']:
-            print(f"      {row['detail']}")
-    print()
-    if any_unresolved:
-        print('summary: some findings need operator action; re-run with --yes '
-              'for PROMPT-tier items, or address UNFIXABLE rows manually.')
-        return 1
-    print('summary: all fixable findings resolved.')
-    return 0
-
-
 def cmd_doctor(args):
     """Run health checks on the install + workspace and surface anything broken.
 
@@ -2808,9 +1497,15 @@ def cmd_doctor(args):
     to be the first thing an AI agent runs after `daecore init` to validate
     the setup, and the first thing a human runs when retrieval feels off.
     """
+    from daecore.doctor.checks import (
+        report as doctor_report,
+        run_all_checks,
+        run_fix,
+        status_summary,
+    )
+
     try:
         config = _load_config(args)
-        config_check = _safe_run_check(_doctor_check_config, config)
     except Exception as e:
         if getattr(args, 'json', False):
             print(json.dumps({
@@ -2826,49 +1521,15 @@ def cmd_doctor(args):
         print("\nCould not load daecore.toml. Fix the config error before re-running.")
         return 1
 
-    # Each check is wrapped in `_safe_run_check` so a single check
-    # raising (e.g. a missing `sqlite_vec` causing the schema check's
-    # transitive `from daecore import storage` to ImportError) surfaces
-    # as a FAIL row rather than crashing the whole report.
-    memory_stats = _doctor_memory_stats(config)
     project_root = Path(getattr(args, 'project_root', None) or Path.cwd()).resolve()
-    checks = [
-        _safe_run_check(_doctor_check_python),
-        _safe_run_check(_doctor_check_sqlite_vec),
-        config_check,
-        _safe_run_check(_doctor_check_env_shadow, config),
-        _safe_run_check(_doctor_check_embedder_cache, config),
-        _safe_run_check(_doctor_check_reranker_cache, config),
-        _safe_run_check(_doctor_check_gpu),
-        _safe_run_check(_doctor_check_index, config),
-        _safe_run_check(_doctor_check_schema, config),
-        _safe_run_check(_doctor_check_source_quality, config),
-        _safe_run_check(_doctor_check_live_reindex, config),
-        _safe_run_check(_doctor_check_overlapping_sources, config),
-        _safe_run_check(_doctor_check_sample_query, config),
-        _doctor_check_memory_store_from_stats(memory_stats),
-        # Setup-layer drift checks (Phase 2a step 3, 2026-05-14) — read-only;
-        # `daecore doctor --fix` (Phase 2b) will turn the WARNs into actions.
-        _safe_run_check(_doctor_check_setup_split_scope, project_root),
-        _safe_run_check(_doctor_check_setup_sentinel_orphans, project_root),
-        _safe_run_check(_doctor_check_setup_ledger_writer),
-        _safe_run_check(_doctor_check_setup_schema_version, config),
-        # Item 8 — event log error surface (healthy = silent)
-        _safe_run_check(_doctor_check_event_log_errors),
-        # Item 9 — scope default signal
-        _safe_run_check(_doctor_check_scope_default, config),
-        # Item 11 — injection scanner flagged records
-        _safe_run_check(_doctor_check_scanner_flagged),
-        # Item 12 — read audit rate anomaly
-        _safe_run_check(_doctor_check_read_audit_rate),
-    ]
+    checks, memory_stats = run_all_checks(config, project_root)
 
-    summary = _doctor_status_summary(checks)
+    summary = status_summary(checks)
     fails = summary['fail']
     warns = summary['warn']
 
     if getattr(args, 'fix', False):
-        return _doctor_run_fix(
+        return run_fix(
             checks=checks,
             memory_stats=memory_stats,
             config=config,
@@ -2879,8 +1540,7 @@ def cmd_doctor(args):
         )
 
     if getattr(args, 'json', False):
-        report = _doctor_report(checks, memory_stats)
-        print(json.dumps(report, indent=2))
+        print(json.dumps(doctor_report(checks, memory_stats), indent=2))
         return 1 if fails else 0
 
     print("daecore doctor")
@@ -3090,55 +1750,32 @@ def cmd_bootstrap_golden_set(args):
 
 
 def cmd_train(args):
-    """Fine-tune a corpus-specific embedder LoRA (wraps `daecore.training.lora`)."""
-    config = _load_config(args)
-    try:
-        from daecore.training import train_embedder
-        from daecore.training.lora import TrainConfig
-    except ImportError as e:
-        print(
-            f"ERROR: training requires the [training] extras "
-            f"(`pip install daecore[training]`). Missing: {e}",
-            file=sys.stderr,
-        )
-        return 1
+    """Archived stub — LoRA training is no longer part of the shipped wheel.
 
-    # Default golden path: `<repo>/eval/golden_set.jsonl`. User-supplied
-    # --golden always wins.
-    if args.golden:
-        golden = Path(args.golden)
-    else:
-        golden = config.repo_root / 'eval' / 'golden_set.jsonl'
-    output = Path(args.output) if args.output else (
-        config.repo_root / 'models' / f"{config.repo_root.name}-lora"
+    The training pipeline did not produce a clear quality win on real-world
+    corpora and was removed to keep the wheel lean. Source is preserved at
+    ``attic/training/`` in the source repo for history and future revival;
+    revival is one ``git mv attic/training src/daecore/training`` + drop
+    of the corresponding ``attic/**`` hatch exclude.
+
+    Default embedder remains fastembed (``BAAI/bge-base-en-v1.5``).
+    """
+    print(
+        "daecore train: archived. The LoRA training pipeline is no longer shipped.\n"
+        "Source preserved at attic/training/ in the source repo; not packaged in the wheel.\n"
+        "Default embedder remains fastembed (BAAI/bge-base-en-v1.5).\n"
+        "To revive: move attic/training/ → src/daecore/training/ and drop attic/** "
+        "from [tool.hatch.build] exclude in pyproject.toml.",
+        file=sys.stderr,
     )
-    cfg = TrainConfig(
-        golden_path=golden,
-        output_dir=output,
-        index_db=config.index_path,
-        base_model=args.base_model,
-        epochs=args.epochs,
-        batch_size=args.batch_size,
-        learning_rate=args.lr,
-        lora_r=args.lora_r,
-        lora_alpha=args.lora_alpha,
-        lora_dropout=args.lora_dropout,
-        hard_negatives=args.hard_negatives,
-        use_cuda=not args.no_cuda,
-    )
-    try:
-        train_embedder(cfg)
-        return 0
-    except (FileNotFoundError, ValueError) as e:
-        print(f"ERROR: {e}", file=sys.stderr)
-        return 1
+    return 0
 
 
 def cmd_evaluate(args):
     """Run `daecore eval` against a golden set and emit results.json."""
     config = _load_config(args)
     try:
-        from daecore import evaluation
+        from daecore.eval import retrieval as evaluation
     except ImportError as e:
         print(
             f"ERROR: `daecore eval` requires the [eval] extras "
@@ -3482,7 +2119,7 @@ def cmd_memory_eval(args):
 
 def cmd_memory_eval_context(args):
     """Evaluate saved prepare_agent_context JSON bundles against context cases."""
-    from daecore.context_composer import evaluate_context_bundle_cases
+    from daecore.eval.context import evaluate_context_bundle_cases
     from daecore.memory import load_memory_golden_set
 
     cases = load_memory_golden_set(Path(args.golden))
@@ -3501,52 +2138,14 @@ def cmd_memory_eval_context(args):
     return 0 if result.get('passed') else 1
 
 
-def _capture_context_source_results(
-    searcher,
-    config,
-    source,
-    query: str,
-    q_emb,
-    *,
-    max_per_source: int,
-    threshold: float,
-    query_variants,
-) -> list[dict]:
-    from daecore.agentic import attach_evidence
-    from daecore.reconstitution import reconstitute_errors_entries
-
-    inner_top_k = (
-        max(max_per_source * 3, max_per_source + 10)
-        if source.reconstitute
-        else max_per_source
-    )
-    raw = searcher.hybrid_search(
-        query,
-        q_emb,
-        source_filter=source.name,
-        top_k=inner_top_k,
-        top_n=max(inner_top_k, 20),
-        dense_threshold=threshold,
-        fusion=config.fusion.mode,
-        alpha=config.fusion.alpha,
-        query_variants=query_variants,
-    )
-    if source.reconstitute:
-        raw = reconstitute_errors_entries(raw)
-    return attach_evidence(
-        raw[:max_per_source],
-        config,
-        pipeline='hybrid_rerank',
-    )
-
-
 def cmd_memory_capture_context(args):
     """Capture live prepare_agent_context-equivalent bundles for context eval."""
     import os as _os
 
     from daecore import storage
-    from daecore.context_composer import capture_context_bundles_for_cases
+    from daecore.eval.context import capture_context_bundles_for_cases
     from daecore.indexer import _index_is_stale, build_index, make_embedder, query_path_providers
+    from daecore.retrieval import capture_context_source_results
     from daecore.memory import MemoryStore, load_memory_golden_set
     from daecore.searcher import SemanticSearcher
 
@@ -3555,7 +2154,7 @@ def cmd_memory_capture_context(args):
         print("ERROR: no index. Run `daecore refresh` first.", file=sys.stderr)
         return 1
     if _index_is_stale(config):
-        if _os.environ.get('DAECORE_AUTO_REFRESH_ON_STALE') == '1':
+        if bool(envconf.get('DAECORE_AUTO_REFRESH_ON_STALE')):
             print(
                 "daecore memory capture-context: index is stale; auto-refreshing "
                 "(DAECORE_AUTO_REFRESH_ON_STALE=1).",
@@ -3589,7 +2188,7 @@ def cmd_memory_capture_context(args):
             query_variants = _query_variant_pairs(model, query, q_emb)
             results: list[dict] = []
             for source in config.sources:
-                results.extend(_capture_context_source_results(
+                results.extend(capture_context_source_results(
                     searcher,
                     config,
                     source,

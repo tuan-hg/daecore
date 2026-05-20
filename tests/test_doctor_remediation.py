@@ -36,8 +36,18 @@ class RegistryShapeTests:
         for name, entry in REMEDIATION_REGISTRY.items():
             assert isinstance(entry, RemediationEntry), name
             assert isinstance(entry.tier, SafetyTier), name
-            assert entry.fn is not None, name
             assert entry.description, name
+            # INTERACTIVE entries are allowed to carry ``fn=None`` — the
+            # tier itself signals "surface the description, never
+            # auto-apply". Every other tier must have a runnable fn.
+            if entry.tier != SafetyTier.INTERACTIVE:
+                assert entry.fn is not None, name
+
+    def test_interactive_entry_carries_none_fn(self):
+        entry = REMEDIATION_REGISTRY['__interactive_smoke__']
+        assert entry.tier == SafetyTier.INTERACTIVE
+        assert entry.fn is None
+        assert 'INTERACTIVE' in entry.description or 'auto-apply' in entry.description
 
     def test_unknown_check_classifies_as_unfixable(self):
         entry = classify('not-a-real-check')
@@ -52,6 +62,10 @@ class RegistryShapeTests:
         assert classify('reranker').tier == SafetyTier.PROMPT
         assert classify('live-reindex').tier == SafetyTier.UNFIXABLE
         assert classify('event-log-errors').tier == SafetyTier.UNFIXABLE
+        # MCP-wiring checks
+        assert classify('daemon-pidfile').tier == SafetyTier.AUTO
+        assert classify('mcp-json-paths').tier == SafetyTier.PROMPT
+        assert classify('mcp-json-template-hash').tier == SafetyTier.PROMPT
 
 
 class DispatcherTests:

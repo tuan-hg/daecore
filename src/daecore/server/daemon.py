@@ -1,0 +1,417 @@
+"""HTTP/stdio transport entry points and idle-tracking bridge for the MCP server.
+
+Defines `run_http` and `run_stdio` (the two process-level entry points), the
+boot helpers shared by both transports, the ASGI middleware that drives idle
+tracking, the `/health` and `/admin/replace` admin routes, and the health
+snapshot builder.
+
+Primitive idle-tracking state (`_last_request_at`, `_active_request_count`,
+`_idle_track_lock`, `_daemon_started_mono`, `_daemon_started_wall`) is owned
+by `daecore.server` (the package `__init__`). Functions here that read or write
+those values fetch the live module object from `sys.modules` at call time so
+that test monkeypatches applied to `daecore.server.<name>` are visible without
+any extra indirection.
+
+This module must NOT import from `daecore.server` at module load time — doing
+so would create a circular import because `daecore.server.__init__` imports
+from here.
+"""
+from __future__ import annotations
+
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+from daecore import envconf
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers — access server-owned state at call time via sys.modules
+# to stay compatible with monkeypatching in tests.
+# ---------------------------------------------------------------------------
+
+def _server_mod():
+    """Return the live ``daecore.server`` module object."""
+    return sys.modules['daecore.server']
+
+
+# ---------------------------------------------------------------------------
+# Boot sequence helpers
+# ---------------------------------------------------------------------------
+
+def _background_warmup() -> None:
+    """Threaded wrapper around `_warmup`.
+
+    `_warmup` acquires `_singleton_lock` per critical section (singleton
+    init, stale-check flag, swap). The whole body is not wrapped under an
+    outer lock because parallel sub-threads inside warmup (embedder +
+    reranker) call `_get_model` which also acquires the lock; an outer
+    RLock held by this thread would deadlock the children.
+
+    Boots the live-reindex watcher after warmup completes. Starting the
+    Observer mid-rebuild would queue events against a searcher about to
+    be swapped out — post-warmup start ensures events apply after the swap.
+    """
+    from daecore.server.lifecycle import _warmup, _profile
+    from daecore.server.watcher import _start_file_watcher
+
+    t0 = time.perf_counter()
+    try:
+        _warmup()
+        dt = time.perf_counter() - t0
+        _profile('warmup_outer', dt * 1000)
+        print(f"daecore: warmup complete in {dt:.1f}s", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 — warmup is best-effort
+        # Log but never fail. First tool call falls back to lazy init.
+        print(f"daecore: warmup skipped ({exc})", file=sys.stderr)
+    # Start the file watcher post-warmup. If a background-rebuild is
+    # still mid-flight, watcher events queue on `_rebuild_lock` and
+    # apply right after the swap — exactly the desired ordering.
+    try:
+        t = time.perf_counter()
+        _start_file_watcher()
+        _profile('file_watcher_start', (time.perf_counter() - t) * 1000)
+    except Exception as exc:  # noqa: BLE001
+        print(f"daecore: file watcher boot failed ({exc})", file=sys.stderr)
+
+
+def _common_boot() -> None:
+    """Eager-warmup + query-log prune shared by stdio and http entries.
+
+    Centralised so adding a new transport doesn't drift the boot
+    sequence. Warmup runs in a daemon thread because cold ONNX load
+    can exceed the MCP `initialize` deadline.
+    """
+    from daecore.observability import query_log
+    from daecore.server.lifecycle import _profile
+
+    if bool(envconf.get('DAECORE_EAGER_LOAD')):
+        threading.Thread(
+            target=_background_warmup,
+            name='daecore-warmup',
+            daemon=True,
+        ).start()
+    try:
+        t = time.perf_counter()
+        dropped = query_log.prune_stale()
+        _profile('query_log_prune', (time.perf_counter() - t) * 1000)
+        if dropped:
+            print(f"daecore: pruned {dropped} stale query log entries", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001
+        print(f"daecore: query log prune skipped ({exc})", file=sys.stderr)
+
+
+# ---------------------------------------------------------------------------
+# Transport entry points
+# ---------------------------------------------------------------------------
+
+def run_stdio() -> None:
+    """Console-script entry: `daecore-mcp`.
+
+    The MCP `initialize` handshake must complete within the client's
+    `startup_timeout_sec` (Codex: 60s). Warmup loads ONNX models and may
+    rebuild the index — easily >60s on Windows cold start. Runs it in a
+    daemon thread so the handshake is unblocked; tool calls that land
+    during warmup wait on `_singleton_lock` instead of on stdio.
+
+    Durable lifecycle gate (D8=A): if `daecore disable` has been called,
+    exit 0 silently with one stderr line. The MCP client surfaces the
+    clean disconnect rather than blocking on a half-warm server.
+    """
+    try:
+        from daecore.lifecycle import is_disabled_any
+        project_root = Path(os.environ.get('CLAUDE_PROJECT_DIR') or os.getcwd())
+        if is_disabled_any(project_root=project_root):
+            print(
+                'daecore: disabled by lifecycle sentinel — '
+                'run `daecore enable` to restore. (See `daecore status`.)',
+                file=sys.stderr,
+            )
+            return
+    except Exception as exc:  # noqa: BLE001
+        # Never block startup on a lifecycle check failure — fail open.
+        print(f"daecore: lifecycle check failed ({exc}); continuing startup", file=sys.stderr)
+
+    _common_boot()
+    _server_mod().mcp.run(transport='stdio')
+
+
+def run_http(host: str = '127.0.0.1', port: int = 7424) -> None:
+    """Daemon entry: serve MCP over `streamable-http` on `host:port`.
+
+    Pairs with `cmd_serve` (CLI) and the auto-spawn launcher. Localhost
+    bind is enforced by the CLI; this function only flips FastMCP's
+    settings and starts the transport. Idle shutdown is driven by the
+    CLI's watcher thread reading the module globals updated here.
+    """
+    mod = _server_mod()
+    mod.mcp.settings.host = host
+    mod.mcp.settings.port = port
+    _register_idle_tracking_once()
+    _register_admin_routes_once()
+    _common_boot()
+    mod.mcp.run(transport='streamable-http')
+
+
+# ---------------------------------------------------------------------------
+# Idle-tracking start-time helpers
+# ---------------------------------------------------------------------------
+
+def _ensure_daemon_start_times() -> None:
+    """Idempotent capture of the daemon's start instants."""
+    mod = _server_mod()
+    if mod._daemon_started_mono is None:
+        mod._daemon_started_mono = time.monotonic()
+        mod._daemon_started_wall = time.time()
+
+
+# ---------------------------------------------------------------------------
+# In-flight request counter — written by ASGI middleware, read by watcher
+# ---------------------------------------------------------------------------
+
+def _mark_request_start() -> None:
+    """Idle-tracker hook. Counts in-flight requests; updates last-seen ts."""
+    mod = _server_mod()
+    with mod._idle_track_lock:
+        mod._active_request_count += 1
+        mod._last_request_at = time.monotonic()
+
+
+def _mark_request_end() -> None:
+    """Pair of `_mark_request_start`; decrements in-flight count."""
+    mod = _server_mod()
+    with mod._idle_track_lock:
+        if mod._active_request_count > 0:
+            mod._active_request_count -= 1
+        mod._last_request_at = time.monotonic()
+
+
+def _get_active_request_count() -> int:
+    """Snapshot of the in-flight request counter for the drain controller.
+
+    The drain wait loop polls this every 50 ms; the lock keeps the read
+    consistent with the increment/decrement pair in `_mark_request_*`.
+    """
+    mod = _server_mod()
+    with mod._idle_track_lock:
+        return mod._active_request_count
+
+
+# ---------------------------------------------------------------------------
+# ASGI middleware registration — idle tracking
+# ---------------------------------------------------------------------------
+
+def _register_idle_tracking_once() -> None:
+    """Install ASGI middleware that bumps the idle tracker per request.
+
+    FastMCP builds the Starlette app lazily via `streamable_http_app()`;
+    wrapping that builder ensures every reconnect picks up the
+    middleware. Stdio mode never calls this — `_last_request_at` stays
+    None and the idle-watcher is never started in stdio mode.
+    """
+    mod = _server_mod()
+    if mod._idle_tracking_registered:
+        return
+    mod._idle_tracking_registered = True
+
+    try:
+        original_app_builder = mod.mcp.streamable_http_app
+    except AttributeError:
+        return
+
+    def _wrapped_app_builder(*a, **kw):
+        app = original_app_builder(*a, **kw)
+        from starlette.middleware.base import BaseHTTPMiddleware
+
+        class _IdleMW(BaseHTTPMiddleware):
+            async def dispatch(self, request, call_next):
+                _mark_request_start()
+                try:
+                    return await call_next(request)
+                finally:
+                    _mark_request_end()
+
+        app.add_middleware(_IdleMW)
+        return app
+
+    mod.mcp.streamable_http_app = _wrapped_app_builder
+
+
+# ---------------------------------------------------------------------------
+# ASGI middleware registration — admin routes + drain gate
+# ---------------------------------------------------------------------------
+
+def _register_admin_routes_once() -> None:
+    """Install drain-gate middleware + `/admin/replace` route on the Starlette app.
+
+    Composes with `_register_idle_tracking_once`; both wrap
+    `mcp.streamable_http_app` so the chain of wrappers stays additive.
+    Idempotent — multiple calls leave the existing wrap in place.
+
+    The drain gate runs FIRST on the request path (Starlette runs the
+    last-added middleware first) so requests blocked during DRAINING
+    never bump the in-flight counter.  The `/admin/*` prefix bypasses
+    the gate; the replace endpoint must remain reachable mid-drain to
+    serve idempotent retries from the auto-update poller.
+    """
+    mod = _server_mod()
+    if mod._admin_routes_registered:
+        return
+    mod._admin_routes_registered = True
+
+    try:
+        original_app_builder = mod.mcp.streamable_http_app
+    except AttributeError:
+        return
+
+    def _wrapped_app_builder(*a, **kw):
+        app = original_app_builder(*a, **kw)
+        from starlette.middleware.base import BaseHTTPMiddleware
+        from starlette.responses import JSONResponse
+        from starlette.routing import Route
+
+        from daecore.daemon.drain import (
+            _is_downgrade,
+            get_controller,
+        )
+
+        class _DrainGateMW(BaseHTTPMiddleware):
+            async def dispatch(self, request, call_next):
+                controller = get_controller()
+                path = request.url.path
+                # /admin/* and /health bypass the drain gate so the
+                # auto-update poller and monitoring tools stay reachable
+                # while the daemon is shutting down.
+                if path.startswith('/admin/') or path == '/health':
+                    return await call_next(request)
+                if not controller.is_accepting_requests():
+                    return JSONResponse(
+                        {
+                            'error': 'daemon draining',
+                            'state': controller.state.value,
+                        },
+                        status_code=503,
+                    )
+                return await call_next(request)
+
+        app.add_middleware(_DrainGateMW)
+
+        async def _admin_replace(request):
+            controller = get_controller()
+            try:
+                payload = await request.json()
+            except Exception:  # noqa: BLE001
+                payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
+            target_version = payload.get('target_version')
+            current = _daecore_version_inline()
+            if target_version and _is_downgrade(target_version, current):
+                return JSONResponse(
+                    {
+                        'error': 'downgrade refused',
+                        'current': current,
+                        'target': target_version,
+                    },
+                    status_code=409,
+                )
+            triggered = controller.request_drain()
+            import asyncio as _asyncio
+            loop = _asyncio.get_running_loop()
+            final = await loop.run_in_executor(
+                None,
+                lambda: controller.wait_for_drain(_get_active_request_count),
+            )
+            return JSONResponse({
+                'state': final.value,
+                'triggered': triggered,
+                'current_version': current,
+                'target_version': target_version,
+            })
+
+        async def _health(request):
+            return JSONResponse(_build_health_snapshot())
+
+        app.routes.append(
+            Route('/admin/replace', _admin_replace, methods=['POST']),
+        )
+        app.routes.append(
+            Route('/health', _health, methods=['GET']),
+        )
+        return app
+
+    mod.mcp.streamable_http_app = _wrapped_app_builder
+
+
+# ---------------------------------------------------------------------------
+# Health snapshot — /health endpoint payload builder
+# ---------------------------------------------------------------------------
+
+def _build_health_snapshot() -> dict:
+    """Compose the /health response payload.
+
+    Pulls live tracking state under the idle-track lock, drain
+    controller state from the singleton, and the last upgrade event
+    via the auto_update reader.  Failure-tolerant: any sub-component
+    that raises is reported with its error string so /health stays
+    serializable even when one subsystem is broken.
+    """
+    _ensure_daemon_start_times()
+    mod = _server_mod()
+    started_wall = mod._daemon_started_wall or time.time()
+    started_mono = mod._daemon_started_mono or time.monotonic()
+    now_mono = time.monotonic()
+    uptime = max(0.0, now_mono - started_mono)
+
+    with mod._idle_track_lock:
+        in_flight = mod._active_request_count
+        last_req_mono = mod._last_request_at
+    last_request_at_wall = None
+    if last_req_mono is not None:
+        last_request_at_wall = started_wall + (last_req_mono - started_mono)
+
+    drain_block: dict
+    try:
+        from daecore.daemon.drain import get_controller as _drain_get
+        controller = _drain_get()
+        drain_block = {'state': controller.state.value}
+    except Exception as exc:  # noqa: BLE001
+        drain_block = {'state': 'unknown', 'error': str(exc)}
+
+    last_upgrade: dict | None
+    try:
+        from daecore.daemon.auto_update import read_upgrade_history
+        history = read_upgrade_history(limit=1)
+        last_upgrade = history[0] if history else None
+    except Exception:  # noqa: BLE001
+        last_upgrade = None
+
+    return {
+        'version': _daecore_version_inline(),
+        'started_at': started_wall,
+        'uptime_sec': uptime,
+        'in_flight': in_flight,
+        'last_request_at': last_request_at_wall,
+        'drain': drain_block,
+        'last_upgrade': last_upgrade,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Version helper
+# ---------------------------------------------------------------------------
+
+def _daecore_version_inline() -> str:
+    """Read the package version without importing the CLI module.
+
+    The CLI's `_daecore_version()` does the same lookup but pulls
+    argparse + a large dependency surface; the daemon prefers the
+    smaller `importlib.metadata` path so the admin endpoint stays
+    importable from a minimal subprocess context.
+    """
+    try:
+        from importlib.metadata import version as _v
+        return _v('daecore')
+    except Exception:  # noqa: BLE001
+        return '0.0.0'

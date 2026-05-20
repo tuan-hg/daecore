@@ -52,40 +52,36 @@ import json
 import os
 import sys
 import tomllib
-from dataclasses import dataclass, field
 from pathlib import Path
 
-# Bump when the daecore.toml schema breaks back-compat. Mismatches surface
-# as a hard error from `load_config`; users see the conflict immediately.
-CONFIG_SCHEMA_VERSION = 1
+from daecore.config.schema import (
+    CONFIG_SCHEMA_VERSION,
+    DEFAULT_EMBED_MODEL,
+    DEFAULT_FUSION_ALPHA,
+    DEFAULT_FUSION_MODE,
+    DEFAULT_RERANKER_MODEL,
+    DEFAULT_RRF_K,
+    VALID_FUSION_MODES,
+    VALID_GRAPH_REF_TYPES,
+    Config,
+    ConfigError,
+    DaemonConfig,
+    FusionConfig,
+    GraphConfig,
+    GraphPattern,
+    InduceClassifierConfig,
+    InduceConfig,
+    LiveReindexConfig,
+    SourceConfig,
+)
+from daecore.config.scope import _build_scope_config
+from daecore.paths import home
+from daecore import envconf
+
 _COMPANION_SCHEMA_VERSION = 1
 
-# The default index lives *inside the repo* at `<repo_root>/.daecore/index.db`
-# so two repos can never share an index by default. A global path (e.g.
-# `~/.claude/daecore/index.db`) is still supported via `[index].path` in
-# `daecore.toml` or `DAECORE_INDEX=...` for users who explicitly want one
-# index across multiple checkouts of the same repo.
 DEFAULT_INDEX_DIRNAME = ".daecore"
 DEFAULT_INDEX_FILENAME = "index.db"
-
-
-def _default_index_path(repo_root: Path) -> Path:
-    """Per-repo default index location.
-
-    Resolves relative to the repo root rather than the user home so two
-    different repos with the same `[[sources]]` shape can never collide.
-    """
-    return repo_root / DEFAULT_INDEX_DIRNAME / DEFAULT_INDEX_FILENAME
-
-
-DEFAULT_EMBED_MODEL = "BAAI/bge-base-en-v1.5"
-DEFAULT_RERANKER_MODEL = "jinaai/jina-reranker-v1-turbo-en"
-DEFAULT_FUSION_MODE = "rrf"
-DEFAULT_FUSION_ALPHA = 0.6
-DEFAULT_RRF_K = 60
-
-VALID_FUSION_MODES = {"rrf", "tm2c2"}
-VALID_GRAPH_REF_TYPES = {"code", "path", "slug"}
 
 _COMPANION_PATH_DEFAULTS = {
     "decisions": {
@@ -109,283 +105,13 @@ _COMPANION_PATH_DEFAULTS = {
 }
 
 
-class ConfigError(ValueError):
-    """Raised when daecore.toml is invalid or schema_version mismatches."""
+def _default_index_path(repo_root: Path) -> Path:
+    """Per-repo default index location.
 
-
-@dataclass(frozen=True)
-class SourceConfig:
-    name: str
-    path: str | None = None
-    path_glob: str | None = None
-    glob: str | None = None              # within `path` directory
-    recursive: bool = False
-    parser: str = "auto"
-    reconstitute: bool = False
-    parser_options: dict = field(default_factory=dict)
-    # POSIX-style globs (relative to repo root) whose matches are
-    # filtered OUT before parsing. Use to carve a "catch-all" source
-    # (e.g. path = "docs", glob = "**/*.md", recursive = true) without
-    # double-indexing files already covered by narrower sources, or
-    # to exclude trees that shouldn't appear in retrieval at all
-    # (drafts, ephemera). Exclusion happens AFTER `_ensure_within_repo`,
-    # so it's a coverage filter not a security boundary.
-    exclude_globs: tuple[str, ...] = ()
-    # Agent-facing description of what intent this source answers.
-    # Surfaces in the per-tool docstring, MCP `instructions`, and the
-    # zero-result routing nudge so an agent picks the right
-    # `recall_<source>` for the question it actually has. Excluded from
-    # `index_signature` — purely query-time metadata.
-    purpose: str = ""
-    examples: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class GraphPattern:
-    type: str
-    regex: str
-
-
-@dataclass(frozen=True)
-class GraphConfig:
-    enabled: bool = False
-    patterns: tuple[GraphPattern, ...] = ()
-
-
-@dataclass(frozen=True)
-class FusionConfig:
-    mode: str = DEFAULT_FUSION_MODE
-    alpha: float = DEFAULT_FUSION_ALPHA
-    rrf_k: int = DEFAULT_RRF_K
-
-
-@dataclass(frozen=True)
-class LiveReindexConfig:
-    """`[live_reindex]` table — file-watcher-driven incremental updates.
-
-    Watcher monitors source globs; on FS events it re-parses the touched
-    file and applies a chunk-level diff (insert new, delete missing,
-    leave unchanged). Default ON so edits propagate without a manual
-    `refresh_archive`.
-
-    `enabled` and `debounce_ms` apply at daecore-mcp startup; mid-session
-    changes require a server restart.
+    Resolves relative to the repo root rather than the user home so two
+    different repos with the same `[[sources]]` shape can never collide.
     """
-    enabled: bool = True
-    debounce_ms: int = 500
-
-
-@dataclass(frozen=True)
-class DaemonConfig:
-    """`[daemon]` table — runtime daemon behaviour.
-
-    `idle_timeout_sec = None` means "unset in daecore.toml"; the CLI
-    argparse default (28800) then applies. A toml value overrides the
-    argparse default but is itself overridden by the
-    `DAECORE_IDLE_TIMEOUT_SEC` env var (highest precedence).
-    Set to 0 (env or toml) to disable idle shutdown entirely.
-    """
-    idle_timeout_sec: int | None = None
-
-
-@dataclass(frozen=True)
-class InduceClassifierConfig:
-    """`[induce.classifier]` table — P5a LoRA span-classifier opt-in.
-
-    OFF by default. When enabled and a trained bundle exists at
-    `bundle_path`, the universal parser runs the classifier over chunks
-    where regex induction didn't extract a field, emitting prose spans
-    (cause / fix / rationale / decision / outcome / code_ref / data_metric)
-    into `chunk['metadata']['induced_spans']`.
-
-      enabled          Master switch (default False).
-      bundle_path      Path to the LoRA bundle directory. Relative paths
-                       resolve from repo_root. Default `.daecore/lora-p5a/`.
-      score_threshold  Baseline mean-token-prob floor for `code_ref`.
-                       `span_classifier.apply()` promotes this scalar to
-                       a per-label dict (saturating labels stricter,
-                       rare labels more permissive). Default 0.30 is
-                       the eval-validated baseline that hit 85% precision
-                       / 89% coverage on synthetic-dirty-corpus-v1.
-                       Pass higher (e.g. 0.40) for stricter precision.
-    """
-    enabled: bool = False
-    bundle_path: str = '.daecore/lora-p5a'
-    score_threshold: float = 0.30
-
-
-@dataclass(frozen=True)
-class InduceConfig:
-    """`[induce]` table — controls the P4b auto-induction pass.
-
-    The five guardrails from the universal-parser plan become four
-    user-facing knobs here (the fifth, per-chunk provenance, is
-    structural and runs unconditionally on every chunk).
-
-      enabled               Master switch. False → no induction pass ever runs;
-                            sidecar (if present) is still applied at read time.
-      confidence_threshold  Min `evidence_count / evidence_total` for a
-                            candidate to promote. Default 0.20 (lowered
-                            from 0.70 after dirty-corpus measurement).
-      min_corpus_size       Min chunks-per-shape before any rule is mined.
-                            Below the floor, the shape is skipped entirely.
-      reinduce_on_index     When True, every index pass re-checks the corpus
-                            signature and re-induces on drift. When False,
-                            induction is `daecore reindex --induce` only.
-      classifier            P5a LoRA span classifier opt-in; see
-                            InduceClassifierConfig.
-    """
-    enabled: bool = False
-    # 0.20 default (lowered from 0.70 after dirty-corpus-v1 measurement
-    # 2026-05-13): heterogeneous corpora with mixed record schemas only
-    # have ~30-40% per-field frequency. 0.70 calibration assumed all-one-
-    # schema corpora and dropped coverage to 0% on realistic team archives.
-    # 0.20 trades some false-positive risk for usable out-of-box behavior;
-    # parser_trace records every rule firing for audit.
-    confidence_threshold: float = 0.20
-    min_corpus_size: int = 10
-    reinduce_on_index: bool = False
-    classifier: InduceClassifierConfig = field(default_factory=InduceClassifierConfig)
-
-
-VALID_SCOPE_MODES = {"strict", "relaxed", "all"}
-
-
-@dataclass(frozen=True)
-class ScopeConfig:
-    """`[scope]` table — recall scope filter behaviour.
-
-    Three modes:
-      ``strict``   current project only (scope == current workspace scope)
-      ``relaxed``  current project + records with no scope set
-      ``all``      every opted-in project (no scope filtering)
-
-    ``mode`` is the active mode.  ``_auto_detected`` records whether the
-    mode was set by the toml override (False) or by auto-detect logic
-    (True).  Auto-detect fires at install time and on
-    ``daecore install --check``.
-
-    Auto-detect rule:
-      * Empty store or one distinct scope → ``relaxed``
-      * ≥2 distinct scopes → ``strict``
-    Explicit ``[scope] mode = ...`` in ``daecore.toml`` always wins.
-    """
-    mode: str = "relaxed"
-    _auto_detected: bool = True
-
-
-@dataclass(frozen=True)
-class Config:
-    repo_root: Path
-    config_path: Path | None
-    index_path: Path
-    embedder_model: str
-    reranker_model: str
-    fusion: FusionConfig
-    sources: tuple[SourceConfig, ...]
-    graph: GraphConfig
-    prepare_context_patterns: tuple[str, ...]
-    live_reindex: LiveReindexConfig = field(default_factory=LiveReindexConfig)
-    induce: InduceConfig = field(default_factory=InduceConfig)
-    daemon: DaemonConfig = field(default_factory=DaemonConfig)
-    scope: ScopeConfig = field(default_factory=ScopeConfig)
-    # Per ADR `2026-05-08-daecore-memory-write-policy.md` Decision 6 the
-    # generated-memory store moves from `<repo_root>/.daecore/memory/` to a
-    # user-home location so memories are portable across workspaces. None
-    # falls back to the per-repo path inside `MemoryStore` (preserves
-    # back-compat for tests / scripts that construct stores without a
-    # full Config).
-    memory_root: Path | None = None
-
-    def index_signature(self) -> str:
-        """Stable hash of the config fields that affect the index *contents*.
-
-        Mtime-only stale checks miss config changes — swapping the
-        embedder, adding a source, or changing a `parser_options` dict
-        leaves the index "fresh" by mtime even though every chunk is
-        now wrong. The indexer writes this signature to
-        `daecore_meta.config_hash`; `_index_is_stale` reads it back and
-        marks the index stale on mismatch.
-
-        `repo_root` is included as a defense-in-depth measure: even if
-        a user shares a global index path between two repos with
-        identical `[[sources]]` shapes, the signature will differ and
-        the index will refuse to serve the wrong repo's chunks (it
-        will rebuild instead). The per-repo default index path is the
-        primary defense; this is the secondary one.
-
-        Excluded: reranker_model (query-time only), fusion (query-time),
-        prepare_context_patterns (query-time only), index_path (location,
-        not contents).
-
-        Included: `[induce]` and `[induce.classifier]` knobs that drive
-        what fields/spans get persisted into chunks. Toggling induction,
-        changing the confidence threshold, swapping the classifier
-        bundle, or changing the score threshold all alter persisted
-        chunk metadata; if those weren't hashed, an existing DB would
-        be served as "fresh" while every chunk carries the old labels.
-        Sidecar identity (`.daecore/induced-rules.json` path + mtime_ns)
-        is hashed so re-mining new rules invalidates the index even
-        when the toml file is unchanged.
-
-        Behavior note: `embedder_model` is the *resolved* (env-then-toml-
-        then-default) value. Switching `DAECORE_EMBED_MODEL` between
-        sessions WILL flip the signature and force a rebuild on next
-        access. This is intentional — query embeddings produced by a
-        different model than the stored vectors give garbage retrieval,
-        so the cache MUST invalidate when the model changes, regardless
-        of whether the swap came from env or toml.
-        """
-        import hashlib as _hashlib
-        import json as _json
-        # Sidecar fingerprint: presence + mtime is enough. Hashing file
-        # contents on every index_signature() call would be wasted I/O on
-        # the watcher hot path; a touch without content change is a
-        # spurious invalidation but cheaper than a stale signature.
-        sidecar_fp: str | None = None
-        if self.repo_root is not None:
-            try:
-                sidecar = self.repo_root / '.daecore' / 'induced-rules.json'
-                st = sidecar.stat()
-                sidecar_fp = f'{sidecar.name}:{st.st_mtime_ns}'
-            except (OSError, FileNotFoundError):
-                sidecar_fp = None
-        payload = {
-            'embedder_model': self.embedder_model,
-            'repo_root': str(self.repo_root.resolve()) if self.repo_root else '',
-            'sources': [
-                {
-                    'name': s.name,
-                    'path': s.path,
-                    'path_glob': s.path_glob,
-                    'glob': s.glob,
-                    'recursive': s.recursive,
-                    'parser': s.parser,
-                    'reconstitute': s.reconstitute,
-                    'parser_options': s.parser_options,
-                    'exclude_globs': list(s.exclude_globs),
-                }
-                for s in self.sources
-            ],
-            'graph': {
-                'enabled': self.graph.enabled,
-                'patterns': [{'type': p.type, 'regex': p.regex} for p in self.graph.patterns],
-            },
-            'induce': {
-                'enabled': self.induce.enabled,
-                'confidence_threshold': self.induce.confidence_threshold,
-                'min_corpus_size': self.induce.min_corpus_size,
-                'reinduce_on_index': self.induce.reinduce_on_index,
-                'classifier': {
-                    'enabled': self.induce.classifier.enabled,
-                    'bundle_path': self.induce.classifier.bundle_path,
-                    'score_threshold': self.induce.classifier.score_threshold,
-                },
-            },
-            'sidecar': sidecar_fp,
-        }
-        canonical = _json.dumps(payload, sort_keys=True, separators=(',', ':'))
-        return _hashlib.sha256(canonical.encode('utf-8')).hexdigest()[:16]
+    return repo_root / DEFAULT_INDEX_DIRNAME / DEFAULT_INDEX_FILENAME
 
 
 def _expand(path: str, repo_root: Path) -> Path:
@@ -629,7 +355,7 @@ def _load_default_from_package(companion_paths: dict | None = None) -> dict:
     """
     if companion_paths:
         return _default_config_dict(companion_paths)
-    here = Path(__file__).parent
+    here = Path(__file__).parent.parent  # src/daecore/config/ → src/daecore/
     default_path = here / "templates" / "default.toml"
     if not default_path.exists():
         return _default_config_dict()
@@ -666,7 +392,7 @@ def load_config(
         if not found_path.exists():
             raise ConfigError(f"daecore.toml not found at {found_path}")
     else:
-        env_path = os.environ.get("DAECORE_CONFIG")
+        env_path = envconf.get('DAECORE_CONFIG')
         if env_path:
             found_path = Path(env_path).expanduser().resolve()
             if not found_path.exists():
@@ -696,53 +422,6 @@ def load_config(
     return _build_config(data, found_path, explicit_root)
 
 
-def count_distinct_scopes(records_path: Path) -> int:
-    """Count distinct non-empty scope values in *records_path*.
-
-    Returns 0 when the file is absent or unreadable.  Used by scope
-    auto-detect to decide between ``relaxed`` (0 or 1 scope) and
-    ``strict`` (≥2 scopes) defaults.
-    """
-    if not records_path.exists():
-        return 0
-    scopes: set[str] = set()
-    try:
-        for line in records_path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            scope_val = obj.get("scope") or ""
-            if scope_val:
-                scopes.add(scope_val)
-    except OSError:
-        return 0
-    return len(scopes)
-
-
-def auto_detect_scope_mode(records_path: Path) -> str:
-    """Return ``"strict"`` when ≥2 distinct scopes are in the store, else ``"relaxed"``."""
-    return "strict" if count_distinct_scopes(records_path) >= 2 else "relaxed"
-
-
-def _build_scope_config(raw: dict, records_path: Path) -> ScopeConfig:
-    """Parse ``[scope]`` TOML section; apply auto-detect when no explicit mode."""
-    explicit_mode = raw.get("mode")
-    if explicit_mode is not None:
-        explicit_mode = str(explicit_mode)
-        if explicit_mode not in VALID_SCOPE_MODES:
-            raise ConfigError(
-                f"scope.mode must be one of {sorted(VALID_SCOPE_MODES)} "
-                f"(got {explicit_mode!r})"
-            )
-        return ScopeConfig(mode=explicit_mode, _auto_detected=False)
-    detected = auto_detect_scope_mode(records_path)
-    return ScopeConfig(mode=detected, _auto_detected=True)
-
-
 def _build_config(
     data: dict,
     config_path: Path | None,
@@ -762,19 +441,19 @@ def _build_config(
     # (`<repo_root>/.daecore/index.db`) is critical for security: a global
     # default (the old shape) would let two repos with similar configs
     # silently share an index file and serve cross-repo content.
-    index_path_raw = os.environ.get("DAECORE_INDEX") or index_section.get("path")
+    index_path_raw = envconf.get('DAECORE_INDEX') or index_section.get("path")
     if index_path_raw is None:
         index_path = _default_index_path(repo_root)
     else:
         index_path = _expand(index_path_raw, repo_root)
 
     embedder_section = data.get("embedder") or {}
-    env_embed = os.environ.get("DAECORE_EMBED_MODEL")
+    env_embed = envconf.get('DAECORE_EMBED_MODEL')
     toml_embed = embedder_section.get("model")
     embedder_model = env_embed or toml_embed or DEFAULT_EMBED_MODEL
 
     reranker_section = data.get("reranker") or {}
-    env_rerank = os.environ.get("DAECORE_RERANKER")
+    env_rerank = envconf.get('DAECORE_RERANKER')
     toml_rerank = reranker_section.get("model")
     reranker_model = env_rerank or toml_rerank or DEFAULT_RERANKER_MODEL
 
@@ -876,11 +555,11 @@ def _build_config(
     # Decision 6 generated-memory is portable across workspaces, so the
     # default lives in the user-home rather than per-repo. Env-var override
     # exists for power users running multiple isolated Daecore instances.
-    memory_home_env = os.environ.get('DAECORE_MEMORY_HOME')
+    memory_home_env = envconf.get('DAECORE_MEMORY_HOME')
     memory_root = (
         Path(memory_home_env).expanduser()
         if memory_home_env
-        else Path.home() / '.daecore' / 'memory'
+        else home() / 'memory'
     )
 
     daemon_section = data.get("daemon") or {}
@@ -890,11 +569,11 @@ def _build_config(
     )
 
     # Scope default: env > toml > auto-detect from records file.
-    memory_home_env_scope = os.environ.get('DAECORE_MEMORY_HOME')
+    memory_home_env_scope = envconf.get('DAECORE_MEMORY_HOME')
     _records_path_for_scope = (
         Path(memory_home_env_scope).expanduser() / 'records.jsonl'
         if memory_home_env_scope
-        else Path.home() / '.daecore' / 'memory' / 'records.jsonl'
+        else home() / 'memory' / 'records.jsonl'
     )
     scope_cfg = _build_scope_config(data.get("scope") or {}, _records_path_for_scope)
 

@@ -1,0 +1,55 @@
+"""Mutable singleton state shared between server/__init__.py and server/lifecycle.py.
+
+Both modules import from here. Neither imports from the other, so there is no
+circular dependency. Every variable here is module-level; mutations go through
+``_singleton_lock`` (acquired by the caller — this file is intentionally stateless
+about locking to avoid introducing a threading dependency at the state level).
+"""
+from __future__ import annotations
+
+import threading
+
+from daecore.config import Config
+from daecore.searcher import SemanticSearcher
+
+# ---------------------------------------------------------------------------
+# Singleton state variables
+# ---------------------------------------------------------------------------
+
+_config: Config | None = None
+_model = None
+_searcher: SemanticSearcher | None = None
+_stale_check_done: bool = False
+
+# RLock: allows the same thread to reacquire (needed when _get_config is called
+# from within a block that already holds _singleton_lock).
+_singleton_lock: threading.RLock = threading.RLock()
+
+# WriteQueue singleton; initialised lazily by _get_write_queue().
+_write_queue = None
+
+# Serialises every index-write path. Held by _background_rebuild_and_swap for
+# the full build + swap window and by refresh_archive for its in-place build.
+# A refresh_archive call landing mid-background-rebuild would otherwise race
+# the file replace and clobber its update.
+# Lock ordering: always acquire _rebuild_lock before _singleton_lock.
+_rebuild_lock: threading.Lock = threading.Lock()
+
+# ---------------------------------------------------------------------------
+# Watcher state variables
+# ---------------------------------------------------------------------------
+
+# Debounce buffer: abs_path -> event kind. Protected by _pending_events_lock.
+# Watchdog handler writes, drain timer reads and clears.
+_pending_events: dict[str, str] = {}
+_pending_events_lock: threading.Lock = threading.Lock()
+
+# Live debounce timer; reassigned on every enqueue to extend the window.
+_debounce_timer: threading.Timer | None = None
+
+# watchdog.observers.Observer instance; None until watcher boots.
+_watcher_observer = None
+
+# True once the Observer has started successfully this process lifetime.
+_watcher_started: bool = False
+_watcher_started_lock: threading.Lock = threading.Lock()

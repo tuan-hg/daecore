@@ -1,0 +1,561 @@
+"""Singleton access, warmup, and background-rebuild for the MCP server process.
+
+This module is the deepest layer in the server decomposition. Watcher helpers,
+tool handlers, and search-path code all call the getters here. State lives in
+``daecore.server._state`` — a shared namespace that both this module and
+``daecore.server.__init__`` import from, avoiding any circular dependency.
+
+Locking order (always acquire in this sequence to avoid deadlock):
+    ``_state._rebuild_lock`` → ``_state._singleton_lock``
+"""
+from __future__ import annotations
+
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+
+from daecore import _profile_io, storage
+from daecore.config import Config, load_config
+from daecore.indexer import _index_is_stale, build_index, make_embedder, query_path_providers
+from daecore.memory.store import migrate_per_repo_memory_if_needed
+from daecore.searcher import SemanticSearcher
+from daecore.server import _state  # noqa: PLC0415 — submodule, no circular risk
+from daecore import envconf
+
+
+# ---------------------------------------------------------------------------
+# Cold-start profiling helpers
+#
+# DAECORE_PROFILE_WARMUP=1  enables per-stage stderr emission.
+# DAECORE_DISABLE_PROFILE_FILE=1  suppresses the durable file sink.
+# Silent by default; zero hot-path cost when off (single env lookup per call
+# site, dominated by anything else in warmup).
+# ---------------------------------------------------------------------------
+
+
+def _profile(stage: str, dt_ms: float) -> None:
+    """Emit one cold-start profile line.
+
+    Format: ``daecore profile: <stage> <dt:.1f>ms``. Greppable for
+    post-trace analysis. Stderr emission is gated on
+    ``DAECORE_PROFILE_WARMUP=1``; the line is also appended to
+    ``~/.daecore/profile.log`` unconditionally (``DAECORE_DISABLE_PROFILE_FILE=1``
+    to opt out) so traces survive ``/mcp`` reconnect, where env vars set
+    after Claude Code launch do not propagate to the respawned subprocess.
+    """
+    line = f"daecore profile: {stage} {dt_ms:.1f}ms"
+    _profile_io.profile_write(line)
+    if not envconf.get('DAECORE_PROFILE_WARMUP'):
+        return
+    print(line, file=sys.stderr)
+
+
+def _profile_state(**state: object) -> None:
+    """Emit a one-line state dump for trace context (first_build, stale, skip).
+
+    Same dual-sink shape as ``_profile``. State affects which warmup branch ran;
+    without it the per-stage numbers are ambiguous.
+    """
+    pairs = ' '.join(f'{k}={v}' for k, v in state.items())
+    line = f"daecore profile: state {pairs}"
+    _profile_io.profile_write(line)
+    if not envconf.get('DAECORE_PROFILE_WARMUP'):
+        return
+    print(line, file=sys.stderr)
+
+
+def _resolve_rerank_eager() -> tuple[str, bool]:
+    """Resolve ``DAECORE_RERANK_MODE`` and decide whether warmup eagerly loads
+    the reranker.
+
+    Returns ``(mode, eager)`` where ``mode`` is the lowercased env value
+    (empty string when unset) and ``eager`` is True only for the modes the
+    recall path actually consumes (``'replace'`` / ``'merge'`` per
+    ``searcher.py``). Default-off: paired bootstrap on n=309 shows rerank ==
+    hybrid at K>=10, and eager reranker load costs ~7 minutes cold on
+    Windows + DirectML while a concurrent recall's ``_embed`` blocks on
+    shared compute. Skipping the eager load lets the first reranked recall
+    lazy-load via ``searcher._init_reranker`` at point of use.
+    """
+    mode = envconf.get('DAECORE_RERANK_MODE').lower()
+    return mode, mode in ('replace', 'merge')
+
+
+def _profile_recall(stage: str, dt_ms: float | None = None) -> None:
+    """Per-call recall profile.
+
+    Distinct prefix (``daecore recall profile:``) so warmup and recall traces
+    grep apart cleanly. ``dt_ms=None`` is for marker stages without a duration
+    (e.g. cache hit/miss). Stderr emission is gated on
+    ``DAECORE_PROFILE_RECALL=1``; the line is also appended to
+    ``~/.daecore/profile.log`` unconditionally (``DAECORE_DISABLE_PROFILE_FILE=1``
+    to opt out) — the file sink captures recall-path hangs in the wild since
+    env vars set after Claude Code launch do not propagate through ``/mcp``
+    reconnect.
+    """
+    if dt_ms is None:
+        line = f"daecore recall profile: {stage}"
+    else:
+        line = f"daecore recall profile: {stage} {dt_ms:.1f}ms"
+    _profile_io.profile_write(line)
+    if not envconf.get('DAECORE_PROFILE_RECALL'):
+        return
+    print(line, file=sys.stderr)
+
+
+# ---------------------------------------------------------------------------
+# Singleton getters
+# ---------------------------------------------------------------------------
+
+
+def _get_config() -> Config:
+    with _state._singleton_lock:
+        if _state._config is None:
+            _state._config = load_config()
+        return _state._config
+
+
+def _get_write_queue():
+    """Lazy singleton WriteQueue for the remember handler.
+
+    Shares the MemoryStore that the ``remember`` handler would otherwise
+    construct per-call.  The drainer runs in the background and flushes
+    WAL entries to the durable JSONL store after ``write()`` returns.
+    """
+    with _state._singleton_lock:
+        if _state._write_queue is None:
+            from daecore.store.write_queue import WriteQueue
+            from daecore.memory import MemoryStore
+            cfg = _get_config()
+            ms = MemoryStore(cfg)
+            _state._write_queue = WriteQueue(memory_store=ms)
+        return _state._write_queue
+
+
+def _get_model():
+    with _state._singleton_lock:
+        if _state._model is None:
+            # The query-time embedder must use the same resolved
+            # (config-or-env) model as the indexer; otherwise queries
+            # vectorize with bge-base while the index was built with a
+            # LoRA (or vice-versa) and recall collapses.
+            cfg = _get_config()
+            _state._model = make_embedder(
+                providers=query_path_providers(),
+                model_id=cfg.embedder_model,
+            )
+        return _state._model
+
+
+def _get_searcher() -> SemanticSearcher:
+    """Singleton searcher; auto-build on first access if missing.
+
+    Stale check runs once per process (on first access). Subsequent calls
+    skip the check — use ``refresh_archive`` to force a refresh mid-session.
+
+    Lock ordering: ``_rebuild_lock`` then ``_singleton_lock``. The rebuild
+    lock guards every ``build_index`` call so warmup's first-build cannot
+    race a tool-triggered build on the same DB file. Re-check after
+    acquiring (double-checked locking) so the wait-then-skip path is
+    cheap when another thread already finished the build.
+    """
+    config = _get_config()
+    db_path = str(config.index_path)
+
+    # Build path: serialise concurrent writers via ``_rebuild_lock`` so two
+    # threads cannot both call ``build_index`` against the same DB file
+    # (warmup first-build vs tool-call first-build, or stale rebuild
+    # plus a parallel refresh). Acquire the rebuild lock OUTSIDE the
+    # singleton lock to match the ordering used by
+    # ``_background_rebuild_and_swap`` and ``refresh_archive``.
+    needs_build = (
+        not Path(db_path).exists()
+        or (not _state._stale_check_done and _index_is_stale(config))
+    )
+    if needs_build:
+        with _state._rebuild_lock:
+            # Re-check inside the lock — the warmup thread may have
+            # finished the build while waiting.
+            if not _state._stale_check_done and _index_is_stale(config):
+                print(
+                    "daecore: index stale, refreshing (cache makes this fast)...",
+                    file=sys.stderr,
+                )
+                build_index(config)
+            if not Path(db_path).exists():
+                build_index(config)
+            with _state._singleton_lock:
+                _state._stale_check_done = True
+
+    # First open attempt — under singleton lock so the singleton is published
+    # atomically. SchemaMismatchError is the only branch to recover from;
+    # everything else propagates unchanged.
+    schema_drift_msg: str | None = None
+    with _state._singleton_lock:
+        if _state._searcher is not None:
+            return _state._searcher
+        try:
+            _state._searcher = SemanticSearcher(
+                db_path,
+                embedder_model=config.embedder_model,
+                reranker_model=config.reranker_model,
+            )
+            return _state._searcher
+        except storage.SchemaMismatchError as e:
+            # Readers do not mutate the index; schema drift surfaces as this
+            # exception. Hoist the rebuild OUT of the singleton lock so
+            # ``_rebuild_lock`` can be acquired in the canonical order.
+            schema_drift_msg = str(e)
+            _state._searcher = None
+
+    # Schema-drift recovery path. Lock ordering preserved:
+    # ``_rebuild_lock`` first, then ``_singleton_lock`` for the re-open.
+    print(f"daecore: {schema_drift_msg} — rebuilding now.", file=sys.stderr)
+    with _state._rebuild_lock:
+        build_index(config)
+    with _state._singleton_lock:
+        if _state._searcher is None:
+            _state._searcher = SemanticSearcher(
+                db_path,
+                embedder_model=config.embedder_model,
+                reranker_model=config.reranker_model,
+            )
+        return _state._searcher
+
+
+def _embed(text: str):
+    return list(_get_model().embed([storage.EMBED_QUERY_PREFIX + text]))[0]
+
+
+# ---------------------------------------------------------------------------
+# Warmup and background rebuild
+# ---------------------------------------------------------------------------
+
+
+def _maybe_migrate_per_repo_memory(config) -> None:
+    """Trigger the one-shot per-repo to user-home memory migration.
+
+    Runs once per process start during warmup. Idempotent — the migration
+    helper renames the source directory after a successful merge, so a
+    second invocation finds nothing to migrate. Skipped silently when
+    ``config.memory_root`` is None (means tests or scripts that opted out
+    of the user-home portable store), or when ``DAECORE_DISABLE_MIGRATION=1``
+    is set (belt-and-suspenders escape hatch for tests that re-import
+    ``daecore.server`` and do not want migration to fire across runs).
+    """
+    if envconf.get('DAECORE_DISABLE_MIGRATION'):
+        return
+    home = getattr(config, 'memory_root', None)
+    if home is None:
+        return
+    repo_root = getattr(config, 'repo_root', None)
+    if repo_root is None:
+        return
+    repo_path = Path(repo_root).resolve()
+    home_path = Path(home).expanduser()
+    per_repo_memory = (repo_path / '.daecore' / 'memory').resolve()
+    if not per_repo_memory.is_dir():
+        return
+    if home_path.resolve() == per_repo_memory:
+        # Pathological: home dir IS the per-repo dir; do not self-migrate.
+        return
+    source_scope = _detect_scope(repo_path)
+    counters = migrate_per_repo_memory_if_needed(
+        repo_path, home_path, source_scope=source_scope,
+    )
+    if counters and counters['records_added'] + counters['records_collided'] > 0:
+        print(
+            f"daecore: migrated per-repo memory → {home_path} "
+            f"({counters['records_added']} added, "
+            f"{counters['records_collided']} collisions)",
+            file=sys.stderr,
+        )
+
+
+def _detect_scope(cwd: Path | None = None) -> str:
+    """Resolve the per-record ``scope`` for memory writes initiated by an MCP tool.
+
+    Preference order: ``.git/config`` origin URL of the server's working
+    directory, falling back to the absolute working-directory path when the
+    repo has no remote. The returned string is what ``MemoryRecord.scope``
+    carries on records this server creates; agents can override at the tool
+    entry point.
+    """
+    base = (cwd or Path.cwd()).resolve()
+    git_dir = base / '.git'
+    if git_dir.is_file():
+        try:
+            text = git_dir.read_text(encoding='utf-8', errors='ignore')
+            prefix = 'gitdir:'
+            if text.lower().startswith(prefix):
+                git_dir = (base / text[len(prefix):].strip()).resolve()
+        except OSError:
+            git_dir = base / '.git'
+    config_path = git_dir / 'config'
+    try:
+        import configparser
+        parser = configparser.ConfigParser()
+        parser.read(config_path, encoding='utf-8')
+        if parser.has_section('remote "origin"'):
+            url = parser.get('remote "origin"', 'url', fallback='').strip()
+            if url:
+                return url
+    except (OSError, configparser.Error):
+        pass
+    return str(base.resolve())
+
+
+def _warmup() -> None:
+    """Pre-load DB + embedder + reranker so first tool call is hot.
+
+    Strategy:
+      - First-build path (no existing index): synchronous build first —
+        there is no prior snapshot to serve queries from.
+      - Existing-index path: open the searcher against the existing (possibly
+        stale) index immediately, warm embedder + reranker ONNX in parallel
+        (independent loads). If stale, kick off a background rebuild that
+        writes to a temp file and atomic-swaps when complete; tool calls during
+        the rebuild are served from the existing snapshot, not blocked.
+
+      ``DAECORE_WARMUP_SKIP_REBUILD=1`` opt-out: stale index serves as-is
+      until explicit refresh.
+
+    ``_get_searcher`` always auto-rebuilds on ``SchemaMismatchError``
+    regardless of this setting — that is a correctness gate, not a
+    freshness preference.
+    """
+    t_total = time.perf_counter()
+
+    t = time.perf_counter()
+    config = _get_config()
+    _profile('config_load', (time.perf_counter() - t) * 1000)
+    # Per-repo memory migration runs once per process start. Idempotent;
+    # detects ``<repo_root>/.daecore/memory/`` and merges into the user-home
+    # memory store (config.memory_root). Unset DAECORE_MEMORY_HOME or a
+    # missing per-repo dir is a no-op. Failures here must not block
+    # warmup — log and proceed.
+    try:
+        t = time.perf_counter()
+        _maybe_migrate_per_repo_memory(config)
+        _profile('migration', (time.perf_counter() - t) * 1000)
+    except Exception as e:  # pragma: no cover — defensive
+        print(f"daecore: per-repo memory migration skipped: {e}",
+              file=sys.stderr)
+    skip = bool(envconf.get('DAECORE_WARMUP_SKIP_REBUILD'))
+    t = time.perf_counter()
+    is_first_build = not Path(config.index_path).exists()
+    _profile('index_path_check', (time.perf_counter() - t) * 1000)
+
+    if is_first_build:
+        # Serialise first-build through ``_rebuild_lock`` so a tool call
+        # arriving on the asyncio event loop cannot enter ``_get_searcher``
+        # → ``build_index`` against the same DB concurrently with this
+        # warmup write. ``_get_searcher`` takes the same lock on its own
+        # build path; the re-check after acquiring is the standard
+        # double-checked-locking idiom.
+        print("daecore: first-build (no existing index)...", file=sys.stderr)
+        t = time.perf_counter()
+        with _state._rebuild_lock:
+            if not Path(config.index_path).exists():
+                build_index(config)
+        _profile('first_build', (time.perf_counter() - t) * 1000)
+        is_stale = False
+    else:
+        t = time.perf_counter()
+        is_stale = _index_is_stale(config)
+        _profile('stale_check', (time.perf_counter() - t) * 1000)
+
+    _profile_state(first_build=is_first_build, stale=is_stale, skip=skip)
+
+    # Suppress the lazy stale-check inside ``_get_searcher`` — staleness is
+    # owned by this function from here on out.
+    with _state._singleton_lock:
+        _state._stale_check_done = True
+
+    t = time.perf_counter()
+    searcher = _get_searcher()
+    _profile('searcher_open', (time.perf_counter() - t) * 1000)
+
+    rerank_mode, rerank_eager = _resolve_rerank_eager()
+    _profile_state(
+        rerank_eager=rerank_eager, rerank_mode=rerank_mode or 'off',
+    )
+
+    # Parallel ONNX init: embedder warmup || reranker init (when eager).
+    # Independent loads, no shared state. Cuts warmup from sum-of-loads
+    # to max-of-loads when both run.
+    embed_err: list[BaseException] = []
+    rerank_err: list[BaseException] = []
+    embed_dt: list[float] = [0.0]
+    rerank_dt: list[float] = [0.0]
+
+    def _track_embed() -> None:
+        t0 = time.perf_counter()
+        try:
+            _embed("warmup")
+        except BaseException as e:  # noqa: BLE001 — surface, don't crash
+            embed_err.append(e)
+        embed_dt[0] = (time.perf_counter() - t0) * 1000
+
+    def _track_rerank() -> None:
+        t0 = time.perf_counter()
+        if not rerank_eager:
+            # Stage still emitted (with 0.0ms) so the trace shape stays
+            # stable for grep / dashboards; pair with the state line above
+            # to disambiguate skipped from instant.
+            rerank_dt[0] = (time.perf_counter() - t0) * 1000
+            return
+        try:
+            if searcher is not None:
+                searcher._init_reranker()
+        except BaseException as e:  # noqa: BLE001
+            rerank_err.append(e)
+        rerank_dt[0] = (time.perf_counter() - t0) * 1000
+
+    t_parallel = time.perf_counter()
+    t_embed = threading.Thread(target=_track_embed, name='daecore-embedder-warmup')
+    t_rerank = threading.Thread(target=_track_rerank, name='daecore-reranker-warmup')
+    t_embed.start()
+    t_rerank.start()
+    t_embed.join()
+    t_rerank.join()
+    _profile('embedder_warmup', embed_dt[0])
+    _profile('reranker_warmup', rerank_dt[0])
+    _profile('parallel_block', (time.perf_counter() - t_parallel) * 1000)
+
+    if embed_err:
+        # Embedder is on the critical path; lazy retry on first tool call.
+        print(f"daecore: embedder warmup failed ({embed_err[0]})", file=sys.stderr)
+    if rerank_err:
+        # Reranker is best-effort; the early-exit path skips it anyway.
+        print(f"daecore: reranker warmup failed ({rerank_err[0]})", file=sys.stderr)
+
+    # Background stale-rebuild + atomic swap. Existing snapshot serves
+    # tool calls until the swap window (~100ms). First-build skipped
+    # because no existing snapshot to swap against.
+    if is_stale and not is_first_build:
+        if skip:
+            print(
+                "daecore: WARNING — index is stale; serving as-is per "
+                "DAECORE_WARMUP_SKIP_REBUILD=1. Call `refresh_archive` "
+                "(MCP) or `daecore refresh` (CLI) when ready.",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                "daecore: index stale; rebuilding in background "
+                "(serving existing snapshot until swap)...",
+                file=sys.stderr,
+            )
+            t = time.perf_counter()
+            threading.Thread(
+                target=_background_rebuild_and_swap,
+                name='daecore-rebuild',
+                daemon=True,
+            ).start()
+            _profile('background_rebuild_dispatch', (time.perf_counter() - t) * 1000)
+
+    _profile('total', (time.perf_counter() - t_total) * 1000)
+
+
+def _background_rebuild_and_swap() -> None:
+    """Rebuild into a temp file, then atomic-swap into place.
+
+    Holds ``_state._singleton_lock`` only for the brief swap window; the
+    rebuild itself runs without blocking tool calls. The existing
+    ``_state._searcher`` serves queries from the on-disk snapshot until the
+    swap completes, at which point ``_state._searcher`` is closed + cleared
+    so the next ``_get_searcher`` reopens against the swapped-in index.
+    """
+    from daecore.indexer import build_index_into  # local import: avoid module-load cost
+
+    config = _get_config()
+    src_path = Path(config.index_path)
+    temp_path = src_path.with_suffix(src_path.suffix + '.rebuild')
+
+    # Hold the rebuild lock for build + swap so a concurrent refresh_archive
+    # cannot race the file replace (lock ordering: _rebuild_lock then
+    # _singleton_lock, identical in refresh_archive).
+    with _state._rebuild_lock:
+        if temp_path.exists():
+            # Orphan from a prior crashed rebuild; safe to remove.
+            try:
+                temp_path.unlink()
+            except OSError as e:
+                print(
+                    f"daecore: background rebuild aborted "
+                    f"(cannot clear orphan {temp_path}: {e})",
+                    file=sys.stderr,
+                )
+                return
+
+        t0 = time.perf_counter()
+        try:
+            result = build_index_into(config, str(temp_path))
+        except Exception as e:  # noqa: BLE001
+            print(
+                f"daecore: background rebuild failed ({e}); "
+                "existing index unchanged",
+                file=sys.stderr,
+            )
+            if temp_path.exists():
+                try:
+                    temp_path.unlink()
+                except OSError:
+                    pass
+            return
+
+        # Empty-swap guard. ``build_index_into`` skips ``build_index``'s
+        # EmptyRebuildError gate (caller manages atomicity), so re-apply
+        # that contract here: refuse to swap a 0-chunk index over a
+        # populated one. A typo'd source path or a missing-on-boot synced
+        # corpus dir during startup would otherwise wipe a working index
+        # silently. Override with ``DAECORE_ALLOW_EMPTY_REBUILD=1``.
+        from daecore.indexer import _existing_index_is_populated  # noqa: PLC0415
+        if (
+            result.get('chunk_count', 0) == 0
+            and _existing_index_is_populated(str(src_path))
+            and not envconf.get('DAECORE_ALLOW_EMPTY_REBUILD')
+        ):
+            print(
+                "daecore: background rebuild produced 0 chunks against a "
+                "populated index — refusing to swap. Likely cause: a typo "
+                "in ``[[sources]]``, a too-restrictive glob, or a moved "
+                "corpus directory. Run `daecore stats` to inspect the "
+                "current index. Set DAECORE_ALLOW_EMPTY_REBUILD=1 to force.",
+                file=sys.stderr,
+            )
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
+            return
+
+        # Swap window: close searcher (releases SQLite handle), atomic-
+        # replace, null the singleton. ``_get_searcher`` lazy-reopens.
+        with _state._singleton_lock:
+            if _state._searcher is not None:
+                _state._searcher.close()
+                _state._searcher = None
+            try:
+                os.replace(str(temp_path), str(src_path))
+            except OSError as e:
+                print(
+                    f"daecore: index swap failed ({e}); "
+                    "restart daecore-mcp to recover",
+                    file=sys.stderr,
+                )
+                if temp_path.exists():
+                    try:
+                        temp_path.unlink()
+                    except OSError:
+                        pass
+                return
+
+        dt = time.perf_counter() - t0
+        print(
+            f"daecore: background rebuild + swap complete in {dt:.1f}s",
+            file=sys.stderr,
+        )

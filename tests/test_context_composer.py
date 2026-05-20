@@ -9,15 +9,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from daecore.context_composer import (
-    capture_context_bundles_for_cases,
     compose_context_bundle,
-    evaluate_context_bundle_cases,
     render_context_bundle,
     retrieve_memory_context,
 )
+from daecore.eval.context import (
+    capture_context_bundles_for_cases,
+    evaluate_context_bundle_cases,
+)
 from daecore.memory import MemoryEventType, MemoryStore, MemoryTier
 from daecore.memory.search import MemorySearchHit
-from daecore.memory.evaluation import load_memory_golden_set
+from daecore.eval.memory import load_memory_golden_set
 
 
 def _config(root: Path):
@@ -305,11 +307,10 @@ class ContextComposerTests(unittest.TestCase):
     def test_new_default_budget_caps_each_channel_independently(self):
         """Pin the 10+10 budget contract on representative inputs.
 
-        ADR 2026-05-08 Decision 4: composer enforces a global cap of
-        max_corpus across all corpus sources and max_memory across the
-        memory channel. This test feeds 15 corpus + 12 memory items
-        and asserts the bundle clamps to 10+10 with canonical precedence
-        preserved — the regression guard for Phase 3 validation.
+        Composer enforces a global cap of max_corpus across all corpus
+        sources and max_memory across the memory channel. This test feeds
+        15 corpus + 12 memory items and asserts the bundle clamps to
+        10+10 with canonical precedence preserved.
         """
         corpus_results = [
             {
@@ -375,7 +376,7 @@ class ContextComposerTests(unittest.TestCase):
         Captures fresh bundles from the existing fixture inputs but with
         max_corpus=10 / max_memory=10, then runs the eval framework
         assertion (canonical_precedence_rate, forbidden_memory_hit_rate).
-        Phase 3 regression check: the new budget does not break canonical
+        Regression check: the new budget does not break canonical
         precedence on the existing context-composition golden set.
         """
         root = Path(__file__).resolve().parents[1]
@@ -402,8 +403,8 @@ class ContextComposerTests(unittest.TestCase):
         # The 4-fixture set includes 1 noise-suppression case where the
         # baseline bundle intentionally admits the noisy candidate to
         # exercise the metric — `passed` is False there by design.
-        # Phase 3 invariant: canonical_precedence_rate must stay 1.0
-        # for every conflict case under the new budget.
+        # Invariant: canonical_precedence_rate must stay 1.0 for every
+        # conflict case under the new budget.
         self.assertEqual(result["metrics"]["canonical_precedence_rate"], 1.0)
         self.assertEqual(result["metrics"]["canonical_expected_rate"], 1.0)
 
@@ -426,7 +427,7 @@ class ContextComposerTests(unittest.TestCase):
                     "chunk_id": "chunk-live",
                     "text": "Canonical docs say live context captures must be scored before tuning.",
                     "source": "rules",
-                    "source_path": "docs/daecore/eval.md",
+                    "source_path": "docs/rules/eval.md",
                     "score": 0.81,
                 }]
 

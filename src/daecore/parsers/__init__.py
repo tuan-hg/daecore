@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
+from daecore import envconf
 
 ChunkDict = dict[str, Any]
 Parser = Callable[[Path, str, dict[str, Any], Path], list[ChunkDict]]
@@ -85,7 +86,7 @@ def _ensure_within_repo(p: Path, repo_root: Path) -> Path:
     """
     import os as _os
     resolved = p.resolve()
-    if _os.environ.get('DAECORE_ALLOW_OUTSIDE_REPO') == '1':
+    if bool(envconf.get('DAECORE_ALLOW_OUTSIDE_REPO')):
         return resolved
     rr = repo_root.resolve()
     try:

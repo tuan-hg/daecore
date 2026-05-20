@@ -8,7 +8,7 @@ import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from daecore import query_log
+from daecore.observability import query_log
 
 
 class _IsolatedLog:

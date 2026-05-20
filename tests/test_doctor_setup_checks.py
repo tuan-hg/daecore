@@ -1,4 +1,4 @@
-"""Unit coverage for the 4 setup-layer doctor checks (Phase 2a step 3).
+"""Unit coverage for the 4 setup-layer doctor checks.
 
 Each check is read-only and returns `(name, status, message)`. The tests
 construct realistic on-disk + memory-store scenarios in `tmp_path` and
@@ -18,11 +18,11 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.cli import (  # noqa: E402
-    _doctor_check_setup_ledger_writer,
-    _doctor_check_setup_schema_version,
-    _doctor_check_setup_sentinel_orphans,
-    _doctor_check_setup_split_scope,
+from daecore.doctor.checks import (  # noqa: E402
+    _check_setup_ledger_writer as _doctor_check_setup_ledger_writer,
+    _check_setup_schema_version as _doctor_check_setup_schema_version,
+    _check_setup_sentinel_orphans as _doctor_check_setup_sentinel_orphans,
+    _check_setup_split_scope as _doctor_check_setup_split_scope,
 )
 from daecore.memory.schema import MEMORY_SCHEMA_VERSION  # noqa: E402
 
@@ -163,7 +163,9 @@ class LedgerWriterTests:
         assert 'no user-scope Stop hook installed' in msg
 
     def test_warn_when_hook_lacks_ledger_code(self, fake_home):
-        """The exact 2026-05-12 → 2026-05-14 silent-fail this check exists for."""
+        """A stop-hook that neither calls ``appendLedger`` nor mentions the
+        adoption-ledger path is the pre-ledger silent-fail case — surface
+        a WARN that points the operator at ``daecore setup --upgrade``."""
         stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
         stop_hook.parent.mkdir(parents=True)
         # Critically: this stub must contain NEITHER `appendLedger` nor
@@ -176,7 +178,7 @@ class LedgerWriterTests:
         )
         name, status, msg = _doctor_check_setup_ledger_writer()
         assert status == 'WARN'
-        assert 'pre-2026-05-12' in msg
+        assert 'lacks ledger-writing code' in msg
         assert 'daecore setup --upgrade' in msg
 
     def test_warn_when_hook_current_but_ledger_missing(self, fake_home):

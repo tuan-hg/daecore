@@ -1,0 +1,385 @@
+"""File-system event pipeline for live index updates.
+
+Watchdog monitors the source directories defined in daecore.toml. Each
+file-system event is normalised, debounced, and applied to the SQLite index
+via ``delta_update_for_file``. Events are emitted to a JSONL log for downstream
+consumers.
+
+Lifecycle: started after warmup by ``_start_file_watcher``. Daemon threads;
+die with the process. Auto-restart on crash is handled by ``_watcher_supervisor``,
+which polls the Observer's liveness and emits ``watcher_failed`` if it dies.
+
+State lives in ``daecore.server._state`` so this module and ``server/__init__.py``
+can both read and write it without a circular import.
+"""
+from __future__ import annotations
+
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+
+from daecore import server_cache
+from daecore.config import Config
+from daecore.observability import query_log
+from daecore.server import _state
+from daecore.server.lifecycle import _get_config, _get_searcher
+from daecore import envconf
+
+
+def _append_reindex_event(event: dict) -> None:
+    """Append one event line to reindex_events.jsonl. Best-effort.
+
+    Schema (v1):
+        {
+          "ts": "<ISO8601 UTC>",
+          "kind": "created" | "modified" | "deleted" | "no_match"
+                | "no_chunks" | "watcher_failed",
+          "source_path": "<repo-relative posix>" (omitted on watcher_failed),
+          "inserted": <int>, "deleted": <int>, "unchanged": <int>,
+          "chunk_count": <int>,
+          "duration_ms": <int> (apply latency; omitted on watcher_failed),
+          "error": "<msg>" (only on watcher_failed)
+        }
+    """
+    import json as _json
+    from datetime import UTC as _UTC
+    from datetime import datetime as _dt
+    from daecore.observability.rotate import append_with_rotation as _rotate_append
+    try:
+        path = query_log.reindex_log_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        full = {'ts': _dt.now(_UTC).strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3] + 'Z', **event}
+        line = _json.dumps(full, ensure_ascii=False, separators=(',', ':')) + '\n'
+        _rotate_append(path, line)
+    except OSError as e:
+        print(
+            f"daecore reindex_log: append failed "
+            f"({type(e).__name__}: {e})",
+            file=sys.stderr,
+        )
+
+
+def _is_excluded_by_globs(rel_posix_path: str, exclude_globs: tuple[str, ...]) -> bool:
+    """Match ``rel_posix_path`` against POSIX-style globs (per source.exclude_globs)."""
+    import fnmatch as _fnmatch
+    return any(_fnmatch.fnmatchcase(rel_posix_path, g) for g in exclude_globs)
+
+
+def _apply_delta_event(abs_path: Path) -> None:
+    """Worker entry: normalize, delta, log, invalidate caches.
+
+    Runs on the debounce-drain thread. Acquires ``_rebuild_lock`` so
+    background-rebuild + swap cannot interleave with the per-file write.
+    """
+    from daecore.indexer import delta_update_for_file
+    config = _get_config()
+    t0 = time.perf_counter()
+    if envconf.get('DAECORE_LIVE_REINDEX_DEBUG'):
+        print(f"  APPLY: {abs_path}", file=sys.stderr)
+
+    # Pre-filter: source path must not be in any matching source's
+    # ``exclude_globs``. Watchdog can fire events for paths that normalise
+    # into a source dir but are explicitly excluded (drafts/, build artifacts).
+    try:
+        rel_posix = str(Path(abs_path).resolve().relative_to(config.repo_root.resolve()).as_posix())
+    except ValueError:
+        return  # outside repo
+    for source in config.sources:
+        if _is_excluded_by_globs(rel_posix, source.exclude_globs):
+            return
+
+    try:
+        with _state._rebuild_lock:
+            result = delta_update_for_file(config, abs_path)
+    except Exception as e:  # noqa: BLE001 — never crash the watcher
+        print(
+            f"daecore live-reindex: delta failed for {abs_path} ({e})",
+            file=sys.stderr,
+        )
+        _append_reindex_event({
+            'kind': 'error', 'source_path': rel_posix,
+            'inserted': 0, 'deleted': 0, 'unchanged': 0, 'chunk_count': 0,
+            'error': str(e),
+        })
+        return
+    if envconf.get('DAECORE_LIVE_REINDEX_DEBUG'):
+        print(f"  RESULT: {result}", file=sys.stderr)
+
+    duration_ms = int((time.perf_counter() - t0) * 1000)
+
+    # Cache invalidation on any insert or delete.
+    #
+    # The MCP result cache entries point at chunks that may have been replaced
+    # or removed — clear it. Bump the server_cache mtime watermark so the
+    # next mtime probe doesn't immediately re-clear what was just stored.
+    #
+    # The live SemanticSearcher._vocab_cache was materialised against the old
+    # chunk set. After an insert with new terms, _query_definitely_misses
+    # would report stale vocabulary. invalidate_caches() drops the per-instance
+    # vocab without touching the SQLite handle.
+    if result['inserted'] or result['deleted']:
+        # Lazy import to avoid circular dependency and to preserve monkeypatch
+        # interception: callers patch _cache_clear on server.__init__, which
+        # delegates here. Importing at call-time means the patch is visible.
+        from daecore.server import _cache_clear  # noqa: PLC0415
+        with _state._singleton_lock:
+            _cache_clear()
+            try:
+                server_cache.set_index_mtime(
+                    os.path.getmtime(str(config.index_path))
+                )
+            except OSError:
+                server_cache.set_index_mtime(float('inf'))
+            if _state._searcher is not None:
+                _state._searcher.invalidate_caches()
+
+    _append_reindex_event({
+        'kind': result['action'],
+        'source_path': result['source_path'],
+        'inserted': result['inserted'],
+        'deleted': result['deleted'],
+        'unchanged': result['unchanged'],
+        'chunk_count': result['chunk_count'],
+        'inserted_ids': result.get('inserted_ids', []),
+        'deleted_ids': result.get('deleted_ids', []),
+        'duration_ms': duration_ms,
+    })
+
+
+def _drain_pending_events() -> None:
+    """Drain the debounce buffer and apply each pending event."""
+    with _state._pending_events_lock:
+        snapshot = dict(_state._pending_events)
+        _state._pending_events.clear()
+    for abs_path_str in snapshot:
+        _apply_delta_event(Path(abs_path_str))
+
+
+def _enqueue_event(abs_path: str) -> None:
+    """Add ``abs_path`` to the debounce buffer; (re)schedule the drain timer."""
+    config = _get_config()
+    debounce_s = max(0.05, config.live_reindex.debounce_ms / 1000)
+    with _state._pending_events_lock:
+        _state._pending_events[abs_path] = 'event'
+        if _state._debounce_timer is not None:
+            _state._debounce_timer.cancel()
+        _state._debounce_timer = threading.Timer(debounce_s, _drain_pending_events)
+        _state._debounce_timer.daemon = True
+        _state._debounce_timer.start()
+
+
+def _make_watcher_handler():
+    """Build a watchdog handler that filters and enqueues markdown events.
+
+    Filter chain: directory events are skipped; non-.md extensions are
+    skipped; paths not matched by any [[sources]] block are skipped.
+    """
+    from watchdog.events import FileSystemEventHandler
+
+    class _Handler(FileSystemEventHandler):
+        def _accept(self, path: str) -> bool:
+            if not path.lower().endswith('.md'):
+                return False
+            # Match check: only enqueue if a [[sources]] block covers the file.
+            # Cheap (O(sources)); avoids burning the worker thread on noise.
+            try:
+                from daecore.indexer import _matching_source
+                return _matching_source(_get_config(), Path(path)) is not None
+            except Exception:  # noqa: BLE001
+                return False
+
+        def _handle(self, src_path: str) -> None:
+            if not self._accept(src_path):
+                return
+            _enqueue_event(src_path)
+
+        def on_created(self, event):
+            if not event.is_directory:
+                self._handle(event.src_path)
+
+        def on_modified(self, event):
+            if not event.is_directory:
+                self._handle(event.src_path)
+
+        def on_deleted(self, event):
+            if event.is_directory:
+                return
+            # File-deletion accepts even non-matching paths (ext check only) —
+            # the path may have been a source file before the delete fired.
+            if event.src_path.lower().endswith('.md'):
+                _enqueue_event(event.src_path)
+
+        def on_moved(self, event):
+            if event.is_directory:
+                return
+            # Treat as DELETE(old) + CREATE(new). Net result: chunks for old
+            # path go away; new path gets indexed if it matches.
+            if event.src_path.lower().endswith('.md'):
+                _enqueue_event(event.src_path)
+            if event.dest_path.lower().endswith('.md'):
+                self._handle(event.dest_path)
+
+    return _Handler()
+
+
+def _resolve_watch_specs(config: Config) -> list[tuple[Path, bool]]:
+    """Map [[sources]] config into (abs_dir, recursive) watch targets.
+
+    Heuristic:
+      - ``path`` pointing at a file: watch its parent, non-recursive.
+      - ``path`` pointing at a dir: watch it with the source's ``recursive``.
+      - ``path_glob``: take the literal prefix before the first wildcard
+        char as the watch base; recursive if the glob contains ``**``.
+
+    Duplicates are folded; recursive wins over non-recursive for the
+    same directory.
+    """
+    specs: list[tuple[Path, bool]] = []
+    for source in config.sources:
+        if source.path:
+            p = (config.repo_root / source.path).resolve()
+            if p.is_file():
+                specs.append((p.parent, False))
+            elif p.is_dir():
+                specs.append((p, bool(source.recursive)))
+        if source.path_glob:
+            wild = next(
+                (i for i, ch in enumerate(source.path_glob) if ch in '*?['),
+                len(source.path_glob),
+            )
+            prefix = source.path_glob[:wild].rstrip('/')
+            base = (
+                (config.repo_root / prefix).resolve()
+                if prefix else config.repo_root.resolve()
+            )
+            recursive = '**' in source.path_glob or bool(source.recursive)
+            specs.append((base, recursive))
+    by_dir: dict[Path, bool] = {}
+    for d, r in specs:
+        by_dir[d] = by_dir.get(d, False) or r
+    return [(d, r) for d, r in by_dir.items() if d.exists()]
+
+
+def _start_file_watcher() -> None:
+    """Boot the watchdog Observer. Idempotent.
+
+    Skips silently if ``[live_reindex].enabled = false``, if ``watchdog``
+    isn't installed, or if no source dirs exist on disk yet.
+    """
+    with _state._watcher_started_lock:
+        if _state._watcher_started:
+            return
+        config = _get_config()
+        if not config.live_reindex.enabled:
+            return
+        try:
+            from watchdog.observers import Observer
+        except ImportError:
+            print(
+                "daecore: live reindex requested but `watchdog` not installed. "
+                "Install the [live] extra: `pip install daecore[live]`. "
+                "Falling back to manual `refresh_archive` until then.",
+                file=sys.stderr,
+            )
+            return
+
+        specs = _resolve_watch_specs(config)
+        if not specs:
+            print(
+                "daecore: live reindex enabled but no source dirs resolved; "
+                "skipping watcher.",
+                file=sys.stderr,
+            )
+            return
+
+        observer = Observer()
+        handler = _make_watcher_handler()
+        for path, recursive in specs:
+            try:
+                observer.schedule(handler, str(path), recursive=recursive)
+            except OSError as e:
+                print(
+                    f"daecore live-reindex: cannot watch {path} ({e}); skipping",
+                    file=sys.stderr,
+                )
+        try:
+            observer.start()
+        except RuntimeError as e:
+            print(
+                f"daecore live-reindex: Observer.start failed ({e}); "
+                "live updates disabled this session",
+                file=sys.stderr,
+            )
+            _append_reindex_event({
+                'kind': 'watcher_failed',
+                'inserted': 0, 'deleted': 0, 'unchanged': 0, 'chunk_count': 0,
+                'error': str(e),
+            })
+            return
+
+        _state._watcher_observer = observer
+        _state._watcher_started = True
+        watch_summary = ', '.join(
+            f"{p.name}{' (recursive)' if r else ''}" for p, r in specs
+        )
+        print(
+            f"daecore: live reindex active (debounce={config.live_reindex.debounce_ms}ms, "
+            f"watching: {watch_summary})",
+            file=sys.stderr,
+        )
+
+        # Synthetic mtime sweep: replay any source-file edits made between
+        # warmup completion and Observer.start() as if watchdog had reported
+        # them. Without this, an edit landing in that ~ms window is silently
+        # lost (the file system event fired before the handler was registered).
+        # Enqueue -> debounce -> delta apply, exactly like a live event.
+        try:
+            from daecore.indexer import files_modified_since_indexed
+            stale_files = files_modified_since_indexed(config)
+            if stale_files:
+                print(
+                    f"daecore: replaying {len(stale_files)} edit(s) made between "
+                    "warmup and watcher start",
+                    file=sys.stderr,
+                )
+                for p in stale_files:
+                    _enqueue_event(str(p))
+        except Exception as e:  # noqa: BLE001
+            print(f"daecore: synthetic mtime sweep skipped ({e})", file=sys.stderr)
+
+        # Supervisor: detect Observer thread death and surface it. Daemon
+        # thread polls is_alive() at a low cadence; on death, emits a
+        # ``watcher_failed`` event (Cortex shows "live updates paused")
+        # and clears state so a reload could restart the watcher.
+        threading.Thread(
+            target=_watcher_supervisor,
+            args=(observer,),
+            name='daecore-watcher-supervisor',
+            daemon=True,
+        ).start()
+
+
+def _watcher_supervisor(observer) -> None:
+    """Detect watchdog Observer death and surface via SSE-bound event log."""
+    while True:
+        try:
+            if not observer.is_alive():
+                break
+        except Exception:  # noqa: BLE001
+            break
+        time.sleep(5.0)
+    print(
+        "daecore: live reindex watcher died; live updates paused. "
+        "Restart daecore-mcp to resume.",
+        file=sys.stderr,
+    )
+    _append_reindex_event({
+        'kind': 'watcher_failed',
+        'inserted': 0, 'deleted': 0, 'unchanged': 0, 'chunk_count': 0,
+        'error': 'observer thread terminated',
+    })
+    with _state._watcher_started_lock:
+        _state._watcher_started = False
+        _state._watcher_observer = None

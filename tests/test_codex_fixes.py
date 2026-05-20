@@ -134,7 +134,7 @@ class PerSourceMemTableLeakTests:
         Memory records carry their own authority and would otherwise appear
         under recall_<source> as if they came from that corpus.
         """
-        src = (ROOT / 'src' / 'daecore' / 'server.py').read_text(encoding='utf-8')
+        src = (ROOT / 'src' / 'daecore' / 'server' / 'search.py').read_text(encoding='utf-8')
         start = src.find('def _search_source(')
         assert start >= 0
         end = src.find('def _search_corpus(', start)

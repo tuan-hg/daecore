@@ -60,11 +60,64 @@ def test_claude_mcp_command_is_launcher_script_not_console_script():
     # args[0] must be the launcher script path
     assert len(args) >= 1, "args must contain the launcher script path"
     launcher = args[0]
-    assert "daecore_mcp_launcher" in launcher, (
-        f"args[0] must reference daecore_mcp_launcher.py (got {launcher!r})"
+    assert "mcp_launcher" in launcher, (
+        f"args[0] must reference mcp_launcher.py (got {launcher!r})"
     )
     assert Path(launcher.replace("/", "\\") if sys.platform == "win32" else launcher).is_absolute(), (
         f"launcher path in args must be absolute (got {launcher!r})"
     )
     assert env["DAECORE_CONFIG"] == str(config_path).replace("\\", "/")
     assert env["DAECORE_DAEMON_PORT"] == "7424"
+    assert env["DAECORE_SPAWN_TIMEOUT"] == "60", (
+        "DAECORE_SPAWN_TIMEOUT must be present in the rendered mcp.json env block "
+        "so users inherit the 60s default rather than hitting the 15s registry "
+        "default that predates this fix"
+    )
+
+
+# === Render-helper coverage (LFC-009 backfill) ===
+
+
+@pytest.mark.parametrize(
+    'template,expected_fragment',
+    [
+        ('version: {{daecore_version}}', 'version: 0.0.0-test'),
+        ('host: {{daemon_bind_host}}', 'host: 127.0.0.1'),
+        ('port: {{daemon_port}}', 'port: 7424'),
+    ],
+)
+def test_render_substitutes_known_keys(template, expected_fragment):
+    params = build_render_params(daecore_version='0.0.0-test')
+    rendered = render(template, params)
+    assert expected_fragment in rendered
+
+
+def test_render_leaves_unknown_placeholders_intact():
+    params = build_render_params(daecore_version='0.0.0-test')
+    rendered = render('value: {{not_a_real_key}}', params)
+    # Unknown placeholders must round-trip verbatim so a typo doesn't
+    # silently drop content; downstream verify/install layers can catch
+    # the literal placeholder text.
+    assert rendered == 'value: {{not_a_real_key}}'
+
+
+def test_render_leaves_host_time_dollar_references_intact():
+    params = build_render_params(daecore_version='0.0.0-test')
+    # ${VAR} is host-time substitution territory (e.g. shell expansion
+    # by Claude Code's hook chain); render() must not touch these.
+    rendered = render('cmd: ${CLAUDE_PROJECT_DIR}/.claude/hooks/x.js', params)
+    assert rendered == 'cmd: ${CLAUDE_PROJECT_DIR}/.claude/hooks/x.js'
+
+
+def test_render_normalises_backslash_paths_in_substituted_values():
+    # config_path may arrive with Windows backslashes; the rendered
+    # output (JSON / TOML target) must use forward slashes regardless
+    # so the file parses on every host.
+    config_path = Path(r'C:\Users\op\daecore.toml')
+    params = build_render_params(
+        daecore_version='0.0.0-test',
+        config_path=str(config_path),
+    )
+    rendered = render('cfg: {{config_path}}', params)
+    assert '\\' not in rendered
+    assert 'C:/Users/op/daecore.toml' in rendered

@@ -50,9 +50,13 @@ import sys
 from pathlib import Path
 
 import sqlite_vec
+from daecore import envconf
 
 DEFAULT_EMBED_MODEL = 'BAAI/bge-base-en-v1.5'
-EMBED_MODEL = _os.environ.get('DAECORE_EMBED_MODEL', DEFAULT_EMBED_MODEL)
+# Env override > package default. envconf returns None for unset env so the
+# env-overrides-toml chain in :func:`config.loader._build_config` works; the
+# module-level constant here needs a concrete fallback for ``infer_embed_dim``.
+EMBED_MODEL = envconf.get('DAECORE_EMBED_MODEL') or DEFAULT_EMBED_MODEL
 
 
 # Both the LoRA and the fastembed default are bge-base (768d). bge-large
@@ -99,7 +103,7 @@ EMBED_QUERY_PREFIX = ''  # bge-base/large v1.5 are both prefix-free
 # through `LoraOnnxReranker`; everything else through
 # `fastembed.TextCrossEncoder`.
 DEFAULT_RERANKER_MODEL = 'jinaai/jina-reranker-v1-turbo-en'
-RERANKER_MODEL = _os.environ.get('DAECORE_RERANKER', DEFAULT_RERANKER_MODEL)
+RERANKER_MODEL = envconf.get('DAECORE_RERANKER') or DEFAULT_RERANKER_MODEL
 
 # Vetted-by-default model id allow-list. Anything outside this list
 # requires `DAECORE_ALLOW_ARBITRARY_MODELS=1`. A typo'd or typo-squatted
@@ -133,7 +137,7 @@ def _check_model_allowed(model_id: str, allowed: frozenset, kind: str) -> None:
     Bypassed entirely when `DAECORE_ALLOW_ARBITRARY_MODELS=1`. Local
     `daecore/*` ids are always allowed (they don't hit a remote registry).
     """
-    if _os.environ.get('DAECORE_ALLOW_ARBITRARY_MODELS') == '1':
+    if bool(envconf.get('DAECORE_ALLOW_ARBITRARY_MODELS')):
         return
     if model_id.startswith('daecore/'):
         return
@@ -149,7 +153,8 @@ def _check_model_allowed(model_id: str, allowed: frozenset, kind: str) -> None:
 # Schema version. Bump when table layout changes. Recorded under
 # `daecore_meta.schema_version` on every `init_schema()` call so an old
 # index file can be detected and rebuilt rather than read at the wrong
-# shape.
+# shape. See docs/schema-versioning.md for how this coordinates with
+# MEMORY_SCHEMA_VERSION and the migrations runner.
 SCHEMA_VERSION = 8  # v8: rolled back v6/v7 experimental columns (breadcrumb, bm25_extra); chunks_fts is unconditionally (content, section_path)
 
 # Backward-compat alias for `searcher._load()` which still passes this name
@@ -195,6 +200,9 @@ def open_db(db_path: str | Path) -> sqlite3.Connection:
     # set every open. Together these cut fsync stalls without sacrificing
     # crash-consistency: WAL+NORMAL guarantees durability after the next
     # checkpoint even if the process is killed mid-write.
+    # SQLite WAL — distinct from the application-level write buffer in
+    # daecore/store/. See store/RESPONSIBILITY.md for the two-layer
+    # distinction.
     conn.execute('PRAGMA journal_mode=WAL')
     conn.execute('PRAGMA synchronous=NORMAL')
     conn.execute('PRAGMA wal_autocheckpoint=1000')
@@ -341,7 +349,7 @@ def verify_schema(
         if (
             stored_model is not None
             and stored_model != embedder_model
-            and _os.environ.get('DAECORE_ALLOW_EMBEDDER_MISMATCH') != '1'
+            and not envconf.get('DAECORE_ALLOW_EMBEDDER_MISMATCH')
         ):
             raise EmbedderMismatchError(
                 f'Index was built with embedder_model={stored_model!r} but the '
@@ -556,6 +564,27 @@ def insert_chunk(
 
 def get_chunk_count(conn: sqlite3.Connection) -> int:
     return _count_rows(conn, 'chunks')
+
+
+def get_chunk_counts_by_source(conn: sqlite3.Connection) -> dict[str, int]:
+    """Return ``{source_name: chunk_count}`` for every source in the index.
+
+    Consolidates the inline ``SELECT source, COUNT(*) FROM chunks
+    GROUP BY source`` pattern that appeared across CLI ``stats``,
+    doctor source-quality, server inventory, and the UI server. Callers
+    sort the result themselves; this helper does not impose an order.
+    """
+    rows = conn.execute(
+        'SELECT source, COUNT(*) AS n FROM chunks GROUP BY source'
+    ).fetchall()
+    out: dict[str, int] = {}
+    for row in rows:
+        # Tolerate both Row and tuple result shapes — some callers wrap
+        # connections with row_factory, others do not.
+        name = row[0] if not hasattr(row, 'keys') else row['source']
+        count = row[1] if not hasattr(row, 'keys') else row['n']
+        out[str(name)] = int(count)
+    return out
 
 
 def insert_references(

@@ -17,6 +17,12 @@ max_length=N, return_tensors='np')` when padding/truncation are read
 from the bundle's `tokenizer.json` metadata. RoBERTa-style bundles
 (jina-reranker family) correctly omit `token_type_ids`.
 """
+# Status: DORMANT — no active LoRA reranker bundles ship by default.
+# Wiring is retained for opt-in via ``DAECORE_RERANKER=daecore/<name>``;
+# the default install routes through fastembed
+# (``jinaai/jina-reranker-v1-turbo-en``). The ``AdaptiveReranker`` GPU↔CPU
+# routing path is also dead on the default fastembed path; it only fires
+# when a LoRA reranker bundle is opted in.
 from __future__ import annotations
 
 # Default location of the exported reranker ONNX bundle. Same resolution
@@ -29,6 +35,8 @@ import time as _time
 from pathlib import Path
 
 from daecore import _profile_io
+from daecore.paths import home
+from daecore import envconf
 
 
 def _emit_init(stage: str, dt_ms: float | None = None) -> None:
@@ -44,17 +52,17 @@ def _emit_init(stage: str, dt_ms: float | None = None) -> None:
     else:
         line = f"daecore profile: rerank_init.{stage} {dt_ms:.1f}ms"
     _profile_io.profile_write(line)
-    if _os.environ.get('DAECORE_PROFILE_WARMUP') == '1':
+    if bool(envconf.get('DAECORE_PROFILE_WARMUP')):
         print(line, file=_sys.stderr)
 
 def _resolve_default_onnx_dir() -> Path:
     """Reranker bundle dir resolution. Mirrors `lora_embedder._resolve_default_onnx_dir`:
     env var → `~/.daecore/models/bge-reranker-lora/` runtime dir → source-tree default.
     """
-    explicit = _os.environ.get("DAECORE_LORA_RERANKER_DIR")
+    explicit = envconf.get('DAECORE_LORA_RERANKER_DIR')
     if explicit:
         return Path(explicit)
-    runtime = Path.home() / ".daecore" / "models" / "bge-reranker-lora"
+    runtime = home() / "models" / "bge-reranker-lora"
     if runtime.is_dir():
         return runtime
     return Path(__file__).resolve().parents[2] / "models" / "bge-reranker-lora"
@@ -174,9 +182,9 @@ class AdaptiveReranker:
       DAECORE_RERANK_STICKY_CPU_SECONDS  int (default 60)
       DAECORE_RERANK_DECISION_CACHE_SEC  int (default 10)
     """
-    GPU_BUSY_THRESHOLD_PCT = int(_os.environ.get("DAECORE_RERANK_GPU_THRESHOLD", "85"))
-    STICKY_CPU_SECONDS = int(_os.environ.get("DAECORE_RERANK_STICKY_CPU_SECONDS", "60"))
-    DECISION_CACHE_SECONDS = int(_os.environ.get("DAECORE_RERANK_DECISION_CACHE_SEC", "10"))
+    GPU_BUSY_THRESHOLD_PCT = int(envconf.get('DAECORE_RERANK_GPU_THRESHOLD'))
+    STICKY_CPU_SECONDS = int(envconf.get('DAECORE_RERANK_STICKY_CPU_SECONDS'))
+    DECISION_CACHE_SECONDS = int(envconf.get('DAECORE_RERANK_DECISION_CACHE_SEC'))
 
     def __init__(self, factory, providers_gpu, providers_cpu):
         """`factory(providers)` returns a reranker matching the fastembed-shaped
@@ -282,11 +290,11 @@ def make_reranker(providers=None, model_id: str | None = None):
     `DAECORE_LORA_RERANKER_DIR` overrides bundle resolution wholesale
     (for putting bundles outside the repo).
 
-    Phase 8b instrumentation: per-stage `_emit_init` calls capture where
-    the cold-start cost lives — module imports vs. provider check vs.
-    factory construction (the opaque part: `TextCrossEncoder` constructor
-    or `LoraOnnxReranker` init). The fastembed path's `factory_call`
-    stage is the one to watch on cold disk.
+    Cold-start instrumentation: per-stage `_emit_init` calls capture
+    where the cost lives — module imports vs. provider check vs. factory
+    construction (the opaque part: `TextCrossEncoder` constructor or
+    `LoraOnnxReranker` init). The fastembed path's `factory_call` stage
+    is the one to watch on cold disk.
     """
     t_total = _time.perf_counter()
     _emit_init('entry')
@@ -297,7 +305,7 @@ def make_reranker(providers=None, model_id: str | None = None):
     _emit_init('provider_check', (_time.perf_counter() - t) * 1000)
     branch = 'lora' if effective.startswith("daecore/") else 'fastembed'
     if effective.startswith("daecore/"):
-        env_dir = _os.environ.get("DAECORE_LORA_RERANKER_DIR")
+        env_dir = envconf.get('DAECORE_LORA_RERANKER_DIR')
         if env_dir:
             onnx_dir: Path | str = env_dir
         else:

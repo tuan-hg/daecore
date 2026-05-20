@@ -1,0 +1,64 @@
+"""daecore.config — public surface re-exported from sub-modules.
+
+Importers using ``from daecore.config import X`` or ``from daecore import config``
+continue to work unchanged after the split into schema / loader / scope.
+"""
+from daecore.config.schema import (
+    CONFIG_SCHEMA_VERSION,
+    DEFAULT_EMBED_MODEL,
+    DEFAULT_FUSION_ALPHA,
+    DEFAULT_FUSION_MODE,
+    DEFAULT_RERANKER_MODEL,
+    DEFAULT_RRF_K,
+    VALID_FUSION_MODES,
+    VALID_GRAPH_REF_TYPES,
+    VALID_SCOPE_MODES,
+    Config,
+    ConfigError,
+    DaemonConfig,
+    FusionConfig,
+    GraphConfig,
+    GraphPattern,
+    InduceClassifierConfig,
+    InduceConfig,
+    LiveReindexConfig,
+    ScopeConfig,
+    SourceConfig,
+)
+from daecore.config.loader import load_config, _companion_paths_probe
+from daecore.config.scope import (
+    _build_scope_config,
+    auto_detect_scope_mode,
+    count_distinct_scopes,
+)
+
+__all__ = [
+    # schema
+    "CONFIG_SCHEMA_VERSION",
+    "DEFAULT_EMBED_MODEL",
+    "DEFAULT_FUSION_ALPHA",
+    "DEFAULT_FUSION_MODE",
+    "DEFAULT_RERANKER_MODEL",
+    "DEFAULT_RRF_K",
+    "VALID_FUSION_MODES",
+    "VALID_GRAPH_REF_TYPES",
+    "VALID_SCOPE_MODES",
+    "Config",
+    "ConfigError",
+    "DaemonConfig",
+    "FusionConfig",
+    "GraphConfig",
+    "GraphPattern",
+    "InduceClassifierConfig",
+    "InduceConfig",
+    "LiveReindexConfig",
+    "ScopeConfig",
+    "SourceConfig",
+    # loader
+    "load_config",
+    "_companion_paths_probe",
+    # scope
+    "_build_scope_config",
+    "auto_detect_scope_mode",
+    "count_distinct_scopes",
+]

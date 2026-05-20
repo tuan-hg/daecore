@@ -38,6 +38,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 import re
 import textwrap
 from dataclasses import dataclass, field
@@ -95,13 +96,31 @@ class ScanResult:
 # ---------------------------------------------------------------------------
 
 
+# Hard cap on the per-call scan budget. Above this, the input is flagged
+# unconditionally without running the regex set — protects against
+# pathological inputs that could trigger catastrophic backtracking
+# (ReDoS) on the canonical injection patterns. 64 KiB comfortably
+# exceeds real-world chunk lengths; legitimate content over this size
+# is more likely to be a paste-of-an-attack than a real document.
+MAX_SCAN_CHARS = 64 * 1024
+
+
 def scan_content(content: str) -> ScanResult:
     """Check *content* against all canonical injection patterns.
 
     Returns a :class:`ScanResult` with ``flagged=True`` when any pattern
     matches.  Case-insensitive matching per canon § 4 mandate.
+
+    Inputs larger than :data:`MAX_SCAN_CHARS` are flagged immediately
+    with ``content_too_large`` and skip the regex pass entirely.
     """
     content_hash = hashlib.sha256(content.encode("utf-8", errors="replace")).hexdigest()[:32]
+    if len(content) > MAX_SCAN_CHARS:
+        return ScanResult(
+            flagged=True,
+            matched_patterns=['content_too_large'],
+            content_hash=content_hash,
+        )
     matched: list[str] = []
     for pat in INJECTION_PATTERNS:
         if pat.search(content):
@@ -119,41 +138,62 @@ def scan_content(content: str) -> ScanResult:
 
 
 def _quarantine_dir() -> Path:
-    home = Path(os.environ.get("DAECORE_HOME", Path.home() / ".daecore"))
-    return home / "quarantine"
+    from daecore.paths import home
+    return home() / "quarantine"
 
 
 def _tombstone_path() -> Path:
     return _quarantine_dir() / "tombstones.jsonl"
 
 
+_TOMBSTONES_LOAD_PARTIAL: bool = False
+
+
+def tombstones_load_partial() -> bool:
+    """True when the last load skipped any unparseable line."""
+    return _TOMBSTONES_LOAD_PARTIAL
+
+
 def _load_tombstones() -> list[dict]:
+    global _TOMBSTONES_LOAD_PARTIAL
+    _TOMBSTONES_LOAD_PARTIAL = False
     tp = _tombstone_path()
     if not tp.exists():
         return []
     records: list[dict] = []
+    total = 0
+    parsed = 0
     try:
         for line in tp.read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if not line:
                 continue
+            total += 1
             try:
                 obj = json.loads(line)
                 if isinstance(obj, dict):
                     records.append(obj)
+                    parsed += 1
             except json.JSONDecodeError:
                 pass
     except OSError:
         pass
+    if total and parsed != total:
+        _TOMBSTONES_LOAD_PARTIAL = True
     return records
 
 
 def _save_tombstones(records: list[dict]) -> None:
+    # Atomic rewrite: write to a sibling .tmp + os.replace so a crash
+    # mid-write leaves the prior tombstone file intact rather than
+    # truncated.
     tp = _tombstone_path()
     tp.parent.mkdir(parents=True, exist_ok=True)
-    with tp.open("w", encoding="utf-8") as fh:
+    tmp = tp.with_suffix(tp.suffix + ".tmp")
+    with tmp.open("w", encoding="utf-8") as fh:
         for rec in records:
             fh.write(json.dumps(rec) + "\n")
+    os.replace(tmp, tp)
 
 
 def _utc_now_str() -> str:
@@ -240,6 +280,18 @@ def quarantine_record(
 
     """)
     qfile.write_text(header + content, encoding="utf-8")
+
+    # Tighten permissions on POSIX: 0700 dir + 0600 files. Windows skips
+    # this; NTFS ACL setup on ~/.daecore is the operator's
+    # responsibility and the directory is assumed user-private.
+    if sys.platform != 'win32':
+        try:
+            qdir.chmod(0o700)
+            qfile.chmod(0o600)
+        except OSError:
+            # Best-effort; failing chmod is not worth aborting the
+            # quarantine write that already succeeded.
+            pass
 
     if not _is_tombstoned(source_path, content_hash):
         _write_tombstone(source_path, content_hash)

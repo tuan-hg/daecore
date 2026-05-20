@@ -72,9 +72,8 @@ dependencies = [
 # `transformers` was here for `AutoTokenizer.from_pretrained(bundle)`,
 # but the runtime path now uses `tokenizers.Tokenizer.from_file(...)`
 # directly — saves 4454 files / 102 MB of install cost AND eliminates
-# the 21 min cold-start spike on OneDrive-synced venvs (transformers
-# import was the entire hang, not the model load itself; see
-# CHANGELOG "Phase 8b Step 3 cut #3" 2026-05-09).
+# the 21 min cold-start spike on cloud-synced venvs (transformers
+# import was the entire hang, not the model load itself).
 # `tokenizers` is already transitively pulled by `fastembed` (base
 # dep) but listed explicitly here so a future fastembed dep change
 # can't quietly remove it from the [lora] install.
@@ -161,7 +160,7 @@ Changelog = "https://github.com/tuan-hg/daecore/blob/main/CHANGELOG.md"
 
 [project.scripts]
 daecore = "daecore.cli:main"
-daecore-mcp = "daecore.scripts.daecore_mcp_launcher:main"
+daecore-mcp = "daecore.scripts.mcp_launcher:main"
 
 # ---------------------------------------------------------------------
 # Hatch build configuration
@@ -187,6 +186,7 @@ exclude = [
     "eval/**",
     ".github/**",
     ".venv/**",
+    "attic/**",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -242,6 +242,9 @@ ignore = ["E501"]  # line-length handled separately
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["*Tests", "Test*"]
+markers = [
+    "smoke: operational smoke gate (real CLI + lock + import); run with pytest -m smoke",
+]
 # Suppress DeprecationWarning noise from third-party deps (sentence-
 # transformers, optimum, transformers); we don't own those.
 filterwarnings = [

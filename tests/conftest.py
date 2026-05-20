@@ -26,8 +26,11 @@ testpaths). Targeted single-file runs are skipped to avoid false positives.
 """
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
+
+import pytest
 
 _ROOT = Path(__file__).resolve().parents[1]
 _SRC = str(_ROOT / 'src')
@@ -47,6 +50,110 @@ if not str(_daecore_file).startswith(str(_expected_prefix)):
         f"with `pip install -e .` from the repo root."
     )
 del _daecore_bootstrap_probe
+
+
+# Pre-load the REAL sqlite_vec into sys.modules before any test file's
+# module-level code runs. Many test files contain a guarded stub of the form:
+#
+#     if 'sqlite_vec' not in sys.modules:
+#         m = types.ModuleType('sqlite_vec')
+#         m.load = lambda _c: None
+#         sys.modules['sqlite_vec'] = m
+#
+# Without this preload, the FIRST test file collected wins — its no-op stub
+# poisons sys.modules['sqlite_vec'] for the rest of the session. Subsequent
+# files that need the real vec0 virtual table (test_delta_update, test_storage,
+# test_indexer, server-side registration tests) then fail with
+# `sqlite3.OperationalError: no such module: vec0` because daecore.storage's
+# module-level `import sqlite_vec` baked a reference to the stub.
+#
+# sqlite_vec is a declared runtime dependency (storage/__init__.py imports it
+# at module load and CREATE VIRTUAL TABLE USING vec0 requires the real extension
+# at SQL execution time). The venv always has it installed. Loading it here
+# guarantees every test file's `if 'sqlite_vec' not in sys.modules` check
+# sees the real module and skips its local stub.
+import sqlite_vec as _sqlite_vec_preload  # noqa: E402, F401
+
+
+# Pre-load a FastMCP stub into sys.modules['mcp.server.fastmcp'] so test_server.py
+# (which asserts on `server.mcp._tools` — a stub-only attribute) can run AFTER
+# any other test file that triggers a real `mcp.server.fastmcp` import. Without
+# this preload, the first file to import wins: if a non-server test causes
+# daecore.server to be loaded under the real FastMCP, `server.mcp._tools`
+# AttributeError fires throughout test_server.py's registration assertions.
+#
+# The stub mirrors _server_test_helpers.py:_FakeFastMCP so reload-driven
+# re-registration produces the expected _tools/_prompts/_resources lists.
+import types as _types  # noqa: E402
+
+if 'mcp.server.fastmcp' not in sys.modules:
+    _fm = _types.ModuleType('mcp.server.fastmcp')
+
+    class _FakeFastMCP:
+        def __init__(self, *_args, **_kwargs):
+            self._tools: list = []
+            self._prompts: list = []
+            self._resources: list = []
+
+        def tool(self, name=None):
+            def _decorator(fn):
+                self._tools.append(name or fn.__name__)
+                return fn
+            return _decorator
+
+        def prompt(self, name=None, **_kwargs):
+            def _decorator(fn):
+                self._prompts.append(name or fn.__name__)
+                return fn
+            return _decorator
+
+        def resource(self, uri, **_kwargs):
+            def _decorator(fn):
+                self._resources.append(uri)
+                return fn
+            return _decorator
+
+        def run(self, transport='stdio'):
+            pass
+
+    class _FakeContext:
+        session = None
+        request_context = None
+
+    _fm.FastMCP = _FakeFastMCP
+    _fm.Context = _FakeContext
+    _ms = _types.ModuleType('mcp.server')
+    _ms.fastmcp = _fm
+    _m = _types.ModuleType('mcp')
+    _m.server = _ms
+    sys.modules['mcp'] = _m
+    sys.modules['mcp.server'] = _ms
+    sys.modules['mcp.server.fastmcp'] = _fm
+
+
+@pytest.fixture(autouse=True)
+def _daecore_env_isolation():
+    """Snapshot DAECORE_* env vars per test; restore on teardown.
+
+    `_load_server_with_config` (and a few inline tests) set DAECORE_CONFIG /
+    DAECORE_INDEX / DAECORE_QUERY_LOG_PATH to point at a tmpfile, then delete
+    the file at test end without restoring the env var. The next test that
+    lazily reads the var sees a path that no longer exists and the loader
+    raises ConfigError. Snapshotting under autouse guarantees every test
+    starts with the env state it inherited from the process — no leakage
+    across tests.
+    """
+    snapshot = {k: v for k, v in os.environ.items() if k.startswith('DAECORE_')}
+    try:
+        yield
+    finally:
+        # Remove keys added during the test.
+        for k in [k for k in os.environ if k.startswith('DAECORE_')]:
+            if k not in snapshot:
+                del os.environ[k]
+        # Restore values that existed before the test.
+        for k, v in snapshot.items():
+            os.environ[k] = v
 
 
 _visited_test_files: set[str] = set()

@@ -31,8 +31,10 @@ class SqlcipherKeystorePublicApiTests(unittest.TestCase):
         expected = {
             'KEYSTORE_KEY_BYTES',
             'KeystoreBackend',
+            'KeystoreUnavailableError',
             'KeystoreVerdict',
             'encryption_enabled',
+            'require_key',
             'resolve_key',
         }
         self.assertEqual(set(sqlcipher_keystore.__all__), expected)

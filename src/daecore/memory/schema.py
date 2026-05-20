@@ -7,6 +7,8 @@ from datetime import UTC, datetime
 from enum import Enum
 from typing import Any, ClassVar
 
+# Schema-version constant for the memory-record JSONL format.
+# See docs/schema-versioning.md for the three-version coordination rules.
 MEMORY_SCHEMA_VERSION = 1
 
 

@@ -1,13 +1,12 @@
-"""Coverage for memory-store auto-detect on `daecore install`
-(Phase 2a step 6, D10=A + D12).
+"""Coverage for memory-store auto-detect on `daecore install`.
 
-Contract from `docs/daecore/2026-05-14-daecore-fresh-install-parity.md` §3:
+The detect / install contract:
 
 | Detected schema vs. package | Action |
 |---|---|
 | same                        | continue install, register as live |
 | older                       | continue install, mark for migration |
-| newer than package          | REFUSE install (D10=A — no downgrade) |
+| newer than package          | REFUSE install — no downgrade |
 | no store                    | continue install, store will be created |
 
 Plus the operational guarantee: `daecore uninstall && daecore install`
@@ -28,7 +27,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from daecore.memory.schema import MEMORY_SCHEMA_VERSION  # noqa: E402
-from daecore.memory.store_detect import (  # noqa: E402
+from daecore.storage.detect import (  # noqa: E402
     detect_existing_store,
     render_install_notice,
 )

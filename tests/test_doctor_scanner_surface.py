@@ -31,10 +31,10 @@ class DoctorScannerImportErrorTests:
 
         # Re-import the check function fresh so it sees the patched sys.modules.
         import importlib
-        import daecore.cli as cli_mod
-        importlib.reload(cli_mod)
+        import daecore.doctor.checks as checks_mod
+        importlib.reload(checks_mod)
 
-        name, status, msg = cli_mod._doctor_check_scanner_flagged()
+        name, status, msg = checks_mod._check_scanner_flagged()
         assert name == 'scanner-flagged'
         assert status == 'WARN', f'Expected WARN, got {status!r}'
         assert 'unavailable' in msg.lower() or 'unscanned' in msg.lower(), (
@@ -47,10 +47,10 @@ class DoctorScannerImportErrorTests:
         monkeypatch.setitem(sys.modules, 'daecore.security', None)
 
         import importlib
-        import daecore.cli as cli_mod
-        importlib.reload(cli_mod)
+        import daecore.doctor.checks as checks_mod
+        importlib.reload(checks_mod)
 
-        _, status, _ = cli_mod._doctor_check_scanner_flagged()
+        _, status, _ = checks_mod._check_scanner_flagged()
         assert status != 'SKIP', 'SKIP is no longer valid for scanner ImportError'
 
 
@@ -166,7 +166,7 @@ class DoctorScannerOkTests:
         # Use a fresh home with no quarantine so tombstone count is also 0.
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
-        from daecore.cli import _doctor_check_scanner_flagged
+        from daecore.doctor.checks import _check_scanner_flagged as _doctor_check_scanner_flagged
         name, status, msg = _doctor_check_scanner_flagged()
         assert name == 'scanner-flagged'
         assert status == 'OK', f'Expected OK when clean, got {status!r}: {msg}'
@@ -190,7 +190,7 @@ class DoctorScannerWarnCombinedTests:
             encoding='utf-8',
         )
 
-        from daecore.cli import _doctor_check_scanner_flagged
+        from daecore.doctor.checks import _check_scanner_flagged as _doctor_check_scanner_flagged
         name, status, msg = _doctor_check_scanner_flagged()
         assert name == 'scanner-flagged'
         assert status == 'WARN'
@@ -206,7 +206,7 @@ class DoctorScannerWarnCombinedTests:
             encoding='utf-8',
         )
 
-        from daecore.cli import _doctor_check_scanner_flagged
+        from daecore.doctor.checks import _check_scanner_flagged as _doctor_check_scanner_flagged
         name, status, msg = _doctor_check_scanner_flagged()
         assert name == 'scanner-flagged'
         assert status == 'WARN'
@@ -223,7 +223,7 @@ class DoctorScannerWarnCombinedTests:
             encoding='utf-8',
         )
 
-        from daecore.cli import _doctor_check_scanner_flagged
+        from daecore.doctor.checks import _check_scanner_flagged as _doctor_check_scanner_flagged
         name, status, msg = _doctor_check_scanner_flagged()
         assert name == 'scanner-flagged'
         assert status == 'WARN'

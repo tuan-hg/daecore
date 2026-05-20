@@ -86,6 +86,33 @@ For local LoRA bundles, set `DAECORE_LORA_ONNX_DIR` to the bundle directory.
 
 For local reranker LoRA bundles, set `DAECORE_LORA_RERANKER_DIR`.
 
+### Model selection — defaults vs LoRA opt-in
+
+By default, Daecore uses fastembed-shipped models on the CPU path:
+
+- Embedder: `BAAI/bge-base-en-v1.5`
+- Reranker: `jinaai/jina-reranker-v1-turbo-en`
+
+To opt in to LoRA-finetuned bundles (advanced — requires producing a
+bundle separately):
+
+```
+DAECORE_EMBED_MODEL=daecore/<bundle-name>
+DAECORE_LORA_ONNX_DIR=<path-to-embedder-bundle>
+DAECORE_RERANKER=daecore/<bundle-name>
+DAECORE_LORA_RERANKER_DIR=<path-to-reranker-bundle>
+```
+
+The LoRA-path modules (`lora_bundle`, `lora_embedder`, `lora_reranker`)
+are **dormant in v1.0**: retrieval research did not demonstrate a
+quality lift over the fastembed defaults on the daecore eval set, so
+the wheel does not ship a default bundle and `daecore train` is
+archived to the source repo's `attic/training/` directory. The wiring
+is retained so an externally-produced bundle remains usable; running
+`daecore train` from the source tree requires moving `attic/training/`
+back into `src/daecore/training/` and dropping the matching
+`attic/**` exclude in `pyproject.toml`.
+
 ### `[fusion]`
 
 How BM25 + dense scores combine into a single ranking.
