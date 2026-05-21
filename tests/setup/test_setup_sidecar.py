@@ -1,0 +1,158 @@
+"""CUSTOMIZED .new sidecar regression coverage.
+
+Covers the apply_plans sidecar contract:
+  - sidecar_customized=False, skip_customized=True → CUSTOMIZED skipped (legacy)
+  - sidecar_customized=True → CUSTOMIZED writes <target>.new, target untouched
+  - sidecar overrides skip when both flags set
+  - missing payload on CUSTOMIZED plan → failed outcome (defensive)
+  - dry_run path records 'sidecar' status without touching disk
+"""
+from __future__ import annotations
+
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+
+ROOT = Path(__file__).resolve().parents[2]
+SRC = ROOT / 'src'
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from daecore.setup.execute import ApplyReport, apply_plans
+from daecore.setup.merge import MergeAction, MergePlan
+
+
+@dataclass
+class _FakeEngine:
+    name: str = 'fake-engine'
+
+    def apply(self, path, plan):
+        # The sidecar path must intercept CUSTOMIZED plans before the
+        # merge engine writes to the target path.
+        path.write_text(plan.payload or '', encoding='utf-8')
+
+
+@dataclass
+class _FakePlanItem:
+    target_path: Path
+    merge_plan: MergePlan
+    engine: object
+
+
+@dataclass
+class _FakeHostPlan:
+    enabled: bool
+    items: list
+
+
+def _customized_item(target: Path, payload: str) -> _FakePlanItem:
+    plan = MergePlan(
+        action=MergeAction.CUSTOMIZED,
+        target_path=target,
+        payload=payload,
+        rationale='customised since install',
+    )
+    return _FakePlanItem(target_path=target, merge_plan=plan, engine=_FakeEngine())
+
+
+def _host_plan(items: list) -> list:
+    return [_FakeHostPlan(enabled=True, items=items)]
+
+
+class SidecarBehaviorTests:
+    def test_sidecar_writes_new_file_alongside_customized(self, tmp_path):
+        target = tmp_path / 'config.json'
+        target.write_text('{"user_edits": true}', encoding='utf-8')
+        item = _customized_item(target, '{"daecore_template": true}')
+
+        report = apply_plans(
+            _host_plan([item]),
+            sidecar_customized=True,
+        )
+        assert report.failed == 0
+        assert report.sidecars == 1
+        # Customized file is untouched.
+        assert target.read_text(encoding='utf-8') == '{"user_edits": true}'
+        # Sidecar landed with the template payload.
+        sidecar = target.with_name(target.name + '.new')
+        assert sidecar.exists()
+        assert sidecar.read_text(encoding='utf-8') == '{"daecore_template": true}'
+
+    def test_sidecar_overrides_skip_when_both_flags_set(self, tmp_path):
+        target = tmp_path / 'config.json'
+        target.write_text('old', encoding='utf-8')
+        item = _customized_item(target, 'new')
+
+        report = apply_plans(
+            _host_plan([item]),
+            skip_customized=True,
+            sidecar_customized=True,
+        )
+        assert report.sidecars == 1
+        assert (target.with_name(target.name + '.new')).exists()
+
+    def test_skip_customized_legacy_behavior_preserved(self, tmp_path):
+        target = tmp_path / 'config.json'
+        target.write_text('old', encoding='utf-8')
+        item = _customized_item(target, 'new')
+
+        report = apply_plans(
+            _host_plan([item]),
+            skip_customized=True,
+            sidecar_customized=False,
+        )
+        # No sidecar; CUSTOMIZED is skipped with a status message.
+        assert report.sidecars == 0
+        assert not (target.with_name(target.name + '.new')).exists()
+        outcome = report.outcomes[0]
+        assert outcome.status == 'skipped'
+        assert 'customised' in (outcome.error or '').lower()
+
+    def test_dry_run_records_sidecar_without_touching_disk(self, tmp_path):
+        target = tmp_path / 'config.json'
+        target.write_text('old', encoding='utf-8')
+        item = _customized_item(target, 'new')
+
+        report = apply_plans(
+            _host_plan([item]),
+            sidecar_customized=True,
+            dry_run=True,
+        )
+        assert report.sidecars == 1
+        # Dry-run must NOT touch the filesystem.
+        assert not (target.with_name(target.name + '.new')).exists()
+        assert target.read_text(encoding='utf-8') == 'old'
+
+    def test_missing_payload_yields_failed_outcome(self, tmp_path):
+        target = tmp_path / 'config.json'
+        target.write_text('old', encoding='utf-8')
+        plan = MergePlan(
+            action=MergeAction.CUSTOMIZED,
+            target_path=target,
+            payload=None,
+        )
+        item = _FakePlanItem(target_path=target, merge_plan=plan, engine=_FakeEngine())
+
+        report = apply_plans(
+            _host_plan([item]),
+            sidecar_customized=True,
+        )
+        assert report.failed == 1
+        assert 'no payload' in (report.outcomes[0].error or '').lower()
+        assert not (target.with_name(target.name + '.new')).exists()
+
+
+class ApplyReportSidecarsAccessorTests:
+    def test_sidecars_property_counts_only_sidecar_outcomes(self, tmp_path):
+        # Two CUSTOMIZED items with payload → two sidecars.
+        items = [
+            _customized_item(tmp_path / f'config-{i}.json', f'payload-{i}')
+            for i in range(2)
+        ]
+        for it in items:
+            it.target_path.write_text('user', encoding='utf-8')
+        report = apply_plans(_host_plan(items), sidecar_customized=True)
+        assert report.sidecars == 2

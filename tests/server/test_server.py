@@ -1,0 +1,345 @@
+"""daecore.server regression tests."""
+import tempfile
+import types
+import unittest
+from pathlib import Path
+
+from tests._server_test_helpers import (  # noqa: E402
+    _BASIC_TOML,
+    _load_server_with_config,
+    _stub_deps,
+)
+
+_stub_deps()
+
+class AutoToolRegistrationTests(unittest.TestCase):
+    def test_recall_tool_per_source_plus_generics(self):
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        tool_names = set(server.mcp._tools)
+        self.assertIn('recall_lessons', tool_names)
+        self.assertIn('recall_errors', tool_names)
+        self.assertIn('prepare_context', tool_names)
+        self.assertIn('prepare_agent_context', tool_names)
+        self.assertIn('refresh_archive', tool_names)
+        self.assertIn('health', tool_names)
+
+    def test_agentic_workflow_prompts_registered(self):
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        prompt_names = set(server.mcp._prompts)
+        self.assertIn('daecore_maintain_memory', prompt_names)
+        self.assertIn('daecore_review_branch', prompt_names)
+        self.assertIn('daecore_debug_error', prompt_names)
+        self.assertIn('daecore_plan_feature', prompt_names)
+        self.assertIn('daecore_release_check', prompt_names)
+
+    def test_inventory_resources_registered(self):
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        resource_uris = set(server.mcp._resources)
+        self.assertIn('daecore://sources', resource_uris)
+        self.assertIn('daecore://index/stats', resource_uris)
+        self.assertIn('daecore://memory/stats', resource_uris)
+        self.assertIn('daecore://eval/candidates', resource_uris)
+
+
+class ReconstituteErrorsTests(unittest.TestCase):
+    def test_groups_sibling_bullets_in_canonical_order(self):
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        results = [
+            {
+                'text': 'Sample\n**Fix:** ran the fix',
+                'source': 'errors',
+                'source_path': 'errors.md',
+                'section_path': '## 2026-04-22 — Sample :: Fix',
+                'date': '2026-04-22', 'title': 'Sample', 'score': 0.85,
+            },
+            {
+                'text': 'Some unrelated lesson',
+                'source': 'lessons', 'source_path': 'lessons.md',
+                'section_path': None, 'date': None, 'title': None, 'score': 0.62,
+            },
+            {
+                'text': 'Sample\n**Issue:** the issue',
+                'source': 'errors',
+                'source_path': 'errors.md',
+                'section_path': '## 2026-04-22 — Sample :: Issue',
+                'date': '2026-04-22', 'title': 'Sample', 'score': 0.78,
+            },
+        ]
+        out = server._reconstitute_errors_entries(results)
+        self.assertEqual(len(out), 2)
+        merged = out[0]
+        self.assertIn('**Issue:**', merged['text'])
+        self.assertIn('**Fix:**', merged['text'])
+        self.assertLess(merged['text'].index('**Issue:**'), merged['text'].index('**Fix:**'))
+        self.assertEqual(merged['score'], 0.85)
+
+    def test_passes_non_bullet_chunks_through(self):
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        results = [
+            {'text': 'A', 'section_path': '## A', 'source_path': 'a.md', 'score': 0.9,
+             'title': None, 'date': None, 'source': 'rules'},
+            {'text': 'B', 'section_path': None, 'source_path': 'b.md', 'score': 0.8,
+             'title': None, 'date': None, 'source': 'lessons'},
+        ]
+        out = server._reconstitute_errors_entries(results)
+        self.assertEqual([r['text'] for r in out], ['A', 'B'])
+
+
+class ResolveContextPathTests(unittest.TestCase):
+    def test_path_inside_repo_root_resolves(self):
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = Path(tmp) / 'doc.md'
+            doc.write_text('hi', encoding='utf-8')
+            from daecore.config import Config, FusionConfig, GraphConfig
+            cfg = Config(
+                repo_root=Path(tmp),
+                config_path=None,
+                index_path=Path(tmp) / 'index.db',
+                embedder_model='x', reranker_model='y',
+                fusion=FusionConfig(),
+                sources=(),
+                graph=GraphConfig(),
+                prepare_context_patterns=(),
+            )
+            resolved = server._resolve_context_path(str(doc), cfg)
+        self.assertIsInstance(resolved, Path)
+
+    def test_path_outside_repo_root_rejected(self):
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        from daecore.config import Config, FusionConfig, GraphConfig
+        with tempfile.TemporaryDirectory() as repo_dir, tempfile.TemporaryDirectory() as outside_dir:
+            outside_doc = Path(outside_dir) / 'doc.md'
+            outside_doc.write_text('hi', encoding='utf-8')
+            cfg = Config(
+                repo_root=Path(repo_dir),
+                config_path=None,
+                index_path=Path(repo_dir) / 'index.db',
+                embedder_model='x', reranker_model='y',
+                fusion=FusionConfig(),
+                sources=(),
+                graph=GraphConfig(),
+                prepare_context_patterns=(),
+            )
+            result = server._resolve_context_path(str(outside_doc), cfg)
+        self.assertIsInstance(result, str)
+        self.assertIn('must be inside the repo', result)
+
+
+class CollectTermsTests(unittest.TestCase):
+    def test_description_headings_and_path_extractor(self):
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        from daecore.config import Config, FusionConfig, GraphConfig
+        cfg = Config(
+            repo_root=Path('.'),
+            config_path=None,
+            index_path=Path('x.db'),
+            embedder_model='x', reranker_model='y',
+            fusion=FusionConfig(),
+            sources=(),
+            graph=GraphConfig(),
+            prepare_context_patterns=(r'api/[a-z][\w-]*',),
+        )
+        content = (
+            'description: review webhook flow\n'
+            '# Doc Title\n'
+            '## First Heading\n'
+            'api/ledger\n'
+            'api/auth\n'
+        )
+        terms = server._collect_terms(content, cfg)
+        self.assertEqual(
+            terms,
+            ['review webhook flow', 'Doc Title', 'First Heading', 'ledger', 'auth'],
+        )
+
+    def test_multi_capture_pattern_keeps_last_nonempty_group(self):
+        """`re.findall` returns tuples for 2+ groups; we used to drop them.
+
+        NF-3 fix: take the LAST non-empty group. `(ADR|IDR)-(\\d+)` against
+        `IDR-007` previously produced no terms; now produces `007`.
+        """
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        from daecore.config import Config, FusionConfig, GraphConfig
+        cfg = Config(
+            repo_root=Path('.'),
+            config_path=None,
+            index_path=Path('x.db'),
+            embedder_model='x', reranker_model='y',
+            fusion=FusionConfig(),
+            sources=(),
+            graph=GraphConfig(),
+            prepare_context_patterns=(r'(ADR|IDR)-(\d+)',),
+        )
+        content = 'See IDR-007 for the rationale, plus ADR-12 background.\n'
+        terms = server._collect_terms(content, cfg)
+        self.assertEqual(terms, ['007', '12'])
+
+
+class SearchSourceQueryVariantTests(unittest.TestCase):
+    def test_search_source_passes_decomposed_query_variants(self):
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        from daecore.config import FusionConfig
+
+        query = "What caused webhook retries and how should workers handle idempotency?"
+        calls = {}
+
+        class _FakeSearcher:
+            def hybrid_search(self, query_text, query_embedding, **kwargs):
+                calls['query_text'] = query_text
+                calls['query_embedding'] = query_embedding
+                calls['kwargs'] = kwargs
+                return [{'text': 'hit', 'score': 0.9}]
+
+        class _FakeModel:
+            def embed(self, texts):
+                calls['embedded_texts'] = list(texts)
+                for idx, _ in enumerate(calls['embedded_texts'], start=1):
+                    yield f'variant-emb-{idx}'
+
+        old_get_config = server._get_config
+        old_get_searcher = server._get_searcher
+        old_get_model = server._get_model
+        try:
+            server._get_config = lambda: types.SimpleNamespace(fusion=FusionConfig())
+            server._get_searcher = lambda: _FakeSearcher()
+            server._get_model = lambda: _FakeModel()
+            out = server._search_source(
+                query,
+                'full-emb',
+                source_filter='lessons',
+                top_k=5,
+                top_n=20,
+                dense_threshold=0.35,
+                reconstitute=False,
+            )
+        finally:
+            server._get_config = old_get_config
+            server._get_searcher = old_get_searcher
+            server._get_model = old_get_model
+
+        self.assertEqual(out[0]['text'], 'hit')
+        self.assertEqual(out[0]['score'], 0.9)
+        self.assertIn('evidence', out[0])
+        self.assertEqual(calls['query_text'], query)
+        self.assertEqual(calls['query_embedding'], 'full-emb')
+        self.assertEqual(
+            calls['kwargs']['query_variants'],
+            [
+                (query, 'full-emb'),
+                ('What caused webhook retries', 'variant-emb-1'),
+                ('How should workers handle idempotency', 'variant-emb-2'),
+            ],
+        )
+        self.assertEqual(
+            calls['embedded_texts'],
+            [
+                'What caused webhook retries',
+                'How should workers handle idempotency',
+            ],
+        )
+
+    def test_search_source_attaches_evidence_contract(self):
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        from daecore.config import FusionConfig
+
+        class _FakeSearcher:
+            def hybrid_search(self, *_args, **_kwargs):
+                return [{
+                    'chunk_id': 'abc123',
+                    'text': 'hit',
+                    'source': 'lessons',
+                    'source_path': 'docs/lessons.md',
+                    'section_path': '## Hit',
+                    'score': 0.9,
+                }]
+
+        old_get_config = server._get_config
+        old_get_searcher = server._get_searcher
+        old_get_model = server._get_model
+        try:
+            server._get_config = lambda: types.SimpleNamespace(
+                fusion=FusionConfig(),
+                index_signature=lambda: 'sig-1',
+            )
+            server._get_searcher = lambda: _FakeSearcher()
+            server._get_model = lambda: types.SimpleNamespace(embed=lambda texts: iter([]))
+            out = server._search_source(
+                'query',
+                'emb',
+                source_filter='lessons',
+                top_k=5,
+                top_n=20,
+                dense_threshold=0.35,
+                reconstitute=False,
+            )
+        finally:
+            server._get_config = old_get_config
+            server._get_searcher = old_get_searcher
+            server._get_model = old_get_model
+
+        evidence = out[0]['evidence']
+        self.assertEqual(evidence['chunk_id'], 'abc123')
+        self.assertEqual(evidence['source_path'], 'docs/lessons.md')
+        self.assertEqual(evidence['retrieval_pipeline'], 'hybrid_rerank')
+        self.assertEqual(evidence['index_signature'], 'sig-1')
+
+    def test_search_corpus_uses_one_unfiltered_global_search(self):
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        from daecore.config import FusionConfig
+
+        query = "What prior traps apply to this review?"
+        calls = {}
+
+        class _FakeSearcher:
+            def hybrid_search(self, query_text, query_embedding, **kwargs):
+                calls['query_text'] = query_text
+                calls['query_embedding'] = query_embedding
+                calls['kwargs'] = kwargs
+                return [{
+                    'chunk_id': 'abc123',
+                    'text': 'hit',
+                    'source': 'lessons',
+                    'source_path': 'docs/lessons.md',
+                    'section_path': '## Hit',
+                    'score': 0.9,
+                }]
+
+        class _FakeModel:
+            def embed(self, texts):
+                calls['embedded_texts'] = list(texts)
+                for idx, _ in enumerate(calls['embedded_texts'], start=1):
+                    yield f'variant-emb-{idx}'
+
+        old_get_config = server._get_config
+        old_get_searcher = server._get_searcher
+        old_get_model = server._get_model
+        try:
+            server._get_config = lambda: types.SimpleNamespace(
+                fusion=FusionConfig(),
+                sources=(
+                    types.SimpleNamespace(reconstitute=False),
+                    types.SimpleNamespace(reconstitute=False),
+                ),
+                index_signature=lambda: 'sig-1',
+            )
+            server._get_searcher = lambda: _FakeSearcher()
+            server._get_model = lambda: _FakeModel()
+            out = server._search_corpus(
+                query,
+                'full-emb',
+                top_k=5,
+                top_n=20,
+                dense_threshold=0.35,
+            )
+        finally:
+            server._get_config = old_get_config
+            server._get_searcher = old_get_searcher
+            server._get_model = old_get_model
+
+        self.assertEqual(out[0]['text'], 'hit')
+        self.assertEqual(calls['query_text'], query)
+        self.assertEqual(calls['query_embedding'], 'full-emb')
+        self.assertNotIn('source_filter', calls['kwargs'])
+        self.assertEqual(calls['kwargs']['top_k'], 5)
+        self.assertEqual(calls['kwargs']['top_n'], 20)

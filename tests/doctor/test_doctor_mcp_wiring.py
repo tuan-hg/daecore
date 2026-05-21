@@ -1,0 +1,393 @@
+"""Tests for the three MCP-wiring doctor checks.
+
+  - ``_check_daemon_pidfile``   — surfaces bound-but-no-pidfile gap
+  - ``_check_mcp_json_paths``   — verifies .mcp.json paths resolve on disk
+  - ``_check_mcp_json_template_hash`` — detects template and content hash drift
+"""
+from __future__ import annotations
+
+import json
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+ROOT = Path(__file__).resolve().parents[2]
+SRC = ROOT / 'src'
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from daecore.doctor.checks import (
+    _check_codex_cli_config_home,
+    _check_daemon_pidfile,
+    _check_mcp_json_paths,
+    _check_mcp_json_template_hash,
+)
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _write_mcp_json(tmp_path: Path, data: dict) -> Path:
+    """Write a .mcp.json fixture to tmp_path and return the path."""
+    p = tmp_path / '.mcp.json'
+    p.write_text(json.dumps(data, indent=2), encoding='utf-8')
+    return p
+
+
+# ---------------------------------------------------------------------------
+# Check 1: daemon-pidfile
+# ---------------------------------------------------------------------------
+
+class CheckDaemonPidfileTests(unittest.TestCase):
+    """Tests for ``_check_daemon_pidfile``."""
+
+    def _patch_tcp(self, alive: bool):
+        """Return a context manager that mocks socket.create_connection."""
+        if alive:
+            return patch('socket.create_connection', return_value=MagicMock(__enter__=lambda s: s, __exit__=MagicMock(return_value=False)))
+        import socket as _socket
+        return patch('socket.create_connection', side_effect=OSError('refused'))
+
+    def test_no_daemon_returns_ok(self):
+        """Port closed → OK regardless of pidfile state."""
+        with self._patch_tcp(alive=False):
+            name, status, msg = _check_daemon_pidfile()
+        self.assertEqual(name, 'daemon-pidfile')
+        self.assertEqual(status, 'OK')
+        self.assertIn('no daemon listening', msg)
+
+    def test_daemon_alive_pidfile_missing_returns_warn(self):
+        """Daemon bound + no pidfile → WARN with restart hint."""
+        tmp = Path(self.id().replace('.', '_'))  # non-existent dir — pidfile lookup uses home()
+        # We need to redirect `home()` so the pidfile doesn't accidentally exist.
+        with self._patch_tcp(alive=True), \
+             patch('daecore.doctor.checks.home', return_value=Path('C:/nonexistent/__daecore_test__')):
+            name, status, msg = _check_daemon_pidfile()
+        self.assertEqual(name, 'daemon-pidfile')
+        self.assertEqual(status, 'WARN')
+        self.assertIn('missing', msg)
+        self.assertIn('DAECORE_DAEMON_URL', msg)
+
+    def test_daemon_alive_pidfile_empty_returns_warn(self, tmp_path=None):
+        """Daemon bound + empty pidfile → WARN."""
+        import tempfile, os
+        td = Path(tempfile.mkdtemp(prefix='daecore_pf_'))
+        try:
+            (td / 'daemon.pid').write_text('', encoding='utf-8')
+            with self._patch_tcp(alive=True), \
+                 patch('daecore.doctor.checks.home', return_value=td):
+                name, status, msg = _check_daemon_pidfile()
+        finally:
+            import shutil
+            shutil.rmtree(td, ignore_errors=True)
+        self.assertEqual(name, 'daemon-pidfile')
+        self.assertEqual(status, 'WARN')
+        self.assertIn('empty', msg)
+
+    def test_daemon_alive_pidfile_unparseable_returns_warn(self):
+        """Daemon bound + garbage pidfile → WARN."""
+        import tempfile
+        td = Path(tempfile.mkdtemp(prefix='daecore_pf_'))
+        try:
+            (td / 'daemon.pid').write_text('not-a-pid-{{{', encoding='utf-8')
+            with self._patch_tcp(alive=True), \
+                 patch('daecore.doctor.checks.home', return_value=td):
+                name, status, msg = _check_daemon_pidfile()
+        finally:
+            import shutil
+            shutil.rmtree(td, ignore_errors=True)
+        self.assertEqual(name, 'daemon-pidfile')
+        self.assertEqual(status, 'WARN')
+        self.assertIn('unparseable', msg)
+
+    def test_daemon_alive_pidfile_legacy_int_returns_ok(self):
+        """Daemon bound + legacy bare-int pidfile → OK."""
+        import tempfile
+        td = Path(tempfile.mkdtemp(prefix='daecore_pf_'))
+        try:
+            (td / 'daemon.pid').write_text('12345\n', encoding='utf-8')
+            with self._patch_tcp(alive=True), \
+                 patch('daecore.doctor.checks.home', return_value=td):
+                name, status, msg = _check_daemon_pidfile()
+        finally:
+            import shutil
+            shutil.rmtree(td, ignore_errors=True)
+        self.assertEqual(name, 'daemon-pidfile')
+        self.assertEqual(status, 'OK')
+        self.assertIn('12345', msg)
+
+    def test_daemon_alive_pidfile_json_form_returns_ok(self):
+        """Daemon bound + valid JSON pidfile → OK."""
+        import tempfile
+        td = Path(tempfile.mkdtemp(prefix='daecore_pf_'))
+        try:
+            pid_data = json.dumps({'state': 'alive', 'pid': 99887})
+            (td / 'daemon.pid').write_text(pid_data, encoding='utf-8')
+            with self._patch_tcp(alive=True), \
+                 patch('daecore.doctor.checks.home', return_value=td):
+                name, status, msg = _check_daemon_pidfile()
+        finally:
+            import shutil
+            shutil.rmtree(td, ignore_errors=True)
+        self.assertEqual(name, 'daemon-pidfile')
+        self.assertEqual(status, 'OK')
+        self.assertIn('99887', msg)
+
+
+# ---------------------------------------------------------------------------
+# Check 2: mcp-json-paths
+# ---------------------------------------------------------------------------
+
+class CheckMcpJsonPathsTests(unittest.TestCase):
+    """Tests for ``_check_mcp_json_paths``."""
+
+    def setUp(self):
+        import tempfile
+        self._td_obj = tempfile.TemporaryDirectory(prefix='daecore_mcp_')
+        self.tmp = Path(self._td_obj.name)
+
+    def tearDown(self):
+        self._td_obj.cleanup()
+
+    def test_no_mcp_json_returns_ok(self):
+        name, status, msg = _check_mcp_json_paths(self.tmp)
+        self.assertEqual(name, 'mcp-json-paths')
+        self.assertEqual(status, 'OK')
+        self.assertIn('no .mcp.json', msg)
+
+    def test_valid_paths_returns_ok(self):
+        """All referenced paths exist on disk → OK."""
+        py_script = self.tmp / 'launcher.py'
+        py_script.write_text('# launcher', encoding='utf-8')
+        data = {
+            'mcpServers': {
+                'daecore': {
+                    'command': str(py_script.parent / 'python'),  # no .py → skip
+                    'args': [str(py_script)],
+                }
+            }
+        }
+        # Create a fake 'python' so command-path check passes if heuristic fires.
+        # The command doesn't end with .py so path-sep heuristic applies separately.
+        # Simplest: just check that an existing .py arg passes.
+        data2 = {
+            'mcpServers': {
+                'daecore': {
+                    'args': [str(py_script)],
+                }
+            }
+        }
+        _write_mcp_json(self.tmp, data2)
+        name, status, msg = _check_mcp_json_paths(self.tmp)
+        self.assertEqual(name, 'mcp-json-paths')
+        self.assertEqual(status, 'OK')
+
+    def test_missing_command_path_returns_fail(self):
+        """command is an absolute path that doesn't exist → FAIL."""
+        missing = self.tmp / 'does-not-exist' / 'python.exe'
+        data = {
+            'mcpServers': {
+                'daecore': {
+                    'command': str(missing),
+                    'args': [],
+                }
+            }
+        }
+        _write_mcp_json(self.tmp, data)
+        name, status, msg = _check_mcp_json_paths(self.tmp)
+        self.assertEqual(name, 'mcp-json-paths')
+        self.assertEqual(status, 'FAIL')
+        self.assertIn('missing', msg.lower())
+        self.assertIn('daecore.command', msg)
+
+    def test_missing_arg_script_returns_fail(self):
+        """args contains a .py path that doesn't exist → FAIL."""
+        missing_script = self.tmp / 'absent_launcher.py'
+        data = {
+            'mcpServers': {
+                'daecore': {
+                    'args': [str(missing_script)],
+                }
+            }
+        }
+        _write_mcp_json(self.tmp, data)
+        name, status, msg = _check_mcp_json_paths(self.tmp)
+        self.assertEqual(name, 'mcp-json-paths')
+        self.assertEqual(status, 'FAIL')
+        self.assertIn('daecore.args[0]', msg)
+
+    def test_unparseable_mcp_json_returns_fail(self):
+        """Corrupt JSON → FAIL."""
+        (self.tmp / '.mcp.json').write_text('{bad json', encoding='utf-8')
+        name, status, msg = _check_mcp_json_paths(self.tmp)
+        self.assertEqual(name, 'mcp-json-paths')
+        self.assertEqual(status, 'FAIL')
+        self.assertIn('unparseable', msg)
+
+    def test_js_arg_missing_returns_fail(self):
+        """args contains a .js path that doesn't exist → FAIL."""
+        missing_js = self.tmp / 'hook.js'
+        data = {
+            'mcpServers': {
+                'other': {
+                    'args': [str(missing_js)],
+                }
+            }
+        }
+        _write_mcp_json(self.tmp, data)
+        name, status, msg = _check_mcp_json_paths(self.tmp)
+        self.assertEqual(name, 'mcp-json-paths')
+        self.assertEqual(status, 'FAIL')
+
+
+# ---------------------------------------------------------------------------
+# Check 3: mcp-json-template-hash
+# ---------------------------------------------------------------------------
+
+class CheckMcpJsonTemplateHashTests(unittest.TestCase):
+    """Tests for ``_check_mcp_json_template_hash``."""
+
+    def setUp(self):
+        import tempfile
+        self._td_obj = tempfile.TemporaryDirectory(prefix='daecore_tmph_')
+        self.tmp = Path(self._td_obj.name)
+
+    def tearDown(self):
+        self._td_obj.cleanup()
+
+    def _current_template_hash(self) -> str:
+        """Compute the current expected template hash the same way plan.py does."""
+        from daecore.setup import template_root
+        from daecore.setup.merge.version_marker import hash_content, normalise_newlines
+        tmpl = template_root() / 'claude-code' / 'mcp.json.patch'
+        return hash_content(normalise_newlines(tmpl.read_text(encoding='utf-8')))
+
+    def test_no_mcp_json_returns_ok(self):
+        name, status, msg = _check_mcp_json_template_hash(self.tmp)
+        self.assertEqual(name, 'mcp-json-template-hash')
+        self.assertEqual(status, 'OK')
+        self.assertIn('no .mcp.json', msg)
+
+    def test_no_hash_recorded_returns_skip(self):
+        """File exists but has no _daecore_setup_template_hash → SKIP."""
+        data = {'mcpServers': {'other': {'command': 'python', 'args': []}}}
+        _write_mcp_json(self.tmp, data)
+        name, status, msg = _check_mcp_json_template_hash(self.tmp)
+        self.assertEqual(name, 'mcp-json-template-hash')
+        self.assertEqual(status, 'SKIP')
+        self.assertIn('legacy', msg.lower())
+
+    def test_matching_hash_returns_ok(self):
+        """File with the current template hash → OK."""
+        expected = self._current_template_hash()
+        data = {
+            '_daecore_setup_template_hash': expected,
+        }
+        _write_mcp_json(self.tmp, data)
+        name, status, msg = _check_mcp_json_template_hash(self.tmp)
+        self.assertEqual(name, 'mcp-json-template-hash')
+        self.assertEqual(status, 'OK')
+        self.assertIn(expected, msg)
+
+    def test_drift_template_hash_returns_warn(self):
+        """Stale template hash → WARN with upgrade hint."""
+        data = {
+            '_daecore_setup_template_hash': 'deadbeef',
+        }
+        _write_mcp_json(self.tmp, data)
+        name, status, msg = _check_mcp_json_template_hash(self.tmp)
+        self.assertEqual(name, 'mcp-json-template-hash')
+        self.assertEqual(status, 'WARN')
+        self.assertIn('deadbeef', msg)
+        self.assertIn('--upgrade', msg)
+
+    def test_unparseable_mcp_json_returns_skip(self):
+        """Corrupt JSON → SKIP (covered by mcp-json-paths already)."""
+        (self.tmp / '.mcp.json').write_text('{bad', encoding='utf-8')
+        name, status, msg = _check_mcp_json_template_hash(self.tmp)
+        self.assertEqual(name, 'mcp-json-template-hash')
+        self.assertEqual(status, 'SKIP')
+        self.assertIn('mcp-json-paths', msg)
+
+    def test_content_hash_drift_returns_warn(self):
+        """Template hash matches but content hash drifted (hand-edit) → WARN."""
+        from daecore.setup.merge.json_patch import (
+            _canonical_json,
+            _collect_owned_payload,
+        )
+        from daecore.setup.merge.version_marker import hash_content
+
+        expected_tmpl = self._current_template_hash()
+        # Build a doc with a daecore-owned sentinel entry so the content hash matters.
+        data = {
+            '_daecore_setup_template_hash': expected_tmpl,
+            '_daecore_setup_content_hash': 'stale0000',  # intentionally wrong
+            'mcpServers': {
+                'daecore': {
+                    '_daecore_owned': 'claude.mcp.daecore@1',
+                    'command': 'python',
+                    'args': [],
+                }
+            },
+        }
+        _write_mcp_json(self.tmp, data)
+        name, status, msg = _check_mcp_json_template_hash(self.tmp)
+        self.assertEqual(name, 'mcp-json-template-hash')
+        self.assertEqual(status, 'WARN')
+        self.assertIn('hand-edited', msg)
+
+
+class CheckCodexCliConfigHomeTests(unittest.TestCase):
+    """Tests for ``_check_codex_cli_config_home``."""
+
+    def setUp(self):
+        import tempfile
+        self._td_obj = tempfile.TemporaryDirectory(prefix='daecore_codex_')
+        self.tmp = Path(self._td_obj.name)
+        self.home = self.tmp / '_home'
+        self.home.mkdir()
+        self.project = self.tmp / 'project'
+        self.project.mkdir()
+        codex_config = self.home / '.codex' / 'config.toml'
+        codex_config.parent.mkdir()
+        codex_config.write_text(
+            '[mcp_servers.daecore]\n'
+            "command = 'python'\n",
+            encoding='utf-8',
+        )
+
+    def tearDown(self):
+        self._td_obj.cleanup()
+
+    def test_warns_when_codex_only_sees_config_with_codex_home(self):
+        calls = []
+
+        def fake_run(env=None):
+            calls.append(env)
+            if env and env.get('CODEX_HOME') == str(self.home / '.codex'):
+                return (0, 'Name     Command\ndaeccore? no\n daecore python\n', '')
+            return (0, 'No MCP servers configured yet.', '')
+
+        with patch.dict('os.environ', {}, clear=True), \
+             patch('pathlib.Path.home', return_value=self.home), \
+             patch('daecore.doctor.checks._run_codex_mcp_list', side_effect=fake_run):
+            name, status, msg = _check_codex_cli_config_home(self.project)
+
+        self.assertEqual(name, 'codex-cli-config-home')
+        self.assertEqual(status, 'WARN')
+        self.assertIn('Set CODEX_HOME', msg)
+        self.assertEqual(len(calls), 2)
+
+    def test_ok_when_codex_home_is_set(self):
+        with patch.dict('os.environ', {'CODEX_HOME': str(self.home / '.codex')}, clear=True):
+            name, status, msg = _check_codex_cli_config_home(self.project)
+
+        self.assertEqual(name, 'codex-cli-config-home')
+        self.assertEqual(status, 'OK')
+        self.assertIn('CODEX_HOME', msg)
+
+
+if __name__ == '__main__':
+    unittest.main()

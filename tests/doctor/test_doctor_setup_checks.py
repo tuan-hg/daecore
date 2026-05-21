@@ -1,0 +1,254 @@
+"""Unit coverage for the 4 setup-layer doctor checks.
+
+Each check is read-only and returns `(name, status, message)`. The tests
+construct realistic on-disk + memory-store scenarios in `tmp_path` and
+verify the right status is emitted for each. Companion to
+`test_setup_merge.py`; same fixture style.
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SRC = ROOT / 'src'
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from daecore.doctor.checks import (  # noqa: E402
+    _check_setup_ledger_writer as _doctor_check_setup_ledger_writer,
+    _check_setup_schema_version as _doctor_check_setup_schema_version,
+    _check_setup_sentinel_orphans as _doctor_check_setup_sentinel_orphans,
+    _check_setup_split_scope as _doctor_check_setup_split_scope,
+)
+from daecore.memory.schema import MEMORY_SCHEMA_VERSION  # noqa: E402
+
+
+class _Cfg:
+    """Stub config with the surface `_doctor_check_setup_schema_version` reads.
+
+    The schema check only reaches into config indirectly via the
+    `~/.daecore/memory/records.jsonl` path (resolved from `Path.home()`),
+    so the stub is intentionally minimal.
+    """
+
+
+@pytest.fixture
+def fake_home(monkeypatch, tmp_path):
+    """Redirect `Path.home()` so each test starts with an empty fake home."""
+    home = tmp_path / '_home'
+    home.mkdir()
+    monkeypatch.setattr(Path, 'home', classmethod(lambda cls: home))
+    return home
+
+
+class SplitScopeTests:
+    def test_ok_when_no_chain_dispatcher(self, fake_home, tmp_path):
+        project = tmp_path / 'project'
+        project.mkdir()
+        # User-scope hooks but no chain dispatcher → not a split-scope risk.
+        (fake_home / '.claude' / 'hooks' / 'stop').mkdir(parents=True)
+        (fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js').write_text(
+            '// _daecore_owned: claude.hooks.stop-write-nudge@1\n',
+            encoding='utf-8',
+        )
+        name, status, msg = _doctor_check_setup_split_scope(project)
+        assert name == 'setup-split-scope'
+        assert status == 'OK'
+
+    def test_warn_when_dispatcher_references_daecore_hook(self, fake_home, tmp_path):
+        project = tmp_path / 'project'
+        (project / '.claude' / 'hooks' / 'chains').mkdir(parents=True)
+        # Dispatcher entry names a daecore hook by stem — same pattern the
+        # operator's stop-chain.js used pre-migrate.
+        (project / '.claude' / 'hooks' / 'chains' / 'stop-chain.js').write_text(
+            "const HOOKS = [\n"
+            "  ['stop-daecore-write-nudge', '../stop/stop-daecore-write-nudge'],\n"
+            "];\n",
+            encoding='utf-8',
+        )
+        (fake_home / '.claude' / 'hooks' / 'stop').mkdir(parents=True)
+        (fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js').write_text(
+            '// _daecore_owned: claude.hooks.stop-write-nudge@1\n',
+            encoding='utf-8',
+        )
+        name, status, msg = _doctor_check_setup_split_scope(project)
+        assert status == 'WARN'
+        assert 'stop-chain.js' in msg
+        assert 'stop-daecore-write-nudge' in msg
+        assert 'daecore setup --scope project' in msg
+        assert 'daecore setup --upgrade --migrate' in msg
+
+    def test_ok_when_dispatcher_has_no_daecore_refs(self, fake_home, tmp_path):
+        """Post-migrate state: dispatcher exists but no daecore stems remain.
+
+        Closes the predicate gap surfaced 2026-05-18 when an operator scrubs
+        every daecore-targeted entry from the chain dispatcher — the WARN
+        previously fired anyway because the check was structural.
+        """
+        project = tmp_path / 'project'
+        (project / '.claude' / 'hooks' / 'chains').mkdir(parents=True)
+        (project / '.claude' / 'hooks' / 'chains' / 'stop-chain.js').write_text(
+            "const HOOKS = [\n"
+            "  ['stop-verify-changed', '../stop/stop-verify-changed'],\n"
+            "  ['stop-cost-tracker', '../stop/stop-cost-tracker'],\n"
+            "];\n",
+            encoding='utf-8',
+        )
+        (fake_home / '.claude' / 'hooks' / 'stop').mkdir(parents=True)
+        (fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js').write_text(
+            '// _daecore_owned: claude.hooks.stop-write-nudge@1\n',
+            encoding='utf-8',
+        )
+        name, status, msg = _doctor_check_setup_split_scope(project)
+        assert status == 'OK'
+        assert 'no scope mismatch detected' in msg
+
+    def test_ok_when_user_hooks_absent(self, fake_home, tmp_path):
+        """Project-scope-only install: no user-scope hooks exist → not split."""
+        project = tmp_path / 'project'
+        (project / '.claude' / 'hooks' / 'chains').mkdir(parents=True)
+        (project / '.claude' / 'hooks' / 'chains' / 'stop-chain.js').write_text(
+            "['stop-daecore-write-nudge', '../stop/stop-daecore-write-nudge']\n",
+            encoding='utf-8',
+        )
+        # No user-scope hook files created.
+        name, status, msg = _doctor_check_setup_split_scope(project)
+        assert status == 'OK'
+
+
+class SentinelOrphanTests:
+    def test_ok_when_no_install_present(self, fake_home, tmp_path):
+        project = tmp_path / 'project'
+        project.mkdir()
+        name, status, msg = _doctor_check_setup_sentinel_orphans(project)
+        assert status == 'OK'
+
+    def test_warn_when_hook_exists_without_sentinel(self, fake_home, tmp_path):
+        """The 2026-05-14 silent-fail class — pre-marker install lingering."""
+        project = tmp_path / 'project'
+        project.mkdir()
+        stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
+        stop_hook.parent.mkdir(parents=True)
+        stop_hook.write_text(
+            "#!/usr/bin/env node\n'use strict';\nconsole.log('legacy');\n",
+            encoding='utf-8',
+        )
+        name, status, msg = _doctor_check_setup_sentinel_orphans(project)
+        assert status == 'WARN'
+        assert 'stop-daecore-write-nudge.js' in msg
+        assert 'daecore setup' in msg
+
+    def test_ok_when_hook_carries_sentinel(self, fake_home, tmp_path):
+        project = tmp_path / 'project'
+        project.mkdir()
+        stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
+        stop_hook.parent.mkdir(parents=True)
+        stop_hook.write_text(
+            '// _daecore_owned: claude.hooks.stop-write-nudge@1\n'
+            "'use strict';\nconsole.log('ok');\n",
+            encoding='utf-8',
+        )
+        name, status, msg = _doctor_check_setup_sentinel_orphans(project)
+        assert status == 'OK'
+
+
+class LedgerWriterTests:
+    def test_skip_when_no_stop_hook(self, fake_home):
+        name, status, msg = _doctor_check_setup_ledger_writer()
+        assert status == 'SKIP'
+        assert 'no user-scope Stop hook installed' in msg
+
+    def test_warn_when_hook_lacks_ledger_code(self, fake_home):
+        """A stop-hook that neither calls ``appendLedger`` nor mentions the
+        adoption-ledger path is the pre-ledger silent-fail case — surface
+        a WARN that points the operator at ``daecore setup --upgrade``."""
+        stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
+        stop_hook.parent.mkdir(parents=True)
+        # Critically: this stub must contain NEITHER `appendLedger` nor
+        # `adoption-ledger.jsonl` — the substring check is what detects
+        # the pre-ledger version.
+        stop_hook.write_text(
+            "#!/usr/bin/env node\n'use strict';\n"
+            "// Pre-ledger Stop hook; only emits nudge, no durable write.\n",
+            encoding='utf-8',
+        )
+        name, status, msg = _doctor_check_setup_ledger_writer()
+        assert status == 'WARN'
+        assert 'lacks ledger-writing code' in msg
+        assert 'daecore setup --upgrade' in msg
+
+    def test_warn_when_hook_current_but_ledger_missing(self, fake_home):
+        stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
+        stop_hook.parent.mkdir(parents=True)
+        stop_hook.write_text(
+            '#!/usr/bin/env node\n'
+            "// fs.appendFileSync('~/.daecore/adoption-ledger.jsonl', ...)\n"
+            'function appendLedger() {}\n',
+            encoding='utf-8',
+        )
+        # Don't create the ledger file.
+        name, status, msg = _doctor_check_setup_ledger_writer()
+        assert status == 'WARN'
+        assert 'has not been created' in msg
+
+    def test_ok_when_ledger_has_entries(self, fake_home):
+        stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
+        stop_hook.parent.mkdir(parents=True)
+        stop_hook.write_text(
+            '#!/usr/bin/env node\nfunction appendLedger() {}\n',
+            encoding='utf-8',
+        )
+        ledger = fake_home / '.daecore' / 'adoption-ledger.jsonl'
+        ledger.parent.mkdir(parents=True)
+        ledger.write_text(
+            '{"session_id":"a","total_tool_calls":12,"edits":3,"remember_calls":0}\n',
+            encoding='utf-8',
+        )
+        name, status, msg = _doctor_check_setup_ledger_writer()
+        assert status == 'OK'
+        assert '(1 entries)' in msg
+
+
+class SchemaVersionTests:
+    def test_skip_when_store_absent(self, fake_home):
+        name, status, msg = _doctor_check_setup_schema_version(_Cfg())
+        assert status == 'SKIP'
+
+    def test_ok_on_current_schema(self, fake_home):
+        records = fake_home / '.daecore' / 'memory' / 'records.jsonl'
+        records.parent.mkdir(parents=True)
+        records.write_text(
+            json.dumps({'id': 'x', 'content': 'y', 'schema_version': MEMORY_SCHEMA_VERSION}) + '\n',
+            encoding='utf-8',
+        )
+        name, status, msg = _doctor_check_setup_schema_version(_Cfg())
+        assert status == 'OK'
+        assert f'schema_version={MEMORY_SCHEMA_VERSION}' in msg
+
+    def test_fail_on_newer_schema(self, fake_home):
+        """Refuse — runtime cannot read a store from a newer Daecore version."""
+        records = fake_home / '.daecore' / 'memory' / 'records.jsonl'
+        records.parent.mkdir(parents=True)
+        future_version = MEMORY_SCHEMA_VERSION + 1
+        records.write_text(
+            json.dumps({'id': 'x', 'content': 'y', 'schema_version': future_version}) + '\n',
+            encoding='utf-8',
+        )
+        name, status, msg = _doctor_check_setup_schema_version(_Cfg())
+        assert status == 'FAIL'
+        assert 'newer than this runtime supports' in msg
+
+    def test_warn_on_missing_schema_field(self, fake_home):
+        records = fake_home / '.daecore' / 'memory' / 'records.jsonl'
+        records.parent.mkdir(parents=True)
+        records.write_text(
+            json.dumps({'id': 'x', 'content': 'y'}) + '\n',
+            encoding='utf-8',
+        )
+        name, status, msg = _doctor_check_setup_schema_version(_Cfg())
+        assert status == 'WARN'
+        assert 'no schema_version field' in msg
