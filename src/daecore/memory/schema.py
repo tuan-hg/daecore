@@ -74,30 +74,29 @@ TIER_DEFAULT_STRENGTH = {
 }
 
 TIER_DEFAULT_HALF_LIFE_HOURS = {
-    # WORKING raised 6h → 24h (2026-05-09): an in-flight "what am I doing"
-    # observation needs to survive a single-day debug arc, not just one
-    # working session. Records still decay quickly relative to SHORT
-    # (7d) and LONG (90d).
-    MemoryTier.WORKING: 24.0,
-    MemoryTier.SHORT: 168.0,
-    MemoryTier.LONG: 2160.0,
+    # WORKING should survive a multi-day debug arc; SHORT should cover
+    # fortnightly follow-up; LONG should stay available across release
+    # cycles while still decaying unless reinforced.
+    MemoryTier.WORKING: 72.0,
+    MemoryTier.SHORT: 336.0,
+    MemoryTier.LONG: 3600.0,
 }
 
 
 # Type → tier auto-routing default. Types not in this mapping fall back to
-# SHORT (7d half-life) so unknown / agent-coined types decay at the same
+# SHORT (14d half-life) so unknown / agent-coined types decay at the same
 # rate as observations. Multi-type records take the max tier across mapped
 # types — durability is union-like (if any type warrants long-term storage,
 # the whole record does). Caller-passed `tier=` always wins. See ADR
 # `2026-05-08-daecore-memory-write-policy.md` Decision 2 + amendment log.
 TYPE_TO_TIER_DEFAULT: dict[str, MemoryTier] = {
-    'trap':        MemoryTier.LONG,     # 90d — failure modes are evergreen
-    'pattern':     MemoryTier.LONG,     # 90d — reusable approaches stay relevant
-    'decision':    MemoryTier.LONG,     # 90d — ADR-style rationale
-    'constraint':  MemoryTier.LONG,     # 90d — discovered invariants
-    'synthesis':   MemoryTier.LONG,     # 90d — coactivation-derived synthesis
-    'observation': MemoryTier.SHORT,    # 7d  — generic notes
-    'state':       MemoryTier.WORKING,  # 24h — work-in-flight, ephemeral
+    'trap':        MemoryTier.LONG,     # 150d — failure modes are evergreen
+    'pattern':     MemoryTier.LONG,     # 150d — reusable approaches stay relevant
+    'decision':    MemoryTier.LONG,     # 150d — ADR-style rationale
+    'constraint':  MemoryTier.LONG,     # 150d — discovered invariants
+    'synthesis':   MemoryTier.LONG,     # 150d — coactivation-derived synthesis
+    'observation': MemoryTier.SHORT,    # 14d   — generic notes
+    'state':       MemoryTier.WORKING,  # 3d    — work-in-flight, ephemeral
 }
 
 # Tier ordering for max-tier resolution on multi-type records. Higher index

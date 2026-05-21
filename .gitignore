@@ -94,11 +94,12 @@ eval/results/
 
 # P5a LoRA span-classifier eval artifacts (canonical workspace lives in
 # sample-project/tools/daecore/eval/). Forkers can re-run the pipeline
-# end-to-end via the `eval/p5_*.py` scripts; data files below carry
+# end-to-end via the `eval/p5/p5_*.py` scripts; data files below carry
 # verbatim corpus prose or trained adapter weights and stay private.
 eval/p5-prose-chunks/
 eval/p5-lora-bundle/
 eval/synthetic-dirty-corpus-v1/
+eval/p5/artifacts/
 
 # 2026-05-18 audit: agent-replay traces. Each line carries an
 # `excerpt_first_200_chars` field with verbatim chunk text from the
@@ -111,6 +112,12 @@ eval/synthetic-traffic-*.jsonl
 # sample-project-specific (vendor choices, approvals,
 # customer tiers, audit logs). Canonical-only.
 eval/SUBAGENT-PROMPTS.md
+eval/p5/SUBAGENT-PROMPTS.md
+
+# Maintainer-private eval data is grouped under private/ to keep eval/
+# root readable without changing the public defaults that still write
+# eval/golden_set*.jsonl.
+eval/private/
 
 # Private experimental scripts — Phase 7/8 experiment code. Most variants
 # were rejected; kept locally as historical record of what was tried.
@@ -119,6 +126,7 @@ eval/SUBAGENT-PROMPTS.md
 eval/phase*.py
 eval/threshold_sweep*.py
 eval/zero_result*.py
+eval/experiments/
 
 # Rejected-experiment archive (phase8h hqe v6, phase8j late-chunking v3,
 # phase8k hyde v3, plus scratch). Reference-only; not source for any

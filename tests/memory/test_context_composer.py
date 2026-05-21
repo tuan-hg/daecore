@@ -17,9 +17,9 @@ from daecore.eval.context import (
     capture_context_bundles_for_cases,
     evaluate_context_bundle_cases,
 )
+from daecore.eval.memory import load_memory_golden_set
 from daecore.memory import MemoryEventType, MemoryStore, MemoryTier
 from daecore.memory.search import MemorySearchHit
-from daecore.eval.memory import load_memory_golden_set
 
 
 def _config(root: Path):
@@ -290,13 +290,12 @@ class ContextComposerTests(unittest.TestCase):
 
     def test_checked_in_context_eval_fixture_matches_saved_baseline(self):
         root = Path(__file__).resolve().parents[2]
-        cases = load_memory_golden_set(root / "eval" / "memory_context_golden.jsonl")
+        fixture_dir = root / "eval" / "fixtures" / "memory_context"
+        cases = load_memory_golden_set(fixture_dir / "golden.jsonl")
         bundles_payload = json.loads(
-            (root / "eval" / "memory_context_bundles.baseline.json").read_text(encoding="utf-8")
+            (fixture_dir / "bundles.baseline.json").read_text(encoding="utf-8")
         )
-        expected = json.loads(
-            (root / "eval" / "memory_context_baseline.json").read_text(encoding="utf-8")
-        )
+        expected = json.loads((fixture_dir / "baseline.json").read_text(encoding="utf-8"))
 
         result = evaluate_context_bundle_cases(cases, bundles_payload["bundles"])
 
@@ -380,9 +379,10 @@ class ContextComposerTests(unittest.TestCase):
         precedence on the existing context-composition golden set.
         """
         root = Path(__file__).resolve().parents[2]
-        cases = load_memory_golden_set(root / "eval" / "memory_context_golden.jsonl")
+        fixture_dir = root / "eval" / "fixtures" / "memory_context"
+        cases = load_memory_golden_set(fixture_dir / "golden.jsonl")
         baseline = json.loads(
-            (root / "eval" / "memory_context_bundles.baseline.json").read_text(encoding="utf-8")
+            (fixture_dir / "bundles.baseline.json").read_text(encoding="utf-8")
         )
         # Recompose each baseline bundle's source items under the new
         # budget to validate the cap change doesn't reorder authority.

@@ -338,8 +338,7 @@ class Phase15PromotionGateTests(unittest.TestCase):
 class Phase25MultiTypeAndAutoTierTests(unittest.TestCase):
     """ADR `2026-05-08-daecore-memory-write-policy.md` Decision 2 amendment
     + Phase 2.5. `MemoryRecord.type` rename to `types: list[str]` (multi-
-    value); type → tier auto-routing via `schema.tier_for_types`. WORKING
-    tier default half-life raised 6h → 24h.
+    value); type → tier auto-routing via `schema.tier_for_types`.
     """
 
     def test_tier_for_types_single_type_mapping(self):
@@ -365,9 +364,11 @@ class Phase25MultiTypeAndAutoTierTests(unittest.TestCase):
         self.assertEqual(tier_for_types(['agent-coined-type']), MemoryTier.SHORT)
         self.assertEqual(tier_for_types([]), MemoryTier.SHORT)
 
-    def test_working_tier_half_life_is_24_hours(self):
+    def test_tier_default_half_lives_match_retention_policy(self):
         from daecore.memory.schema import TIER_DEFAULT_HALF_LIFE_HOURS
-        self.assertEqual(TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.WORKING], 24.0)
+        self.assertEqual(TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.WORKING], 72.0)
+        self.assertEqual(TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.SHORT], 336.0)
+        self.assertEqual(TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.LONG], 3600.0)
 
     def test_remember_accepts_multi_value_types(self):
         with tempfile.TemporaryDirectory() as td:
@@ -393,7 +394,7 @@ class Phase25MultiTypeAndAutoTierTests(unittest.TestCase):
 
     def test_remember_auto_tier_from_types(self):
         # Caller doesn't pass tier; library derives via tier_for_types.
-        # types=['trap'] → LONG (90d half-life, strength baseline 0.82).
+        # types=['trap'] → LONG (150d half-life, strength baseline 0.82).
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(_config(Path(td)))
             r = store.remember("auto-routed", types=['trap'])

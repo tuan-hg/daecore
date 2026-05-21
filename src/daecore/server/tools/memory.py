@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 from mcp.server.fastmcp import Context
+
 from daecore.server import mcp  # mcp is bound before tools is imported
 
 
@@ -157,9 +158,9 @@ def recall_memory(
         max_results: cap on returned memories (default 20).
         scope: optional workspace identifier to filter on. None spans all.
     """
+    import daecore.server as _s
     from daecore.context_composer import retrieve_memory_context
     from daecore.memory import MemoryStore
-    import daecore.server as _s
     from daecore.observability import query_log
 
     t0 = time.perf_counter()
@@ -276,8 +277,8 @@ def remember(
 
     **Tier auto-routing:** if `tier` is not specified, durability is
     derived from `types` — `trap`/`pattern`/`decision`/`constraint` go to
-    LONG (90d half-life), `observation` to SHORT (7d), `state` to
-    WORKING (24h). Multi-type records take the most-durable matching
+    LONG (150d half-life), `observation` to SHORT (14d), `state` to
+    WORKING (3d). Multi-type records take the most-durable matching
     tier.
 
     **Scope:** by default the server stamps the record with the current
@@ -304,10 +305,10 @@ def remember(
     Returns: the new (or dedup-reinforced) memory record's id and a
     one-line summary of its lifecycle state.
     """
+    import daecore.server as _s
     from daecore.memory import MemoryStoreWriteError
     from daecore.memory.schema import MemoryTier
     from daecore.store.write_queue import MemTableFullError, WriteQueue
-    import daecore.server as _s
 
     config = _s._get_config()
     agent_runtime, _agent_session = _s._extract_agent_attribution(ctx)
@@ -323,13 +324,19 @@ def remember(
             )
 
     from daecore.memory.schema import (
-        memory_id as _memory_id,
-        tier_for_types as _tier_for_types,
         MemoryTier as _MemoryTier,
+    )
+    from daecore.memory.schema import (
+        memory_id as _memory_id,
+    )
+    from daecore.memory.schema import (
+        tier_for_types as _tier_for_types,
+    )
+    from daecore.memory.store import (
+        TIER_CONTENT_BYTE_LIMITS as _MEM_LIMITS,
     )
     from daecore.memory.store import (
         _constrain_content as _mem_constrain,
-        TIER_CONTENT_BYTE_LIMITS as _MEM_LIMITS,
     )
 
     resolved_types_for_id = list(types) if types is not None else ["observation"]
@@ -525,13 +532,13 @@ def prepare_agent_context(
             trap budget. Leave unset for the normal global corpus search.
         format: 'markdown' (default) or 'json' for the rendered bundle.
     """
+    import daecore.server as _s
     from daecore.context_composer import (
         compose_context_bundle,
         render_context_bundle,
         retrieve_memory_context,
     )
     from daecore.memory import MemoryStore
-    import daecore.server as _s
     from daecore.observability import query_log
 
     t0 = time.perf_counter()

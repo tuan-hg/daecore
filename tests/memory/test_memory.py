@@ -74,7 +74,7 @@ class MemoryStoreTests(unittest.TestCase):
 
             self.assertEqual(overloaded.state, MemoryState.CANDIDATE)
             self.assertLess(overloaded.strength, 0.55)
-            self.assertLess(overloaded.base_half_life_hours, 168.0)
+            self.assertLess(overloaded.base_half_life_hours, 336.0)
             self.assertGreater(overloaded.metadata["overload"]["pressure"], 0)
 
     def test_content_budget_compacts_oversized_memory_into_candidate(self):
