@@ -5,9 +5,9 @@ Daecore is a local-first retrieval and memory workbench for coding agents. It is
 ## Security and privacy
 
 - **Single-user local UI.** `daecore ui` is designed for `127.0.0.1` / `localhost`. Binding to any other host now requires `--allow-remote`; no authentication or CSRF layer is provided.
-- **Local query persistence is intentional.** Recalls and `prepare_*` calls are logged to `~/.daecore/queries.jsonl` by default so Cortex can render recent activity and coverage. Disable with `DAECORE_QUERY_LOG=0` or override with `DAECORE_QUERY_LOG_PATH`.
+- **Local query persistence is intentional.** Recalls and `prepare_*` calls are logged to `~/.daecore/queries.jsonl` by default so Console can render recent activity and coverage. Disable with `DAECORE_QUERY_LOG=0` or override with `DAECORE_QUERY_LOG_PATH`.
 - **No telemetry.** Daecore does not phone home or send usage data to a hosted service.
-- **Local files are the trust boundary.** If a user points Daecore at sensitive docs, those chunks are indexed locally and can be displayed by local CLI, MCP, and Cortex surfaces.
+- **Local files are the trust boundary.** If a user points Daecore at sensitive docs, those chunks are indexed locally and can be displayed by local CLI, MCP, and Console surfaces.
 
 ## Retrieval and evaluation
 
@@ -39,7 +39,7 @@ chunk, which is tracked as future work.
 
 - **No backup / restore wrapper.** The index is a single SQLite file; back it up like any other local artifact.
 - **No hosted synchronization.** Cross-machine sharing is outside the current product scope.
-- **No multi-tenant guarantees.** Cortex, query logs, bundle cache, and local indexes assume a trusted single-user workstation.
+- **No multi-tenant guarantees.** Console, query logs, bundle cache, and local indexes assume a trusted single-user workstation.
 - **Public mirror is downstream.** `tools/daecore` is canonical; the sibling OSS repo must be checked with `python scripts/sync_to_public.py --check` before release.
 - **Agentic maintenance does not edit source docs.** `daecore maintain --apply-safe` may write generated reports and golden-set candidates, but canonical memory/source docs still require explicit human-approved edits.
 

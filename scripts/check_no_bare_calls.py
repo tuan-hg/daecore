@@ -1,4 +1,4 @@
-"""Fail-fast scan for bare-function-reference statements in ui-source/.
+"""Fail-fast scan for bare-function-reference statements in ui/console/.
 
 A bare `cancelPending;` or `obj.method;` parses as a valid no-op, so
 typecheck and `recommended` lint can pass while the function never
@@ -17,7 +17,7 @@ import re
 import sys
 from pathlib import Path
 
-UI_SOURCE = Path(__file__).resolve().parents[1] / "src" / "daecore" / "ui-source"
+UI_SOURCE = Path(__file__).resolve().parents[1] / "ui" / "console"
 
 # Identifier-or-chain followed by `;` at end of line.
 PATTERN = re.compile(r"^(\s+)([a-zA-Z_]\w*(?:\??\.\w+)*)\??\s*;\s*$")
@@ -30,7 +30,7 @@ ALLOW_IDENTIFIERS = frozenset({
 
 def main() -> int:
     if not UI_SOURCE.exists():
-        print(f"ui-source not found at {UI_SOURCE}", file=sys.stderr)
+        print(f"ui/console not found at {UI_SOURCE}", file=sys.stderr)
         return 2
 
     sites: list[tuple[Path, int, str]] = []
@@ -62,7 +62,7 @@ def main() -> int:
     )
     for path, lineno, line in sites:
         rel = path.relative_to(UI_SOURCE)
-        print(f"  ui-source/{rel}:{lineno}  {line}", file=sys.stderr)
+        print(f"  ui/console/{rel}:{lineno}  {line}", file=sys.stderr)
     return 1
 
 

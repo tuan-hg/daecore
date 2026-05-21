@@ -1,6 +1,6 @@
 """One-shot mechanical repair for stripped empty-parens corruption.
 
-Some prior tooling pass through `tools/daecore/src/daecore/ui-source/`
+Some prior tooling pass through `tools/daecore/ui/console/`
 deleted empty-parens `()` from arrow-function type annotations,
 `useCallback`/`useEffect`/`useMemo` callsites, zero-arg method calls,
 and component-function declarations — leaving the source with patterns
@@ -13,8 +13,8 @@ remaining ambiguous sites surface as `tsc` errors and are repaired by
 hand.
 
 Usage:
-    python scripts/repair_stripped_parens.py src/components/cortex
-    python scripts/repair_stripped_parens.py src/components/cortex --dry-run
+    python scripts/repair_stripped_parens.py ui/console/src/components/console
+    python scripts/repair_stripped_parens.py ui/console/src/components/console --dry-run
 """
 from __future__ import annotations
 
@@ -82,7 +82,7 @@ SUBSTITUTIONS: list[tuple[str, str, str]] = [
         r"\bget\s+(\w+)\s*\{",
         r"get \1() {",
     ),
-    # Common zero-arg method calls beyond the cortex-specific list
+    # Common zero-arg method calls beyond the Console-specific list
     # above. Each is a method on a known type that takes no arguments;
     # bare `.clone;` etc. are missed function calls.
     #
@@ -252,7 +252,7 @@ SUBSTITUTIONS: list[tuple[str, str, str]] = [
     # also catches the bare ` => => {` introduced by the same pass
     ("cleanup_double_arrow", r"=>\s+=>\s+\{", "=> () => {"),
     # zero-arg method calls without parens. Only the specific method
-    # names actually observed corrupted in the cortex directory — broader
+    # names actually observed corrupted in the UI source directory — broader
     # match would false-positive on legitimate property reads.
     (
         "zero_arg_call",

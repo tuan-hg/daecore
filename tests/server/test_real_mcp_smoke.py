@@ -12,7 +12,8 @@ stubs) and assert ``daecore.server`` imports under the real MCP
 package, that the registered ``mcp`` instance is the real FastMCP
 class, that the streamable HTTP app constructor returns a real ASGI
 callable, and that the stdio launcher can auto-start the daemon and
-complete ``initialize`` + ``list_tools`` through a real MCP client.
+complete ``initialize`` + ``list_tools`` + real tool calls through a
+real MCP client.
 """
 from __future__ import annotations
 
@@ -117,10 +118,33 @@ class RealMcpImportTests:
         assert count > 0, f"tool count must be positive, got {count}"
 
     @pytest.mark.smoke
-    def test_launcher_auto_mode_starts_daemon_and_lists_tools(self, tmp_path):
-        """Real startup smoke: launcher auto-spawn must support MCP list_tools."""
+    def test_launcher_auto_mode_starts_daemon_and_calls_tools(self, tmp_path):
+        """Real startup smoke: launcher auto-spawn must support MCP tool calls."""
         home = tmp_path / "home"
         home.mkdir()
+        memory_home = tmp_path / "memory"
+        docs_dir = tmp_path / "docs"
+        docs_dir.mkdir()
+        (docs_dir / "lessons.md").write_text(
+            "- PATTERN: Real MCP smoke lesson for prepare_agent_context.\n",
+            encoding="utf-8",
+        )
+        config_path = tmp_path / "daecore.toml"
+        index_path = tmp_path / "index.db"
+        config_path.write_text(
+            "schema_version = 1\n"
+            "[index]\n"
+            f"path = '{str(index_path).replace(os.sep, '/')}'\n"
+            "[embedder]\n"
+            "model = 'BAAI/bge-base-en-v1.5'\n"
+            "[fusion]\n"
+            "mode = 'rrf'\n"
+            "[[sources]]\n"
+            "name = 'lessons'\n"
+            "path = 'docs/lessons.md'\n"
+            "parser = 'bullet_lessons'\n",
+            encoding="utf-8",
+        )
 
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             sock.bind(("127.0.0.1", 0))
@@ -143,6 +167,8 @@ async def main():
     env = os.environ.copy()
     env.update({{
         "DAECORE_HOME": str(home),
+        "DAECORE_CONFIG": {str(config_path)!r},
+        "DAECORE_MEMORY_HOME": {str(memory_home)!r},
         "DAECORE_DAEMON_MODE": "auto",
         "DAECORE_DAEMON_PORT": {str(port)!r},
         "DAECORE_DISABLE_MIGRATION": "1",
@@ -164,6 +190,18 @@ async def main():
                 listed = await session.list_tools()
                 names = [tool.name for tool in listed.tools]
                 assert "health" in names, names
+                assert "prepare_agent_context" in names, names
+                health = await session.call_tool("health", {{}})
+                assert not getattr(health, "isError", False), health
+                context = await session.call_tool(
+                    "prepare_agent_context",
+                    {{
+                        "query": "real MCP smoke call",
+                        "max_corpus": 1,
+                        "max_memory": 1,
+                    }},
+                )
+                assert not getattr(context, "isError", False), context
                 print("OK", len(names))
     finally:
         if pidfile.exists():

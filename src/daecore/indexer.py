@@ -741,7 +741,7 @@ def delta_update_for_file(
         else:
             action = 'no_chunks'  # no-op (e.g., file touched but content unchanged)
 
-        # `inserted_ids` / `deleted_ids` let the SSE consumer (Cortex)
+        # `inserted_ids` / `deleted_ids` let the SSE consumer (Console)
         # animate the affected chunks specifically — pulse new nodes,
         # red-flash deleted ones — instead of refetching the whole
         # graph and diffing client-side. Keep counts too for log

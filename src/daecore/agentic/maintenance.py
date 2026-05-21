@@ -273,7 +273,7 @@ def maintenance_report(
             'severity': 'info',
             'code': 'no_query_log',
             'message': 'No local query log entries are available for usage-driven maintenance.',
-            'action': 'Use Daecore normally, or keep DAECORE_QUERY_LOG enabled for Cortex/maintenance signals.',
+            'action': 'Use Daecore normally, or keep DAECORE_QUERY_LOG enabled for Console/maintenance signals.',
         })
 
     recommendations = [

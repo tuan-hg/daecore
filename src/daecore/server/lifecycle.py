@@ -11,6 +11,7 @@ Locking order (always acquire in this sequence to avoid deadlock):
 from __future__ import annotations
 
 import os
+import sqlite3
 import sys
 import threading
 import time
@@ -108,6 +109,22 @@ def _profile_recall(stage: str, dt_ms: float | None = None) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _is_readonly_refresh_error(exc: BaseException) -> bool:
+    """Return true for stale-index refresh failures caused by read-only storage."""
+    if isinstance(exc, OSError):
+        return True
+    if isinstance(exc, sqlite3.OperationalError):
+        msg = str(exc).lower()
+        return (
+            "readonly" in msg
+            or "read-only" in msg
+            or "attempt to write" in msg
+            or "permission denied" in msg
+            or "access is denied" in msg
+        )
+    return False
+
+
 def _get_config() -> Config:
     with _state._singleton_lock:
         if _state._config is None:
@@ -182,7 +199,17 @@ def _get_searcher() -> SemanticSearcher:
                     "daecore: index stale, refreshing (cache makes this fast)...",
                     file=sys.stderr,
                 )
-                build_index(config)
+                try:
+                    build_index(config)
+                except Exception as exc:
+                    if Path(db_path).exists() and _is_readonly_refresh_error(exc):
+                        print(
+                            "daecore: WARNING — index is stale but storage is "
+                            "read-only; serving the existing index as-is.",
+                            file=sys.stderr,
+                        )
+                    else:
+                        raise
             if not Path(db_path).exists():
                 build_index(config)
             with _state._singleton_lock:

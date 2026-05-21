@@ -45,12 +45,12 @@ BINARY_SUFFIXES = {
 # Path-fragment skiplist applied to both source-tree and wheel scans.
 # `node_modules/` and `.pnpm/` wrapper scripts hardcode old NODE_PATHs
 # from pre-rename `pnpm install` runs; they never end up in the wheel
-# (hatch ships `ui/static/dist/` only, not `ui-source/`). Excluding them
+# (hatch ships `ui/static/dist/` only, not the Console source workspace). Excluding them
 # here makes the scanner agree with what actually gets distributed.
 SKIP_PATH_FRAGMENTS = (
     "/node_modules/",
     "/.pnpm/",
-    "ui-source/node_modules",  # leading-segment variant (Windows-style joined)
+    "ui/console/node_modules",  # leading-segment variant (Windows-style joined)
 )
 
 

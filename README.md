@@ -5,12 +5,12 @@
 [![Python](https://img.shields.io/pypi/pyversions/daecore.svg)](https://pypi.org/project/daecore/)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 
-**Personal AI memory for MCP-aware agents, with a localhost workbench.**
+**Personal AI memory for MCP-aware agents, with a localhost console.**
 Local-only semantic recall over your project's markdown corpus —
 lessons, ADRs, runbooks, glossaries, post-mortems — served via the
-Model Context Protocol (MCP), with a built-in browser dashboard
-(*Daecore Cortex*) for observing what your agent retrieves and curating
-the corpus over time.
+Model Context Protocol (MCP), with a built-in browser console
+for observing what your agent retrieves, inspecting local memory activity,
+and reviewing index health.
 
 The package on PyPI is still [`daecore`](#install) for continuity;
 the project itself is just **Daecore**. Any MCP-aware host that loads the
@@ -35,7 +35,7 @@ search box.
 
 - **Hybrid retrieval pipeline** — BM25 (FTS5) + dense (sqlite-vec) + RRF / TM2C2 fusion, with optional cross-encoder rerank via `DAECORE_RERANK_MODE`, all local. SQLite single-file index. No cloud, no API keys, no recurring cost at query time.
 - **Per-source MCP tools** — `recall_lessons`, `recall_decisions`, `recall_runbooks`, … auto-generated from your `[[sources]]` blocks. The agent calls the tool whose name matches the question's shape, not a generic `search()`. `parser = "auto"` is the normal default, so users do not need to pre-format docs before indexing.
-- **Daecore Cortex** — localhost FastAPI + React dashboard. 3D brain visualization of the corpus graph, recent activations as the agent retrieves, drag-to-pin layout, UMAP-3D embedding-space toggle. The agent is the *user*; the human *curates*; Cortex is the bridge. Launch with `daecore ui`.
+- **Daecore Console** — localhost FastAPI + React UI. 3D graph visualization of the corpus, recent activations as the agent retrieves, drag-to-pin layout, UMAP-3D embedding-space toggle, and read-only operational stats. Launch with `daecore ui`.
 - **`daecore eval`** — recall@k, MRR, nDCG, hit@k, covers_all@k against a JSONL golden set with 95% bias-corrected accelerated bootstrap CIs. Three pipelines compared (`dense` / `hybrid` / `hybrid_rerank`). `schema_version=1` JSON or markdown report.
 - **`daecore train`** — fine-tune a corpus-specific embedder LoRA in ~8 minutes on a consumer GPU (DirectML or CUDA). Merge → ONNX export → drop-in via `DAECORE_LORA_ONNX_DIR`. Typical lift: +5pp recall@10 on a well-curated golden set.
 - **`daecore pull` / `daecore publish`** — distribute LoRA bundles via GitHub Releases with SHA256 hash-pinning and a held-out lift gate (`daecore publish` refuses to write the manifest below +3pp recall@10 over the base model). Trust chain: TLS to github.com authenticates the release API response; the fetched manifest's `sha256` entries authenticate every bundle file. Mismatched or partial pulls fail closed into a `.rejected/` sibling for forensics. For strongest provenance, use immutable version tags and verify the recorded corpus / golden-set digests. Pull-source allow-list defaults to `tuan-hg`.
@@ -43,7 +43,7 @@ search box.
 - **Agentic maintenance + evidence** — `daecore maintain` gives MCP-aware agents a report-only memory health check; `--apply-safe` writes generated artifacts only. `daecore explain` returns retrieval provenance (`chunk_id`, source path, content hash, index signature, pipeline, score) so agents can verify context before relying on it.
 - **Adaptive generated memory** — MCP `remember`, CLI `daecore remember`, `daecore brief`, and `daecore memory ...` add working / short / long memory records under `~/.daecore/memory/` by default. Memories decay over time, useful recalls reinforce strength and half-life, burst intake enters overload probation, coactivation writes durable graph edges, generated-memory conflicts can emit agent reasoning packets for any MCP-aware agent to resolve, deterministic auto-resolution remains available, and repeated graph clusters can synthesize long-term candidates without mutating canonical source docs.
 - **Security defaults** — model id allow-list, `[[sources]]` repo-root containment, MCP write-tool guard (`refresh_archive` requires `DAECORE_MCP_ALLOW_REFRESH=1`), schema-mismatch errors with non-destructive readers, atomic build + Windows EBUSY recovery, control-char + length / threshold / `max_results` clamps on every MCP input.
-- **Local query log** — MCP recalls and `prepare_*` calls append local NDJSON to `~/.daecore/queries.jsonl` by default so Cortex can show recent activations and coverage. Nothing is sent to a service. Disable writes with `DAECORE_QUERY_LOG=0`, override the path with `DAECORE_QUERY_LOG_PATH`, and clear from Cortex settings when needed.
+- **Local query log** — MCP recalls and `prepare_*` calls append local NDJSON to `~/.daecore/queries.jsonl` by default so Console can show recent activations and coverage. Nothing is sent to a service. Disable writes with `DAECORE_QUERY_LOG=0`, override the path with `DAECORE_QUERY_LOG_PATH`, and clear from Console settings when needed.
 
 ## Why this exists
 
@@ -59,7 +59,7 @@ Daecore indexes that markdown corpus once, exposes it to your agent through MCP 
 | Markdown-first | no | no | code-first | yes | **yes** |
 | Per-source MCP tools | no | no | no | no | **yes** |
 | Structure-aware parsers | no | partial | no | no | **yes (4 built-in)** |
-| Localhost observability UI | no | no | opaque indexes | no MCP | **yes (Cortex)** |
+| Localhost observability UI | no | no | opaque indexes | no MCP | **yes (Console)** |
 | BYO LoRA fine-tune in CLI | no | no | no | no | **yes (~8 min/GPU)** |
 | Hash-pinned bundle distribution | n/a | n/a | n/a | n/a | **yes (`daecore pull`)** |
 | Held-out eval harness w/ bootstrap CIs | no | partial | no | no | **yes (`daecore eval`)** |
@@ -100,7 +100,7 @@ daecore warm                 # one-time: warm local model cache
 daecore refresh              # build the index
 daecore search "how to handle webhook signatures"
 daecore doctor               # surface anything broken
-daecore ui                   # open Daecore Cortex in the browser
+daecore ui                   # open Daecore Console in the browser
 ```
 
 `daecore init --auto` makes the right call for both empty repos (seeds starter `docs/` files) and existing repos (detects source layout and writes a golden-set seed). For deterministic init: `daecore init --template engineering-kb` (or any of `default`, `js-monorepo`, `ml-research`, `obsidian-vault`, `python-package`).
@@ -136,7 +136,7 @@ The MCP write surface is intentionally narrow. `remember` writes generated memor
 | `daecore search QUERY` | Ad-hoc retrieval against the index |
 | `daecore stats` | Index health snapshot |
 | `daecore doctor` | Run health checks; exits 1 on any FAIL |
-| `daecore ui` | Launch Daecore Cortex (localhost FastAPI + React dashboard) |
+| `daecore ui` | Launch Daecore Console (localhost FastAPI + React UI) |
 | `daecore bootstrap-golden-set` | Walk H2 chunks, ask the user for surfacing questions, write `eval/golden_set.jsonl` |
 | `daecore eval --golden FILE` | Score retrieval quality against a golden set with bootstrap CIs |
 | `daecore explain QUERY` | Show retrieval provenance and the evidence contract for each hit |

@@ -1,7 +1,7 @@
-"""Append-only NDJSON query log shared by MCP server + Cortex UI.
+"""Append-only NDJSON query log shared by MCP server + Console UI.
 
 The MCP server appends one line per ``recall_*`` / ``prepare_context``
-call. The Daecore Cortex UI tails the file and emits SSE events to
+call. The Daecore Console UI tails the file and emits SSE events to
 subscribed clients. Schema lives here so both sides stay in sync.
 
 Default path: ``~/.daecore/queries.jsonl`` (auto-created on first write).
@@ -73,8 +73,8 @@ from daecore.observability.rotate import append_with_rotation as _rotate_append
 # 30 days; matches UI_DESIGN.md §5.5 retention contract.
 RETENTION_DAYS: int = 30
 
-# ``~/.daecore/`` is also where ``cortex.json`` (layout) and
-# ``cortex_umap.json`` (UMAP cache) live.
+# ``~/.daecore/`` is also where ``console.json`` (layout) and
+# ``console_umap.json`` (UMAP cache) live.
 DEFAULT_LOG_FILENAME: str = 'queries.jsonl'
 
 
@@ -82,7 +82,7 @@ def reindex_log_path() -> Path:
     """``~/.daecore/reindex_events.jsonl`` (override: ``DAECORE_REINDEX_LOG_PATH``).
 
     Append-only NDJSON, written by the MCP server's live-reindex
-    pipeline. Cortex UI tails it for SSE event delivery — same shape
+    pipeline. Console UI tails it for SSE event delivery — same shape
     as ``queries.jsonl`` but per-file events instead of per-recall.
     """
     override = envconf.get('DAECORE_REINDEX_LOG_PATH')

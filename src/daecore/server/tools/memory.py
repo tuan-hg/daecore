@@ -538,7 +538,7 @@ def prepare_agent_context(
         render_context_bundle,
         retrieve_memory_context,
     )
-    from daecore.memory import MemoryStore
+    from daecore.memory import MemoryStore, MemoryStoreWriteError
     from daecore.observability import query_log
 
     t0 = time.perf_counter()
@@ -586,7 +586,16 @@ def prepare_agent_context(
             top_k=max_corpus,
             dense_threshold=0.20,
         )
-    memory_context = retrieve_memory_context(MemoryStore(config), query, limit=max_memory)
+    try:
+        memory_context = retrieve_memory_context(MemoryStore(config), query, limit=max_memory)
+    except (OSError, MemoryStoreWriteError) as exc:
+        memory_context = {
+            'items': [],
+            'filtered_total': 1,
+            'filtered_reasons': {
+                'memory_store_unavailable': f'{exc.__class__.__name__}: {exc}',
+            },
+        }
     bundle = compose_context_bundle(
         query,
         corpus_results,

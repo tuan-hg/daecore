@@ -274,6 +274,21 @@ class PrepareAgentContextBudgetTests(unittest.TestCase):
         body = server.prepare_agent_context('q', source_profile='not-a-profile')
         self.assertIn('ERROR: unknown source_profile', body)
 
+    def test_prepare_agent_context_degrades_when_memory_store_is_unavailable(self):
+        from unittest.mock import patch
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        server._cache_clear()
+
+        with patch.object(server, '_search_corpus', return_value=[]), \
+             patch.object(server, '_embed', return_value=[0.0] * 8), \
+             patch('daecore.memory.MemoryStore',
+                   side_effect=PermissionError('store lock denied')):
+            body = server.prepare_agent_context('q')
+
+        self.assertIn('prepare_agent_context', body)
+        self.assertIn('memory_store_unavailable', body)
+        self.assertNotIn('Error executing tool', body)
+
 
 class Phase1AttributionExtractionTests(unittest.TestCase):
     """ADR `2026-05-08-daecore-memory-write-policy.md` Decision 5 — server-side

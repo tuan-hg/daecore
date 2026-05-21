@@ -1287,7 +1287,7 @@ def _start_idle_watcher(idle_timeout_sec, pidfile):
 
 
 def cmd_ui(args):
-    """`daecore ui` — open Daecore Cortex (localhost workbench) in the browser.
+    """`daecore ui` — open Daecore Console in the browser.
 
     Serves the FastAPI backend on `127.0.0.1:7423` and (when a frontend
     bundle is present at `src/daecore/ui/static/dist/`) opens it in the
@@ -1301,7 +1301,7 @@ def cmd_ui(args):
     if host != '127.0.0.1' and host != 'localhost':
         if not getattr(args, 'allow_remote', False):
             print(
-                f"ERROR: refusing to bind Daecore Cortex outside localhost ({host}). "
+                f"ERROR: refusing to bind Daecore Console outside localhost ({host}). "
                 f"The UI has no auth or CSRF protection. Pass --allow-remote "
                 f"only on a trusted network.",
                 file=sys.stderr,
@@ -1309,7 +1309,7 @@ def cmd_ui(args):
             raise SystemExit(2)
         print(
             f"WARNING: binding outside localhost ({host}) is not supported. "
-            f"Daecore Cortex is single-user; auth and CSRF are intentionally absent.",
+            f"Daecore Console is single-user; auth and CSRF are intentionally absent.",
             file=sys.stderr,
         )
 
@@ -1373,14 +1373,14 @@ def cmd_ui(args):
     bundle_present = (static_dist / 'index.html').is_file()
     if not bundle_present and not args.dev:
         print(
-            "WARNING: Daecore Cortex frontend bundle is missing.\n"
+            "WARNING: Daecore Console frontend bundle is missing.\n"
             f"  Expected: {static_dist}\n"
             "  This wheel was built without the SPA bundle, OR you're\n"
             "  running from a dev checkout that hasn't run `pnpm build`.\n"
             "  The API at /api/* will still serve; the dashboard will not.\n"
             "  Fix one of:\n"
             "    pip install --upgrade daecore\n"
-            "    pnpm --prefix src/daecore/ui-source install && pnpm --prefix src/daecore/ui-source build\n"
+            "    pnpm --prefix ui/console install && pnpm --prefix ui/console build\n"
             "    daecore ui --dev   (HMR; spawns Vite alongside the backend)",
             file=sys.stderr,
         )
@@ -1396,7 +1396,7 @@ def cmd_ui(args):
             file=sys.stderr,
         )
     else:
-        print(f"daecore ui: serving Cortex on http://{host}:{port}/", file=sys.stderr)
+        print(f"daecore ui: serving Console on http://{host}:{port}/", file=sys.stderr)
     if not args.no_open:
         import webbrowser
         if args.dev:
@@ -1433,19 +1433,19 @@ def _spawn_vite_dev_server():
     (pnpm shim → node → Vite) can be taken down on backend exit.
 
     Returns the Popen handle, or None if dev mode is unavailable
-    (no ui-source/, no pnpm on PATH) — the caller has already printed
+    (no ui/console/, no pnpm on PATH) — the caller has already printed
     the reason and should exit non-zero.
     """
     import shutil
     import subprocess
 
-    ui_source = Path(__file__).resolve().parent / 'ui-source'
+    ui_source = Path(__file__).resolve().parents[2] / 'ui' / 'console'
     if not (ui_source / 'package.json').is_file():
         print(
             "ERROR: `--dev` requires the frontend source tree at\n"
             f"  {ui_source}\n"
-            "This wheel was built without ui-source/. Run `--dev` from a\n"
-            "checkout of tools/daecore/, or drop --dev and use the packaged\n"
+            "This wheel was built without ui/console/. Run `--dev` from a\n"
+            "checkout of daecore, or drop --dev and use the packaged\n"
             "bundle.",
             file=sys.stderr,
         )
@@ -2733,12 +2733,12 @@ def main():
         ),
     )
 
-    ui_p = sub.add_parser('ui', help='Open Daecore Cortex (localhost workbench) in the browser')
+    ui_p = sub.add_parser('ui', help='Open Daecore Console (localhost UI) in the browser')
     ui_p.add_argument('--host', default='127.0.0.1', help='Bind host (default: 127.0.0.1)')
     ui_p.add_argument(
         '--allow-remote',
         action='store_true',
-        help='Allow --host outside localhost; unsafe on untrusted networks because Cortex has no auth/CSRF',
+        help='Allow --host outside localhost; unsafe on untrusted networks because Console has no auth/CSRF',
     )
     ui_p.add_argument('--port', type=int, default=7423, help='Bind port (default: 7423)')
     ui_p.add_argument(
@@ -2757,7 +2757,7 @@ def main():
         help=(
             'Spawn the Vite frontend dev server (HMR) alongside the '
             'backend; both processes share lifetime — Ctrl+C kills the '
-            'whole tree. Requires pnpm + a checkout of ui-source/. '
+            'whole tree. Requires pnpm + a checkout of ui/console/. '
             'Browser opens to http://127.0.0.1:5173/ (proxies /api to backend).'
         ),
     )

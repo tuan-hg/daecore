@@ -8,6 +8,17 @@ Notable changes to Daecore are recorded here. The format follows
 
 ### Fixed
 
+- **MCP tool-call startup hardening (2026-05-21).**
+  Auto-mode launchers now require a responsive Daecore `/health`
+  response before trusting an existing pidfile daemon, recover
+  trusted-but-unhealthy daemons, retry transient Windows spawn-lock
+  permission races, and fall back to in-process stdio when the daemon
+  path cannot be used. Stale read-only indexes now serve the existing
+  snapshot instead of failing recall, and `prepare_agent_context`
+  degrades to canonical-only context when generated-memory storage is
+  unavailable. The real MCP smoke test now calls `health` and
+  `prepare_agent_context`, not just `list_tools`.
+
 - **MCP daemon replacement recovery (2026-05-21).**
   Auto-mode launchers now recover when a live Daecore daemon on the
   shared port belongs to a different Python environment or config:
@@ -1448,7 +1459,7 @@ Notable changes to Daecore are recorded here. The format follows
   `[live_reindex] enabled = false` in `daecore.toml`. Debounce default
   500ms; tune via `[live_reindex] debounce_ms`. New `[live]` install
   extra adds `watchdog>=4.0`. Watcher dies → `watcher_failed` event
-  emitted to `~/.daecore/reindex_events.jsonl` so Cortex can show
+  emitted to `~/.daecore/reindex_events.jsonl` so Console can show
   "live updates paused"; restart daecore-mcp to resume. First-match
   semantics on overlapping `[[sources]]` globs (full `refresh_archive`
   preserves multi-source behavior). Path normalization runs through
@@ -1462,8 +1473,8 @@ Notable changes to Daecore are recorded here. The format follows
   so concurrent paths can't race the swap. Watcher boots at the END
   of warmup (events queue on `_rebuild_lock` if a rebuild is still
   in flight).
-- **Cortex live reindex visuals** (`useReindex`, `ReindexPulses`,
-  `ReindexToast`) — Cortex now reacts to `reindex_event` SSE in
+- **Console live reindex visuals** (`useReindex`, `ReindexPulses`,
+  `ReindexToast`) — Console now reacts to `reindex_event` SSE in
   real time. New chunks render a 600ms amber/gold (#e0c87f) ring
   pulse on the 3D brain at the chunk's position, with a 50ms
   stagger between siblings so adjacent inserts read as
@@ -1482,14 +1493,14 @@ Notable changes to Daecore are recorded here. The format follows
 - **`reindex_event` SSE** (`ui/sse.py`) — broker tails
   `~/.daecore/reindex_events.jsonl` alongside `queries.jsonl` and
   the index DB metadata. Each new line dispatches a typed
-  `reindex_event` to all connected Cortex clients. Payload
+  `reindex_event` to all connected Console clients. Payload
   includes `inserted_ids` and `deleted_ids` so the frontend can
   pulse the affected chunks specifically rather than diff the
   graph client-side. Cursor initialized at EOF on broker start
   so historical entries don't replay as fresh events.
 - **`query_log.reindex_log_path()`** — centralized helper for the
   reindex log location (override: `DAECORE_REINDEX_LOG_PATH`); used
-  by the MCP server (writer) and the Cortex SSE broker (reader).
+  by the MCP server (writer) and the Console SSE broker (reader).
 - **Synthetic mtime sweep on watcher start** (`indexer.files_modified_since_indexed`)
   — closes a race window: edits made between warmup completion (when
   `indexed_at` is bumped to "now") and `Observer.start()` would

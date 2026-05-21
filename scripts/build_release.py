@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a release wheel + sdist for daecore, including the Cortex SPA.
+"""Build a release wheel + sdist for daecore, including the Console SPA.
 
 The wheel ships `src/daecore/ui/static/dist/**` (the Vite output) via Hatch's
 `artifacts` directive in `pyproject.toml`. That directive bypasses VCS
@@ -8,7 +8,7 @@ without first running `pnpm build` produces a UI-less distribution that
 will hit the 503 SPA_BUNDLE_MISSING fallback at runtime.
 
 This script enforces the right ordering:
-    1. pnpm install (frozen) in src/daecore/ui-source/
+    1. pnpm install (frozen) in ui/console/
     2. pnpm build → outputs to src/daecore/ui/static/dist/
     3. assert dist/index.html exists (fail loud if Vite produced nothing)
     4. python -m build → wheel + sdist with bundle included
@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-UI_SOURCE = ROOT / 'src' / 'daecore' / 'ui-source'
+UI_SOURCE = ROOT / 'ui' / 'console'
 DIST_DIR = ROOT / 'src' / 'daecore' / 'ui' / 'static' / 'dist'
 DIST_INDEX = DIST_DIR / 'index.html'
 PYTHON_DIST = ROOT / 'dist'
@@ -52,7 +52,7 @@ def main() -> int:
     pnpm = _require_pnpm()
 
     if not UI_SOURCE.is_dir():
-        sys.exit(f'ERROR: ui-source/ tree missing at {UI_SOURCE}')
+        sys.exit(f'ERROR: ui/console tree missing at {UI_SOURCE}')
 
     _section('Frontend: pnpm install (frozen)')
     _run([pnpm, 'install', '--frozen-lockfile'], cwd=UI_SOURCE)

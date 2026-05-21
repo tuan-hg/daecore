@@ -399,10 +399,14 @@ def _daemon_python_executable() -> str:
 
 
 def _daemon_alive_and_trusted(host: str, port: int, *, explicit_url: bool) -> bool:
-    """TCP liveness plus ownership checks for auto/force daemon routing."""
+    """TCP liveness, ownership, and HTTP health checks for daemon routing."""
     if not _tcp_alive(host, port):
         return False
-    return explicit_url or _pidfile_claims_daemon(host, port)
+    if explicit_url:
+        return True
+    return _pidfile_claims_daemon(host, port) and _health_claims_daecore(
+        _read_daemon_health(host, port)
+    )
 
 
 def _admin_endpoint(host: str, port: int, path: str) -> str:
@@ -476,8 +480,61 @@ def _terminate_pid(pid: int) -> bool:
     try:
         os.kill(pid, signal.SIGTERM)
     except OSError:
-        return not _process_alive(pid)
-    return True
+        pass
+    if _wait_for_process_down(pid, timeout_sec=3.0):
+        return True
+    if os.name == "nt" and _terminate_pid_windows(pid):
+        return _wait_for_process_down(pid, timeout_sec=3.0)
+    return not _process_alive(pid)
+
+
+def _wait_for_process_down(pid: int, timeout_sec: float = 3.0) -> bool:
+    """Poll until a process exits."""
+    deadline = time.monotonic() + timeout_sec
+    while time.monotonic() < deadline:
+        if not _process_alive(pid):
+            return True
+        time.sleep(0.1)
+    return not _process_alive(pid)
+
+
+def _terminate_pid_windows(pid: int) -> bool:
+    """Windows fallback termination when os.kill cannot stop the process."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+    except ImportError:
+        return _taskkill_pid_windows(pid)
+
+    process_terminate = 0x0001
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = kernel32.OpenProcess(process_terminate, False, pid)
+    if handle:
+        try:
+            if kernel32.TerminateProcess(handle, 1):
+                return True
+        finally:
+            kernel32.CloseHandle(handle)
+    return _taskkill_pid_windows(pid)
+
+
+def _taskkill_pid_windows(pid: int) -> bool:
+    """Last-resort Windows process termination via taskkill."""
+    if os.name != "nt":
+        return False
+    try:
+        result = subprocess.run(
+            ["taskkill", "/PID", str(pid), "/T", "/F"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
 
 
 def _wait_for_tcp_down(host: str, port: int, timeout_sec: float = 10.0) -> bool:
@@ -491,28 +548,35 @@ def _wait_for_tcp_down(host: str, port: int, timeout_sec: float = 10.0) -> bool:
 
 
 def _recover_untrusted_daemon(host: str, port: int) -> bool:
-    """Replace a live Daecore daemon that fails current-launcher trust checks.
+    """Replace a live Daecore daemon that fails trust or health checks.
 
     Auto mode is shared by Codex, Claude Code, Cursor, and other MCP clients.
     A daemon from a different interpreter/config must not brick every client
     on the shared port; but the launcher also must not touch arbitrary
-    localhost services. Recovery is therefore gated by both Daecore's health
-    endpoint and a pidfile pointing at the same host/port.
+    localhost services. Recovery is therefore gated by either Daecore's health
+    endpoint or a trusted pidfile pointing at the same host/port.
     """
     health = _read_daemon_health(host, port)
-    if not _health_claims_daecore(health):
+    health_claims_daecore = _health_claims_daecore(health)
+    pidfile_claims_daecore = _pidfile_claims_daemon(host, port)
+    if not health_claims_daecore and not pidfile_claims_daecore:
         return False
 
     pid = _pidfile_daemon_pid(host, port)
     if pid is None:
         return False
 
+    reason = (
+        "it is not responding to Daecore health checks"
+        if not health_claims_daecore
+        else "it does not match the current launcher environment"
+    )
     print(
-        f"daecore launcher: replacing daemon at {host}:{port} because it "
-        f"does not match the current launcher environment.",
+        f"daecore launcher: replacing daemon at {host}:{port} because {reason}.",
         file=sys.stderr,
     )
-    _request_daemon_replace(host, port)
+    if health_claims_daecore:
+        _request_daemon_replace(host, port)
     if not _terminate_pid(pid):
         return False
     if not _wait_for_tcp_down(host, port):
@@ -531,7 +595,7 @@ def _wait_for_daemon(
     *,
     explicit_url: bool = False,
 ) -> bool:
-    """Poll until TCP is bound and ownership is trusted, or timeout.
+    """Poll until TCP is bound, ownership is trusted, and health responds.
 
     TCP can bind before the daemon's pidfile writer replaces stale state.
     Waiting for the same trust predicate used before proxying prevents a
@@ -542,7 +606,7 @@ def _wait_for_daemon(
     while time.monotonic() < deadline:
         if not tcp_seen and _tcp_alive(host, port, timeout=1.0):
             tcp_seen = True
-        if tcp_seen and (explicit_url or _pidfile_claims_daemon(host, port)):
+        if tcp_seen and _daemon_alive_and_trusted(host, port, explicit_url=explicit_url):
             return True
         time.sleep(0.25)
     return False
@@ -607,6 +671,7 @@ def _acquire_spawn_lock(timeout_sec: float = 5.0) -> int | None:
         )
         return None
     deadline = time.monotonic() + timeout_sec
+    last_permission_error: PermissionError | None = None
     while time.monotonic() < deadline:
         try:
             fd = os.open(str(lockfile), os.O_CREAT | os.O_EXCL | os.O_RDWR)
@@ -620,6 +685,18 @@ def _acquire_spawn_lock(timeout_sec: float = 5.0) -> int | None:
             except OSError:
                 pass
             time.sleep(0.1)
+        except PermissionError as exc:
+            # Windows can briefly deny access while another process is closing
+            # or unlinking the lock. Treat that like a contended lock and keep
+            # polling until the bounded acquisition deadline.
+            last_permission_error = exc
+            try:
+                age = time.time() - lockfile.stat().st_mtime
+                if age > 60:
+                    lockfile.unlink(missing_ok=True)
+            except OSError:
+                pass
+            time.sleep(0.1)
         except OSError as exc:
             print(
                 f"daecore launcher: cannot acquire spawn lock {lockfile} "
@@ -627,6 +704,12 @@ def _acquire_spawn_lock(timeout_sec: float = 5.0) -> int | None:
                 file=sys.stderr,
             )
             return None
+    if last_permission_error is not None:
+        print(
+            f"daecore launcher: cannot acquire spawn lock {lockfile} "
+            f"({last_permission_error.__class__.__name__}: {last_permission_error}).",
+            file=sys.stderr,
+        )
     return None
 
 
@@ -665,14 +748,20 @@ async def _run_proxy(url: str) -> None:
         async with stdio_server() as (down_read, down_write):
             async with anyio.create_task_group() as tg:
                 async def _server_to_downstream():
-                    async for msg in up_read:
-                        if isinstance(msg, Exception):
-                            break
-                        await down_write.send(msg)
+                    try:
+                        async for msg in up_read:
+                            if isinstance(msg, Exception):
+                                break
+                            await down_write.send(msg)
+                    finally:
+                        tg.cancel_scope.cancel()
 
                 async def _downstream_to_server():
-                    async for msg in down_read:
-                        await up_write.send(msg)
+                    try:
+                        async for msg in down_read:
+                            await up_write.send(msg)
+                    finally:
+                        tg.cancel_scope.cancel()
 
                 tg.start_soon(_server_to_downstream)
                 tg.start_soon(_downstream_to_server)
@@ -727,7 +816,7 @@ def _route_and_run() -> None:
     url, host, port, explicit_url = _resolve_daemon_url()
 
     if _tcp_alive(host, port):
-        if explicit_url or _pidfile_claims_daemon(host, port):
+        if _daemon_alive_and_trusted(host, port, explicit_url=explicit_url):
             _run_proxy_hard(url)
             return
         if mode == "force":
@@ -740,11 +829,12 @@ def _route_and_run() -> None:
         if not _recover_untrusted_daemon(host, port):
             print(
                 f"daecore launcher: daemon at {host}:{port} is alive but does not "
-                f"match the current launcher environment and could not be "
-                f"replaced automatically.",
+                f"match the current launcher environment or health contract and "
+                f"could not be replaced automatically; falling back to in-process stdio.",
                 file=sys.stderr,
             )
-            sys.exit(2)
+            _run_in_process_stdio()
+            return
 
     if mode == "force":
         print(
@@ -756,19 +846,21 @@ def _route_and_run() -> None:
     lock_fd = _acquire_spawn_lock(timeout_sec=5.0)
     if lock_fd is None:
         print(
-            "daecore launcher: spawn lock unavailable; cannot start daemon.",
+            "daecore launcher: spawn lock unavailable; falling back to in-process stdio.",
             file=sys.stderr,
         )
-        sys.exit(2)
+        _run_in_process_stdio()
+        return
     try:
         if _tcp_alive(host, port):
             if not _daemon_alive_and_trusted(host, port, explicit_url=explicit_url):
                 print(
                     f"daecore launcher: daemon at {host}:{port} is still alive "
-                    f"but untrusted after recovery.",
+                    f"but untrusted after recovery; falling back to in-process stdio.",
                     file=sys.stderr,
                 )
-                sys.exit(2)
+                _run_in_process_stdio()
+                return
         else:
             if not _spawn_and_wait_with_backoff(host, port, explicit_url):
                 print(

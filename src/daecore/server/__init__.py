@@ -148,7 +148,7 @@ def _cache_put(
 ) -> None:
     # Cache the raw search results too so cache hits can still emit
     # `query_recorded` SSE events with the per-chunk activation list.
-    # Without this, the Cortex brain wouldn't pulse on repeated recalls.
+    # Without this, the Console brain wouldn't pulse on repeated recalls.
     server_cache.put(key, body, hits, results)
 
 

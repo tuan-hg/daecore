@@ -351,7 +351,7 @@ def _start_file_watcher() -> None:
 
         # Supervisor: detect Observer thread death and surface it. Daemon
         # thread polls is_alive() at a low cadence; on death, emits a
-        # ``watcher_failed`` event (Cortex shows "live updates paused")
+        # ``watcher_failed`` event (Console shows "live updates paused")
         # and clears state so a reload could restart the watcher.
         threading.Thread(
             target=_watcher_supervisor,

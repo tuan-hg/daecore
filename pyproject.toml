@@ -173,12 +173,12 @@ daecore-mcp = "daecore.scripts.mcp_launcher:main"
 path = "src/daecore/_version.py"
 
 [tool.hatch.build]
-# Excludes apply to BOTH wheel and sdist. The UI frontend source
-# tree (ui-source/) is intentionally not shipped — only the pre-built
+# Excludes apply to BOTH wheel and sdist. The Console frontend source
+# workspace (ui/console/) is intentionally not shipped — only the pre-built
 # dist/ artifacts are. End users `pip install daecore` and never
 # need pnpm/Node available.
 exclude = [
-    "src/daecore/ui-source/**",
+    "ui/console/**",
     "**/__pycache__",
     "**/*.pyc",
     "**/.DS_Store",
@@ -191,11 +191,10 @@ exclude = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/daecore"]
-# `artifacts` overrides VCS-aware exclusions — the Vite SPA output is
-# gitignored during dev (rebuilt by `pnpm --prefix src/daecore/ui-source
-# build` at release time) but MUST ship in the wheel so end users get
-# the dashboard without needing pnpm/Node available. Globs match the
-# package layout; Hatchling silently skips missing files in dev wheels.
+# The Vite SPA output is rebuilt by `pnpm --prefix ui/console build`
+# at release time and MUST ship in the wheel so end users get the
+# dashboard without needing pnpm/Node available. Globs match the package
+# layout; Hatchling silently skips missing files in dev wheels.
 # `daecore/setup/templates/**` is included so `daecore setup` can resolve
 # template assets via `importlib.resources` from the installed wheel.
 # `daecore/scripts/**` ships the MCP auto-spawn launcher inside the
