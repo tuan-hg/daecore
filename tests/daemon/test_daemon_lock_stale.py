@@ -14,7 +14,6 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -25,7 +24,6 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from daecore.daemon.lock import (  # noqa: E402
-    LockHeldError,
     acquire_exclusive,
     read_lock_owner,
 )
@@ -90,11 +88,10 @@ class ReadLockOwnerStaleTests(unittest.TestCase):
                 "import sys\n"
                 f"sys.path.insert(0, r'{SRC}')\n"
                 "from pathlib import Path\n"
-                "import time\n"
                 "from daecore.daemon.lock import acquire_exclusive\n"
                 f"with acquire_exclusive(Path(r'{lock}')):\n"
                 "    print('CHILD_LOCKED', flush=True)\n"
-                "    time.sleep(5)\n"
+                "    sys.stdin.readline()\n"
             )
             env = os.environ.copy()
             env["PYTHONPATH"] = str(SRC) + os.pathsep + env.get("PYTHONPATH", "")
@@ -102,6 +99,7 @@ class ReadLockOwnerStaleTests(unittest.TestCase):
             child = subprocess.Popen(
                 [sys.executable, "-c", child_src],
                 env=env,
+                stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
             )
@@ -121,8 +119,16 @@ class ReadLockOwnerStaleTests(unittest.TestCase):
                 self.assertGreater(pid, 0, "pid must be a positive integer")
                 self.assertIn("T", ts, "timestamp must be ISO-8601 with T separator")
             finally:
-                child.terminate()
-                child.wait(timeout=10)
+                if child.poll() is None:
+                    try:
+                        assert child.stdin is not None
+                        child.stdin.write(b"\n")
+                        child.stdin.flush()
+                        child.stdin.close()
+                        child.wait(timeout=10)
+                    except (BrokenPipeError, subprocess.TimeoutExpired):
+                        child.terminate()
+                        child.wait(timeout=10)
 
 
 if __name__ == "__main__":
