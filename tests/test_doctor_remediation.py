@@ -12,8 +12,6 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-import pytest
-
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / 'src'
@@ -24,8 +22,9 @@ from daecore.doctor.remediation import (
     REMEDIATION_REGISTRY,
     RemediationContext,
     RemediationEntry,
-    RemediationOutcome,
     SafetyTier,
+    _remediate_setup_drift,
+    _remediate_warm_reranker,
     classify,
     dispatch,
 )
@@ -102,6 +101,81 @@ class DispatcherTests:
         ctx = RemediationContext(project_root=tmp_path)
         outcome = dispatch('mystery-check', 'WARN', ctx=ctx)
         assert outcome.status == 'skipped'
+
+
+class SetupDriftRemediationTests:
+    def test_setup_drift_reruns_upgrade_migrate_for_project(self, monkeypatch, tmp_path):
+        from daecore.setup import cli as setup_cli
+
+        calls: list[list[str]] = []
+
+        def fake_main(argv):
+            calls.append(argv)
+            return 0
+
+        monkeypatch.setattr(setup_cli, 'main', fake_main)
+
+        outcome = _remediate_setup_drift(RemediationContext(project_root=tmp_path))
+
+        assert outcome.status == 'fixed'
+        assert outcome.detail == 'setup re-render succeeded'
+        assert calls == [[
+            '--host', 'all',
+            '--upgrade',
+            '--migrate',
+            '--yes',
+            '--project-root', str(tmp_path),
+        ]]
+
+    def test_setup_drift_reports_nonzero_setup_exit(self, monkeypatch, tmp_path):
+        from daecore.setup import cli as setup_cli
+
+        monkeypatch.setattr(setup_cli, 'main', lambda _argv: 17)
+
+        outcome = _remediate_setup_drift(RemediationContext(project_root=tmp_path))
+
+        assert outcome.status == 'error'
+        assert outcome.detail == 'setup re-render exited with code 17'
+
+
+class WarmRerankerRemediationTests:
+    def test_warm_reranker_passes_loaded_config_to_warm_models(
+        self,
+        monkeypatch,
+        tmp_path,
+    ):
+        from daecore import warm
+
+        config = object()
+        calls: list[object] = []
+
+        def fake_warm_models(received_config):
+            calls.append(received_config)
+
+        monkeypatch.setattr(warm, 'warm_models', fake_warm_models)
+
+        outcome = _remediate_warm_reranker(
+            RemediationContext(project_root=tmp_path, config=config),
+        )
+
+        assert outcome.status == 'fixed'
+        assert outcome.detail == 'reranker bundle refreshed'
+        assert calls == [config]
+
+    def test_warm_reranker_reports_warm_failure(self, monkeypatch, tmp_path):
+        from daecore import warm
+
+        def fake_warm_models(_config):
+            raise RuntimeError('cache unavailable')
+
+        monkeypatch.setattr(warm, 'warm_models', fake_warm_models)
+
+        outcome = _remediate_warm_reranker(
+            RemediationContext(project_root=tmp_path, config=object()),
+        )
+
+        assert outcome.status == 'error'
+        assert outcome.detail == 'warm failed: cache unavailable'
 
 
 class SafetyTierEnumTests:

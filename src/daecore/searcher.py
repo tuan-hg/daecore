@@ -13,7 +13,6 @@ Result shape (preserved across the JSON→SQLite migration):
 `text` aliases `chunks.content` and `file` aliases `chunks.source_path` so
 existing eval/server callers don't have to change.
 """
-import os
 import sqlite3
 import sys
 import time
@@ -21,8 +20,7 @@ from pathlib import Path
 
 import sqlite_vec
 
-from daecore import _profile_io, storage
-from daecore import envconf
+from daecore import _profile_io, envconf, storage
 
 
 def _profile_recall(stage: str, dt_ms: float | None = None) -> None:
@@ -129,7 +127,6 @@ def _classify_query_shape(query_text: str) -> str:
     Conservative: any of three signals classifies as 'question'.
     Returns 'keyword' only if all three fail.
     """
-    import os as _os
     threshold = float(envconf.get('DAECORE_RERANK_FUNCWORD_THRESHOLD'))
     text = (query_text or "").strip()
     if not text:
@@ -367,8 +364,8 @@ class SemanticSearcher:
             # sys.path) but silently fails under `pip install daecore`
             # — the `ModuleNotFoundError` would be swallowed by the
             # broad `except` below, leaving rerank invisibly disabled.
-            from daecore.providers import rerank_providers
             from daecore.lora_reranker import make_reranker
+            from daecore.providers import rerank_providers
             self._reranker = make_reranker(
                 providers=rerank_providers(),
                 model_id=self._effective_reranker_model(),
@@ -494,7 +491,6 @@ class SemanticSearcher:
         # time without rebuilding. The rerank model isn't part of the
         # index signature (rerank is purely a reordering of fused
         # candidates), so toggling this is safe across runs.
-        import os as _os
         if envconf.get('DAECORE_DISABLE_RERANKER'):
             return candidate_rowids
         self._init_reranker()
@@ -914,6 +910,48 @@ class SemanticSearcher:
             fused = self._graph_expand(fused, max_new=graph_expand_max)
             fused = self._filter_rowids(fused, allowed_rowids)
 
+        routed = self._apply_paraphrase_router(
+            primary_bm25_pairs=primary_bm25_pairs,
+            primary_dense_pairs=primary_dense_pairs,
+            allowed_rowids=allowed_rowids,
+            dense_score_by_rowid=dense_score_by_rowid,
+            top_k=top_k,
+            dense_threshold=dense_threshold,
+        )
+        if routed is not None:
+            return routed
+
+        reranked = self._apply_rerank_path(
+            query_text=query_text,
+            fused=fused,
+            dense_score_by_rowid=dense_score_by_rowid,
+            top_k=top_k,
+            dense_threshold=dense_threshold,
+        )
+        if reranked is not None:
+            return reranked
+
+        t = time.perf_counter()
+        built = self._build_results(
+            fused,
+            dense_score_by_rowid,
+            top_k=top_k,
+            dense_threshold=dense_threshold,
+        )
+        _profile_recall('search_build', (time.perf_counter() - t) * 1000)
+        return built
+
+    def _apply_paraphrase_router(
+        self,
+        *,
+        primary_bm25_pairs,
+        primary_dense_pairs,
+        allowed_rowids,
+        dense_score_by_rowid,
+        top_k,
+        dense_threshold,
+    ):
+        """Return dense-only paraphrase results when the router fires."""
         # Adaptive paraphrase router. When BM25 finds nothing strong (top-1
         # FTS5 score weaker than _PARAPHRASE_BM25_WEAK_THRESHOLD — note FTS5
         # bm25 returns negative scores; closer to zero = weaker) but dense
@@ -926,24 +964,37 @@ class SemanticSearcher:
         # leaving every non-paraphrase type on the hybrid path. Fires before
         # the rerank early-exit so weak-dense queries with paraphrase signal
         # can still surface results. Disable via DAECORE_PARAPHRASE_ROUTE=0.
-        import os as _os
-        if (bool(envconf.get('DAECORE_PARAPHRASE_ROUTE'))
-                and primary_bm25_pairs and primary_dense_pairs
-                and primary_bm25_pairs[0][1] > _PARAPHRASE_BM25_WEAK_THRESHOLD
-                and primary_dense_pairs[0][1] > _PARAPHRASE_DENSE_MIN):
-            dense_order = [r for r, _ in primary_dense_pairs]
-            dense_order = self._filter_rowids(dense_order, allowed_rowids)
-            _profile_recall('search_paraphrase_route')
-            t = time.perf_counter()
-            built = self._build_results(
-                dense_order,
-                dense_score_by_rowid,
-                top_k=top_k,
-                dense_threshold=dense_threshold,
-            )
-            _profile_recall('search_build', (time.perf_counter() - t) * 1000)
-            return built
+        if not (
+            bool(envconf.get('DAECORE_PARAPHRASE_ROUTE'))
+            and primary_bm25_pairs
+            and primary_dense_pairs
+            and primary_bm25_pairs[0][1] > _PARAPHRASE_BM25_WEAK_THRESHOLD
+            and primary_dense_pairs[0][1] > _PARAPHRASE_DENSE_MIN
+        ):
+            return None
+        dense_order = [r for r, _ in primary_dense_pairs]
+        dense_order = self._filter_rowids(dense_order, allowed_rowids)
+        _profile_recall('search_paraphrase_route')
+        t = time.perf_counter()
+        built = self._build_results(
+            dense_order,
+            dense_score_by_rowid,
+            top_k=top_k,
+            dense_threshold=dense_threshold,
+        )
+        _profile_recall('search_build', (time.perf_counter() - t) * 1000)
+        return built
 
+    def _apply_rerank_path(
+        self,
+        *,
+        query_text,
+        fused,
+        dense_score_by_rowid,
+        top_k,
+        dense_threshold,
+    ):
+        """Return reranked results when DAECORE_RERANK_MODE opts in."""
         # Rerank is opt-in. Paired bootstrap on the augmented golden set
         # (n=309) shows hybrid vs hybrid_rerank Δ at hit@5 = +0.013 [-0.032,
         # +0.058] and hit@10 = +0.010 [-0.026, +0.045] — both CIs include 0.
@@ -957,38 +1008,30 @@ class SemanticSearcher:
         # 'merge' = weighted RRF of fused order + rerank order. Anything
         # else (incl. unset) keeps the agent-friendly fused order.
         rerank_mode = envconf.get('DAECORE_RERANK_MODE').lower()
-        if rerank_mode in ('replace', 'merge'):
-            # Reranker early-exit (§6.3). If the top-3 dense scores are all
-            # below the early-exit floor, the cross-encoder has nothing
-            # strong to work with — running it costs 50-200ms to confirm
-            # what `_build_results`'s `dense_threshold` filter would reject
-            # anyway. Saves the dominant per-query cost on truly-empty
-            # queries that slipped past the vocab preflight. Only applied
-            # when rerank is requested; without the cross-encoder there is
-            # no expensive op to short-circuit, and the historical empty-
-            # result return spuriously dropped weak-dense queries that the
-            # K=20 agent-consumption metric would have credited.
-            top_dense = sorted(
-                (dense_score_by_rowid.get(r, 0.0) for r in fused[:3]),
-                reverse=True,
-            )
-            if top_dense and all(s < _RERANKER_EARLY_EXIT_THRESHOLD for s in top_dense):
-                return []
-            t = time.perf_counter()
-            reranked = self._rerank(query_text, fused)
-            _profile_recall('search_rerank', (time.perf_counter() - t) * 1000)
-            t = time.perf_counter()
-            built = self._build_results(
-                reranked,
-                dense_score_by_rowid,
-                top_k=top_k,
-                dense_threshold=dense_threshold,
-            )
-            _profile_recall('search_build', (time.perf_counter() - t) * 1000)
-            return built
+        if rerank_mode not in ('replace', 'merge'):
+            return None
+        # Reranker early-exit (§6.3). If the top-3 dense scores are all
+        # below the early-exit floor, the cross-encoder has nothing
+        # strong to work with — running it costs 50-200ms to confirm
+        # what `_build_results`'s `dense_threshold` filter would reject
+        # anyway. Saves the dominant per-query cost on truly-empty
+        # queries that slipped past the vocab preflight. Only applied
+        # when rerank is requested; without the cross-encoder there is
+        # no expensive op to short-circuit, and the historical empty-
+        # result return spuriously dropped weak-dense queries that the
+        # K=20 agent-consumption metric would have credited.
+        top_dense = sorted(
+            (dense_score_by_rowid.get(r, 0.0) for r in fused[:3]),
+            reverse=True,
+        )
+        if top_dense and all(s < _RERANKER_EARLY_EXIT_THRESHOLD for s in top_dense):
+            return []
+        t = time.perf_counter()
+        reranked = self._rerank(query_text, fused)
+        _profile_recall('search_rerank', (time.perf_counter() - t) * 1000)
         t = time.perf_counter()
         built = self._build_results(
-            fused,
+            reranked,
             dense_score_by_rowid,
             top_k=top_k,
             dense_threshold=dense_threshold,

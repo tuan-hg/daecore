@@ -130,7 +130,8 @@ def _get_write_queue():
             from daecore.memory import MemoryStore
             cfg = _get_config()
             ms = MemoryStore(cfg)
-            _state._write_queue = WriteQueue(memory_store=ms)
+            wal_path = Path(ms.memory_dir).parent / 'write_queue.wal.jsonl'
+            _state._write_queue = WriteQueue(wal_path=wal_path, memory_store=ms)
         return _state._write_queue
 
 

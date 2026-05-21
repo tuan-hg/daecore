@@ -8,6 +8,45 @@ Notable changes to Daecore are recorded here. The format follows
 
 ### Fixed
 
+- **CLI delegation and scheduler read-lock closeout (2026-05-21).**
+  `daecore --config X setup ...` and `daecore --config X install ...`
+  now forward the top-level config path into the delegated subcommand
+  parsers, while subcommand-local `--config` continues to take
+  precedence. `Scheduler.last_run()` now reads the durable scheduler
+  state under the same lock used by `mark_run()` and replay writes.
+  Added regression coverage in `tests/test_cli_memory.py` and
+  `tests/test_daemon_scheduler.py`.
+
+- **Remember WAL and warmup-thread validation closeout (2026-05-21).**
+  The MCP `remember` write queue now locates its app-WAL beside the
+  active `MemoryStore` home instead of falling back to the process
+  default `DAECORE_HOME`, preserving temp-store isolation and custom
+  memory roots. Warmup startup tests now assert the threaded warmup
+  contract deterministically instead of racing the background thread.
+  Added regression coverage in `tests/test_server.py` and
+  `tests/test_cli_warmup.py`.
+
+- **Doctor remediation coverage closeout (2026-05-21).**
+  `doctor --fix` setup-drift and reranker remediation paths now have
+  direct regression coverage, and `status --live` now has loop-level
+  coverage for refresh/update/KeyboardInterrupt handling. The reranker
+  remediation path now shares the new `daecore.warm` helper module with
+  `daecore warm`, fixing the previous import of a non-existent
+  `daecore.warm.warm_models` module.
+
+- **Install delegate Namespace validation (2026-05-21).**
+  `daecore install` now validates the argparse namespace shape before
+  delegating to `cmd_init`, `cmd_warm`, `cmd_refresh`, or `cmd_doctor`.
+  Missing required attributes fail the step before side effects run, and
+  unexpected `AttributeError` from a delegated command is reported as a
+  namespace-shape failure instead of bubbling as an unstructured crash.
+
+- **Searcher hot-path helper extraction (2026-05-21).**
+  The hybrid search paraphrase router and opt-in rerank branch now live
+  in `_apply_paraphrase_router()` and `_apply_rerank_path()`, keeping
+  `hybrid_search()` focused on lane collection and fusion while
+  preserving existing thresholds, profiles, and result ordering.
+
 - **Claude hook setup legacy duplicate adoption (2026-05-19).**
   Sentinel-aware JSON setup now adopts a single pre-sentinel hook group
   when its matcher and command payload exactly match the Daecore-owned

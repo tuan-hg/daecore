@@ -1185,6 +1185,20 @@ class Phase25McpRememberTests(unittest.TestCase):
         wq._drain_once()
         server._state._write_queue = None  # reset so next call gets a fresh singleton
 
+    def test_write_queue_wal_tracks_active_memory_store(self):
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = self._temp_store_config(td)
+            server._state._write_queue = None
+
+            wq = server._get_write_queue()
+
+            self.assertEqual(
+                wq._wal_path,
+                Path(td) / '.daecore' / 'write_queue.wal.jsonl',
+            )
+            server._state._write_queue = None
+
     def test_remember_writes_record_in_candidate_state(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:

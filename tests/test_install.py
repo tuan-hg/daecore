@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -84,7 +85,6 @@ class OrchestratorTests:
     def test_run_install_is_idempotent(self, tmp_path, capsys, monkeypatch):
         """Second call on an already-configured workspace returns rc=0 and
         setup reports 'nothing to do' (no file writes)."""
-        import os
         from daecore import install
 
         fake_home = tmp_path / '_home'
@@ -615,3 +615,54 @@ class SafeCallTests(unittest.TestCase):
         err = buf.getvalue()
         self.assertIn('named_step', err)
         self.assertIn('dict', err)
+
+    def test_required_attrs_missing_returns_failure_without_calling_step(self):
+        import contextlib
+        import io
+
+        calls: list = []
+
+        def named_step(_ns):
+            calls.append(_ns)
+            return 0
+
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            rc = self._safe_call(
+                named_step,
+                SimpleNamespace(config=None),
+                required_attrs=('config', 'dry_run'),
+            )
+
+        self.assertEqual(rc, 1)
+        self.assertEqual(calls, [])
+        err = buf.getvalue()
+        self.assertIn('named_step', err)
+        self.assertIn('dry_run', err)
+
+    def test_required_attrs_present_allows_none_values(self):
+        ns = SimpleNamespace(config=None, dry_run=False)
+        self.assertEqual(
+            self._safe_call(
+                lambda received: 0 if received is ns else 9,
+                ns,
+                required_attrs=('config', 'dry_run'),
+            ),
+            0,
+        )
+
+    def test_attribute_error_from_step_is_reported_as_shape_failure(self):
+        import contextlib
+        import io
+
+        def named_step(ns):
+            return ns.missing_attr
+
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            rc = self._safe_call(named_step, SimpleNamespace())
+
+        self.assertEqual(rc, 1)
+        err = buf.getvalue()
+        self.assertIn('named_step', err)
+        self.assertIn('AttributeError', err)

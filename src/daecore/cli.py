@@ -270,6 +270,7 @@ def cmd_warm(args):
     # defaults — otherwise users with a TOML LoRA config would download
     # bge-base unnecessarily and never download their LoRA.
     from daecore import storage
+    from daecore.warm import warm_embedder, warm_reranker
     config = _load_config(args)
     embedder = config.embedder_model
     reranker = config.reranker_model
@@ -289,23 +290,13 @@ def cmd_warm(args):
         return 1
     print(f"Pre-downloading embedder: {embedder}", file=sys.stderr)
     try:
-        if embedder.startswith('daecore/'):
-            from daecore.lora_embedder import LoraOnnxEmbedder
-            LoraOnnxEmbedder()
-        else:
-            from fastembed import TextEmbedding
-            TextEmbedding(embedder)
+        warm_embedder(embedder)
     except Exception as e:
         print(f"  embedder download failed: {e}", file=sys.stderr)
         return 1
     print(f"Pre-downloading reranker: {reranker}", file=sys.stderr)
     try:
-        if reranker.startswith('daecore/'):
-            from daecore.lora_reranker import make_reranker
-            make_reranker(model_id=reranker)
-        else:
-            from fastembed.rerank.cross_encoder import TextCrossEncoder
-            TextCrossEncoder(reranker)
+        warm_reranker(reranker)
     except Exception as e:
         print(f"  reranker download failed: {e}", file=sys.stderr)
         return 1
@@ -434,36 +425,66 @@ def _run_auto_flow(target_dir: Path, args) -> int:
     return 0
 
 
-def cmd_setup(args):
-    """Delegate to `daecore.setup.cli` so the host-wiring CLI lives in its own module.
+def _delegated_subcommand_from_argv(argv: list[str]) -> tuple[str, str | None] | None:
+    """Return delegated setup/install command and global config, if present.
 
-    Slices `sys.argv` rather than relying on argparse REMAINDER because
-    REMAINDER lets unknown flags leak back to the parent parser.
+    `setup` and `install` own their parser surfaces. The top-level CLI still
+    accepts `--config`, so `daecore --config X setup ...` must forward X to the
+    delegated parser instead of letting the empty top-level subparser reject the
+    setup/install-specific flags.
     """
-    from daecore.setup.cli import main as setup_main
+    config_path: str | None = None
+    i = 0
+    while i < len(argv):
+        token = argv[i]
+        if token in {'setup', 'install'}:
+            return token, config_path
+        if token == '--config':
+            if i + 1 >= len(argv):
+                return None
+            config_path = argv[i + 1]
+            i += 2
+            continue
+        if token.startswith('--config='):
+            config_path = token.split('=', 1)[1]
+            i += 1
+            continue
+        if token.startswith('-'):
+            return None
+        return None
+    return None
+
+
+def _delegated_argv(subcommand: str, args) -> list[str]:
+    """Build argv for a delegated parser, preserving top-level --config."""
     try:
-        idx = sys.argv.index('setup')
+        idx = sys.argv.index(subcommand)
     except ValueError:
         argv = []
     else:
         argv = list(sys.argv[idx + 1:])
         if argv and argv[0] == '--':
             argv = argv[1:]
-    return setup_main(argv)
+    config_path = getattr(args, 'config', None) if args is not None else None
+    has_subcommand_config = (
+        '--config' in argv
+        or any(part.startswith('--config=') for part in argv)
+    )
+    if config_path and not has_subcommand_config:
+        argv = ['--config', str(config_path), *argv]
+    return argv
+
+
+def cmd_setup(args):
+    """Delegate to `daecore.setup.cli` so the host-wiring CLI lives in its own module."""
+    from daecore.setup.cli import main as setup_main
+    return setup_main(_delegated_argv('setup', args))
 
 
 def cmd_install(args):
     """Delegate to `daecore.install` — one-shot bootstrap of the whole flow."""
     from daecore.install import main as install_main
-    try:
-        idx = sys.argv.index('install')
-    except ValueError:
-        argv = []
-    else:
-        argv = list(sys.argv[idx + 1:])
-        if argv and argv[0] == '--':
-            argv = argv[1:]
-    return install_main(argv)
+    return install_main(_delegated_argv('install', args))
 
 
 def cmd_uninstall(args):
@@ -2409,10 +2430,13 @@ def main():
     # `setup` and `install` own their own argparse surface (in
     # `daecore.setup.cli` and `daecore.install`). Short-circuit before the
     # top-level parser so their flags can't be eaten as unknown args.
-    if len(sys.argv) >= 2 and sys.argv[1] == 'setup':
-        return cmd_setup(None)
-    if len(sys.argv) >= 2 and sys.argv[1] == 'install':
-        return cmd_install(None)
+    delegated = _delegated_subcommand_from_argv(sys.argv[1:])
+    if delegated is not None:
+        command, config_path = delegated
+        delegated_args = argparse.Namespace(config=config_path)
+        if command == 'setup':
+            return cmd_setup(delegated_args)
+        return cmd_install(delegated_args)
     parser = argparse.ArgumentParser(prog='daecore')
     # `--version` reads through the same path as `daecore.__version__`
     # (importlib.metadata when installed, _version.py fallback otherwise),

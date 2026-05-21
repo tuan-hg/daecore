@@ -64,9 +64,10 @@ class WarmupCallTests:
         sys.modules.pop('daecore.cli', None)
 
     def test_warmup_fires_on_cmd_serve_startup(self, monkeypatch, tmp_path):
-        """cmd_serve calls _preflight_embed_warmup() during startup."""
+        """cmd_serve starts _preflight_embed_warmup() on its warmup thread."""
         import argparse
 
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
         args = argparse.Namespace(
             host='127.0.0.1',
             port=17424,
@@ -80,10 +81,21 @@ class WarmupCallTests:
         def _fake_warmup():
             warmup_called.append(True)
 
+        class FakeThread:
+            def __init__(self, *, target, name=None, daemon=None):
+                self.target = target
+                self.name = name
+
+            def start(self):
+                if self.name == 'daecore-warmup':
+                    self.target()
+
         with (
             patch('daecore.cli._resolve_idle_timeout', return_value=28800),
             patch('daecore.cli._preflight_embed_warmup', side_effect=_fake_warmup),
             patch('daecore.cli._start_idle_watcher'),
+            patch('daecore.cli._start_heartbeat'),
+            patch('threading.Thread', FakeThread),
         ):
             with patch('socket.socket') as mock_sock_cls:
                 mock_sock_cls.return_value = MagicMock()
@@ -96,9 +108,10 @@ class WarmupCallTests:
         assert warmup_called, "_preflight_embed_warmup must be called during cmd_serve"
 
     def test_warmup_before_idle_watcher(self, monkeypatch, tmp_path):
-        """_preflight_embed_warmup is called before _start_idle_watcher."""
+        """The warmup thread is started before _start_idle_watcher."""
         import argparse
 
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
         args = argparse.Namespace(
             host='127.0.0.1',
             port=17425,
@@ -115,10 +128,22 @@ class WarmupCallTests:
         def _fake_watcher(timeout, pidfile):
             call_order.append('watcher')
 
+        class FakeThread:
+            def __init__(self, *, target, name=None, daemon=None):
+                self.target = target
+                self.name = name
+
+            def start(self):
+                call_order.append(f'{self.name}:start')
+                if self.name == 'daecore-warmup':
+                    self.target()
+
         with (
             patch('daecore.cli._resolve_idle_timeout', return_value=28800),
             patch('daecore.cli._preflight_embed_warmup', side_effect=_fake_warmup),
             patch('daecore.cli._start_idle_watcher', side_effect=_fake_watcher),
+            patch('daecore.cli._start_heartbeat'),
+            patch('threading.Thread', FakeThread),
         ):
             with patch('socket.socket') as mock_sock_cls:
                 mock_sock_cls.return_value = MagicMock()
@@ -131,11 +156,20 @@ class WarmupCallTests:
         warmup_idx = next(
             (i for i, s in enumerate(call_order) if s == 'warmup'), None
         )
+        warmup_thread_idx = next(
+            (i for i, s in enumerate(call_order) if s == 'daecore-warmup:start'),
+            None,
+        )
         watcher_idx = next(
             (i for i, s in enumerate(call_order) if s == 'watcher'), None
         )
+        assert warmup_thread_idx is not None, "warmup thread must be started"
         assert warmup_idx is not None, "warmup must be called"
         assert watcher_idx is not None, "idle watcher must be started"
+        assert warmup_thread_idx < watcher_idx, (
+            f"warmup thread (at {warmup_thread_idx}) must start before idle "
+            f"watcher (at {watcher_idx}); order={call_order!r}"
+        )
         assert warmup_idx < watcher_idx, (
             f"warmup (at {warmup_idx}) must fire before idle watcher "
             f"(at {watcher_idx}); order={call_order!r}"

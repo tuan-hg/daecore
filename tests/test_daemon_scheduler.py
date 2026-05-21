@@ -19,9 +19,6 @@ import threading
 import time
 from pathlib import Path
 
-import pytest
-
-
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
@@ -53,6 +50,24 @@ class TimestampPersistenceTests:
         body = json.loads(state.read_text(encoding='utf-8'))
         assert body['version'] == SCHEDULER_STATE_VERSION
         assert body['tasks'] == {'decay_sweep': 42.0}
+
+    def test_last_run_reads_state_under_scheduler_lock(self, tmp_path):
+        """OPS-006 — last_run shares the same lock discipline as mark_run."""
+        state = tmp_path / 'scheduler_state.json'
+        s = Scheduler(state)
+        s.mark_run('auto_update_poll', ts=1000.0)
+
+        original = s._read_state_locked
+        observed_lock = []
+
+        def wrapped_read_state():
+            observed_lock.append(s._lock.locked())
+            return original()
+
+        s._read_state_locked = wrapped_read_state
+
+        assert s.last_run('auto_update_poll') == 1000.0
+        assert observed_lock == [True]
 
 
 class BootstrapReplayTests:
@@ -137,6 +152,40 @@ class ConcurrentBootstrapTests:
         fired_lists = [r for r in results if r]
         assert len(fired_lists) == 1
         assert fired_lists[0] == ['auto_update_poll']
+
+    def test_last_run_is_safe_during_concurrent_mark_run(self, tmp_path):
+        """Concurrent readers must not observe torn state or propagate I/O errors."""
+        state = tmp_path / 'scheduler_state.json'
+        s = Scheduler(state)
+        errors: list[BaseException] = []
+
+        def writer():
+            try:
+                for idx in range(100):
+                    s.mark_run('auto_update_poll', ts=float(idx))
+            except BaseException as exc:  # pragma: no cover - asserted via errors
+                errors.append(exc)
+
+        def reader():
+            try:
+                for _ in range(100):
+                    ts = s.last_run('auto_update_poll')
+                    assert ts is None or isinstance(ts, float)
+            except BaseException as exc:  # pragma: no cover - asserted via errors
+                errors.append(exc)
+
+        threads = [
+            threading.Thread(target=writer),
+            threading.Thread(target=reader),
+            threading.Thread(target=reader),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        assert errors == []
+        assert s.last_run('auto_update_poll') == 99.0
 
 
 class StateFileCorruptionTests:

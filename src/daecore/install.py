@@ -15,21 +15,43 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore import envconf
 from daecore.observability.rotate import append_with_rotation as _rotate_append
 from daecore.paths import home
-from daecore import envconf
 
 # Steps and their default skip flags. Ordering matters — earlier steps
 # create state that later steps consume (init → daecore.toml; warm →
 # embedder cache; setup → host hooks; refresh → index; doctor reads
 # everything above to verify).
 STEP_NAMES = ('init', 'warm', 'setup', 'refresh', 'doctor')
+
+_CMD_INIT_REQUIRED_ATTRS = (
+    'template',
+    'dir',
+    'force',
+    'no_golden',
+    'no_prompt',
+    'auto',
+    'preview',
+    'ai',
+    'mode',
+    'config',
+)
+_CMD_WARM_REQUIRED_ATTRS = ('config',)
+_CMD_REFRESH_REQUIRED_ATTRS = (
+    'full',
+    'dry_run',
+    'verbose',
+    'config',
+    'delta',
+    'sources',
+)
+_CMD_DOCTOR_REQUIRED_ATTRS = ('json', 'config')
 
 
 @dataclass(frozen=True)
@@ -234,9 +256,10 @@ def run_install(opts: InstallOptions) -> int:
     detected = _detect_and_report_memory_store()
     # Scope default auto-detect — disclose chosen default + opt-out.
     try:
-        from daecore.config import auto_detect_scope_mode, count_distinct_scopes
         from pathlib import Path as _Path
-        import os as _os
+
+        from daecore.config import auto_detect_scope_mode, count_distinct_scopes
+
         _mem_home = envconf.get('DAECORE_MEMORY_HOME')
         _records = (
             _Path(_mem_home).expanduser() / 'records.jsonl'
@@ -534,14 +557,22 @@ def _run_init(opts: InstallOptions) -> int:
         mode=None,
         config=str(opts.config_path) if opts.config_path else None,
     )
-    return _safe_call(topcli.cmd_init, init_args)
+    return _safe_call(
+        topcli.cmd_init,
+        init_args,
+        required_attrs=_CMD_INIT_REQUIRED_ATTRS,
+    )
 
 
 def _run_warm(opts: InstallOptions) -> int:
     """Pre-fetch embedder + reranker bundles into the local cache."""
     from daecore import cli as topcli
     warm_args = argparse.Namespace(config=str(opts.config_path) if opts.config_path else None)
-    return _safe_call(topcli.cmd_warm, warm_args)
+    return _safe_call(
+        topcli.cmd_warm,
+        warm_args,
+        required_attrs=_CMD_WARM_REQUIRED_ATTRS,
+    )
 
 
 def _run_setup(opts: InstallOptions) -> int:
@@ -577,7 +608,11 @@ def _run_refresh(opts: InstallOptions) -> int:
         delta=False,
         sources=None,
     )
-    return _safe_call(topcli.cmd_refresh, refresh_args)
+    return _safe_call(
+        topcli.cmd_refresh,
+        refresh_args,
+        required_attrs=_CMD_REFRESH_REQUIRED_ATTRS,
+    )
 
 
 def _run_doctor(opts: InstallOptions) -> int:
@@ -587,18 +622,39 @@ def _run_doctor(opts: InstallOptions) -> int:
         json=False,
         config=str(opts.config_path) if opts.config_path else None,
     )
-    return _safe_call(topcli.cmd_doctor, doctor_args)
+    return _safe_call(
+        topcli.cmd_doctor,
+        doctor_args,
+        required_attrs=_CMD_DOCTOR_REQUIRED_ATTRS,
+    )
 
 
-def _safe_call(fn, ns) -> int:
+def _safe_call(fn, ns, *, required_attrs: tuple[str, ...] = ()) -> int:
     """Coerce non-int return values to 0/1 so the orchestrator stays uniform.
 
     Strict policy:
+    - missing required Namespace attrs -> 1 + warn on stderr
     - None  -> 0  (idiomatic "no explicit return == success")
     - int   -> int as-is
     - other -> 1 + warn on stderr (treat unexpected return as failure)
     """
-    rc = fn(ns)
+    missing = [name for name in required_attrs if not hasattr(ns, name)]
+    if missing:
+        print(
+            f"  WARN: step {getattr(fn, '__name__', fn)!r} received incomplete "
+            f"argparse namespace; missing {missing!r}; treating as failure",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        rc = fn(ns)
+    except AttributeError as exc:
+        print(
+            f"  WARN: step {getattr(fn, '__name__', fn)!r} raised AttributeError "
+            f"from argparse namespace shape: {exc}; treating as failure",
+            file=sys.stderr,
+        )
+        return 1
     if rc is None:
         return 0
     if isinstance(rc, int) and not isinstance(rc, bool):

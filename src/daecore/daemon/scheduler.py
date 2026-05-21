@@ -35,8 +35,8 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 
 logger = logging.getLogger(__name__)
 
@@ -83,15 +83,16 @@ class Scheduler:
 
     def last_run(self, task_name: str) -> float | None:
         """Return the persisted last_run timestamp, or None if never recorded."""
-        state = self._read_state()
-        ts = state.get('tasks', {}).get(task_name)
-        return float(ts) if ts is not None else None
+        with self._lock:
+            state = self._read_state_locked()
+            ts = state.get('tasks', {}).get(task_name)
+            return float(ts) if ts is not None else None
 
     def mark_run(self, task_name: str, ts: float | None = None) -> None:
         """Record that `task_name` ran at `ts` (defaults to wall-clock now)."""
         ts = ts if ts is not None else time.time()
         with self._lock:
-            state = self._read_state()
+            state = self._read_state_locked()
             state.setdefault('tasks', {})[task_name] = ts
             self._write_state(state)
 
@@ -107,7 +108,7 @@ class Scheduler:
         now = now if now is not None else time.time()
         to_fire: list[tuple[str, Callable[[], None]]] = []
         with self._lock:
-            state = self._read_state()
+            state = self._read_state_locked()
             tasks_state = state.setdefault('tasks', {})
             for name, (interval, callback) in self._registered.items():
                 last = tasks_state.get(name)
@@ -130,7 +131,7 @@ class Scheduler:
                 interval = self._registered[name][0]
                 retry_ts = now - interval + self.RETRY_SEC
                 with self._lock:
-                    retry_state = self._read_state()
+                    retry_state = self._read_state_locked()
                     retry_state.setdefault('tasks', {})[name] = retry_ts
                     self._write_state(retry_state)
                 logger.error(
@@ -144,8 +145,9 @@ class Scheduler:
                 fired.append(name)
         return fired
 
-    def _read_state(self) -> dict:
+    def _read_state_locked(self) -> dict:
         """Best-effort read; returns empty state on any error or schema drift."""
+        assert self._lock.locked()
         try:
             raw = self._state_path.read_text(encoding='utf-8')
         except FileNotFoundError:

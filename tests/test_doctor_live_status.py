@@ -28,6 +28,7 @@ from daecore.doctor.live_status import (
     _fmt_duration,
     build_snapshot,
     render_snapshot,
+    run_live,
 )
 
 
@@ -123,6 +124,77 @@ class RenderTests:
         table = render_snapshot(snap)
         # Rich Tables expose .row_count for inspection.
         assert table.row_count >= 5
+
+
+class LiveLoopTests:
+    def test_run_live_refreshes_until_keyboard_interrupt(self, monkeypatch, tmp_path):
+        import rich.console
+        import rich.live
+
+        from daecore.doctor import live_status
+
+        snapshot_homes: list[Path | None] = []
+        rendered: list[dict] = []
+        live_instances: list[object] = []
+
+        def fake_build_snapshot(*, daecore_home=None, now=None):
+            snapshot_homes.append(daecore_home)
+            return {'tick': len(snapshot_homes)}
+
+        def fake_render_snapshot(snapshot):
+            rendered.append(snapshot)
+            return f"rendered-{snapshot['tick']}"
+
+        class FakeLive:
+            def __init__(
+                self,
+                initial_renderable,
+                *,
+                console,
+                refresh_per_second,
+                screen,
+            ):
+                self.initial_renderable = initial_renderable
+                self.console = console
+                self.refresh_per_second = refresh_per_second
+                self.screen = screen
+                self.updates: list[str] = []
+                live_instances.append(self)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def update(self, renderable):
+                self.updates.append(renderable)
+
+        sleeps: list[float] = []
+
+        def fake_sleep(seconds):
+            sleeps.append(seconds)
+            if len(sleeps) > 1:
+                raise KeyboardInterrupt
+
+        monkeypatch.setattr(live_status, 'build_snapshot', fake_build_snapshot)
+        monkeypatch.setattr(live_status, 'render_snapshot', fake_render_snapshot)
+        monkeypatch.setattr(live_status.time, 'sleep', fake_sleep)
+        monkeypatch.setattr(rich.console, 'Console', lambda: object())
+        monkeypatch.setattr(rich.live, 'Live', FakeLive)
+
+        rc = run_live(refresh_sec=0.25, daecore_home=tmp_path)
+
+        assert rc == 0
+        assert snapshot_homes == [tmp_path, tmp_path]
+        assert rendered == [{'tick': 1}, {'tick': 2}]
+        assert sleeps == [0.25, 0.25]
+        assert len(live_instances) == 1
+        live = live_instances[0]
+        assert live.initial_renderable == 'rendered-1'
+        assert live.refresh_per_second == 4.0
+        assert live.screen is False
+        assert live.updates == ['rendered-2']
 
 
 class DurationFormatterTests:
