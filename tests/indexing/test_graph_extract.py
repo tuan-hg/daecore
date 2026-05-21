@@ -3,8 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from daecore.graph import extract as graph_extract
 from daecore.config import GraphConfig, GraphPattern
+from daecore.graph import extract as graph_extract
 
 
 class RegistryTests(unittest.TestCase):

@@ -17,15 +17,12 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
-
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.security.sqlcipher_keystore import (
+from daecore.security.sqlcipher_keystore import (  # noqa: E402
     KEYSTORE_KEY_BYTES,
     KeystoreBackend,
     encryption_enabled,

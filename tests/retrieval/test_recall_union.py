@@ -1,10 +1,6 @@
 """Delta 2 — fresh writes surface in recall before drainer flushes; scope filter applies."""
 from __future__ import annotations
 
-from pathlib import Path
-
-import pytest
-
 
 def _make_memtable_entry(record_id: str, content: str, scope: str | None = None) -> dict:
     entry = {
@@ -55,8 +51,9 @@ def test_fresh_write_surfaces_before_drainer(tmp_path):
 def test_union_memtable_combines_vector_and_memtable(tmp_path, monkeypatch):
     """_union_memtable merges vector results with MemTable; deduplicates by chunk_id."""
     import uuid
-    from daecore.store.write_queue import WriteQueue
+
     import daecore.server as _server
+    from daecore.store.write_queue import WriteQueue
 
     wal = tmp_path / "wal.jsonl"
     wq = WriteQueue(wal_path=wal, memory_store=None, _start_drainer=False)

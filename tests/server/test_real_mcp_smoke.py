@@ -7,23 +7,25 @@ unit-test needs but masks any real-MCP regression — a broken settings
 contract, instructions handling, or `streamable_http_app` wrapper would
 ship undetected.
 
-This test spawns a fresh subprocess (clean ``sys.modules``, no conftest
-stubs) and asserts ``daecore.server`` imports under the real MCP
+These tests spawn fresh subprocesses (clean ``sys.modules``, no conftest
+stubs) and assert ``daecore.server`` imports under the real MCP
 package, that the registered ``mcp`` instance is the real FastMCP
-class, and that the streamable HTTP app constructor returns a real ASGI
-callable.
+class, that the streamable HTTP app constructor returns a real ASGI
+callable, and that the stdio launcher can auto-start the daemon and
+complete ``initialize`` + ``list_tools`` through a real MCP client.
 """
 from __future__ import annotations
 
 import os
+import socket
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-
 ROOT = Path(__file__).resolve().parents[2]
+SRC = ROOT / "src"
 PYTHON = sys.executable
 
 
@@ -113,3 +115,80 @@ class RealMcpImportTests:
         # tools doesn't sneak past the startswith check.
         count = int(result.stdout.split()[1])
         assert count > 0, f"tool count must be positive, got {count}"
+
+    @pytest.mark.smoke
+    def test_launcher_auto_mode_starts_daemon_and_lists_tools(self, tmp_path):
+        """Real startup smoke: launcher auto-spawn must support MCP list_tools."""
+        home = tmp_path / "home"
+        home.mkdir()
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+
+        probe = f"""
+import anyio
+import json
+import os
+import signal
+import sys
+from pathlib import Path
+from mcp import ClientSession
+from mcp.client.stdio import StdioServerParameters, stdio_client
+
+home = Path({str(home)!r})
+pidfile = home / "daemon.pid"
+
+async def main():
+    env = os.environ.copy()
+    env.update({{
+        "DAECORE_HOME": str(home),
+        "DAECORE_DAEMON_MODE": "auto",
+        "DAECORE_DAEMON_PORT": {str(port)!r},
+        "DAECORE_DISABLE_MIGRATION": "1",
+        "DAECORE_EAGER_LOAD": "0",
+        "DAECORE_SPAWN_TIMEOUT": "20",
+        "PYTHONPATH": {str(SRC)!r},
+    }})
+    env.pop("DAECORE_DAEMON_URL", None)
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=[{str(SRC / "daecore" / "scripts" / "mcp_launcher.py")!r}],
+        env=env,
+        cwd={str(ROOT)!r},
+    )
+    try:
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                listed = await session.list_tools()
+                names = [tool.name for tool in listed.tools]
+                assert "health" in names, names
+                print("OK", len(names))
+    finally:
+        if pidfile.exists():
+            try:
+                pid = int(json.loads(pidfile.read_text(encoding="utf-8"))["pid"])
+            except Exception:
+                pid = 0
+            if pid > 0:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except OSError:
+                    pass
+
+anyio.run(main)
+"""
+        result = subprocess.run(
+            [PYTHON, "-c", probe],
+            capture_output=True,
+            text=True,
+            timeout=90,
+            env={k: v for k, v in os.environ.items() if k != "DAECORE_CONFIG"},
+        )
+
+        assert result.returncode == 0, (
+            f"launcher MCP smoke failed: rc={result.returncode}\n"
+            f"stdout={result.stdout!r}\nstderr={result.stderr!r}"
+        )
+        assert result.stdout.startswith("OK "), result.stdout

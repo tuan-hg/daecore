@@ -1,8 +1,6 @@
 """Three-layer adaptive memory lifecycle for Daecore."""
 from __future__ import annotations
 
-from daecore.memory.budget import memory_budget_report, memory_compaction_plan
-from daecore.memory.decay import apply_decay, current_strength
 from daecore.eval.memory import (
     build_memory_eval_baseline,
     build_memory_golden_cases,
@@ -10,6 +8,8 @@ from daecore.eval.memory import (
     load_memory_golden_set,
     write_memory_golden_set,
 )
+from daecore.memory.budget import memory_budget_report, memory_compaction_plan
+from daecore.memory.decay import apply_decay, current_strength
 from daecore.memory.graph import memory_graph_report
 from daecore.memory.resolver import (
     MemoryResolution,

@@ -23,13 +23,11 @@ caller is `install.py`.
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
 from daecore.memory.schema import MEMORY_SCHEMA_VERSION
-
 
 VerdictKind = Literal['no-store', 'same', 'older', 'newer', 'unreadable']
 

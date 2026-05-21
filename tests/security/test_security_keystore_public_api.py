@@ -49,9 +49,10 @@ class MachineDerivedKeyKDFConventionTests(unittest.TestCase):
 
     def test_machine_derived_uses_pepper_as_key_not_data(self):
         """Derived key must match HMAC-SHA256(pepper, host_id), not the reverse."""
-        import hmac
         import hashlib
+        import hmac
         from unittest import mock
+
         from daecore.security import sqlcipher_keystore as sk
 
         fixed_host_id = b'fixed-test-host|fixed-user'

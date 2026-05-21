@@ -32,7 +32,6 @@ import sys
 import tempfile
 import types
 
-
 # Capture DAECORE_CONFIG ONCE at module load (which is the pre-test-suite value)
 # and restore it at process exit. Per-test `_load_server_with_config` calls
 # overwrite the env to a fresh tmp file; this restore covers the gap between

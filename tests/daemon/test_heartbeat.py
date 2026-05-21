@@ -1,11 +1,8 @@
 """Tests for the daemon heartbeat thread (Item 13)."""
 from __future__ import annotations
 
-import time
 import threading
-from pathlib import Path
-
-import pytest
+import time
 
 
 def _load_heartbeat():

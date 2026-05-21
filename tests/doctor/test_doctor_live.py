@@ -17,15 +17,16 @@ def _stub_sqlite_vec():
 
 
 _stub_sqlite_vec()
-from daecore.doctor.checks import _check_live_reindex as _doctor_check_live_reindex
-from daecore.doctor.checks import _check_overlapping_sources as _doctor_check_overlapping_sources
-from daecore import cli  # noqa: E402
 from daecore.config import (  # noqa: E402
     Config,
     FusionConfig,
     GraphConfig,
     LiveReindexConfig,
     SourceConfig,
+)
+from daecore.doctor.checks import _check_live_reindex as _doctor_check_live_reindex  # noqa: E402
+from daecore.doctor.checks import (  # noqa: E402
+    _check_overlapping_sources as _doctor_check_overlapping_sources,  # noqa: E402
 )
 
 

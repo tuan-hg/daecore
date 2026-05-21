@@ -10,11 +10,8 @@ Covers:
 """
 from __future__ import annotations
 
-import dataclasses
 import os
-import sys
 import tempfile
-import types
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -31,8 +28,13 @@ _stub_deps()
 def _make_config(repo_root: Path, sources_raw: list[dict]):
     """Build a minimal Config with the given source dicts and repo_root."""
     from daecore.config import (
-        Config, FusionConfig, GraphConfig, LiveReindexConfig, SourceConfig,
-        DEFAULT_EMBED_MODEL, DEFAULT_RERANKER_MODEL,
+        DEFAULT_EMBED_MODEL,
+        DEFAULT_RERANKER_MODEL,
+        Config,
+        FusionConfig,
+        GraphConfig,
+        LiveReindexConfig,
+        SourceConfig,
     )
 
     source_objs = tuple(
@@ -408,8 +410,13 @@ class ApplyDeltaEventTests(unittest.TestCase):
     def _patch_config(self):
         """Replace the singleton config so repo_root == self.tmpdir."""
         from daecore.config import (
-            Config, FusionConfig, GraphConfig, LiveReindexConfig, SourceConfig,
-            DEFAULT_EMBED_MODEL, DEFAULT_RERANKER_MODEL,
+            DEFAULT_EMBED_MODEL,
+            DEFAULT_RERANKER_MODEL,
+            Config,
+            FusionConfig,
+            GraphConfig,
+            LiveReindexConfig,
+            SourceConfig,
         )
         source = SourceConfig(
             name='docs',
@@ -522,8 +529,13 @@ class ApplyDeltaEventTests(unittest.TestCase):
     def test_exclude_globs_pre_filter_skips_delta(self):
         """A path matching a source's exclude_globs -> delta not called."""
         from daecore.config import (
-            Config, FusionConfig, GraphConfig, LiveReindexConfig, SourceConfig,
-            DEFAULT_EMBED_MODEL, DEFAULT_RERANKER_MODEL,
+            DEFAULT_EMBED_MODEL,
+            DEFAULT_RERANKER_MODEL,
+            Config,
+            FusionConfig,
+            GraphConfig,
+            LiveReindexConfig,
+            SourceConfig,
         )
         # Replace config with a source that excludes 'docs/drafts/*'.
         source = SourceConfig(

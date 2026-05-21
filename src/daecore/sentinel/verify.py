@@ -171,7 +171,7 @@ def verify_owned_block(
             expected=expected_hash,
             remediation_hint=(
                 'file was edited off-template; resolve via `daecore doctor --fix` '
-                'once the safety-tier matrix lands.'
+                'or review the file manually before reinstalling.'
             ),
         )
     return None

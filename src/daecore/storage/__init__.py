@@ -44,12 +44,12 @@ import hashlib
 # or at the path in `DAECORE_LORA_ONNX_DIR`. Any model id starting with
 # `daecore/` routes through `lora_embedder.LoraOnnxEmbedder`; everything
 # else through fastembed.
-import os as _os
 import sqlite3
 import sys
 from pathlib import Path
 
 import sqlite_vec
+
 from daecore import envconf
 
 DEFAULT_EMBED_MODEL = 'BAAI/bge-base-en-v1.5'

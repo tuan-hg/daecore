@@ -14,7 +14,6 @@ test that is out of scope for v0.1.0 CI.
 from __future__ import annotations
 
 import importlib
-import os
 import struct
 import sys
 import tempfile

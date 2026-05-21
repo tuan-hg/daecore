@@ -41,14 +41,12 @@ from __future__ import annotations
 # would never load without the env override. `parents[2]` walks up to
 # the repo root.
 import json as _json
-import os as _os
 import sys as _sys
 import time as _time
 from pathlib import Path
 
-from daecore import _profile_io
+from daecore import _profile_io, envconf
 from daecore.paths import home
-from daecore import envconf
 
 
 def _emit_init(stage: str, dt_ms: float | None = None) -> None:

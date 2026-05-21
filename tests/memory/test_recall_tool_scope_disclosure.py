@@ -41,7 +41,7 @@ def _fake_source(name: str) -> object:
     )
 
 
-class ScopeDisclosureInDocstringTests(unittest.TestCase):
+class TestScopeDisclosureInDocstring(unittest.TestCase):
     def test_recall_lessons_docstring_mentions_scope_and_limitations_doc(self):
         tool = _make_recall_tool(_fake_source('lessons'), all_sources=())
         ds = tool.__doc__ or ''

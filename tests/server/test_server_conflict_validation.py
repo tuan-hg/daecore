@@ -4,10 +4,8 @@ Pins the exact error strings returned for each invalid-input case so
 regressions are caught immediately at the boundary, not buried inside
 broader integration tests.
 """
-import os
-import sys
-import types
 import tempfile
+import types
 import unittest
 from pathlib import Path
 

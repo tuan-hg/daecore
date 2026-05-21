@@ -11,9 +11,8 @@ from __future__ import annotations
 import re
 import sys
 from dataclasses import dataclass
-from pathlib import Path
-
 from importlib import resources
+from pathlib import Path
 
 
 @dataclass(frozen=True)

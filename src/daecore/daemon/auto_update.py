@@ -29,13 +29,12 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from daecore.daemon._version_util import parse_version_tuple
-from daecore import envconf
-
 
 PYPI_JSON_URL = 'https://pypi.org/pypi/daecore/json'
 """PyPI's per-project JSON metadata endpoint for daecore."""

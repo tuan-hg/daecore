@@ -18,20 +18,12 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
-
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from daecore.daemon.auto_update import (  # noqa: E402
-    InstallOutcome,
-    InstallPolicyResult,
-    MINIMUM_RELEASE_AGE_SEC,
-    PYPI_JSON_URL,
-    VersionPollResult,
     auto_update_enabled,
     evaluate_install_policy,
     install_side_by_side,

@@ -17,11 +17,9 @@ from __future__ import annotations
 
 import os
 import sys
-import threading
-import types
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src"
@@ -37,7 +35,6 @@ if str(SRC) not in sys.path:
 # sqlite_vec; fastembed/onnxruntime are loaded transitively by daecore.indexer.
 
 from daecore.server import lifecycle  # noqa: E402
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -56,7 +53,7 @@ def _make_config(tmp_path: Path) -> object:
 # Tests for _maybe_migrate_per_repo_memory (line 248)
 # ---------------------------------------------------------------------------
 
-class MaybeMigrateEnvconfBoolTests(unittest.TestCase):
+class TestMaybeMigrateEnvconfBool(unittest.TestCase):
 
     def test_maybe_migrate_does_not_crash_on_default_envconf(self):
         """With no env vars set, calling _maybe_migrate must not raise AttributeError.
@@ -112,7 +109,7 @@ class MaybeMigrateEnvconfBoolTests(unittest.TestCase):
 # Tests for _warmup (line 346)
 # ---------------------------------------------------------------------------
 
-class WarmupSkipRebuildEnvconfBoolTests(unittest.TestCase):
+class TestWarmupSkipRebuildEnvconfBool(unittest.TestCase):
     """_warmup reads DAECORE_WARMUP_SKIP_REBUILD via envconf.get() which
     returns bool. Calling .lower() on the result raises AttributeError
     that propagates outside the try/except — daemon startup is killed.

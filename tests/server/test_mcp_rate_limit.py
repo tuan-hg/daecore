@@ -14,17 +14,14 @@ from pathlib import Path
 
 import pytest
 
-
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.mcp.rate_limit import (
+from daecore.mcp.rate_limit import (  # noqa: E402
     DEFAULT_CALLS_PER_MINUTE,
-    RateLimitDecision,
     RateLimiter,
-    WINDOW_SEC,
 )
 
 

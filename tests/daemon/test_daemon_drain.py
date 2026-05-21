@@ -9,11 +9,7 @@ boundary so the auto-update poller cannot install a regression by accident.
 from __future__ import annotations
 
 import sys
-import time
 from pathlib import Path
-
-import pytest
-
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
@@ -114,6 +110,23 @@ class DrainGateTests:
         c.wait_for_drain(lambda: 1)
         assert c.state == DrainState.FORCED
         assert c.is_accepting_requests() is False
+
+
+class ReplaceEndpointDrainTests:
+    def test_admin_replace_drain_predicate_excludes_own_request(self, monkeypatch):
+        """The endpoint must not wait forever on the request doing the drain."""
+        from daecore.server import daemon as server_daemon
+
+        c = DrainController(force_close_timeout_sec=0.5, poll_interval_sec=0.01)
+        c.request_drain()
+        monkeypatch.setattr(server_daemon, "_get_active_request_count", lambda: 1)
+
+        final = c.wait_for_drain(
+            server_daemon._get_active_request_count_excluding_current,
+        )
+
+        assert final == DrainState.DRAINED
+        assert c.state == DrainState.DRAINED
 
 
 class DowngradeRefusedTests:

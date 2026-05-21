@@ -11,11 +11,8 @@ import os
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
-
-import pytest
 
 
 def _find_free_port() -> int:

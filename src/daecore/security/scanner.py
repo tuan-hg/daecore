@@ -38,11 +38,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import sys
 import re
+import sys
 import textwrap
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
@@ -197,12 +197,12 @@ def _save_tombstones(records: list[dict]) -> None:
 
 
 def _utc_now_str() -> str:
-    return datetime.now(tz=timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(tz=UTC).isoformat(timespec="seconds")
 
 
 def _is_tombstoned(source_path: str | None, content_hash: str) -> bool:
     """Return True when the (source_path, content_hash) pair has a live tombstone."""
-    now = datetime.now(tz=timezone.utc)
+    now = datetime.now(tz=UTC)
     for rec in _load_tombstones():
         if rec.get("content_hash") != content_hash:
             continue
@@ -212,7 +212,7 @@ def _is_tombstoned(source_path: str | None, content_hash: str) -> bool:
         try:
             expires = datetime.fromisoformat(expires_str)
             if expires.tzinfo is None:
-                expires = expires.replace(tzinfo=timezone.utc)
+                expires = expires.replace(tzinfo=UTC)
             if now < expires:
                 return True
         except ValueError:
@@ -222,7 +222,7 @@ def _is_tombstoned(source_path: str | None, content_hash: str) -> bool:
 
 def _write_tombstone(source_path: str | None, content_hash: str) -> None:
     """Append a new tombstone entry; prune expired ones first."""
-    now = datetime.now(tz=timezone.utc)
+    now = datetime.now(tz=UTC)
     expires_at = (now + timedelta(hours=_TOMBSTONE_TTL_HOURS)).isoformat(timespec="seconds")
     existing = [
         r for r in _load_tombstones()
@@ -242,7 +242,7 @@ def _is_live_tombstone(rec: dict, now: datetime) -> bool:
     try:
         expires = datetime.fromisoformat(expires_str)
         if expires.tzinfo is None:
-            expires = expires.replace(tzinfo=timezone.utc)
+            expires = expires.replace(tzinfo=UTC)
         return now < expires
     except ValueError:
         return False
@@ -301,7 +301,7 @@ def quarantine_record(
 
 def get_flagged_count() -> int:
     """Return count of distinct active quarantine tombstones."""
-    now = datetime.now(tz=timezone.utc)
+    now = datetime.now(tz=UTC)
     return sum(1 for r in _load_tombstones() if _is_live_tombstone(r, now))
 
 

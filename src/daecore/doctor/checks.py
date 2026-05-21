@@ -29,18 +29,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 from daecore import envconf
+from daecore.doctor.setup_drift import HOOK_TARGETS, collect_setup_sentinel_issues
 from daecore.paths import home
-
-# Hook installation targets used by the setup-drift checks. Each entry
-# pairs a hook subdirectory with the canonical filename installed by
-# ``daecore setup``.
-_HOOK_TARGETS = (
-    ('session', 'session-daecore-first-banner.js'),
-    ('prompt', 'prompt-daecore-intent-hint.js'),
-    ('stop', 'stop-daecore-write-nudge.js'),
-    ('pre', 'pre-daecore-subagent-reminder.js'),
-)
-
 
 # === Individual checks ===
 
@@ -542,8 +532,8 @@ def _check_setup_split_scope(project_root: Path) -> tuple[str, str, str]:
     """
     user_hooks_dir = Path.home() / '.claude' / 'hooks'
     user_hooks_present = any(
-        (user_hooks_dir / sub / name).exists()
-        for sub, name in _HOOK_TARGETS
+        (user_hooks_dir / target.subdir / target.filename).exists()
+        for target in HOOK_TARGETS
     )
     project_chains_dir = project_root / '.claude' / 'hooks' / 'chains'
     if not (user_hooks_present and project_chains_dir.is_dir()):
@@ -556,7 +546,7 @@ def _check_setup_split_scope(project_root: Path) -> tuple[str, str, str]:
     # dispatcher reference with a working project-scope file in place is a
     # dual-install, not a split-scope mismatch.
     hook_stem_to_sub = {
-        name.removesuffix('.js'): sub for sub, name in _HOOK_TARGETS
+        target.filename.removesuffix('.js'): target.subdir for target in HOOK_TARGETS
     }
     stale_targets: list[str] = []
     try:
@@ -599,32 +589,15 @@ def _check_setup_sentinel_orphans(project_root: Path) -> tuple[str, str, str]:
     both user-scope and project-scope install targets across pre- and
     post-rename naming.
     """
-    from daecore.sentinel.ownership import parse_ownership_line
-
-    bases = [
-        Path.home() / '.claude' / 'hooks',
-        project_root / '.claude' / 'hooks',
-    ]
-    orphans: list[Path] = []
-    for base in bases:
-        for sub, name in _HOOK_TARGETS:
-            target = base / sub / name
-            if not target.exists():
-                continue
-            try:
-                text = target.read_text(encoding='utf-8')
-            except OSError:
-                continue
-            if parse_ownership_line(text, comment_prefix='//') is None:
-                orphans.append(target)
-    if not orphans:
+    issues = collect_setup_sentinel_issues(project_root)
+    if not issues:
         return ('setup-sentinel-orphans', 'OK', 'no orphan hook files')
-    rel = ', '.join(str(p) for p in orphans[:3])
-    suffix = f' (+{len(orphans) - 3} more)' if len(orphans) > 3 else ''
+    rel = ', '.join(f'{issue.path}: {issue.detail}' for issue in issues[:3])
+    suffix = f' (+{len(issues) - 3} more)' if len(issues) > 3 else ''
     return (
         'setup-sentinel-orphans', 'WARN',
-        f'{len(orphans)} hook file(s) lack `_daecore_owned` sentinel: '
-        f'{rel}{suffix}. Back up + delete, then re-run `daecore setup` '
+        f'{len(issues)} hook file(s) have invalid Daecore sentinel state: '
+        f'{rel}{suffix}. Back up + delete or repair, then re-run `daecore setup` '
         f'(``--fix`` will automate this).',
     )
 

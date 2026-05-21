@@ -15,7 +15,6 @@ independently by callers that need them.
 """
 from __future__ import annotations
 
-import datetime
 import json
 import os
 import sys
@@ -24,7 +23,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-from daecore.paths import home, paths_equal
+from daecore.paths import home
 
 
 class RuntimeState(Enum):

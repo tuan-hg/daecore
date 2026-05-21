@@ -138,7 +138,7 @@ def _user_scope_targets() -> list[UninstallItem]:
         ('stop', 'stop-daecore-write-nudge.js', 'claude.hooks.stop-write-nudge@1'),
         ('pre', 'pre-daecore-subagent-reminder.js', 'claude.hooks.pre-agent-daecore-reminder@1'),
     ]
-    for subdir, name, sentinel in hook_targets:
+    for subdir, name, _sentinel in hook_targets:
         out.append(UninstallItem(
             target_path=user_claude / 'hooks' / subdir / name,
             kind='delete-file',
@@ -263,7 +263,9 @@ def _project_scope_targets(project_root: Path) -> list[UninstallItem]:
     # project (matches the install walk so uninstall is symmetric). The
     # engine's `remove()` is idempotent, so listing paths that never had
     # the section installed degrades to noop without error.
-    from daecore.setup.detection import iter_claude_md_paths  # local import: avoids cycle at module load
+    from daecore.setup.detection import (
+        iter_claude_md_paths,  # local import: avoids cycle at module load
+    )
     for claude_md in iter_claude_md_paths(project_root):
         out.append(UninstallItem(
             target_path=claude_md,
@@ -352,7 +354,7 @@ def _apply_json_remove(
     )
     patches = [
         {'op': remove_op, 'path': path, 'sentinel': sentinel}
-        for path, sentinel in zip(item.json_paths, item.sentinels)
+        for path, sentinel in zip(item.json_paths, item.sentinels, strict=False)
     ]
     patch_doc = json.dumps({
         '_daecore_setup_version': '0',

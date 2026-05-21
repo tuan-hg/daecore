@@ -16,7 +16,6 @@ from pathlib import Path
 
 import pytest
 
-
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
@@ -59,8 +58,8 @@ class CmdServeLockWiringTests:
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
         from daecore import cli
-        from daecore.daemon import lock as _lock_mod
         from daecore import server as srv_mod
+        from daecore.daemon import lock as _lock_mod
 
         acquired_paths: list[Path] = []
 
@@ -85,8 +84,8 @@ class CmdServeLockWiringTests:
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
         from daecore import cli
-        from daecore.daemon import lock as _lock_mod
         from daecore import server as srv_mod
+        from daecore.daemon import lock as _lock_mod
 
         @contextlib.contextmanager
         def held_acquire(p):

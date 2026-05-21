@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import types
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from daecore.memory.schema import (
     MemoryEvent,
@@ -12,10 +13,13 @@ from daecore.memory.schema import (
     utc_now,
 )
 
+if TYPE_CHECKING:
+    from daecore.memory.store import MemoryStore
+
 
 def merge_from(
-    home: 'MemoryStore',  # noqa: F821 — forward ref; MemoryStore imported by callers
-    other: 'MemoryStore',
+    home: MemoryStore,
+    other: MemoryStore,
     *,
     source_scope: str | None = None,
     now=None,

@@ -20,7 +20,9 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.doctor.checks import _check_runtime_current as _doctor_check_runtime_current  # noqa: E402
+from daecore.doctor.checks import (  # noqa: E402
+    _check_runtime_current as _doctor_check_runtime_current,  # noqa: E402
+)
 from daecore.doctor.remediation import (  # noqa: E402
     REMEDIATION_REGISTRY,
     RemediationContext,
@@ -105,7 +107,7 @@ class RemediateRepairRuntimeCurrentTests(unittest.TestCase):
 
     def test_repoints_pointer_to_newest_valid_target(self):
         with _Sandbox() as home_dir:
-            t1 = _make_target(home_dir, "daecore-1.0.0")
+            _make_target(home_dir, "daecore-1.0.0")
             time.sleep(0.05)
             t2 = _make_target(home_dir, "daecore-1.1.0")
             ctx = RemediationContext(project_root=home_dir, yes=True, dry_run=False)
@@ -125,7 +127,7 @@ class RemediateRepairRuntimeCurrentTests(unittest.TestCase):
 
     def test_dry_run_does_not_flip(self):
         with _Sandbox() as home_dir:
-            t1 = _make_target(home_dir, "daecore-1.0.0")
+            _make_target(home_dir, "daecore-1.0.0")
             ctx = RemediationContext(project_root=home_dir, yes=True, dry_run=True)
             outcome = _remediate_repair_runtime_current(ctx)
             self.assertEqual(outcome.status, 'fixed')

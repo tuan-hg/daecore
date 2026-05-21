@@ -12,7 +12,7 @@ Pins six behaviors:
 """
 import unittest
 
-from daecore.reconstitution import BULLET_ORDER, reconstitute_errors_entries
+from daecore.reconstitution import reconstitute_errors_entries
 
 
 def _entry(

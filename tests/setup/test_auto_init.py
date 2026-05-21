@@ -30,9 +30,6 @@ def _stub_deps():
 
 _stub_deps()
 
-from daecore.doctor.checks import (  # noqa: E402
-    _check_source_quality as _doctor_check_source_quality,
-)
 from daecore.auto_init import (  # noqa: E402
     SEED_MODE_THRESHOLD,
     GroupedSource,
@@ -56,6 +53,9 @@ from daecore.auto_init.walker import (  # noqa: E402
     discover_candidates,
 )
 from daecore.config import load_config  # noqa: E402
+from daecore.doctor.checks import (  # noqa: E402
+    _check_source_quality as _doctor_check_source_quality,
+)
 
 FIXTURE_ROOT = Path(__file__).resolve().parents[1] / 'fixtures' / 'auto_init'
 FIXED_NOW = datetime(2026, 4, 30, 12, 0, 0, tzinfo=UTC)
@@ -569,7 +569,6 @@ class DoctorSourceQualityTests(unittest.TestCase):
         return db_path, cfg
 
     def test_ok_when_all_sources_healthy(self):
-        from daecore import cli
         db, cfg = self._build_index_with_chunks({
             'lessons': [200, 300, 400, 500, 600],
             'errors': [150, 250, 350, 450],
@@ -581,7 +580,6 @@ class DoctorSourceQualityTests(unittest.TestCase):
             db.unlink()
 
     def test_fail_on_zero_chunk_source(self):
-        from daecore import cli
         db, cfg = self._build_index_with_chunks({
             'lessons': [200, 300, 400],
             'silent_source': [],  # zero chunks — parser misfire
@@ -594,7 +592,6 @@ class DoctorSourceQualityTests(unittest.TestCase):
             db.unlink()
 
     def test_warn_on_short_dominant_source(self):
-        from daecore import cli
         db, cfg = self._build_index_with_chunks({
             'fragmented': [10, 20, 30, 15, 25, 12, 18, 22, 14, 28],  # all <50
         })
@@ -607,7 +604,6 @@ class DoctorSourceQualityTests(unittest.TestCase):
             db.unlink()
 
     def test_warn_on_single_chunk_source(self):
-        from daecore import cli
         db, cfg = self._build_index_with_chunks({
             'collapsed': [200],  # only one chunk — likely shape mismatch
         })
@@ -619,7 +615,6 @@ class DoctorSourceQualityTests(unittest.TestCase):
             db.unlink()
 
     def test_skip_when_no_index(self):
-        from daecore import cli
 
         class _Stub:
             pass

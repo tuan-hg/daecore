@@ -58,14 +58,17 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from daecore import envconf
 from daecore.observability.eval_candidates import (
-    eval_candidate_path,  # re-export — older call-sites reach for it through query_log
+    eval_candidate_path as eval_candidate_path,
+)
+from daecore.observability.eval_candidates import (
     maybe_append_eval_candidate as _maybe_append_eval_candidate,
-    read_eval_candidates,  # re-export for callers reading through query_log
+)
+from daecore.observability.eval_candidates import (
+    read_eval_candidates as read_eval_candidates,  # re-export for callers reading through query_log
 )
 from daecore.observability.rotate import append_with_rotation as _rotate_append
-from daecore import envconf
-
 
 # 30 days; matches UI_DESIGN.md §5.5 retention contract.
 RETENTION_DAYS: int = 30
@@ -409,6 +412,7 @@ __all__ = [
     'DEFAULT_LOG_FILENAME',
     'RETENTION_DAYS',
     'append_recall',
+    'eval_candidate_path',
     'is_enabled',
     'log_path',
     'prune_stale',

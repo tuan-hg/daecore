@@ -22,7 +22,6 @@ import threading
 import time
 from dataclasses import dataclass
 
-
 DEFAULT_CALLS_PER_MINUTE: int = 60
 """Default per-(client, tool) cap.  Configurable via
 ``[mcp].rate_limit_per_min`` in ``daecore.toml``; the wrapper module

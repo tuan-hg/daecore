@@ -40,6 +40,7 @@ sys.path.insert(0, _SRC)
 
 # Fail fast if the bootstrap landed us on a stale installed copy.
 import daecore as _daecore_bootstrap_probe  # noqa: E402
+
 _daecore_file = Path(_daecore_bootstrap_probe.__file__ or '').resolve()
 _expected_prefix = (_ROOT / 'src' / 'daecore').resolve()
 if not str(_daecore_file).startswith(str(_expected_prefix)):
@@ -72,9 +73,6 @@ del _daecore_bootstrap_probe
 # at SQL execution time). The venv always has it installed. Loading it here
 # guarantees every test file's `if 'sqlite_vec' not in sys.modules` check
 # sees the real module and skips its local stub.
-import sqlite_vec as _sqlite_vec_preload  # noqa: E402, F401
-
-
 # Pre-load a FastMCP stub into sys.modules['mcp.server.fastmcp'] so test_server.py
 # (which asserts on `server.mcp._tools` — a stub-only attribute) can run AFTER
 # any other test file that triggers a real `mcp.server.fastmcp` import. Without
@@ -85,6 +83,8 @@ import sqlite_vec as _sqlite_vec_preload  # noqa: E402, F401
 # The stub mirrors _server_test_helpers.py:_FakeFastMCP so reload-driven
 # re-registration produces the expected _tools/_prompts/_resources lists.
 import types as _types  # noqa: E402
+
+import sqlite_vec as _sqlite_vec_preload  # noqa: E402, F401
 
 if 'mcp.server.fastmcp' not in sys.modules:
     _fm = _types.ModuleType('mcp.server.fastmcp')

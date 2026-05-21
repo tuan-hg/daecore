@@ -135,6 +135,7 @@ class OrchestratorTests:
         """
         import json
         from pathlib import Path
+
         from daecore import install
 
         fake_home = tmp_path / '_home'
@@ -236,8 +237,8 @@ class OrchestratorTests:
         self, tmp_path, capsys, monkeypatch,
     ):
         """_run_init backs up the bad file, calls cmd_init with force=True."""
-        from daecore import install
         import daecore.cli as cli_mod
+        from daecore import install
 
         workspace = tmp_path / 'ws_corrupt_toml'
         workspace.mkdir()
@@ -280,6 +281,7 @@ class OrchestratorTests:
     ):
         """Integration: corrupt daecore.toml is replaced with valid TOML by the real cmd_init."""
         import tomllib
+
         from daecore import install
 
         workspace = tmp_path / 'ws_e2e_recovery'
@@ -321,8 +323,8 @@ class OrchestratorTests:
         self, tmp_path, capsys, monkeypatch,
     ):
         """If renaming the malformed file raises OSError, init still proceeds with force=True."""
-        from daecore import install
         import daecore.cli as cli_mod
+        from daecore import install
 
         workspace = tmp_path / 'ws_rename_fail'
         workspace.mkdir()
@@ -385,8 +387,9 @@ class DriftAuditTests:
     def test_orphan_target_filenames_finds_settings_block_with_missing_target(
         self, fake_home, tmp_path,
     ):
-        from daecore.install import _orphan_target_filenames
         import json
+
+        from daecore.install import _orphan_target_filenames
         project = tmp_path / 'project'
         (project / '.claude').mkdir(parents=True)
         (project / '.claude' / 'settings.json').write_text(json.dumps({
@@ -411,8 +414,9 @@ class DriftAuditTests:
         # A same-named user-scope file at `~/.claude/hooks/...` does not
         # satisfy those references, so the orphan detector must still
         # report the missing project-scope target.
-        from daecore.install import _orphan_target_filenames
         import json
+
+        from daecore.install import _orphan_target_filenames
         project = tmp_path / 'project'
         (project / '.claude').mkdir(parents=True)
         (fake_home / '.claude' / 'hooks' / 'stop').mkdir(parents=True)
@@ -438,8 +442,9 @@ class DriftAuditTests:
     ):
         # Project-scope file exists at the path settings.json references →
         # not an orphan. User-scope absent.
-        from daecore.install import _orphan_target_filenames
         import json
+
+        from daecore.install import _orphan_target_filenames
         project = tmp_path / 'project'
         (project / '.claude' / 'hooks' / 'stop').mkdir(parents=True)
         (project / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js').write_text(
@@ -460,8 +465,9 @@ class DriftAuditTests:
         assert orphans == []
 
     def test_drift_audit_scrubs_and_logs(self, fake_home, tmp_path, capsys):
-        from daecore.install import _drift_audit
         import json
+
+        from daecore.install import _drift_audit
         project = tmp_path / 'project'
         (project / '.claude' / 'hooks' / 'chains').mkdir(parents=True)
         (project / '.claude' / 'hooks' / 'chains' / 'stop-chain.js').write_text(

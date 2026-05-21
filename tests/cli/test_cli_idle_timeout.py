@@ -1,12 +1,9 @@
 """Item 10 — idle-timeout env+config precedence and 8h default."""
 from __future__ import annotations
 
-import os
 import sys
 import types
 from pathlib import Path
-
-import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'

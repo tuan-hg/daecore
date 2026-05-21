@@ -54,6 +54,7 @@ import sys
 import tomllib
 from pathlib import Path
 
+from daecore import envconf
 from daecore.config.schema import (
     CONFIG_SCHEMA_VERSION,
     DEFAULT_EMBED_MODEL,
@@ -76,7 +77,6 @@ from daecore.config.schema import (
 )
 from daecore.config.scope import _build_scope_config
 from daecore.paths import home
-from daecore import envconf
 
 _COMPANION_SCHEMA_VERSION = 1
 

@@ -8,10 +8,6 @@ Pins:
   - prepare_brief empty_sources annotation when one source returns nothing
   - prepare_brief caching: repeat call returns from cache
 """
-import os
-import sys
-import tempfile
-import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch

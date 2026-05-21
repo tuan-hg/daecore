@@ -32,8 +32,9 @@ import contextlib
 import datetime
 import os
 import sys
+from collections.abc import Iterator
 from pathlib import Path
-from typing import IO, Iterator
+from typing import IO
 
 
 class LockHeldError(RuntimeError):
@@ -95,7 +96,7 @@ def acquire_exclusive(lock_path: Path) -> Iterator[IO]:
         # already ours; this stamps identity into the file body at
         # offset 0 — well outside the Windows lock byte range.
         # datetime.now(timezone.utc) — utcnow() is deprecated in 3.12+.
-        ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        ts = datetime.datetime.now(datetime.UTC).isoformat()
         fh.seek(0)
         fh.truncate()
         fh.write(f"{os.getpid()}\n{ts}\n")

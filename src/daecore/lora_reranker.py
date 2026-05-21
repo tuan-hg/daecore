@@ -29,14 +29,12 @@ from __future__ import annotations
 # rules as lora_embedder.DEFAULT_ONNX_DIR: env override first, then
 # `<repo_root>/models/bge-reranker-lora/`.
 import json as _json
-import os as _os
 import sys as _sys
 import time as _time
 from pathlib import Path
 
-from daecore import _profile_io
+from daecore import _profile_io, envconf
 from daecore.paths import home
-from daecore import envconf
 
 
 def _emit_init(stage: str, dt_ms: float | None = None) -> None:
@@ -139,7 +137,7 @@ class LoraOnnxReranker:
             # BERT, `<s> A </s></s> B </s>` for RoBERTa) lives inside
             # `tokenizer.json` and applies automatically.
             encs = self.tokenizer.encode_batch(
-                list(zip([query] * len(batch), batch)),
+                list(zip([query] * len(batch), batch, strict=False)),
             )
             input_ids = np.array([e.ids for e in encs], dtype=np.int64)
             attention_mask = np.array([e.attention_mask for e in encs], dtype=np.int64)

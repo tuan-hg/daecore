@@ -12,7 +12,6 @@ the reranker batches 20+ long passages where compute dominates.
 """
 from __future__ import annotations
 
-import os
 from daecore import envconf
 
 

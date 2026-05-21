@@ -24,8 +24,9 @@ file at the engine's target path would otherwise be merged into JS+HTML
 hybrid garbage by `MarkdownSectionEngine.MERGE_SECTION`.
 
 Refusal is per-item (returns `MergeAction.ORPHAN_FILE_NO_MARKER`) so
-sibling hooks still install when one slot is occupied. Resolution is
-manual: back up + remove the orphan, then re-run setup.
+sibling hooks still install when one slot is occupied. Sentinel-missing
+files can be backed up by `daecore doctor --fix`; files owned by a
+different sentinel key are left for operator review.
 """
 from __future__ import annotations
 
@@ -37,6 +38,7 @@ from daecore.sentinel.hashing import compute_content_hash as hash_content
 from daecore.sentinel.hashing import normalise_newlines
 from daecore.sentinel.marker import parse_marker, render_marker
 from daecore.sentinel.ownership import parse_ownership_line
+from daecore.sentinel.types import SentinelKey
 
 from .types import DetectionResult, MergeAction, MergePlan, SetupError
 
@@ -114,6 +116,7 @@ class WholeFileSentinelEngine:
         template_hash: str,
     ) -> MergePlan:
         template = normalise_newlines(template).rstrip('\n') + '\n'
+        expected_key = self._expected_key_from_template(template)
         body_hash = hash_content(self._canonical_body(template))
         rendered = self._stamp_marker(template, version, template_hash, body_hash)
 
@@ -127,7 +130,8 @@ class WholeFileSentinelEngine:
             )
 
         existing_text = normalise_newlines(existing).rstrip('\n') + '\n'
-        if parse_ownership_line(existing_text, comment_prefix=self._prefix) is None:
+        ownership = parse_ownership_line(existing_text, comment_prefix=self._prefix)
+        if ownership is None:
             # Orphan refusal. Per-item, not raise — sibling targets still install.
             return MergePlan(
                 action=MergeAction.ORPHAN_FILE_NO_MARKER,
@@ -137,9 +141,27 @@ class WholeFileSentinelEngine:
                 rationale=(
                     f'Existing file lacks `{self._prefix} _daecore_owned: ...` sentinel; '
                     'refusing to overwrite. Back up + remove the file before re-running setup, '
-                    'or use `daecore doctor --fix` once the safety-tier matrix lands.'
+                    'or run `daecore doctor --fix` to back it up and reinstall safely.'
                 ),
                 metadata={'existing_bytes': len(existing_text)},
+            )
+        observed_key, observed_version = ownership
+        if observed_key != expected_key:
+            return MergePlan(
+                action=MergeAction.ORPHAN_FILE_NO_MARKER,
+                target_path=Path('<unbound>'),
+                payload=None,
+                diff_preview='',
+                rationale=(
+                    f'Existing file is owned by `{observed_key}`, but this setup target '
+                    f'expects `{expected_key}`; refusing to overwrite.'
+                ),
+                metadata={
+                    'existing_bytes': len(existing_text),
+                    'observed_key': str(observed_key),
+                    'observed_version': observed_version,
+                    'expected_key': str(expected_key),
+                },
             )
 
         marker_match = self._marker_re.search(existing_text)
@@ -201,6 +223,15 @@ class WholeFileSentinelEngine:
         installed_hash. Mirrors `MdcEngine._canonical_body`.
         """
         return self._marker_line_re.sub('\n', text).strip('\n')
+
+    def _expected_key_from_template(self, template: str) -> SentinelKey:
+        ownership = parse_ownership_line(template, comment_prefix=self._prefix)
+        if ownership is None:
+            raise SetupError(
+                'Whole-file setup template lacks a parseable `_daecore_owned` '
+                f'line using `{self._prefix}` comments.',
+            )
+        return ownership[0]
 
     def _stamp_marker(
         self,

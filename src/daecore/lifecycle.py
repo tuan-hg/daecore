@@ -20,11 +20,10 @@ That's `daecore uninstall --purge-memory` territory.
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Iterable, Literal
+from typing import Literal
 
 Scope = Literal['user', 'project']
 ScopeOrAll = Literal['user', 'project', 'all']
@@ -112,7 +111,7 @@ def _resolve_scopes(scope: ScopeOrAll) -> list[Scope]:
 
 def _sentinel_body(reason: str | None) -> str:
     payload = {
-        'disabled_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+        'disabled_at': datetime.now(UTC).isoformat(timespec='seconds'),
         'reason': reason or '',
         '_daecore_owned': 'lifecycle.disable-sentinel@1',
     }

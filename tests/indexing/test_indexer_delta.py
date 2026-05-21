@@ -19,9 +19,9 @@ Pinned contracts:
 from __future__ import annotations
 
 import sqlite3
+import tempfile
 import unittest
 from pathlib import Path
-import tempfile
 from unittest.mock import patch
 
 from daecore import indexer, storage

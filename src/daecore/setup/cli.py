@@ -7,7 +7,6 @@ from tests without going through argparse.
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import sys
 from dataclasses import dataclass
@@ -19,17 +18,16 @@ from .detection import detect_all, detect_project_scope_artefacts
 from .execute import apply_plans
 from .merge import MergeAction
 from .plan import HostPlan, PlanItem, build_plan
-from .plan_file import SAMPLE_PLAN_YAML, ParsedPlan, load_plan_file
+from .plan_file import SAMPLE_PLAN_YAML, load_plan_file
 from .render import build_render_params
-
-HOST_NAMES = ('agents_md', 'claude_md', 'claude', 'codex', 'cursor', 'copilot')
-
-
 from .self_heal import (
     scrub_dispatcher_orphan_entries as _scrub_dispatcher_orphan_entries,
+)
+from .self_heal import (
     scrub_settings_json_orphan_blocks as _scrub_settings_json_orphan_blocks,
 )
 
+HOST_NAMES = ('agents_md', 'claude_md', 'claude', 'codex', 'cursor', 'copilot')
 
 ACTION_SYMBOL = {
     MergeAction.CREATE: 'CREATE',

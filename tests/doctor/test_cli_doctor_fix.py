@@ -9,18 +9,14 @@ from __future__ import annotations
 
 import json
 import sys
-from io import StringIO
 from pathlib import Path
-
-import pytest
-
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.doctor.checks import run_fix as _doctor_run_fix
+from daecore.doctor.checks import run_fix as _doctor_run_fix  # noqa: E402
 
 
 class DoctorFixOrchestratorTests:

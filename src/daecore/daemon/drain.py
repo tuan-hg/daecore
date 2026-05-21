@@ -28,11 +28,10 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Callable
 from enum import Enum
-from typing import Callable
 
 from daecore.daemon._version_util import parse_version_tuple as _parse
-
 
 DEFAULT_FORCE_CLOSE_TIMEOUT_SEC: float = 30.0
 """Force-close deadline: how long the drain loop waits for in-flight requests

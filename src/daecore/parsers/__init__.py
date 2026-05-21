@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
+
 from daecore import envconf
 
 ChunkDict = dict[str, Any]
@@ -84,7 +85,6 @@ def _ensure_within_repo(p: Path, repo_root: Path) -> Path:
     Escape hatch for power users: `DAECORE_ALLOW_OUTSIDE_REPO=1` disables
     the check — NOT recommended; whatever you index becomes recallable.
     """
-    import os as _os
     resolved = p.resolve()
     if bool(envconf.get('DAECORE_ALLOW_OUTSIDE_REPO')):
         return resolved
@@ -177,7 +177,9 @@ def expand_paths(
 
 
 # Import-side-effect: registers all built-in parsers.
-from daecore.parsers import builtin  # noqa: E402,F401
 # Import-side-effect: registers the `auto` parser (universal/dispatcher).
 # Must come AFTER builtin import — `auto` dispatches into builtin extractors.
-from daecore.parsers import auto  # noqa: E402,F401
+from daecore.parsers import (  # noqa: E402
+    auto,  # noqa: E402,F401
+    builtin,  # noqa: E402,F401
+)

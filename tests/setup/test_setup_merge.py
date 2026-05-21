@@ -560,6 +560,27 @@ class WholeFileSentinelJsTests:
         assert plan.action == MergeAction.ORPHAN_FILE_NO_MARKER
         assert plan.payload is None
 
+    def test_foreign_ownership_key_refuses_overwrite(self):
+        eng = WholeFileSentinelEngine('.js')
+        existing = (
+            '#!/usr/bin/env node\n'
+            '// daecore-setup-template: v1.0.0 sha:aa11bb22 content_hash:12345678\n'
+            '// _daecore_owned: claude.hooks.session-start-banner@1\n'
+            "'use strict';\n"
+        )
+        plan = eng.plan(existing, JS_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        assert plan.action == MergeAction.ORPHAN_FILE_NO_MARKER
+        assert plan.payload is None
+        assert plan.metadata['observed_key'] == 'claude.hooks.session-start-banner'
+        assert plan.metadata['expected_key'] == 'claude.hooks.stop-write-nudge'
+        assert 'refusing to overwrite' in plan.rationale
+
+    def test_template_without_ownership_line_raises(self):
+        eng = WholeFileSentinelEngine('.js')
+        with pytest.raises(SetupError, match='_daecore_owned'):
+            eng.plan(None, "console.log('missing sentinel');\n",
+                     '1.0.0', template_hash='aa11bb22')
+
     def test_unsupported_suffix_raises_on_construction(self):
         with pytest.raises(SetupError):
             WholeFileSentinelEngine('.xyz')
@@ -580,7 +601,7 @@ class WholeFileSentinelJsTests:
 
 
 class EngineRemoveTests:
-    """Symmetric remove() paths used by `daecore uninstall` (Phase 2a step 4)."""
+    """Symmetric remove() paths used by `daecore uninstall`."""
 
     def test_markdown_remove_strips_section_and_marker(self, tmp_path):
         eng = MarkdownSectionEngine()

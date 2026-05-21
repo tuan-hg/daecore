@@ -82,6 +82,15 @@ def apply_plans(
             if action == MergeAction.NOOP:
                 report.outcomes.append(ApplyOutcome(item=item, status='noop'))
                 continue
+            if action == MergeAction.ORPHAN_FILE_NO_MARKER:
+                report.outcomes.append(
+                    ApplyOutcome(
+                        item=item,
+                        status='skipped',
+                        error=item.merge_plan.rationale or 'not safe to overwrite',
+                    )
+                )
+                continue
             if action == MergeAction.CUSTOMIZED:
                 if sidecar_customized:
                     outcome = _write_sidecar(item, dry_run=dry_run)

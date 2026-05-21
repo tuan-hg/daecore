@@ -231,7 +231,6 @@ class PostprocessCandidateTests(unittest.TestCase):
     # --- Outcome temporal-marker gate ---
 
     def test_outcome_without_temporal_marker_dropped(self):
-        text = 'the system behaved differently after the patch was applied'
         # Remove temporal markers for this test.
         text_no_marker = 'the system behaved in an unexpected manner'
         result = self._run(text_no_marker, 'outcome', 0, len(text_no_marker),

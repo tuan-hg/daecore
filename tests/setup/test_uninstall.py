@@ -155,7 +155,7 @@ def test_uninstall_preserves_memory_store_by_default(fake_home, tmp_path):
     _seed_install(fake_home, project)
 
     items = build_uninstall_plan(project, scope='all')
-    reports = apply_uninstall(items, dry_run=False)
+    apply_uninstall(items, dry_run=False)
 
     # Stop hook gone.
     assert not (fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js').exists()
@@ -247,7 +247,7 @@ def test_uninstall_refuses_to_delete_sentinel_missing_file(fake_home, tmp_path):
 
     A pre-marker Stop hook (no `_daecore_owned` line) at the install
     target should NOT be unlinked blindly. That's `daecore doctor --fix`
-    territory once the safety-tier matrix is in place.
+    remediation is handled by ``daecore doctor --fix``.
     """
     project = tmp_path / 'project'
     project.mkdir()

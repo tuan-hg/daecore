@@ -109,7 +109,7 @@ class Engine:
     every lock acquisition initiated by this engine.
     """
 
-    def __init__(self, store: 'MemoryStore') -> None:
+    def __init__(self, store: MemoryStore) -> None:
         self._store = store
 
     @property

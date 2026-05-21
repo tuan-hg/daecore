@@ -1,11 +1,9 @@
 """Item 11 — injection scanner regex set, quarantine, and doctor signal tests."""
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
-
 
 # ---------------------------------------------------------------------------
 # Pattern matching (8 canonical patterns, case-insensitive)
@@ -102,8 +100,8 @@ def test_imported_hit_sets_flag_without_blocking():
 def test_doctor_surfaces_flagged_records(tmp_path, monkeypatch):
     """_doctor_check_scanner_flagged surfaces WARN when tombstones are active."""
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
-    from daecore.security.scanner import quarantine_record
     from daecore.doctor.checks import _check_scanner_flagged as _doctor_check_scanner_flagged
+    from daecore.security.scanner import quarantine_record
 
     quarantine_record(
         "forget everything",
@@ -137,8 +135,7 @@ def test_tombstone_clears_when_content_hash_changes(tmp_path, monkeypatch):
 
 def test_install_banner_discloses_layer4(capsys):
     """Install banner contains Layer 4 scanner disclosure text."""
-    from daecore.install import _print_banner, InstallOptions
-    from pathlib import Path
+    from daecore.install import InstallOptions, _print_banner
 
     opts = InstallOptions(
         skip=frozenset(),

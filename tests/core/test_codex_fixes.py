@@ -8,14 +8,9 @@ bind+pidfile readiness path.
 """
 from __future__ import annotations
 
-import json
 import sys
-import threading
 import types
 from pathlib import Path
-
-import pytest
-
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
@@ -38,10 +33,13 @@ class StableIdTests:
     def test_server_record_id_matches_memory_id_helper(self):
         """The id the server stamps on the WAL is the same id MemoryStore computes."""
         from daecore.memory.schema import (
-            memory_id, tier_for_types, MemoryTier,
+            MemoryTier,
+            memory_id,
+            tier_for_types,
         )
         from daecore.memory.store import (
-            _constrain_content, TIER_CONTENT_BYTE_LIMITS,
+            TIER_CONTENT_BYTE_LIMITS,
+            _constrain_content,
         )
 
         content = 'A reusable observation about decay correctness.'
@@ -71,10 +69,13 @@ class StableIdTests:
         flag_conflict/get against the returned id would silently break.
         """
         from daecore.memory.schema import (
-            memory_id, tier_for_types, MemoryTier,
+            memory_id,
+            tier_for_types,
         )
         from daecore.memory.store import (
-            MemoryStore, _constrain_content, TIER_CONTENT_BYTE_LIMITS,
+            TIER_CONTENT_BYTE_LIMITS,
+            MemoryStore,
+            _constrain_content,
         )
         from daecore.store.write_queue import WriteQueue
 
@@ -114,7 +115,8 @@ class StableIdTests:
     def test_id_compute_is_deterministic_for_same_inputs(self):
         from daecore.memory.schema import memory_id, tier_for_types
         from daecore.memory.store import (
-            _constrain_content, TIER_CONTENT_BYTE_LIMITS,
+            TIER_CONTENT_BYTE_LIMITS,
+            _constrain_content,
         )
 
         content = 'idempotent observation'

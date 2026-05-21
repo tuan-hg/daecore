@@ -10,10 +10,6 @@ from __future__ import annotations
 
 import json
 import sys
-from pathlib import Path
-
-import pytest
-
 
 # ---------------------------------------------------------------------------
 # State C: ImportError at check time → WARN, not SKIP
@@ -31,6 +27,7 @@ class DoctorScannerImportErrorTests:
 
         # Re-import the check function fresh so it sees the patched sys.modules.
         import importlib
+
         import daecore.doctor.checks as checks_mod
         importlib.reload(checks_mod)
 
@@ -47,6 +44,7 @@ class DoctorScannerImportErrorTests:
         monkeypatch.setitem(sys.modules, 'daecore.security', None)
 
         import importlib
+
         import daecore.doctor.checks as checks_mod
         importlib.reload(checks_mod)
 

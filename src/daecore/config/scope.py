@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from daecore.config.schema import ConfigError, ScopeConfig, VALID_SCOPE_MODES
+from daecore.config.schema import VALID_SCOPE_MODES, ConfigError, ScopeConfig
 
 
 def count_distinct_scopes(records_path: Path) -> int:

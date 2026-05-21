@@ -105,7 +105,7 @@ class QueryVariantPairsTests(unittest.TestCase):
             "daecore.retrieval.query_variants",
             return_value=["q1", "q2", "q3"],
         ):
-            result = query_variant_pairs(
+            query_variant_pairs(
                 self.embedder, "q1? q2? q3?", self.original_embedding
             )
 

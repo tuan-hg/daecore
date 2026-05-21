@@ -7,15 +7,9 @@ fresh installs work without forcing the adopter to author a config.
 """
 from __future__ import annotations
 
-import sys
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:  # pragma: no cover — Python <3.11 not supported by daecore but kept for clarity
-    import tomli as tomllib  # type: ignore[no-redef]
-
 
 DEFAULT_RISK_DOMAINS: dict[str, list[str]] = {
     'money_movement': ['webhook', 'ledger', 'payout', 'refund', 'settlement', 'transfer'],

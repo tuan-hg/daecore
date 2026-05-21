@@ -108,6 +108,7 @@ class HealthBrokenPointerTests(unittest.TestCase):
     def test_health_reports_broken_for_broken_symlink_pointer(self):
         """health() must return BROKEN when the runtime/current symlink is broken."""
         from unittest.mock import patch
+
         from daecore import runtime
         from daecore.runtime import RuntimeState
 

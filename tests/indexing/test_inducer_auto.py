@@ -20,7 +20,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from daecore.parsers import inducer, induced_rules
+from daecore.parsers import induced_rules, inducer
 
 
 def _chunk(content: str, **extra) -> dict:
@@ -228,8 +228,10 @@ class CorpusSignatureTests(unittest.TestCase):
 
     def test_signature_order_independent(self):
         with tempfile.TemporaryDirectory() as td:
-            p1 = Path(td) / 'a.md'; p1.write_text('a')
-            p2 = Path(td) / 'b.md'; p2.write_text('b')
+            p1 = Path(td) / 'a.md'
+            p1.write_text('a')
+            p2 = Path(td) / 'b.md'
+            p2.write_text('b')
             self.assertEqual(
                 inducer.compute_corpus_signature([p1, p2]),
                 inducer.compute_corpus_signature([p2, p1]),

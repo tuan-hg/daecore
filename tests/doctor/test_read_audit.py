@@ -2,10 +2,7 @@
 from __future__ import annotations
 
 import json
-import time
 from pathlib import Path
-
-import pytest
 
 
 def _read_mcp_events(home: Path) -> list[dict]:
@@ -79,13 +76,12 @@ def test_rotation_handles_volume(tmp_path, monkeypatch):
     """Writing 1000 events triggers rotation without data loss (recent events survive)."""
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
 
-    from daecore.observability.event_log import append_mcp_event
 
     # Use a tiny rotation threshold to force rotation quickly.
-    from daecore.observability.event_log import _daecore_home
-    from daecore.observability.rotate import append_with_rotation
-    from daecore.observability.event_log import _MCP_EVENTS
     import json as _json
+
+    from daecore.observability.event_log import _MCP_EVENTS
+    from daecore.observability.rotate import append_with_rotation
 
     path = tmp_path / _MCP_EVENTS
     small_max = 2 * 1024  # 2 KiB forces rotation quickly
@@ -108,12 +104,13 @@ def test_doctor_surfaces_read_audit_rate_anomaly(tmp_path, monkeypatch):
     """doctor surfaces read_audit_rate_anomaly signal on spike (>100 calls/min)."""
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
 
-    from daecore.observability.event_log import append_event
     import datetime
+
+    from daecore.observability.event_log import append_event
 
     path = tmp_path / "mcp_events.jsonl"
     # Write 101 read_audit events all within one minute.
-    ts = datetime.datetime(2026, 5, 19, 12, 0, 0, tzinfo=datetime.timezone.utc)
+    ts = datetime.datetime(2026, 5, 19, 12, 0, 0, tzinfo=datetime.UTC)
     for i in range(101):
         append_event(path, "read_audit", "info", seq=i,
                      timestamp=(ts.isoformat(timespec="seconds")))

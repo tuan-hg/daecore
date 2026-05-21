@@ -4,8 +4,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import pytest
-
 
 def _write_events(path: Path, records: list[dict]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)

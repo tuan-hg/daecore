@@ -20,9 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import shutil
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -129,14 +127,13 @@ def cmd_mine_neg(args):
     from daecore.indexer import make_embedder, query_path_providers, rerank_providers
     from daecore.lora_reranker import make_reranker
 
-    pairs = [json.loads(l) for l in PAIRS_PATH.open(encoding="utf-8") if l.strip()]
+    pairs = [json.loads(line) for line in PAIRS_PATH.open(encoding="utf-8") if line.strip()]
     print(f"mining negatives for {len(pairs)} pairs (K={N_HARD_NEG})", file=sys.stderr)
 
     conn = storage.open_db(str(INDEX_DB))
     chunks = [dict(r) for r in conn.execute(
         "SELECT id, content FROM chunks ORDER BY rowid"
     ).fetchall()]
-    chunk_by_id = {c["id"]: c for c in chunks}
     positive_ids = {p["positive_chunk_id"] for p in pairs}
 
     cfg = load_config(REPO_ROOT / "daecore.toml")
@@ -174,7 +171,7 @@ def cmd_mine_neg(args):
         pos_score = next(iter(reranker.rerank(p["query"], [p["positive_text"]])))
         cand_scores = list(reranker.rerank(p["query"], [c["content"] for c in candidates]))
         kept = [
-            c for c, s in zip(candidates, cand_scores)
+            c for c, s in zip(candidates, cand_scores, strict=False)
             if s <= 0.5 * pos_score
         ][:N_HARD_NEG]
 
@@ -199,7 +196,6 @@ def cmd_mine_neg(args):
 def cmd_train(args):
     # pyarrow MUST load before torch on Windows + CUDA — torch's shared
     # libs otherwise clash with pyarrow's loader at first datasets import.
-    import pyarrow  # noqa: F401
     # Memory-fragmentation defense for long fp16 LoRA runs on CUDA. v4
     # crashed at step 404/445 (91%, 1h29m elapsed) with
     # CUBLAS_STATUS_EXECUTION_FAILED — characteristic signature of a
@@ -208,16 +204,18 @@ def cmd_train(args):
     # mitigates by growing existing segments in place. Set BEFORE
     # `import torch` so the allocator picks it up at init.
     import os as _os
+
+    import pyarrow  # noqa: F401
     _os.environ.setdefault(
         "PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     import torch
     from datasets import Dataset
+    from peft import LoraConfig, TaskType, get_peft_model
     from sentence_transformers import SentenceTransformer, SentenceTransformerTrainer
-    from sentence_transformers.training_args import SentenceTransformerTrainingArguments
     from sentence_transformers.losses import CachedMultipleNegativesRankingLoss
-    from peft import LoraConfig, get_peft_model, TaskType
+    from sentence_transformers.training_args import SentenceTransformerTrainingArguments
 
-    rows = [json.loads(l) for l in TRAIN_PATH.open(encoding="utf-8") if l.strip()]
+    rows = [json.loads(line) for line in TRAIN_PATH.open(encoding="utf-8") if line.strip()]
     print(f"training on {len(rows)} pairs (each with up to {N_HARD_NEG} negatives)", file=sys.stderr)
 
     # Flatten to (anchor, positive, negative) triplets. CachedMNRL handles
@@ -293,8 +291,9 @@ def cmd_export(args):
     # (STATUS_ACCESS_VIOLATION = 0xC0000005). Calling
     # `optimum.commands.optimum_cli.main` inline with pyarrow imported
     # first sidesteps that load-order bug.
-    import pyarrow  # noqa: F401
     import os as _os
+
+    import pyarrow  # noqa: F401
     if not MERGED_DIR.exists():
         sys.exit(f"missing {MERGED_DIR}; run train first")
     if ONNX_DIR_OUT.exists():

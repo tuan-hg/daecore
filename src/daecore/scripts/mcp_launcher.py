@@ -48,11 +48,13 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
+
 from daecore import envconf
 
 
@@ -390,6 +392,125 @@ def _daemon_alive_and_trusted(host: str, port: int, *, explicit_url: bool) -> bo
     return explicit_url or _pidfile_claims_daemon(host, port)
 
 
+def _admin_endpoint(host: str, port: int, path: str) -> str:
+    """Return a localhost daemon admin URL for ``path``."""
+    return f"http://{host}:{port}{path}"
+
+
+def _read_daemon_health(host: str, port: int, timeout: float = 2.0) -> dict | None:
+    """Fetch ``/health`` from a bound daemon, returning parsed JSON if valid."""
+    from urllib.error import HTTPError, URLError
+    from urllib.request import Request, urlopen
+
+    request = Request(_admin_endpoint(host, port, "/health"), method="GET")
+    try:
+        with urlopen(request, timeout=timeout) as response:  # noqa: S310 - localhost daemon
+            if response.status != 200:
+                return None
+            payload = json.loads(response.read(65536).decode("utf-8"))
+    except (HTTPError, OSError, TimeoutError, URLError, ValueError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _health_claims_daecore(payload: dict | None) -> bool:
+    """True when a health payload looks like Daecore's daemon endpoint."""
+    if not isinstance(payload, dict):
+        return False
+    drain = payload.get("drain")
+    return isinstance(payload.get("version"), str) and isinstance(drain, dict)
+
+
+def _request_daemon_replace(host: str, port: int, timeout: float = 5.0) -> bool:
+    """Ask a live Daecore daemon to enter its replacement drain state."""
+    from urllib.error import HTTPError, URLError
+    from urllib.request import Request, urlopen
+
+    body = b"{}"
+    request = Request(
+        _admin_endpoint(host, port, "/admin/replace"),
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=timeout) as response:  # noqa: S310 - localhost daemon
+            response.read(65536)
+            return 200 <= response.status < 300
+    except (HTTPError, OSError, TimeoutError, URLError):
+        return False
+
+
+def _pidfile_daemon_pid(host: str, port: int) -> int | None:
+    """Return the pidfile PID if it points at the daemon bound on host:port."""
+    pidfile = _read_pidfile()
+    if not pidfile:
+        return None
+    try:
+        pid = int(pidfile["pid"])
+        claimed_port = int(pidfile["port"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if str(pidfile.get("host")) != host or claimed_port != port:
+        return None
+    if not _process_alive(pid):
+        return None
+    return pid
+
+
+def _terminate_pid(pid: int) -> bool:
+    """Best-effort termination for a daemon process proven by pidfile+health."""
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        return not _process_alive(pid)
+    return True
+
+
+def _wait_for_tcp_down(host: str, port: int, timeout_sec: float = 10.0) -> bool:
+    """Poll until the daemon port is no longer accepting TCP connections."""
+    deadline = time.monotonic() + timeout_sec
+    while time.monotonic() < deadline:
+        if not _tcp_alive(host, port, timeout=0.5):
+            return True
+        time.sleep(0.1)
+    return not _tcp_alive(host, port, timeout=0.5)
+
+
+def _recover_untrusted_daemon(host: str, port: int) -> bool:
+    """Replace a live Daecore daemon that fails current-launcher trust checks.
+
+    Auto mode is shared by Codex, Claude Code, Cursor, and other MCP clients.
+    A daemon from a different interpreter/config must not brick every client
+    on the shared port; but the launcher also must not touch arbitrary
+    localhost services. Recovery is therefore gated by both Daecore's health
+    endpoint and a pidfile pointing at the same host/port.
+    """
+    health = _read_daemon_health(host, port)
+    if not _health_claims_daecore(health):
+        return False
+
+    pid = _pidfile_daemon_pid(host, port)
+    if pid is None:
+        return False
+
+    print(
+        f"daecore launcher: replacing daemon at {host}:{port} because it "
+        f"does not match the current launcher environment.",
+        file=sys.stderr,
+    )
+    _request_daemon_replace(host, port)
+    if not _terminate_pid(pid):
+        return False
+    if not _wait_for_tcp_down(host, port):
+        return False
+    try:
+        _pidfile_path().unlink(missing_ok=True)
+    except OSError:
+        pass
+    return True
+
+
 def _wait_for_daemon(
     host: str,
     port: int,
@@ -452,7 +573,7 @@ def _spawn_daemon_detached(host: str, port: int) -> None:
     subprocess.Popen(cmd, **kwargs)
 
 
-def _acquire_spawn_lock(timeout_sec: float = 5.0) -> "int | None":
+def _acquire_spawn_lock(timeout_sec: float = 5.0) -> int | None:
     """Best-effort file lock so concurrent launchers don't double-spawn.
 
     Two launchers booting in parallel both probe → both miss → both
@@ -603,12 +724,14 @@ def _route_and_run() -> None:
                 file=sys.stderr,
             )
             sys.exit(2)
-        print(
-            f"daecore launcher: daemon at {host}:{port} is alive but does not "
-            f"match the current launcher environment; exiting.",
-            file=sys.stderr,
-        )
-        sys.exit(2)
+        if not _recover_untrusted_daemon(host, port):
+            print(
+                f"daecore launcher: daemon at {host}:{port} is alive but does not "
+                f"match the current launcher environment and could not be "
+                f"replaced automatically.",
+                file=sys.stderr,
+            )
+            sys.exit(2)
 
     if mode == "force":
         print(
@@ -625,7 +748,15 @@ def _route_and_run() -> None:
         )
         sys.exit(2)
     try:
-        if not _tcp_alive(host, port):
+        if _tcp_alive(host, port):
+            if not _daemon_alive_and_trusted(host, port, explicit_url=explicit_url):
+                print(
+                    f"daecore launcher: daemon at {host}:{port} is still alive "
+                    f"but untrusted after recovery.",
+                    file=sys.stderr,
+                )
+                sys.exit(2)
+        else:
             if not _spawn_and_wait_with_backoff(host, port, explicit_url):
                 print(
                     f"daecore launcher: daemon failed to bind {host}:{port} after "

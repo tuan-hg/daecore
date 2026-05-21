@@ -10,21 +10,20 @@ from typing import Any
 # Re-exports kept here so existing ``from daecore.memory.store import X``
 # imports continue to resolve without change.
 from daecore.memory.engine import (
-    ACTIVATION_PROFILES,
-    DEFAULT_OVERLOAD_THRESHOLD,
-    DEFAULT_OVERLOAD_WINDOW_HOURS,
-    Engine,
     _DISTINCT_QUERIES_CAP,
     _PRODUCER_HISTORY_CAP,
     _PROMOTION_DISTINCT_QUERIES_THRESHOLD,
     _QUERY_BEARING_EVENT_TYPES,
+    ACTIVATION_PROFILES,
+    DEFAULT_OVERLOAD_THRESHOLD,
+    DEFAULT_OVERLOAD_WINDOW_HOURS,
+    Engine,
     _constrain_content,
     _fit_utf8,
 )
 from daecore.memory.jsonl_backend import (
     DEFAULT_LOCK_RETRY_INTERVAL_SECONDS,
     DEFAULT_LOCK_TIMEOUT_SECONDS,
-    DEFAULT_RECENT_EVENT_SCAN_BYTES,
     JsonlBackend,
     MemoryStoreLockTimeout,
     MemoryStoreWriteError,
@@ -332,7 +331,7 @@ class MemoryStore:
 
     def merge_from(
         self,
-        other: 'MemoryStore',
+        other: MemoryStore,
         *,
         source_scope: str | None = None,
         now=None,

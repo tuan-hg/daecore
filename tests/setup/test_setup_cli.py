@@ -6,7 +6,6 @@ round-trip, and the AGENT(s).md singular/plural disambiguation.
 from __future__ import annotations
 
 import json
-import os
 import sys
 from pathlib import Path
 
@@ -250,6 +249,31 @@ class CliTests:
         assert mcp_doc['mcpServers']['daecore']['env']['DAECORE_DAEMON_PORT'] == '7424'
         assert mcp_doc['mcpServers']['daecore']['_daecore_owned'] == 'claude.mcp.daecore@1'
 
+    def test_user_scope_setup_refuses_foreign_hook_sentinel(self, scaffolded, capsys):
+        from daecore.setup import cli
+        target = (
+            scaffolded / '_home' / '.claude' / 'hooks' / 'stop'
+            / 'stop-daecore-write-nudge.js'
+        )
+        target.parent.mkdir(parents=True)
+        existing = (
+            '#!/usr/bin/env node\n'
+            '// daecore-setup-template: v1.0.0 sha:aa11bb22 content_hash:12345678\n'
+            '// _daecore_owned: claude.hooks.session-start-banner@1\n'
+            "console.log('foreign hook');\n"
+        )
+        target.write_text(existing, encoding='utf-8')
+
+        rc = cli.main(['--host', 'claude', '--yes',
+                       '--project-root', str(scaffolded)])
+
+        assert rc == 0
+        assert target.read_text(encoding='utf-8') == existing
+        out = capsys.readouterr().out
+        assert '[ORPHAN]' in out
+        assert 'claude.hooks.session-start-banner' in out
+        assert 'claude.hooks.stop-write-nudge' in out
+
     def test_project_scope_artefacts_warn_then_migrate(self, scaffolded, capsys):
         """Pre-existing project-scope hooks must be surfaced + cleanable."""
         from daecore.setup import cli
@@ -431,6 +455,7 @@ class ScopeAndDelegationRegressionTests:
 
     def test_user_scope_settings_invoke_absolute_hook_paths(self, scaffolded):
         import json
+
         from daecore.setup import cli
         rc = cli.main(['--host', 'claude', '--yes',
                        '--project-root', str(scaffolded)])
@@ -469,6 +494,7 @@ class ScopeAndDelegationRegressionTests:
 
     def test_explicit_host_upgrade_does_not_clobber_customized(self, scaffolded):
         import json
+
         from daecore.setup import cli
         rc1 = cli.main(['--host', 'claude', '--yes',
                         '--project-root', str(scaffolded)])

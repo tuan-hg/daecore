@@ -32,11 +32,6 @@ class BrandingTests(unittest.TestCase):
             def __init__(self, name: str) -> None:
                 self.metadata = _FakeMeta({"Name": name})
 
-        if dist_name is None:
-            side_effect = PackageNotFoundError("daecore")
-        else:
-            side_effect = None
-
         def _fake_distribution(pkg: str) -> _FakeDist:
             if dist_name is None:
                 raise PackageNotFoundError(pkg)

@@ -37,7 +37,6 @@ if str(SRC) not in sys.path:
 
 from daecore import runtime  # noqa: E402
 from daecore.runtime import (  # noqa: E402
-    RuntimeHealth,
     RuntimeState,
     clear_draining,
     current_target,
@@ -47,7 +46,6 @@ from daecore.runtime import (  # noqa: E402
     mark_draining,
     rollback,
 )
-
 
 # === Helpers =================================================================
 
@@ -130,7 +128,7 @@ class _SimulatedLock:
             self._patcher.stop()
 
 
-def _write_lock(home_dir: Path, pid: int, ts: str = "2026-05-19T00:00:00+00:00") -> "_SimulatedLock":
+def _write_lock(home_dir: Path, pid: int, ts: str = "2026-05-19T00:00:00+00:00") -> _SimulatedLock:
     """Return a _SimulatedLock context manager for use with ``with``.
 
     Writes a lock file body AND patches ``read_lock_owner`` to return
@@ -393,7 +391,7 @@ class FindRepairTargetTests(unittest.TestCase):
             # Create 1.0.0 (oldest), 1.1.0, 1.2.0 (newest mtime).
             t1 = _make_target(home_dir, "daecore-1.0.0")
             time.sleep(0.05)
-            t2 = _make_target(home_dir, "daecore-1.1.0")
+            _make_target(home_dir, "daecore-1.1.0")
             time.sleep(0.05)
             t3 = _make_target(home_dir, "daecore-1.2.0")
             self.assertEqual(find_repair_target(), t3)

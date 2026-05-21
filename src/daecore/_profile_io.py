@@ -36,13 +36,13 @@ must never break the recall path.
 """
 from __future__ import annotations
 
-import os
 import pathlib
 import threading
 import time
 from typing import TextIO
-from daecore.paths import home
+
 from daecore import envconf
+from daecore.paths import home
 
 _lock = threading.Lock()
 _state: tuple[pathlib.Path, TextIO] | None = None

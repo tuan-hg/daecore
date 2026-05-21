@@ -7,7 +7,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -17,7 +17,6 @@ from daecore.store.write_queue import (
     MemTableFullError,
     WriteQueue,
 )
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -158,8 +157,6 @@ def test_drainer_flush(tmp_path):
     assert count == 0
     store.remember.assert_called_once()
 
-    # Tombstone file records the flushed ID.
-    tombstone = (tmp_path / 'wq.wal.tombstone')
     # After stop, tombstone may have been cleared by compact on next init —
     # but it was written at flush time. Check via store call as primary signal.
     assert store.remember.call_count == 1

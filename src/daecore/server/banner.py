@@ -11,7 +11,6 @@ Set DAECORE_BANNER=0 to suppress the banner entirely.
 """
 from __future__ import annotations
 
-import os
 from daecore import envconf
 
 _BANNER_STYLES = {

@@ -9,6 +9,7 @@ from __future__ import annotations
 import time
 
 from mcp.server.fastmcp import Context
+
 from daecore.server import mcp  # mcp is bound before tools is imported
 
 
@@ -85,7 +86,11 @@ def _make_recall_tool(source, all_sources):
             t = time.perf_counter()
             from daecore.server_formatting import (
                 format_errors_style as _format_errors_style,
+            )
+            from daecore.server_formatting import (
                 format_lessons_style as _format_lessons_style,
+            )
+            from daecore.server_formatting import (
                 format_simple_results as _format_simple_results,
             )
             if source.parser == 'bullet_lessons':
@@ -191,4 +196,5 @@ def _register_recall_tools(config):
 # Register per-source tools immediately on import. Config is already loaded
 # in the parent module before this module is imported.
 import daecore.server as _parent_server  # noqa: E402 -- after mcp is bound
+
 _register_recall_tools(_parent_server._get_config())

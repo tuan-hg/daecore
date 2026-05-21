@@ -16,14 +16,12 @@ import threading
 import time
 from pathlib import Path
 
-from daecore import _profile_io, storage
+from daecore import _profile_io, envconf, storage
 from daecore.config import Config, load_config
 from daecore.indexer import _index_is_stale, build_index, make_embedder, query_path_providers
 from daecore.memory.store import migrate_per_repo_memory_if_needed
 from daecore.searcher import SemanticSearcher
 from daecore.server import _state  # noqa: PLC0415 — submodule, no circular risk
-from daecore import envconf
-
 
 # ---------------------------------------------------------------------------
 # Cold-start profiling helpers
@@ -126,8 +124,8 @@ def _get_write_queue():
     """
     with _state._singleton_lock:
         if _state._write_queue is None:
-            from daecore.store.write_queue import WriteQueue
             from daecore.memory import MemoryStore
+            from daecore.store.write_queue import WriteQueue
             cfg = _get_config()
             ms = MemoryStore(cfg)
             wal_path = Path(ms.memory_dir).parent / 'write_queue.wal.jsonl'

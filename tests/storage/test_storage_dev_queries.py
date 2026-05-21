@@ -121,8 +121,8 @@ class TestSeedDemoQueriesDeterminism:
         seed_demo_queries(index_path, log_a, seed=42, count=10)
         seed_demo_queries(index_path, log_b, seed=42, count=10)
         # The timestamp embeds wall-clock so we compare structural fields only.
-        a_entries = [json.loads(l) for l in log_a.read_text().splitlines()]
-        b_entries = [json.loads(l) for l in log_b.read_text().splitlines()]
+        a_entries = [json.loads(line) for line in log_a.read_text().splitlines()]
+        b_entries = [json.loads(line) for line in log_b.read_text().splitlines()]
         for ea, eb in zip(a_entries, b_entries, strict=True):
             assert ea['tool'] == eb['tool']
             assert ea['query'] == eb['query']
@@ -139,8 +139,8 @@ class TestSeedDemoQueriesDeterminism:
         log_b = tmp_path / 'b.jsonl'
         seed_demo_queries(index_path, log_a, seed=1, count=10)
         seed_demo_queries(index_path, log_b, seed=2, count=10)
-        a_tools = [json.loads(l)['tool'] for l in log_a.read_text().splitlines()]
-        b_tools = [json.loads(l)['tool'] for l in log_b.read_text().splitlines()]
+        a_tools = [json.loads(line)['tool'] for line in log_a.read_text().splitlines()]
+        b_tools = [json.loads(line)['tool'] for line in log_b.read_text().splitlines()]
         # 10 picks from 11 templates with different RNG seeds — at least one diff.
         assert a_tools != b_tools
 

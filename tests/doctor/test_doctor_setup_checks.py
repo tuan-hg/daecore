@@ -143,17 +143,53 @@ class SentinelOrphanTests:
         assert 'daecore setup' in msg
 
     def test_ok_when_hook_carries_sentinel(self, fake_home, tmp_path):
+        from daecore.sentinel import SentinelKey, render_owned_block
+
+        project = tmp_path / 'project'
+        project.mkdir()
+        stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
+        stop_hook.parent.mkdir(parents=True)
+        key = SentinelKey.parse('claude.hooks.stop-write-nudge')
+        assert key is not None
+        stop_hook.write_text(
+            render_owned_block(
+                key,
+                '1',
+                "'use strict';\nconsole.log('ok');\n",
+                comment_prefix='//',
+            ),
+            encoding='utf-8',
+        )
+        name, status, msg = _doctor_check_setup_sentinel_orphans(project)
+        assert status == 'OK'
+
+    def test_warn_when_hook_carries_ownership_without_marker(self, fake_home, tmp_path):
         project = tmp_path / 'project'
         project.mkdir()
         stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
         stop_hook.parent.mkdir(parents=True)
         stop_hook.write_text(
             '// _daecore_owned: claude.hooks.stop-write-nudge@1\n'
-            "'use strict';\nconsole.log('ok');\n",
+            "'use strict';\nconsole.log('partial');\n",
             encoding='utf-8',
         )
         name, status, msg = _doctor_check_setup_sentinel_orphans(project)
-        assert status == 'OK'
+        assert status == 'WARN'
+        assert 'ownership_without_marker' in msg
+
+    def test_warn_when_hook_carries_wrong_sentinel_key(self, fake_home, tmp_path):
+        project = tmp_path / 'project'
+        project.mkdir()
+        stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
+        stop_hook.parent.mkdir(parents=True)
+        stop_hook.write_text(
+            '// _daecore_owned: claude.hooks.session-start-banner@1\n'
+            "'use strict';\nconsole.log('wrong owner');\n",
+            encoding='utf-8',
+        )
+        name, status, msg = _doctor_check_setup_sentinel_orphans(project)
+        assert status == 'WARN'
+        assert 'expected claude.hooks.stop-write-nudge' in msg
 
     def test_warn_when_hook_carries_malformed_sentinel(self, fake_home, tmp_path):
         project = tmp_path / 'project'

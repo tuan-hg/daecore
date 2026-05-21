@@ -23,8 +23,7 @@ All three are tailed by ``daecore doctor`` with ``level >= "error"`` filtering.
 from __future__ import annotations
 
 import json
-import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from daecore.observability.rotate import append_with_rotation
@@ -50,7 +49,7 @@ def _daecore_home() -> Path:
 
 
 def _utc_now() -> str:
-    return datetime.now(tz=timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(tz=UTC).isoformat(timespec="seconds")
 
 
 def append_event(

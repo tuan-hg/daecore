@@ -41,12 +41,9 @@ import hmac
 import os
 import platform
 import socket
-import sys
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
-from daecore import envconf
-
 
 KEYSTORE_KEY_BYTES: int = 32
 """Output key length in bytes.  SQLCipher accepts a 256-bit key directly

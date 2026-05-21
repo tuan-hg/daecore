@@ -3,6 +3,7 @@
 Importers using ``from daecore.config import X`` or ``from daecore import config``
 continue to work unchanged after the split into schema / loader / scope.
 """
+from daecore.config.loader import _companion_paths_probe, load_config
 from daecore.config.schema import (
     CONFIG_SCHEMA_VERSION,
     DEFAULT_EMBED_MODEL,
@@ -25,7 +26,6 @@ from daecore.config.schema import (
     ScopeConfig,
     SourceConfig,
 )
-from daecore.config.loader import load_config, _companion_paths_probe
 from daecore.config.scope import (
     _build_scope_config,
     auto_detect_scope_mode,

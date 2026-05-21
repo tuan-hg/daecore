@@ -8,21 +8,19 @@ Starlette plumbing is a thin layer over JSONResponse.
 from __future__ import annotations
 
 import sys
-import time
 from pathlib import Path
 
 import pytest
-
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore import server
+from daecore import server  # noqa: E402
 
 
-class HealthSnapshotTests:
+class TestHealthSnapshot:
     def test_snapshot_carries_required_top_level_fields(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         # Reset start anchors so each test gets a fresh capture.

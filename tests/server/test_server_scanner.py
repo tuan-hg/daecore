@@ -16,16 +16,15 @@ import types
 import unittest
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from tests._server_test_helpers import (  # noqa: E402
-    _stub_deps,
-    _load_server_with_config,
     _BASIC_TOML,
+    _load_server_with_config,
+    _stub_deps,
 )
 
 _stub_deps()

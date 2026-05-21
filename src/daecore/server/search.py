@@ -189,8 +189,9 @@ def _union_memtable(
     MemTable entries are appended after index results and the combined
     list is capped at ``top_k``.
     """
-    import daecore.server as _s
     from pathlib import Path
+
+    import daecore.server as _s
 
     try:
         wq = _s._get_write_queue()

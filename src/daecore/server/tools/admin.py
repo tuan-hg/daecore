@@ -7,13 +7,12 @@ instance created early in daecore.server.__init__ before this module is loaded.
 """
 from __future__ import annotations
 
-import os
 import time
 
 from mcp.server.fastmcp import Context
-from daecore.server import mcp  # mcp is bound before tools is imported
-from daecore import envconf
 
+from daecore import envconf
+from daecore.server import mcp  # mcp is bound before tools is imported
 
 _VALID_RESOLUTIONS = ('canonical_stale', 'memory_outdated', 'both_valid')
 
@@ -32,9 +31,10 @@ def health() -> str:
     returning nothing?", "is the index even built?") — health surfaces the
     state Daecore is operating against without rebuilding anything.
     """
+    from pathlib import Path
+
     import daecore.server as _s
     from daecore import storage
-    from pathlib import Path
 
     t0 = time.perf_counter()
     config = _s._get_config()

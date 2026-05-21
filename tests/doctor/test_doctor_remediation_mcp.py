@@ -22,15 +22,12 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.doctor.remediation import (
+from daecore.doctor.remediation import (  # noqa: E402
     RemediationContext,
-    RemediationOutcome,
-    _find_pid_owning_port,
     _remediate_daemon_pidfile,
     _remediate_mcp_json_paths,
     _remediate_mcp_json_template_hash,
 )
-
 
 # ---------------------------------------------------------------------------
 # Helpers

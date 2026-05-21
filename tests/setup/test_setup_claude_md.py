@@ -29,7 +29,6 @@ from daecore.uninstall import (  # noqa: E402
     build_uninstall_plan,
 )
 
-
 SECTION_MARKER = 'daecore-setup:begin section=daecore-memory-layer'
 
 

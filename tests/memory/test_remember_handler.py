@@ -2,11 +2,6 @@
 from __future__ import annotations
 
 import json
-import threading
-import time
-from pathlib import Path
-
-import pytest
 
 
 def _make_write_queue(tmp_path, memory_store=None):
@@ -36,13 +31,11 @@ def test_remember_returns_after_wal_fsync_not_sqlite(tmp_path):
     }
 
     # write() returns after WAL fsync.
-    t0 = time.perf_counter()
     wq.write(record)
-    elapsed = time.perf_counter() - t0
 
     # WAL file should exist and contain the record.
     assert wal.exists(), "WAL file must exist after write"
-    lines = [l for l in wal.read_text(encoding="utf-8").splitlines() if l.strip()]
+    lines = [line for line in wal.read_text(encoding="utf-8").splitlines() if line.strip()]
     assert len(lines) == 1
 
     parsed = json.loads(lines[0])
@@ -136,7 +129,7 @@ def test_remember_sets_scanner_flag_on_hit(tmp_path):
     wq.write(record)
 
     # Verify the flag survived WAL serialization.
-    lines = [l for l in wal.read_text(encoding="utf-8").splitlines() if l.strip()]
+    lines = [line for line in wal.read_text(encoding="utf-8").splitlines() if line.strip()]
     assert len(lines) == 1
     persisted = json.loads(lines[0])
     assert persisted.get("_daecore_scanner_flagged") is True, (

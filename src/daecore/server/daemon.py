@@ -23,8 +23,8 @@ import sys
 import threading
 import time
 from pathlib import Path
-from daecore import envconf
 
+from daecore import envconf
 
 # ---------------------------------------------------------------------------
 # Internal helpers — access server-owned state at call time via sys.modules
@@ -53,7 +53,7 @@ def _background_warmup() -> None:
     Observer mid-rebuild would queue events against a searcher about to
     be swapped out — post-warmup start ensures events apply after the swap.
     """
-    from daecore.server.lifecycle import _warmup, _profile
+    from daecore.server.lifecycle import _profile, _warmup
     from daecore.server.watcher import _start_file_watcher
 
     t0 = time.perf_counter()
@@ -198,6 +198,11 @@ def _get_active_request_count() -> int:
         return mod._active_request_count
 
 
+def _get_active_request_count_excluding_current() -> int:
+    """Drain predicate for handlers whose own request is counted in-flight."""
+    return max(0, _get_active_request_count() - 1)
+
+
 # ---------------------------------------------------------------------------
 # ASGI middleware registration — idle tracking
 # ---------------------------------------------------------------------------
@@ -319,9 +324,12 @@ def _register_admin_routes_once() -> None:
             triggered = controller.request_drain()
             import asyncio as _asyncio
             loop = _asyncio.get_running_loop()
+
             final = await loop.run_in_executor(
                 None,
-                lambda: controller.wait_for_drain(_get_active_request_count),
+                lambda: controller.wait_for_drain(
+                    _get_active_request_count_excluding_current,
+                ),
             )
             return JSONResponse({
                 'state': final.value,

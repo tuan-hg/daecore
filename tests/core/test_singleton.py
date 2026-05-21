@@ -4,16 +4,13 @@ from __future__ import annotations
 import json
 import socket
 import sys
-import threading
-from pathlib import Path
-
-import pytest
 
 
 def _load_cli(monkeypatch, tmp_path):
     """Import cli module with DAECORE_HOME pointing at a temp directory."""
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
     import importlib
+
     import daecore.cli as cli
     importlib.reload(cli)
     return cli
@@ -42,10 +39,6 @@ def test_singleton_returns_0_when_alive_daemon_matches(monkeypatch, tmp_path):
             "python_executable": sys.executable,
             "config": None,
         }), encoding="utf-8")
-
-        # Patch process-alive check so the PID probe succeeds
-        import os as _os
-        real_kill = getattr(_os, "kill", None)
 
         monkeypatch.setattr("daecore.cli.sys", sys)
 
@@ -96,8 +89,9 @@ def test_singleton_clears_stale_pidfile(tmp_path):
 
 def test_singleton_refuses_on_env_mismatch(tmp_path, capsys):
     """When pidfile references a different interpreter, return 2."""
-    import daecore.cli as cli
     import os
+
+    import daecore.cli as cli
 
     alive_pid = os.getpid()
     fake_python = tmp_path / "other-env" / "python.exe"

@@ -15,6 +15,7 @@ import json
 import sys
 import time
 from pathlib import Path
+
 from daecore import envconf
 
 # Windows cp1252 default stdout chokes on ≤, →, em-dash. Make stdout/err utf-8.
@@ -124,11 +125,8 @@ def cmd_refresh(args):
 
 
 def cmd_search(args):
-    import os as _os
-
     from daecore import storage
     from daecore.indexer import _index_is_stale, build_index, make_embedder, query_path_providers
-    from daecore.retrieval import capture_context_source_results
     from daecore.searcher import SemanticSearcher
 
     config = _load_config(args)
@@ -538,8 +536,9 @@ def cmd_uninstall(args):
     if purge_memory:
         status, detail = purge_memory_dir(dry_run=dry_run)
         # Tack on as a synthetic report so the summary covers it.
-        from daecore.uninstall import UninstallItem as _UI, UninstallReport as _UR
         from daecore.paths import home as _daecore_home
+        from daecore.uninstall import UninstallItem as _UI
+        from daecore.uninstall import UninstallReport as _UR
         synthetic = _UI(
             target_path=_daecore_home(),
             kind='purge-memory-dir',
@@ -978,7 +977,7 @@ def cmd_serve(args):
                     f"check the pidfile and use `taskkill /PID <pid>` to stop it.",
                     file=sys.stderr,
                 )
-                raise SystemExit(2)
+                raise SystemExit(2) from None
             finally:
                 probe.close()
 
@@ -1037,8 +1036,8 @@ def cmd_serve(args):
             }
 
             def _write_pidfile_after_bind():
-                import time as _t
                 import socket as _sock
+                import time as _t
                 deadline = _t.monotonic() + 30.0
                 while _t.monotonic() < deadline:
                     try:
@@ -1098,7 +1097,7 @@ def _default_last_seen_path():
     return home() / 'daemon.last_seen'
 
 
-def _check_singleton(host: str, port: int, pidfile: Path) -> 'int | None':
+def _check_singleton(host: str, port: int, pidfile: Path) -> int | None:
     """Check whether a daemon is already running on host:port.
 
     Reads the pidfile and validates the running daemon's ownership.
@@ -1260,6 +1259,7 @@ def _start_idle_watcher(idle_timeout_sec, pidfile):
     import os as _os
     import threading as _threading
     import time as _time
+
     from daecore import server as _server
 
     def _watch():
@@ -1543,6 +1543,8 @@ def cmd_doctor(args):
     """
     from daecore.doctor.checks import (
         report as doctor_report,
+    )
+    from daecore.doctor.checks import (
         run_all_checks,
         run_fix,
         status_summary,
@@ -2184,13 +2186,11 @@ def cmd_memory_eval_context(args):
 
 def cmd_memory_capture_context(args):
     """Capture live prepare_agent_context-equivalent bundles for context eval."""
-    import os as _os
-
     from daecore import storage
     from daecore.eval.context import capture_context_bundles_for_cases
     from daecore.indexer import _index_is_stale, build_index, make_embedder, query_path_providers
-    from daecore.retrieval import capture_context_source_results
     from daecore.memory import MemoryStore, load_memory_golden_set
+    from daecore.retrieval import capture_context_source_results
     from daecore.searcher import SemanticSearcher
 
     config = _load_config(args)
@@ -2662,16 +2662,16 @@ def main():
         '--fix',
         action='store_true',
         help=(
-            'Remediate fixable findings using the safety-tier matrix '
-            '(auto / prompt / interactive). AUTO tier runs without '
-            'confirmation; PROMPT tier requires --yes; INTERACTIVE tier '
-            'writes a .new sidecar and refuses to overwrite CUSTOMIZED files.'
+            'Repair findings that Daecore can fix safely. Automatic repairs '
+            'run without confirmation; prompted repairs require --yes; '
+            'interactive repairs write a .new sidecar and leave customized '
+            'files untouched.'
         ),
     )
     doctor_p.add_argument(
         '--yes',
         action='store_true',
-        help='Confirm PROMPT-tier remediations (e.g. re-download HF caches).',
+        help='Confirm prompted repairs (e.g. re-download HF caches).',
     )
     doctor_p.add_argument(
         '--dry-run',

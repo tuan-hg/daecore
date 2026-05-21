@@ -8,6 +8,28 @@ Notable changes to Daecore are recorded here. The format follows
 
 ### Fixed
 
+- **MCP daemon replacement recovery (2026-05-21).**
+  Auto-mode launchers now recover when a live Daecore daemon on the
+  shared port belongs to a different Python environment or config:
+  they verify the listener through `/health`, require a matching
+  pidfile, request replacement drain, terminate that proven daemon, and
+  spawn a daemon for the current launcher instead of returning exit
+  code 2 to every MCP client. `/admin/replace` now excludes its own
+  admin request from the drain wait predicate so replacement requests do
+  not hang on themselves. Added launcher recovery regression coverage
+  and a real MCP smoke test that auto-starts the daemon and runs
+  `initialize` + `list_tools`.
+
+- **Doctor sentinel-orphan remediation (2026-05-21).**
+  `doctor --fix` now repairs `setup-sentinel-orphans` safely: known
+  Daecore hook targets with no parseable ownership line are backed up
+  before setup is rerun, partial sentinel files are refreshed through
+  setup, and files owned by a different sentinel key or carrying
+  content-hash drift are left for operator review instead of being
+  overwritten. Direct setup reruns now apply the same ownership check
+  before replacing whole-file hook targets, and the doctor check reports
+  concrete sentinel issue details from the shared setup-drift inspection.
+
 - **Sentinel ownership consolidation (2026-05-21).**
   Added typed sentinel keys, breach reports, a canonical registry,
   ownership-line parsing/rendering, and high-level verification helpers
@@ -121,15 +143,15 @@ Notable changes to Daecore are recorded here. The format follows
 
 ### Added
 
-- **Memory-store auto-detect on `daecore install` (2026-05-14, Phase 2a step 6, D10=A + D12).**
+- **Memory-store auto-detect on `daecore install` (2026-05-14).**
   Before the install orchestrator walks its five steps, `run_install`
   probes `$DAECORE_HOME/memory/records.jsonl` and branches by schema
   version vs. the package's `MEMORY_SCHEMA_VERSION`:
     - **same** → continue install, emit `[daecore install] memory store
       detected — N records, schema vK, continuing.`
     - **older** → continue install, flag forward-migration in the banner.
-    - **newer** → REFUSE install (D10=A — no downgrade); exit 1 BEFORE
-      any state mutation, with `Refusing install. ... downgrade not supported.`
+    - **newer** → refuse install before any state mutation, with
+      `Refusing install. ... downgrade not supported.`
     - **no-store** → continue install; a fresh store will be created on
       first write.
   Operational consequence: `daecore uninstall && daecore install` is
@@ -152,7 +174,7 @@ Notable changes to Daecore are recorded here. The format follows
   same-schema + clean pass-through on no-store. Sweep: 871/2 canonical
   (was 856/1, +15 plus 1 conditional skip).
 
-- **`daecore disable` / `daecore enable` / `daecore status` verbs (2026-05-14, Phase 2a step 5, D8=A).**
+- **`daecore disable` / `daecore enable` / `daecore status` verbs (2026-05-14).**
   Durable, reversible lifecycle toggle for Daecore hooks + MCP server
   without touching the memory store. Mechanism: a sentinel file at
   `$DAECORE_HOME/disabled` (user scope) or `<project_root>/.daecore/disabled`
@@ -181,7 +203,7 @@ Notable changes to Daecore are recorded here. The format follows
   project-scope-only sentinel both silence the SessionStart hook
   end-to-end. Sweep: 856/1 canonical (was 839/1).
 
-- **`daecore uninstall` verb (2026-05-14, Phase 2a step 4, D9 + D11).**
+- **`daecore uninstall` verb (2026-05-14).**
   Symmetric undo for `daecore setup` that removes every Daecore-owned
   setup artifact across both user and project scope while leaving the
   memory store, `daecore.toml`, and consumer-owned files untouched. Flags:
@@ -197,7 +219,7 @@ Notable changes to Daecore are recorded here. The format follows
   `.mcp.json`; new `MarkdownSectionEngine.remove()` for AGENTS.md +
   copilot; new `TomlBlockEngine.remove()` for Codex config.toml.
   Conservative: refuses to delete a sentinel-missing file at an install
-  target (that's `daecore doctor --fix` territory in Phase 2b). Idempotent —
+  target; `daecore doctor --fix` handles that remediation path. Idempotent —
   re-running on partial state is a no-op for what's missing. Consumer
   chain dispatchers (`.claude/hooks/chains/*`) are NEVER touched;
   dangling refs surface via `daecore doctor`. 11 new tests in
@@ -207,11 +229,11 @@ Notable changes to Daecore are recorded here. The format follows
   sentinel-missing-refusal, mcp-sibling-preservation, AGENTS.md prose
   preservation, --scope variants. Sweep: 839/1 canonical (was 823/1).
 
-- **`daecore doctor` extended with 4 read-only setup-drift checks (2026-05-14, Phase 2a step 3).**
+- **`daecore doctor` extended with 4 read-only setup-drift checks (2026-05-14).**
   Surfaces the exact failure classes that produced the 2026-05-12 →
   2026-05-14 adoption-ledger silent-fail and the split-scope mismatch
-  Codex flagged. All four are read-only — remediation hooks land in
-  `daecore doctor --fix` (Phase 2b). Checks:
+  Codex flagged. All four are read-only; remediation is handled by
+  `daecore doctor --fix`. Checks:
     - **`setup-split-scope`** — WARN when daecore hooks are installed
       user-scope AND the project has a `.claude/hooks/chains/*`
       dispatcher referencing project-scope paths. Suggests
@@ -280,8 +302,9 @@ Notable changes to Daecore are recorded here. The format follows
   `docs/integration/claude.md`) refreshed. Pre-existing test assertions
   on the install paths updated; the legacy-migration test deliberately
   retains the old name to keep verifying the `--migrate` cleanup path.
-  Sweep: 806/1 canonical, 808/3 public — unchanged from Phase 2.0 (no
-  new tests in this step; existing coverage adapts to the new paths).
+  Sweep: 806/1 canonical, 808/3 public — unchanged from the previous
+  setup path release (no new tests in this step; existing coverage adapts
+  to the new paths).
 
 ### Added
 
@@ -481,13 +504,13 @@ Notable changes to Daecore are recorded here. The format follows
   from harness fixtures (2026-05-11).** The analyzer filters known test
   probes by default, reports the nonzero-result proxy at requested K,
   producer-attribution coverage, per-tool/per-runtime breakdowns, and
-  optional baseline/post windows. This keeps Step 4 adoption measurements
+  optional baseline/post windows. This keeps adoption measurements
   from being dominated by repeated fixture rows like `q` / `regional payout
   fees` and avoids calling unlabeled telemetry true hit@K.
 
 ### Rejected experiments
 
-- **HyDE v3 — REJECTED 2026-05-08.** Query-side retry of the Phase 8f
+- **HyDE v3 — REJECTED 2026-05-08.** Query-side retry of the previous
   HyDE technique on the n=309 v3 paraphrase set under the patched
   run_eval (production LoRA stack), generating 333 hypothetical formal
   answers via 14-way parallel Sonnet subagent fan-out (~25 queries each;
@@ -527,7 +550,7 @@ Notable changes to Daecore are recorded here. The format follows
   Production unchanged.
 
 - **Late chunking CLS-pool v3 — REJECTED 2026-05-08.** Re-attempt of the
-  Phase 8b/8e late-chunking technique (CLS-pool variant, the principled
+  late-chunking technique (CLS-pool variant, the principled
   one for bge-base) on the n=309 v3 expanded golden set with paraphrase
   stratum. Sandbox `index_phase8j_clspool.db` rebuilt over all 11
   configured sources (2998 chunks, 4 dedup-dropped from 3002 raw) using
@@ -558,14 +581,14 @@ Notable changes to Daecore are recorded here. The format follows
   Sandbox index + embedding cache deleted. Production unchanged.
 
 - **HQE multi-vector v6 — REJECTED 2026-05-08.** Re-attempt of the
-  Phase 7c hypothetical-question multi-vector lane on the augmented
+  hypothetical-question multi-vector lane on the augmented
   golden set (`golden_set_v3_expanded_with_paraphrase.jsonl`, n=333
   with 63-entry paraphrase stratum). Generated K=5 hypothetical
   questions per chunk via 15-way parallel Sonnet 4.6 subagent fan-out
   (~14.9k variants embedded into a sandbox `index_hqe_v6.db`),
   max-pool retrieval over `vec_chunks` + `vec_variants` and over
   `chunks_fts` + `chunk_variants_fts`. Pre-registered primary endpoint
-  was paraphrase hit@20 with a +5pp threshold (HQE_V6_PLAN.md Phase 0).
+  was paraphrase hit@20 with a +5pp threshold (HQE_V6_PLAN.md baseline).
   Paired bootstrap CIs (n_resamples=10000, BCa, 95%) on B (HQE+router)
   vs A (current production):
     - Overall hit@5 :  Δ −7.77pp [−13.27, −2.59]  REAL regression
@@ -575,11 +598,11 @@ Notable changes to Daecore are recorded here. The format follows
       ≤ 0 fires the pre-registered reject rule).
   Config C (HQE without router) regresses identically with the router
   off — confirming the variant lane itself is noise, not a router-
-  interaction artifact. The advisor-flagged "rerank-dominance
+  interaction artifact. The review-flagged "rerank-dominance
   constraint" framing held: variants surface NEW chunks but not
   BETTER chunks; rerank cannot distinguish them and variant text
   dilutes top-K. Per the pre-registered termination clause, the
-  multi-vector retry sequence is retired. Win #2 (paraphrase router)
+  multi-vector retry sequence is retired. The paraphrase router
   remains the durable answer for paraphrase. Future paraphrase work
   goes to query-side levers (HyDE) or LoRA-rerun, not multi-vector.
   Plan + scripts + per-config result MDs archived under
@@ -636,7 +659,7 @@ Notable changes to Daecore are recorded here. The format follows
   now sees the full tool list (recall_memory + prepare_brief +
   prepare_context + prepare_agent_context + refresh_archive + health)
   with default budgets and the per-call K rule called out explicitly.
-- **Phase 3 budget regression tests (2026-05-08)** —
+- **Context-budget regression tests (2026-05-08)** —
   `test_context_composer.py::test_new_default_budget_caps_each_channel_independently`
   pins the 10+10 cap on representative inputs (15 corpus + 12 memory →
   10 + 10 = 20 total, canonical authority floor > memory ceiling).
@@ -687,7 +710,7 @@ Notable changes to Daecore are recorded here. The format follows
   describe the public-vs-internal split. Zero call-site changes; 437-test
   sweep green.
 
-- **Memory-write policy ADR Phase 1 — schema + producer attribution
+- **Memory-write policy ADR: schema + producer attribution
   (2026-05-09).** Implements the recall-side half of the ADR
   `2026-05-08-daecore-memory-write-policy.md` decisions; write-side
   activation (MCP write tools) is a follow-up phase. Changes:
@@ -705,7 +728,7 @@ Notable changes to Daecore are recorded here. The format follows
     `type=` with `DeprecationWarning`.
   - `query_log.append_recall()` accepts new `agent_runtime` and
     `agent_session` parameters; entries optionally carry both fields.
-    Pre-Phase-1 entries on disk read as missing-field, which the writer
+    Older entries on disk read as missing-field, which the writer
     tolerates (Decision 5 back-compat clause).
   - `server.py` adds `_extract_agent_attribution(ctx)` reading
     `ctx.session.client_params.clientInfo.name` from the MCP handshake;
@@ -726,7 +749,7 @@ Notable changes to Daecore are recorded here. The format follows
     normalization, session-id stickiness, distinct-session distinctness,
     fallback on missing clientInfo). Sweep: 450 passed / 1 skipped (was
     437/1).
-  - **Second pass (2026-05-09, advisor review) — two real bugs + ADR
+  - **Second pass (2026-05-09, review) — two real bugs + ADR
     amendment.** Promotion gate simplified from "distinct sessions" to
     "distinct queries (normalised: lowercase + whitespace-collapsed)" —
     distinct-sessions overweighted the wrong signal and was fragile to
@@ -748,8 +771,8 @@ Notable changes to Daecore are recorded here. The format follows
     `test_session_id_is_stable_across_calls_in_same_session` rationale
     refreshed (telemetry/coactivation, not promotion). Sweep: 452 passed
     / 1 skipped.
-  - **Phase 1.5 (2026-05-09) — promotion gate in source, both grow-vectors
-    capped.** ADR Decision 3's `candidate → active` distinct-query gate
+  - **Promotion gate in source, both grow-vectors capped
+    (2026-05-09).** ADR Decision 3's `candidate → active` distinct-query gate
     moved from docs to code. New `daecore.memory.schema.normalize_query`
     helper (`lowercase + whitespace-collapse`); new
     `MemoryRecord.distinct_recall_queries: list[str]` field with full
@@ -771,8 +794,8 @@ Notable changes to Daecore are recorded here. The format follows
     `MemoryStore.activate()` calls only. Tiered-trust default for
     freeform `remember()` writes (Decision 3) also deferred to the MCP
     write-tool phase.
-  - **Phase 2.5 (2026-05-09) — agent-reachable write surface + multi-type
-    schema + auto-tier routing.** The full write-side activation: agents
+  - **Agent-reachable write surface + multi-type schema + auto-tier
+    routing (2026-05-09).** The full write-side activation: agents
     can now persist memories via MCP, recorded memories actually feed
     the promotion gate, and the type taxonomy supports the natural
     multi-valued case (a record can be both a TRAP and a PATTERN).
@@ -826,8 +849,8 @@ Notable changes to Daecore are recorded here. The format follows
         for `state`-only records (WORKING ranks below SHORT). Fix: pick
         max from actual candidates only, no pre-floor. Recorded in
         `docs/agents/logs/lessons.md` as a generic max-fold trap.
-  - **Phase 2 (2026-05-09) — store relocation + scope population +
-    recall scope filter.** Memory store moves from per-repo to a
+  - **Store relocation + scope population + recall scope filter
+    (2026-05-09).** Memory store moves from per-repo to a
     portable user-home location with one-shot migration; recall side
     accepts a `scope=` filter so agents can pin recall to a single
     workspace's memories or span everything.
@@ -865,8 +888,8 @@ Notable changes to Daecore are recorded here. The format follows
         `Phase2RecallScopeFilterTests` (3), `Phase2MigrationHelperTests`
         (5 incl. rid-recompute pin), `Phase2RecallMemoryScopeMcpTests`
         (2). Sweep: 495 passed / 1 skipped (was 482/1).
-  - **Phase 3 (2026-05-09) — conflict detection sidecar +
-    auto-heal resolution sidecar.** Two paired MCP tools that close
+  - **Conflict detection sidecar + auto-heal resolution sidecar
+    (2026-05-09).** Two paired MCP tools that close
     the loop on memory ↔ canonical disagreements; trust model is
     "agent proposes, lifecycle disposes" so a wrong agent call is
     recoverable via subsequent recalls.
@@ -910,11 +933,11 @@ Notable changes to Daecore are recorded here. The format follows
         truncation) + 7 for `resolve_conflict` (registration, each
         of three resolutions, confidence clamp at bounds, invalid
         resolution rejection, unknown record).
-      - **Advisor-found cold-start fix (post-impl, pre-declare):**
+      - **Cold-start fix found during review:**
         `recall_memory` now defaults `include_candidates=True`. The
         old default (False) silently excluded freshly-written
         CANDIDATE records from the recall path, so they never
-        reached `activate(query=)` — the Phase 1.5 promotion gate's
+        reached `activate(query=)` — the promotion gate's
         signal source — and `distinct_recall_queries` stayed empty
         forever. The "agent proposes, lifecycle disposes" framing
         was real for the API but the lifecycle disposal step never
@@ -929,9 +952,9 @@ Notable changes to Daecore are recorded here. The format follows
         Recorded as a generic trap in `docs/agents/logs/lessons.md`
         ("lifecycle gate filters out records the lifecycle gate is
         supposed to evaluate"). Sweep: 511 passed / 1 skipped (was
-        495/1 → +13 Phase 3 unit + 3 round-trip).
-  - **Phase 8b Step 1 (2026-05-09) — cold-start profiling
-    instrumentation (no surgery yet).** `DAECORE_PROFILE_WARMUP=1`
+        495/1 → +13 conflict-detection unit + 3 round-trip).
+  - **Cold-start profiling instrumentation (2026-05-09; no changes
+    yet).** `DAECORE_PROFILE_WARMUP=1`
     env-gated stderr emission across `_warmup`,
     `_background_warmup`, and `run_stdio` so the next session has
     a per-stage trace before deciding what to lazy-load. Stages
@@ -948,15 +971,15 @@ Notable changes to Daecore are recorded here. The format follows
     silent-when-unset, silent-when-zero, emit-when-one,
     state-dump emission, and the `\d+\.\dms` decimal-precision
     contract that post-trace grep relies on. Sweep: 517 passed /
-    1 skipped (was 511/1 → +6 Phase 8b tests). Discipline: do
-    NOT skip ahead to lazy-load surgery before running Step 2
-    (clean cold-start trace) — most "Daecore is slow" intuitions
-    are wrong; the trace dictates the surgery. See
+    1 skipped (was 511/1 → +6 profiling tests). Discipline: do
+    not skip ahead to lazy-load changes before capturing a clean
+    cold-start trace — most "Daecore is slow" intuitions
+    are wrong; the trace dictates the change. See
     `.claude/handoffs/2026-05-09-daecore-latency-phase8b.md`.
-  - **Phase 8b Step 2 (2026-05-09) — first cold-start trace +
-    framing reframe.** Trace captured via `DAECORE_PROFILE_WARMUP=1`
+  - **First cold-start trace and latency reframing
+    (2026-05-09).** Trace captured via `DAECORE_PROFILE_WARMUP=1`
     one-shot Python invocation (Claude Code MCP log doesn't capture
-    subprocess stderr; Step 2 must run outside the MCP wrapper):
+    subprocess stderr; the trace must run outside the MCP wrapper):
     warmup `total` 1.88s, overall (import + warmup) 2.51s on warm
     cache; cold-disk run 7.45s warmup, 8.19s overall. **Both well
     under the 3s p95 acceptance criterion.** Cold-start is NOT the
@@ -965,8 +988,8 @@ Notable changes to Daecore are recorded here. The format follows
     22:46:11Z, user-cancelled 22:58:57Z) lives in the recall path,
     not warmup — the connection completed in 798ms at 22:44:16Z,
     then sat idle until the recall call hit the wall.
-  - **Phase 8b Step 1B (2026-05-09) — recall-path instrumentation
-    (Step 1 reframe — recall, not warmup, owns the latency tail).**
+  - **Recall-path instrumentation
+    (2026-05-09; recall, not warmup, owns the latency tail).**
     `DAECORE_PROFILE_RECALL=1` env-gated stderr emission distinct from
     `DAECORE_PROFILE_WARMUP=1` (separate cardinality concern: warmup
     fires once per process; recall fires per call). Distinct prefix
@@ -994,8 +1017,8 @@ Notable changes to Daecore are recorded here. The format follows
     transient/pathological** — not steady-state. Next time it
     reproduces with `DAECORE_PROFILE_RECALL=1` set, the missing
     end-of-stage timing names the surface that hung. Sweep:
-    523 passed / 1 skipped (was 517/1 → +6 Phase 8b recall tests).
-      - **Advisor-found refinement (post-impl, pre-declare):** `merge_from`
+    523 passed / 1 skipped (was 517/1 → +6 recall profiling tests).
+      - **Refinement found during review:** `merge_from`
         now recomputes `record.id` after stamping `scope` so legacy
         `scope=None` records rekey under the post-stamp id; without
         rekey, a subsequent agent write with the same `(content, tier,
@@ -1008,9 +1031,9 @@ Notable changes to Daecore are recorded here. The format follows
         semantic. New env-var guard `DAECORE_DISABLE_MIGRATION=1` for
         tests. Trap recorded in `docs/agents/logs/lessons.md` ("stamped
         fields in hashed identity must trigger rehash").
-  - **Phase 8b Step 3 cut #3 (2026-05-09) — drop `transformers` from
-    runtime hot path; load tokenizer via Rust `tokenizers` directly.**
-    Step 3 cut #2's `embed_init.lora.imports` instrumentation pinned the
+  - **Runtime hot-path cut: drop `transformers` from the runtime
+    tokenizer path (2026-05-09).**
+    The previous `embed_init.lora.imports` instrumentation pinned the
     actual 20m+ recall hang to a SINGLE line: `from transformers import
     AutoTokenizer` inside `LoraOnnxEmbedder.__init__` — captured at
     1281578.0ms (21m 22s) on cold disk, 73,621ms (74s) even on warm
@@ -1045,8 +1068,8 @@ Notable changes to Daecore are recorded here. The format follows
     at `~/.daecore/profile.log` is what made this diagnosis tractable —
     without per-stage trace, the hang would have stayed mis-attributed
     to "ONNX cold-start" or "DirectML JIT" forever.
-  - **Phase 8b Step 3 cut #2 (2026-05-09) — reranker init per-stage
-    instrumentation.** With Step 3 cut #1 the default-off path is fixed,
+  - **Reranker init per-stage instrumentation (2026-05-09).** With the
+    default-off path fixed,
     but the user opted to investigate where the 6m46s cold-disk reranker
     load actually lives so the cost is understood (not just gated).
     Added `_emit_init(stage, dt_ms)` to `lora_reranker.py` (same dual-sink
@@ -1074,8 +1097,8 @@ Notable changes to Daecore are recorded here. The format follows
     behavior change in the disabled path (verified: with mode unset,
     profile.log shows 12 warmup lines, ZERO `rerank_init` lines).
     Sweep unchanged: 538 / 1 skipped.
-  - **Phase 8b Step 3 cut #1 (2026-05-09) — gate reranker eager-load
-    on `DAECORE_RERANK_MODE`.** First trace from the file sink (Step 2B)
+  - **Gate reranker eager-load on `DAECORE_RERANK_MODE`
+    (2026-05-09).** First trace from the file sink
     showed the source of the user-visible "766s recall hang": cold-disk
     warmup ran `searcher._init_reranker()` for ~7 minutes (Win11 +
     DirectML, trace shows `reranker_warmup 406909ms`) while a concurrent
@@ -1095,7 +1118,8 @@ Notable changes to Daecore are recorded here. The format follows
     Lazy-load via `searcher._rerank → _init_reranker` covers users who
     set `DAECORE_RERANK_MODE` later — first reranked recall pays the
     one-time load knowingly at point of use. **Effect:** with
-    `DAECORE_RERANK_MODE` unset (the production default since Win #1),
+    `DAECORE_RERANK_MODE` unset (the production default since the
+    earlier default flip),
     warmup-total drops from 2502.7ms (warm cache) / ~7 min (cold disk)
     to 959.7ms (warm) / ~17.6s (cold) — embedder dominates. 6 helper
     unit tests in `Phase8bRerankerEagerLoadTests` lock the env-var
@@ -1107,8 +1131,8 @@ Notable changes to Daecore are recorded here. The format follows
     unset env → `reranker_warmup 0.0ms`; `DAECORE_RERANK_MODE=replace`
     → `reranker_warmup 1682.3ms` (warm cache; cold disk pays the
     DirectML JIT tax once if mode ever flipped).
-  - **Phase 8b Step 2B (2026-05-09) — durable file sink for profile
-    instrumentation.** Stderr-gated emission alone misses any
+  - **Durable file sink for profile instrumentation
+    (2026-05-09).** Stderr-gated emission alone misses any
     real-world hang because Claude Code's MCP subprocess stderr isn't
     surfaced anywhere readable, and `/mcp` reconnect respawns
     `daecore-mcp` with the parent's launch-time env (so a post-launch
@@ -1142,8 +1166,8 @@ Notable changes to Daecore are recorded here. The format follows
     automatically. The LAST `daecore recall profile:` line names the
     stage that completed; the NEXT stage (whose end-of-stage line
     never landed) is the suspect. Reading instructions in
-    `.claude/handoffs/2026-05-09-daecore-latency-phase8b.md` Step 2B.
-  - **Scope note:** Phase 1 plumbs the write path's attribution channel
+    `.claude/handoffs/2026-05-09-daecore-latency-phase8b.md`.
+  - **Scope note:** This release plumbs the write path's attribution channel
     (`_stamped_source`) but does not add an MCP write tool that exercises
     it. Server-side, no `@mcp.tool()` calls `Daecore.remember()` today —
     the channel sits idle until a future phase adds MCP write tools.

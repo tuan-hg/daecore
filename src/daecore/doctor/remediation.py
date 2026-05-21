@@ -20,10 +20,15 @@ unsentinel'd file at a Daecore-owned path is never touched.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Callable
+
+from daecore.doctor.setup_drift import (
+    SentinelFixAction,
+    collect_setup_sentinel_issues,
+)
 
 
 class SafetyTier(Enum):
@@ -111,6 +116,91 @@ def _remediate_setup_drift(ctx: RemediationContext) -> RemediationOutcome:
     )
 
 
+def _remediate_setup_sentinel_orphans(ctx: RemediationContext) -> RemediationOutcome:
+    """Back up orphaned hook targets, then re-run setup.
+
+    This is intentionally narrower than ``_remediate_setup_drift``.
+    A hook target with no parseable Daecore ownership line blocks the
+    setup engine, so rerendering alone cannot fix it. Conversely, a
+    target carrying a different/unknown key or content-hash drift may
+    be user-modified; those are surfaced for operator action instead
+    of being overwritten.
+    """
+    issues = collect_setup_sentinel_issues(ctx.project_root)
+    if not issues:
+        return RemediationOutcome(status='noop', detail='no setup sentinel issues found')
+
+    blockers = [issue for issue in issues if issue.action is SentinelFixAction.BLOCK]
+    if blockers:
+        return RemediationOutcome(
+            status='prompt-required',
+            detail='; '.join(issue.detail for issue in blockers[:3]),
+        )
+
+    to_backup = [issue for issue in issues if issue.action is SentinelFixAction.BACKUP_THEN_SETUP]
+    setup_only = [issue for issue in issues if issue.action is SentinelFixAction.SETUP_ONLY]
+
+    if ctx.dry_run:
+        parts: list[str] = []
+        if to_backup:
+            parts.append(f'would back up {len(to_backup)} orphan hook file(s)')
+        if setup_only:
+            parts.append(f'would repair {len(setup_only)} partial sentinel file(s)')
+        parts.append('would run `daecore setup --upgrade --migrate --yes`')
+        return RemediationOutcome(status='fixed', detail='dry-run: ' + '; '.join(parts))
+
+    backups: list[tuple[Path, Path]] = []
+    try:
+        for issue in to_backup:
+            backup = _next_orphan_backup_path(issue.path)
+            issue.path.replace(backup)
+            backups.append((issue.path, backup))
+
+        outcome = _remediate_setup_drift(ctx)
+        if outcome.status == 'fixed':
+            detail = outcome.detail
+            if backups:
+                detail += f'; backed up {len(backups)} orphan hook file(s)'
+            if setup_only:
+                detail += f'; repaired {len(setup_only)} partial sentinel file(s)'
+            return RemediationOutcome(status='fixed', detail=detail)
+
+        restored = _restore_backups(backups)
+        return RemediationOutcome(
+            status='error',
+            detail=f'{outcome.detail}; restored {restored} backed-up orphan hook file(s)',
+        )
+    except OSError as exc:
+        restored = _restore_backups(backups)
+        return RemediationOutcome(
+            status='error',
+            detail=f'orphan backup failed: {exc}; restored {restored} file(s)',
+        )
+
+
+def _next_orphan_backup_path(path: Path) -> Path:
+    base = path.with_name(path.name + '.daecore-orphan-backup')
+    candidate = base
+    idx = 1
+    while candidate.exists():
+        candidate = path.with_name(f'{path.name}.daecore-orphan-backup.{idx}')
+        idx += 1
+    return candidate
+
+
+def _restore_backups(backups: list[tuple[Path, Path]]) -> int:
+    restored = 0
+    for target, backup in reversed(backups):
+        if target.exists() or not backup.exists():
+            continue
+        try:
+            backup.replace(target)
+            restored += 1
+        except OSError:
+            continue
+    return restored
+
+
 def _remediate_warm_reranker(ctx: RemediationContext) -> RemediationOutcome:
     """Re-download the reranker bundle by replaying the warm step."""
     if ctx.dry_run:
@@ -172,7 +262,7 @@ def _remediate_repair_runtime_current(ctx: RemediationContext) -> RemediationOut
     )
 
 
-def _find_pid_owning_port(host: str, port: int) -> 'int | None':
+def _find_pid_owning_port(host: str, port: int) -> int | None:
     """Return the PID owning the TCP listener on host:port, or None.
 
     Windows: parse ``netstat -ano`` output. POSIX: run ``lsof``.
@@ -231,6 +321,7 @@ def _remediate_daemon_pidfile(ctx: RemediationContext) -> RemediationOutcome:
     """
     import json
     import socket
+
     from daecore.envconf import get as envconf_get
     from daecore.paths import home
 
@@ -356,8 +447,8 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
     ),
     'setup-sentinel-orphans': RemediationEntry(
         tier=SafetyTier.AUTO,
-        fn=_remediate_setup_drift,
-        description='Re-run setup; the engine refuses unsentinel\'d files (orphan refusal).',
+        fn=_remediate_setup_sentinel_orphans,
+        description='Back up orphan hook files, then re-run setup.',
     ),
     'setup-ledger-writer': RemediationEntry(
         tier=SafetyTier.AUTO,

@@ -5,7 +5,6 @@ from pathlib import Path
 
 import pytest
 
-
 ROOT = Path(__file__).resolve().parents[2]
 LAUNCHER = ROOT / "scripts" / "mcp_launcher.py"
 
@@ -145,6 +144,7 @@ def test_route_exits_instead_of_proxying_untrusted_tcp_listener(monkeypatch, tmp
     )
     monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port: True)
     monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port: False)
+    monkeypatch.setattr(launcher, "_recover_untrusted_daemon", lambda host, port: False)
     monkeypatch.setattr(
         launcher,
         "_run_proxy_hard",
@@ -155,6 +155,100 @@ def test_route_exits_instead_of_proxying_untrusted_tcp_listener(monkeypatch, tmp
         launcher._route_and_run()
 
     assert exc_info.value.code == 2
+
+
+def test_route_replaces_untrusted_daecore_daemon_then_spawns(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    calls = []
+    tcp_results = iter([True, False])
+
+    monkeypatch.delenv("DAECORE_DAEMON_URL", raising=False)
+    monkeypatch.setenv("DAECORE_DAEMON_MODE", "auto")
+    monkeypatch.setattr(
+        launcher,
+        "_resolve_daemon_url",
+        lambda: ("http://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
+    )
+    monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port: next(tcp_results))
+    monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port: False)
+    monkeypatch.setattr(
+        launcher,
+        "_recover_untrusted_daemon",
+        lambda host, port: calls.append(("recover", host, port)) or True,
+    )
+    monkeypatch.setattr(launcher, "_acquire_spawn_lock", lambda timeout_sec: 10)
+    monkeypatch.setattr(launcher, "_release_spawn_lock", lambda fd: calls.append(("release", fd)))
+    monkeypatch.setattr(
+        launcher,
+        "_spawn_and_wait_with_backoff",
+        lambda host, port, explicit_url: calls.append(("spawn", host, port, explicit_url)) or True,
+    )
+    monkeypatch.setattr(launcher, "_run_proxy_hard", lambda url: calls.append(("proxy", url)))
+
+    launcher._route_and_run()
+
+    assert calls == [
+        ("recover", "127.0.0.1", 7424),
+        ("spawn", "127.0.0.1", 7424, False),
+        ("release", 10),
+        ("proxy", "http://127.0.0.1:7424/mcp"),
+    ]
+
+
+def test_recover_untrusted_daemon_requires_daecore_health(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+
+    monkeypatch.setattr(launcher, "_read_daemon_health", lambda host, port: {"ok": True})
+    monkeypatch.setattr(
+        launcher,
+        "_terminate_pid",
+        lambda pid: pytest.fail("non-Daecore listener must not be terminated"),
+    )
+
+    assert launcher._recover_untrusted_daemon("127.0.0.1", 7424) is False
+
+
+def test_recover_untrusted_daemon_terminates_pidfile_daemon(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    home = tmp_path / "home"
+    home.mkdir(parents=True)
+    pidfile = home / "daemon.pid"
+    pidfile.write_text(
+        '{"pid": 4321, "host": "127.0.0.1", "port": 7424}',
+        encoding="utf-8",
+    )
+    calls = []
+
+    monkeypatch.setenv("DAECORE_HOME", str(home))
+    monkeypatch.setattr(
+        launcher,
+        "_read_daemon_health",
+        lambda host, port: {"version": "0.1.0", "drain": {"state": "active"}},
+    )
+    monkeypatch.setattr(launcher, "_process_alive", lambda pid: True)
+    monkeypatch.setattr(
+        launcher,
+        "_request_daemon_replace",
+        lambda host, port: calls.append(("replace", host, port)) or False,
+    )
+    monkeypatch.setattr(
+        launcher,
+        "_terminate_pid",
+        lambda pid: calls.append(("terminate", pid)) or True,
+    )
+    monkeypatch.setattr(
+        launcher,
+        "_wait_for_tcp_down",
+        lambda host, port: calls.append(("down", host, port)) or True,
+    )
+
+    assert launcher._recover_untrusted_daemon("127.0.0.1", 7424) is True
+    assert calls == [
+        ("replace", "127.0.0.1", 7424),
+        ("terminate", 4321),
+        ("down", "127.0.0.1", 7424),
+    ]
+    assert not pidfile.exists()
 
 
 def test_route_trusts_explicit_daemon_url(monkeypatch, tmp_path):

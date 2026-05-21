@@ -8,7 +8,6 @@ already produced an embedding under the current model are reused verbatim.
 from __future__ import annotations
 
 import logging
-import os
 import sys
 import time
 from pathlib import Path
@@ -17,6 +16,15 @@ from daecore import _profile_io, envconf, storage
 from daecore.config import Config
 from daecore.parsers import expand_paths
 from daecore.parsers.builtin import collect_for_source
+from daecore.providers import (
+    _embedder_providers,
+)
+from daecore.providers import (
+    query_path_providers as query_path_providers,
+)
+from daecore.providers import (
+    rerank_providers as rerank_providers,
+)
 
 
 def _emit_embed_init(stage: str, dt_ms: float | None = None) -> None:
@@ -108,14 +116,6 @@ def _index_is_stale(config: Config) -> bool:
             except OSError:
                 continue
     return False
-
-
-from daecore.providers import (
-    _detect_best_providers,
-    _embedder_providers,
-    query_path_providers,
-    rerank_providers,
-)
 
 
 def make_embedder(providers=None, model_id: str | None = None):

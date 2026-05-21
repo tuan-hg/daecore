@@ -23,8 +23,7 @@ import re
 from pathlib import Path
 from typing import Any, Literal
 
-from daecore.parsers import ChunkDict, register
-from daecore.parsers import builtin, induced_rules
+from daecore.parsers import ChunkDict, builtin, induced_rules, register
 
 Shape = Literal[
     'dated_entries', 'dated_incidents', 'titled_sections', 'sections',

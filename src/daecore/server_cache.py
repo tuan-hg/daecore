@@ -1,7 +1,6 @@
 """Small in-process result cache for the Daecore MCP server."""
 from __future__ import annotations
 
-import os
 from collections import OrderedDict
 from pathlib import Path
 

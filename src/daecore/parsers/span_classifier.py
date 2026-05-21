@@ -106,6 +106,7 @@ def _try_load(bundle_path: Path) -> ClassifierState:
             # Heavy imports kept local — the import cost is paid once per
             # process, not on every `from daecore.parsers import auto`.
             import json as _json
+
             import torch
             from peft import PeftModel
             from transformers import (
@@ -217,7 +218,7 @@ def _bio_tags_to_spans(
         cur_end = None
         cur_scores = []
 
-    for (off_s, off_e), tag_id, score in zip(offsets, tag_ids, scores):
+    for (off_s, off_e), tag_id, score in zip(offsets, tag_ids, scores, strict=False):
         if off_s == off_e == 0:
             # Special token — flush any open span.
             flush()

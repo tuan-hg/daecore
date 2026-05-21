@@ -458,6 +458,7 @@ class LoraTokenizerSwapTests(unittest.TestCase):
         if not bundle.exists():
             self.skipTest(f'bundle missing: {bundle}')
         import numpy as np
+
         from daecore.lora_embedder import LoraOnnxEmbedder
         e = LoraOnnxEmbedder()
         vecs = list(e.embed(['fix payment idempotency']))

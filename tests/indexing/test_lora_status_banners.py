@@ -11,7 +11,6 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-
 SRC = Path(__file__).resolve().parents[2] / 'src' / 'daecore'
 
 

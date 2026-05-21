@@ -7,27 +7,36 @@ one MCP tool per source. Generic tools (`prepare_context`, `refresh_archive`,
 
 Pipeline: BM25 + dense -> RRF/TM2C2 fusion, with optional cross-encoder rerank.
 """
+# ruff: noqa: E402,F401
 from __future__ import annotations
 
-import sys
 import threading
-import json
 from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 
 from daecore import _profile_io, server_cache, storage
-from daecore.observability import query_log
-from daecore.memory.schema import MemoryState
-from daecore.memory.store import MemoryStore
 from daecore.config import Config
 from daecore.indexer import _index_is_stale, make_embedder, query_path_providers
+from daecore.memory.schema import MemoryState
+from daecore.memory.store import MemoryStore
+from daecore.observability import query_log
 from daecore.reconstitution import reconstitute_errors_entries as _reconstitute_errors_entries
-from daecore.server_formatting import (
-    score_str as _score_str,
-    wrap_excerpt as _wrap_excerpt,
+
+# ---------------------------------------------------------------------------
+# Lifecycle layer — singleton access, warmup, and background-rebuild helpers.
+# State lives in _state to avoid circular imports between __init__ and lifecycle.
+# ---------------------------------------------------------------------------
+from daecore.server import _state
+from daecore.server._utils import (
+    _collect_terms,
+    _count_attr,
+    _count_jsonl_lines,
+    _format_counts,
+    _memory_health_block,
+    _resolve_context_path,
+    _resource_json,
 )
-from daecore.server_prompts import register_agentic_prompts
 
 # ---------------------------------------------------------------------------
 # Extracted sub-modules — canonical definitions live there; re-exported below.
@@ -35,58 +44,50 @@ from daecore.server_prompts import register_agentic_prompts
 from daecore.server.banner import (
     _BANNER_STYLES,
     _banner_enabled,
-    _render_daecore_token,
     _format_banner,
+    _render_daecore_token,
     _wrap_with_banner,
 )
+from daecore.server.lifecycle import (
+    _background_rebuild_and_swap,
+    _detect_scope,
+    _embed,
+    _get_config,
+    _get_model,
+    _get_searcher,
+    _get_write_queue,
+    _maybe_migrate_per_repo_memory,
+    _profile,
+    _profile_recall,
+    _profile_state,
+    _resolve_rerank_eager,
+    _warmup,
+)
 from daecore.server.search import (
-    _MCP_MAX_RESULTS,
-    _MCP_MAX_QUERY_CHARS,
     _MCP_DEFAULT_THRESHOLD,
-    _UNKNOWN_RUNTIME,
-    _PROCESS_SESSION_ID,
+    _MCP_MAX_QUERY_CHARS,
+    _MCP_MAX_RESULTS,
     _PREPARE_AGENT_SOURCE_PROFILES,
+    _PROCESS_SESSION_ID,
+    _UNKNOWN_RUNTIME,
+    _clamp_max_results,
     _clamp_query,
     _clamp_threshold,
-    _clamp_max_results,
     _extract_agent_attribution,
     _query_variant_pairs,
     _scope_filter_memtable_entries,
-    _union_memtable,
-    _search_source,
     _search_corpus,
     _search_corpus_for_profile,
+    _search_source,
+    _union_memtable,
 )
-from daecore.server._utils import (
-    _collect_terms,
-    _resolve_context_path,
-    _count_jsonl_lines,
-    _count_attr,
-    _format_counts,
-    _resource_json,
-    _memory_health_block,
+from daecore.server_formatting import (
+    score_str as _score_str,
 )
-
-# ---------------------------------------------------------------------------
-# Lifecycle layer — singleton access, warmup, and background-rebuild helpers.
-# State lives in _state to avoid circular imports between __init__ and lifecycle.
-# ---------------------------------------------------------------------------
-from daecore.server import _state
-from daecore.server.lifecycle import (
-    _profile,
-    _profile_state,
-    _profile_recall,
-    _resolve_rerank_eager,
-    _get_config,
-    _get_write_queue,
-    _get_model,
-    _get_searcher,
-    _embed,
-    _maybe_migrate_per_repo_memory,
-    _detect_scope,
-    _warmup,
-    _background_rebuild_and_swap,
+from daecore.server_formatting import (
+    wrap_excerpt as _wrap_excerpt,
 )
+from daecore.server_prompts import register_agentic_prompts
 
 # Re-export stable-identity primitives only. Locks are never reassigned —
 # import-time binding shares the same object identity with _state, so
@@ -163,10 +164,10 @@ def _cache_clear() -> None:
 # ---------------------------------------------------------------------------
 from daecore.server.watcher import (
     _append_reindex_event,
-    _is_excluded_by_globs,
     _apply_delta_event,
     _drain_pending_events,
     _enqueue_event,
+    _is_excluded_by_globs,
     _make_watcher_handler,
     _resolve_watch_specs,
     _start_file_watcher,
@@ -507,6 +508,7 @@ def resource_eval_candidates() -> str:
 
 import importlib as _importlib
 import sys as _sys
+
 for _tools_mod in (
     'daecore.server.tools.recall',
     'daecore.server.tools.memory',
@@ -522,23 +524,22 @@ from daecore.server import tools  # noqa: F401 — ensures sub-package is import
 # Re-export tool functions as module attributes so existing call-sites
 # (`server.remember(...)`, `server.health()`, etc.) continue to resolve.
 from daecore.server.tools.admin import (  # noqa: F401
-    health,
     flag_conflict,
-    resolve_conflict,
+    health,
     refresh_archive,
+    resolve_conflict,
 )
 from daecore.server.tools.memory import (  # noqa: F401
+    prepare_agent_context,
+    prepare_brief,
     prepare_context,
     recall_memory,
     remember,
-    prepare_brief,
-    prepare_agent_context,
 )
 from daecore.server.tools.recall import (  # noqa: F401
     _make_recall_tool,
     _routing_nudge,
 )
-
 
 # ---------------------------------------------------------------------------
 # Daemon idle-tracking state — owned here so monkeypatching in tests works.
@@ -580,7 +581,6 @@ from daecore.server.daemon import (  # noqa: E402
     run_http,
     run_stdio,
 )
-
 
 if __name__ == '__main__':
     run_stdio()

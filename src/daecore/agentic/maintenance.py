@@ -7,8 +7,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from daecore.retrieval import matches_substring_for
 from daecore.observability.rotate import append_with_rotation as _rotate_append
+from daecore.retrieval import matches_substring_for
 
 MAINTENANCE_SCHEMA_VERSION = 1
 

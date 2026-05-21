@@ -73,7 +73,7 @@ SUPPORTED_PATTERN_TYPES = ('regex',)
 # (repo_root, mtime_ns) so an external edit to the sidecar invalidates
 # automatically; absent-sidecar entries cache by mtime=None so subsequent
 # index calls don't keep stat-ing a missing file.
-_LOADED_CACHE: dict[tuple[str, int | None], 'LoadedRules'] = {}
+_LOADED_CACHE: dict[tuple[str, int | None], LoadedRules] = {}
 
 # Fields that storage persists as first-class columns (see storage.insert_chunk).
 # Induced rules targeting these go to the top-level chunk dict so existing

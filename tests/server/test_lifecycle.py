@@ -1,5 +1,4 @@
-"""Coverage for `daecore disable` / `daecore enable` / `daecore status`
-(Phase 2a step 5, D8=A).
+"""Coverage for `daecore disable` / `daecore enable` / `daecore status`.
 
 Contract from `docs/daecore/2026-05-14-daecore-fresh-install-parity.md` §3:
 

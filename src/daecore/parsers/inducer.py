@@ -41,8 +41,9 @@ import hashlib
 import json
 import logging
 import re
-from collections import Counter, defaultdict
+from collections import Counter
 from dataclasses import dataclass, field
+from datetime import UTC
 from pathlib import Path
 from typing import Any
 
@@ -469,7 +470,7 @@ def run_induction_pass(
     `[induce] enabled = true` in daecore.toml. Returns a JSON-serializable
     summary the CLI can log.
     """
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     signature = compute_corpus_signature(file_paths)
     if not force:
@@ -482,7 +483,7 @@ def run_induction_pass(
             }
 
     promoted, rejected = induce(chunks_by_shape, config=config)
-    induced_at = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    induced_at = datetime.now(UTC).strftime('%Y-%m-%dT%H:%M:%SZ')
     path = emit_sidecar(
         repo_root,
         promoted=promoted,

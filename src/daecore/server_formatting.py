@@ -94,7 +94,7 @@ def format_memory_results(label: str, items: list[dict]) -> list[str]:
         # authority + lifecycle. Agents care about composite for ranking.
         composite = item.get('composite_score')
         score_token = (
-            f"{composite:.2f}" if isinstance(composite, (int, float))
+            f"{composite:.2f}" if isinstance(composite, int | float)
             else score_str(item)
         )
         parts.append(f"### [{score_token}] memory:{memory_id} ({tier}, {state})")
@@ -103,11 +103,11 @@ def format_memory_results(label: str, items: list[dict]) -> list[str]:
         suffix_bits = [
             f"tier={tier}",
             f"state={state}",
-            f"authority=generated_memory",
+            "authority=generated_memory",
         ]
-        if isinstance(lifecycle, (int, float)):
+        if isinstance(lifecycle, int | float):
             suffix_bits.append(f"lifecycle_score={lifecycle:.3f}")
-        if isinstance(authority, (int, float)):
+        if isinstance(authority, int | float):
             suffix_bits.append(f"authority_score={authority:.3f}")
         parts.append(f"`{' '.join(suffix_bits)}`")
         parts.append('')

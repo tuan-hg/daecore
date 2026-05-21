@@ -13,16 +13,13 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-import pytest
-
-
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.setup.execute import ApplyReport, apply_plans
-from daecore.setup.merge import MergeAction, MergePlan
+from daecore.setup.execute import apply_plans  # noqa: E402
+from daecore.setup.merge import MergeAction, MergePlan  # noqa: E402
 
 
 @dataclass
@@ -54,6 +51,16 @@ def _customized_item(target: Path, payload: str) -> _FakePlanItem:
         target_path=target,
         payload=payload,
         rationale='customised since install',
+    )
+    return _FakePlanItem(target_path=target, merge_plan=plan, engine=_FakeEngine())
+
+
+def _orphan_item(target: Path) -> _FakePlanItem:
+    plan = MergePlan(
+        action=MergeAction.ORPHAN_FILE_NO_MARKER,
+        target_path=target,
+        payload='would overwrite',
+        rationale='refusing to overwrite',
     )
     return _FakePlanItem(target_path=target, merge_plan=plan, engine=_FakeEngine())
 
@@ -143,6 +150,18 @@ class SidecarBehaviorTests:
         assert report.failed == 1
         assert 'no payload' in (report.outcomes[0].error or '').lower()
         assert not (target.with_name(target.name + '.new')).exists()
+
+    def test_orphan_file_no_marker_is_skipped_not_written(self, tmp_path):
+        target = tmp_path / 'hook.js'
+        target.write_text('user-owned', encoding='utf-8')
+        report = apply_plans(_host_plan([_orphan_item(target)]))
+
+        assert report.written == 0
+        assert report.failed == 0
+        outcome = report.outcomes[0]
+        assert outcome.status == 'skipped'
+        assert 'refusing to overwrite' in (outcome.error or '')
+        assert target.read_text(encoding='utf-8') == 'user-owned'
 
 
 class ApplyReportSidecarsAccessorTests:

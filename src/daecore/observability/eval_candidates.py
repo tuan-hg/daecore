@@ -22,9 +22,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from daecore.observability.rotate import append_with_rotation as _rotate_append
 from daecore import envconf
-
+from daecore.observability.rotate import append_with_rotation as _rotate_append
 
 DEFAULT_EVAL_CANDIDATE_FILENAME: str = 'eval_candidates.jsonl'
 EVAL_CANDIDATE_SCHEMA_VERSION: int = 1

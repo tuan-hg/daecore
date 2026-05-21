@@ -20,12 +20,11 @@ import threading
 import time
 from pathlib import Path
 
-from daecore import server_cache
+from daecore import envconf, server_cache
 from daecore.config import Config
 from daecore.observability import query_log
 from daecore.server import _state
-from daecore.server.lifecycle import _get_config, _get_searcher
-from daecore import envconf
+from daecore.server.lifecycle import _get_config
 
 
 def _append_reindex_event(event: dict) -> None:
@@ -46,6 +45,7 @@ def _append_reindex_event(event: dict) -> None:
     import json as _json
     from datetime import UTC as _UTC
     from datetime import datetime as _dt
+
     from daecore.observability.rotate import append_with_rotation as _rotate_append
     try:
         path = query_log.reindex_log_path()

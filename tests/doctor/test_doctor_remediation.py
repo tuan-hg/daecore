@@ -12,22 +12,32 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.doctor.remediation import (
+from daecore.doctor.remediation import (  # noqa: E402
     REMEDIATION_REGISTRY,
     RemediationContext,
     RemediationEntry,
     SafetyTier,
     _remediate_setup_drift,
+    _remediate_setup_sentinel_orphans,
     _remediate_warm_reranker,
     classify,
     dispatch,
 )
+
+
+@pytest.fixture
+def fake_home(monkeypatch, tmp_path):
+    home = tmp_path / '_home'
+    home.mkdir()
+    monkeypatch.setattr(Path, 'home', classmethod(lambda cls: home))
+    return home
 
 
 class RegistryShapeTests:
@@ -136,6 +146,90 @@ class SetupDriftRemediationTests:
 
         assert outcome.status == 'error'
         assert outcome.detail == 'setup re-render exited with code 17'
+
+
+class SetupSentinelOrphanRemediationTests:
+    def test_dry_run_reports_backup_and_setup(self, fake_home, monkeypatch, tmp_path):
+        stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
+        stop_hook.parent.mkdir(parents=True)
+        stop_hook.write_text(
+            "#!/usr/bin/env node\n'use strict';\nconsole.log('legacy');\n",
+            encoding='utf-8',
+        )
+
+        outcome = _remediate_setup_sentinel_orphans(
+            RemediationContext(project_root=tmp_path, dry_run=True),
+        )
+
+        assert outcome.status == 'fixed'
+        assert 'would back up 1 orphan hook file' in outcome.detail
+        assert stop_hook.exists()
+
+    def test_backups_orphan_then_reruns_setup(self, fake_home, monkeypatch, tmp_path):
+        from daecore.setup import cli as setup_cli
+
+        stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
+        stop_hook.parent.mkdir(parents=True)
+        stop_hook.write_text(
+            "#!/usr/bin/env node\n'use strict';\nconsole.log('legacy');\n",
+            encoding='utf-8',
+        )
+        calls: list[list[str]] = []
+
+        def fake_main(argv):
+            calls.append(argv)
+            return 0
+
+        monkeypatch.setattr(setup_cli, 'main', fake_main)
+
+        outcome = _remediate_setup_sentinel_orphans(RemediationContext(project_root=tmp_path))
+
+        assert outcome.status == 'fixed'
+        assert 'backed up 1 orphan hook file' in outcome.detail
+        assert not stop_hook.exists()
+        backup = stop_hook.with_name(stop_hook.name + '.daecore-orphan-backup')
+        assert backup.read_text(encoding='utf-8').startswith('#!/usr/bin/env node')
+        assert calls == [[
+            '--host', 'all',
+            '--upgrade',
+            '--migrate',
+            '--yes',
+            '--project-root', str(tmp_path),
+        ]]
+
+    def test_restores_orphan_when_setup_fails(self, fake_home, monkeypatch, tmp_path):
+        from daecore.setup import cli as setup_cli
+
+        stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
+        stop_hook.parent.mkdir(parents=True)
+        original = "#!/usr/bin/env node\n'use strict';\nconsole.log('legacy');\n"
+        stop_hook.write_text(original, encoding='utf-8')
+        monkeypatch.setattr(setup_cli, 'main', lambda _argv: 7)
+
+        outcome = _remediate_setup_sentinel_orphans(RemediationContext(project_root=tmp_path))
+
+        assert outcome.status == 'error'
+        assert 'setup re-render exited with code 7' in outcome.detail
+        assert stop_hook.read_text(encoding='utf-8') == original
+
+    def test_blocks_wrong_owner_without_running_setup(self, fake_home, monkeypatch, tmp_path):
+        from daecore.setup import cli as setup_cli
+
+        stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
+        stop_hook.parent.mkdir(parents=True)
+        stop_hook.write_text(
+            '// _daecore_owned: claude.hooks.session-start-banner@1\n'
+            "'use strict';\n",
+            encoding='utf-8',
+        )
+        calls: list[list[str]] = []
+        monkeypatch.setattr(setup_cli, 'main', lambda argv: calls.append(argv) or 0)
+
+        outcome = _remediate_setup_sentinel_orphans(RemediationContext(project_root=tmp_path))
+
+        assert outcome.status == 'prompt-required'
+        assert 'expected claude.hooks.stop-write-nudge' in outcome.detail
+        assert calls == []
 
 
 class WarmRerankerRemediationTests:
