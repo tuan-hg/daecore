@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
+
+from daecore.sentinel.hashing import compute_content_hash as hash_content
+from daecore.sentinel.hashing import normalise_newlines
 
 from . import template_root
 from .config import SetupConfig
@@ -26,7 +28,6 @@ from .merge import (
     TomlBlockEngine,
     WholeFileSentinelEngine,
 )
-from .merge.version_marker import hash_content, normalise_newlines
 from .render import RenderParams, render
 
 DEFAULT_HOST_SCOPE: dict[str, str] = {

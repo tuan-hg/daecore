@@ -17,7 +17,7 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.doctor.checks import (
+from daecore.doctor.checks import (  # noqa: E402,I001
     _check_codex_cli_config_home,
     _check_daemon_pidfile,
     _check_mcp_json_paths,
@@ -47,7 +47,6 @@ class CheckDaemonPidfileTests(unittest.TestCase):
         """Return a context manager that mocks socket.create_connection."""
         if alive:
             return patch('socket.create_connection', return_value=MagicMock(__enter__=lambda s: s, __exit__=MagicMock(return_value=False)))
-        import socket as _socket
         return patch('socket.create_connection', side_effect=OSError('refused'))
 
     def test_no_daemon_returns_ok(self):
@@ -60,7 +59,6 @@ class CheckDaemonPidfileTests(unittest.TestCase):
 
     def test_daemon_alive_pidfile_missing_returns_warn(self):
         """Daemon bound + no pidfile → WARN with restart hint."""
-        tmp = Path(self.id().replace('.', '_'))  # non-existent dir — pidfile lookup uses home()
         # We need to redirect `home()` so the pidfile doesn't accidentally exist.
         with self._patch_tcp(alive=True), \
              patch('daecore.doctor.checks.home', return_value=Path('C:/nonexistent/__daecore_test__')):
@@ -72,7 +70,8 @@ class CheckDaemonPidfileTests(unittest.TestCase):
 
     def test_daemon_alive_pidfile_empty_returns_warn(self, tmp_path=None):
         """Daemon bound + empty pidfile → WARN."""
-        import tempfile, os
+        import tempfile
+
         td = Path(tempfile.mkdtemp(prefix='daecore_pf_'))
         try:
             (td / 'daemon.pid').write_text('', encoding='utf-8')
@@ -161,14 +160,6 @@ class CheckMcpJsonPathsTests(unittest.TestCase):
         """All referenced paths exist on disk → OK."""
         py_script = self.tmp / 'launcher.py'
         py_script.write_text('# launcher', encoding='utf-8')
-        data = {
-            'mcpServers': {
-                'daecore': {
-                    'command': str(py_script.parent / 'python'),  # no .py → skip
-                    'args': [str(py_script)],
-                }
-            }
-        }
         # Create a fake 'python' so command-path check passes if heuristic fires.
         # The command doesn't end with .py so path-sep heuristic applies separately.
         # Simplest: just check that an existing .py arg passes.
@@ -259,8 +250,10 @@ class CheckMcpJsonTemplateHashTests(unittest.TestCase):
 
     def _current_template_hash(self) -> str:
         """Compute the current expected template hash the same way plan.py does."""
+        from daecore.sentinel.hashing import compute_content_hash as hash_content
+        from daecore.sentinel.hashing import normalise_newlines
         from daecore.setup import template_root
-        from daecore.setup.merge.version_marker import hash_content, normalise_newlines
+
         tmpl = template_root() / 'claude-code' / 'mcp.json.patch'
         return hash_content(normalise_newlines(tmpl.read_text(encoding='utf-8')))
 
@@ -313,12 +306,6 @@ class CheckMcpJsonTemplateHashTests(unittest.TestCase):
 
     def test_content_hash_drift_returns_warn(self):
         """Template hash matches but content hash drifted (hand-edit) → WARN."""
-        from daecore.setup.merge.json_patch import (
-            _canonical_json,
-            _collect_owned_payload,
-        )
-        from daecore.setup.merge.version_marker import hash_content
-
         expected_tmpl = self._current_template_hash()
         # Build a doc with a daecore-owned sentinel entry so the content hash matters.
         data = {

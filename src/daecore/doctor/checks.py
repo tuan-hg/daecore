@@ -25,12 +25,11 @@ explicit test-only hook, not a public API.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 
 from daecore import envconf
 from daecore.paths import home
-
 
 # Hook installation targets used by the setup-drift checks. Each entry
 # pairs a hook subdirectory with the canonical filename installed by
@@ -207,7 +206,6 @@ def _check_config(config) -> tuple[str, str, str]:
 
 def _check_env_shadow(config) -> tuple[str, str, str]:
     """Surface any env-var that's overriding the toml-declared model."""
-    import os as _os
     shadows = []
     env_embed = envconf.get('DAECORE_EMBED_MODEL')
     env_rerank = envconf.get('DAECORE_RERANKER')
@@ -601,6 +599,8 @@ def _check_setup_sentinel_orphans(project_root: Path) -> tuple[str, str, str]:
     both user-scope and project-scope install targets across pre- and
     post-rename naming.
     """
+    from daecore.sentinel.ownership import parse_ownership_line
+
     bases = [
         Path.home() / '.claude' / 'hooks',
         project_root / '.claude' / 'hooks',
@@ -615,7 +615,7 @@ def _check_setup_sentinel_orphans(project_root: Path) -> tuple[str, str, str]:
                 text = target.read_text(encoding='utf-8')
             except OSError:
                 continue
-            if '_daecore_owned:' not in text:
+            if parse_ownership_line(text, comment_prefix='//') is None:
                 orphans.append(target)
     if not orphans:
         return ('setup-sentinel-orphans', 'OK', 'no orphan hook files')
@@ -855,6 +855,7 @@ def _check_read_audit_rate(n_lines: int = 1000) -> tuple[str, str, str]:
     """
     try:
         from datetime import datetime
+
         from daecore.observability.event_log import _MCP_EVENTS, _daecore_home
     except ImportError:
         return ('read-audit-rate', 'SKIP', 'observability module not available')
@@ -1139,8 +1140,10 @@ def _check_mcp_json_template_hash(project_root: Path) -> tuple[str, str, str]:
 
     # Compute the expected template hash from the bundled patch template.
     try:
+        from daecore.sentinel.hashing import compute_content_hash as hash_content
+        from daecore.sentinel.hashing import normalise_newlines
         from daecore.setup import template_root as _template_root
-        from daecore.setup.merge.version_marker import hash_content, normalise_newlines
+
         tmpl_path = _template_root() / 'claude-code' / 'mcp.json.patch'
         expected_template_hash = hash_content(normalise_newlines(
             tmpl_path.read_text(encoding='utf-8')
@@ -1170,7 +1173,7 @@ def _check_mcp_json_template_hash(project_root: Path) -> tuple[str, str, str]:
             )
             owned = _collect_owned_payload(data)
             current_content_hash = hash_content(_canonical_json(owned)) if owned else None
-        except Exception as exc:  # noqa: BLE001
+        except Exception:  # noqa: BLE001
             current_content_hash = None
 
         if current_content_hash is not None and recorded_content_hash != current_content_hash:
@@ -1552,7 +1555,7 @@ def run_fix(
 
     fix_rows: list[dict] = []
     any_unresolved = False
-    for name, status, msg in checks:
+    for name, status, _msg in checks:
         if status == 'OK':
             fix_rows.append({
                 'name': name,

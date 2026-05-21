@@ -20,12 +20,11 @@ import difflib
 import re
 from pathlib import Path
 
+from daecore.sentinel.hashing import compute_content_hash as hash_content
+from daecore.sentinel.hashing import normalise_newlines
+from daecore.sentinel.marker import parse_marker
+
 from .types import DetectionResult, MergeAction, MergePlan, SetupError
-from .version_marker import (
-    hash_content,
-    normalise_newlines,
-    parse_marker,
-)
 
 SECTION_NAME = 'daecore-memory-layer'
 """Canonical section identifier — stable across versions; bump only on shape change."""

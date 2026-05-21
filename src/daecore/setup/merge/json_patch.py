@@ -30,8 +30,9 @@ import json
 from pathlib import Path
 from typing import Any
 
+from daecore.sentinel.hashing import compute_content_hash as hash_content
+
 from .types import DetectionResult, MergeAction, MergePlan, SetupError
-from .version_marker import hash_content
 
 SENTINEL_KEY = '_daecore_owned'
 SETUP_VERSION_KEY = '_daecore_setup_version'

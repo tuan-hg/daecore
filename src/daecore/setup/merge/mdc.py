@@ -12,12 +12,11 @@ import difflib
 import re
 from pathlib import Path
 
+from daecore.sentinel.hashing import compute_content_hash as hash_content
+from daecore.sentinel.hashing import normalise_newlines
+from daecore.sentinel.marker import parse_marker
+
 from .types import DetectionResult, MergeAction, MergePlan, SetupError
-from .version_marker import (
-    hash_content,
-    normalise_newlines,
-    parse_marker,
-)
 
 FRONTMATTER_RE = re.compile(r'^---\n(?P<body>.*?)\n---\n', re.DOTALL)
 FRONTMATTER_FIELD_RE = re.compile(

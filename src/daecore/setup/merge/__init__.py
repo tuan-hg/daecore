@@ -9,6 +9,8 @@ Design pin: `docs/daecore/setup-architecture.md` § 5.
 """
 from __future__ import annotations
 
+from daecore.sentinel.marker import VersionMarker, parse_marker, render_marker
+
 from .json_patch import JsonPatchEngine
 from .markdown_section import MarkdownSectionEngine
 from .mdc import MdcEngine
@@ -20,7 +22,6 @@ from .types import (
     MergePlan,
     SetupError,
 )
-from .version_marker import VersionMarker, parse_marker, render_marker
 from .whole_file_sentinel import SUFFIX_COMMENT_PREFIX, WholeFileSentinelEngine
 
 __all__ = [

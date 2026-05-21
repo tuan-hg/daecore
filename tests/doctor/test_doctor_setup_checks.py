@@ -18,7 +18,7 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.doctor.checks import (  # noqa: E402
+from daecore.doctor.checks import (  # noqa: E402,I001
     _check_setup_ledger_writer as _doctor_check_setup_ledger_writer,
     _check_setup_schema_version as _doctor_check_setup_schema_version,
     _check_setup_sentinel_orphans as _doctor_check_setup_sentinel_orphans,
@@ -154,6 +154,20 @@ class SentinelOrphanTests:
         )
         name, status, msg = _doctor_check_setup_sentinel_orphans(project)
         assert status == 'OK'
+
+    def test_warn_when_hook_carries_malformed_sentinel(self, fake_home, tmp_path):
+        project = tmp_path / 'project'
+        project.mkdir()
+        stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
+        stop_hook.parent.mkdir(parents=True)
+        stop_hook.write_text(
+            '// _daecore_owned: bad@key@1\n'
+            "'use strict';\nconsole.log('malformed');\n",
+            encoding='utf-8',
+        )
+        name, status, msg = _doctor_check_setup_sentinel_orphans(project)
+        assert status == 'WARN'
+        assert 'stop-daecore-write-nudge.js' in msg
 
 
 class LedgerWriterTests:

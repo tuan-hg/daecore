@@ -27,7 +27,6 @@ from daecore.setup.merge import (  # noqa: E402
     WholeFileSentinelEngine,
 )
 
-
 MD_TEMPLATE = (
     '<!-- daecore-setup:begin section=daecore-memory-layer -->\n'
     '## Daecore\nintent table\n'
@@ -548,6 +547,18 @@ class WholeFileSentinelJsTests:
         target.write_text(existing, encoding='utf-8')
         eng.apply(target, plan)
         assert target.read_text(encoding='utf-8') == existing  # untouched
+
+    def test_malformed_ownership_key_is_treated_as_orphan(self):
+        eng = WholeFileSentinelEngine('.js')
+        existing = (
+            '#!/usr/bin/env node\n'
+            '// daecore-setup-template: v1.0.0 sha:aa11bb22 content_hash:12345678\n'
+            '// _daecore_owned: bad@key@1\n'
+            "'use strict';\n"
+        )
+        plan = eng.plan(existing, JS_TEMPLATE, '1.0.0', template_hash='aa11bb22')
+        assert plan.action == MergeAction.ORPHAN_FILE_NO_MARKER
+        assert plan.payload is None
 
     def test_unsupported_suffix_raises_on_construction(self):
         with pytest.raises(SetupError):

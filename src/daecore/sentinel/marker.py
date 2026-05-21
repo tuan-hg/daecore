@@ -22,7 +22,6 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-
 _MARKER_PATTERN = re.compile(
     r'v(?P<version>[^\s]+)\s+sha:(?P<template_hash>[0-9a-f]+)'
     r'(?:\s+content_hash:(?P<installed_hash>[0-9a-f]+))?'

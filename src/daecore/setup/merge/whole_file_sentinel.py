@@ -33,8 +33,12 @@ import difflib
 import re
 from pathlib import Path
 
+from daecore.sentinel.hashing import compute_content_hash as hash_content
+from daecore.sentinel.hashing import normalise_newlines
+from daecore.sentinel.marker import parse_marker, render_marker
+from daecore.sentinel.ownership import parse_ownership_line
+
 from .types import DetectionResult, MergeAction, MergePlan, SetupError
-from .version_marker import hash_content, normalise_newlines, parse_marker
 
 SUFFIX_COMMENT_PREFIX: dict[str, str] = {
     '.js': '//',
@@ -75,10 +79,6 @@ class WholeFileSentinelEngine:
             rf'^[ \t]*{escaped}[ \t]*daecore-setup-template:[ \t]*(?P<body>.+?)[ \t]*$',
             re.MULTILINE,
         )
-        self._owned_re = re.compile(
-            rf'^[ \t]*{escaped}[ \t]*_daecore_owned:[ \t]*(?P<sentinel>[A-Za-z0-9_.@-]+)[ \t]*$',
-            re.MULTILINE,
-        )
         # Marker-line replace pattern keeps surrounding newlines symmetric so
         # canonical-body hashing stays stable across re-stamps.
         self._marker_line_re = re.compile(
@@ -89,7 +89,7 @@ class WholeFileSentinelEngine:
         if not path.exists():
             return DetectionResult(present=False)
         text = normalise_newlines(path.read_text(encoding='utf-8'))
-        if self._owned_re.search(text) is None:
+        if parse_ownership_line(text, comment_prefix=self._prefix) is None:
             return DetectionResult(
                 present=True,
                 notes=(
@@ -127,7 +127,7 @@ class WholeFileSentinelEngine:
             )
 
         existing_text = normalise_newlines(existing).rstrip('\n') + '\n'
-        if self._owned_re.search(existing_text) is None:
+        if parse_ownership_line(existing_text, comment_prefix=self._prefix) is None:
             # Orphan refusal. Per-item, not raise — sibling targets still install.
             return MergePlan(
                 action=MergeAction.ORPHAN_FILE_NO_MARKER,
@@ -210,8 +210,8 @@ class WholeFileSentinelEngine:
         installed_hash: str,
     ) -> str:
         marker_line = (
-            f'{self._prefix} daecore-setup-template: v{version} sha:{template_hash} '
-            f'content_hash:{installed_hash}'
+            f'{self._prefix} daecore-setup-template: '
+            f'{render_marker(version, template_hash, installed_hash)}'
         )
         if self._marker_re.search(text):
             return self._marker_re.sub(marker_line, text, count=1)

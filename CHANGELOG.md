@@ -8,6 +8,14 @@ Notable changes to Daecore are recorded here. The format follows
 
 ### Fixed
 
+- **Sentinel ownership consolidation (2026-05-21).**
+  Added typed sentinel keys, breach reports, a canonical registry,
+  ownership-line parsing/rendering, and high-level verification helpers
+  under `daecore.sentinel`. Setup merge engines now consume sentinel
+  hashing/marker primitives directly, `setup/merge/version_marker.py`
+  is a real compatibility shim, and doctor's hook-orphan check now
+  treats malformed ownership lines as orphaned rather than accepted.
+
 - **CLI delegation and scheduler read-lock closeout (2026-05-21).**
   `daecore --config X setup ...` and `daecore --config X install ...`
   now forward the top-level config path into the delegated subcommand

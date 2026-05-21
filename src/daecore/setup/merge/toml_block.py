@@ -13,12 +13,11 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore.sentinel.hashing import compute_content_hash as hash_content
+from daecore.sentinel.hashing import normalise_newlines
+from daecore.sentinel.marker import parse_marker
+
 from .types import DetectionResult, MergeAction, MergePlan, SetupError
-from .version_marker import (
-    hash_content,
-    normalise_newlines,
-    parse_marker,
-)
 
 SENTINEL_RE = re.compile(r'^\s*#\s*_daecore_owned:\s*(?P<sentinel>[A-Za-z0-9_.@-]+)\s*$')
 TEMPLATE_MARKER_RE = re.compile(
@@ -318,8 +317,6 @@ def _splice_blocks(
     INSTALLED_HASH that the marker line records.
     """
     lines = existing.splitlines(keepends=True)
-    existing_blocks = _scan_sentinel_blocks(existing)
-    existing_index = {b.sentinel: b for b in existing_blocks}
     template_by_sentinel = {b.sentinel: b for b in template_blocks}
 
     # Strip the previous template marker line and any trailing blank line
