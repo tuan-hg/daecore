@@ -326,8 +326,55 @@ def _pidfile_claims_daemon(host: str, port: int) -> bool:
     return True
 
 
+def _target_has_daecore(target: Path) -> bool:
+    """Return True iff ``target`` (a venv root) contains an importable daecore.
+
+    Defense-in-depth: ``install_side_by_side`` flips ``runtime/current`` only
+    after ``pip install daecore`` succeeds, so in the standard install flow
+    the pointer never references a daecore-less venv. The check guards
+    operator edits, partial restores, and third-party flips that bypass the
+    install primitive. Cheap filesystem glob — no subprocess cost on
+    every daemon spawn.
+    """
+    site_packages_init = ("daecore", "__init__.py")
+    if os.name == "nt":
+        return (target / "Lib" / "site-packages" / Path(*site_packages_init)).exists()
+    # POSIX layouts vary by minor version (``lib/python3.12/...``) and by
+    # 64-bit-only distros (``lib64/...``); glob handles both.
+    for base in ("lib", "lib64"):
+        if any((target / base).glob(f"python*/site-packages/{site_packages_init[0]}/{site_packages_init[1]}")):
+            return True
+    return False
+
+
 def _daemon_python_executable() -> str:
-    """Use pythonw.exe for detached Windows daemons when available."""
+    """Resolve the interpreter the spawned daemon should run under.
+
+    Resolution order:
+      1. ``runtime.current_target()`` — when ``auto_update.flip_to`` has
+         pointed ``runtime/current`` at a freshly installed side-by-side
+         venv, that venv's interpreter wins. Both the interpreter file
+         and an importable ``daecore`` are validated before returning;
+         a stale, partial, or operator-edited target silently falls
+         through to step 2 rather than blocking daemon spawn.
+      2. Launcher's own ``sys.executable``, with the Windows ``pythonw.exe``
+         swap for detached daemons.
+
+    Without step 1, auto-update can flip ``runtime/current`` to a new venv
+    while every subsequent daemon spawn keeps using the launcher's
+    interpreter — upgrade reports success but the live daemon never
+    actually changes version.
+    """
+    try:
+        from daecore import runtime as _runtime
+        target = _runtime.current_target()
+    except Exception:
+        target = None
+    if target is not None:
+        candidate = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        if candidate.is_file() and _target_has_daecore(target):
+            return str(candidate)
+
     launcher_python = Path(sys.executable)
     if os.name == "nt" and launcher_python.name.lower() == "python.exe":
         pythonw = launcher_python.with_name("pythonw.exe")

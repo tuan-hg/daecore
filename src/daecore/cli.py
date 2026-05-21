@@ -915,127 +915,150 @@ def cmd_serve(args):
     if rc is not None:
         return rc
 
-    if host not in ('127.0.0.1', 'localhost', '::1'):
-        if not getattr(args, 'allow_remote', False):
+    # Acquire the daemon.lock contention primitive. This is what `runtime.health()`
+    # reads to distinguish UP / STARTING / ORPHAN. Without acquisition, a live
+    # daemon registers as ORPHAN (pid file present, no lock holder) and the
+    # state machine is meaningless. Acquire BEFORE the bind probe so a racing
+    # second-daemon start that beats the pidfile write still fails fast here.
+    # The `with` block guarantees release on every exit path — including the
+    # SystemExit branches below — so the docstring contract in
+    # `daemon/lock.py` ("held for entire lifetime") holds in every scenario,
+    # not only when the process dies.
+    from daecore.daemon.lock import LockHeldError, acquire_exclusive
+    from daecore.paths import home as _daecore_home_fn
+    _lock_path = _daecore_home_fn() / 'daemon.lock'
+    try:
+        with acquire_exclusive(_lock_path):
+            if host not in ('127.0.0.1', 'localhost', '::1'):
+                if not getattr(args, 'allow_remote', False):
+                    print(
+                        f"ERROR: refusing to bind Daecore daemon outside localhost ({host}). "
+                        f"The daemon has no auth/CSRF and exposes the full memory + write "
+                        f"surface. Pass --allow-remote only on a trusted dev network.",
+                        file=sys.stderr,
+                    )
+                    raise SystemExit(2)
+                print(
+                    f"WARNING: binding outside localhost ({host}). Daecore daemon is "
+                    f"single-user; auth and CSRF are intentionally absent.",
+                    file=sys.stderr,
+                )
+
+            # Fail-fast bind check — otherwise FastMCP can swallow OSError deep
+            # in uvicorn and leave a stale pidfile pointing at a dead daemon.
+            probe = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+            probe.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
+            try:
+                probe.bind((host, port))
+            except OSError as e:
+                print(
+                    f"ERROR: cannot bind {host}:{port} — {e}. "
+                    f"Another Daecore daemon may already be running; "
+                    f"check the pidfile and use `taskkill /PID <pid>` to stop it.",
+                    file=sys.stderr,
+                )
+                raise SystemExit(2)
+            finally:
+                probe.close()
+
             print(
-                f"ERROR: refusing to bind Daecore daemon outside localhost ({host}). "
-                f"The daemon has no auth/CSRF and exposes the full memory + write "
-                f"surface. Pass --allow-remote only on a trusted dev network.",
+                f"daecore daemon: pid={_os.getpid()} bind=http://{host}:{port}/mcp "
+                f"idle_timeout={idle_timeout}s pidfile={pidfile}",
                 file=sys.stderr,
             )
-            raise SystemExit(2)
-        print(
-            f"WARNING: binding outside localhost ({host}). Daecore daemon is "
-            f"single-user; auth and CSRF are intentionally absent.",
-            file=sys.stderr,
-        )
 
-    # Fail-fast bind check — otherwise FastMCP can swallow OSError deep
-    # in uvicorn and leave a stale pidfile pointing at a dead daemon.
-    probe = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
-    probe.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
-    try:
-        probe.bind((host, port))
-    except OSError as e:
-        print(
-            f"ERROR: cannot bind {host}:{port} — {e}. "
-            f"Another Daecore daemon may already be running; "
-            f"check the pidfile and use `taskkill /PID <pid>` to stop it.",
-            file=sys.stderr,
-        )
-        raise SystemExit(2)
-    finally:
-        probe.close()
+            # Embedder warmup runs on a background thread so it cannot block the
+            # bind-and-pidfile readiness path. The launcher's TCP+pidfile probe
+            # has a fixed budget; a cold ONNX model load (especially first-run
+            # download) can exceed it and would otherwise fail auto-start hard.
+            # First real recall may briefly wait on the model lock if warmup
+            # hasn't finished — acceptable; orphan-proc accumulation from a
+            # failed launcher is the worse outcome.
+            import threading as _warmup_threading
+            _warmup_threading.Thread(
+                target=_preflight_embed_warmup,
+                name='daecore-warmup',
+                daemon=True,
+            ).start()
 
-    print(
-        f"daecore daemon: pid={_os.getpid()} bind=http://{host}:{port}/mcp "
-        f"idle_timeout={idle_timeout}s pidfile={pidfile}",
-        file=sys.stderr,
-    )
+            # Idle-shutdown watcher — wakes every 60s, calls `os._exit(0)` when
+            # `(now - last_request_at) > idle_timeout` AND no in-flight requests.
+            # The server module exposes `_last_request_at` + `_active_request_count`
+            # for this purpose (added in the same commit as `run_http`).
+            if idle_timeout > 0:
+                _start_idle_watcher(idle_timeout, pidfile)
 
-    # Embedder warmup runs on a background thread so it cannot block the
-    # bind-and-pidfile readiness path. The launcher's TCP+pidfile probe
-    # has a fixed budget; a cold ONNX model load (especially first-run
-    # download) can exceed it and would otherwise fail auto-start hard.
-    # First real recall may briefly wait on the model lock if warmup
-    # hasn't finished — acceptable; orphan-proc accumulation from a
-    # failed launcher is the worse outcome.
-    import threading as _warmup_threading
-    _warmup_threading.Thread(
-        target=_preflight_embed_warmup,
-        name='daecore-warmup',
-        daemon=True,
-    ).start()
+            # Heartbeat thread — writes wall-clock timestamp every 60s so downstream
+            # tooling can compute offline duration without querying the daemon.
+            last_seen_path = _default_last_seen_path()
+            last_seen_path.parent.mkdir(parents=True, exist_ok=True)
+            _start_heartbeat(last_seen_path)
 
-    # Idle-shutdown watcher — wakes every 60s, calls `os._exit(0)` when
-    # `(now - last_request_at) > idle_timeout` AND no in-flight requests.
-    # The server module exposes `_last_request_at` + `_active_request_count`
-    # for this purpose (added in the same commit as `run_http`).
-    if idle_timeout > 0:
-        _start_idle_watcher(idle_timeout, pidfile)
+            # Pidfile is written inside a startup thread that polls until the port is
+            # actually bound. This ensures the launcher never reads a pidfile pointing
+            # at a daemon that hasn't finished booting — the ownership check in
+            # `_daemon_alive_and_trusted` only succeeds after the port is live.
+            # All values must be JSON-serializable. `envconf.get('DAECORE_CONFIG')`
+            # returns a Path (registry type=Path), which json.dumps cannot encode —
+            # stringify at construction time. The `default=str` on the dumps call
+            # below is belt-and-suspenders for any future Path-typed fields, but
+            # explicit conversion here keeps the pidfile schema stable.
+            _config_path = envconf.get('DAECORE_CONFIG')
+            pidfile_data = {
+                'pid': _os.getpid(),
+                'host': host,
+                'port': port,
+                'started_at': _time.time(),
+                'idle_timeout_sec': idle_timeout,
+                'version': _daecore_version(),
+                'python_executable': sys.executable,
+                'config': str(_config_path) if _config_path is not None else None,
+            }
 
-    # Heartbeat thread — writes wall-clock timestamp every 60s so downstream
-    # tooling can compute offline duration without querying the daemon.
-    last_seen_path = _default_last_seen_path()
-    last_seen_path.parent.mkdir(parents=True, exist_ok=True)
-    _start_heartbeat(last_seen_path)
+            def _write_pidfile_after_bind():
+                import time as _t
+                import socket as _sock
+                deadline = _t.monotonic() + 30.0
+                while _t.monotonic() < deadline:
+                    try:
+                        with _sock.create_connection((host, port), timeout=1.0):
+                            break
+                    except OSError:
+                        _t.sleep(0.1)
+                pidfile.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    # Write-then-rename for atomicity — a launcher reading the
+                    # pidfile mid-write must never see a partial JSON document.
+                    tmp = pidfile.with_suffix('.tmp')
+                    tmp.write_text(_json.dumps(pidfile_data, indent=2, default=str))
+                    tmp.replace(pidfile)
+                except OSError as e:
+                    print(f"WARN: cannot write pidfile {pidfile}: {e}", file=sys.stderr)
 
-    # Pidfile is written inside a startup thread that polls until the port is
-    # actually bound. This ensures the launcher never reads a pidfile pointing
-    # at a daemon that hasn't finished booting — the ownership check in
-    # `_daemon_alive_and_trusted` only succeeds after the port is live.
-    # All values must be JSON-serializable. `envconf.get('DAECORE_CONFIG')`
-    # returns a Path (registry type=Path), which json.dumps cannot encode —
-    # stringify at construction time. The `default=str` on the dumps call
-    # below is belt-and-suspenders for any future Path-typed fields, but
-    # explicit conversion here keeps the pidfile schema stable.
-    _config_path = envconf.get('DAECORE_CONFIG')
-    pidfile_data = {
-        'pid': _os.getpid(),
-        'host': host,
-        'port': port,
-        'started_at': _time.time(),
-        'idle_timeout_sec': idle_timeout,
-        'version': _daecore_version(),
-        'python_executable': sys.executable,
-        'config': str(_config_path) if _config_path is not None else None,
-    }
+            import threading as _threading
+            _threading.Thread(
+                target=_write_pidfile_after_bind,
+                name='daecore-pidfile-writer',
+                daemon=True,
+            ).start()
 
-    def _write_pidfile_after_bind():
-        import time as _t
-        import socket as _sock
-        deadline = _t.monotonic() + 30.0
-        while _t.monotonic() < deadline:
             try:
-                with _sock.create_connection((host, port), timeout=1.0):
-                    break
-            except OSError:
-                _t.sleep(0.1)
-        pidfile.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            # Write-then-rename for atomicity — a launcher reading the
-            # pidfile mid-write must never see a partial JSON document.
-            tmp = pidfile.with_suffix('.tmp')
-            tmp.write_text(_json.dumps(pidfile_data, indent=2, default=str))
-            tmp.replace(pidfile)
-        except OSError as e:
-            print(f"WARN: cannot write pidfile {pidfile}: {e}", file=sys.stderr)
-
-    import threading as _threading
-    _threading.Thread(
-        target=_write_pidfile_after_bind,
-        name='daecore-pidfile-writer',
-        daemon=True,
-    ).start()
-
-    try:
-        from daecore.server import run_http
-        run_http(host=host, port=port)
-    finally:
-        try:
-            pidfile.unlink(missing_ok=True)
-        except OSError:
-            pass
+                from daecore.server import run_http
+                run_http(host=host, port=port)
+            finally:
+                try:
+                    pidfile.unlink(missing_ok=True)
+                except OSError:
+                    pass
+    except LockHeldError:
+        # Another daemon is in the bind/startup window. Exit cleanly so the
+        # launcher's wait-for-pidfile retry resolves against the live daemon
+        # without producing a confusing OSError.
+        print(
+            f"daecore daemon: another instance holds {_lock_path}; exiting.",
+            file=sys.stderr,
+        )
+        return 0
 
 
 def _default_pidfile_path():

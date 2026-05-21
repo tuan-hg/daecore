@@ -334,8 +334,61 @@ def _pidfile_claims_daemon(host: str, port: int) -> bool:
     return True
 
 
+def _target_has_daecore(target: Path) -> bool:
+    """Return True iff ``target`` (a venv root) contains an importable daecore.
+
+    Defense-in-depth: ``runtime/current`` is normally only flipped after pip
+    install succeeds, but operator edits, partial restores, and third-party
+    flips bypass that guarantee. Cheap filesystem glob.
+    """
+    if os.name == "nt":
+        return (target / "Lib" / "site-packages" / "daecore" / "__init__.py").exists()
+    for base in ("lib", "lib64"):
+        if any((target / base).glob("python*/site-packages/daecore/__init__.py")):
+            return True
+    return False
+
+
+def _resolve_current_target_python() -> str | None:
+    """Read ``$DAECORE_HOME/runtime/current`` and return its interpreter, or None.
+
+    Inlined pointer resolution: this standalone repo-root launcher cannot
+    import ``daecore.runtime`` (daecore may not be installed in the
+    interpreter that's running the script). The pointer is either a POSIX
+    symlink or a Windows text-marker file containing the target directory
+    path. The target's interpreter is validated AND daecore importability
+    is confirmed before returning.
+    """
+    home_env = os.environ.get("DAECORE_HOME", "").strip()
+    home_dir = Path(home_env) if home_env else (Path.home() / ".daecore")
+    pointer = home_dir / "runtime" / "current"
+    if not pointer.exists():
+        return None
+    try:
+        target = pointer.resolve() if pointer.is_symlink() else Path(pointer.read_text().strip())
+    except OSError:
+        return None
+    if not target.exists():
+        return None
+    candidate = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    if not candidate.is_file() or not _target_has_daecore(target):
+        return None
+    return str(candidate)
+
+
 def _daemon_python_executable() -> str:
-    """Use pythonw.exe for detached Windows daemons when available."""
+    """Resolve the interpreter the spawned daemon should run under.
+
+    Resolution order:
+      1. ``runtime/current`` pointer — when auto-update has flipped the
+         pointer to a side-by-side install, the new venv's interpreter
+         wins. Validated; any failure silently falls through.
+      2. Launcher's own ``sys.executable``, with the Windows ``pythonw.exe``
+         swap for detached daemons.
+    """
+    target_python = _resolve_current_target_python()
+    if target_python is not None:
+        return target_python
     launcher_python = Path(sys.executable)
     if os.name == "nt" and launcher_python.name.lower() == "python.exe":
         pythonw = launcher_python.with_name("pythonw.exe")

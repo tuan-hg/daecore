@@ -1,0 +1,216 @@
+"""Verify cmd_serve wires daemon.lock acquisition into the serve lifecycle.
+
+Without acquisition, runtime.health() reads the missing lock and
+classifies every live daemon as ORPHAN — the state machine is wired
+through `runtime.health()` to `read_lock_owner`, so the lock IS the
+contention primitive, not just diagnostic surface.
+"""
+from __future__ import annotations
+
+import contextlib
+import sys
+import threading
+import types
+from argparse import Namespace
+from pathlib import Path
+
+import pytest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / 'src'
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+
+def _stub_sqlite_vec():
+    if 'sqlite_vec' not in sys.modules:
+        mod = types.ModuleType('sqlite_vec')
+        mod.load = lambda _conn: None
+        mod.serialize_float32 = lambda v: v
+        sys.modules['sqlite_vec'] = mod
+
+
+_stub_sqlite_vec()
+
+
+def _make_args(tmp_path: Path) -> Namespace:
+    return Namespace(
+        host='127.0.0.1',
+        port=0,  # OS-picked free port → bind probe always succeeds
+        idle_timeout_sec=0,  # disables _start_idle_watcher
+        pidfile=str(tmp_path / 'daemon.pid'),
+        allow_remote=False,
+    )
+
+
+def _neutralise_cmd_serve_side_effects(monkeypatch, cli, srv_mod):
+    """Patch out singleton check, embedder warmup, heartbeat, and run_http."""
+    monkeypatch.setattr(cli, '_check_singleton', lambda *_a, **_k: None)
+    monkeypatch.setattr(cli, '_preflight_embed_warmup', lambda: None)
+    monkeypatch.setattr(cli, '_start_heartbeat', lambda *_a, **_k: None)
+    monkeypatch.setattr(srv_mod, 'run_http', lambda host, port: None)
+
+
+class CmdServeLockWiringTests:
+
+    def test_cmd_serve_acquires_daemon_lock(self, monkeypatch, tmp_path):
+        """cmd_serve must call acquire_exclusive on $DAECORE_HOME/daemon.lock."""
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+
+        from daecore import cli
+        from daecore.daemon import lock as _lock_mod
+        from daecore import server as srv_mod
+
+        acquired_paths: list[Path] = []
+
+        @contextlib.contextmanager
+        def tracking_acquire(p):
+            acquired_paths.append(p)
+            yield None
+
+        monkeypatch.setattr(_lock_mod, 'acquire_exclusive', tracking_acquire)
+        _neutralise_cmd_serve_side_effects(monkeypatch, cli, srv_mod)
+
+        rc = cli.cmd_serve(_make_args(tmp_path))
+
+        assert rc is None, f"expected normal exit, got rc={rc}"
+        assert len(acquired_paths) == 1, (
+            f"expected exactly one acquire_exclusive call, got {len(acquired_paths)}"
+        )
+        assert acquired_paths[0] == tmp_path / 'daemon.lock'
+
+    def test_cmd_serve_exits_zero_on_lock_held(self, monkeypatch, tmp_path):
+        """Concurrent second-daemon start must exit cleanly on LockHeldError."""
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+
+        from daecore import cli
+        from daecore.daemon import lock as _lock_mod
+        from daecore import server as srv_mod
+
+        @contextlib.contextmanager
+        def held_acquire(p):
+            raise _lock_mod.LockHeldError("test: lock already held")
+            yield  # pragma: no cover
+
+        monkeypatch.setattr(_lock_mod, 'acquire_exclusive', held_acquire)
+        _neutralise_cmd_serve_side_effects(monkeypatch, cli, srv_mod)
+
+        rc = cli.cmd_serve(_make_args(tmp_path))
+
+        # Exit code 0 — same singleton-hit semantics as _check_singleton's
+        # pidfile-confirmed daemon path, so the launcher's wait-for-pidfile
+        # retry resolves against the live daemon instead of treating a brief
+        # startup race as a real failure.
+        assert rc == 0, f"expected rc=0 on LockHeldError, got rc={rc}"
+
+
+class LockContractIntegrationTests:
+    """Semantic contract test — uses REAL acquire_exclusive, not a tracker.
+
+    A regression that replaces ``acquire_exclusive`` with
+    ``contextlib.nullcontext`` would pass the call-tracking tests above
+    but FAIL these — ``runtime.health()`` observes the absence of the OS
+    lock and reports DOWN where STARTING is required.
+    """
+
+    def test_runtime_health_reports_starting_during_lock_window(self, monkeypatch, tmp_path):
+        """While cmd_serve holds daemon.lock, runtime.health() == STARTING.
+
+        Contract: lock held + no pidfile = STARTING. Pidfile isn't written
+        because run_http blocks on a barrier (the pidfile writer's bind
+        probe never connects), so STARTING is stable for the full
+        observation window.
+
+        The runtime state machine short-circuits to DOWN when
+        ``current_target()`` is None — so the test seeds a minimal pointer
+        + target directory so the lock-vs-pidfile branch is reachable.
+        """
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+
+        # Seed a minimal runtime target so health() reaches the lock-check
+        # branch (the DOWN short-circuit on target=None would otherwise
+        # mask the contract this test exists to verify).
+        fake_target = tmp_path / 'runtime' / 'daecore-test'
+        fake_target.mkdir(parents=True)
+        (tmp_path / 'runtime' / 'current').write_text(str(fake_target) + '\n')
+
+        from daecore import cli, runtime
+        from daecore import server as srv_mod
+
+        in_lock_window = threading.Event()
+        release_signal = threading.Event()
+
+        def blocking_run_http(host, port):
+            in_lock_window.set()
+            # Main thread releases this once it has observed state.
+            release_signal.wait(timeout=5.0)
+
+        monkeypatch.setattr(cli, '_check_singleton', lambda *_a, **_k: None)
+        monkeypatch.setattr(cli, '_preflight_embed_warmup', lambda: None)
+        monkeypatch.setattr(cli, '_start_heartbeat', lambda *_a, **_k: None)
+        monkeypatch.setattr(srv_mod, 'run_http', blocking_run_http)
+        # IMPORTANT: do NOT monkeypatch acquire_exclusive — the real OS-level
+        # lock is what runtime.health() probes. A regression that wraps with
+        # `contextlib.nullcontext()` would fail this test.
+
+        result_box: list = []
+
+        def runner():
+            result_box.append(cli.cmd_serve(_make_args(tmp_path)))
+
+        t = threading.Thread(target=runner, daemon=True)
+        t.start()
+        try:
+            assert in_lock_window.wait(timeout=10.0), (
+                "cmd_serve never reached run_http within 10s"
+            )
+            health = runtime.health()
+            assert health.state == runtime.RuntimeState.STARTING, (
+                f"expected STARTING during lock window, got {health.state.value!r} "
+                f"(current_target={health.current_target}, pid={health.pid})"
+            )
+        finally:
+            release_signal.set()
+            t.join(timeout=5.0)
+            assert not t.is_alive(), "serve thread did not exit after release"
+
+        # Lock released on `with` exit → no holder; no pidfile written → DOWN.
+        post_health = runtime.health()
+        assert post_health.state == runtime.RuntimeState.DOWN, (
+            f"expected DOWN after lock release, got {post_health.state.value!r}"
+        )
+
+    def test_systemexit_inside_lock_window_still_releases_lock(self, monkeypatch, tmp_path):
+        """SystemExit raised inside the lock window must release the lock.
+
+        The original implementation used manual ``__enter__``/``__exit__``;
+        SystemExit branches bypassed the explicit release call. After
+        restructuring to ``with acquire_exclusive(...)``, every exit path
+        (including SystemExit) runs ``__exit__``. This test fires the
+        non-localhost SystemExit(2) branch and asserts a second daemon can
+        immediately acquire the lock in the same process.
+        """
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+
+        from daecore import cli
+        from daecore.daemon.lock import acquire_exclusive
+        from daecore.paths import home
+
+        _neutralise_cmd_serve_side_effects(monkeypatch, cli, __import__('daecore.server', fromlist=['_']))
+        # Force the non-localhost SystemExit branch by passing a non-loopback host.
+        args = Namespace(
+            host='0.0.0.0',
+            port=0,
+            idle_timeout_sec=0,
+            pidfile=str(tmp_path / 'daemon.pid'),
+            allow_remote=False,
+        )
+
+        with pytest.raises(SystemExit) as exc:
+            cli.cmd_serve(args)
+        assert exc.value.code == 2
+
+        # Lock must be released — re-acquire immediately in the same process.
+        with acquire_exclusive(home() / 'daemon.lock'):
+            pass
