@@ -16,7 +16,7 @@
 //
 // Escape hatches
 //   DAECORE_DISABLE=1            silence ALL Daecore hooks in this workspace (env)
-//   `daecore disable`            durable disable via ~/.daecore/disabled (D8=A)
+//   `daecore disable`            durable disable via ~/.daecore/disabled
 //   DAECORE_WRITE_NUDGE=0        silence just the Stop FINDING (ledger still writes)
 //   DAECORE_NUDGE_MIN_TOOLS=N    override total threshold (default 12)
 //   DAECORE_NUDGE_MIN_EDITS=N    override edit threshold (default 3)
@@ -32,7 +32,7 @@ const writeOutbox = require('../lib/daecore-write-outbox');
 
 const PROJECT_DIR = process.env.CLAUDE_PROJECT_DIR || process.cwd();
 
-// Durable lifecycle sentinel (D8=A — `daecore disable` / `daecore enable`).
+// Durable lifecycle sentinel (`daecore disable` / `daecore enable`).
 // User-scope: $DAECORE_HOME/disabled or ~/.daecore/disabled.
 // Project-scope: <PROJECT_DIR>/.daecore/disabled.
 // Skips ledger write too — durable disable should not produce telemetry.

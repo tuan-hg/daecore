@@ -35,6 +35,11 @@ class CliParserTests:
         args = build_parser().parse_args(['--allow-editable-runtime'])
         assert args.allow_editable_runtime is True
 
+    def test_force_virtualized_fs_flag_is_exposed(self):
+        from daecore.setup.install import build_parser
+        args = build_parser().parse_args(['--force-virtualized-fs'])
+        assert args.force_virtualized_fs is True
+
 
 class OrchestratorTests:
     """`run_install` walks steps in order, honours `--skip`, summarises results."""
@@ -537,6 +542,86 @@ class AcceleratorPreflightTests:
 
         assert rc == 23
         assert fired == ['init', 'warm', 'setup']
+
+
+class FsVirtualizationInstallTests:
+    """`daecore install` refuses virtualized Daecore homes unless forced."""
+
+    def _opts(self, project: Path, *, force: bool = False) -> object:
+        from daecore.setup import install
+
+        return install.InstallOptions(
+            skip=frozenset(install.STEP_NAMES),
+            yes=True,
+            upgrade=False,
+            project_root=project,
+            config_path=None,
+            host=('all',),
+            scope=None,
+            allow_editable_runtime=False,
+            force_virtualized_fs=force,
+        )
+
+    def test_install_refuses_virtualized_home_before_side_effects(
+        self, tmp_path, monkeypatch, capsys,
+    ):
+        from daecore.setup import install
+        from daecore.setup.fs_probe import FsVirtualizationFinding
+
+        finding = FsVirtualizationFinding(
+            kind='onedrive-cldflt',
+            path=tmp_path / 'OneDrive' / '.daecore',
+            detail='OneDrive-backed path',
+            action_hint='Move DAECORE_HOME to a local-only path.',
+        )
+        monkeypatch.setattr(install, 'probe_daecore_home', lambda: finding)
+        monkeypatch.setattr(
+            install,
+            '_detect_and_report_memory_store',
+            lambda: pytest.fail('memory-store detection must not run after hard refuse'),
+        )
+        monkeypatch.setattr(
+            install,
+            '_drift_audit',
+            lambda _project_root: pytest.fail('drift audit must not run after hard refuse'),
+        )
+
+        rc = install.run_install(self._opts(tmp_path))
+
+        captured = capsys.readouterr()
+        assert rc == 1
+        assert 'virtualized filesystem' in captured.err
+        assert '--force-virtualized-fs' in captured.err
+        assert 'Move DAECORE_HOME' in captured.err
+
+    def test_force_virtualized_fs_writes_acknowledgement_and_continues(
+        self, tmp_path, monkeypatch, capsys,
+    ):
+        from daecore.setup import install
+        from daecore.setup.fs_probe import FsVirtualizationFinding
+
+        finding = FsVirtualizationFinding(
+            kind='dropbox-fs',
+            path=tmp_path / 'Dropbox' / '.daecore',
+            detail='Dropbox-backed path',
+            action_hint='Move DAECORE_HOME to a local-only path.',
+        )
+        acknowledgements: list[FsVirtualizationFinding] = []
+        monkeypatch.setattr(install, 'probe_daecore_home', lambda: finding)
+        monkeypatch.setattr(
+            install,
+            'write_virtualization_ack',
+            lambda found: acknowledgements.append(found) or (found.path / 'fs_virtualization_acknowledged.json'),
+        )
+        monkeypatch.setattr(install, '_detect_and_report_memory_store', lambda: None)
+        monkeypatch.setattr(install, '_drift_audit', lambda _project_root: None)
+
+        rc = install.run_install(self._opts(tmp_path, force=True))
+
+        captured = capsys.readouterr()
+        assert rc == 0
+        assert acknowledgements == [finding]
+        assert 'virtualized filesystem risk acknowledged' in captured.out
 
 
 class DriftAuditTests:

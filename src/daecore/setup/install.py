@@ -25,6 +25,10 @@ from pathlib import Path
 from daecore import envconf
 from daecore.observability.rotate import append_with_rotation as _rotate_append
 from daecore.paths import home
+from daecore.setup.fs_probe import (
+    probe_daecore_home,
+    write_virtualization_ack,
+)
 
 # Steps and their default skip flags. Ordering matters — earlier steps
 # create state that later steps consume (init → daecore.toml; warm →
@@ -69,6 +73,7 @@ class InstallOptions:
     host: tuple[str, ...]
     scope: str | None
     allow_editable_runtime: bool = False
+    force_virtualized_fs: bool = False
 
 
 @dataclass
@@ -118,6 +123,15 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             'Pass through to setup. Use only when deliberately wiring MCP '
             'hosts to an editable Daecore development checkout.'
+        ),
+    )
+    p.add_argument(
+        '--force-virtualized-fs',
+        action='store_true',
+        help=(
+            'Allow install when DAECORE_HOME is under OneDrive, Dropbox, or '
+            'Google Drive. Writes a permanent doctor warning acknowledging '
+            'data-integrity risk.'
         ),
     )
     p.add_argument(
@@ -253,6 +267,7 @@ def main(argv: list[str] | None = None) -> int:
         host=tuple(args.host) or ('all',),
         scope=args.scope,
         allow_editable_runtime=bool(args.allow_editable_runtime),
+        force_virtualized_fs=bool(args.force_virtualized_fs),
     )
     return run_install(opts)
 
@@ -260,12 +275,15 @@ def main(argv: list[str] | None = None) -> int:
 def run_install(opts: InstallOptions) -> int:
     """Walk the five steps in order; return non-zero if any required step failed.
 
-    Before walking the steps, run the D10/D12 memory-store auto-detect
+    Before walking the steps, run the memory-store schema auto-detect
     so a `daecore uninstall && daecore install` round-trip is lossless and
     a newer-schema store fails install up-front (not after partial
     state mutation).
     """
     _print_banner(opts)
+    fs_rc = _run_fs_virtualization_preflight(opts)
+    if fs_rc is not None:
+        return fs_rc
     detected = _detect_and_report_memory_store()
     # Scope default auto-detect — disclose chosen default + opt-out.
     try:
@@ -320,7 +338,7 @@ def run_install(opts: InstallOptions) -> int:
 
 
 def _detect_and_report_memory_store():
-    """Run the D10/D12 detect step; print the install banner line.
+    """Run the memory-store schema detect step; print the install banner line.
 
     Returns the DetectedStore on success (so `run_install` can branch
     on `install_should_refuse`), or None when the detector itself
@@ -587,6 +605,8 @@ def _rerun_install_after_accelerator_fix(opts: InstallOptions) -> int:
         argv.extend(['--scope', opts.scope])
     if opts.allow_editable_runtime:
         argv.append('--allow-editable-runtime')
+    if opts.force_virtualized_fs:
+        argv.append('--force-virtualized-fs')
     argv.extend(['--project-root', str(opts.project_root)])
     if opts.config_path:
         argv.extend(['--config', str(opts.config_path)])
@@ -625,6 +645,27 @@ def _print_summary(results: list[StepResult]) -> None:
     else:
         print()
         print('  Daecore is wired and ready. Try: daecore search "<question>"')
+
+
+def _run_fs_virtualization_preflight(opts: InstallOptions) -> int | None:
+    """Refuse install when Daecore home is under known virtualized storage."""
+    finding = probe_daecore_home()
+    if finding is None:
+        return None
+    if opts.force_virtualized_fs:
+        ack_path = write_virtualization_ack(finding)
+        print(
+            '  virtualized filesystem risk acknowledged: '
+            f'{finding.kind}; doctor signal: {ack_path}'
+        )
+        return None
+    print(
+        '  Refusing install: Daecore home is under a known virtualized filesystem. '
+        f'{finding.detail} Pass --force-virtualized-fs to acknowledge data-integrity '
+        f'risk and continue. {finding.action_hint}',
+        file=sys.stderr,
+    )
+    return 1
 
 
 def _run_init(opts: InstallOptions) -> int:

@@ -1,6 +1,6 @@
 """`daecore uninstall` — remove sentinel-marked Daecore artifacts; preserve memory.
 
-Contract (D9, D11 — 2026-05-14):
+Sentinel-preserving uninstall contract:
 
 - Daecore owns its sentinel-marked surface only. The uninstall logic
   walks the same install targets as `daecore setup` and removes the

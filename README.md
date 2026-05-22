@@ -70,8 +70,8 @@ None of those rows alone is novel. The combination — local, structure-aware, p
 ## Install
 
 ```bash
-pip install daecore
-daecore install  # one-shot: init + warm + setup + refresh + doctor
+pipx install daecore
+daecore install  # one-shot: config + warm + setup + refresh + doctor
 ```
 
 <details>
@@ -84,7 +84,7 @@ GPU-capable machines before refresh starts; `doctor --fix --yes` runs the
 same remediation when you diagnose an existing install.
 
 ```bash
-pip install daecore
+pipx install daecore
 daecore install --yes                  # installs DirectML/CUDA before refresh
 ```
 
@@ -98,19 +98,38 @@ python -m pip install --force-reinstall --no-deps onnxruntime-directml
 
 </details>
 
+<details>
+<summary>Local-only Daecore home</summary>
+
+Daecore stores generated memory and daemon/runtime state under
+`~/.daecore` by default. `daecore install` refuses to run when that home
+is under a known virtualized filesystem such as OneDrive, Dropbox, or
+Google Drive because those layers can break the file consistency
+guarantees Daecore relies on.
+
+Move `DAECORE_HOME` to a local-only path before install. If you
+deliberately accept the data-integrity risk, pass
+`--force-virtualized-fs`; doctor will keep reporting the persistent
+`fs_virtualization_acknowledged` warning for that home.
+
+</details>
+
 ## 90-second quickstart
 
 ```bash
 cd your-project/
-daecore init --auto          # detects sparse vs existing workspace, branches
-daecore warm                 # one-time: warm local model cache
-daecore refresh              # build the index
+pipx install daecore         # once per machine
+daecore install --yes        # config + warm + setup + refresh + doctor
 daecore search "how to handle webhook signatures"
-daecore doctor               # surface anything broken
 daecore ui                   # open Daecore Console in the browser
 ```
 
-`daecore init --auto` makes the right call for both empty repos (seeds starter `docs/` files) and existing repos (detects source layout and writes a golden-set seed). For deterministic init: `daecore init --template engineering-kb` (or any of `default`, `js-monorepo`, `ml-research`, `obsidian-vault`, `python-package`).
+`daecore install` runs the normal bootstrap path. It calls the same
+content-aware config flow that `daecore init --auto` exposes for advanced
+or diagnostic use: empty repos get starter `docs/` files, existing repos
+get detected source layout plus a golden-set seed. For deterministic
+config generation: `daecore init --template engineering-kb` (or any of
+`default`, `js-monorepo`, `ml-research`, `obsidian-vault`, `python-package`).
 
 See [`docs/quickstart.md`](docs/quickstart.md) for the longer walkthrough and [`docs/ai-workflow-template.md`](docs/ai-workflow-template.md) for optional source-layout patterns that make recall easier to maintain.
 
@@ -136,15 +155,16 @@ The MCP write surface is intentionally narrow. `remember` writes generated memor
 
 | Command | Purpose |
 |---|---|
-| `daecore init [--auto] [--template]` | Scaffold `daecore.toml` from a template, or run the content-aware auto-detect flow |
+| `daecore install [--yes]` | Happy-path bootstrap: config, model warm, host setup, refresh, and doctor |
+| `daecore init [--auto] [--template]` | Advanced/diagnostic config scaffold; hidden from default `--help` but callable by name |
 | `daecore warm` | Warm local cache with embedder + reranker bundles (~150 MB) |
 | `daecore setup` | Wire Daecore into agent hosts (.claude/, .codex/, .cursor/, AGENTS.md) |
 | `daecore refresh` | Re-index source files (incremental via content-hash cache) |
 | `daecore search QUERY` | Ad-hoc retrieval against the index |
 | `daecore stats` | Index health snapshot |
-| `daecore doctor` | Run health checks; exits 1 on any FAIL |
+| `daecore doctor` | Run health checks, including install/runtime, filesystem, MCP, index, and memory-store state; exits 1 on any FAIL |
 | `daecore ui` | Launch Daecore Console (localhost FastAPI + React UI) |
-| `daecore bootstrap-golden-set` | Walk H2 chunks, ask the user for surfacing questions, write `eval/golden_set.jsonl` |
+| `daecore bootstrap-golden-set` | Advanced eval helper; walk H2 chunks, ask the user for surfacing questions, write `eval/golden_set.jsonl` |
 | `daecore eval --golden FILE` | Score retrieval quality against a golden set with bootstrap CIs |
 | `daecore explain QUERY` | Show retrieval provenance and the evidence contract for each hit |
 | MCP `prepare_agent_context(QUERY)` | Compose canonical corpus hits plus lifecycle-gated generated memory for agents |
@@ -165,10 +185,13 @@ The MCP write surface is intentionally narrow. `remember` writes generated memor
 | `daecore memory capture-context --golden FILE --output FILE` | Capture live `prepare_agent_context`-equivalent JSON bundles from the current index/store |
 | `daecore memory eval-context --golden FILE --bundle FILE` | Score saved `prepare_agent_context(..., format="json")` bundles for canonical-precedence and memory-noise failures |
 | `daecore memory export-training [--dataset] [--output FILE]` | Export validated memory lifecycle labels, deterministic splits, and an optional manifest for future retriever/reranker tuning |
-| `daecore maintain --json` | Agent-facing memory health report; `--apply-safe` writes generated artifacts only |
-| `daecore train` | Archived in the current wheel; exits with guidance |
+| `daecore maintain --json` | Agent-facing memory health report; hidden from default `--help`; `--apply-safe` writes generated artifacts only |
+| `daecore train` | Archived developer entry point; hidden from default `--help`; exits with guidance |
 | `daecore pull NAMESPACE/NAME[@TAG]` | Fetch + verify a LoRA bundle from a GitHub Release |
-| `daecore publish DIR` | Publisher-only: stamp `manifest.json` after a held-out lift gate |
+| `daecore publish DIR` | Publisher-only; hidden from default `--help`; stamp `manifest.json` after a held-out lift gate |
+
+Set `DAECORE_SHOW_DEV=1` to include hidden developer/diagnostic verbs in
+top-level help. Hidden verbs remain callable by name.
 
 Memory-specific model work should start with `daecore memory bootstrap-golden`, then `daecore memory baseline --golden ... --output eval/memory_baseline.json`, then `daecore memory export-training --dataset`. The eval output includes recall@k, MRR@k, NDCG@k, forbidden/stale/overload/candidate hit rates, per-type breakdowns, and gate pass/fail status. The dataset export is intended for retriever/reranker tuning; it is not the same format as the corpus-level LoRA golden-set pipeline.
 

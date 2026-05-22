@@ -8,7 +8,7 @@ from a newer version. Behavior matrix:
 |---|---|
 | same                        | continue install, register as live |
 | older                       | continue install, mark for migration |
-| newer than package          | REFUSE install (D10=A — no downgrade) |
+| newer than package          | REFUSE install (no downgrade) |
 | no store                    | continue install, store will be created |
 
 Why `daecore uninstall && daecore install` should be lossless: by default
@@ -46,7 +46,7 @@ class DetectedStore:
 
     @property
     def install_should_refuse(self) -> bool:
-        """D10=A: only the `newer` schema branch is fatal."""
+        """Only the `newer` schema branch is fatal."""
         return self.verdict == 'newer'
 
     @property

@@ -581,6 +581,14 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         fn=_remediate_repair_runtime_current,
         description='Repoint runtime/current to the newest valid daecore-*/ target.',
     ),
+    'fs-virtualization': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description=(
+            'Set DAECORE_HOME to a local-only path, then rerun install; '
+            'review fs_virtualization_acknowledged if install was forced.'
+        ),
+    ),
     'daemon-health': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,

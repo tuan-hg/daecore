@@ -117,7 +117,7 @@ def run_stdio() -> None:
     daemon thread so the handshake is unblocked; tool calls that land
     during warmup wait on `_singleton_lock` instead of on stdio.
 
-    Durable lifecycle gate (D8=A): if `daecore disable` has been called,
+    Durable lifecycle gate: if `daecore disable` has been called,
     exit 0 silently with one stderr line. The MCP client surfaces the
     clean disconnect rather than blocking on a half-warm server.
     """

@@ -62,8 +62,11 @@ Built-in templates ship under `<package>/templates/`:
 - `ml-research.toml`
 - `obsidian-vault.toml`
 
-Use `daecore init --template <name>` to scaffold one, or `daecore init --auto`
-for content-aware sparse/adopt setup.
+The normal path is `daecore install`, which delegates to content-aware
+config generation when `daecore.toml` is missing. Use
+`daecore init --template <name>` directly only when you need a
+deterministic config scaffold, or `daecore init --auto` for diagnostic
+sparse/adopt setup.
 
 ## Built-in parsers
 
@@ -130,15 +133,19 @@ re-embeds chunks that changed.
 
 | Command | Purpose |
 |---|---|
-| `daecore init [--template] [--auto]` | Scaffold `daecore.toml` from a template or content-aware sparse/adopt flow |
+| `daecore install [--yes]` | Happy-path bootstrap: config, model warm, host setup, refresh, and doctor |
+| `daecore init [--template] [--auto]` | Advanced/diagnostic config scaffold; hidden from default `--help` but callable by name |
 | `daecore warm` | Warm local cache with embedder + reranker bundles (~150 MB) |
 | `daecore setup` | Wire Daecore into agent hosts (.claude/, .codex/, .cursor/, AGENTS.md) |
 | `daecore refresh` | Re-index source files (incremental via content-hash cache) |
 | `daecore search QUERY` | Ad-hoc retrieval against the index |
 | `daecore stats` | Index health snapshot |
-| `daecore doctor` | Health checks for Python, deps, config, models, GPU runtime, schema, sample query, MCP wiring, and memory-store state |
-| `daecore bootstrap-golden-set --target N` | Interactively build an `eval/golden_set.jsonl` from indexed chunks |
-| `daecore train` | Archived LoRA trainer entry point; exits with guidance |
+| `daecore doctor` | Health checks for Python, deps, config, filesystem placement, models, GPU runtime, schema, sample query, MCP wiring, and memory-store state |
+| `daecore bootstrap-golden-set --target N` | Advanced eval helper; interactively build an `eval/golden_set.jsonl` from indexed chunks |
+| `daecore train` | Archived developer entry point; hidden from default `--help`; exits with guidance |
+
+Set `DAECORE_SHOW_DEV=1` to include hidden developer/diagnostic verbs in
+top-level help.
 
 ## Performance envelope
 

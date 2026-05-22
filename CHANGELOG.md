@@ -8,6 +8,21 @@ Notable changes to Daecore are recorded here. The format follows
 
 ### Added
 
+- **Phase 2c onboarding guardrails (2026-05-22).**
+  Default top-level help now shows the public command surface while
+  keeping developer/diagnostic verbs callable by name behind
+  `DAECORE_SHOW_DEV=1`. The package now declares Rich as a base
+  dependency for human-facing CLI screens, and `scripts/doc_lint.py`
+  catches retired decision labels, stale brand/model names, leaked
+  template placeholders, and code-token punctuation drift in active
+  source/docs. The canonical source-path allowlist now ships as
+  package data (`daecore.setup/canonical_source_paths.json`) and the
+  onboarding sparse/adopt heuristic reads it through the package
+  resource loader. `daecore install` now also refuses `DAECORE_HOME`
+  paths under known virtualized filesystems (OneDrive, Dropbox, Google
+  Drive) unless `--force-virtualized-fs` is passed; forced installs
+  write a persistent `fs_virtualization_acknowledged` doctor warning.
+
 - **Runtime wiring hardening (2026-05-22).**
   Auto-update checks are now scheduler-driven only when explicitly
   enabled, MCP tool handlers enforce the per-client per-tool rate
@@ -343,13 +358,13 @@ Notable changes to Daecore are recorded here. The format follows
     - **`setup-schema-version`** — FAIL when memory-store
       `schema_version` is newer than this runtime's
       `MEMORY_SCHEMA_VERSION`; WARN when missing; SKIP when store
-      absent or empty; OK otherwise. Read-only counterpart to D12's
-      install-time refusal.
+      absent or empty; OK otherwise. Read-only counterpart to the
+      install-time newer-schema refusal.
   13 new tests in `tests/test_doctor_setup_checks.py` covering each
   check across OK / WARN / FAIL / SKIP paths. Sweep: 823/1 canonical
   (was 810/1).
 
-- **MCP server auto-registration for Claude Code on `daecore setup` (2026-05-14, D6).**
+- **MCP server auto-registration for Claude Code on `daecore setup` (2026-05-14).**
   `daecore setup --host claude` now writes the Daecore MCP server entry into
   `<project>/.mcp.json` (project-scope, like the derived risk-domains
   JSON — Claude Code reads `.mcp.json` per-project). Closes the
@@ -378,7 +393,7 @@ Notable changes to Daecore are recorded here. The format follows
 
 ### Changed
 
-- **Hook templates renamed to `<event>-daecore-<name>.js` convention (2026-05-14, D7=A).**
+- **Hook templates renamed to `<event>-daecore-<name>.js` convention (2026-05-14).**
   The four Claude Code hook templates now lead with their event prefix so
   the event each hook handles is readable from the filename alone, without
   reading the parent directory or the script's contents. This matches the

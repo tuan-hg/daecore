@@ -2,7 +2,47 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+from collections.abc import Iterable
+
+_DEV_ONLY_COMMANDS = {
+    'init',
+    'serve',
+    'bootstrap-golden-set',
+    'maintain',
+    'train',
+    'publish',
+}
+_TRUTHY_ENV = {'1', 'true', 'yes', 'on'}
+
+
+def _show_dev_commands() -> bool:
+    return os.environ.get('DAECORE_SHOW_DEV', '').strip().lower() in _TRUTHY_ENV
+
+
+def _visible_command_metavar(commands: Iterable[str], show_dev: bool) -> str:
+    visible = [
+        name for name in commands
+        if show_dev or name not in _DEV_ONLY_COMMANDS
+    ]
+    return '{' + ','.join(visible) + '}'
+
+
+def _help_for(name: str, help_text: str) -> str:
+    if name in _DEV_ONLY_COMMANDS and not _show_dev_commands():
+        return argparse.SUPPRESS
+    return help_text
+
+
+def _finalize_help_surface(sub: argparse._SubParsersAction, show_dev: bool) -> None:
+    sub.metavar = _visible_command_metavar(sub.choices, show_dev)
+    if show_dev:
+        return
+    sub._choices_actions = [  # noqa: SLF001 - argparse exposes no public hook for this.
+        action for action in sub._choices_actions  # noqa: SLF001
+        if action.dest not in _DEV_ONLY_COMMANDS
+    ]
 
 
 def main():
@@ -27,11 +67,15 @@ def main():
         '--version', action='version', version=f'daecore {_pkg_version}',
     )
     parser.add_argument('--config', help='Path to daecore.toml (default: ./daecore.toml)')
+    show_dev = _show_dev_commands()
     sub = parser.add_subparsers(dest='cmd', required=True)
 
     init_p = sub.add_parser(
         'init',
-        help='Scaffold daecore.toml — use --auto for content-aware detection',
+        help=_help_for(
+            'init',
+            'Scaffold daecore.toml — use --auto for content-aware detection',
+        ),
     )
     init_p.add_argument(
         '--template',
@@ -85,7 +129,7 @@ def main():
     )
     sub.add_parser(
         'install',
-        help='One-shot bootstrap (init + warm + setup + refresh + doctor)',
+        help='One-shot bootstrap (config + warm + setup + refresh + doctor)',
         add_help=False,
     )
     uninstall_p = sub.add_parser(
@@ -266,10 +310,13 @@ def main():
 
     serve_p = sub.add_parser(
         'serve',
-        help=(
-            'Run the Daecore MCP server as a long-lived HTTP daemon on localhost. '
-            'Multiple MCP-aware clients (Claude Code, Codex, Cursor, …) can then share '
-            'one warm model load and one index instead of paying per-spawn cold-start.'
+        help=_help_for(
+            'serve',
+            (
+                'Run the Daecore MCP server as a long-lived HTTP daemon on localhost. '
+                'Multiple MCP-aware clients (Claude Code, Codex, Cursor, …) can then share '
+                'one warm model load and one index instead of paying per-spawn cold-start.'
+            ),
         ),
     )
     serve_p.add_argument(
@@ -345,7 +392,10 @@ def main():
 
     bgs_p = sub.add_parser(
         'bootstrap-golden-set',
-        help='Interactive: pick H2 chunks from the index, ask user for surfacing questions',
+        help=_help_for(
+            'bootstrap-golden-set',
+            'Interactive: pick H2 chunks from the index, ask user for surfacing questions',
+        ),
     )
     bgs_p.add_argument('--target', type=int, default=30, help='Number of entries to bootstrap (default: 30)')
     bgs_p.add_argument('--output', help='Output JSONL path (default: ./eval/golden_set.jsonl)')
@@ -533,7 +583,10 @@ def main():
 
     maintain_p = sub.add_parser(
         'maintain',
-        help='Agent-facing memory maintenance report; safe writes require --apply-safe',
+        help=_help_for(
+            'maintain',
+            'Agent-facing memory maintenance report; safe writes require --apply-safe',
+        ),
     )
     maintain_p.add_argument('--format', choices=['markdown', 'json'], default='markdown')
     maintain_p.add_argument(
@@ -579,7 +632,10 @@ def main():
 
     sub.add_parser(
         'train',
-        help='Archived LoRA trainer entry point; exits with guidance',
+        help=_help_for(
+            'train',
+            'Archived LoRA trainer entry point; exits with guidance',
+        ),
     )
 
     eval_p = sub.add_parser(
@@ -647,7 +703,10 @@ def main():
 
     publish_p = sub.add_parser(
         'publish',
-        help='Publisher-only: stamp manifest.json into a bundle dir, gated on lift',
+        help=_help_for(
+            'publish',
+            'Publisher-only: stamp manifest.json into a bundle dir, gated on lift',
+        ),
     )
     publish_p.add_argument(
         'bundle_dir',
@@ -697,6 +756,8 @@ def main():
         '--corpus',
         help='Corpus provenance JSON (e.g. \'{"url":"https://...","sha256":"...","license":"Apache-2.0"}\')',
     )
+
+    _finalize_help_surface(sub, show_dev)
 
     args = parser.parse_args()
     handler = {

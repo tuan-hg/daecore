@@ -4,6 +4,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+from daecore.setup.canonical_paths import load_canonical_source_paths
+
 _MCP_JSON_SNIPPET = '''\
 {
   "mcpServers": {
@@ -18,23 +20,30 @@ _MCP_JSON_SNIPPET = '''\
 # files in candidate dirs separates "fresh repo, nothing to index yet"
 # from "team has months of accumulated content."
 _AI_PERSONA_THRESHOLD = 5
-_AI_CANDIDATE_DIRS = ('docs', '.agent', 'ADR')
-_AI_CANDIDATE_FILES = ('README.md', 'CHANGELOG.md', 'CONTRIBUTING.md')
+_CANONICAL_SOURCE_PATHS = load_canonical_source_paths()
+_AI_CANDIDATE_DIRS = _CANONICAL_SOURCE_PATHS.candidate_dirs
+_AI_CANDIDATE_FILES = _CANONICAL_SOURCE_PATHS.candidate_files
 
 
 def _count_markdown_files(repo_root: Path) -> tuple[int, list[str]]:
     """Return (count, sample-of-up-to-10-paths) for the persona heuristic."""
-    paths: list[Path] = []
+    paths: set[Path] = set()
     for cd in _AI_CANDIDATE_DIRS:
         d = repo_root / cd
         if d.is_dir():
-            paths.extend(p for p in d.rglob('*.md') if p.is_file())
+            for path in d.rglob('*'):
+                if not path.is_file():
+                    continue
+                rel = path.relative_to(repo_root).as_posix()
+                if _CANONICAL_SOURCE_PATHS.allows(rel):
+                    paths.add(path)
     for cf in _AI_CANDIDATE_FILES:
         f = repo_root / cf
-        if f.is_file():
-            paths.append(f)
-    sample = [str(p.relative_to(repo_root)).replace('\\', '/') for p in paths[:10]]
-    return len(paths), sample
+        if f.is_file() and _CANONICAL_SOURCE_PATHS.allows(cf):
+            paths.add(f)
+    ordered = sorted(paths, key=lambda p: p.relative_to(repo_root).as_posix())
+    sample = [p.relative_to(repo_root).as_posix() for p in ordered[:10]]
+    return len(ordered), sample
 
 
 def _ask_yes_no(prompt: str, default: bool, no_prompt: bool) -> bool:
@@ -190,7 +199,7 @@ def cmd_install(args):
 def cmd_uninstall(args):
     """Remove Daecore-owned setup artifacts; preserve memory store by default.
 
-    See `daecore.setup.uninstall` for the full contract (D9, D11 — 2026-05-14).
+    See `daecore.setup.uninstall` for the full sentinel-preserving uninstall contract.
     Memory store stays untouched unless `--purge-memory` is passed.
     Consumer chain dispatchers and `daecore.toml` are never touched.
     """

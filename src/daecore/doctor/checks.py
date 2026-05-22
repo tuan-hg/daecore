@@ -39,6 +39,7 @@ from daecore.inference.accelerator import (
     format_runtime_install_hint,
 )
 from daecore.paths import home
+from daecore.setup.fs_probe import probe_daecore_home, read_virtualization_ack
 
 # === Individual checks ===
 
@@ -65,6 +66,39 @@ def _check_runtime_install_isolation() -> tuple[str, str, str]:
         'created from this interpreter use live source code; install a '
         'non-editable wheel/pipx runtime for normal daemon use, or pass '
         '--allow-editable-runtime only for deliberate Daecore development.',
+    )
+
+
+def _check_fs_virtualization() -> tuple[str, str, str]:
+    """Surface virtualized-filesystem risk and permanent acknowledgements."""
+    acknowledgement = read_virtualization_ack()
+    finding = probe_daecore_home()
+    if acknowledgement is not None:
+        kind = str(acknowledgement.get('kind') or 'unknown')
+        path = str(acknowledgement.get('path') or 'unknown path')
+        action_hint = str(
+            acknowledgement.get('action_hint')
+            or 'Move DAECORE_HOME to a local-only path.'
+        )
+        return (
+            'fs-virtualization',
+            'WARN',
+            'fs_virtualization_acknowledged: install was forced under '
+            f'{kind} at {path}. {action_hint}',
+        )
+    if finding is not None:
+        return (
+            'fs-virtualization',
+            'FAIL',
+            'Daecore home is under a known virtualized filesystem. '
+            f'{finding.detail} Re-run install after moving DAECORE_HOME, '
+            'or pass --force-virtualized-fs to acknowledge data-integrity risk. '
+            f'{finding.action_hint}',
+        )
+    return (
+        'fs-virtualization',
+        'OK',
+        'Daecore home is not under a known virtualized filesystem.',
     )
 
 
@@ -1565,6 +1599,7 @@ CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
     ('runtime-install', _check_runtime_install_isolation, ARG_NONE),
     ('sqlite-vec', _check_sqlite_vec, ARG_NONE),
     ('runtime-current', _check_runtime_current, ARG_NONE),
+    ('fs-virtualization', _check_fs_virtualization, ARG_NONE),
     ('daemon-pidfile', _check_daemon_pidfile, ARG_NONE),
     ('daemon-health', _check_daemon_http_health, ARG_NONE),
     ('mcp-json-paths', _check_mcp_json_paths, ARG_PROJECT_ROOT),

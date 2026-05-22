@@ -27,7 +27,7 @@ def _render_lifecycle_results(label: str, results) -> int:
 def cmd_disable(args):
     """Toggle Daecore hook + MCP activity OFF without removing files.
 
-    D8=A — durable sentinel file at `~/.daecore/disabled` (user scope) or
+    Durable disable sentinel file at `~/.daecore/disabled` (user scope) or
     `<project>/.daecore/disabled` (project scope). Memory store untouched.
     Reverse with `daecore enable`.
     """

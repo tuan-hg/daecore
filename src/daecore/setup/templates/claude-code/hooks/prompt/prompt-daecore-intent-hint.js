@@ -28,7 +28,7 @@
 //
 //   DAECORE_INTENT_HINT=0   suppress the hint
 //   DAECORE_RISK_DOMAINS_FILE=<path>   override the derived JSON path
-//   `daecore disable`                  durable disable via ~/.daecore/disabled (D8=A)
+//   `daecore disable`                  durable disable via ~/.daecore/disabled
 'use strict';
 
 // Master workspace kill-switch — silences ALL Daecore hooks in a workspace
@@ -39,7 +39,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
-// Durable lifecycle sentinel (D8=A — `daecore disable` / `daecore enable`).
+// Durable lifecycle sentinel (`daecore disable` / `daecore enable`).
 (function () {
   const userHome = process.env.DAECORE_HOME || path.join(os.homedir(), '.daecore');
   const projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd();

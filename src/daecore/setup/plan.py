@@ -346,7 +346,7 @@ def _plan_claude(
     # `.mcp.json` MCP server registration. Always project-scoped because
     # Claude Code reads `.mcp.json` from the project root for per-project
     # MCP wiring (mirrors how `daecore-risk-domains.json` stays project-
-    # scoped regardless of `--scope`). Closes the D6 packaging gap that
+    # scoped regardless of `--scope`). Closes the MCP registration packaging gap that
     # left fresh installs missing an operational Claude→Daecore MCP path.
     mcp_target = project_root / '.mcp.json'
     mcp_patch_tmpl = base / 'mcp.json.patch'

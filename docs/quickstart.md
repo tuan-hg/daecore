@@ -7,6 +7,7 @@ doesn't, [open an issue](https://github.com/tuan-hg/daecore/issues).
 ## Prerequisites
 
 - Python ≥ 3.12 (`python --version`)
+- `pipx` for the recommended isolated CLI install (`python -m pip install --user pipx`)
 - A repository with at least one `.md` file you'd like indexed
 - ~150 MB of disk for the embedder + reranker (downloaded once)
 
@@ -16,7 +17,7 @@ on big corpora, but `daecore` works on CPU end-to-end.
 ## Install
 
 ```bash
-pip install daecore
+pipx install daecore
 ```
 
 If you have a compatible GPU, `daecore install` detects CPU-only ONNX
@@ -32,11 +33,16 @@ then installs the GPU runtime last so the active ONNX provider becomes
 DirectML on Windows or CUDA on Linux/NVIDIA. Existing installs can run the
 same remediation with `daecore doctor --fix --yes`.
 
+Keep Daecore's home on local storage. `daecore install` refuses
+`DAECORE_HOME` / `~/.daecore` paths under OneDrive, Dropbox, or Google
+Drive unless you explicitly pass `--force-virtualized-fs`; forced installs
+leave a persistent `fs_virtualization_acknowledged` doctor warning.
+
 ## The one command
 
 ```bash
 cd your-project/
-daecore install         # one-shot: init + warm + setup + refresh + doctor
+daecore install         # one-shot: config + warm + setup + refresh + doctor
 ```
 
 That's it — `daecore install` walks the full bootstrap. Re-run any time;
@@ -51,14 +57,16 @@ daecore install --yes --host all
 ### The individual verbs (for power users)
 
 `daecore install` is a thin orchestrator. Each step is a callable verb if
-you want to drive them individually:
+you want to drive them individually. `daecore init` is hidden from
+default top-level help because `install` is the normal path, but it
+still works by name:
 
 ```bash
 daecore init --auto     # 1. Scaffold daecore.toml + a golden-set seed.
 daecore warm            # 2. Pull embedder + reranker bundles (~150 MB, one-time).
 daecore setup           # 3. Wire .claude/ .codex/ .cursor/ AGENTS.md hosts.
 daecore refresh         # 4. Index your markdown corpus.
-daecore doctor          # 5. 10 health checks; exits 1 on any [FAIL].
+daecore doctor          # 5. Health checks; exits 1 on any [FAIL].
 
 daecore search "how to handle webhook signatures"
 ```
@@ -161,7 +169,8 @@ Env overrides on the launcher side:
 
 ## What `daecore init --auto` actually did
 
-Two cases:
+`daecore install` delegates to the same config generator when
+`daecore.toml` is missing. The generator has two cases:
 
 - **Existing repo with ≥ 5 markdown files** → adopt mode. Picked a
   template (`default`, `python-package`, `js-monorepo`,

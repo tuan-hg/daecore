@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "include": [
+    "docs/ai/",
+    "docs/agents/",
+    "docs/decisions/",
+    "docs/adrs/",
+    "docs/handoffs/",
+    "docs/runbooks/",
+    ".agent/",
+    ".claude/handoffs/",
+    "CHANGELOG.md"
+  ],
+  "exclude_within_canonical": [
+    ".claude/hooks/",
+    ".claude/commands/",
+    ".claude/agents/",
+    ".claude/settings*.json",
+    ".claude/output-styles/",
+    ".claude/skills/"
+  ],
+  "hard_never_index": [
+    "node_modules/",
+    ".venv/",
+    "venv/",
+    "dist/",
+    "build/",
+    ".next/",
+    ".nuxt/",
+    "out/",
+    "__pycache__/",
+    "*.pyc",
+    "*.pyo",
+    ".git/",
+    "**/.env*",
+    "**/.envrc",
+    "~/.ssh/",
+    "~/.aws/",
+    "~/.config/",
+    "~/.gnupg/",
+    "~/.kube/",
+    "**/credentials.json",
+    "**/secrets.json",
+    "**/*.pem",
+    "**/*.key",
+    "**/id_rsa*",
+    "**/id_ed25519*",
+    "**/.netrc",
+    "**/*.tfstate*"
+  ],
+  "extension_allowlist": [".md", ".mdx", ".markdown"],
+  "single_file_allowlist": ["CHANGELOG.md"]
+}

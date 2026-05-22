@@ -24,14 +24,14 @@
 //
 //   DAECORE_FIRST_BANNER=0   suppress the banner
 //   DAECORE_DISABLE=1        silence ALL Daecore hooks in this workspace (env)
-//   `daecore disable`        durable disable via ~/.daecore/disabled (D8=A)
+//   `daecore disable`        durable disable via ~/.daecore/disabled
 'use strict';
 
 // Master workspace kill-switch — silences ALL Daecore hooks in a workspace
 // (e.g. for OSS clones, sensitive repos, or just opting out per-project).
 if (process.env.DAECORE_DISABLE === '1') process.exit(0);
 
-// Durable lifecycle sentinel (D8=A — `daecore disable` / `daecore enable`).
+// Durable lifecycle sentinel (`daecore disable` / `daecore enable`).
 // User-scope: $DAECORE_HOME/disabled or ~/.daecore/disabled.
 // Project-scope: <CLAUDE_PROJECT_DIR or CWD>/.daecore/disabled.
 (function () {

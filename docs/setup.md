@@ -1,9 +1,10 @@
 # `daecore setup` — wire Daecore into your agent hosts
 
-`daecore setup` is the third top-level verb alongside `daecore init` (corpus
-scaffolding) and `daecore serve` (HTTP daemon). It writes host-specific
-adapter files so every MCP-aware agent treats Daecore as the workspace's
-augmented memory layer — not a passive search server.
+`daecore setup` is the host-wiring step inside the normal
+`daecore install` bootstrap. It is still callable directly when you only
+need to refresh host adapters. It writes host-specific adapter files so
+every MCP-aware agent treats Daecore as the workspace's augmented memory
+layer — not a passive search server.
 
 Without `daecore setup`, the MCP `instructions=` block delivers framing at
 session handshake; that framing fades from the agent's working context
@@ -277,6 +278,18 @@ daecore doctor
 
 Both should succeed.
 
+### `daecore install` refuses OneDrive / Dropbox / Google Drive home
+
+Daecore's generated-memory store and daemon runtime state need local file
+semantics. If `DAECORE_HOME` or the default `~/.daecore` path is under a
+virtualized filesystem, `daecore install` exits before mutating install
+state.
+
+Move `DAECORE_HOME` to a local-only path and rerun install. On Windows,
+use a path outside OneDrive, such as `%LOCALAPPDATA%\daecore`. The escape
+hatch is `daecore install --force-virtualized-fs`, which writes a
+persistent `fs_virtualization_acknowledged` doctor warning for that home.
+
 ### Other platforms
 
 macOS and Linux installs rarely hit this — pipx `ensurepath` appends
@@ -286,5 +299,5 @@ reopen the shell.
 
 ## See also
 
-- `docs/quickstart.md` — installing Daecore and running `daecore init` / `daecore serve`.
+- `docs/quickstart.md` — installing Daecore and running `daecore install` / `daecore serve`.
 - `docs/configuring.md` — full `daecore.toml` reference.

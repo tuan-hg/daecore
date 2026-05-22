@@ -77,26 +77,33 @@ class CountMarkdownFilesTests(unittest.TestCase):
     def test_threshold_boundary_4_vs_5(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            self._seed(root, {f'docs/d{i}.md': '# x' for i in range(1, 5)})
+            self._seed(root, {f'docs/agents/d{i}.md': '# x' for i in range(1, 5)})
             count, _ = cli._count_markdown_files(root)
             self.assertEqual(count, 4)
             self.assertLess(count, cli._AI_PERSONA_THRESHOLD)
             # Add the 5th — now at threshold.
-            (root / 'docs' / 'd5.md').write_text('# x', encoding='utf-8')
+            (root / 'docs' / 'agents' / 'd5.md').write_text('# x', encoding='utf-8')
             count, _ = cli._count_markdown_files(root)
             self.assertGreaterEqual(count, cli._AI_PERSONA_THRESHOLD)
 
-    def test_picks_up_root_readme_and_changelog(self):
+    def test_uses_canonical_source_path_policy(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             self._seed(root, {
-                'README.md': '# x',
-                'CHANGELOG.md': '# y',
-                'CONTRIBUTING.md': '# z',
+                'README.md': '# ignored',
+                'CHANGELOG.md': '# counted',
+                'docs/random/readme.md': '# ignored',
+                'docs/agents/logs/lessons.md': '# counted',
+                'docs/adrs/0001-records.mdx': '# counted',
+                '.claude/hooks/session/banner.md': '# ignored',
+                '.claude/handoffs/previous.md': '# counted',
             })
             count, sample = cli._count_markdown_files(root)
-            self.assertEqual(count, 3)
-            self.assertIn('README.md', sample)
+            self.assertEqual(count, 4)
+            self.assertIn('CHANGELOG.md', sample)
+            self.assertIn('docs/agents/logs/lessons.md', sample)
+            self.assertNotIn('README.md', sample)
+            self.assertNotIn('docs/random/readme.md', sample)
 
 
 class ScaffoldTomlGenerationTests(unittest.TestCase):
