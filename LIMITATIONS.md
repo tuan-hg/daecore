@@ -40,7 +40,7 @@ chunk, which is tracked as future work.
 - **No backup / restore wrapper.** The index is a single SQLite file; back it up like any other local artifact.
 - **No hosted synchronization.** Cross-machine sharing is outside the current product scope.
 - **No multi-tenant guarantees.** Console, query logs, bundle cache, and local indexes assume a trusted single-user workstation.
-- **Public mirror is downstream.** `tools/daecore` is canonical; the sibling OSS repo must be checked with `python scripts/sync_to_public.py --check` before release.
+- **No mirror workflow.** The OSS checkout is the source tree. Consumer projects should refresh their installed Daecore runtime and run consumer-side drills after implementation batches.
 - **Agentic maintenance does not edit source docs.** `daecore maintain --apply-safe` may write generated reports and golden-set candidates, but canonical memory/source docs still require explicit human-approved edits.
 
 ## Bundle distribution

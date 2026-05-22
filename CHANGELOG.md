@@ -6,6 +6,23 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Phase 2a.5b runtime wiring (2026-05-22).**
+  Auto-update checks are now scheduler-driven only when explicitly
+  enabled, MCP tool handlers enforce the per-client per-tool rate
+  limiter, and doctor surfaces sustained rate-limit anomalies. The MCP
+  launcher now treats `runtime/current` as the expected daemon runtime
+  after side-by-side upgrades, so older daemons are not trusted after a
+  runtime flip.
+
+### Changed
+
+- **Auto-update is pre-release opt-in (2026-05-22).**
+  `DAECORE_AUTO_UPDATE` and `[update].auto` now default to disabled.
+  Daecore performs no PyPI polling or side-by-side install work unless
+  the operator explicitly opts in with a truthy env var or config value.
+
 ### Fixed
 
 - **MCP runtime isolation hardening (2026-05-21).**

@@ -23,8 +23,11 @@ from daecore.config.schema import (
     InduceClassifierConfig,
     InduceConfig,
     LiveReindexConfig,
+    McpConfig,
     ScopeConfig,
+    SecurityConfig,
     SourceConfig,
+    UpdateConfig,
 )
 from daecore.config.scope import (
     _build_scope_config,
@@ -52,8 +55,11 @@ __all__ = [
     "InduceClassifierConfig",
     "InduceConfig",
     "LiveReindexConfig",
+    "McpConfig",
+    "SecurityConfig",
     "ScopeConfig",
     "SourceConfig",
+    "UpdateConfig",
     # loader
     "load_config",
     "_companion_paths_probe",

@@ -122,3 +122,23 @@ def test_doctor_surfaces_read_audit_rate_anomaly(tmp_path, monkeypatch):
     assert status == "INFO", f"expected INFO for spike >100, got {status!r}: {msg}"
     assert "read_audit_rate_anomaly" in msg
     assert "101" in msg
+
+
+def test_doctor_surfaces_mcp_rate_limit_anomaly(tmp_path, monkeypatch):
+    """doctor warns when rate_limited events exceed 5% of recent MCP events."""
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+
+    from daecore.observability.event_log import append_event
+
+    path = tmp_path / "mcp_events.jsonl"
+    for i in range(90):
+        append_event(path, "read_audit", "info", seq=i)
+    for i in range(10):
+        append_event(path, "rate_limited", "warn", seq=i)
+
+    from daecore.doctor.checks import _check_mcp_rate_limit_anomaly
+
+    name, status, msg = _check_mcp_rate_limit_anomaly()
+    assert name == "mcp-rate-limit"
+    assert status == "WARN"
+    assert "mcp_rate_limit_rate_anomaly" in msg

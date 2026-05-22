@@ -103,6 +103,7 @@ applies. Deprecated entries are kept until a future release and emit a
 |---|---|---|---|
 | `DAECORE_AUTO_REFRESH_ON_STALE` | bool | `False` | Auto-trigger refresh when index is stale on capture-context |
 | `DAECORE_MCP_ALLOW_REFRESH` | bool | `False` | Allow the MCP refresh_archive tool to mutate |
+| `DAECORE_MCP_RATE_LIMIT_PER_MIN` | int | `60` | Per-client per-tool MCP call cap over a rolling minute |
 
 ## setup
 

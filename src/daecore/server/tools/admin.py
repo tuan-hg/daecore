@@ -24,7 +24,7 @@ _RESOLUTION_CONFIDENCE_DELTA = {
 
 
 @mcp.tool()
-def health() -> str:
+def health(ctx: Context | None = None) -> str:
     """Diagnostic snapshot: chunk count, embedder, schema, fusion, per-source breakdown.
 
     **Call when:** debugging unexpected retrieval behaviour ("why is recall
@@ -36,6 +36,7 @@ def health() -> str:
     import daecore.server as _s
     from daecore import storage
 
+    _s._check_mcp_rate_limit('health', ctx)
     t0 = time.perf_counter()
     config = _s._get_config()
     if not Path(config.index_path).exists():
@@ -142,6 +143,7 @@ def flag_conflict(
     from daecore.memory import MemoryStore
     from daecore.memory.schema import MemoryEvent, MemoryEventType, utc_now
 
+    _s._check_mcp_rate_limit('flag_conflict', ctx)
     if not memory_record_id or not isinstance(memory_record_id, str):
         return "ERROR: memory_record_id must be a non-empty string."
     if not canonical_chunk_id or not isinstance(canonical_chunk_id, str):
@@ -239,6 +241,7 @@ def resolve_conflict(
     from daecore.memory import MemoryStore
     from daecore.memory.schema import MemoryEvent, MemoryEventType, utc_now
 
+    _s._check_mcp_rate_limit('resolve_conflict', ctx)
     if not memory_record_id or not isinstance(memory_record_id, str):
         return "ERROR: memory_record_id must be a non-empty string."
     if not resolution or not isinstance(resolution, str):
@@ -291,7 +294,7 @@ def resolve_conflict(
 
 
 @mcp.tool()
-def refresh_archive() -> str:
+def refresh_archive(ctx: Context | None = None) -> str:
     """Re-parse and re-embed all source documents per the loaded daecore.toml.
 
     **Call when:** sources are known to have changed (you just edited a lessons
@@ -317,6 +320,7 @@ def refresh_archive() -> str:
     from daecore.server import _state
     from daecore.server import cache as server_cache
 
+    _s._check_mcp_rate_limit('refresh_archive', ctx)
     if not envconf.get('DAECORE_MCP_ALLOW_REFRESH'):
         return (
             'refresh_archive is disabled over MCP by default (write-tool '

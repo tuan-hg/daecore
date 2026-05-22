@@ -363,6 +363,11 @@ _REGISTRY: dict[str, EnvVar] = {
         'Auto-trigger refresh when index is stale on capture-context',
         OwnerCategory.SERVER,
     ),
+    'DAECORE_MCP_RATE_LIMIT_PER_MIN': EnvVar(
+        'DAECORE_MCP_RATE_LIMIT_PER_MIN', int, 60,
+        'Per-client per-tool MCP call cap over a rolling minute',
+        OwnerCategory.SERVER,
+    ),
 
     # === Daemon ===
     'DAECORE_DAEMON_MODE': EnvVar(

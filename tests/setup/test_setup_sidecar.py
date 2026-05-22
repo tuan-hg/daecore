@@ -18,6 +18,7 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from daecore.setup.cli import _print_apply_report  # noqa: E402
 from daecore.setup.execute import apply_plans  # noqa: E402
 from daecore.setup.merge import MergeAction, MergePlan  # noqa: E402
 
@@ -175,3 +176,18 @@ class ApplyReportSidecarsAccessorTests:
             it.target_path.write_text('user', encoding='utf-8')
         report = apply_plans(_host_plan(items), sidecar_customized=True)
         assert report.sidecars == 2
+
+    def test_apply_report_prints_sidecar_count(self, tmp_path, capsys):
+        target = tmp_path / 'config.json'
+        target.write_text('user', encoding='utf-8')
+        report = apply_plans(
+            _host_plan([_customized_item(target, 'template')]),
+            sidecar_customized=True,
+            dry_run=True,
+        )
+
+        _print_apply_report(report, dry_run=True)
+
+        out = capsys.readouterr().out
+        assert 'DRY-RUN summary:' in out
+        assert 'sidecars=1' in out

@@ -36,6 +36,7 @@ def prepare_context(file_path: str, max_results: int = 20, ctx: Context | None =
     import daecore.server as _s
     from daecore.observability import query_log
 
+    _s._check_mcp_rate_limit('prepare_context', ctx)
     t0 = time.perf_counter()
     max_results = _s._clamp_max_results(max_results)
     if not isinstance(file_path, str) or not file_path.strip():
@@ -163,6 +164,7 @@ def recall_memory(
     from daecore.observability import query_log
     from daecore.retrieval.context_composer import retrieve_memory_context
 
+    _s._check_mcp_rate_limit('recall_memory', ctx)
     t0 = time.perf_counter()
     try:
         query = _s._clamp_query(query)
@@ -310,6 +312,7 @@ def remember(
     from daecore.memory.schema import MemoryTier
     from daecore.store.write_queue import MemTableFullError, WriteQueue
 
+    _s._check_mcp_rate_limit('remember', ctx)
     config = _s._get_config()
     agent_runtime, _agent_session = _s._extract_agent_attribution(ctx)
     resolved_scope = scope if scope is not None else _s._detect_scope(Path(config.repo_root))
@@ -426,6 +429,7 @@ def prepare_brief(query: str, max_per_source: int = 5, ctx: Context | None = Non
     import daecore.server as _s
     from daecore.observability import query_log
 
+    _s._check_mcp_rate_limit('prepare_brief', ctx)
     t0 = time.perf_counter()
     try:
         query = _s._clamp_query(query)
@@ -541,6 +545,7 @@ def prepare_agent_context(
         retrieve_memory_context,
     )
 
+    _s._check_mcp_rate_limit('prepare_agent_context', ctx)
     t0 = time.perf_counter()
     try:
         query = _s._clamp_query(query)

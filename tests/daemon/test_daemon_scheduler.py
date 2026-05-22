@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
@@ -256,6 +257,43 @@ class CallbackErrorTests:
         assert fired == ['hit']
         # On success, last_run must equal now exactly — no retry offset applied.
         assert s.last_run('good-task') == 5000.0
+
+
+class DaemonCommandSchedulerWiringTests:
+    def test_start_scheduler_skips_when_auto_update_disabled(self, monkeypatch, tmp_path):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        from daecore.cli import daemon_commands
+
+        cfg = SimpleNamespace(update=SimpleNamespace(auto=False))
+
+        assert daemon_commands._start_scheduler(config=cfg) is None
+        assert not (tmp_path / 'scheduler_state.json').exists()
+
+    def test_start_scheduler_registers_and_replays_auto_update(self, monkeypatch, tmp_path):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        import daecore.daemon.auto_update as auto_update
+        from daecore.cli import daemon_commands
+
+        cfg = SimpleNamespace(update=SimpleNamespace(auto=True))
+        calls = []
+        stop = threading.Event()
+
+        monkeypatch.setattr(
+            auto_update,
+            'run_auto_update_check',
+            lambda *, config: calls.append(config),
+        )
+
+        scheduler = daemon_commands._start_scheduler(
+            config=cfg,
+            stop_event=stop,
+            wake_sec=9999.0,
+        )
+        stop.set()
+
+        assert scheduler is not None
+        assert calls == [cfg]
+        assert scheduler.last_run('auto_update_poll') is not None
 
 
 class DefaultStatePathTests:

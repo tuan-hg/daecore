@@ -74,6 +74,7 @@ from daecore.server.lifecycle import (
     _warmup,
 )
 from daecore.server.prompts import register_agentic_prompts
+from daecore.server.rate_limit import check_mcp_rate_limit as _check_mcp_rate_limit
 from daecore.server.search import (
     _MCP_DEFAULT_THRESHOLD,
     _MCP_MAX_QUERY_CHARS,

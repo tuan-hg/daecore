@@ -12,8 +12,8 @@ Model Context Protocol (MCP), with a built-in browser console
 for observing what your agent retrieves, inspecting local memory activity,
 and reviewing index health.
 
-The package on PyPI is still [`daecore`](#install) for continuity;
-the project itself is just **Daecore**. Any MCP-aware host that loads the
+The install package is [`daecore`](#install); the project is **Daecore**.
+Any MCP-aware host that loads the
 server sees the same tool surface, init instructions, and portable
 generated-memory store. Claude Code, Codex, Cursor, and other MCP
 clients should treat Daecore as an active memory layer, not a generic

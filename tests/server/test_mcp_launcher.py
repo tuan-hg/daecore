@@ -126,6 +126,40 @@ def test_pidfile_claim_rejects_wrong_python_environment(monkeypatch, tmp_path):
     assert not launcher._pidfile_claims_daemon("127.0.0.1", 7424)
 
 
+def test_pidfile_claim_rejects_old_daemon_after_runtime_current_flip(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    config = tmp_path / "daecore.toml"
+    home = tmp_path / "home"
+    target = home / "runtime" / "daecore-0.2.0"
+    interp = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    interp.parent.mkdir(parents=True, exist_ok=True)
+    interp.write_text("# fake python\n", encoding="utf-8")
+    if os.name == "nt":
+        package_dir = target / "Lib" / "site-packages" / "daecore"
+    else:
+        package_dir = target / "lib" / "python3.12" / "site-packages" / "daecore"
+    package_dir.mkdir(parents=True, exist_ok=True)
+    (package_dir / "__init__.py").write_text("# fake\n", encoding="utf-8")
+    current = home / "runtime" / "current"
+    current.write_text(str(target), encoding="utf-8")
+
+    monkeypatch.setenv("DAECORE_CONFIG", str(config))
+    monkeypatch.setattr(
+        launcher,
+        "_read_pidfile",
+        lambda: {
+            "pid": 123,
+            "host": "127.0.0.1",
+            "port": 7424,
+            "python_executable": sys.executable,
+            "config": str(config),
+        },
+    )
+    monkeypatch.setattr(launcher, "_process_alive", lambda pid: True)
+
+    assert not launcher._pidfile_claims_daemon("127.0.0.1", 7424)
+
+
 def test_process_alive_treats_windows_access_denied_as_alive(monkeypatch, tmp_path):
     launcher = load_launcher(monkeypatch, tmp_path)
 

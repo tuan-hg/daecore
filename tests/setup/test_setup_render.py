@@ -23,6 +23,11 @@ def _load_claude_mcp_template() -> str:
     return template_path.read_text(encoding="utf-8")
 
 
+def _load_agents_template() -> str:
+    template_path = ROOT / "src" / "daecore" / "setup" / "templates" / "AGENTS.md.tmpl"
+    return template_path.read_text(encoding="utf-8")
+
+
 def test_claude_mcp_command_uses_python_module_not_source_script():
     """Rendered Claude Code MCP config must not bake a source-checkout launcher path."""
     config_path = ROOT / "daecore.toml"
@@ -95,6 +100,14 @@ def test_render_leaves_host_time_dollar_references_intact():
     # by Claude Code's hook chain); render() must not touch these.
     rendered = render('cmd: ${CLAUDE_PROJECT_DIR}/.claude/hooks/x.js', params)
     assert rendered == 'cmd: ${CLAUDE_PROJECT_DIR}/.claude/hooks/x.js'
+
+
+def test_agents_template_uses_stable_setup_status_text():
+    params = build_render_params(daecore_version='0.0.0-test')
+    rendered = render(_load_agents_template(), params)
+
+    assert '{{installed_at}}' not in rendered
+    assert 'This section is managed by `daecore setup` for Daecore version 0.0.0-test.' in rendered
 
 
 def test_render_normalises_backslash_paths_in_substituted_values():

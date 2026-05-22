@@ -73,7 +73,10 @@ from daecore.config.schema import (
     InduceClassifierConfig,
     InduceConfig,
     LiveReindexConfig,
+    McpConfig,
+    SecurityConfig,
     SourceConfig,
+    UpdateConfig,
 )
 from daecore.config.scope import _build_scope_config
 from daecore.paths import home
@@ -568,6 +571,43 @@ def _build_config(
         idle_timeout_sec=int(raw_daemon_timeout) if raw_daemon_timeout is not None else None,
     )
 
+    update_section = data.get("update") or {}
+    raw_update_auto = update_section.get("auto")
+    if raw_update_auto is not None and not isinstance(raw_update_auto, bool):
+        raise ConfigError(
+            f"update.auto must be a boolean (got {raw_update_auto!r})"
+        )
+    update_cfg = UpdateConfig(
+        auto=raw_update_auto if raw_update_auto is not None else None,
+    )
+
+    mcp_section = data.get("mcp") or {}
+    _default_mcp = McpConfig()
+    rate_limit_per_min = int(
+        mcp_section.get(
+            "rate_limit_per_min", _default_mcp.rate_limit_per_min,
+        )
+    )
+    if rate_limit_per_min < 1:
+        raise ConfigError(
+            f"mcp.rate_limit_per_min must be >= 1 (got {rate_limit_per_min})"
+        )
+    mcp_cfg = McpConfig(rate_limit_per_min=rate_limit_per_min)
+
+    security_section = data.get("security") or {}
+    raw_encrypt_at_rest = security_section.get("encrypt_at_rest")
+    if raw_encrypt_at_rest is not None and not isinstance(raw_encrypt_at_rest, bool):
+        raise ConfigError(
+            f"security.encrypt_at_rest must be a boolean (got {raw_encrypt_at_rest!r})"
+        )
+    security_cfg = SecurityConfig(
+        encrypt_at_rest=(
+            raw_encrypt_at_rest
+            if raw_encrypt_at_rest is not None
+            else None
+        ),
+    )
+
     # Scope default: env > toml > auto-detect from records file.
     memory_home_env_scope = envconf.get('DAECORE_MEMORY_HOME')
     _records_path_for_scope = (
@@ -590,6 +630,9 @@ def _build_config(
         live_reindex=live_reindex,
         induce=induce_cfg,
         daemon=daemon_cfg,
+        update=update_cfg,
+        mcp=mcp_cfg,
+        security=security_cfg,
         scope=scope_cfg,
         memory_root=memory_root,
     )

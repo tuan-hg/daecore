@@ -12,6 +12,7 @@ class LoadConfigTests(unittest.TestCase):
         # Snapshot env vars we mutate so tests don't pollute each other.
         self._env_keys = (
             'DAECORE_CONFIG', 'DAECORE_INDEX', 'DAECORE_EMBED_MODEL', 'DAECORE_RERANKER',
+            'DAECORE_MCP_RATE_LIMIT_PER_MIN', 'DAECORE_ENCRYPT_AT_REST',
         )
         self._saved = {k: os.environ.get(k) for k in self._env_keys}
         for k in self._env_keys:
@@ -224,6 +225,32 @@ class LoadConfigTests(unittest.TestCase):
         cfg = config.load_config(f)
         self.assertEqual(cfg.daemon.idle_timeout_sec, 3600)
         self.assertIsInstance(cfg.daemon.idle_timeout_sec, int)
+
+    def test_update_mcp_and_security_sections_parse(self):
+        f = self._write(
+            'schema_version = 1\n'
+            '[update]\n'
+            'auto = true\n'
+            '[mcp]\n'
+            'rate_limit_per_min = 7\n'
+            '[security]\n'
+            'encrypt_at_rest = true\n'
+            '[[sources]]\nname = "x"\npath = "x"\n'
+        )
+        cfg = config.load_config(f)
+        self.assertIs(cfg.update.auto, True)
+        self.assertEqual(cfg.mcp.rate_limit_per_min, 7)
+        self.assertIs(cfg.security.encrypt_at_rest, True)
+
+    def test_mcp_rate_limit_per_min_must_be_positive(self):
+        f = self._write(
+            'schema_version = 1\n'
+            '[mcp]\n'
+            'rate_limit_per_min = 0\n'
+            '[[sources]]\nname = "x"\npath = "x"\n'
+        )
+        with self.assertRaises(config.ConfigError):
+            config.load_config(f)
 
     def test_scope_explicit_mode_beats_auto_detect(self):
         # An explicit [scope] mode must win over auto-detect and must

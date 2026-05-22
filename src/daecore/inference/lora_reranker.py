@@ -292,7 +292,7 @@ def make_reranker(providers=None, model_id: str | None = None):
     """Return a reranker for `model_id` (defaults to `storage.RERANKER_MODEL`).
 
     Routes `daecore/<bundle-name>` ids to LoraOnnxReranker against
-    `<repo>/tools/daecore/models/<bundle-name>/`; else falls back to
+    `<repo>/models/<bundle-name>/`; else falls back to
     fastembed.TextCrossEncoder.
 
     Adaptive GPU↔CPU routing wraps the chosen reranker when `providers`

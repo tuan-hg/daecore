@@ -30,6 +30,7 @@ from daecore.daemon.auto_update import (  # noqa: E402
     is_same_major,
     parse_version_tuple,
     poll_pypi_latest,
+    run_auto_update_check,
 )
 
 
@@ -67,7 +68,7 @@ class PyPIPollerTests:
         monkeypatch.setenv('DAECORE_AUTO_UPDATE', '1')
         assert auto_update_enabled() is True
         monkeypatch.delenv('DAECORE_AUTO_UPDATE', raising=False)
-        assert auto_update_enabled() is True
+        assert auto_update_enabled() is False
 
     def test_opt_out_via_config(self, monkeypatch):
         monkeypatch.delenv('DAECORE_AUTO_UPDATE', raising=False)
@@ -76,7 +77,7 @@ class PyPIPollerTests:
         cfg_missing = SimpleNamespace()
         assert auto_update_enabled(config=cfg_off) is False
         assert auto_update_enabled(config=cfg_on) is True
-        assert auto_update_enabled(config=cfg_missing) is True
+        assert auto_update_enabled(config=cfg_missing) is False
 
     def test_env_overrides_config(self, monkeypatch):
         cfg_on = SimpleNamespace(update=SimpleNamespace(auto=True))
@@ -105,6 +106,71 @@ class PyPIPollerTests:
         result = poll_pypi_latest(urlopen=fake)
         assert result.latest_version is None
         assert 'pypi-shape' in (result.error or '')
+
+    def test_run_auto_update_check_disabled_does_not_poll(self, monkeypatch):
+        monkeypatch.delenv('DAECORE_AUTO_UPDATE', raising=False)
+        called = []
+
+        def fake_urlopen(req, timeout=None):
+            called.append(True)
+            return _FakeResp(_fake_pypi_response('0.2.0'))
+
+        result = run_auto_update_check(
+            config=SimpleNamespace(update=SimpleNamespace(auto=False)),
+            current_version='0.1.0',
+            urlopen=fake_urlopen,
+        )
+
+        assert result.status == 'disabled'
+        assert called == []
+
+    def test_run_auto_update_check_installs_newer_allowed_release(self, monkeypatch, tmp_path):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        cfg = SimpleNamespace(update=SimpleNamespace(auto=True))
+        body = _fake_pypi_response('0.2.0', '2026-05-01T00:00:00.000000Z')
+
+        def fake_urlopen(req, timeout=None):
+            return _FakeResp(body)
+
+        installs = []
+
+        def fake_install(*, target_version):
+            installs.append(target_version)
+            return SimpleNamespace(
+                status='installed',
+                target_dir=tmp_path / 'runtime' / f'daecore-{target_version}',
+                detail=f'installed {target_version}',
+            )
+
+        result = run_auto_update_check(
+            config=cfg,
+            current_version='0.1.0',
+            urlopen=fake_urlopen,
+            install=fake_install,
+            now=1800000000.0,
+        )
+
+        assert result.status == 'installed'
+        assert result.latest_version == '0.2.0'
+        assert installs == ['0.2.0']
+
+    def test_run_auto_update_check_poll_failure_logs_and_skips(self, monkeypatch, tmp_path):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        cfg = SimpleNamespace(update=SimpleNamespace(auto=True))
+
+        def raising(req, timeout=None):
+            import urllib.error
+            raise urllib.error.URLError('network down')
+
+        result = run_auto_update_check(
+            config=cfg,
+            current_version='0.1.0',
+            urlopen=raising,
+        )
+
+        assert result.status == 'poll_failed'
+        events = (tmp_path / 'daemon_events.jsonl').read_text(encoding='utf-8')
+        assert 'upgrade.poll_failed' in events
 
 
 class PolicyGateTests:

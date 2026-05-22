@@ -15,10 +15,10 @@ cognitive layer, error paths) and crash instead of draining cleanly.
 Side-by-side is the only safe pattern.
 
 Config:
-  ``DAECORE_AUTO_UPDATE`` env: ``'0'``/``'false'``/``'no'``/``'off'``
-    disables auto-update.  Anything else (or unset) enables it.  The
-    env override is the operator's emergency-disable lever — it wins
-    over the config file when both are set.
+  ``DAECORE_AUTO_UPDATE`` env: ``'1'``/``'true'``/``'yes'``/``'on'``
+    enables auto-update. Anything else disables it. The env override is
+    the operator's emergency lever — it wins over the config file when
+    both are set.
   ``[update].auto`` in ``daecore.toml``: boolean override.
 """
 from __future__ import annotations
@@ -52,7 +52,7 @@ Buys 24 hours for the PyPI release to receive obvious-bug reports
 before any opted-in daemon installs it."""
 
 
-_FALSE_TOKENS = frozenset({'0', 'false', 'no', 'off'})
+_TRUE_TOKENS = frozenset({'1', 'true', 'yes', 'on'})
 
 
 def auto_update_enabled(*, config: Any | None = None) -> bool:
@@ -61,7 +61,7 @@ def auto_update_enabled(*, config: Any | None = None) -> bool:
     Order of precedence (highest first):
       1. ``DAECORE_AUTO_UPDATE`` env var — explicit operator override.
       2. ``[update].auto`` from the loaded config object.
-      3. Default ``True`` for low-friction daemon operation.
+      3. Default ``False`` until the operator opts in.
 
     The config argument is `Any` because the loaded config is a
     structured object whose shape this module doesn't import (avoids
@@ -73,14 +73,25 @@ def auto_update_enabled(*, config: Any | None = None) -> bool:
     # so an operator can force-disable without editing daecore.toml.
     if 'DAECORE_AUTO_UPDATE' in os.environ:
         raw = os.environ['DAECORE_AUTO_UPDATE']
-        return raw.strip().lower() not in _FALSE_TOKENS
+        return raw.strip().lower() in _TRUE_TOKENS
     if config is not None:
         update_section = getattr(config, 'update', None)
         if update_section is not None:
             cfg_value = getattr(update_section, 'auto', None)
             if cfg_value is not None:
                 return bool(cfg_value)
-    return True
+    return False
+
+
+@dataclass
+class AutoUpdateCheckResult:
+    """Outcome of one scheduler-driven auto-update check."""
+
+    status: str  # disabled | current | refused | installed | noop | poll_failed | error
+    current_version: str
+    latest_version: str | None = None
+    detail: str = ''
+    install_outcome: InstallOutcome | None = None
 
 
 @dataclass
@@ -348,6 +359,122 @@ def install_side_by_side(
     )
 
 
+def run_auto_update_check(
+    *,
+    config: Any | None = None,
+    current_version: str | None = None,
+    urlopen: Callable[..., Any] | None = None,
+    install: Callable[..., InstallOutcome] | None = None,
+    now: float | None = None,
+) -> AutoUpdateCheckResult:
+    """Poll PyPI and install a side-by-side runtime when policy allows.
+
+    The scheduler calls this function. It is intentionally self-contained
+    and injection-friendly so tests never touch the network or spawn pip.
+    """
+    resolved_current = current_version or _current_package_version()
+    if not auto_update_enabled(config=config):
+        return AutoUpdateCheckResult(
+            status='disabled',
+            current_version=resolved_current,
+            detail='auto-update disabled',
+        )
+
+    poll = poll_pypi_latest(urlopen=urlopen, now=now)
+    if poll.error:
+        _emit_update_event(
+            'upgrade.poll_failed',
+            'warn',
+            current_version=resolved_current,
+            detail=poll.error,
+            action_hint='check network access; the daemon will retry on the next scheduler cycle',
+        )
+        return AutoUpdateCheckResult(
+            status='poll_failed',
+            current_version=resolved_current,
+            latest_version=poll.latest_version,
+            detail=poll.error,
+        )
+    latest = poll.latest_version
+    if latest is None:
+        return AutoUpdateCheckResult(
+            status='current',
+            current_version=resolved_current,
+            detail='no version returned by PyPI',
+        )
+    if parse_version_tuple(latest) <= parse_version_tuple(resolved_current):
+        return AutoUpdateCheckResult(
+            status='current',
+            current_version=resolved_current,
+            latest_version=latest,
+            detail='already current',
+        )
+
+    policy = evaluate_install_policy(
+        current_version=resolved_current,
+        target_version=latest,
+        release_age_sec=poll.release_age_sec,
+    )
+    if not policy.allowed:
+        _emit_update_event(
+            'upgrade.refused',
+            'info',
+            current_version=resolved_current,
+            target_version=latest,
+            detail=policy.reason or 'install policy refused target',
+        )
+        return AutoUpdateCheckResult(
+            status='refused',
+            current_version=resolved_current,
+            latest_version=latest,
+            detail=policy.reason or '',
+        )
+
+    install_fn = install or install_side_by_side
+    outcome = install_fn(target_version=latest)
+    if outcome.status == 'installed':
+        _emit_update_event(
+            'upgrade.pending_restart',
+            'info',
+            current_version=resolved_current,
+            target_version=latest,
+            target_dir=str(outcome.target_dir) if outcome.target_dir is not None else None,
+            action_hint='restart or reconnect the MCP client to attach through the new runtime',
+        )
+    elif outcome.status == 'error':
+        _emit_update_event(
+            'upgrade.install_failed',
+            'error',
+            current_version=resolved_current,
+            target_version=latest,
+            detail=outcome.detail,
+            action_hint='run daecore doctor --fix and retry daecore update --enable',
+        )
+    return AutoUpdateCheckResult(
+        status=outcome.status,
+        current_version=resolved_current,
+        latest_version=latest,
+        detail=outcome.detail,
+        install_outcome=outcome,
+    )
+
+
+def _current_package_version() -> str:
+    try:
+        from daecore._version import __version__
+        return __version__
+    except ImportError:
+        return '0.0.0'
+
+
+def _emit_update_event(kind: str, level: str, **fields) -> None:
+    try:
+        from daecore.observability.event_log import append_daemon_event
+        append_daemon_event(kind, level, **fields)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _emit_install_event(
     *,
     target_version: str,
@@ -457,6 +584,7 @@ def _safe_remove_tree(path: Path) -> None:
 
 __all__ = [
     'DEFAULT_POLL_INTERVAL_SEC',
+    'AutoUpdateCheckResult',
     'InstallOutcome',
     'InstallPolicyResult',
     'MINIMUM_RELEASE_AGE_SEC',
@@ -471,4 +599,5 @@ __all__ = [
     'parse_version_tuple',
     'poll_pypi_latest',
     'read_upgrade_history',
+    'run_auto_update_check',
 ]

@@ -527,7 +527,7 @@ def _print_plan_summary(plans: list[HostPlan]) -> None:
 def _print_apply_report(report, *, dry_run: bool) -> None:
     label = 'DRY-RUN' if dry_run else 'APPLY'
     print(f'\n{label} summary: written={report.written} '
-          f'noop={report.noop} failed={report.failed}')
+          f'sidecars={report.sidecars} noop={report.noop} failed={report.failed}')
     if report.failed:
         print('\nFailures:')
         for outcome in report.outcomes:

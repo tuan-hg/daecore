@@ -104,6 +104,29 @@ class DaemonConfig:
 
 
 @dataclass(frozen=True)
+class UpdateConfig:
+    """`[update]` table — daemon auto-update policy.
+
+    `auto = None` means unset in daecore.toml. The daemon then follows
+    the default opt-in policy: no network poll or install unless either
+    this value or `DAECORE_AUTO_UPDATE` is explicitly truthy.
+    """
+    auto: bool | None = None
+
+
+@dataclass(frozen=True)
+class McpConfig:
+    """`[mcp]` table — MCP server behavior."""
+    rate_limit_per_min: int = 60
+
+
+@dataclass(frozen=True)
+class SecurityConfig:
+    """`[security]` table — security-sensitive opt-ins."""
+    encrypt_at_rest: bool | None = None
+
+
+@dataclass(frozen=True)
 class InduceClassifierConfig:
     """`[induce.classifier]` table — LoRA span-classifier opt-in.
 
@@ -200,6 +223,9 @@ class Config:
     live_reindex: LiveReindexConfig = field(default_factory=LiveReindexConfig)
     induce: InduceConfig = field(default_factory=InduceConfig)
     daemon: DaemonConfig = field(default_factory=DaemonConfig)
+    update: UpdateConfig = field(default_factory=UpdateConfig)
+    mcp: McpConfig = field(default_factory=McpConfig)
+    security: SecurityConfig = field(default_factory=SecurityConfig)
     scope: ScopeConfig = field(default_factory=ScopeConfig)
     # Per ADR `2026-05-08-daecore-memory-write-policy.md` Decision 6 the
     # generated-memory store moves from `<repo_root>/.daecore/memory/` to a

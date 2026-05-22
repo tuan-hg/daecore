@@ -25,6 +25,7 @@ from daecore.doctor.checks import (  # noqa: E402,I001
     _check_setup_split_scope as _doctor_check_setup_split_scope,
 )
 from daecore.memory.schema import MEMORY_SCHEMA_VERSION  # noqa: E402
+from daecore.setup.merge import WholeFileSentinelEngine  # noqa: E402
 
 
 class _Cfg:
@@ -161,6 +162,33 @@ class SentinelOrphanTests:
             encoding='utf-8',
         )
         name, status, msg = _doctor_check_setup_sentinel_orphans(project)
+        assert status == 'OK'
+
+    def test_ok_when_hook_was_written_by_whole_file_setup_engine(self, fake_home, tmp_path):
+        project = tmp_path / 'project'
+        project.mkdir()
+        session_hook = (
+            fake_home / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js'
+        )
+        session_hook.parent.mkdir(parents=True)
+        template = (
+            '#!/usr/bin/env node\n'
+            '// daecore-setup-template: v{{daecore_version}} sha:{{template_hash}} '
+            'content_hash:{{installed_hash}}\n'
+            '// _daecore_owned: claude.hooks.session-start-banner@1\n'
+            "console.log('ok');\n"
+        )
+        plan = WholeFileSentinelEngine('.js').plan(
+            None,
+            template,
+            '0.1.0',
+            template_hash='1234abcd',
+        )
+        assert plan.payload is not None
+        session_hook.write_text(plan.payload, encoding='utf-8')
+
+        name, status, msg = _doctor_check_setup_sentinel_orphans(project)
+
         assert status == 'OK'
 
     def test_warn_when_hook_carries_ownership_without_marker(self, fake_home, tmp_path):

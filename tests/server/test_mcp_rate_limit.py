@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -23,6 +24,7 @@ from daecore.mcp.rate_limit import (  # noqa: E402
     DEFAULT_CALLS_PER_MINUTE,
     RateLimiter,
 )
+from daecore.server import rate_limit as server_rate_limit  # noqa: E402
 
 
 class CapEnforcementTests:
@@ -94,3 +96,31 @@ class OverCapRateTests:
         for i in range(100):
             limiter.check('client-a', 'recall_lessons', now=i * 0.01)
         assert limiter.over_cap_rate(now=1.0) < 0.05
+
+
+class ServerWrapperTests:
+    def test_wrapper_raises_structured_mcp_error_and_logs_event(self, monkeypatch, tmp_path):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        monkeypatch.setenv('DAECORE_MCP_RATE_LIMIT_PER_MIN', '1')
+        server_rate_limit._LIMITERS.clear()
+
+        server_rate_limit.check_mcp_rate_limit('recall_lessons', None)
+        with pytest.raises(server_rate_limit.McpError) as exc_info:
+            server_rate_limit.check_mcp_rate_limit('recall_lessons', None)
+
+        err = exc_info.value.error
+        assert err.code == server_rate_limit.RATE_LIMIT_ERROR_CODE
+        assert err.data['tool'] == 'recall_lessons'
+        assert err.data['retry_after_ms'] > 0
+        events = (tmp_path / 'mcp_events.jsonl').read_text(encoding='utf-8')
+        assert 'rate_limited' in events
+
+    def test_wrapper_uses_config_limit_when_env_absent(self, monkeypatch):
+        monkeypatch.delenv('DAECORE_MCP_RATE_LIMIT_PER_MIN', raising=False)
+        server_rate_limit._LIMITERS.clear()
+        cfg = SimpleNamespace(mcp=SimpleNamespace(rate_limit_per_min=2))
+
+        server_rate_limit.check_mcp_rate_limit('prepare_brief', None, config=cfg)
+        server_rate_limit.check_mcp_rate_limit('prepare_brief', None, config=cfg)
+        with pytest.raises(server_rate_limit.McpError):
+            server_rate_limit.check_mcp_rate_limit('prepare_brief', None, config=cfg)

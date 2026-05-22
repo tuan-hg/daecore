@@ -209,8 +209,15 @@ def _remediate_warm_reranker(ctx: RemediationContext) -> RemediationOutcome:
             detail='dry-run: would run `daecore warm` to refresh reranker bundle',
         )
     try:
+        from daecore.doctor.checks import _check_reranker_cache
         from daecore.inference.warm import warm_models
         warm_models(ctx.config)
+        _name, status, message = _check_reranker_cache(ctx.config)
+        if status != 'OK':
+            return RemediationOutcome(
+                status='error',
+                detail=f'warm completed but reranker check is still {status}: {message}',
+            )
         return RemediationOutcome(status='fixed', detail='reranker bundle refreshed')
     except ImportError:
         return RemediationOutcome(

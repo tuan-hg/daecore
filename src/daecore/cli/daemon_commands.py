@@ -327,6 +327,13 @@ def cmd_serve(args):
             last_seen_path = _default_last_seen_path()
             last_seen_path.parent.mkdir(parents=True, exist_ok=True)
             _start_heartbeat(last_seen_path)
+            try:
+                _start_scheduler(config=_load_config(args))
+            except Exception as exc:  # noqa: BLE001 — background tasks must not block serve
+                print(
+                    f"daecore daemon: scheduler startup skipped ({exc})",
+                    file=sys.stderr,
+                )
 
             # Pidfile is written inside a startup thread that polls until the port is
             # actually bound. This ensures the launcher never reads a pidfile pointing
@@ -550,6 +557,51 @@ def _start_heartbeat(last_seen_path: Path, cadence_sec: int = 60, stop_event=Non
 
     t = _threading.Thread(target=_beat, name='daecore-heartbeat', daemon=True)
     t.start()
+
+
+def _start_scheduler(
+    *,
+    config=None,
+    stop_event=None,
+    wake_sec: float = 300.0,
+):
+    """Start daemon background task scheduling when auto-update is enabled."""
+    import threading as _threading
+    import time as _time
+
+    from daecore.daemon.auto_update import (
+        DEFAULT_POLL_INTERVAL_SEC,
+        auto_update_enabled,
+        run_auto_update_check,
+    )
+    from daecore.daemon.scheduler import Scheduler, default_state_path
+
+    if config is None:
+        config = _load_config(None)
+    if not auto_update_enabled(config=config):
+        return None
+
+    scheduler = Scheduler(default_state_path())
+    scheduler.register(
+        'auto_update_poll',
+        DEFAULT_POLL_INTERVAL_SEC,
+        lambda: run_auto_update_check(config=config),
+    )
+    scheduler.replay_overdue()
+
+    def _loop():
+        cadence = max(1.0, min(float(wake_sec), float(DEFAULT_POLL_INTERVAL_SEC)))
+        while True:
+            if stop_event is not None and stop_event.is_set():
+                return
+            _time.sleep(cadence)
+            if stop_event is not None and stop_event.is_set():
+                return
+            scheduler.replay_overdue()
+
+    t = _threading.Thread(target=_loop, name='daecore-scheduler', daemon=True)
+    t.start()
+    return scheduler
 
 
 def _daecore_version():

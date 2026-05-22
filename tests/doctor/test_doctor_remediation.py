@@ -247,6 +247,10 @@ class WarmRerankerRemediationTests:
             calls.append(received_config)
 
         monkeypatch.setattr(warm, 'warm_models', fake_warm_models)
+        monkeypatch.setattr(
+            'daecore.doctor.checks._check_reranker_cache',
+            lambda _config: ('reranker', 'OK', 'cached'),
+        )
 
         outcome = _remediate_warm_reranker(
             RemediationContext(project_root=tmp_path, config=config),
@@ -255,6 +259,22 @@ class WarmRerankerRemediationTests:
         assert outcome.status == 'fixed'
         assert outcome.detail == 'reranker bundle refreshed'
         assert calls == [config]
+
+    def test_warm_reranker_reports_post_warm_cache_miss(self, monkeypatch, tmp_path):
+        from daecore.inference import warm
+
+        monkeypatch.setattr(warm, 'warm_models', lambda _config: None)
+        monkeypatch.setattr(
+            'daecore.doctor.checks._check_reranker_cache',
+            lambda _config: ('reranker', 'WARN', 'cache miss'),
+        )
+
+        outcome = _remediate_warm_reranker(
+            RemediationContext(project_root=tmp_path, config=object()),
+        )
+
+        assert outcome.status == 'error'
+        assert 'still WARN' in outcome.detail
 
     def test_warm_reranker_reports_warm_failure(self, monkeypatch, tmp_path):
         from daecore.inference import warm

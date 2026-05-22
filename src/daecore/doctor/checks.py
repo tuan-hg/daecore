@@ -25,6 +25,7 @@ explicit test-only hook, not a public API.
 from __future__ import annotations
 
 import json
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -97,7 +98,6 @@ def _check_embedder_cache(config) -> tuple[str, str, str]:
     name = config.embedder_model
     # `daecore/...` is a local LoRA bundle — check the ONNX dir env or default.
     if name.startswith('daecore/'):
-        import os as _os
         bundle_dir = envconf.get('DAECORE_LORA_ONNX_DIR')
         if not bundle_dir:
             try:
@@ -109,51 +109,56 @@ def _check_embedder_cache(config) -> tuple[str, str, str]:
         if not bundle_path.exists():
             return ('embedder', 'FAIL', f'{name} bundle missing at {bundle_path}')
         return ('embedder', 'OK', f'{name} bundle at {bundle_path}')
-    # Hugging Face / fastembed model — heuristic on the HF cache.
-    import os as _os
-    hf_home = _os.environ.get('HF_HOME') or _os.environ.get('HUGGINGFACE_HUB_CACHE')
-    if hf_home:
-        cache_path = Path(hf_home).expanduser()
-    else:
-        cache_path = Path.home() / '.cache' / 'huggingface'
-    # fastembed and sentence-transformers normalize the slashes differently;
-    # accept either dir shape as a hit.
-    name_norm = name.replace('/', _os.sep)
-    candidates = [
-        cache_path / 'hub' / f'models--{name.replace("/", "--")}',
-        cache_path / 'fastembed_cache' / name_norm,
-        cache_path / name_norm,
-    ]
+    # Hugging Face / fastembed model — heuristic across both cache roots.
+    candidates = _model_cache_candidates(name)
     for c in candidates:
         if c.exists():
             return ('embedder', 'OK', f'{name} cached at {c}')
     return (
         'embedder', 'WARN',
-        f'{name} not found in {cache_path} — run `daecore setup` to pre-download',
+        f'{name} not found in local model caches — run `daecore setup` to pre-download',
     )
 
 
 def _check_reranker_cache(config) -> tuple[str, str, str]:
     name = config.reranker_model
     if name.startswith('daecore/'):
-        import os as _os
         bundle_dir = envconf.get('DAECORE_LORA_RERANKER_DIR')
         if not bundle_dir:
             return ('reranker', 'WARN', f'{name} (set DAECORE_LORA_RERANKER_DIR)')
         if not Path(bundle_dir).exists():
             return ('reranker', 'FAIL', f'{name} bundle missing at {bundle_dir}')
         return ('reranker', 'OK', f'{name} at {bundle_dir}')
-    # Same heuristic as embedder.
-    import os as _os
-    hf_home = _os.environ.get('HF_HOME') or _os.environ.get('HUGGINGFACE_HUB_CACHE')
-    cache_path = Path(hf_home).expanduser() if hf_home else Path.home() / '.cache' / 'huggingface'
-    candidate = cache_path / 'hub' / f'models--{name.replace("/", "--")}'
-    if candidate.exists():
-        return ('reranker', 'OK', f'{name} cached')
+    for candidate in _model_cache_candidates(name):
+        if candidate.exists():
+            return ('reranker', 'OK', f'{name} cached at {candidate}')
     return (
         'reranker', 'WARN',
-        f'{name} not found in HF cache — run `daecore setup`',
+        f'{name} not found in local model caches — run `daecore setup`',
     )
+
+
+def _model_cache_candidates(name: str) -> list[Path]:
+    import os as _os
+    name_dash = name.replace('/', '--')
+    name_path = name.replace('/', _os.sep)
+    hf_home = _os.environ.get('HF_HOME') or _os.environ.get('HUGGINGFACE_HUB_CACHE')
+    hf_cache = Path(hf_home).expanduser() if hf_home else Path.home() / '.cache' / 'huggingface'
+    fastembed_env = _os.environ.get('FASTEMBED_CACHE_PATH')
+    fastembed_cache = (
+        Path(fastembed_env).expanduser()
+        if fastembed_env
+        else Path(tempfile.gettempdir()) / 'fastembed_cache'
+    )
+    leaf = name.rsplit('/', 1)[-1]
+    return [
+        hf_cache / 'hub' / f'models--{name_dash}',
+        hf_cache / 'fastembed_cache' / name_path,
+        hf_cache / name_path,
+        fastembed_cache / f'models--{name_dash}',
+        fastembed_cache / name_path,
+        fastembed_cache / f'fast-{leaf}',
+    ]
 
 
 def _check_index(config) -> tuple[str, str, str]:
@@ -892,6 +897,57 @@ def _check_read_audit_rate(n_lines: int = 1000) -> tuple[str, str, str]:
     return ('read-audit-rate', 'OK', f'max read_audit rate: {max_per_min}/min')
 
 
+def _check_mcp_rate_limit_anomaly(n_lines: int = 1000) -> tuple[str, str, str]:
+    """Warn when over-cap MCP events exceed 5% of recent audited calls."""
+    try:
+        from daecore.observability.event_log import _MCP_EVENTS, _daecore_home
+    except ImportError:
+        return ('mcp-rate-limit', 'SKIP', 'observability module not available')
+
+    path = _daecore_home() / _MCP_EVENTS
+    if not path.exists():
+        return ('mcp-rate-limit', 'OK', 'no mcp_events.jsonl')
+
+    try:
+        lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError as exc:
+        return ('mcp-rate-limit', 'SKIP', f'could not read mcp_events.jsonl: {exc}')
+
+    total = 0
+    rate_limited = 0
+    for line in lines[-n_lines:]:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        kind = obj.get('kind')
+        if kind not in {'read_audit', 'rate_limited'}:
+            continue
+        total += 1
+        if kind == 'rate_limited':
+            rate_limited += 1
+
+    if total == 0:
+        return ('mcp-rate-limit', 'OK', 'no MCP read/rate-limit events in tail window')
+    ratio = rate_limited / total
+    if ratio > 0.05:
+        return (
+            'mcp-rate-limit',
+            'WARN',
+            f'mcp_rate_limit_rate_anomaly: {rate_limited}/{total} recent MCP '
+            f'events were rate_limited ({ratio:.1%}; threshold=5%). '
+            'Possible agent retry loop.',
+        )
+    return (
+        'mcp-rate-limit',
+        'OK',
+        f'rate_limited events: {rate_limited}/{total} ({ratio:.1%})',
+    )
+
+
 def _check_unknown_env_vars() -> tuple[str, str, str]:
     """Warn on ``DAECORE_*`` env vars not in the envconf registry.
 
@@ -1505,6 +1561,7 @@ CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
     ('scope-default', _check_scope_default, ARG_CONFIG),
     ('scanner-flagged', _check_scanner_flagged, ARG_NONE),
     ('env-vars', _check_unknown_env_vars, ARG_NONE),
+    ('mcp-rate-limit', _check_mcp_rate_limit_anomaly, ARG_NONE),
     ('read-audit-rate', _check_read_audit_rate, ARG_NONE),
 )
 

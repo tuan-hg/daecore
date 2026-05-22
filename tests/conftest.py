@@ -2,13 +2,11 @@
 
 ## sys.path bootstrap
 
-The suite must exercise `src/daecore`, not an already-installed wheel in
-the developer venv. The pipx-editable workflow (canonical on this machine)
-points the venv's daecore at this src/ tree directly, but a non-editable
-install (CI fresh-clone + `pip install .`) would silently test the installed
-package instead of the working tree. Prepending src/ to sys.path forces the
-working tree to win regardless of install mode. The bootstrap is harmless
-when the package is already editable-installed -- sys.path order doesn't
+The suite must exercise `src/daecore`, not the non-editable runtime snapshot
+installed in the developer venv for MCP host use. Prepending src/ to sys.path
+forces the working tree to win in tests while keeping normal daemon/consumer
+commands decoupled from live source edits. The bootstrap is harmless when a
+developer deliberately uses an editable install -- sys.path order doesn't
 change what the editable .pth file points at.
 
 After bootstrap, assert daecore.__file__ resolves under this repo's src/
@@ -47,8 +45,7 @@ if not str(_daecore_file).startswith(str(_expected_prefix)):
     raise RuntimeError(
         f"conftest.py bootstrap failed: daecore resolved to {_daecore_file}, "
         f"not under {_expected_prefix}. Tests would exercise an installed "
-        f"package instead of the working tree. Check sys.path or reinstall "
-        f"with `pip install -e .` from the repo root."
+        f"package instead of the working tree. Check sys.path bootstrap."
     )
 del _daecore_bootstrap_probe
 

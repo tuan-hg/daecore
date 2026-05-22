@@ -53,6 +53,7 @@ def _make_recall_tool(source, all_sources):
         import daecore.server as _s
         from daecore.observability import query_log
 
+        _s._check_mcp_rate_limit(tool_name, ctx)
         t0 = time.perf_counter()
         try:
             query = _s._clamp_query(query)

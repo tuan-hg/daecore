@@ -254,15 +254,25 @@ def _paths_match(left: str | Path, right: str | Path) -> bool:
 
 
 def _same_python_environment(executable: str) -> bool:
-    """Return true when a daemon Python belongs to this launcher environment."""
+    """Return true when a daemon Python belongs to the expected runtime.
+
+    When auto-update flips ``runtime/current`` to a side-by-side venv, that
+    runtime becomes the expected daemon owner. Falling back to the launcher's
+    own interpreter in that state would keep an old daemon trusted forever.
+    """
     daemon_python = Path(executable)
-    launcher_python = Path(sys.executable)
-    if _paths_match(daemon_python, launcher_python):
+    expected_runtime_python = _current_target_python()
+    expected_python = (
+        Path(expected_runtime_python)
+        if expected_runtime_python is not None
+        else Path(sys.executable)
+    )
+    if _paths_match(daemon_python, expected_python):
         return True
     if os.name == "nt":
         python_bins = {"python.exe", "pythonw.exe"}
-        if daemon_python.name.lower() in python_bins and launcher_python.name.lower() in python_bins:
-            return _paths_match(daemon_python.parent, launcher_python.parent)
+        if daemon_python.name.lower() in python_bins and expected_python.name.lower() in python_bins:
+            return _paths_match(daemon_python.parent, expected_python.parent)
     return False
 
 

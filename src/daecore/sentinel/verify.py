@@ -18,6 +18,13 @@ def _marker_line_re(comment_prefix: str) -> re.Pattern[str]:
     )
 
 
+def _marker_strip_re(comment_prefix: str) -> re.Pattern[str]:
+    escaped = re.escape(comment_prefix)
+    return re.compile(
+        rf'\n?[ \t]*{escaped}[ \t]*daecore-setup-template:[^\n]*\n?',
+    )
+
+
 def _canonical_body(text: str, *, comment_prefix: str) -> str:
     """Return content used for installed-hash comparison.
 
@@ -25,7 +32,7 @@ def _canonical_body(text: str, *, comment_prefix: str) -> str:
     marker line but keep the ownership line, because current shipped
     whole-file templates include ownership in the body hash.
     """
-    return _marker_line_re(comment_prefix).sub('', text).strip('\n')
+    return _marker_strip_re(comment_prefix).sub('\n', text).strip('\n')
 
 
 def _scan_marker(text: str, *, comment_prefix: str) -> tuple[VersionMarker | None, bool]:
