@@ -136,10 +136,9 @@ ui = [
 # GPU acceleration for cold-rebuild path. Install at most ONE — the CPU
 # (`onnxruntime`, pulled transitively by fastembed) and GPU runtimes
 # all install into the `onnxruntime/` namespace and the LAST-installed
-# wins. For GPU, the recommended install order is:
-#   pip install daecore
-#   pip uninstall onnxruntime
-#   pip install daecore[gpu-directml]   # or [gpu-cuda]
+# wins. `daecore doctor --fix --yes` keeps the CPU distribution metadata
+# installed for fastembed, then force-reinstalls the accelerated runtime
+# with --no-deps so the GPU namespace wins without breaking `pip check`.
 gpu-directml = ["onnxruntime-directml>=1.20.0"]
 gpu-cuda = ["onnxruntime-gpu>=1.20.0"]
 # Dev / test extras.

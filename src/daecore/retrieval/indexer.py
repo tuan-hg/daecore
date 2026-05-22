@@ -46,6 +46,7 @@ def _emit_embed_init(stage: str, dt_ms: float | None = None) -> None:
 # Tunable for memory pressure. fastembed default is 256 — far too large for
 # bge-large on 8-16GB Windows boxes. 32 fits comfortably in <2GB peak.
 EMBED_BATCH_SIZE = int(envconf.get('DAECORE_EMBED_BATCH_SIZE'))
+LAST_INDEX_DURATION_MS_META = 'last_index_duration_ms'
 
 
 def _index_is_stale(config: Config) -> bool:
@@ -876,6 +877,7 @@ def build_index(config: Config) -> dict:
       - Warm rebuild: chunks whose id already produced an embedding under
         the same EMBED_MODEL/EMBED_DIM are reused verbatim.
     """
+    started = time.perf_counter()
     db_path = str(config.index_path)
     try:
         raw = _collect_chunks(config)
@@ -925,6 +927,10 @@ def build_index(config: Config) -> dict:
             _restore_index_snapshot(db_path, backup_path)
         raise
 
+    duration_ms = (time.perf_counter() - started) * 1000
+    result[LAST_INDEX_DURATION_MS_META] = duration_ms
+    _record_last_index_duration(db_path, duration_ms)
+
     # Success: discard the snapshot. (The earlier try/except/else shape
     # never reached `else` because the return in `try` short-circuits it.)
     if backup_path is not None:
@@ -953,12 +959,34 @@ def build_index_into(config: Config, dest_path: str) -> dict:
     whether to fall back. Out-of-place builds have separate semantics and
     the user should not be silently warmed with an unscanned bundle.
     """
+    started = time.perf_counter()
     raw = _collect_chunks(config)
     raw = _enrich_chunks_after_parse(config, raw, full_corpus=True)
-    return _build_index_core(
+    result = _build_index_core(
         config, raw, dest_path,
         cache_source_path=str(config.index_path),
     )
+    duration_ms = (time.perf_counter() - started) * 1000
+    result[LAST_INDEX_DURATION_MS_META] = duration_ms
+    _record_last_index_duration(dest_path, duration_ms)
+    return result
+
+
+def _record_last_index_duration(db_path: str, duration_ms: float) -> None:
+    """Persist the last successful full-index duration as index metadata."""
+
+    try:
+        conn = storage.open_db(db_path)
+        try:
+            storage.set_meta(conn, LAST_INDEX_DURATION_MS_META, f'{duration_ms:.3f}')
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"  WARNING: could not record last index duration: {exc}",
+            file=sys.stderr,
+        )
 
 
 def _existing_index_is_populated(db_path: str) -> bool:

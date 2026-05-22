@@ -368,6 +368,11 @@ _REGISTRY: dict[str, EnvVar] = {
         'Per-client per-tool MCP call cap over a rolling minute',
         OwnerCategory.SERVER,
     ),
+    'DAECORE_MCP_TOOL_TIMEOUT_SEC': EnvVar(
+        'DAECORE_MCP_TOOL_TIMEOUT_SEC', float, 25.0,
+        'Native per-tool MCP execution timeout in seconds; 0 disables',
+        OwnerCategory.SERVER,
+    ),
 
     # === Daemon ===
     'DAECORE_DAEMON_MODE': EnvVar(

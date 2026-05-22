@@ -281,6 +281,8 @@ class CliTests:
         assert mcp_doc['mcpServers']['daecore']['args'] == ['-m', 'daecore.scripts.mcp_launcher']
         assert mcp_doc['mcpServers']['daecore']['env']['DAECORE_CONFIG'].endswith('daecore.toml')
         assert mcp_doc['mcpServers']['daecore']['env']['DAECORE_DAEMON_PORT'] == '7424'
+        assert 'DAECORE_EMBED_MODEL' not in mcp_doc['mcpServers']['daecore']['env']
+        assert 'DAECORE_RERANKER' not in mcp_doc['mcpServers']['daecore']['env']
         assert mcp_doc['mcpServers']['daecore']['_daecore_owned'] == 'claude.mcp.daecore@1'
 
     def test_user_scope_setup_refuses_foreign_hook_sentinel(self, scaffolded, capsys):

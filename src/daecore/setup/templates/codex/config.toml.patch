@@ -18,10 +18,6 @@ tool_timeout_sec = 30
 [mcp_servers.daecore.env]
 DAECORE_CONFIG = '{{config_path}}'
 DAECORE_DAEMON_PORT = '{{daemon_port}}'
-DAECORE_EMBED_MODEL = '{{embed_model}}'
-DAECORE_LORA_ONNX_DIR = '{{lora_onnx_dir}}'
-DAECORE_RERANKER = '{{reranker_model}}'
-DAECORE_LORA_RERANKER_DIR = '{{lora_reranker_dir}}'
 
 # Daecore tools default to interactive approval. Adopters who trust the
 # Daecore tool surface can flip these to "auto" — recall_* tools are

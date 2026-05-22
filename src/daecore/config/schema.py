@@ -118,6 +118,7 @@ class UpdateConfig:
 class McpConfig:
     """`[mcp]` table — MCP server behavior."""
     rate_limit_per_min: int = 60
+    tool_timeout_sec: float = 25.0
 
 
 @dataclass(frozen=True)

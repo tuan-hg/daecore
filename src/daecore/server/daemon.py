@@ -25,6 +25,7 @@ import time
 from pathlib import Path
 
 from daecore import envconf
+from daecore.daemon.identity import runtime_fingerprint
 
 # ---------------------------------------------------------------------------
 # Internal helpers — access server-owned state at call time via sys.modules
@@ -397,6 +398,7 @@ def _build_health_snapshot() -> dict:
 
     return {
         'version': _daecore_version_inline(),
+        'runtime_fingerprint': runtime_fingerprint(),
         'started_at': started_wall,
         'uptime_sec': uptime,
         'in_flight': in_flight,

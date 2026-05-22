@@ -246,6 +246,79 @@ class BuildIndexAtomicityTests(unittest.TestCase):
             # No leftover .bak from a non-existent prior index.
             self.assertFalse((db.parent / (db.name + '.bak')).exists())
 
+    def test_build_index_records_last_index_duration_metadata(self):
+        """Successful full builds persist their wall-clock duration for health."""
+        from unittest.mock import patch
+
+        from daecore import storage
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            db = tmp_path / 'index.db'
+            cfg = self._build_minimal_config(tmp_path, db)
+
+            def fake_core_succeeds(_config, _raw, db_path_str):
+                conn = storage.open_db(db_path_str)
+                try:
+                    storage.init_schema(conn, embed_dim=3)
+                    conn.commit()
+                finally:
+                    conn.close()
+                return {'chunk_count': 0}
+
+            with (
+                patch.object(indexer, '_collect_chunks', return_value=[]),
+                patch.object(indexer, '_enrich_chunks_after_parse', side_effect=lambda _c, raw, **_kw: raw),
+                patch.object(indexer, '_build_index_core', side_effect=fake_core_succeeds),
+            ):
+                result = indexer.build_index(cfg)
+
+            self.assertIn(indexer.LAST_INDEX_DURATION_MS_META, result)
+            self.assertGreaterEqual(result[indexer.LAST_INDEX_DURATION_MS_META], 0.0)
+            conn = storage.open_db(str(db))
+            try:
+                stored = storage.get_meta(conn, indexer.LAST_INDEX_DURATION_MS_META)
+            finally:
+                conn.close()
+            self.assertIsNotNone(stored)
+            self.assertGreaterEqual(float(stored), 0.0)
+
+    def test_build_index_into_records_last_index_duration_metadata(self):
+        """Out-of-place builds carry duration into the DB that will be swapped in."""
+        from unittest.mock import patch
+
+        from daecore import storage
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            live_db = tmp_path / 'live.db'
+            dest_db = tmp_path / 'next.db'
+            cfg = self._build_minimal_config(tmp_path, live_db)
+
+            def fake_core_succeeds(_config, _raw, db_path_str, cache_source_path=None):
+                conn = storage.open_db(db_path_str)
+                try:
+                    storage.init_schema(conn, embed_dim=3)
+                    conn.commit()
+                finally:
+                    conn.close()
+                return {'chunk_count': 0}
+
+            with (
+                patch.object(indexer, '_collect_chunks', return_value=[]),
+                patch.object(indexer, '_enrich_chunks_after_parse', side_effect=lambda _c, raw, **_kw: raw),
+                patch.object(indexer, '_build_index_core', side_effect=fake_core_succeeds),
+            ):
+                result = indexer.build_index_into(cfg, str(dest_db))
+
+            self.assertIn(indexer.LAST_INDEX_DURATION_MS_META, result)
+            conn = storage.open_db(str(dest_db))
+            try:
+                stored = storage.get_meta(conn, indexer.LAST_INDEX_DURATION_MS_META)
+            finally:
+                conn.close()
+            self.assertIsNotNone(stored)
+
 
 class EmptyRebuildGuardTests(unittest.TestCase):
     """`build_index` refuses to wipe a non-empty index with a zero-chunk

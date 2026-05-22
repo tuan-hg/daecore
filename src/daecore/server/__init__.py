@@ -21,7 +21,12 @@ from daecore.memory.schema import MemoryState
 from daecore.memory.store import MemoryStore
 from daecore.observability import profile_io as _profile_io
 from daecore.observability import query_log
-from daecore.retrieval.indexer import _index_is_stale, make_embedder, query_path_providers
+from daecore.retrieval.indexer import (
+    LAST_INDEX_DURATION_MS_META,
+    _index_is_stale,
+    make_embedder,
+    query_path_providers,
+)
 from daecore.retrieval.reconstitution import (
     reconstitute_errors_entries as _reconstitute_errors_entries,
 )
@@ -387,6 +392,7 @@ def resource_index_stats() -> str:
         'embedder_dim': None,
         'schema': None,
         'indexed_at': None,
+        'last_index_duration_ms': None,
         'source_counts': {},
         'error': None,
     }
@@ -400,6 +406,9 @@ def resource_index_stats() -> str:
             payload['embedder_dim'] = storage.get_meta(conn, 'embedder_dim')
             payload['schema'] = storage.get_meta(conn, 'schema_version')
             payload['indexed_at'] = storage.get_meta(conn, 'indexed_at')
+            payload['last_index_duration_ms'] = storage.get_meta(
+                conn, LAST_INDEX_DURATION_MS_META,
+            )
             rows = conn.execute(
                 "SELECT source, COUNT(*) AS n FROM chunks GROUP BY source ORDER BY source"
             ).fetchall()

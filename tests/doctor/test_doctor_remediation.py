@@ -24,6 +24,7 @@ from daecore.doctor.remediation import (  # noqa: E402
     RemediationContext,
     RemediationEntry,
     SafetyTier,
+    _remediate_gpu_runtime,
     _remediate_setup_drift,
     _remediate_setup_sentinel_orphans,
     _remediate_warm_reranker,
@@ -69,6 +70,7 @@ class RegistryShapeTests:
         assert classify('setup-ledger-writer').tier == SafetyTier.AUTO
         assert classify('setup-schema-version').tier == SafetyTier.AUTO
         assert classify('reranker').tier == SafetyTier.PROMPT
+        assert classify('gpu').tier == SafetyTier.PROMPT
         assert classify('live-reindex').tier == SafetyTier.UNFIXABLE
         assert classify('event-log-errors').tier == SafetyTier.UNFIXABLE
         # MCP-wiring checks
@@ -290,6 +292,87 @@ class WarmRerankerRemediationTests:
 
         assert outcome.status == 'error'
         assert outcome.detail == 'warm failed: cache unavailable'
+
+
+class GpuRuntimeRemediationTests:
+    def test_gpu_runtime_dry_run_reports_package_switch(self, monkeypatch, tmp_path):
+        from daecore.inference.accelerator import AcceleratorStatus
+
+        monkeypatch.setattr(
+            'daecore.doctor.remediation.detect_accelerator_status',
+            lambda: AcceleratorStatus(
+                providers=('CPUExecutionProvider',),
+                gpu_hardware_detected=True,
+                gpu_hardware_detail='NVIDIA GeForce RTX 3060 Ti',
+                platform='win32',
+            ),
+        )
+
+        outcome = _remediate_gpu_runtime(
+            RemediationContext(project_root=tmp_path, dry_run=True, yes=True),
+        )
+
+        assert outcome.status == 'fixed'
+        assert 'dry-run' in outcome.detail
+        assert 'onnxruntime-directml' in outcome.detail
+        assert 'DAECORE_USE_GPU=dml' in outcome.detail
+
+    def test_gpu_runtime_noops_when_provider_already_available(self, monkeypatch, tmp_path):
+        from daecore.inference.accelerator import AcceleratorStatus
+
+        monkeypatch.setattr(
+            'daecore.doctor.remediation.detect_accelerator_status',
+            lambda: AcceleratorStatus(
+                providers=('DmlExecutionProvider', 'CPUExecutionProvider'),
+                gpu_hardware_detected=True,
+                gpu_hardware_detail='NVIDIA GeForce RTX 3060 Ti',
+                platform='win32',
+            ),
+        )
+
+        outcome = _remediate_gpu_runtime(RemediationContext(project_root=tmp_path))
+
+        assert outcome.status == 'noop'
+        assert 'already available' in outcome.detail
+
+    def test_gpu_runtime_runs_uninstall_then_install(self, monkeypatch, tmp_path):
+        from daecore.inference.accelerator import AcceleratorStatus
+
+        calls: list[list[str]] = []
+
+        monkeypatch.setattr(
+            'daecore.doctor.remediation.detect_accelerator_status',
+            lambda: AcceleratorStatus(
+                providers=('CPUExecutionProvider',),
+                gpu_hardware_detected=True,
+                gpu_hardware_detail='NVIDIA GeForce RTX 3060 Ti',
+                platform='win32',
+            ),
+        )
+
+        def fake_run(cmd, **_kwargs):
+            calls.append(cmd)
+
+            class Result:
+                returncode = 0
+                stdout = ''
+                stderr = ''
+
+            return Result()
+
+        monkeypatch.setattr('daecore.doctor.remediation.subprocess.run', fake_run)
+
+        outcome = _remediate_gpu_runtime(
+            RemediationContext(project_root=tmp_path, yes=True),
+        )
+
+        assert outcome.status == 'fixed'
+        assert calls[0][-2:] == [
+            'onnxruntime-directml',
+            'onnxruntime-gpu',
+        ]
+        assert calls[1][-1] == 'onnxruntime'
+        assert calls[2][-3:] == ['--force-reinstall', '--no-deps', 'onnxruntime-directml']
 
 
 class SafetyTierEnumTests:

@@ -379,6 +379,166 @@ class OrchestratorTests:
         )
 
 
+class AcceleratorPreflightTests:
+    """`daecore install` refuses or repairs CPU-only refresh on GPU hosts."""
+
+    def _opts(self, project: Path, *, yes: bool) -> object:
+        from daecore.setup import install
+
+        return install.InstallOptions(
+            skip=frozenset(),
+            yes=yes,
+            upgrade=False,
+            project_root=project,
+            config_path=None,
+            host=('all',),
+            scope=None,
+            allow_editable_runtime=False,
+        )
+
+    def _patch_cpu_only_gpu(self, monkeypatch) -> object:
+        from daecore.inference import accelerator
+
+        plan = object()
+        monkeypatch.setattr(accelerator, 'detect_accelerator_status', lambda: object())
+        monkeypatch.setattr(accelerator, 'accelerator_notice', lambda _status: 'cpu-only gpu')
+        monkeypatch.setattr(accelerator, 'choose_runtime_install', lambda _status: plan)
+        monkeypatch.setattr(
+            accelerator,
+            'format_runtime_install_hint',
+            lambda _plan, *, python_executable=None: 'install gpu runtime',
+        )
+        return plan
+
+    def test_preflight_requires_yes_before_cpu_only_refresh(
+        self, tmp_path, monkeypatch, capsys,
+    ):
+        from daecore.doctor import remediation
+        from daecore.setup import install
+
+        (tmp_path / 'daecore.toml').write_text('[sources]\n', encoding='utf-8')
+        self._patch_cpu_only_gpu(monkeypatch)
+        monkeypatch.setattr(
+            remediation,
+            '_remediate_gpu_runtime',
+            lambda _ctx: pytest.fail('must not mutate runtime without --yes'),
+        )
+
+        rc = install._run_accelerator_preflight(self._opts(tmp_path, yes=False))
+
+        captured = capsys.readouterr()
+        assert rc == 1
+        assert 'cpu-only gpu' in captured.out
+        assert 'Refusing CPU-only refresh' in captured.err
+
+    def test_preflight_prompts_on_tty_before_cpu_only_refresh(
+        self, tmp_path, monkeypatch, capsys,
+    ):
+        from daecore.doctor import remediation
+        from daecore.setup import install
+
+        (tmp_path / 'daecore.toml').write_text('[sources]\n', encoding='utf-8')
+        self._patch_cpu_only_gpu(monkeypatch)
+        contexts = []
+
+        class FakeStdin:
+            def isatty(self):
+                return True
+
+        def fake_remediate(ctx):
+            contexts.append(ctx)
+            return remediation.RemediationOutcome(
+                status='fixed',
+                detail='installed onnxruntime-directml',
+            )
+
+        monkeypatch.setattr(sys, 'stdin', FakeStdin())
+        monkeypatch.setattr('builtins.input', lambda _prompt: 'yes')
+        monkeypatch.setattr(remediation, '_remediate_gpu_runtime', fake_remediate)
+        monkeypatch.setattr(install, '_rerun_install_after_accelerator_fix', lambda _opts: 0)
+
+        rc = install._run_accelerator_preflight(self._opts(tmp_path, yes=False))
+
+        assert rc == 0
+        assert contexts and contexts[0].yes is True
+        assert 'restarting install before refresh' in capsys.readouterr().out
+
+    def test_preflight_yes_remediates_then_restarts_install(
+        self, tmp_path, monkeypatch, capsys,
+    ):
+        from daecore.doctor import remediation
+        from daecore.setup import install
+
+        (tmp_path / 'daecore.toml').write_text('[sources]\n', encoding='utf-8')
+        self._patch_cpu_only_gpu(monkeypatch)
+        contexts = []
+
+        def fake_remediate(ctx):
+            contexts.append(ctx)
+            return remediation.RemediationOutcome(
+                status='fixed',
+                detail='installed onnxruntime-directml',
+            )
+
+        monkeypatch.setattr(remediation, '_remediate_gpu_runtime', fake_remediate)
+        monkeypatch.setattr(install, '_rerun_install_after_accelerator_fix', lambda _opts: 17)
+
+        rc = install._run_accelerator_preflight(self._opts(tmp_path, yes=True))
+
+        out = capsys.readouterr().out
+        assert rc == 17
+        assert contexts and contexts[0].yes is True
+        assert 'installed onnxruntime-directml' in out
+        assert 'restarting install before refresh' in out
+
+    def test_preflight_refuses_loop_when_restart_still_cpu_only(
+        self, tmp_path, monkeypatch, capsys,
+    ):
+        from daecore.doctor import remediation
+        from daecore.setup import install
+
+        (tmp_path / 'daecore.toml').write_text('[sources]\n', encoding='utf-8')
+        self._patch_cpu_only_gpu(monkeypatch)
+        monkeypatch.setenv(install._ACCELERATOR_PREFLIGHT_ENV, '1')
+        monkeypatch.setattr(
+            remediation,
+            '_remediate_gpu_runtime',
+            lambda _ctx: pytest.fail('restart sentinel must prevent remediation loop'),
+        )
+
+        rc = install._run_accelerator_preflight(self._opts(tmp_path, yes=True))
+
+        assert rc == 1
+        assert 'already ran' in capsys.readouterr().err
+
+    def test_run_install_invokes_preflight_before_refresh(
+        self, tmp_path, monkeypatch,
+    ):
+        from daecore.setup import install
+
+        monkeypatch.setenv('DAECORE_MEMORY_HOME', str(tmp_path / 'memory'))
+        (tmp_path / 'memory').mkdir()
+        (tmp_path / 'daecore.toml').write_text('[sources]\n', encoding='utf-8')
+        fired: list[str] = []
+        for name in ('init', 'warm', 'setup', 'doctor'):
+            monkeypatch.setitem(
+                install._STEP_RUNNERS,
+                name,
+                lambda _opts, _n=name: fired.append(_n) or 0,
+            )
+        monkeypatch.setitem(
+            install._STEP_RUNNERS,
+            'refresh',
+            lambda _opts: pytest.fail('refresh must not run after preflight exit'),
+        )
+        monkeypatch.setattr(install, '_run_accelerator_preflight', lambda _opts: 23)
+
+        rc = install.run_install(self._opts(tmp_path, yes=True))
+
+        assert rc == 23
+        assert fired == ['init', 'warm', 'setup']
+
+
 class DriftAuditTests:
     """Pre-install drift audit removes orphan refs from settings.json +
     chain dispatchers and logs to `~/.daecore/install_audit.jsonl`."""

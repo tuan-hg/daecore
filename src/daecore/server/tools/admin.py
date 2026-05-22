@@ -12,7 +12,9 @@ import time
 from mcp.server.fastmcp import Context
 
 from daecore import envconf
+from daecore.retrieval.indexer import LAST_INDEX_DURATION_MS_META
 from daecore.server import mcp  # mcp is bound before tools is imported
+from daecore.server.tool_runtime import mcp_tool_guard
 
 _VALID_RESOLUTIONS = ('canonical_stale', 'memory_outdated', 'both_valid')
 
@@ -23,7 +25,28 @@ _RESOLUTION_CONFIDENCE_DELTA = {
 }
 
 
+def _format_duration_ms(raw: str | None) -> str:
+    if raw is None:
+        return '?'
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return '?'
+    if value < 0:
+        return '?'
+    if value < 1000:
+        return f'{value:.0f}ms'
+    seconds = value / 1000
+    if seconds < 60:
+        return f'{seconds:.1f}s'
+    minutes = seconds / 60
+    if minutes < 60:
+        return f'{minutes:.1f}m'
+    return f'{minutes / 60:.1f}h'
+
+
 @mcp.tool()
+@mcp_tool_guard('health')
 def health(ctx: Context | None = None) -> str:
     """Diagnostic snapshot: chunk count, embedder, schema, fusion, per-source breakdown.
 
@@ -53,6 +76,7 @@ def health(ctx: Context | None = None) -> str:
         embedder_dim = storage.get_meta(conn, 'embedder_dim') or '?'
         schema_version = storage.get_meta(conn, 'schema_version') or '?'
         indexed_at = storage.get_meta(conn, 'indexed_at')
+        last_index_duration_ms = storage.get_meta(conn, LAST_INDEX_DURATION_MS_META)
         rows = conn.execute(
             "SELECT source, COUNT(*) AS n FROM chunks GROUP BY source ORDER BY n DESC"
         ).fetchall()
@@ -85,6 +109,7 @@ def health(ctx: Context | None = None) -> str:
         f"  schema_version: {schema_version}\n"
         f"  fusion:        {config.fusion.mode} (alpha={config.fusion.alpha})\n"
         f"  indexed_at:    {human}\n"
+        f"  last_index_duration: {_format_duration_ms(last_index_duration_ms)}\n"
         f"{memory_block}\n"
         f"  per source:\n{per_source}"
     )
@@ -93,6 +118,7 @@ def health(ctx: Context | None = None) -> str:
 
 
 @mcp.tool()
+@mcp_tool_guard('flag_conflict')
 def flag_conflict(
     memory_record_id: str,
     canonical_chunk_id: str,
@@ -185,6 +211,7 @@ def flag_conflict(
 
 
 @mcp.tool()
+@mcp_tool_guard('resolve_conflict')
 def resolve_conflict(
     memory_record_id: str,
     resolution: str,
@@ -294,6 +321,7 @@ def resolve_conflict(
 
 
 @mcp.tool()
+@mcp_tool_guard('refresh_archive')
 def refresh_archive(ctx: Context | None = None) -> str:
     """Re-parse and re-embed all source documents per the loaded daecore.toml.
 

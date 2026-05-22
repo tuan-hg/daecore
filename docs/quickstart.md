@@ -19,13 +19,18 @@ on big corpora, but `daecore` works on CPU end-to-end.
 pip install daecore
 ```
 
-If you have a compatible GPU and want fast cold-rebuilds:
+If you have a compatible GPU, `daecore install` detects CPU-only ONNX
+Runtime before refresh starts and offers to install the matching DirectML
+or CUDA runtime. For noninteractive installs, pass `--yes`:
 
 ```bash
-pip install 'daecore[gpu-directml]'   # Windows / any DX12 GPU
-# or
-pip install 'daecore[gpu-cuda]'       # NVIDIA CUDA 12 + cuDNN 9
+daecore install --yes
 ```
+
+The fixer keeps `fastembed`'s `onnxruntime` dependency metadata satisfied,
+then installs the GPU runtime last so the active ONNX provider becomes
+DirectML on Windows or CUDA on Linux/NVIDIA. Existing installs can run the
+same remediation with `daecore doctor --fix --yes`.
 
 ## The one command
 

@@ -1,4 +1,5 @@
 """daecore.server regression tests."""
+import os
 import tempfile
 import types
 import unittest
@@ -39,6 +40,45 @@ class AutoToolRegistrationTests(unittest.TestCase):
         self.assertIn('daecore://index/stats', resource_uris)
         self.assertIn('daecore://memory/stats', resource_uris)
         self.assertIn('daecore://eval/candidates', resource_uris)
+
+
+class HealthToolTests(unittest.TestCase):
+    def test_health_reports_last_index_duration(self):
+        from daecore import storage
+        from daecore.retrieval.indexer import LAST_INDEX_DURATION_MS_META
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        index_path = Path(tmp.name) / 'index.db'
+        toml = f'[index]\npath = "{index_path.as_posix()}"\n' + _BASIC_TOML
+        server, _ = _load_server_with_config(toml)
+        cfg = server._get_config()
+        conn = storage.open_db(str(cfg.index_path))
+        try:
+            storage.init_schema(conn, embed_dim=3)
+            storage.set_meta(conn, 'embedder_model', 'BAAI/bge-base-en-v1.5')
+            storage.set_meta(conn, 'embedder_dim', '3')
+            storage.set_meta(conn, 'schema_version', '8')
+            storage.set_meta(conn, 'indexed_at', '1700000000')
+            storage.set_meta(conn, LAST_INDEX_DURATION_MS_META, '1234.500')
+            conn.commit()
+        finally:
+            conn.close()
+
+        previous_timeout = os.environ.get('DAECORE_MCP_TOOL_TIMEOUT_SEC')
+        os.environ['DAECORE_MCP_TOOL_TIMEOUT_SEC'] = '0'
+        old_memory_health_block = server._memory_health_block
+        server._memory_health_block = lambda _config: '  memory_path:   test'
+        try:
+            out = server.health()
+        finally:
+            server._memory_health_block = old_memory_health_block
+            if previous_timeout is None:
+                os.environ.pop('DAECORE_MCP_TOOL_TIMEOUT_SEC', None)
+            else:
+                os.environ['DAECORE_MCP_TOOL_TIMEOUT_SEC'] = previous_timeout
+
+        self.assertIn('last_index_duration: 1.2s', out)
 
 
 class ReconstituteErrorsTests(unittest.TestCase):

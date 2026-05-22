@@ -94,6 +94,12 @@ Always present:
 - `refresh_archive()` — rebuild the index in-process (cache-hot)
 - `health()` — diagnostic: chunk_count, embedder, schema_version, fusion mode, per-source breakdown
 
+Every MCP tool is wrapped by the server-side runtime guard. The default
+deadline is 25 seconds (`[mcp].tool_timeout_sec` or
+`DAECORE_MCP_TOOL_TIMEOUT_SEC`), with `0` reserved for explicit local
+debugging. Timeout and saturated-worker events are written to
+`~/.daecore/mcp_events.jsonl`.
+
 ### K-contract and authority
 
 Per-call K means: each tool invocation returns up to its own `max_results`. An agent calling three `recall_*` tools for one question receives up to 3K chunks total — the cumulative budget is the agent's responsibility. Hit@K eval metrics are measured per tool call.
@@ -130,7 +136,7 @@ re-embeds chunks that changed.
 | `daecore refresh` | Re-index source files (incremental via content-hash cache) |
 | `daecore search QUERY` | Ad-hoc retrieval against the index |
 | `daecore stats` | Index health snapshot |
-| `daecore doctor` | 10 health checks (Python, deps, config, models, GPU, schema, sample query) |
+| `daecore doctor` | Health checks for Python, deps, config, models, GPU runtime, schema, sample query, MCP wiring, and memory-store state |
 | `daecore bootstrap-golden-set --target N` | Interactively build an `eval/golden_set.jsonl` from indexed chunks |
 | `daecore train` | Archived LoRA trainer entry point; exits with guidance |
 
@@ -154,6 +160,7 @@ those bounds.
 - **Source paths.** All `[[sources]]` paths must resolve inside `repo_root`. Escape hatch: `DAECORE_ALLOW_OUTSIDE_REPO=1` (NOT recommended — anything indexed becomes recallable via MCP).
 - **Model identifiers.** Embedder + reranker model names go through an allow-list (`storage.ALLOWED_EMBEDDER_MODELS` / `ALLOWED_RERANKER_MODELS`). Override with `DAECORE_ALLOW_ARBITRARY_MODELS=1` if you trust the source.
 - **MCP inputs.** `query` capped at 4000 chars, `threshold` clamped to `[0, 1]` (NaN/Inf rejected), `max_results` clamped to `[1, 100]`.
+- **MCP runtime.** Tool execution has a native server-side deadline so hosts without their own timeout do not hang indefinitely. Launcher proxy sessions append open/close/failure records to `mcp_events.jsonl`; `mcp_connections.json` is best-effort active/recent state. Daemon pidfiles and `/health` include a runtime fingerprint derived from the installed package metadata; auto-mode launchers reject stale fingerprints and replace the daemon after same-version reinstalls or side-by-side runtime flips.
 - **LoRA bundles.** Files inside `DAECORE_LORA_ONNX_DIR` / `DAECORE_LORA_RERANKER_DIR` are loaded as ONNX models; the dirs must contain trusted bundles (no hash-pin yet).
 
 ## Storage paths

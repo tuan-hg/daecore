@@ -42,7 +42,7 @@ search box.
 - **Latency layer** — vocabulary preflight short-circuits short queries with no corpus-term overlap (saves the full ~100-250ms pipeline); reranker early-exit skips the cross-encoder when no candidate has reasonable dense affinity. Both fail open.
 - **Agentic maintenance + evidence** — `daecore maintain` gives MCP-aware agents a report-only memory health check; `--apply-safe` writes generated artifacts only. `daecore explain` returns retrieval provenance (`chunk_id`, source path, content hash, index signature, pipeline, score) so agents can verify context before relying on it.
 - **Adaptive generated memory** — MCP `remember`, CLI `daecore remember`, `daecore brief`, and `daecore memory ...` add working / short / long memory records under `~/.daecore/memory/` by default. Memories decay over time, useful recalls reinforce strength and half-life, burst intake enters overload probation, coactivation writes durable graph edges, generated-memory conflicts can emit agent reasoning packets for any MCP-aware agent to resolve, deterministic auto-resolution remains available, and repeated graph clusters can synthesize long-term candidates without mutating canonical source docs.
-- **Security defaults** — model id allow-list, `[[sources]]` repo-root containment, MCP write-tool guard (`refresh_archive` requires `DAECORE_MCP_ALLOW_REFRESH=1`), schema-mismatch errors with non-destructive readers, atomic build + Windows EBUSY recovery, control-char + length / threshold / `max_results` clamps on every MCP input.
+- **Security defaults** — model id allow-list, `[[sources]]` repo-root containment, MCP write-tool guard (`refresh_archive` requires `DAECORE_MCP_ALLOW_REFRESH=1`), native MCP tool deadlines (`DAECORE_MCP_TOOL_TIMEOUT_SEC`, default 25s), schema-mismatch errors with non-destructive readers, atomic build + Windows EBUSY recovery, control-char + length / threshold / `max_results` clamps on every MCP input.
 - **Local query log** — MCP recalls and `prepare_*` calls append local NDJSON to `~/.daecore/queries.jsonl` by default so Console can show recent activations and coverage. Nothing is sent to a service. Disable writes with `DAECORE_QUERY_LOG=0`, override the path with `DAECORE_QUERY_LOG_PATH`, and clear from Console settings when needed.
 
 ## Why this exists
@@ -78,15 +78,22 @@ daecore install  # one-shot: init + warm + setup + refresh + doctor
 <summary>GPU acceleration for cold rebuilds</summary>
 
 ONNX Runtime CPU, DirectML, and CUDA wheels share the same import
-namespace. Install only one runtime variant; if `fastembed` already
-pulled in the CPU runtime, remove it before installing a GPU extra.
+namespace. `fastembed` declares a dependency on the CPU package name, so
+Daecore keeps the base install CPU-safe. `daecore install --yes` switches
+GPU-capable machines before refresh starts; `doctor --fix --yes` runs the
+same remediation when you diagnose an existing install.
 
 ```bash
 pip install daecore
-pip uninstall onnxruntime              # remove the CPU runtime fastembed pulled in
-pip install 'daecore[gpu-directml]'  # Windows / any DX12 GPU
-# or
-pip install 'daecore[gpu-cuda]'      # NVIDIA CUDA 12 + cuDNN 9
+daecore install --yes                  # installs DirectML/CUDA before refresh
+```
+
+Manual equivalent:
+
+```bash
+python -m pip install onnxruntime
+python -m pip install --force-reinstall --no-deps onnxruntime-directml
+# Linux/NVIDIA: use onnxruntime-gpu for the second command instead.
 ```
 
 </details>

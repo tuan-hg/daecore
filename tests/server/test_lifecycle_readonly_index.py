@@ -76,3 +76,91 @@ def test_get_searcher_propagates_non_readonly_stale_refresh_errors(
 
     with pytest.raises(RuntimeError, match="broken indexer"):
         lifecycle._get_searcher()
+
+
+def test_get_searcher_rebuilds_after_embedder_mismatch(monkeypatch, tmp_path):
+    from daecore import storage
+
+    index_path = tmp_path / "index.db"
+    index_path.write_bytes(b"existing")
+    cfg = _config(index_path)
+    searcher = object()
+    calls = []
+
+    monkeypatch.setattr(lifecycle, "_get_config", lambda: cfg)
+    monkeypatch.setattr(lifecycle, "_index_is_stale", lambda config: False)
+    monkeypatch.setattr(lifecycle, "build_index", lambda config: calls.append("rebuild"))
+
+    def fake_searcher(*args, **kwargs):
+        if not calls:
+            raise storage.EmbedderMismatchError("wrong embedder")
+        return searcher
+
+    monkeypatch.setattr(lifecycle, "SemanticSearcher", fake_searcher)
+
+    assert lifecycle._get_searcher() is searcher
+    assert calls == ["rebuild"]
+
+
+def test_get_searcher_rebuilds_after_reloaded_embedder_mismatch_class(
+    monkeypatch,
+    tmp_path,
+):
+    """Full-suite reloads can leave lifecycle holding an older storage module.
+
+    The recovery path must recognize the storage drift exception by stable
+    module/name too, not only by class identity.
+    """
+
+    index_path = tmp_path / "index.db"
+    index_path.write_bytes(b"existing")
+    cfg = _config(index_path)
+    searcher = object()
+    calls = []
+    ReloadedEmbedderMismatchError = type("EmbedderMismatchError", (Exception,), {})
+    ReloadedEmbedderMismatchError.__module__ = "daecore.storage"
+
+    monkeypatch.setattr(lifecycle, "_get_config", lambda: cfg)
+    monkeypatch.setattr(lifecycle, "_index_is_stale", lambda config: False)
+    monkeypatch.setattr(lifecycle, "build_index", lambda config: calls.append("rebuild"))
+
+    def fake_searcher(*args, **kwargs):
+        if not calls:
+            raise ReloadedEmbedderMismatchError("wrong embedder")
+        return searcher
+
+    monkeypatch.setattr(lifecycle, "SemanticSearcher", fake_searcher)
+
+    assert lifecycle._get_searcher() is searcher
+    assert calls == ["rebuild"]
+
+
+def test_get_searcher_preserves_embedder_mismatch_when_rebuild_is_readonly(
+    monkeypatch,
+    tmp_path,
+):
+    from daecore import storage
+
+    index_path = tmp_path / "index.db"
+    index_path.write_bytes(b"existing")
+    cfg = _config(index_path)
+
+    monkeypatch.setattr(lifecycle, "_get_config", lambda: cfg)
+    monkeypatch.setattr(lifecycle, "_index_is_stale", lambda config: False)
+    monkeypatch.setattr(
+        lifecycle,
+        "build_index",
+        lambda config: (_ for _ in ()).throw(
+            sqlite3.OperationalError("attempt to write a readonly database")
+        ),
+    )
+    monkeypatch.setattr(
+        lifecycle,
+        "SemanticSearcher",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            storage.EmbedderMismatchError("wrong embedder")
+        ),
+    )
+
+    with pytest.raises(storage.EmbedderMismatchError, match="wrong embedder"):
+        lifecycle._get_searcher()

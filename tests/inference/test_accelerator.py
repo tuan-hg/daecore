@@ -1,0 +1,88 @@
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SRC = ROOT / "src"
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+
+def test_windows_gpu_hardware_with_cpu_runtime_recommends_directml():
+    from daecore.inference.accelerator import (
+        AcceleratorStatus,
+        choose_runtime_install,
+    )
+
+    status = AcceleratorStatus(
+        providers=("CPUExecutionProvider",),
+        gpu_hardware_detected=True,
+        gpu_hardware_detail="NVIDIA GeForce RTX 3060 Ti",
+        platform="win32",
+    )
+
+    plan = choose_runtime_install(status)
+
+    assert plan is not None
+    assert plan.package == "onnxruntime-directml"
+    assert plan.provider_mode == "dml"
+    assert "DirectML" in plan.label
+
+
+def test_linux_nvidia_cpu_runtime_recommends_cuda():
+    from daecore.inference.accelerator import (
+        AcceleratorStatus,
+        choose_runtime_install,
+    )
+
+    status = AcceleratorStatus(
+        providers=("CPUExecutionProvider",),
+        gpu_hardware_detected=True,
+        gpu_hardware_detail="NVIDIA A10",
+        platform="linux",
+    )
+
+    plan = choose_runtime_install(status)
+
+    assert plan is not None
+    assert plan.package == "onnxruntime-gpu"
+    assert plan.provider_mode == "cuda"
+
+
+def test_existing_accelerated_provider_needs_no_install():
+    from daecore.inference.accelerator import (
+        AcceleratorStatus,
+        choose_runtime_install,
+    )
+
+    status = AcceleratorStatus(
+        providers=("DmlExecutionProvider", "CPUExecutionProvider"),
+        gpu_hardware_detected=True,
+        gpu_hardware_detail="NVIDIA GeForce RTX 3060 Ti",
+        platform="win32",
+    )
+
+    assert choose_runtime_install(status) is None
+
+
+def test_install_hint_uses_current_interpreter_and_runtime_package():
+    from daecore.inference.accelerator import (
+        AcceleratorStatus,
+        choose_runtime_install,
+        format_runtime_install_hint,
+    )
+
+    status = AcceleratorStatus(
+        providers=("CPUExecutionProvider",),
+        gpu_hardware_detected=True,
+        gpu_hardware_detail="NVIDIA GeForce RTX 3060 Ti",
+        platform="win32",
+    )
+    plan = choose_runtime_install(status)
+
+    hint = format_runtime_install_hint(plan, python_executable="python")
+
+    assert "python -m pip install onnxruntime" in hint
+    assert "python -m pip install --force-reinstall --no-deps onnxruntime-directml" in hint
+    assert "DAECORE_USE_GPU=dml" in hint

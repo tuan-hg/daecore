@@ -66,6 +66,13 @@ def test_claude_mcp_command_uses_python_module_not_source_script():
         "so users inherit the 60s default rather than hitting the 15s registry "
         "default that predates this fix"
     )
+    assert "DAECORE_EMBED_MODEL" not in env, (
+        "MCP host env must not shadow daecore.toml's [embedder].model; "
+        "env wins over toml and would rebuild shared indexes under the wrong model"
+    )
+    assert "DAECORE_RERANKER" not in env
+    assert "DAECORE_LORA_ONNX_DIR" not in env
+    assert "DAECORE_LORA_RERANKER_DIR" not in env
 
 
 # === Render-helper coverage (LFC-009 backfill) ===

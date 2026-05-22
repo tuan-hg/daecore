@@ -88,6 +88,7 @@ def test_pidfile_claim_accepts_same_python_environment(monkeypatch, tmp_path):
         python_executable = python_executable.with_name("pythonw.exe")
 
     monkeypatch.setenv("DAECORE_CONFIG", str(config))
+    monkeypatch.setattr(launcher, "_current_runtime_fingerprint", lambda: "current")
     monkeypatch.setattr(
         launcher,
         "_read_pidfile",
@@ -97,6 +98,7 @@ def test_pidfile_claim_accepts_same_python_environment(monkeypatch, tmp_path):
             "port": 7424,
             "python_executable": str(python_executable),
             "config": str(config),
+            "runtime_fingerprint": "current",
         },
     )
     monkeypatch.setattr(launcher, "_process_alive", lambda pid: True)
@@ -201,13 +203,75 @@ def test_daemon_alive_and_trusted_accepts_healthy_pidfile_daemon(monkeypatch, tm
 
     monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port, timeout=1.0: True)
     monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port: True)
+    monkeypatch.setattr(launcher, "_current_runtime_fingerprint", lambda: "current")
+    monkeypatch.setattr(
+        launcher,
+        "_read_daemon_health",
+        lambda host, port: {
+            "version": "0.1.0",
+            "runtime_fingerprint": "current",
+            "drain": {"state": "active"},
+        },
+    )
+
+    assert launcher._daemon_alive_and_trusted("127.0.0.1", 7424, explicit_url=False)
+
+
+def test_daemon_alive_and_trusted_rejects_stale_runtime_fingerprint(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+
+    monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port, timeout=1.0: True)
+    monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port: True)
+    monkeypatch.setattr(launcher, "_current_runtime_fingerprint", lambda: "current")
+    monkeypatch.setattr(
+        launcher,
+        "_read_daemon_health",
+        lambda host, port: {
+            "version": "0.1.0",
+            "runtime_fingerprint": "stale",
+            "drain": {"state": "active"},
+        },
+    )
+
+    assert not launcher._daemon_alive_and_trusted("127.0.0.1", 7424, explicit_url=False)
+
+
+def test_daemon_alive_and_trusted_rejects_missing_runtime_fingerprint(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+
+    monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port, timeout=1.0: True)
+    monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port: True)
+    monkeypatch.setattr(launcher, "_current_runtime_fingerprint", lambda: "current")
     monkeypatch.setattr(
         launcher,
         "_read_daemon_health",
         lambda host, port: {"version": "0.1.0", "drain": {"state": "active"}},
     )
 
-    assert launcher._daemon_alive_and_trusted("127.0.0.1", 7424, explicit_url=False)
+    assert not launcher._daemon_alive_and_trusted("127.0.0.1", 7424, explicit_url=False)
+
+
+def test_pidfile_claim_rejects_stale_runtime_fingerprint(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    config = tmp_path / "daecore.toml"
+
+    monkeypatch.setenv("DAECORE_CONFIG", str(config))
+    monkeypatch.setattr(launcher, "_current_runtime_fingerprint", lambda: "current")
+    monkeypatch.setattr(
+        launcher,
+        "_read_pidfile",
+        lambda: {
+            "pid": 123,
+            "host": "127.0.0.1",
+            "port": 7424,
+            "python_executable": sys.executable,
+            "config": str(config),
+            "runtime_fingerprint": "stale",
+        },
+    )
+    monkeypatch.setattr(launcher, "_process_alive", lambda pid: True)
+
+    assert not launcher._pidfile_claims_daemon("127.0.0.1", 7424)
 
 
 def test_wait_for_daemon_waits_for_trusted_and_healthy_daemon(monkeypatch, tmp_path):
@@ -594,3 +658,61 @@ def test_auto_mode_exits_with_action_hint_when_spawn_retries_fail(monkeypatch, t
     assert exc.value.code == 2
     assert calls == [("release", 10)]
     assert_action_hint(capsys.readouterr().err)
+
+
+def test_proxy_records_connection_failure(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+
+    import sys
+    import types
+
+    import anyio
+
+    opened = []
+    closed = []
+
+    def fake_streamablehttp_client(url):
+        class _Manager:
+            async def __aenter__(self):
+                raise RuntimeError("boom")
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+        return _Manager()
+
+    mcp_mod = sys.modules.get("mcp") or types.ModuleType("mcp")
+    monkeypatch.setattr(mcp_mod, "__path__", [], raising=False)
+    client_mod = types.ModuleType("mcp.client")
+    client_mod.__path__ = []
+    streamable_http_mod = types.ModuleType("mcp.client.streamable_http")
+    streamable_http_mod.streamablehttp_client = fake_streamablehttp_client
+    server_mod = sys.modules.get("mcp.server") or types.ModuleType("mcp.server")
+    monkeypatch.setattr(server_mod, "__path__", [], raising=False)
+    stdio_mod = types.ModuleType("mcp.server.stdio")
+    stdio_mod.stdio_server = lambda: pytest.fail("stdio should not open")
+    monkeypatch.setitem(sys.modules, "mcp", mcp_mod)
+    monkeypatch.setitem(sys.modules, "mcp.client", client_mod)
+    monkeypatch.setitem(sys.modules, "mcp.client.streamable_http", streamable_http_mod)
+    monkeypatch.setitem(sys.modules, "mcp.server", server_mod)
+    monkeypatch.setitem(sys.modules, "mcp.server.stdio", stdio_mod)
+    monkeypatch.setattr(
+        launcher,
+        "_record_proxy_connection_opened",
+        lambda connection_id, url: opened.append((connection_id, url)),
+    )
+    monkeypatch.setattr(
+        launcher,
+        "_record_proxy_connection_closed",
+        lambda connection_id, **kwargs: closed.append((connection_id, kwargs)),
+    )
+
+    with pytest.raises(RuntimeError, match="boom"):
+        anyio.run(launcher._run_proxy, "http://127.0.0.1:7424/mcp")
+
+    assert opened
+    assert closed
+    assert closed[0][0] == opened[0][0]
+    assert closed[0][1]["reason"] == "proxy_failed"
+    assert closed[0][1]["level"] == "error"
+    assert "RuntimeError: boom" in closed[0][1]["error"]

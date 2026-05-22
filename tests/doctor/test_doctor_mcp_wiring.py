@@ -170,16 +170,55 @@ class CheckDaemonHealthTests(unittest.TestCase):
         response.__exit__.return_value = False
         response.read.return_value = json.dumps({
             'version': '0.1.0',
+            'runtime_fingerprint': 'runtime-current',
             'drain': {'state': 'active'},
         }).encode('utf-8')
 
         with self._patch_tcp(alive=True), \
+             patch('daecore.doctor.checks.runtime_fingerprint', return_value='runtime-current', create=True), \
              patch('urllib.request.urlopen', return_value=response):
             name, status, msg = _check_daemon_http_health()
 
         self.assertEqual(name, 'daemon-health')
         self.assertEqual(status, 'OK')
         self.assertIn('0.1.0', msg)
+
+    def test_health_payload_stale_runtime_returns_warn(self):
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.__exit__.return_value = False
+        response.read.return_value = json.dumps({
+            'version': '0.1.0',
+            'runtime_fingerprint': 'runtime-stale',
+            'drain': {'state': 'active'},
+        }).encode('utf-8')
+
+        with self._patch_tcp(alive=True), \
+             patch('daecore.doctor.checks.runtime_fingerprint', return_value='runtime-current', create=True), \
+             patch('urllib.request.urlopen', return_value=response):
+            name, status, msg = _check_daemon_http_health()
+
+        self.assertEqual(name, 'daemon-health')
+        self.assertEqual(status, 'WARN')
+        self.assertIn('stale runtime', msg)
+
+    def test_health_payload_missing_runtime_fingerprint_returns_warn(self):
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.__exit__.return_value = False
+        response.read.return_value = json.dumps({
+            'version': '0.1.0',
+            'drain': {'state': 'active'},
+        }).encode('utf-8')
+
+        with self._patch_tcp(alive=True), \
+             patch('daecore.doctor.checks.runtime_fingerprint', return_value='runtime-current', create=True), \
+             patch('urllib.request.urlopen', return_value=response):
+            name, status, msg = _check_daemon_http_health()
+
+        self.assertEqual(name, 'daemon-health')
+        self.assertEqual(status, 'WARN')
+        self.assertIn('stale runtime', msg)
 
 
 class CheckRuntimeInstallIsolationTests(unittest.TestCase):

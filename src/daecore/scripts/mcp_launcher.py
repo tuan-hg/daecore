@@ -53,6 +53,7 @@ import socket
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 
@@ -383,7 +384,27 @@ def _pidfile_claims_daemon(host: str, port: int) -> bool:
     if expected_config:
         if not claimed_config or not _paths_match(str(claimed_config), expected_config):
             return False
+    if not _runtime_fingerprint_matches(pidfile.get("runtime_fingerprint")):
+        return False
     return True
+
+
+def _current_runtime_fingerprint() -> str | None:
+    """Return this launcher's Daecore package fingerprint, if available."""
+    try:
+        from daecore.daemon.identity import runtime_fingerprint
+
+        return runtime_fingerprint()
+    except Exception:
+        return None
+
+
+def _runtime_fingerprint_matches(value) -> bool:
+    """True when ``value`` describes the same installed Daecore runtime."""
+    expected = _current_runtime_fingerprint()
+    if expected is None:
+        return True
+    return isinstance(value, str) and value == expected
 
 
 def _target_has_daecore(target: Path) -> bool:
@@ -479,7 +500,7 @@ def _daemon_alive_and_trusted(host: str, port: int, *, explicit_url: bool) -> bo
         return False
     if explicit_url:
         return True
-    return _pidfile_claims_daemon(host, port) and _health_claims_daecore(
+    return _pidfile_claims_daemon(host, port) and _health_claims_current_runtime(
         _read_daemon_health(host, port)
     )
 
@@ -511,6 +532,13 @@ def _health_claims_daecore(payload: dict | None) -> bool:
         return False
     drain = payload.get("drain")
     return isinstance(payload.get("version"), str) and isinstance(drain, dict)
+
+
+def _health_claims_current_runtime(payload: dict | None) -> bool:
+    """True when daemon health is Daecore and from this installed runtime."""
+    return _health_claims_daecore(payload) and _runtime_fingerprint_matches(
+        payload.get("runtime_fingerprint") if isinstance(payload, dict) else None
+    )
 
 
 def _request_daemon_replace(host: str, port: int, timeout: float = 5.0) -> bool:
@@ -820,27 +848,87 @@ async def _run_proxy(url: str) -> None:
     from mcp.client.streamable_http import streamablehttp_client
     from mcp.server.stdio import stdio_server
 
-    async with streamablehttp_client(url) as (up_read, up_write, _get_session_id):
-        async with stdio_server() as (down_read, down_write):
-            async with anyio.create_task_group() as tg:
-                async def _server_to_downstream():
-                    try:
-                        async for msg in up_read:
-                            if isinstance(msg, Exception):
-                                break
-                            await down_write.send(msg)
-                    finally:
-                        tg.cancel_scope.cancel()
+    connection_id = str(uuid.uuid4())
+    started = time.perf_counter()
+    close_reason = "stdio_closed"
+    close_level = "info"
+    close_error: str | None = None
+    _record_proxy_connection_opened(connection_id, url)
+    try:
+        async with streamablehttp_client(url) as (up_read, up_write, _get_session_id):
+            async with stdio_server() as (down_read, down_write):
+                async with anyio.create_task_group() as tg:
+                    async def _server_to_downstream():
+                        nonlocal close_error, close_level, close_reason
+                        try:
+                            async for msg in up_read:
+                                if isinstance(msg, Exception):
+                                    close_reason = "upstream_exception"
+                                    close_level = "warn"
+                                    close_error = f"{msg.__class__.__name__}: {msg}"
+                                    break
+                                await down_write.send(msg)
+                            if close_reason == "stdio_closed":
+                                close_reason = "daemon_closed"
+                        finally:
+                            tg.cancel_scope.cancel()
 
-                async def _downstream_to_server():
-                    try:
-                        async for msg in down_read:
-                            await up_write.send(msg)
-                    finally:
-                        tg.cancel_scope.cancel()
+                    async def _downstream_to_server():
+                        try:
+                            async for msg in down_read:
+                                await up_write.send(msg)
+                        finally:
+                            tg.cancel_scope.cancel()
 
-                tg.start_soon(_server_to_downstream)
-                tg.start_soon(_downstream_to_server)
+                    tg.start_soon(_server_to_downstream)
+                    tg.start_soon(_downstream_to_server)
+    except BaseException as exc:
+        close_reason = "proxy_failed"
+        close_level = "error"
+        close_error = f"{exc.__class__.__name__}: {exc}"
+        raise
+    finally:
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        _record_proxy_connection_closed(
+            connection_id,
+            reason=close_reason,
+            level=close_level,
+            error=close_error,
+            duration_ms=elapsed_ms,
+        )
+
+
+def _record_proxy_connection_opened(connection_id: str, url: str) -> None:
+    """Best-effort connection-open telemetry for the launcher proxy."""
+    try:
+        from daecore.observability.mcp_connections import record_connection_opened
+
+        record_connection_opened(connection_id, url=url, launcher_pid=os.getpid())
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _record_proxy_connection_closed(
+    connection_id: str,
+    *,
+    reason: str,
+    level: str,
+    error: str | None,
+    duration_ms: float,
+) -> None:
+    """Best-effort connection-close telemetry for the launcher proxy."""
+    try:
+        from daecore.observability.mcp_connections import record_connection_closed
+
+        record_connection_closed(
+            connection_id,
+            reason=reason,
+            level=level,
+            error=error,
+            duration_ms=duration_ms,
+        )
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _spawn_and_wait_with_backoff(host: str, port: int, explicit_url: bool) -> bool:

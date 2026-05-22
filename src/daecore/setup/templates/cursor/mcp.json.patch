@@ -14,11 +14,7 @@
         "env": {
           "DAECORE_CONFIG": "{{config_path}}",
           "DAECORE_DAEMON_PORT": "{{daemon_port}}",
-          "DAECORE_SPAWN_TIMEOUT": "60",
-          "DAECORE_EMBED_MODEL": "{{embed_model}}",
-          "DAECORE_LORA_ONNX_DIR": "{{lora_onnx_dir}}",
-          "DAECORE_RERANKER": "{{reranker_model}}",
-          "DAECORE_LORA_RERANKER_DIR": "{{lora_reranker_dir}}"
+          "DAECORE_SPAWN_TIMEOUT": "60"
         }
       }
     }

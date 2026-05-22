@@ -23,6 +23,26 @@ _SNIPPET_WINDOW = 500
 _SNIPPET_BOUNDARY_LOOKBACK = 120  # search this far back from cap for a boundary
 
 
+def _format_duration_ms(raw: str | float | None) -> str:
+    if raw is None:
+        return '?'
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return '?'
+    if value < 0:
+        return '?'
+    if value < 1000:
+        return f'{value:.0f}ms'
+    seconds = value / 1000
+    if seconds < 60:
+        return f'{seconds:.1f}s'
+    minutes = seconds / 60
+    if minutes < 60:
+        return f'{minutes:.1f}m'
+    return f'{minutes / 60:.1f}h'
+
+
 def _truncate_at_sentence_boundary(text: str, max_chars: int = _SNIPPET_WINDOW) -> str:
     text = (text or '').strip()
     if len(text) <= max_chars:
@@ -67,9 +87,13 @@ def _format_search_hit(r: dict) -> str:
     )
 
 def cmd_refresh(args):
+    from daecore.inference.accelerator import accelerator_notice
     from daecore.retrieval.indexer import build_index
     config = _load_config(args)
     print(f"daecore refresh: index={config.index_path}", file=sys.stderr)
+    notice = accelerator_notice()
+    if notice:
+        print(f"  accelerator: {notice}", file=sys.stderr)
     t0 = time.perf_counter()
     result = build_index(config)
     elapsed = time.perf_counter() - t0
@@ -189,6 +213,7 @@ def cmd_search(args):
 
 def cmd_stats(args):
     from daecore import storage
+    from daecore.retrieval.indexer import LAST_INDEX_DURATION_MS_META
     from daecore.retrieval.strategy import describe_strategy, select_index_strategy
 
     config = _load_config(args)
@@ -204,6 +229,7 @@ def cmd_stats(args):
         dim = storage.get_meta(conn, 'embedder_dim')
         schema_version = storage.get_meta(conn, 'schema_version')
         indexed_at = storage.get_meta(conn, 'indexed_at')
+        last_index_duration_ms = storage.get_meta(conn, LAST_INDEX_DURATION_MS_META)
 
         print(f"chunks: {n}")
         print(f"embedder: {model} (dim={dim})")
@@ -220,6 +246,7 @@ def cmd_stats(args):
                 f"{int(ago/86400)}d ago"
             )
             print(f"indexed_at: {human}")
+        print(f"last_index_duration: {_format_duration_ms(last_index_duration_ms)}")
 
         rows = conn.execute(
             "SELECT source, COUNT(*) as n FROM chunks GROUP BY source ORDER BY n DESC"

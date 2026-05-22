@@ -1,0 +1,213 @@
+"""Accelerator runtime detection and operator guidance.
+
+ONNX Runtime CPU, CUDA, and DirectML wheels all expose the same
+``onnxruntime`` import package. That makes GPU acceleration a runtime
+environment concern, not a normal Python dependency toggle: installing
+``fastembed`` pulls the CPU wheel, while accelerated wheels must be
+installed deliberately and last. This module centralises the detection and
+human-facing remediation text so doctor, install, and refresh do not drift.
+"""
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass
+
+_CPU_PROVIDER = "CPUExecutionProvider"
+_ACCEL_PROVIDER_LABELS = {
+    "DmlExecutionProvider": "DirectML",
+    "CUDAExecutionProvider": "CUDA",
+    "ROCMExecutionProvider": "ROCm",
+    "CoreMLExecutionProvider": "CoreML",
+}
+
+
+@dataclass(frozen=True)
+class AcceleratorStatus:
+    """Snapshot of ONNX Runtime provider state plus hardware hints."""
+
+    providers: tuple[str, ...]
+    gpu_hardware_detected: bool
+    gpu_hardware_detail: str | None
+    platform: str
+    import_error: str | None = None
+
+    @property
+    def accelerated_providers(self) -> tuple[str, ...]:
+        return tuple(p for p in self.providers if p != _CPU_PROVIDER)
+
+    @property
+    def cpu_only_runtime(self) -> bool:
+        return not self.import_error and not self.accelerated_providers
+
+
+@dataclass(frozen=True)
+class RuntimeInstallPlan:
+    """The package/operator knobs needed to install a GPU ONNX runtime."""
+
+    package: str
+    provider_mode: str
+    label: str
+
+
+def _onnx_providers() -> tuple[tuple[str, ...], str | None]:
+    try:
+        import onnxruntime as ort
+    except Exception as exc:  # noqa: BLE001 - surfaced as diagnostic text
+        return (), f"{type(exc).__name__}: {exc}"
+    try:
+        return tuple(ort.get_available_providers()), None
+    except Exception as exc:  # noqa: BLE001
+        return (), f"{type(exc).__name__}: {exc}"
+
+
+def _nvidia_smi_gpu() -> str | None:
+    exe = shutil.which("nvidia-smi")
+    if not exe:
+        return None
+    try:
+        out = subprocess.run(
+            [exe, "-L"],
+            capture_output=True,
+            text=True,
+            timeout=3.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    first = next((line.strip() for line in out.stdout.splitlines() if line.strip()), "")
+    if not first:
+        return None
+    return first
+
+
+def _windows_video_controller() -> str | None:
+    if sys.platform != "win32":
+        return None
+    powershell = shutil.which("powershell") or shutil.which("pwsh")
+    if not powershell:
+        return None
+    try:
+        out = subprocess.run(
+            [
+                powershell,
+                "-NoProfile",
+                "-Command",
+                (
+                    "Get-CimInstance Win32_VideoController | "
+                    "Where-Object {$_.Name -notmatch 'Microsoft Basic'} | "
+                    "Select-Object -First 1 -ExpandProperty Name"
+                ),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    first = next((line.strip() for line in out.stdout.splitlines() if line.strip()), "")
+    return first or None
+
+
+def detect_gpu_hardware() -> tuple[bool, str | None]:
+    """Best-effort local GPU detection without importing heavy ML stacks."""
+
+    nvidia = _nvidia_smi_gpu()
+    if nvidia:
+        return True, nvidia
+    windows_gpu = _windows_video_controller()
+    if windows_gpu:
+        return True, windows_gpu
+    return False, None
+
+
+def detect_accelerator_status() -> AcceleratorStatus:
+    """Return the current ONNX provider + hardware state."""
+
+    providers, import_error = _onnx_providers()
+    gpu_detected, detail = detect_gpu_hardware()
+    return AcceleratorStatus(
+        providers=providers,
+        gpu_hardware_detected=gpu_detected,
+        gpu_hardware_detail=detail,
+        platform=sys.platform,
+        import_error=import_error,
+    )
+
+
+def choose_runtime_install(status: AcceleratorStatus) -> RuntimeInstallPlan | None:
+    """Return the recommended runtime install, or None if already accelerated."""
+
+    if status.accelerated_providers:
+        return None
+    if not status.gpu_hardware_detected:
+        return None
+    if status.platform == "win32":
+        return RuntimeInstallPlan(
+            package="onnxruntime-directml",
+            provider_mode="dml",
+            label="DirectML",
+        )
+    detail = (status.gpu_hardware_detail or "").lower()
+    if "nvidia" in detail or "geforce" in detail or "tesla" in detail or "quadro" in detail:
+        return RuntimeInstallPlan(
+            package="onnxruntime-gpu",
+            provider_mode="cuda",
+            label="CUDA",
+        )
+    # Non-Windows AMD/Intel detection is not portable enough to automate.
+    return None
+
+
+def format_runtime_install_hint(
+    plan: RuntimeInstallPlan | None,
+    *,
+    python_executable: str | None = None,
+) -> str:
+    """Render the exact commands for switching ONNX Runtime providers."""
+
+    if plan is None:
+        return "No accelerated ONNX Runtime install plan is available for this machine."
+    py = python_executable or sys.executable
+    return (
+        f"{py} -m pip install onnxruntime; "
+        f"{py} -m pip install --force-reinstall --no-deps {plan.package}; "
+        f"set DAECORE_USE_GPU={plan.provider_mode} before cold refresh"
+    )
+
+
+def accelerator_notice(status: AcceleratorStatus | None = None) -> str | None:
+    """Short warning shown before long indexing work."""
+
+    status = status or detect_accelerator_status()
+    if status.accelerated_providers:
+        labels = [
+            _ACCEL_PROVIDER_LABELS.get(provider, provider)
+            for provider in status.accelerated_providers
+        ]
+        return f"GPU acceleration ready ({', '.join(labels)})"
+    plan = choose_runtime_install(status)
+    if plan is None:
+        if status.import_error:
+            return f"ONNX Runtime not importable ({status.import_error}); refresh will fail."
+        return None
+    detail = f" ({status.gpu_hardware_detail})" if status.gpu_hardware_detail else ""
+    return (
+        f"GPU hardware detected{detail}, but ONNX Runtime is CPU-only. "
+        f"Cold refresh will be slow. {format_runtime_install_hint(plan)}"
+    )
+
+
+__all__ = [
+    "AcceleratorStatus",
+    "RuntimeInstallPlan",
+    "accelerator_notice",
+    "choose_runtime_install",
+    "detect_accelerator_status",
+    "detect_gpu_hardware",
+    "format_runtime_install_hint",
+]

@@ -128,6 +128,19 @@ class ReplaceEndpointDrainTests:
         assert final == DrainState.DRAINED
         assert c.state == DrainState.DRAINED
 
+    def test_health_snapshot_reports_runtime_fingerprint(self, monkeypatch):
+        """Launchers need this to reject same-version stale daemons after reinstall."""
+        from daecore.server import daemon as server_daemon
+
+        monkeypatch.setattr(
+            server_daemon,
+            "runtime_fingerprint",
+            lambda: "runtime-current",
+            raising=False,
+        )
+
+        assert server_daemon._build_health_snapshot()["runtime_fingerprint"] == "runtime-current"
+
 
 class DowngradeRefusedTests:
     def test_older_target_is_downgrade(self):

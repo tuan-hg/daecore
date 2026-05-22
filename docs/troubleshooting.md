@@ -32,15 +32,23 @@ right one or `pip install daecore` into the env you're using.
 
 ### `pip install` resolves `onnxruntime` and `onnxruntime-directml` (or `-gpu`) together
 
-**Cause:** the GPU extras CONFLICT with the default `onnxruntime`. Daecore
-declares the base `onnxruntime` as a hard dependency, and the GPU extras
-ship a parallel package providing the same module.
+**Cause:** `fastembed` depends on the CPU distribution name
+`onnxruntime`, while DirectML/CUDA wheels ship parallel packages that
+provide the same import module. Removing CPU `onnxruntime` entirely makes
+the GPU provider work but leaves Python package metadata broken.
 
 **Fix:**
 
 ```bash
-pip uninstall onnxruntime onnxruntime-directml onnxruntime-gpu
-pip install 'daecore[gpu-directml]'   # OR [gpu-cuda] — pick ONE
+daecore doctor --fix --yes
+```
+
+Manual equivalent:
+
+```bash
+python -m pip install onnxruntime
+python -m pip install --force-reinstall --no-deps onnxruntime-directml
+# Linux/NVIDIA: use onnxruntime-gpu for the second command instead.
 ```
 
 Verify with `daecore doctor` → the `gpu` line should report a non-CPU
@@ -213,11 +221,25 @@ or use a full path in `.mcp.json`:
   "mcpServers": {
     "daecore": {
       "command": "/full/path/to/python",
-      "args": ["-m", "daecore.server"]
+      "args": ["-m", "daecore.scripts.mcp_launcher"]
     }
   }
 }
 ```
+
+### Tools still behave like the old install after reinstalling Daecore
+
+**Cause:** an existing MCP connection can keep talking to the daemon that
+was already running. Daecore does not mutate a live Python process in
+place. Current launchers compare the daemon pidfile and `/health` runtime
+fingerprint against the installed package and replace stale daemons on the
+next MCP attach.
+
+**Fix:** reconnect or restart the MCP host so it starts a fresh launcher.
+`daecore doctor` reports `daemon-health` as WARN when a listening daemon
+belongs to an older installed runtime. Source-checkout edits alone should
+not affect a normal non-editable daemon; reinstall or upgrade the package
+when you want the user runtime to absorb OSS changes.
 
 ### `prepare_context` returns "ERROR: file_path must be a non-empty string"
 
@@ -235,6 +257,25 @@ or query out of distribution.
 **Fix:** lower the threshold via the tool's `threshold` parameter
 (default 0.20 for MCP tools, 0.30 for CLI). The agent can do this
 without asking the user.
+
+### MCP tool call hangs or times out
+
+**Cause:** the daemon is reachable, but a tool handler or proxy session
+is not completing. Codex may show its own tool timeout; hosts without a
+client-side deadline can appear to hang indefinitely.
+
+**Fix:** Daecore enforces a native per-tool deadline through
+`DAECORE_MCP_TOOL_TIMEOUT_SEC` or `[mcp].tool_timeout_sec` (default 25s).
+When it fires, inspect:
+
+```bash
+daecore doctor
+```
+
+and check `~/.daecore/mcp_events.jsonl` for `mcp_tool_timed_out`,
+`mcp_tool_busy`, or `mcp_connection_failed`. Active/recent proxy state is
+best-effort in `~/.daecore/mcp_connections.json`. Repeated timeouts mean
+the daemon should be restarted after collecting the event log.
 
 ## LoRA training (source builds)
 

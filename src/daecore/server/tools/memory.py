@@ -13,9 +13,11 @@ from pathlib import Path
 from mcp.server.fastmcp import Context
 
 from daecore.server import mcp  # mcp is bound before tools is imported
+from daecore.server.tool_runtime import mcp_tool_guard
 
 
 @mcp.tool()
+@mcp_tool_guard('prepare_context')
 def prepare_context(file_path: str, max_results: int = 20, ctx: Context | None = None) -> str:
     """Pre-load related context across every indexed source for a markdown file.
 
@@ -104,6 +106,7 @@ def prepare_context(file_path: str, max_results: int = 20, ctx: Context | None =
 
 
 @mcp.tool()
+@mcp_tool_guard('recall_memory')
 def recall_memory(
     query: str,
     max_results: int = 20,
@@ -254,6 +257,7 @@ def recall_memory(
 
 
 @mcp.tool()
+@mcp_tool_guard('remember')
 def remember(
     content: str,
     types: list[str] | None = None,
@@ -402,6 +406,7 @@ def remember(
 
 
 @mcp.tool()
+@mcp_tool_guard('prepare_brief')
 def prepare_brief(query: str, max_per_source: int = 5, ctx: Context | None = None) -> str:
     """Opt-in cross-source search — runs `query` against every source in parallel.
 
@@ -499,6 +504,7 @@ def prepare_brief(query: str, max_per_source: int = 5, ctx: Context | None = Non
 
 
 @mcp.tool()
+@mcp_tool_guard('prepare_agent_context')
 def prepare_agent_context(
     query: str,
     *,

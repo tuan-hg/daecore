@@ -588,11 +588,23 @@ def _build_config(
             "rate_limit_per_min", _default_mcp.rate_limit_per_min,
         )
     )
+    tool_timeout_sec = float(
+        mcp_section.get(
+            "tool_timeout_sec", _default_mcp.tool_timeout_sec,
+        )
+    )
     if rate_limit_per_min < 1:
         raise ConfigError(
             f"mcp.rate_limit_per_min must be >= 1 (got {rate_limit_per_min})"
         )
-    mcp_cfg = McpConfig(rate_limit_per_min=rate_limit_per_min)
+    if tool_timeout_sec < 0:
+        raise ConfigError(
+            f"mcp.tool_timeout_sec must be >= 0 (got {tool_timeout_sec})"
+        )
+    mcp_cfg = McpConfig(
+        rate_limit_per_min=rate_limit_per_min,
+        tool_timeout_sec=tool_timeout_sec,
+    )
 
     security_section = data.get("security") or {}
     raw_encrypt_at_rest = security_section.get("encrypt_at_rest")

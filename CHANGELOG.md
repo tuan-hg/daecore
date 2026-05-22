@@ -8,13 +8,47 @@ Notable changes to Daecore are recorded here. The format follows
 
 ### Added
 
-- **Phase 2a.5b runtime wiring (2026-05-22).**
+- **Runtime wiring hardening (2026-05-22).**
   Auto-update checks are now scheduler-driven only when explicitly
   enabled, MCP tool handlers enforce the per-client per-tool rate
   limiter, and doctor surfaces sustained rate-limit anomalies. The MCP
   launcher now treats `runtime/current` as the expected daemon runtime
   after side-by-side upgrades, so older daemons are not trusted after a
-  runtime flip.
+  runtime flip. Daemon pidfiles and `/health` also carry an installed
+  package runtime fingerprint, letting launchers and `doctor` detect a
+  same-version reinstall and replace the stale daemon on the next MCP
+  attach.
+
+- **Native MCP tool timeouts and connection telemetry (2026-05-22).**
+  MCP tool handlers now enforce a Daecore-owned per-call timeout
+  (`[mcp].tool_timeout_sec` / `DAECORE_MCP_TOOL_TIMEOUT_SEC`, default
+  25s) so hosts without native tool deadlines receive a structured MCP
+  error instead of hanging indefinitely. Launcher proxy sessions now
+  record connection open/close/failure events in
+  `~/.daecore/mcp_events.jsonl` and best-effort active/recent state in
+  `~/.daecore/mcp_connections.json`.
+
+- **Accelerator diagnostics and remediation (2026-05-22).**
+  `doctor`, `install`, and `refresh` now detect GPU-capable machines
+  running a CPU-only ONNX Runtime and surface the exact remediation
+  before a cold rebuild silently falls back to CPU. `daecore install`
+  now prompts before the refresh step (or auto-applies under `--yes`),
+  installs the metadata-safe DirectML/CUDA runtime layout, and restarts
+  itself before indexing so the fresh ONNX provider is loaded. `doctor
+  --fix --yes` exposes the same remediation for existing installs.
+
+- **MCP setup no longer shadows project model config (2026-05-22).**
+  Generated Codex, Claude Code, and Cursor MCP configs now pass only
+  `DAECORE_CONFIG`, `DAECORE_DAEMON_PORT`, and spawn-timeout wiring by
+  default. They no longer bake `DAECORE_EMBED_MODEL` or reranker env
+  overrides, so `daecore.toml` remains the source of truth for model
+  selection and shared indexes are not rebuilt under a stale model.
+
+- **Index-duration telemetry in health (2026-05-22).**
+  Successful full index builds now persist `last_index_duration_ms` in
+  the SQLite metadata table. MCP `health`, CLI `stats`, and the
+  read-only `daecore://index/stats` resource surface that value so slow
+  rebuilds are visible after the fact.
 
 ### Changed
 

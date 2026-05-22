@@ -12,7 +12,8 @@ class LoadConfigTests(unittest.TestCase):
         # Snapshot env vars we mutate so tests don't pollute each other.
         self._env_keys = (
             'DAECORE_CONFIG', 'DAECORE_INDEX', 'DAECORE_EMBED_MODEL', 'DAECORE_RERANKER',
-            'DAECORE_MCP_RATE_LIMIT_PER_MIN', 'DAECORE_ENCRYPT_AT_REST',
+            'DAECORE_MCP_RATE_LIMIT_PER_MIN', 'DAECORE_MCP_TOOL_TIMEOUT_SEC',
+            'DAECORE_ENCRYPT_AT_REST',
         )
         self._saved = {k: os.environ.get(k) for k in self._env_keys}
         for k in self._env_keys:
@@ -233,6 +234,7 @@ class LoadConfigTests(unittest.TestCase):
             'auto = true\n'
             '[mcp]\n'
             'rate_limit_per_min = 7\n'
+            'tool_timeout_sec = 12.5\n'
             '[security]\n'
             'encrypt_at_rest = true\n'
             '[[sources]]\nname = "x"\npath = "x"\n'
@@ -240,6 +242,7 @@ class LoadConfigTests(unittest.TestCase):
         cfg = config.load_config(f)
         self.assertIs(cfg.update.auto, True)
         self.assertEqual(cfg.mcp.rate_limit_per_min, 7)
+        self.assertEqual(cfg.mcp.tool_timeout_sec, 12.5)
         self.assertIs(cfg.security.encrypt_at_rest, True)
 
     def test_mcp_rate_limit_per_min_must_be_positive(self):
@@ -247,6 +250,16 @@ class LoadConfigTests(unittest.TestCase):
             'schema_version = 1\n'
             '[mcp]\n'
             'rate_limit_per_min = 0\n'
+            '[[sources]]\nname = "x"\npath = "x"\n'
+        )
+        with self.assertRaises(config.ConfigError):
+            config.load_config(f)
+
+    def test_mcp_tool_timeout_sec_must_be_non_negative(self):
+        f = self._write(
+            'schema_version = 1\n'
+            '[mcp]\n'
+            'tool_timeout_sec = -1\n'
             '[[sources]]\nname = "x"\npath = "x"\n'
         )
         with self.assertRaises(config.ConfigError):

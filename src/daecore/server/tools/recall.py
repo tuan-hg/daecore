@@ -11,6 +11,7 @@ import time
 from mcp.server.fastmcp import Context
 
 from daecore.server import mcp  # mcp is bound before tools is imported
+from daecore.server.tool_runtime import mcp_tool_guard
 
 
 def _routing_nudge(current_source_name: str, all_sources) -> str:
@@ -48,6 +49,7 @@ def _make_recall_tool(source, all_sources):
     tool_name = f'recall_{source.name}'
     routing_nudge = _routing_nudge(source.name, all_sources)
 
+    @mcp_tool_guard(tool_name)
     def _tool(query: str, threshold: float = 0.20, max_results: int = 20,
               ctx: Context | None = None) -> str:
         import daecore.server as _s

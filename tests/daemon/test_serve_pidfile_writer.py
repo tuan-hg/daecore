@@ -37,6 +37,7 @@ class PidfileDataSerializationTests(unittest.TestCase):
             'started_at': 1779298115.56,
             'idle_timeout_sec': 28800,
             'version': '0.1.0',
+            'runtime_fingerprint': 'abcdef1234567890',
             'python_executable': 'C:\\Users\\test\\python.exe',
             'config': str(config_value) if config_value is not None else None,
         }

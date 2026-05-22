@@ -81,6 +81,9 @@ class DaemonDefaultsTests(unittest.TestCase):
     def test_daemon_port_default_is_7424(self):
         self.assertEqual(envconf.REGISTRY['DAECORE_DAEMON_PORT'].default, 7424)
 
+    def test_mcp_tool_timeout_default_is_below_codex_client_timeout(self):
+        self.assertEqual(envconf.REGISTRY['DAECORE_MCP_TOOL_TIMEOUT_SEC'].default, 25.0)
+
 
 class RegistryShapeTests(unittest.TestCase):
     def test_at_least_30_entries(self):

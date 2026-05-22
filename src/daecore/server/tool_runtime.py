@@ -1,0 +1,367 @@
+"""Runtime guardrails for MCP tool handlers.
+
+IDE clients are inconsistent about request deadlines. Codex currently has a
+client-side timeout; Claude Code can wait indefinitely. Daecore therefore owns
+the tool deadline at the server boundary so a slow retrieval/write path returns
+a structured MCP error instead of hanging the client forever.
+"""
+from __future__ import annotations
+
+import functools
+import os
+import threading
+import time
+import uuid
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
+from typing import Any, TypeVar
+
+try:
+    from mcp.shared.exceptions import McpError
+    from mcp.types import ErrorData
+except ImportError:  # pragma: no cover - exercised only under lightweight test stubs
+    class ErrorData:  # type: ignore[no-redef]
+        def __init__(self, *, code: int, message: str, data: Any | None = None):
+            self.code = code
+            self.message = message
+            self.data = data
+
+    class McpError(Exception):  # type: ignore[no-redef]
+        def __init__(self, error: ErrorData):
+            super().__init__(error.message)
+            self.error = error
+
+_T = TypeVar('_T')
+
+MCP_TOOL_TIMEOUT_ERROR_CODE = -32030
+MCP_TOOL_BUSY_ERROR_CODE = -32031
+MCP_TOOL_CONFIG_ERROR_CODE = -32032
+_DEFAULT_TIMEOUT_SEC = 25.0
+_MAX_ACTIVE_TIMED_WORKERS = 4
+
+_ACTIVE_LOCK = threading.Lock()
+_ACTIVE_TIMED_WORKERS = 0
+_PROCESS_SESSION_ID = str(uuid.uuid4())
+
+
+def mcp_tool_guard(tool_name: str) -> Callable[[Callable[..., _T]], Callable[..., _T]]:
+    """Wrap a synchronous MCP tool with a Daecore-owned execution timeout."""
+
+    def _decorate(fn: Callable[..., _T]) -> Callable[..., _T]:
+        @functools.wraps(fn)
+        def _wrapped(*args: Any, **kwargs: Any) -> _T:
+            ctx = _extract_ctx(args, kwargs)
+            return run_mcp_tool(tool_name, ctx, lambda: fn(*args, **kwargs))
+
+        return _wrapped
+
+    return _decorate
+
+
+def run_mcp_tool(tool_name: str, ctx: Any | None, fn: Callable[[], _T]) -> _T:
+    """Run ``fn`` under the configured native MCP tool deadline."""
+    timeout_sec = _resolve_timeout_seconds()
+    if timeout_sec <= 0:
+        return fn()
+
+    client_id = _client_id(ctx)
+    if not _acquire_worker_slot():
+        _emit_tool_busy_event(tool_name, client_id)
+        raise _busy_error(tool_name, client_id)
+
+    started = time.perf_counter()
+    executor = ThreadPoolExecutor(
+        max_workers=1,
+        thread_name_prefix=f'daecore-mcp-{_safe_thread_name(tool_name)}',
+    )
+    future = executor.submit(fn)
+    try:
+        result = future.result(timeout=timeout_sec)
+    except FutureTimeout as exc:
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        _emit_tool_timeout_event(tool_name, client_id, timeout_sec, elapsed_ms)
+        future.cancel()
+        executor.shutdown(wait=False, cancel_futures=True)
+        _release_slot_when_done(future, tool_name, client_id, started)
+        raise _timeout_error(tool_name, client_id, timeout_sec, elapsed_ms) from exc
+    except Exception as exc:
+        executor.shutdown(wait=False, cancel_futures=True)
+        _release_worker_slot()
+        if isinstance(exc, McpError):
+            raise
+        known_error = _known_tool_error(tool_name, client_id, exc)
+        if known_error is not None:
+            raise known_error from exc
+        raise
+    except BaseException:
+        executor.shutdown(wait=False, cancel_futures=True)
+        _release_worker_slot()
+        raise
+
+    executor.shutdown(wait=False, cancel_futures=True)
+    _release_worker_slot()
+    return result
+
+
+def _resolve_timeout_seconds() -> float:
+    """Resolve timeout with env > config > default precedence."""
+    if 'DAECORE_MCP_TOOL_TIMEOUT_SEC' in os.environ:
+        try:
+            from daecore import envconf
+
+            return max(0.0, float(envconf.get('DAECORE_MCP_TOOL_TIMEOUT_SEC')))
+        except Exception:  # noqa: BLE001
+            return _DEFAULT_TIMEOUT_SEC
+
+    try:
+        import daecore.server as _server
+
+        config = _server._get_config()
+        mcp_section = getattr(config, 'mcp', None)
+        cfg_timeout = getattr(mcp_section, 'tool_timeout_sec', None)
+        if cfg_timeout is not None:
+            return max(0.0, float(cfg_timeout))
+    except Exception:  # noqa: BLE001
+        pass
+    return _DEFAULT_TIMEOUT_SEC
+
+
+def _extract_ctx(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any | None:
+    if 'ctx' in kwargs:
+        return kwargs['ctx']
+    for value in reversed(args):
+        if hasattr(value, 'session'):
+            return value
+    return None
+
+
+def _client_id(ctx: Any | None) -> str:
+    runtime = 'unknown'
+    session = _PROCESS_SESSION_ID
+    if ctx is not None:
+        sess = getattr(ctx, 'session', None)
+        if sess is not None:
+            params = getattr(sess, 'client_params', None)
+            info = getattr(params, 'clientInfo', None) if params is not None else None
+            name = getattr(info, 'name', None) if info is not None else None
+            if name:
+                runtime = '-'.join(str(name).lower().split()) or 'unknown'
+            existing = getattr(sess, '_daecore_session_id', None)
+            if existing is None:
+                existing = str(uuid.uuid4())
+                try:
+                    sess._daecore_session_id = existing
+                except Exception:  # noqa: BLE001
+                    existing = session
+            session = existing
+    return f'{runtime}:{session}'
+
+
+def _acquire_worker_slot() -> bool:
+    global _ACTIVE_TIMED_WORKERS
+    with _ACTIVE_LOCK:
+        if _ACTIVE_TIMED_WORKERS >= _MAX_ACTIVE_TIMED_WORKERS:
+            return False
+        _ACTIVE_TIMED_WORKERS += 1
+        return True
+
+
+def _release_worker_slot() -> None:
+    global _ACTIVE_TIMED_WORKERS
+    with _ACTIVE_LOCK:
+        _ACTIVE_TIMED_WORKERS = max(0, _ACTIVE_TIMED_WORKERS - 1)
+
+
+def _release_slot_when_done(
+    future: Future,
+    tool_name: str,
+    client_id: str,
+    started: float,
+) -> None:
+    def _wait() -> None:
+        try:
+            future.result()
+        except BaseException:
+            pass
+        finally:
+            elapsed_ms = (time.perf_counter() - started) * 1000
+            _release_worker_slot()
+            _emit_late_finish_event(tool_name, client_id, elapsed_ms)
+
+    thread = threading.Thread(
+        target=_wait,
+        name=f'daecore-timeout-release-{_safe_thread_name(tool_name)}',
+        daemon=True,
+    )
+    thread.start()
+
+
+def _safe_thread_name(tool_name: str) -> str:
+    safe = ''.join(ch if ch.isalnum() or ch in {'-', '_'} else '-' for ch in tool_name)
+    return safe[:40] or 'tool'
+
+
+def _timeout_error(
+    tool_name: str,
+    client_id: str,
+    timeout_sec: float,
+    elapsed_ms: float,
+) -> McpError:
+    return McpError(
+        ErrorData(
+            code=MCP_TOOL_TIMEOUT_ERROR_CODE,
+            message='Daecore MCP tool timed out',
+            data={
+                'tool': tool_name,
+                'client_id': client_id,
+                'timeout_sec': timeout_sec,
+                'duration_ms': round(elapsed_ms, 1),
+                'action_hint': (
+                    'Retry once. If the timeout repeats, run `daecore doctor --fix` '
+                    'or restart the Daecore daemon; inspect ~/.daecore/mcp_events.jsonl '
+                    'for mcp_tool_timed_out records.'
+                ),
+            },
+        )
+    )
+
+
+def _busy_error(tool_name: str, client_id: str) -> McpError:
+    return McpError(
+        ErrorData(
+            code=MCP_TOOL_BUSY_ERROR_CODE,
+            message='Daecore MCP tool worker pool is saturated',
+            data={
+                'tool': tool_name,
+                'client_id': client_id,
+                'active_timed_workers': _MAX_ACTIVE_TIMED_WORKERS,
+                'action_hint': (
+                    'Previous timed-out tool calls are still running. Restart the '
+                    'Daecore daemon if this persists.'
+                ),
+            },
+        )
+    )
+
+
+def _known_tool_error(tool_name: str, client_id: str, exc: Exception) -> McpError | None:
+    try:
+        from daecore import storage
+    except Exception:  # noqa: BLE001
+        return None
+
+    if isinstance(exc, storage.SchemaMismatchError | storage.EmbedderMismatchError):
+        _emit_tool_config_error_event(tool_name, client_id, exc)
+        return McpError(
+            ErrorData(
+                code=MCP_TOOL_CONFIG_ERROR_CODE,
+                message='Daecore MCP tool cannot use the current index',
+                data={
+                    'tool': tool_name,
+                    'client_id': client_id,
+                    'error_type': exc.__class__.__name__,
+                    'detail': str(exc),
+                    'action_hint': (
+                        'Run `daecore refresh` under the active config, or align '
+                        'the configured embedder with the existing index.'
+                    ),
+                },
+            )
+        )
+    return None
+
+
+def _emit_tool_timeout_event(
+    tool_name: str,
+    client_id: str,
+    timeout_sec: float,
+    elapsed_ms: float,
+) -> None:
+    try:
+        from daecore.observability.event_log import append_mcp_event
+
+        append_mcp_event(
+            'mcp_tool_timed_out',
+            'error',
+            tool=tool_name,
+            client_id=client_id,
+            timeout_sec=timeout_sec,
+            duration_ms=round(elapsed_ms, 1),
+            active_timed_workers=_active_worker_count(),
+            action_hint=(
+                'native MCP tool deadline fired; retry once, then restart the '
+                'daemon or run `daecore doctor --fix` if repeated'
+            ),
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _emit_tool_config_error_event(tool_name: str, client_id: str, exc: Exception) -> None:
+    try:
+        from daecore.observability.event_log import append_mcp_event
+
+        append_mcp_event(
+            'mcp_tool_config_error',
+            'error',
+            tool=tool_name,
+            client_id=client_id,
+            error_type=exc.__class__.__name__,
+            detail=str(exc),
+            action_hint='run `daecore refresh` under the active config',
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _emit_tool_busy_event(tool_name: str, client_id: str) -> None:
+    try:
+        from daecore.observability.event_log import append_mcp_event
+
+        append_mcp_event(
+            'mcp_tool_busy',
+            'error',
+            tool=tool_name,
+            client_id=client_id,
+            active_timed_workers=_MAX_ACTIVE_TIMED_WORKERS,
+            action_hint='restart the daemon; timed-out workers are still running',
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _emit_late_finish_event(tool_name: str, client_id: str, elapsed_ms: float) -> None:
+    try:
+        from daecore.observability.event_log import append_mcp_event
+
+        append_mcp_event(
+            'mcp_tool_late_finished',
+            'warn',
+            tool=tool_name,
+            client_id=client_id,
+            duration_ms=round(elapsed_ms, 1),
+            action_hint='a tool finished after its native timeout; inspect prior timeout event',
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _active_worker_count() -> int:
+    with _ACTIVE_LOCK:
+        return _ACTIVE_TIMED_WORKERS
+
+
+def _reset_tool_runtime_for_tests() -> None:
+    global _ACTIVE_TIMED_WORKERS
+    with _ACTIVE_LOCK:
+        _ACTIVE_TIMED_WORKERS = 0
+
+
+__all__ = [
+    'MCP_TOOL_BUSY_ERROR_CODE',
+    'MCP_TOOL_CONFIG_ERROR_CODE',
+    'MCP_TOOL_TIMEOUT_ERROR_CODE',
+    'mcp_tool_guard',
+    'run_mcp_tool',
+]

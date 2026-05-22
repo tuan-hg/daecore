@@ -42,10 +42,8 @@ tool_timeout_sec = 30
 
 # _daecore_owned: codex.mcp_servers.daecore.env@1
 [mcp_servers.daecore.env]
-DAECORE_EMBED_MODEL = 'daecore/bge-base-lora'
-DAECORE_LORA_ONNX_DIR = ''
-DAECORE_RERANKER = 'daecore/bge-reranker-lora'
-DAECORE_LORA_RERANKER_DIR = ''
+DAECORE_CONFIG = '/absolute/path/to/your/repo/daecore.toml'
+DAECORE_DAEMON_PORT = '7424'
 ```
 
 Paths use TOML **literal strings** (`'...'`) rather than basic strings
@@ -99,7 +97,9 @@ It does not rename or remove unrelated MCP servers.
   shows the Daecore module launcher, then restart Codex. On
   Windows, current launchers tolerate `OpenProcess` access denial from
   sandboxed clients as long as the daemon pidfile's interpreter and
-  config still match.
+  config still match. After reinstalling Daecore, reconnect Codex so a
+  fresh launcher can compare the daemon runtime fingerprint and replace
+  an older running daemon when needed.
 - **`daecore setup` refuses an editable runtime** — this is intentional
   for Codex, Claude Code, and Cursor MCP wiring. A global MCP config
   pointed at an editable/source checkout would change behavior whenever

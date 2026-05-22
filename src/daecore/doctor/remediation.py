@@ -19,6 +19,8 @@ unsentinel'd file at a Daecore-owned path is never touched.
 """
 from __future__ import annotations
 
+import subprocess
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -28,6 +30,11 @@ from pathlib import Path
 from daecore.doctor.setup_drift import (
     SentinelFixAction,
     collect_setup_sentinel_issues,
+)
+from daecore.inference.accelerator import (
+    choose_runtime_install,
+    detect_accelerator_status,
+    format_runtime_install_hint,
 )
 
 
@@ -226,6 +233,113 @@ def _remediate_warm_reranker(ctx: RemediationContext) -> RemediationOutcome:
         )
     except Exception as exc:  # noqa: BLE001
         return RemediationOutcome(status='error', detail=f'warm failed: {exc}')
+
+
+def _remediate_gpu_runtime(ctx: RemediationContext) -> RemediationOutcome:
+    """Replace CPU-only ONNX Runtime with the recommended GPU runtime.
+
+    This is PROMPT-tier because it mutates the active Python environment
+    and may require network access. The command deliberately installs the
+    ONNX Runtime provider package directly rather than re-installing
+    ``daecore[gpu-*]``: ``fastembed`` depends on the CPU package name
+    (``onnxruntime``), while accelerated runtime wheels share the same
+    import namespace under different distribution names.
+    """
+    status = detect_accelerator_status()
+    if status.accelerated_providers:
+        return RemediationOutcome(
+            status='noop',
+            detail=f'accelerated provider already available: {list(status.accelerated_providers)}',
+        )
+    plan = choose_runtime_install(status)
+    if plan is None:
+        return RemediationOutcome(
+            status='skipped',
+            detail='no compatible GPU runtime plan detected for this machine',
+        )
+    hint = format_runtime_install_hint(plan, python_executable=sys.executable)
+    if ctx.dry_run:
+        return RemediationOutcome(status='fixed', detail=f'dry-run: would run {hint}')
+
+    remove_accel_cmd = [
+        sys.executable,
+        '-m',
+        'pip',
+        'uninstall',
+        '-y',
+        'onnxruntime-directml',
+        'onnxruntime-gpu',
+    ]
+    ensure_metadata_cmd = [sys.executable, '-m', 'pip', 'install', 'onnxruntime']
+    install_accel_cmd = [
+        sys.executable,
+        '-m',
+        'pip',
+        'install',
+        '--force-reinstall',
+        '--no-deps',
+        plan.package,
+    ]
+    try:
+        remove_accel = subprocess.run(
+            remove_accel_cmd,
+            capture_output=True,
+            text=True,
+            timeout=120.0,
+            check=False,
+        )
+        # Modern pip returns 0 when packages are absent, but older pip
+        # behaviour has varied. Treat a non-zero exit as a real blocker.
+        if remove_accel.returncode != 0:
+            return RemediationOutcome(
+                status='error',
+                detail=(
+                    f'pip uninstall accelerated runtimes failed with code '
+                    f'{remove_accel.returncode}: '
+                    f'{(remove_accel.stderr or remove_accel.stdout).strip()[:500]}'
+                ),
+            )
+        ensure_metadata = subprocess.run(
+            ensure_metadata_cmd,
+            capture_output=True,
+            text=True,
+            timeout=300.0,
+            check=False,
+        )
+        if ensure_metadata.returncode != 0:
+            return RemediationOutcome(
+                status='error',
+                detail=(
+                    f'pip install onnxruntime failed with code '
+                    f'{ensure_metadata.returncode}: '
+                    f'{(ensure_metadata.stderr or ensure_metadata.stdout).strip()[:500]}'
+                ),
+            )
+        install_accel = subprocess.run(
+            install_accel_cmd,
+            capture_output=True,
+            text=True,
+            timeout=300.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return RemediationOutcome(status='error', detail=f'pip runtime switch failed: {exc}')
+
+    if install_accel.returncode != 0:
+        return RemediationOutcome(
+            status='error',
+            detail=(
+                f'pip install {plan.package} failed with code {install_accel.returncode}: '
+                f'{(install_accel.stderr or install_accel.stdout).strip()[:500]}'
+            ),
+        )
+    return RemediationOutcome(
+        status='fixed',
+        detail=(
+            f'installed {plan.package}; set DAECORE_USE_GPU={plan.provider_mode} '
+            'before the next cold refresh'
+        ),
+    )
 
 
 def _remediate_unfixable(ctx: RemediationContext) -> RemediationOutcome:
@@ -471,6 +585,14 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         tier=SafetyTier.PROMPT,
         fn=_remediate_warm_reranker,
         description='Re-download the reranker bundle; touches HF cache on disk.',
+    ),
+    'gpu': RemediationEntry(
+        tier=SafetyTier.PROMPT,
+        fn=_remediate_gpu_runtime,
+        description=(
+            'Replace CPU-only ONNX Runtime with the recommended GPU runtime '
+            'for this machine.'
+        ),
     ),
     # MCP-wiring checks — daemon pidfile recovery and .mcp.json freshness.
     'daemon-pidfile': RemediationEntry(

@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import subprocess
 import sys
 import time
 from dataclasses import dataclass
@@ -29,6 +31,7 @@ from daecore.paths import home
 # embedder cache; setup → host hooks; refresh → index; doctor reads
 # everything above to verify).
 STEP_NAMES = ('init', 'warm', 'setup', 'refresh', 'doctor')
+_ACCELERATOR_PREFLIGHT_ENV = 'DAECORE_INSTALL_ACCELERATOR_PREFLIGHT_DONE'
 
 _CMD_INIT_REQUIRED_ATTRS = (
     'template',
@@ -295,6 +298,10 @@ def run_install(opts: InstallOptions) -> int:
                                        note='--skip flag'))
             _print_step_skipped(name)
             continue
+        if name == 'refresh':
+            accelerator_rc = _run_accelerator_preflight(opts)
+            if accelerator_rc is not None:
+                return accelerator_rc
         _print_step_header(name)
         runner = _STEP_RUNNERS[name]
         try:
@@ -484,6 +491,114 @@ def _print_banner(opts: InstallOptions) -> None:
     else:
         print('  Layer 4 injection scanner active — no flagged records detected.')
     print()
+
+
+def _run_accelerator_preflight(opts: InstallOptions) -> int | None:
+    """Ensure a GPU-capable machine does not start a CPU-only cold refresh.
+
+    ONNX Runtime provider wheels share the same import namespace. Once the
+    CPU package has been imported in this process, a pip-time provider swap
+    cannot be trusted by the later refresh step. When auto-remediation runs,
+    the installer restarts itself in a fresh interpreter before indexing.
+
+    Return None to continue the current install, or an exit code when this
+    process should stop because it either spawned the restarted install or
+    refused an unsafe CPU-only refresh.
+    """
+    config_path = opts.config_path or (opts.project_root / 'daecore.toml')
+    if not config_path.exists():
+        return None
+
+    from daecore.doctor.remediation import (
+        RemediationContext,
+        _remediate_gpu_runtime,
+    )
+    from daecore.inference.accelerator import (
+        accelerator_notice,
+        choose_runtime_install,
+        detect_accelerator_status,
+        format_runtime_install_hint,
+    )
+
+    status = detect_accelerator_status()
+    notice = accelerator_notice(status)
+    if notice:
+        print(f'  Accelerator: {notice}')
+
+    plan = choose_runtime_install(status)
+    if plan is None:
+        return None
+    if os.environ.get(_ACCELERATOR_PREFLIGHT_ENV) == '1':
+        print(
+            '  Accelerator remediation already ran in this install session, '
+            'but ONNX Runtime is still CPU-only. Refusing CPU-only refresh. '
+            f'{format_runtime_install_hint(plan, python_executable=sys.executable)}',
+            file=sys.stderr,
+        )
+        return 1
+    if not _confirm_accelerator_remediation(opts):
+        print(
+            '  Refusing CPU-only refresh on a GPU-capable machine. Re-run '
+            '`daecore install --yes` to install the recommended runtime '
+            'automatically, or pass `--skip refresh` if you deliberately want '
+            'to wire hosts without indexing yet.',
+            file=sys.stderr,
+        )
+        return 1
+
+    outcome = _remediate_gpu_runtime(
+        RemediationContext(project_root=opts.project_root, yes=True),
+    )
+    if outcome.status != 'fixed':
+        print(
+            f'  Accelerator remediation did not complete: {outcome.status} — '
+            f'{outcome.detail}',
+            file=sys.stderr,
+        )
+        return 1
+    print(f'  Accelerator: {outcome.detail}')
+    print('  Accelerator runtime changed; restarting install before refresh.')
+    return _rerun_install_after_accelerator_fix(opts)
+
+
+def _confirm_accelerator_remediation(opts: InstallOptions) -> bool:
+    if opts.yes:
+        return True
+    if not sys.stdin.isatty():
+        return False
+    try:
+        answer = input('  Install the recommended GPU runtime now? [y/N] ').strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        return False
+    return answer in {'y', 'yes'}
+
+
+def _rerun_install_after_accelerator_fix(opts: InstallOptions) -> int:
+    argv = [sys.executable, '-m', 'daecore', 'install']
+    for step in sorted(opts.skip):
+        argv.extend(['--skip', step])
+    if opts.yes:
+        argv.append('--yes')
+    if opts.upgrade:
+        argv.append('--upgrade')
+    for host in opts.host:
+        argv.extend(['--host', host])
+    if opts.scope:
+        argv.extend(['--scope', opts.scope])
+    if opts.allow_editable_runtime:
+        argv.append('--allow-editable-runtime')
+    argv.extend(['--project-root', str(opts.project_root)])
+    if opts.config_path:
+        argv.extend(['--config', str(opts.config_path)])
+
+    env = os.environ.copy()
+    env[_ACCELERATOR_PREFLIGHT_ENV] = '1'
+    try:
+        completed = subprocess.run(argv, env=env, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f'  Failed to restart install after accelerator remediation: {exc}', file=sys.stderr)
+        return 1
+    return int(completed.returncode)
 
 
 def _print_step_header(name: str) -> None:

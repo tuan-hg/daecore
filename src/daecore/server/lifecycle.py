@@ -30,6 +30,8 @@ from daecore.retrieval.indexer import (
 from daecore.retrieval.searcher import SemanticSearcher
 from daecore.server import _state  # noqa: PLC0415 — submodule, no circular risk
 
+_INDEX_DRIFT_ERROR_NAMES = {'SchemaMismatchError', 'EmbedderMismatchError'}
+
 # ---------------------------------------------------------------------------
 # Cold-start profiling helpers
 #
@@ -222,9 +224,9 @@ def _get_searcher() -> SemanticSearcher:
                 _state._stale_check_done = True
 
     # First open attempt — under singleton lock so the singleton is published
-    # atomically. SchemaMismatchError is the only branch to recover from;
-    # everything else propagates unchanged.
-    schema_drift_msg: str | None = None
+    # atomically. Schema/embedder drift can be recovered by rebuilding under
+    # the active config; everything else propagates unchanged.
+    index_drift_error: storage.SchemaMismatchError | storage.EmbedderMismatchError | None = None
     with _state._singleton_lock:
         if _state._searcher is not None:
             return _state._searcher
@@ -235,18 +237,31 @@ def _get_searcher() -> SemanticSearcher:
                 reranker_model=config.reranker_model,
             )
             return _state._searcher
-        except storage.SchemaMismatchError as e:
+        except Exception as e:
+            if not _is_index_drift_error(e):
+                raise
             # Readers do not mutate the index; schema drift surfaces as this
-            # exception. Hoist the rebuild OUT of the singleton lock so
-            # ``_rebuild_lock`` can be acquired in the canonical order.
-            schema_drift_msg = str(e)
+            # exception. Embedder drift is equally unsafe: same-dimension
+            # models can live in different latent spaces. Hoist the rebuild
+            # OUT of the singleton lock so ``_rebuild_lock`` can be acquired
+            # in the canonical order.
+            index_drift_error = e
             _state._searcher = None
 
     # Schema-drift recovery path. Lock ordering preserved:
     # ``_rebuild_lock`` first, then ``_singleton_lock`` for the re-open.
-    print(f"daecore: {schema_drift_msg} — rebuilding now.", file=sys.stderr)
+    print(f"daecore: {index_drift_error} — rebuilding now.", file=sys.stderr)
     with _state._rebuild_lock:
-        build_index(config)
+        try:
+            build_index(config)
+        except Exception as exc:
+            if (
+                index_drift_error is not None
+                and Path(db_path).exists()
+                and _is_readonly_refresh_error(exc)
+            ):
+                raise index_drift_error from exc
+            raise
     with _state._singleton_lock:
         if _state._searcher is None:
             _state._searcher = SemanticSearcher(
@@ -255,6 +270,15 @@ def _get_searcher() -> SemanticSearcher:
                 reranker_model=config.reranker_model,
             )
         return _state._searcher
+
+
+def _is_index_drift_error(exc: Exception) -> bool:
+    """True for storage drift errors, including after test-time module reloads."""
+
+    if isinstance(exc, storage.SchemaMismatchError | storage.EmbedderMismatchError):
+        return True
+    cls = exc.__class__
+    return cls.__module__ == 'daecore.storage' and cls.__name__ in _INDEX_DRIFT_ERROR_NAMES
 
 
 def _embed(text: str):

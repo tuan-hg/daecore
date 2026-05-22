@@ -30,7 +30,14 @@ from collections.abc import Callable
 from pathlib import Path
 
 from daecore import envconf
+from daecore.daemon.identity import runtime_fingerprint
 from daecore.doctor.setup_drift import HOOK_TARGETS, collect_setup_sentinel_issues
+from daecore.inference.accelerator import (
+    accelerator_notice,
+    choose_runtime_install,
+    detect_accelerator_status,
+    format_runtime_install_hint,
+)
 from daecore.paths import home
 
 # === Individual checks ===
@@ -232,15 +239,28 @@ def _check_env_shadow(config) -> tuple[str, str, str]:
 
 def _check_gpu() -> tuple[str, str, str]:
     """Heuristic GPU-provider detection — informational, never fails."""
-    try:
-        import onnxruntime as ort
-        providers = ort.get_available_providers()
-    except ImportError:
-        return ('gpu', 'WARN', 'onnxruntime not importable')
-    accel = [p for p in providers if p != 'CPUExecutionProvider']
-    if accel:
-        return ('gpu', 'OK', f'available: {accel}')
-    return ('gpu', 'WARN', 'CPU-only (install daecore[gpu-directml] or [gpu-cuda] for cold-build speedup)')
+    status = detect_accelerator_status()
+    if status.import_error:
+        return ('gpu', 'WARN', f'onnxruntime not importable ({status.import_error})')
+    if status.accelerated_providers:
+        return ('gpu', 'OK', f'available: {list(status.accelerated_providers)}')
+    plan = choose_runtime_install(status)
+    if plan is not None:
+        return (
+            'gpu',
+            'WARN',
+            'GPU hardware detected but ONNX Runtime is CPU-only; '
+            f'{format_runtime_install_hint(plan)}',
+        )
+    notice = accelerator_notice(status)
+    if notice:
+        return ('gpu', 'WARN', notice)
+    return (
+        'gpu',
+        'WARN',
+        'CPU-only ONNX Runtime. Install onnxruntime-directml or onnxruntime-gpu '
+        'for cold-refresh speedup when this machine has a compatible GPU.',
+    )
 
 
 def _check_source_quality(config) -> tuple[str, str, str]:
@@ -1144,6 +1164,16 @@ def _check_daemon_http_health() -> tuple[str, str, str]:
             'restart the MCP host if the current tool transport is already closed.',
         )
     if isinstance(payload, dict) and isinstance(payload.get('version'), str) and isinstance(payload.get('drain'), dict):
+        current_fingerprint = runtime_fingerprint()
+        daemon_fingerprint = payload.get('runtime_fingerprint')
+        if daemon_fingerprint != current_fingerprint:
+            return (
+                'daemon-health',
+                'WARN',
+                'daemon /health responsive but stale runtime fingerprint detected. '
+                'Restart or reconnect the MCP host so the launcher can replace '
+                'the old daemon.',
+            )
         return ('daemon-health', 'OK', f"/health responsive (version={payload.get('version')})")
     return (
         'daemon-health',

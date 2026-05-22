@@ -7,6 +7,7 @@ from pathlib import Path
 
 from daecore import envconf
 from daecore.cli.common import _load_config
+from daecore.daemon.identity import runtime_fingerprint
 
 
 def _render_lifecycle_results(label: str, results) -> int:
@@ -352,6 +353,7 @@ def cmd_serve(args):
                 'started_at': _time.time(),
                 'idle_timeout_sec': idle_timeout,
                 'version': _daecore_version(),
+                'runtime_fingerprint': runtime_fingerprint(),
                 'python_executable': sys.executable,
                 'config': str(_config_path) if _config_path is not None else None,
             }
