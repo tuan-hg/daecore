@@ -35,8 +35,8 @@ PYTHON = sys.executable
 def _run(*args, timeout: int = 30, env_extra: dict | None = None) -> subprocess.CompletedProcess:
     """Invoke `python -m daecore.cli <args>` and return the CompletedProcess.
 
-    daecore has no __main__.py; the CLI entry point is daecore.cli:main,
-    so the correct module invocation is `python -m daecore.cli`.
+    daecore.cli has a package __main__.py for direct module invocation,
+    while the console script still targets daecore.cli:main.
 
     DAECORE_CONFIG is unset on the subprocess: unit tests in the same session
     may have set it to a now-deleted tmp file via _server_test_helpers; passing
@@ -62,7 +62,7 @@ class CliEntryPointSmokeTests(unittest.TestCase):
     """Guards the CLI entry point: every subcommand help must resolve without crash.
 
     Invariants:
-      - Module-level imports in cli.py must not raise on import.
+      - Module-level imports in daecore.cli must not raise on import.
       - argparse registrations for every major subcommand must be intact.
       - cmd_evaluate's lazy import must point to `daecore.eval.retrieval`,
         not a deleted path (regression #3: ImportError on eval subcommand).
@@ -350,8 +350,8 @@ class BrokenSymlinkSmokeTests(unittest.TestCase):
         self.assertFalse(current_link.exists(), "precondition: symlink target must be gone")
 
         with patch.dict(os.environ, {"DAECORE_HOME": str(self.daecore_home)}):
-            from daecore import runtime as _runtime
-            from daecore.runtime import RuntimeState
+            from daecore.daemon import runtime as _runtime
+            from daecore.daemon.runtime import RuntimeState
             h = _runtime.health()
 
         self.assertEqual(

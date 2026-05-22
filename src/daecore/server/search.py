@@ -14,7 +14,9 @@ from __future__ import annotations
 import uuid as _uuid_mod
 
 from daecore.agentic import attach_evidence
-from daecore.reconstitution import reconstitute_errors_entries as _reconstitute_errors_entries
+from daecore.retrieval.reconstitution import (
+    reconstitute_errors_entries as _reconstitute_errors_entries,
+)
 
 # ---------------------------------------------------------------------------
 # MCP input clamps

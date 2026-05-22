@@ -20,7 +20,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from daecore import indexer, storage
+from daecore import storage
 from daecore.config import (
     Config,
     FusionConfig,
@@ -28,6 +28,7 @@ from daecore.config import (
     LiveReindexConfig,
     SourceConfig,
 )
+from daecore.retrieval import indexer
 
 
 def _make_config(repo: Path) -> Config:
@@ -180,7 +181,7 @@ class VocabInvalidationTests(unittest.TestCase):
     """
 
     def test_invalidate_caches_clears_vocab_snapshot(self) -> None:
-        from daecore.searcher import SemanticSearcher
+        from daecore.retrieval.searcher import SemanticSearcher
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp).resolve()
             (repo / "docs").mkdir()

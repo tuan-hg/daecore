@@ -236,19 +236,22 @@ or query out of distribution.
 (default 0.20 for MCP tools, 0.30 for CLI). The agent can do this
 without asking the user.
 
-## Training
+## LoRA training (source builds)
+
+The current wheel does not package a LoRA trainer. These notes apply
+only to source-build or external training workflows that produce a
+bundle for Daecore to load.
 
 ### `ImportError: No module named 'transformers'`
 
-**Cause:** training extras not installed.
+**Cause:** trainer dependencies are not installed.
 
 **Fix:**
 
-```bash
-pip install 'daecore[lora,training]'
-```
+Install the trainer dependency set described in
+[`fine-tuning-lora.md`](fine-tuning-lora.md).
 
-### `OOM during daecore train`
+### OOM during LoRA training
 
 **Cause:** GPU memory too small for the configured batch size.
 
@@ -264,7 +267,7 @@ embedder.
 2. Empty `expected[]` arrays in the golden set → fix or remove those entries.
 3. Single-entry golden set → contrastive training needs at least 2 distinct query/positive pairs in a batch.
 
-### `daecore train` reports `0/N entries resolved`
+### Training reports `0/N entries resolved`
 
 **Cause:** the `matches_substring` values in your golden set don't
 match any chunks in the index.

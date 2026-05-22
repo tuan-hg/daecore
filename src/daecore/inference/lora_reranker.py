@@ -26,14 +26,15 @@ from the bundle's `tokenizer.json` metadata. RoBERTa-style bundles
 from __future__ import annotations
 
 # Default location of the exported reranker ONNX bundle. Same resolution
-# rules as lora_embedder.DEFAULT_ONNX_DIR: env override first, then
-# `<repo_root>/models/bge-reranker-lora/`.
+# rules as lora_embedder.DEFAULT_ONNX_DIR: env override first, then the
+# runtime model dir, then the source checkout's `<repo_root>/models/`.
 import json as _json
 import sys as _sys
 import time as _time
 from pathlib import Path
 
-from daecore import _profile_io, envconf
+from daecore import envconf
+from daecore.observability import profile_io as _profile_io
 from daecore.paths import home
 
 
@@ -53,6 +54,15 @@ def _emit_init(stage: str, dt_ms: float | None = None) -> None:
     if bool(envconf.get('DAECORE_PROFILE_WARMUP')):
         print(line, file=_sys.stderr)
 
+
+def _source_tree_models_dir() -> Path:
+    """Return `<repo>/models` for source checkouts, else the runtime models dir."""
+    for parent in Path(__file__).resolve().parents:
+        if (parent / "pyproject.toml").is_file() and (parent / "src" / "daecore").is_dir():
+            return parent / "models"
+    return home() / "models"
+
+
 def _resolve_default_onnx_dir() -> Path:
     """Reranker bundle dir resolution. Mirrors `lora_embedder._resolve_default_onnx_dir`:
     env var → `~/.daecore/models/bge-reranker-lora/` runtime dir → source-tree default.
@@ -63,7 +73,7 @@ def _resolve_default_onnx_dir() -> Path:
     runtime = home() / "models" / "bge-reranker-lora"
     if runtime.is_dir():
         return runtime
-    return Path(__file__).resolve().parents[2] / "models" / "bge-reranker-lora"
+    return _source_tree_models_dir() / "bge-reranker-lora"
 
 
 DEFAULT_ONNX_DIR = _resolve_default_onnx_dir()
@@ -273,6 +283,11 @@ def _gpu_dispatch_available(providers) -> bool:
     return any(p in providers for p in ("DmlExecutionProvider", "CUDAExecutionProvider"))
 
 
+def _bundle_dir_for_model_id(model_id: str) -> Path:
+    """Resolve a `daecore/<bundle-name>` reranker bundle directory."""
+    return _source_tree_models_dir() / model_id[len("daecore/"):]
+
+
 def make_reranker(providers=None, model_id: str | None = None):
     """Return a reranker for `model_id` (defaults to `storage.RERANKER_MODEL`).
 
@@ -307,8 +322,7 @@ def make_reranker(providers=None, model_id: str | None = None):
         if env_dir:
             onnx_dir: Path | str = env_dir
         else:
-            bundle_name = effective[len("daecore/"):]
-            onnx_dir = Path(__file__).resolve().parents[2] / "models" / bundle_name
+            onnx_dir = _bundle_dir_for_model_id(effective)
         def factory(p):
             return LoraOnnxReranker(onnx_dir=onnx_dir, providers=p)
     else:

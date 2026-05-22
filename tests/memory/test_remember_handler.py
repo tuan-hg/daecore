@@ -141,7 +141,7 @@ def test_indexer_auto_detected_hit_quarantines(tmp_path, monkeypatch):
     """_scan_and_filter_auto_chunks quarantines flagged chunks and excludes them."""
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
 
-    from daecore.indexer import _scan_and_filter_auto_chunks
+    from daecore.retrieval.indexer import _scan_and_filter_auto_chunks
 
     clean_chunk = {"content": "Normal documentation text.", "source_path": "docs/guide.md"}
     flagged_chunk = {

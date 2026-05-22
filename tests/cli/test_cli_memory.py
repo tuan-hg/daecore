@@ -34,7 +34,7 @@ def test_delegated_subcommands_receive_global_config_before_subcommand(
         from daecore.setup import cli as setup_cli
         monkeypatch.setattr(setup_cli, 'main', lambda argv: seen.append(list(argv)) or 0)
     else:
-        from daecore import install
+        from daecore.setup import install
         monkeypatch.setattr(install, 'main', lambda argv: seen.append(list(argv)) or 0)
 
     monkeypatch.setattr(
@@ -61,7 +61,7 @@ def test_delegated_subcommand_config_overrides_global_config(
         from daecore.setup import cli as setup_cli
         monkeypatch.setattr(setup_cli, 'main', lambda argv: seen.append(list(argv)) or 0)
     else:
-        from daecore import install
+        from daecore.setup import install
         monkeypatch.setattr(install, 'main', lambda argv: seen.append(list(argv)) or 0)
 
     monkeypatch.setattr(

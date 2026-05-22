@@ -59,7 +59,7 @@ class QueryVariantPairsTests(unittest.TestCase):
     # ------------------------------------------------------------------
     def test_single_variant_reuses_caller_embedding_without_embed_call(self):
         # A plain short query with no split boundary produces a single variant.
-        with patch("daecore.retrieval.query_variants", return_value=["retries"]):
+        with patch("daecore.retrieval.facade.query_variants", return_value=["retries"]):
             result = query_variant_pairs(
                 self.embedder, "retries", self.original_embedding
             )
@@ -85,7 +85,7 @@ class QueryVariantPairsTests(unittest.TestCase):
     # ------------------------------------------------------------------
     def test_multi_variant_first_pair_reuses_caller_embedding(self):
         with patch(
-            "daecore.retrieval.query_variants",
+            "daecore.retrieval.facade.query_variants",
             return_value=["q1", "q2", "q3"],
         ):
             result = query_variant_pairs(
@@ -102,7 +102,7 @@ class QueryVariantPairsTests(unittest.TestCase):
 
     def test_multi_variant_followups_embedded_with_prefix(self):
         with patch(
-            "daecore.retrieval.query_variants",
+            "daecore.retrieval.facade.query_variants",
             return_value=["q1", "q2", "q3"],
         ):
             query_variant_pairs(
@@ -122,7 +122,7 @@ class QueryVariantPairsTests(unittest.TestCase):
 
     def test_multi_variant_result_length_and_followup_texts(self):
         with patch(
-            "daecore.retrieval.query_variants",
+            "daecore.retrieval.facade.query_variants",
             return_value=["q1", "q2", "q3"],
         ):
             result = query_variant_pairs(
@@ -139,7 +139,7 @@ class QueryVariantPairsTests(unittest.TestCase):
     def test_multi_variant_prefix_not_applied_to_first_variant(self):
         """The first variant is never passed to embed() — prefix is irrelevant for it."""
         with patch(
-            "daecore.retrieval.query_variants",
+            "daecore.retrieval.facade.query_variants",
             return_value=["q1", "q2"],
         ):
             query_variant_pairs(self.embedder, "q1? q2?", self.original_embedding)

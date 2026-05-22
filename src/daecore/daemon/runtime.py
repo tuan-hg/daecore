@@ -117,7 +117,7 @@ def health() -> RuntimeHealth:
     crash-without-cleanup form of ORPHAN. Everything else is DOWN.
     """
     # Local import to avoid circular dep at module load — lock.py is a
-    # peer module that imports daecore.paths, not daecore.runtime.
+    # peer module that imports daecore.paths, not daecore.daemon.runtime.
     from daecore.daemon.lock import read_lock_owner
 
     lock_owner = read_lock_owner(home() / "daemon.lock")

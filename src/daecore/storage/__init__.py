@@ -38,7 +38,7 @@ import hashlib
 # without any local LoRA bundle: `BAAI/bge-base-en-v1.5` (768-dim, MIT,
 # v1.5 release notes confirm prefix-free retrieval).
 #
-# To opt-in to a custom LoRA fine-tune produced by `daecore train`:
+# To opt-in to a custom LoRA fine-tune produced outside the shipped CLI:
 #   DAECORE_EMBED_MODEL=daecore/<your-bundle-name>
 # The bundle must be present at `<repo_root>/models/<your-bundle-name>/`
 # or at the path in `DAECORE_LORA_ONNX_DIR`. Any model id starting with
@@ -96,7 +96,7 @@ EMBED_QUERY_PREFIX = ''  # bge-base/large v1.5 are both prefix-free
 # Default ships the publicly available Jina turbo (~137 MB,
 # fastembed-downloadable) so a fresh checkout works zero-config.
 #
-# Opt-in to a custom reranker LoRA produced by `daecore train`:
+# Opt-in to a custom reranker LoRA produced outside the shipped CLI:
 #   DAECORE_RERANKER=daecore/<your-bundle-name>
 # The bundle must live at `<repo_root>/models/<your-bundle-name>/` or at
 # the path in `DAECORE_LORA_RERANKER_DIR`. `daecore/`-prefixed ids route
@@ -621,7 +621,7 @@ def get_reference_count(conn: sqlite3.Connection) -> int:
 def get_meta(conn: sqlite3.Connection, key: str) -> str | None:
     """Reserved for future per-DB metadata (e.g. embedder model id).
 
-    For now, we store these in a key/value table created on first set.
+    Stored in a key/value table created on first set.
     """
     _ensure_meta_table(conn)
     row = conn.execute('SELECT value FROM daecore_meta WHERE key = ?', (key,)).fetchone()

@@ -19,8 +19,8 @@ def explain_query(
 ) -> dict[str, Any]:
     """Run a retrieval query and return structured provenance."""
     from daecore import storage
-    from daecore.indexer import _index_is_stale, make_embedder, query_path_providers
-    from daecore.searcher import SemanticSearcher
+    from daecore.retrieval.indexer import _index_is_stale, make_embedder, query_path_providers
+    from daecore.retrieval.searcher import SemanticSearcher
 
     query = ' '.join((query or '').split())
     if not query:

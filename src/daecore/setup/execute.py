@@ -1,4 +1,4 @@
-"""Apply phase — walk per-host plans and write files.
+"""Apply setup plans and write files.
 
 The CLI calls `apply_plans(plans)` after confirmation. Failures on
 one host don't abort sibling hosts; the returned `ApplyReport` records

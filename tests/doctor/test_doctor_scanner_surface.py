@@ -70,7 +70,7 @@ class CountUnavailableTopLevelTests:
             encoding='utf-8',
         )
 
-        from daecore.install import _count_unavailable_records
+        from daecore.setup.install import _count_unavailable_records
         assert _count_unavailable_records() == 1
 
     def test_clean_records_not_counted(self, tmp_path, monkeypatch):
@@ -84,13 +84,13 @@ class CountUnavailableTopLevelTests:
             encoding='utf-8',
         )
 
-        from daecore.install import _count_unavailable_records
+        from daecore.setup.install import _count_unavailable_records
         assert _count_unavailable_records() == 0
 
     def test_missing_records_file_returns_zero(self, tmp_path, monkeypatch):
         """When records.jsonl does not exist, returns 0."""
         monkeypatch.setenv('DAECORE_MEMORY_HOME', str(tmp_path))
-        from daecore.install import _count_unavailable_records
+        from daecore.setup.install import _count_unavailable_records
         assert _count_unavailable_records() == 0
 
 
@@ -112,7 +112,7 @@ class CountUnavailableMetadataTests:
             encoding='utf-8',
         )
 
-        from daecore.install import _count_unavailable_records
+        from daecore.setup.install import _count_unavailable_records
         assert _count_unavailable_records() == 1
 
     def test_both_markers_in_same_file_counted(self, tmp_path, monkeypatch):
@@ -129,7 +129,7 @@ class CountUnavailableMetadataTests:
             encoding='utf-8',
         )
 
-        from daecore.install import _count_unavailable_records
+        from daecore.setup.install import _count_unavailable_records
         assert _count_unavailable_records() == 2
 
     def test_false_value_not_counted(self, tmp_path, monkeypatch):
@@ -141,7 +141,7 @@ class CountUnavailableMetadataTests:
             encoding='utf-8',
         )
 
-        from daecore.install import _count_unavailable_records
+        from daecore.setup.install import _count_unavailable_records
         assert _count_unavailable_records() == 0
 
 

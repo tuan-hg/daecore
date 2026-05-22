@@ -209,13 +209,13 @@ def _remediate_warm_reranker(ctx: RemediationContext) -> RemediationOutcome:
             detail='dry-run: would run `daecore warm` to refresh reranker bundle',
         )
     try:
-        from daecore.warm import warm_models
+        from daecore.inference.warm import warm_models
         warm_models(ctx.config)
         return RemediationOutcome(status='fixed', detail='reranker bundle refreshed')
     except ImportError:
         return RemediationOutcome(
             status='error',
-            detail='daecore.warm.warm_models not importable in this build',
+            detail='daecore.inference.warm.warm_models not importable in this build',
         )
     except Exception as exc:  # noqa: BLE001
         return RemediationOutcome(status='error', detail=f'warm failed: {exc}')
@@ -242,7 +242,7 @@ def _remediate_repair_runtime_current(ctx: RemediationContext) -> RemediationOut
             status='fixed',
             detail='dry-run: would repoint runtime/current to newest valid target',
         )
-    from daecore import runtime
+    from daecore.daemon import runtime
     target = runtime.find_repair_target()
     if target is None:
         return RemediationOutcome(
@@ -368,7 +368,7 @@ def _remediate_daemon_pidfile(ctx: RemediationContext) -> RemediationOutcome:
             detail=f'[dry-run] would write {pidfile} with pid={owning_pid}',
         )
 
-    # Fields mirror cli.py:_write_pidfile_after_bind; python_executable=None
+    # Fields mirror daecore.cli.daemon_commands:_write_pidfile_after_bind; python_executable=None
     # so _pidfile_claims_daemon treats interpreter as unrecorded (match-all).
     data = {
         'pid': owning_pid,

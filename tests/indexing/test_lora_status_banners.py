@@ -11,14 +11,15 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-SRC = Path(__file__).resolve().parents[2] / 'src' / 'daecore'
+SRC = Path(__file__).resolve().parents[2] / 'src' / 'daecore' / 'inference'
 
 
 class LoraStatusBannerTests(unittest.TestCase):
     def test_lora_bundle_has_deprecated_banner(self):
         content = (SRC / 'lora_bundle.py').read_text(encoding='utf-8')
         self.assertIn('Status: DEPRECATED', content)
-        self.assertIn('attic/training', content)
+        self.assertIn('no production callers exercise it on the default install', content)
+        self.assertNotIn('attic/training', content)
 
     def test_lora_embedder_has_dormant_banner(self):
         content = (SRC / 'lora_embedder.py').read_text(encoding='utf-8')

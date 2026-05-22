@@ -8,11 +8,14 @@ See design pin §4 for the parameter classes and their authorities.
 """
 from __future__ import annotations
 
+import json
 import re
 import sys
 from dataclasses import dataclass
-from importlib import resources
+from importlib import import_module, resources
+from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 
 @dataclass(frozen=True)
@@ -122,6 +125,66 @@ def _resolve_launcher_path() -> str:
     raise FileNotFoundError(
         'Could not locate mcp_launcher.py — not in package data, not in source tree.',
     )
+
+
+def editable_project_location(dist_name: str = 'daecore') -> Path | None:
+    """Return editable project path for the active install, if any."""
+    try:
+        dist = distribution(dist_name)
+    except PackageNotFoundError:
+        return None
+    text = dist.read_text('direct_url.json')
+    if not text:
+        return None
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    dir_info = data.get('dir_info')
+    if not isinstance(dir_info, dict) or not dir_info.get('editable'):
+        return None
+    url = data.get('url')
+    if not isinstance(url, str):
+        return None
+    parsed = urlparse(url)
+    if parsed.scheme != 'file':
+        return None
+    path = unquote(parsed.path)
+    if parsed.netloc:
+        path = f"//{parsed.netloc}{path}"
+    if sys.platform == 'win32' and path.startswith('/') and len(path) >= 3 and path[2] == ':':
+        path = path[1:]
+    return Path(path)
+
+
+def source_tree_project_location(package_name: str = 'daecore') -> Path | None:
+    """Return the project root when the package is imported from `<repo>/src`."""
+    try:
+        module = import_module(package_name)
+    except ModuleNotFoundError:
+        return None
+    module_file = getattr(module, '__file__', None)
+    if not module_file:
+        return None
+    package_dir = Path(module_file).resolve().parent
+    src_dir = package_dir.parent
+    root = src_dir.parent
+    if src_dir.name != 'src':
+        return None
+    if not (root / 'pyproject.toml').is_file():
+        return None
+    expected = root / 'src' / package_name
+    try:
+        if expected.resolve() != package_dir:
+            return None
+    except OSError:
+        return None
+    return root
+
+
+def runtime_project_location(dist_name: str = 'daecore') -> Path | None:
+    """Return the live project root for editable or source-backed runtimes."""
+    return editable_project_location(dist_name) or source_tree_project_location(dist_name)
 
 
 # {{name}} render placeholder, distinct from ${VAR} host-time references.

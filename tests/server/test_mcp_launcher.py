@@ -1,5 +1,6 @@
 import importlib.util
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -7,6 +8,11 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 LAUNCHER = ROOT / "scripts" / "mcp_launcher.py"
+
+
+def assert_action_hint(stderr: str):
+    assert "action_hint:" in stderr
+    assert "daecore doctor --fix" in stderr
 
 
 def load_launcher(monkeypatch, tmp_path):
@@ -24,11 +30,54 @@ def load_launcher(monkeypatch, tmp_path):
 
 def test_source_checkout_launcher_exports_src_root_to_child_env(monkeypatch, tmp_path):
     monkeypatch.setenv("PYTHONPATH", "existing-path")
-    load_launcher(monkeypatch, tmp_path)
+    launcher = load_launcher(monkeypatch, tmp_path)
+    old_cwd = Path.cwd()
+    try:
+        launcher._bootstrap_source_checkout(LAUNCHER)
+    finally:
+        os.chdir(old_cwd)
 
     parts = os.environ["PYTHONPATH"].split(os.pathsep)
     assert parts[0] == str(ROOT / "src")
     assert "existing-path" in parts
+
+
+def test_source_checkout_launcher_imports_without_installed_daecore(tmp_path):
+    """Repo-root launcher must bootstrap before importing daecore internals."""
+    code = (
+        "import importlib.util, pathlib; "
+        f"p = pathlib.Path({str(LAUNCHER)!r}); "
+        "spec = importlib.util.spec_from_file_location('probe_launcher', p); "
+        "m = importlib.util.module_from_spec(spec); "
+        "spec.loader.exec_module(m); "
+        "print('loaded')"
+    )
+    env = {
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONNOUSERSITE": "1",
+        "DAECORE_HOME": str(tmp_path / "home"),
+    }
+    result = subprocess.run(
+        [sys.executable, "-S", "-c", code],
+        cwd=str(ROOT),
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "loaded"
+
+
+def test_module_execution_uses_installed_main_when_no_source_root(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    calls = []
+    monkeypatch.setattr(launcher, "main", lambda: calls.append("main"))
+
+    launcher._run_module_or_source_script(tmp_path / "site-packages" / "daecore" / "scripts" / "mcp_launcher.py")
+
+    assert calls == ["main"]
 
 
 def test_pidfile_claim_accepts_same_python_environment(monkeypatch, tmp_path):
@@ -160,7 +209,7 @@ def test_wait_for_daemon_trusts_explicit_url_after_tcp_bind(monkeypatch, tmp_pat
     )
 
 
-def test_route_falls_back_instead_of_proxying_untrusted_tcp_listener(monkeypatch, tmp_path):
+def test_auto_mode_exits_when_untrusted_tcp_listener_cannot_be_replaced(monkeypatch, tmp_path, capsys):
     launcher = load_launcher(monkeypatch, tmp_path)
     calls = []
 
@@ -186,9 +235,12 @@ def test_route_falls_back_instead_of_proxying_untrusted_tcp_listener(monkeypatch
     )
     monkeypatch.setattr(launcher, "_run_in_process_stdio", lambda: calls.append("stdio"))
 
-    launcher._route_and_run()
+    with pytest.raises(SystemExit) as exc:
+        launcher._route_and_run()
 
-    assert calls == ["stdio"]
+    assert exc.value.code == 2
+    assert calls == []
+    assert_action_hint(capsys.readouterr().err)
 
 
 def test_route_replaces_untrusted_daecore_daemon_then_spawns(monkeypatch, tmp_path):
@@ -276,7 +328,7 @@ def test_route_replaces_trusted_but_unhealthy_daemon_then_spawns(monkeypatch, tm
     ]
 
 
-def test_route_falls_back_to_stdio_when_recovery_cannot_clear_daemon(monkeypatch, tmp_path):
+def test_auto_mode_exits_when_recovery_cannot_clear_daemon(monkeypatch, tmp_path, capsys):
     launcher = load_launcher(monkeypatch, tmp_path)
     calls = []
 
@@ -301,9 +353,12 @@ def test_route_falls_back_to_stdio_when_recovery_cannot_clear_daemon(monkeypatch
     )
     monkeypatch.setattr(launcher, "_run_in_process_stdio", lambda: calls.append("stdio"))
 
-    launcher._route_and_run()
+    with pytest.raises(SystemExit) as exc:
+        launcher._route_and_run()
 
-    assert calls == ["stdio"]
+    assert exc.value.code == 2
+    assert calls == []
+    assert_action_hint(capsys.readouterr().err)
 
 
 def test_recover_untrusted_daemon_requires_daecore_health(monkeypatch, tmp_path):
@@ -454,7 +509,7 @@ def test_route_trusts_explicit_daemon_url(monkeypatch, tmp_path):
     assert calls == ["http://127.0.0.1:7424/mcp"]
 
 
-def test_route_falls_back_when_spawn_lock_unavailable(monkeypatch, tmp_path):
+def test_auto_mode_exits_when_spawn_lock_unavailable(monkeypatch, tmp_path, capsys):
     launcher = load_launcher(monkeypatch, tmp_path)
     calls = []
 
@@ -474,6 +529,34 @@ def test_route_falls_back_when_spawn_lock_unavailable(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(launcher, "_run_in_process_stdio", lambda: calls.append("stdio"))
 
-    launcher._route_and_run()
+    with pytest.raises(SystemExit) as exc:
+        launcher._route_and_run()
 
-    assert calls == ["stdio"]
+    assert exc.value.code == 2
+    assert calls == []
+    assert_action_hint(capsys.readouterr().err)
+
+
+def test_auto_mode_exits_with_action_hint_when_spawn_retries_fail(monkeypatch, tmp_path, capsys):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    calls = []
+
+    monkeypatch.delenv("DAECORE_DAEMON_URL", raising=False)
+    monkeypatch.setenv("DAECORE_DAEMON_MODE", "auto")
+    monkeypatch.setattr(
+        launcher,
+        "_resolve_daemon_url",
+        lambda: ("http://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
+    )
+    monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port: False)
+    monkeypatch.setattr(launcher, "_acquire_spawn_lock", lambda timeout_sec: 10)
+    monkeypatch.setattr(launcher, "_release_spawn_lock", lambda fd: calls.append(("release", fd)))
+    monkeypatch.setattr(launcher, "_spawn_and_wait_with_backoff", lambda host, port, explicit_url: False)
+    monkeypatch.setattr(launcher, "_run_in_process_stdio", lambda: calls.append("stdio"))
+
+    with pytest.raises(SystemExit) as exc:
+        launcher._route_and_run()
+
+    assert exc.value.code == 2
+    assert calls == [("release", 10)]
+    assert_action_hint(capsys.readouterr().err)

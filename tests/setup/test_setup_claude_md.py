@@ -24,7 +24,7 @@ from daecore.setup.detection import (  # noqa: E402
 from daecore.setup.merge import MergeAction  # noqa: E402
 from daecore.setup.plan import _plan_claude_md  # noqa: E402
 from daecore.setup.render import build_render_params  # noqa: E402
-from daecore.uninstall import (  # noqa: E402
+from daecore.setup.uninstall import (  # noqa: E402
     apply_uninstall,
     build_uninstall_plan,
 )

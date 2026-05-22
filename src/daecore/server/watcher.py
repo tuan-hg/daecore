@@ -20,10 +20,11 @@ import threading
 import time
 from pathlib import Path
 
-from daecore import envconf, server_cache
+from daecore import envconf
 from daecore.config import Config
 from daecore.observability import query_log
 from daecore.server import _state
+from daecore.server import cache as server_cache
 from daecore.server.lifecycle import _get_config
 
 
@@ -73,7 +74,7 @@ def _apply_delta_event(abs_path: Path) -> None:
     Runs on the debounce-drain thread. Acquires ``_rebuild_lock`` so
     background-rebuild + swap cannot interleave with the per-file write.
     """
-    from daecore.indexer import delta_update_for_file
+    from daecore.retrieval.indexer import delta_update_for_file
     config = _get_config()
     t0 = time.perf_counter()
     if envconf.get('DAECORE_LIVE_REINDEX_DEBUG'):
@@ -185,7 +186,7 @@ def _make_watcher_handler():
             # Match check: only enqueue if a [[sources]] block covers the file.
             # Cheap (O(sources)); avoids burning the worker thread on noise.
             try:
-                from daecore.indexer import _matching_source
+                from daecore.retrieval.indexer import _matching_source
                 return _matching_source(_get_config(), Path(path)) is not None
             except Exception:  # noqa: BLE001
                 return False
@@ -336,7 +337,7 @@ def _start_file_watcher() -> None:
         # lost (the file system event fired before the handler was registered).
         # Enqueue -> debounce -> delta apply, exactly like a live event.
         try:
-            from daecore.indexer import files_modified_since_indexed
+            from daecore.retrieval.indexer import files_modified_since_indexed
             stale_files = files_modified_since_indexed(config)
             if stale_files:
                 print(

@@ -11,7 +11,7 @@ sample-project checkout, summarised here:
   - Per-host adapters live under `templates/<host>/` as package data.
   - Merge engines under `merge/` handle each file format (JSON, TOML,
     Markdown sections, MDC).
-  - The CLI lives in `cli.py`; this `__init__.py` is intentionally
+  - The CLI lives in `daecore.cli`; this `__init__.py` is intentionally
     thin so the import cost of `daecore setup --help` stays low.
 """
 from __future__ import annotations

@@ -16,17 +16,17 @@ markdown corpus (per daecore.toml [[sources]])
        ├─ universal parser — auto-dispatches Markdown variants,
        │                     JSONL records, and plain text blocks
        ▼
-   indexer.build_index()  ← content-hash cache; cold ~2 min on DML GPU,
-       │                    warm ~5s; atomic backup-and-restore on failure
+   retrieval.indexer.build_index()  ← content-hash cache; cold ~2 min on DML GPU,
+       │                              warm ~5s; atomic backup-and-restore on failure
        ▼
    SQLite + sqlite-vec + FTS5 single file
        │  default: <repo_root>/.daecore/index.db
        │  internal db schema = 4   (distinct from the user-facing
        │                            `schema_version = 1` in daecore.toml)
        ▼
-   searcher.hybrid_search()  → BM25 + dense → RRF/TM2C2 fusion
-       │                       → optional graph-1hop expansion
-       │                       → optional cross-encoder rerank
+   retrieval.searcher.hybrid_search()  → BM25 + dense → RRF/TM2C2 fusion
+       │                                 → optional graph-1hop expansion
+       │                                 → optional cross-encoder rerank
        ▼
    server.py  → FastMCP stdio
                 + auto-registers `recall_<source>` per [[sources]] entry
@@ -116,7 +116,7 @@ Schema migrations live in `storage.init_schema`. Drift is detected via
 `daecore_meta.schema_version` and either auto-rebuilds (server path) or
 surfaces a hard `SchemaMismatchError` (CLI search path).
 
-The cache layer in `indexer.build_index` keys on `sha256(content)` per
+The cache layer in `retrieval.indexer.build_index` keys on `sha256(content)` per
 chunk, so re-running `daecore refresh` after editing one file only
 re-embeds chunks that changed.
 
@@ -132,7 +132,7 @@ re-embeds chunks that changed.
 | `daecore stats` | Index health snapshot |
 | `daecore doctor` | 10 health checks (Python, deps, config, models, GPU, schema, sample query) |
 | `daecore bootstrap-golden-set --target N` | Interactively build an `eval/golden_set.jsonl` from indexed chunks |
-| `daecore train` | Fine-tune a LoRA against a golden set (requires `[training]` extras) |
+| `daecore train` | Archived LoRA trainer entry point; exits with guidance |
 
 ## Performance envelope
 
@@ -162,8 +162,8 @@ those bounds.
 |---|---|---|
 | `<repo_root>/.daecore/index.db` | Default index location | `[index] path = ...` in daecore.toml, or `DAECORE_INDEX` env |
 | `~/.cache/huggingface/hub/` | Default HF model cache | `HF_HOME` / `HUGGINGFACE_HUB_CACHE` env |
-| `<repo>/eval/golden_set.jsonl` | Default golden-set location | `--golden` flag on `daecore train` |
-| `<repo>/models/<repo>-lora/` | Default LoRA output | `--output` flag on `daecore train` |
+| `<repo>/eval/golden_set.jsonl` | Default golden-set location | `--golden` flag on `daecore eval`; common input to external LoRA training |
+| `<repo>/models/<repo>-lora/` | Conventional local LoRA bundle output | `DAECORE_LORA_ONNX_DIR` or `daecore pull` |
 
 ## What Daecore is NOT
 

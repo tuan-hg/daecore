@@ -120,7 +120,7 @@ def run_stdio() -> None:
     clean disconnect rather than blocking on a half-warm server.
     """
     try:
-        from daecore.lifecycle import is_disabled_any
+        from daecore.sentinel.lifecycle import is_disabled_any
         project_root = Path(os.environ.get('CLAUDE_PROJECT_DIR') or os.getcwd())
         if is_disabled_any(project_root=project_root):
             print(

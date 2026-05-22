@@ -1,0 +1,730 @@
+"""Argparse wiring for the Daecore CLI."""
+from __future__ import annotations
+
+import argparse
+import sys
+
+
+def main():
+    from daecore import cli as _cli
+    # `setup` and `install` own their own argparse surface (in
+    # `daecore.setup.cli` and `daecore.setup.install`). Short-circuit before the
+    # top-level parser so their flags can't be eaten as unknown args.
+    delegated = _cli._delegated_subcommand_from_argv(sys.argv[1:])
+    if delegated is not None:
+        command, config_path = delegated
+        delegated_args = argparse.Namespace(config=config_path)
+        if command == 'setup':
+            return _cli.cmd_setup(delegated_args)
+        return _cli.cmd_install(delegated_args)
+    parser = argparse.ArgumentParser(prog='daecore')
+    # `--version` reads through the same path as `daecore.__version__`
+    # (importlib.metadata when installed, _version.py fallback otherwise),
+    # so what `daecore --version` prints matches what `pip show daecore`
+    # reports — no second source of truth.
+    from daecore import __version__ as _pkg_version
+    parser.add_argument(
+        '--version', action='version', version=f'daecore {_pkg_version}',
+    )
+    parser.add_argument('--config', help='Path to daecore.toml (default: ./daecore.toml)')
+    sub = parser.add_subparsers(dest='cmd', required=True)
+
+    init_p = sub.add_parser(
+        'init',
+        help='Scaffold daecore.toml — use --auto for content-aware detection',
+    )
+    init_p.add_argument(
+        '--template',
+        help='Template name (default: prompts; with --no-prompt picks "default")',
+    )
+    init_p.add_argument(
+        '--dir',
+        help='Target directory (default: cwd)',
+    )
+    init_p.add_argument(
+        '--force', action='store_true',
+        help='Overwrite existing daecore.toml / golden_set.example.jsonl',
+    )
+    init_p.add_argument(
+        '--no-golden', action='store_true',
+        help='Skip writing eval/golden_set.example.jsonl',
+    )
+    init_p.add_argument(
+        '--no-prompt', action='store_true',
+        help='Non-interactive: accept all defaults (suitable for AI-agent invocation)',
+    )
+    init_p.add_argument(
+        '--auto', action='store_true',
+        help='Content-aware auto-detect: walk repo, infer parsers per file, '
+             'group into sources, emit annotated daecore.toml',
+    )
+    init_p.add_argument(
+        '--preview', action='store_true',
+        help='Dry-run: print the would-be-written daecore.toml and exit (no file writes). '
+             'Only meaningful with --auto.',
+    )
+    init_p.add_argument(
+        '--ai', action='store_true',
+        help='Deprecated alias for --auto (will be removed in v0.3)',
+    )
+    init_p.add_argument(
+        '--mode', choices=['scaffold', 'adopt'],
+        help='Force sparse scaffold mode or existing-repo adopt mode',
+    )
+
+    sub.add_parser('refresh', help='Re-index source files')
+    sub.add_parser('stats', help='Index health and strategy advice')
+    sub.add_parser(
+        'warm',
+        help='Warm the local cache with the embedder + reranker model bundles',
+    )
+    sub.add_parser(
+        'setup',
+        help='Wire Daecore into agent hosts (Claude Code, Codex, Cursor, Copilot, AGENTS.md)',
+        add_help=False,
+    )
+    sub.add_parser(
+        'install',
+        help='One-shot bootstrap (init + warm + setup + refresh + doctor)',
+        add_help=False,
+    )
+    uninstall_p = sub.add_parser(
+        'uninstall',
+        help=(
+            'Remove Daecore-owned setup artifacts. Memory store is preserved '
+            'by default; use --purge-memory to wipe `~/.daecore/`. daecore.toml '
+            'is never touched.'
+        ),
+    )
+    uninstall_p.add_argument(
+        '--scope',
+        choices=('user', 'project', 'all'),
+        default='all',
+        help='Which install scope(s) to remove from (default: all).',
+    )
+    uninstall_p.add_argument(
+        '--purge-memory',
+        action='store_true',
+        help='Also remove `~/.daecore/` (memory store, queries log, ledger). Destructive.',
+    )
+    uninstall_p.add_argument(
+        '--dry-run',
+        action='store_true',
+        help='Report what would be removed without touching disk.',
+    )
+    uninstall_p.add_argument(
+        '--yes',
+        action='store_true',
+        help='Skip the confirmation prompt (CI-friendly).',
+    )
+    uninstall_p.add_argument(
+        '--project-root',
+        help='Project root (defaults to CWD).',
+    )
+    disable_p = sub.add_parser(
+        'disable',
+        help=(
+            'Disable Daecore hooks + MCP server via a sentinel file. '
+            'Reversible (`daecore enable`). Memory store untouched.'
+        ),
+    )
+    disable_p.add_argument(
+        '--scope',
+        choices=('user', 'project', 'all'),
+        default='user',
+        help='Which scope to disable (default: user — silences across every project).',
+    )
+    disable_p.add_argument(
+        '--project-root',
+        help='Project root for project-scope sentinel (defaults to CWD).',
+    )
+    disable_p.add_argument(
+        '--reason',
+        help='Optional reason recorded in the sentinel file (for status output).',
+    )
+    disable_p.add_argument(
+        '--dry-run',
+        action='store_true',
+        help='Report what would happen without touching disk.',
+    )
+
+    version_p = sub.add_parser(
+        'version',
+        help='Print daecore version and recent hot-swap upgrade history.',
+    )
+    version_p.add_argument(
+        '--limit',
+        type=int,
+        default=5,
+        help='Maximum upgrade entries to show (default: 5).',
+    )
+
+    update_p = sub.add_parser(
+        'update',
+        help='Toggle auto-update by writing [update].auto in daecore.toml.',
+    )
+    update_p_group = update_p.add_mutually_exclusive_group(required=True)
+    update_p_group.add_argument(
+        '--enable',
+        action='store_true',
+        help='Enable auto-update.',
+    )
+    update_p_group.add_argument(
+        '--disable',
+        action='store_true',
+        help='Disable auto-update.',
+    )
+    update_p.add_argument(
+        '--project-root',
+        help='Project root holding daecore.toml (defaults to CWD).',
+    )
+
+    enable_p = sub.add_parser(
+        'enable',
+        help='Re-enable Daecore hooks + MCP server (inverse of `daecore disable`).',
+    )
+    enable_p.add_argument(
+        '--scope',
+        choices=('user', 'project', 'all'),
+        default='user',
+        help='Which scope to enable (default: user).',
+    )
+    enable_p.add_argument(
+        '--project-root',
+        help='Project root for project-scope sentinel (defaults to CWD).',
+    )
+    enable_p.add_argument(
+        '--dry-run',
+        action='store_true',
+        help='Report what would happen without touching disk.',
+    )
+
+    status_p = sub.add_parser(
+        'status',
+        help='Report Daecore enabled/disabled state per scope + memory-store presence.',
+    )
+    status_p.add_argument(
+        '--project-root',
+        help='Project root for project-scope reporting (defaults to CWD).',
+    )
+    status_p.add_argument(
+        '--json',
+        action='store_true',
+        help='Emit a machine-readable status report.',
+    )
+    status_p.add_argument(
+        '--live',
+        action='store_true',
+        help=(
+            'htop-style refresh-every-1s view of the daemon\'s operational '
+            'surface (version, uptime, in-flight, drain state, last upgrade). '
+            'Reads /health when the daemon is alive; falls back to on-disk '
+            'snapshots when it is down.'
+        ),
+    )
+    status_p.add_argument(
+        '--refresh',
+        type=float,
+        default=1.0,
+        help='Refresh interval in seconds for --live (default: 1.0).',
+    )
+
+    doctor_p = sub.add_parser(
+        'doctor',
+        help='Run health checks on the daecore install, workspace, and memory store',
+    )
+    doctor_p.add_argument(
+        '--json',
+        action='store_true',
+        help='Emit a machine-readable doctor report',
+    )
+    doctor_p.add_argument(
+        '--fix',
+        action='store_true',
+        help=(
+            'Repair findings that Daecore can fix safely. Automatic repairs '
+            'run without confirmation; prompted repairs require --yes; '
+            'interactive repairs write a .new sidecar and leave customized '
+            'files untouched.'
+        ),
+    )
+    doctor_p.add_argument(
+        '--yes',
+        action='store_true',
+        help='Confirm prompted repairs (e.g. re-download HF caches).',
+    )
+    doctor_p.add_argument(
+        '--dry-run',
+        action='store_true',
+        help='Report what --fix would do without touching disk.',
+    )
+    doctor_p.add_argument(
+        '--project-root',
+        help='Project root for setup-layer remediations (defaults to CWD).',
+    )
+
+    serve_p = sub.add_parser(
+        'serve',
+        help=(
+            'Run the Daecore MCP server as a long-lived HTTP daemon on localhost. '
+            'Multiple MCP-aware clients (Claude Code, Codex, Cursor, …) can then share '
+            'one warm model load and one index instead of paying per-spawn cold-start.'
+        ),
+    )
+    serve_p.add_argument(
+        '--host', default='127.0.0.1',
+        help=(
+            'Bind host (default: 127.0.0.1). Daecore daemon is localhost-only by '
+            'design; binding to a non-loopback interface would expose the memory '
+            'store to the network. Use --allow-remote to override (unsafe).'
+        ),
+    )
+    serve_p.add_argument(
+        '--port', type=int, default=7424,
+        help='Bind port (default: 7424; 1024 + 0x1A30 = "daecore" mnemonic).',
+    )
+    serve_p.add_argument(
+        '--idle-timeout-sec', type=int, default=28800,
+        help=(
+            'Self-exit after this many seconds with no client requests. '
+            'Set to 0 to disable. Default: 28800s = 8h. The auto-spawn '
+            'launcher re-starts the daemon on the next client call, so '
+            'idle shutdown is invisible to clients. '
+            'Override precedence (highest to lowest): '
+            'DAECORE_IDLE_TIMEOUT_SEC env > [daemon].idle_timeout_sec '
+            'in daecore.toml > this flag.'
+        ),
+    )
+    serve_p.add_argument(
+        '--pidfile',
+        help=(
+            'Override pidfile location (default: $DAECORE_HOME/daemon.pid '
+            'or ~/.daecore/daemon.pid). The pidfile records {pid, host, port, '
+            'started_at, python_executable, config} so launchers can probe + '
+            'verify before spawning.'
+        ),
+    )
+    serve_p.add_argument(
+        '--allow-remote', action='store_true',
+        help=(
+            'Allow --host outside localhost; unsafe — daemon has no auth/CSRF '
+            'and exposes the full memory store + write surface. Use only on '
+            'trusted dev networks for cross-machine experimentation.'
+        ),
+    )
+
+    ui_p = sub.add_parser('ui', help='Open Daecore Console (localhost UI) in the browser')
+    ui_p.add_argument('--host', default='127.0.0.1', help='Bind host (default: 127.0.0.1)')
+    ui_p.add_argument(
+        '--allow-remote',
+        action='store_true',
+        help='Allow --host outside localhost; unsafe on untrusted networks because Console has no auth/CSRF',
+    )
+    ui_p.add_argument('--port', type=int, default=7423, help='Bind port (default: 7423)')
+    ui_p.add_argument(
+        '--demo',
+        action='store_true',
+        help=(
+            'Seed a screenshot-grade queries.jsonl with 30 entries '
+            'spread over 7d (deterministic; index required). '
+            'For animation GIFs run live recalls instead.'
+        ),
+    )
+    ui_p.add_argument('--no-open', action='store_true', help="Don't auto-open the browser")
+    ui_p.add_argument(
+        '--dev',
+        action='store_true',
+        help=(
+            'Spawn the Vite frontend dev server (HMR) alongside the '
+            'backend; both processes share lifetime — Ctrl+C kills the '
+            'whole tree. Requires pnpm + a checkout of ui/console/. '
+            'Browser opens to http://127.0.0.1:5173/ (proxies /api to backend).'
+        ),
+    )
+
+    bgs_p = sub.add_parser(
+        'bootstrap-golden-set',
+        help='Interactive: pick H2 chunks from the index, ask user for surfacing questions',
+    )
+    bgs_p.add_argument('--target', type=int, default=30, help='Number of entries to bootstrap (default: 30)')
+    bgs_p.add_argument('--output', help='Output JSONL path (default: ./eval/golden_set.jsonl)')
+    bgs_p.add_argument(
+        '--action', choices=['append', 'overwrite'],
+        help='When the output exists: append (default) or overwrite. Else interactive prompt.',
+    )
+    bgs_p.add_argument('--seed', type=int, default=0, help='Sample-shuffle seed for reproducibility')
+    bgs_p.add_argument(
+        '--no-prompt', action='store_true',
+        help='Non-interactive: assume append on existing file (otherwise asks).',
+    )
+
+    search_p = sub.add_parser('search', help='Ad-hoc retrieval query')
+    search_p.add_argument('query')
+    search_p.add_argument('--source', help='Restrict to one source by name')
+    search_p.add_argument('--pipeline', choices=['dense', 'hybrid'], default='hybrid')
+    search_p.add_argument('--top-k', type=int, default=5)
+    search_p.add_argument('--threshold', type=float, default=0.30)
+
+    explain_p = sub.add_parser(
+        'explain',
+        help='Show retrieval provenance and evidence contract for a query',
+    )
+    explain_p.add_argument('query')
+    explain_p.add_argument('--source', help='Restrict to one source by name')
+    explain_p.add_argument('--pipeline', choices=['dense', 'hybrid'], default='hybrid')
+    explain_p.add_argument('--top-k', type=int, default=5)
+    explain_p.add_argument('--threshold', type=float, default=0.30)
+    explain_p.add_argument('--format', choices=['markdown', 'json'], default='markdown')
+
+    remember_p = sub.add_parser(
+        'remember',
+        help='Write or reinforce generated working/short/long memory',
+    )
+    remember_p.add_argument('content')
+    remember_p.add_argument('--tier', choices=['working', 'short', 'long'], default='short')
+    remember_p.add_argument('--source', default='agent')
+    remember_p.add_argument('--scope')
+    remember_p.add_argument('--tag', action='append', default=[])
+    remember_p.add_argument('--confidence', type=float, default=0.70)
+    remember_p.add_argument('--format', choices=['markdown', 'json'], default='markdown')
+
+    brief_p = sub.add_parser(
+        'brief',
+        help='Build an agent memory brief and reinforce included memories',
+    )
+    brief_p.add_argument('query')
+    brief_p.add_argument('--limit', type=int, default=8)
+    brief_p.add_argument('--format', choices=['markdown', 'json'], default='markdown')
+
+    memory_p = sub.add_parser(
+        'memory',
+        help='Manage generated adaptive memory records',
+    )
+    memory_sub = memory_p.add_subparsers(dest='memory_cmd', required=True)
+
+    memory_search_p = memory_sub.add_parser('search', help='Search generated memory')
+    memory_search_p.add_argument('query')
+    memory_search_p.add_argument('--tier', choices=['working', 'short', 'long'])
+    memory_search_p.add_argument('--limit', type=int, default=10)
+    memory_search_p.add_argument('--format', choices=['markdown', 'json'], default='markdown')
+    memory_search_p.set_defaults(memory_func=_cli.cmd_memory_search)
+
+    memory_activate_p = memory_sub.add_parser('activate', help='Reinforce or weaken memory')
+    memory_activate_p.add_argument('id')
+    memory_activate_p.add_argument(
+        '--event',
+        choices=['recalled', 'brief', 'used', 'validated', 'contradicted'],
+        default='used',
+    )
+    memory_activate_p.add_argument('--reason')
+    memory_activate_p.add_argument('--coactivate', action='append', default=[])
+    memory_activate_p.set_defaults(memory_func=_cli.cmd_memory_activate)
+
+    memory_decay_p = memory_sub.add_parser('decay', help='Preview or apply adaptive forgetting')
+    memory_decay_p.add_argument('--apply', action='store_true')
+    memory_decay_p.set_defaults(memory_func=_cli.cmd_memory_decay)
+
+    memory_resolve_p = memory_sub.add_parser(
+        'resolve-conflicts',
+        help='Auto-resolve generated-memory conflicts',
+    )
+    memory_resolve_p.add_argument('--apply', action='store_true')
+    memory_resolve_p.set_defaults(memory_func=_cli.cmd_memory_resolve)
+
+    memory_conflicts_p = memory_sub.add_parser(
+        'conflicts',
+        help='Emit generated-memory conflict packets for primary-agent reasoning',
+    )
+    memory_conflicts_p.add_argument('--format', choices=['markdown', 'json'], default='markdown')
+    memory_conflicts_p.set_defaults(memory_func=_cli.cmd_memory_conflicts)
+
+    memory_apply_resolution_p = memory_sub.add_parser(
+        'apply-resolution',
+        help='Apply a primary-agent conflict-resolution decision JSON file',
+    )
+    memory_apply_resolution_p.add_argument('--decision', required=True, help='Path to decision JSON')
+    memory_apply_resolution_p.add_argument('--min-confidence', type=float, default=0.70)
+    memory_apply_resolution_p.set_defaults(memory_func=_cli.cmd_memory_apply_resolution)
+
+    memory_synth_p = memory_sub.add_parser('synthesize', help='Create coactivation synthesis candidates')
+    memory_synth_p.add_argument('--threshold', type=int, default=2)
+    memory_synth_p.add_argument('--apply', action='store_true')
+    memory_synth_p.set_defaults(memory_func=_cli.cmd_memory_synthesize)
+
+    memory_budget_p = memory_sub.add_parser('budget', help='Report memory size and active cap pressure')
+    memory_budget_p.add_argument('--format', choices=['markdown', 'json'], default='markdown')
+    memory_budget_p.set_defaults(memory_func=_cli.cmd_memory_budget)
+
+    memory_graph_p = memory_sub.add_parser('graph', help='Report durable coactivation edges and clusters')
+    memory_graph_p.add_argument('--format', choices=['markdown', 'json'], default='markdown')
+    memory_graph_p.set_defaults(memory_func=_cli.cmd_memory_graph)
+
+    memory_compact_p = memory_sub.add_parser('compact', help='Dry-run or apply generated-memory compaction')
+    memory_compact_p.add_argument('--apply', action='store_true')
+    memory_compact_p.add_argument('--format', choices=['markdown', 'json'], default='markdown')
+    memory_compact_p.set_defaults(memory_func=_cli.cmd_memory_compact)
+
+    memory_bootstrap_p = memory_sub.add_parser(
+        'bootstrap-golden',
+        help='Derive a starter generated-memory golden set from current memories',
+    )
+    memory_bootstrap_p.add_argument('--output', help='Output JSONL path (default: ./eval/memory_golden.jsonl)')
+    memory_bootstrap_p.add_argument('--target-per-type', type=int, default=12)
+    memory_bootstrap_p.add_argument('--force', action='store_true', help='Overwrite an existing output file')
+    memory_bootstrap_p.add_argument('--format', choices=['markdown', 'json'], default='markdown')
+    memory_bootstrap_p.set_defaults(memory_func=_cli.cmd_memory_bootstrap_golden)
+
+    memory_eval_p = memory_sub.add_parser('eval', help='Evaluate generated-memory retrieval')
+    memory_eval_p.add_argument('--golden', required=True, help='Path to memory golden JSONL')
+    memory_eval_p.add_argument('--min-recall-at-k', type=float, default=1.0)
+    memory_eval_p.add_argument('--max-forbidden-hit-rate', type=float, default=0.0)
+    memory_eval_p.add_argument('--max-stale-hit-rate', type=float, default=0.0)
+    memory_eval_p.add_argument('--max-overload-hit-rate', type=float)
+    memory_eval_p.add_argument('--max-candidate-hit-rate', type=float)
+    memory_eval_p.set_defaults(memory_func=_cli.cmd_memory_eval)
+
+    memory_eval_context_p = memory_sub.add_parser(
+        'eval-context',
+        help='Evaluate saved prepare_agent_context JSON bundles against context-composition cases',
+    )
+    memory_eval_context_p.add_argument('--golden', required=True, help='Path to memory/context golden JSONL')
+    memory_eval_context_p.add_argument('--bundle', required=True, help='Path to prepare_agent_context JSON output')
+    memory_eval_context_p.add_argument('--case-id', help='Case id for a single bundle JSON file')
+    memory_eval_context_p.set_defaults(memory_func=_cli.cmd_memory_eval_context)
+
+    memory_capture_context_p = memory_sub.add_parser(
+        'capture-context',
+        help='Capture live prepare_agent_context JSON bundles for context-composition eval',
+    )
+    memory_capture_context_p.add_argument('--golden', required=True, help='Path to memory/context golden JSONL')
+    memory_capture_context_p.add_argument('--output', help='Write captured bundle payload to this path')
+    memory_capture_context_p.add_argument('--max-per-source', type=int, default=4)
+    memory_capture_context_p.add_argument('--max-memory', type=int, default=6)
+    memory_capture_context_p.add_argument('--threshold', type=float, default=0.20)
+    memory_capture_context_p.add_argument('--include-candidates', action='store_true')
+    memory_capture_context_p.set_defaults(memory_func=_cli.cmd_memory_capture_context)
+
+    memory_baseline_p = memory_sub.add_parser(
+        'baseline',
+        help='Write a pre-training generated-memory eval baseline report',
+    )
+    memory_baseline_p.add_argument('--golden', required=True, help='Path to memory golden JSONL')
+    memory_baseline_p.add_argument('--output', help='Write baseline JSON to this path instead of stdout')
+    memory_baseline_p.add_argument('--strict', action='store_true', help='Exit non-zero when eval gates fail')
+    memory_baseline_p.add_argument('--min-training-examples', type=int, default=20)
+    memory_baseline_p.add_argument('--min-recall-at-k', type=float, default=1.0)
+    memory_baseline_p.add_argument('--max-forbidden-hit-rate', type=float, default=0.0)
+    memory_baseline_p.add_argument('--max-stale-hit-rate', type=float, default=0.0)
+    memory_baseline_p.add_argument('--max-overload-hit-rate', type=float)
+    memory_baseline_p.add_argument('--max-candidate-hit-rate', type=float)
+    memory_baseline_p.set_defaults(memory_func=_cli.cmd_memory_baseline)
+
+    memory_train_p = memory_sub.add_parser(
+        'export-training',
+        help='Export memory lifecycle labels for future retriever/reranker tuning',
+    )
+    memory_train_p.add_argument('--output', help='Write output to this path instead of stdout')
+    memory_train_p.add_argument('--dataset', action='store_true', help='Write a JSON dataset with manifest and splits')
+    memory_train_p.add_argument('--split-seed', type=int, default=0)
+    memory_train_p.add_argument('--validation-fraction', type=float, default=0.20)
+    memory_train_p.add_argument('--holdout-fraction', type=float, default=0.20)
+    memory_train_p.set_defaults(memory_func=_cli.cmd_memory_export_training)
+
+    maintain_p = sub.add_parser(
+        'maintain',
+        help='Agent-facing memory maintenance report; safe writes require --apply-safe',
+    )
+    maintain_p.add_argument('--format', choices=['markdown', 'json'], default='markdown')
+    maintain_p.add_argument(
+        '--apply-safe',
+        action='store_true',
+        help='Write generated maintenance artifacts only; never edits source docs',
+    )
+    maintain_p.add_argument(
+        '--candidate-limit',
+        type=int,
+        default=20,
+        help='Max golden-set candidates to append when --apply-safe is used',
+    )
+    maintain_p.add_argument(
+        '--query-limit',
+        type=int,
+        default=500,
+        help='Recent query-log entries to inspect for usage-driven maintenance',
+    )
+    maintain_p.add_argument(
+        '--candidate-stale-days',
+        type=int,
+        default=30,
+        help='Expire candidate rows older than this when confidence is low',
+    )
+    maintain_p.add_argument(
+        '--candidate-min-keep-confidence',
+        type=float,
+        default=0.5,
+        help='Keep repeated candidates at or above this confidence',
+    )
+    maintain_p.add_argument(
+        '--candidate-hygiene-limit',
+        type=int,
+        default=5000,
+        help='Max eval-candidate rows to inspect for hygiene',
+    )
+    maintain_p.add_argument(
+        '--fail-on-error',
+        action='store_true',
+        help='Exit 2 when report contains error-severity issues',
+    )
+
+    sub.add_parser(
+        'train',
+        help='Archived LoRA trainer entry point; exits with guidance',
+    )
+
+    eval_p = sub.add_parser(
+        'eval',
+        help='Score retrieval quality against a golden set (recall@k, MRR, nDCG, bootstrap CIs)',
+    )
+    eval_p.add_argument(
+        '--golden', required=True,
+        help='Path to golden_set.jsonl (see docs/building-a-golden-set.md)',
+    )
+    eval_p.add_argument(
+        '--output',
+        help='Write results to this path (default: stdout)',
+    )
+    eval_p.add_argument(
+        '--pipeline',
+        choices=['dense', 'hybrid', 'hybrid_rerank'],
+        default='hybrid_rerank',
+        help='Retrieval pipeline (default: hybrid_rerank for eval comparison; runtime recall defaults to hybrid unless DAECORE_RERANK_MODE is set)',
+    )
+    eval_p.add_argument(
+        '--k', default='5,10',
+        help='Comma-separated k values for recall/hit/MRR/nDCG/covers_all (default: 5,10)',
+    )
+    eval_p.add_argument(
+        '--bootstrap-iters', type=int, default=10000,
+        help='Bootstrap resample count (default: 10000)',
+    )
+    eval_p.add_argument(
+        '--seed', type=int, default=0,
+        help='Bootstrap RNG seed (default: 0; use the same seed for byte-identical CI bounds)',
+    )
+    eval_p.add_argument(
+        '--format', choices=['json', 'markdown'], default='json',
+        help='Output format (default: json — schema_version=1, additive going forward)',
+    )
+    eval_p.add_argument(
+        '--unresolved',
+        choices=['skip', 'fail'],
+        default='fail',
+        help=(
+            'How to score expected substrings that do not resolve in the index: '
+            'fail counts them as misses (the honest measurement — included in '
+            'recall denominator); skip omits those entries from metrics. '
+            '(default: fail)'
+        ),
+    )
+
+    pull_p = sub.add_parser(
+        'pull',
+        help='Fetch + verify a LoRA bundle from a GitHub Release',
+    )
+    pull_p.add_argument(
+        'ref',
+        help='Bundle reference: <namespace>/<name>[@<tag>] (tag defaults to "latest")',
+    )
+    pull_p.add_argument(
+        '--cache',
+        help='Cache root (default: $DAECORE_BUNDLE_CACHE or ~/.cache/daecore/bundles)',
+    )
+    pull_p.add_argument(
+        '--force', action='store_true',
+        help='Re-download even if an installed copy already verifies',
+    )
+
+    publish_p = sub.add_parser(
+        'publish',
+        help='Publisher-only: stamp manifest.json into a bundle dir, gated on lift',
+    )
+    publish_p.add_argument(
+        'bundle_dir',
+        help='Path to the directory containing model.onnx + tokenizer files',
+    )
+    publish_p.add_argument(
+        '--name', required=True,
+        help='Bundle id (<namespace>/<name>; e.g. tuan-hg/bge-base-eng-v1)',
+    )
+    publish_p.add_argument(
+        '--base-model', required=True,
+        help='Base model id the LoRA was fine-tuned against (e.g. BAAI/bge-base-en-v1.5)',
+    )
+    publish_p.add_argument(
+        '--embed-dim', type=int, required=True,
+        help='Output embedding dimension (e.g. 768 for bge-base)',
+    )
+    publish_p.add_argument(
+        '--eval-json', required=True,
+        help='Path to daecore eval JSON for THIS LoRA (held-out split)',
+    )
+    publish_p.add_argument(
+        '--base-eval-json', required=True,
+        help='Path to daecore eval JSON for the base model (same golden set, same split)',
+    )
+    publish_p.add_argument(
+        '--lift-gate', type=float, default=3.0,
+        help='Refuse to publish if recall@k lift over base is below this many percentage points (default: 3.0)',
+    )
+    publish_p.add_argument(
+        '--lift-gate-k', type=int, default=10,
+        help='k for the lift-gate metric (default: 10)',
+    )
+    publish_p.add_argument(
+        '--golden',
+        help='Path to the golden_set.jsonl used in training (hashed for reproducibility)',
+    )
+    publish_p.add_argument(
+        '--lora',
+        help='LoRA hyperparam JSON (e.g. \'{"r":16,"alpha":32,"dropout":0.1,"epochs":5}\')',
+    )
+    publish_p.add_argument(
+        '--training',
+        help='Training metadata JSON (e.g. \'{"queries":187,"triples":1309,"hard_negatives_per_query":7}\')',
+    )
+    publish_p.add_argument(
+        '--corpus',
+        help='Corpus provenance JSON (e.g. \'{"url":"https://...","sha256":"...","license":"Apache-2.0"}\')',
+    )
+
+    args = parser.parse_args()
+    handler = {
+        'init': _cli.cmd_init,
+        'refresh': _cli.cmd_refresh,
+        'search': _cli.cmd_search,
+        'stats': _cli.cmd_stats,
+        'warm': _cli.cmd_warm,
+        'setup': _cli.cmd_setup,
+        'install': _cli.cmd_install,
+        'uninstall': _cli.cmd_uninstall,
+        'disable': _cli.cmd_disable,
+        'enable': _cli.cmd_enable,
+        'version': _cli.cmd_version,
+        'update': _cli.cmd_update,
+        'status': _cli.cmd_status,
+        'doctor': _cli.cmd_doctor,
+        'serve': _cli.cmd_serve,
+        'ui': _cli.cmd_ui,
+        'bootstrap-golden-set': _cli.cmd_bootstrap_golden_set,
+        'train': _cli.cmd_train,
+        'eval': _cli.cmd_evaluate,
+        'explain': _cli.cmd_explain,
+        'remember': _cli.cmd_remember,
+        'brief': _cli.cmd_brief,
+        'memory': _cli.cmd_memory,
+        'maintain': _cli.cmd_maintain,
+        'pull': _cli.cmd_pull,
+        'publish': _cli.cmd_publish,
+    }[args.cmd]
+    sys.exit(handler(args))
+

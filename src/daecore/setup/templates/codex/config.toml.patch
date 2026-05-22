@@ -10,7 +10,7 @@
 # without `\U` / `\\` ambiguity. Do not switch to basic-strings ("...") here.
 [mcp_servers.daecore]
 command = '{{python_executable}}'
-args = ['{{launcher_path}}']
+args = ['-m', 'daecore.scripts.mcp_launcher']
 startup_timeout_sec = 60
 tool_timeout_sec = 30
 

@@ -12,19 +12,20 @@ import sys
 import time
 from pathlib import Path
 
-from daecore import _profile_io, envconf, storage
+from daecore import envconf, storage
 from daecore.config import Config
-from daecore.parsers import expand_paths
-from daecore.parsers.builtin import collect_for_source
-from daecore.providers import (
+from daecore.inference.providers import (
     _embedder_providers,
 )
-from daecore.providers import (
+from daecore.inference.providers import (
     query_path_providers as query_path_providers,
 )
-from daecore.providers import (
+from daecore.inference.providers import (
     rerank_providers as rerank_providers,
 )
+from daecore.observability import profile_io as _profile_io
+from daecore.parsers import expand_paths
+from daecore.parsers.builtin import collect_for_source
 
 
 def _emit_embed_init(stage: str, dt_ms: float | None = None) -> None:
@@ -155,7 +156,7 @@ def make_embedder(providers=None, model_id: str | None = None):
     )
     if effective.startswith('daecore/'):
         t = time.perf_counter()
-        from daecore.lora_embedder import LoraOnnxEmbedder
+        from daecore.inference.lora_embedder import LoraOnnxEmbedder
         _emit_embed_init('lora_module_import', (time.perf_counter() - t) * 1000)
         t = time.perf_counter()
         result = LoraOnnxEmbedder(providers=providers)
@@ -231,7 +232,7 @@ def _scan_and_filter_auto_chunks(chunks: list[dict]) -> list[dict]:
 def _collect_source_files(config: Config) -> list[Path]:
     """All resolved file paths backing the configured sources.
 
-    Used by the P4b auto-inducer to compute a corpus_signature so drift
+    Used by the auto-inducer to compute a corpus_signature so drift
     detection can decide when the sidecar needs regeneration.
     """
     out: list[Path] = []
@@ -253,7 +254,7 @@ def _group_chunks_by_shape(chunks: list[dict]) -> dict[str, list[dict]]:
     """Group chunks by their recorded `parser_trace.base_shape` so the
     inducer can scan per-shape evidence.
 
-    `parser_trace` lives in `chunk['metadata']['parser_trace']` per P4a.
+    `parser_trace` lives in `chunk['metadata']['parser_trace']`.
     Chunks lacking the key (e.g. from a source still using a legacy
     named parser instead of `parser = "auto"`) are dropped from the
     induction scan; they won't gain induced fields until they migrate.
@@ -276,7 +277,7 @@ def _group_chunks_by_shape(chunks: list[dict]) -> dict[str, list[dict]]:
 def _maybe_run_induction(
     config: Config, raw: list[dict]
 ) -> list[dict]:
-    """Run the P4b auto-inducer when `[induce] enabled = true`, then
+    """Run the auto-inducer when `[induce] enabled = true`, then
     re-apply the freshly-emitted sidecar's rules to `raw` in-place.
 
     Two-step flow:
@@ -346,7 +347,7 @@ def _maybe_run_induction(
 def _maybe_run_classifier(
     config: Config, raw: list[dict]
 ) -> list[dict]:
-    """Run the P5a LoRA span classifier over uncovered chunks when
+    """Run the LoRA span classifier over uncovered chunks when
     `[induce.classifier] enabled = true` AND the bundle exists.
 
     Cost-control: the classifier itself skips chunks where regex induction

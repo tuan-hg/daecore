@@ -20,7 +20,8 @@ from pathlib import Path
 
 import sqlite_vec
 
-from daecore import _profile_io, envconf, storage
+from daecore import envconf, storage
+from daecore.observability import profile_io as _profile_io
 
 
 def _profile_recall(stage: str, dt_ms: float | None = None) -> None:
@@ -364,8 +365,8 @@ class SemanticSearcher:
             # sys.path) but silently fails under `pip install daecore`
             # — the `ModuleNotFoundError` would be swallowed by the
             # broad `except` below, leaving rerank invisibly disabled.
-            from daecore.lora_reranker import make_reranker
-            from daecore.providers import rerank_providers
+            from daecore.inference.lora_reranker import make_reranker
+            from daecore.inference.providers import rerank_providers
             self._reranker = make_reranker(
                 providers=rerank_providers(),
                 model_id=self._effective_reranker_model(),

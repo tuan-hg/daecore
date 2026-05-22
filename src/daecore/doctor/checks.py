@@ -43,8 +43,25 @@ def _check_python() -> tuple[str, str, str]:
     return ('python', 'OK', f'{v.major}.{v.minor}.{v.micro}')
 
 
+def _check_runtime_install_isolation() -> tuple[str, str, str]:
+    """Warn when the active runtime is editable/source-backed."""
+    from daecore.setup.render import runtime_project_location
+
+    source_backed = runtime_project_location()
+    if source_backed is None:
+        return ('runtime-install', 'OK', 'non-editable Daecore package runtime')
+    return (
+        'runtime-install',
+        'WARN',
+        f'active Daecore package is editable/source-backed at {source_backed}. MCP host configs '
+        'created from this interpreter use live source code; install a '
+        'non-editable wheel/pipx runtime for normal daemon use, or pass '
+        '--allow-editable-runtime only for deliberate Daecore development.',
+    )
+
+
 def _check_runtime_current() -> tuple[str, str, str]:
-    """Report on ``runtime/current`` health via :mod:`daecore.runtime`.
+    """Report on ``runtime/current`` health via :mod:`daecore.daemon.runtime`.
 
     Outcomes:
 
@@ -55,7 +72,7 @@ def _check_runtime_current() -> tuple[str, str, str]:
       The registered remediation calls ``runtime.find_repair_target`` +
       ``runtime.flip_to`` to repoint to the newest valid candidate.
     """
-    from daecore import runtime
+    from daecore.daemon import runtime
     h = runtime.health()
     if h.state == runtime.RuntimeState.BROKEN:
         msg = f'pointer → {h.current_target} (target missing)'
@@ -84,7 +101,7 @@ def _check_embedder_cache(config) -> tuple[str, str, str]:
         bundle_dir = envconf.get('DAECORE_LORA_ONNX_DIR')
         if not bundle_dir:
             try:
-                from daecore.lora_embedder import DEFAULT_ONNX_DIR
+                from daecore.inference.lora_embedder import DEFAULT_ONNX_DIR
                 bundle_dir = str(DEFAULT_ONNX_DIR)
             except Exception:
                 return ('embedder', 'WARN', f'{name} (LoRA path unresolvable; set DAECORE_LORA_ONNX_DIR)')
@@ -924,7 +941,7 @@ def _check_scanner_flagged() -> tuple[str, str, str]:
         quarantine_count = 0
 
     try:
-        from daecore.install import _count_flagged_records, _count_unavailable_records
+        from daecore.setup.install import _count_flagged_records, _count_unavailable_records
         remembered_flagged = _count_flagged_records()
         remembered_unavailable = _count_unavailable_records()
     except Exception:
@@ -1036,6 +1053,47 @@ def _check_daemon_pidfile() -> tuple[str, str, str]:
             )
 
     return ('daemon-pidfile', 'OK', f'daemon.pid present (pid={recorded_pid})')
+
+
+def _check_daemon_http_health() -> tuple[str, str, str]:
+    """Probe the daemon's localhost /health endpoint, not just TCP/pidfile."""
+    import socket
+    from urllib.error import HTTPError, URLError
+    from urllib.request import Request, urlopen
+
+    try:
+        from daecore import envconf as _envconf
+        port = int(_envconf.get('DAECORE_DAEMON_PORT'))
+    except Exception:
+        port = 7424
+
+    host = '127.0.0.1'
+    try:
+        with socket.create_connection((host, port), timeout=1.0):
+            pass
+    except OSError:
+        return ('daemon-health', 'OK', 'no daemon listening; /health n/a')
+
+    request = Request(f'http://{host}:{port}/health', method='GET')
+    try:
+        with urlopen(request, timeout=2.0) as response:  # noqa: S310 - localhost daemon
+            payload = json.loads(response.read(65536).decode('utf-8'))
+    except (HTTPError, OSError, TimeoutError, URLError, ValueError) as exc:
+        return (
+            'daemon-health',
+            'WARN',
+            f'daemon is listening on {host}:{port} but /health did not return '
+            f'a Daecore health payload ({exc.__class__.__name__}: {exc}). '
+            'The launcher will replace this daemon on the next MCP start; '
+            'restart the MCP host if the current tool transport is already closed.',
+        )
+    if isinstance(payload, dict) and isinstance(payload.get('version'), str) and isinstance(payload.get('drain'), dict):
+        return ('daemon-health', 'OK', f"/health responsive (version={payload.get('version')})")
+    return (
+        'daemon-health',
+        'WARN',
+        f'daemon /health returned an unexpected payload shape: {type(payload).__name__}',
+    )
 
 
 def _check_mcp_json_paths(project_root: Path) -> tuple[str, str, str]:
@@ -1418,9 +1476,11 @@ _VALID_ARG_KINDS: frozenset[str] = frozenset({
 # releases.
 CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
     ('python', _check_python, ARG_NONE),
+    ('runtime-install', _check_runtime_install_isolation, ARG_NONE),
     ('sqlite-vec', _check_sqlite_vec, ARG_NONE),
     ('runtime-current', _check_runtime_current, ARG_NONE),
     ('daemon-pidfile', _check_daemon_pidfile, ARG_NONE),
+    ('daemon-health', _check_daemon_http_health, ARG_NONE),
     ('mcp-json-paths', _check_mcp_json_paths, ARG_PROJECT_ROOT),
     ('mcp-json-template-hash', _check_mcp_json_template_hash, ARG_PROJECT_ROOT),
     ('codex-cli-config-home', _check_codex_cli_config_home, ARG_PROJECT_ROOT),

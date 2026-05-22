@@ -20,7 +20,7 @@ Pruning is idempotent — concurrent prunes are safe because each one
 rewrites the file in place (with a tmp + atomic rename on POSIX;
 best-effort on Windows where the atomic rename can race with readers).
 
-Schema (per UI_DESIGN.md §5.5):
+Schema:
     {
       "id":             "q-<ISO>-<micro>",   // sortable string
       "ts":             "2026-04-30T14:32:18.443Z",
@@ -70,7 +70,7 @@ from daecore.observability.eval_candidates import (
 )
 from daecore.observability.rotate import append_with_rotation as _rotate_append
 
-# 30 days; matches UI_DESIGN.md §5.5 retention contract.
+# 30 days; matches the Console query-log retention contract.
 RETENTION_DAYS: int = 30
 
 # ``~/.daecore/`` is also where ``console.json`` (layout) and

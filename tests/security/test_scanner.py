@@ -135,7 +135,7 @@ def test_tombstone_clears_when_content_hash_changes(tmp_path, monkeypatch):
 
 def test_install_banner_discloses_layer4(capsys):
     """Install banner contains Layer 4 scanner disclosure text."""
-    from daecore.install import InstallOptions, _print_banner
+    from daecore.setup.install import InstallOptions, _print_banner
 
     opts = InstallOptions(
         skip=frozenset(),

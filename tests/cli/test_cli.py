@@ -26,7 +26,7 @@ _stub_deps()
 from daecore import cli  # noqa: E402
 from daecore.config import load_config  # noqa: E402
 from daecore.doctor.checks import safe_run_check as _safe_run_check  # noqa: E402
-from daecore.init_flows import (  # noqa: E402
+from daecore.setup.init_flows import (  # noqa: E402
     _ask_multi_select,
     _scaffold_daecore_toml_for_starters,
 )

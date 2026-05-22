@@ -116,7 +116,7 @@ def seed_demo_queries(
         ('recall_decisions', 'rail switch deadline'),
         ('recall_decisions', 'sqlite vs postgres for embeddings'),
         ('recall_research', 'late chunking for retrieval quality'),
-        ('recall_handoffs', 'compliance migration phase 2 status'),
+        ('recall_handoffs', 'compliance migration status'),
         ('prepare_context', 'api/src/payments/stripe.ts'),
         ('prepare_context', markdown_context_sample),
     ]

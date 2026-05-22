@@ -1,7 +1,7 @@
 """Shared retrieval helpers used by CLI, MCP, and agentic workflows.
 
 A prior audit flagged this file as a thin shim and proposed inlining
-its contents into :mod:`daecore.searcher`. The module earns its place
+its contents into :mod:`daecore.retrieval.searcher`. The module earns its place
 now that :func:`capture_context_source_results` lives here too — it is
 the canonical retrieval facade consumed by ``daecore memory
 capture-context`` plus the per-source recall paths. Keeping a separate
@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 from daecore import storage
-from daecore.searcher import query_variants
+from daecore.retrieval.searcher import query_variants
 
 
 def query_variant_pairs(
@@ -71,7 +71,7 @@ def capture_context_source_results(
     entries without dropping below ``max_per_source``.
     """
     from daecore.agentic import attach_evidence
-    from daecore.reconstitution import reconstitute_errors_entries
+    from daecore.retrieval.reconstitution import reconstitute_errors_entries
 
     inner_top_k = (
         max(max_per_source * 3, max_per_source + 10)

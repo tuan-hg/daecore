@@ -1,4 +1,4 @@
-"""P5a — LoRA span classifier inference layer for the universal parser.
+"""LoRA span classifier inference layer for the universal parser.
 
 Loads a trained `peft` adapter on top of `distilbert-base-uncased`, runs
 token classification over each chunk's content, and emits character spans
@@ -27,9 +27,8 @@ Failure modes (all non-fatal):
     - Tokenizer/model load fails     -> no spans; logs once with the error
     - Per-chunk inference exception  -> no spans for that chunk; logged once
 
-Parity: classifier OFF (default) -> no `induced_spans`, no behavioral
-change relative to P4. The persisted `metadata` column gains a new key
-only when the user opts in.
+Compatibility: classifier OFF (default) -> no `induced_spans`. The
+persisted `metadata` column gains a new key only when the user opts in.
 """
 from __future__ import annotations
 
@@ -171,7 +170,8 @@ MIN_SPAN_CHARS = 20
 
 Set at 20 after pilot precision was 0% with min=8. Every correct span
 in pilot was >=20 chars; short refs like `--force` or `EAGAIN` were
-either subsumed into longer surrounding spans or already covered by P4
+either subsumed into longer surrounding spans or already covered by
+induced parser rules
 rules, so the higher floor doesn't cost real recall.
 """
 

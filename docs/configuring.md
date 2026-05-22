@@ -106,12 +106,8 @@ DAECORE_LORA_RERANKER_DIR=<path-to-reranker-bundle>
 The LoRA-path modules (`lora_bundle`, `lora_embedder`, `lora_reranker`)
 are **dormant in v1.0**: retrieval research did not demonstrate a
 quality lift over the fastembed defaults on the daecore eval set, so
-the wheel does not ship a default bundle and `daecore train` is
-archived to the source repo's `attic/training/` directory. The wiring
-is retained so an externally-produced bundle remains usable; running
-`daecore train` from the source tree requires moving `attic/training/`
-back into `src/daecore/training/` and dropping the matching
-`attic/**` exclude in `pyproject.toml`.
+the wheel does not ship a default bundle and the trainer is not packaged.
+The wiring is retained so externally produced bundles remain usable.
 
 ### `[fusion]`
 

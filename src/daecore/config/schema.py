@@ -105,7 +105,7 @@ class DaemonConfig:
 
 @dataclass(frozen=True)
 class InduceClassifierConfig:
-    """`[induce.classifier]` table — P5a LoRA span-classifier opt-in.
+    """`[induce.classifier]` table — LoRA span-classifier opt-in.
 
     OFF by default. When enabled and a trained bundle exists at
     `bundle_path`, the universal parser runs the classifier over chunks
@@ -131,7 +131,7 @@ class InduceClassifierConfig:
 
 @dataclass(frozen=True)
 class InduceConfig:
-    """`[induce]` table — controls the P4b auto-induction pass.
+    """`[induce]` table — controls the auto-induction pass.
 
     The five guardrails from the universal-parser plan become four
     user-facing knobs here (the fifth, per-chunk provenance, is
@@ -147,7 +147,7 @@ class InduceConfig:
       reinduce_on_index     When True, every index pass re-checks the corpus
                             signature and re-induces on drift. When False,
                             induction is `daecore reindex --induce` only.
-      classifier            P5a LoRA span classifier opt-in; see
+      classifier            LoRA span classifier opt-in; see
                             InduceClassifierConfig.
     """
     enabled: bool = False

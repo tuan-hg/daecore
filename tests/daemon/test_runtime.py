@@ -1,4 +1,4 @@
-"""Tests for ``daecore.runtime`` — state machine + flip/rollback contracts.
+"""Tests for ``daecore.daemon.runtime`` — state machine + flip/rollback contracts.
 
 Each test runs in a sandboxed ``DAECORE_HOME`` (temp dir); the runtime
 module reads everything through ``paths.home()`` so a single env-var
@@ -35,8 +35,8 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore import runtime  # noqa: E402
-from daecore.runtime import (  # noqa: E402
+from daecore.daemon import runtime  # noqa: E402
+from daecore.daemon.runtime import (  # noqa: E402
     RuntimeState,
     clear_draining,
     current_target,

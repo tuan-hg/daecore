@@ -37,7 +37,7 @@ search box.
 - **Per-source MCP tools** — `recall_lessons`, `recall_decisions`, `recall_runbooks`, … auto-generated from your `[[sources]]` blocks. The agent calls the tool whose name matches the question's shape, not a generic `search()`. `parser = "auto"` is the normal default, so users do not need to pre-format docs before indexing.
 - **Daecore Console** — localhost FastAPI + React UI. 3D graph visualization of the corpus, recent activations as the agent retrieves, drag-to-pin layout, UMAP-3D embedding-space toggle, and read-only operational stats. Launch with `daecore ui`.
 - **`daecore eval`** — recall@k, MRR, nDCG, hit@k, covers_all@k against a JSONL golden set with 95% bias-corrected accelerated bootstrap CIs. Three pipelines compared (`dense` / `hybrid` / `hybrid_rerank`). `schema_version=1` JSON or markdown report.
-- **`daecore train`** — fine-tune a corpus-specific embedder LoRA in ~8 minutes on a consumer GPU (DirectML or CUDA). Merge → ONNX export → drop-in via `DAECORE_LORA_ONNX_DIR`. Typical lift: +5pp recall@10 on a well-curated golden set.
+- **LoRA bundle support** — load local embedder or reranker bundles via `DAECORE_LORA_ONNX_DIR` / `DAECORE_LORA_RERANKER_DIR`, and distribute verified bundles with `daecore pull` / `daecore publish`. The trainer itself is not packaged in the current wheel.
 - **`daecore pull` / `daecore publish`** — distribute LoRA bundles via GitHub Releases with SHA256 hash-pinning and a held-out lift gate (`daecore publish` refuses to write the manifest below +3pp recall@10 over the base model). Trust chain: TLS to github.com authenticates the release API response; the fetched manifest's `sha256` entries authenticate every bundle file. Mismatched or partial pulls fail closed into a `.rejected/` sibling for forensics. For strongest provenance, use immutable version tags and verify the recorded corpus / golden-set digests. Pull-source allow-list defaults to `tuan-hg`.
 - **Latency layer** — vocabulary preflight short-circuits short queries with no corpus-term overlap (saves the full ~100-250ms pipeline); reranker early-exit skips the cross-encoder when no candidate has reasonable dense affinity. Both fail open.
 - **Agentic maintenance + evidence** — `daecore maintain` gives MCP-aware agents a report-only memory health check; `--apply-safe` writes generated artifacts only. `daecore explain` returns retrieval provenance (`chunk_id`, source path, content hash, index signature, pipeline, score) so agents can verify context before relying on it.
@@ -60,7 +60,7 @@ Daecore indexes that markdown corpus once, exposes it to your agent through MCP 
 | Per-source MCP tools | no | no | no | no | **yes** |
 | Structure-aware parsers | no | partial | no | no | **yes (4 built-in)** |
 | Localhost observability UI | no | no | opaque indexes | no MCP | **yes (Console)** |
-| BYO LoRA fine-tune in CLI | no | no | no | no | **yes (~8 min/GPU)** |
+| Local LoRA bundle support | no | no | no | no | **yes** |
 | Hash-pinned bundle distribution | n/a | n/a | n/a | n/a | **yes (`daecore pull`)** |
 | Held-out eval harness w/ bootstrap CIs | no | partial | no | no | **yes (`daecore eval`)** |
 | Single-user corpus assumption | yes | no | no | yes | **yes (by design)** |
@@ -159,11 +159,11 @@ The MCP write surface is intentionally narrow. `remember` writes generated memor
 | `daecore memory eval-context --golden FILE --bundle FILE` | Score saved `prepare_agent_context(..., format="json")` bundles for canonical-precedence and memory-noise failures |
 | `daecore memory export-training [--dataset] [--output FILE]` | Export validated memory lifecycle labels, deterministic splits, and an optional manifest for future retriever/reranker tuning |
 | `daecore maintain --json` | Agent-facing memory health report; `--apply-safe` writes generated artifacts only |
-| `daecore train` | Fine-tune a LoRA against a golden set (requires `[training]` extras) |
+| `daecore train` | Archived in the current wheel; exits with guidance |
 | `daecore pull NAMESPACE/NAME[@TAG]` | Fetch + verify a LoRA bundle from a GitHub Release |
 | `daecore publish DIR` | Publisher-only: stamp `manifest.json` after a held-out lift gate |
 
-Memory-specific model work should start with `daecore memory bootstrap-golden`, then `daecore memory baseline --golden ... --output eval/memory_baseline.json`, then `daecore memory export-training --dataset`. The eval output includes recall@k, MRR@k, NDCG@k, forbidden/stale/overload/candidate hit rates, per-type breakdowns, and gate pass/fail status. The dataset export is intended for retriever/reranker tuning; it is not the same format as the corpus-level `daecore train` golden-set pipeline.
+Memory-specific model work should start with `daecore memory bootstrap-golden`, then `daecore memory baseline --golden ... --output eval/memory_baseline.json`, then `daecore memory export-training --dataset`. The eval output includes recall@k, MRR@k, NDCG@k, forbidden/stale/overload/candidate hit rates, per-type breakdowns, and gate pass/fail status. The dataset export is intended for retriever/reranker tuning; it is not the same format as the corpus-level LoRA golden-set pipeline.
 
 Agents that need both durable corpus evidence and generated memory should prefer MCP `prepare_agent_context`. It keeps canonical corpus and generated memory as separate channels, filters unvalidated overload/candidate memories, and labels generated memory as lower-authority context. Use `prepare_agent_context(..., format="json")` plus `daecore memory eval-context` to measure canonical-precedence and memory-noise cases.
 
@@ -187,7 +187,7 @@ See [`docs/ai-workflow-template.md`](docs/ai-workflow-template.md) for optional 
 
 ## Architecture (one-paragraph)
 
-Markdown corpus → parser → SQLite + sqlite-vec + FTS5 single file. Query routes through hybrid BM25 + dense fusion (RRF or TM2C2), with optional cross-encoder rerank when `DAECORE_RERANK_MODE` is set, then MCP response. Default index storage path is per-repo at `<repo_root>/.daecore/index.db` (override via `[index].path` or `DAECORE_INDEX`). Default generated-memory storage is `~/.daecore/memory/` (override via `DAECORE_MEMORY_HOME`). Default embedder: `BAAI/bge-base-en-v1.5`. Default reranker: `jinaai/jina-reranker-v1-turbo-en`. Both swappable per-config; `daecore/...` model ids route to a local LoRA bundle produced by `daecore train` or pulled via `daecore pull`.
+Markdown corpus → parser → SQLite + sqlite-vec + FTS5 single file. Query routes through hybrid BM25 + dense fusion (RRF or TM2C2), with optional cross-encoder rerank when `DAECORE_RERANK_MODE` is set, then MCP response. Default index storage path is per-repo at `<repo_root>/.daecore/index.db` (override via `[index].path` or `DAECORE_INDEX`). Default generated-memory storage is `~/.daecore/memory/` (override via `DAECORE_MEMORY_HOME`). Default embedder: `BAAI/bge-base-en-v1.5`. Default reranker: `jinaai/jina-reranker-v1-turbo-en`. Both are swappable per config; `daecore/...` model ids route to local LoRA bundles or bundles fetched with `daecore pull`.
 
 Full details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
@@ -201,20 +201,9 @@ Full details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 | [`docs/configuring.md`](docs/configuring.md) | Every `daecore.toml` field, every parser option, every env var |
 | [`docs/lora-bundles.md`](docs/lora-bundles.md) | `daecore pull` / `daecore publish`, manifest schema (`schema_version=1`), trust chain, lift-gate semantics |
 | [`docs/building-a-golden-set.md`](docs/building-a-golden-set.md) | JSONL schema, minimum size, question-type taxonomy |
-| [`docs/fine-tuning-lora.md`](docs/fine-tuning-lora.md) | When to train, training cost, evaluation methodology |
+| [`docs/fine-tuning-lora.md`](docs/fine-tuning-lora.md) | LoRA training notes and bundle-loading guidance |
 | [`docs/troubleshooting.md`](docs/troubleshooting.md) | Cryptic-error → fix table |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Durable architecture description |
-
-## Release / mirror parity
-
-`tools/daecore` inside `sample-project` is the canonical source. The sibling OSS repo at `C:\Users\you\projects\daecore` is a downstream mirror. Before publishing or tagging the public repo, run:
-
-```bash
-python scripts/sync_to_public.py --check
-python scripts/sync_to_public.py --dry-run
-```
-
-`--check` exits non-zero when the public mirror has missing, changed, or stale files in the release sync scope. `--dry-run` shows what the one-way canonical-to-public sync would write.
 | [`LIMITATIONS.md`](LIMITATIONS.md) | Explicit non-goals — single-user, English-only embedders by default, ~50K-100K chunk practical ceiling, markdown only |
 
 ## License

@@ -159,9 +159,9 @@ def recall_memory(
         scope: optional workspace identifier to filter on. None spans all.
     """
     import daecore.server as _s
-    from daecore.context_composer import retrieve_memory_context
     from daecore.memory import MemoryStore
     from daecore.observability import query_log
+    from daecore.retrieval.context_composer import retrieve_memory_context
 
     t0 = time.perf_counter()
     try:
@@ -208,7 +208,7 @@ def recall_memory(
     except Exception:
         pass
 
-    from daecore.server_formatting import format_memory_results as _format_memory_results
+    from daecore.server.formatting import format_memory_results as _format_memory_results
     parts = _format_memory_results('Generated Memory', items)
     if parts:
         body = '\n'.join(parts)
@@ -533,13 +533,13 @@ def prepare_agent_context(
         format: 'markdown' (default) or 'json' for the rendered bundle.
     """
     import daecore.server as _s
-    from daecore.context_composer import (
+    from daecore.memory import MemoryStore, MemoryStoreWriteError
+    from daecore.observability import query_log
+    from daecore.retrieval.context_composer import (
         compose_context_bundle,
         render_context_bundle,
         retrieve_memory_context,
     )
-    from daecore.memory import MemoryStore, MemoryStoreWriteError
-    from daecore.observability import query_log
 
     t0 = time.perf_counter()
     try:

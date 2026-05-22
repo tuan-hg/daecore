@@ -1,4 +1,4 @@
-"""Unit tests for `daecore.lora_bundle` — manifest, verify, pull, publish.
+"""Unit tests for `daecore.inference.lora_bundle` — manifest, verify, pull, publish.
 
 Covers the security-critical surface (parse_bundle_ref allow-list,
 verify_bundle hash mismatch, lift gate refusal) and the deterministic
@@ -20,7 +20,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
-from daecore import lora_bundle as lb
+from daecore.inference import lora_bundle as lb
 
 
 def _mktmp() -> Path:

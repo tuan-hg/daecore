@@ -32,7 +32,7 @@ if str(SRC) not in sys.path:
 # session-wide, breaking any subsequent test that exercises real fastembed
 # (test_storage ModelAllowList) or real vec0 virtual tables (test_delta_update,
 # test_server registration tests that hit storage). conftest.py preloads real
-# sqlite_vec; fastembed/onnxruntime are loaded transitively by daecore.indexer.
+# sqlite_vec; fastembed/onnxruntime are loaded transitively by daecore.retrieval.indexer.
 
 from daecore.server import lifecycle  # noqa: E402
 

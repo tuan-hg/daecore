@@ -3,18 +3,17 @@
 A golden set is a small JSONL file mapping queries to expected
 retrieval targets. Daecore uses it for two things:
 
-1. **Fine-tuning.** `daecore train` uses the golden set as positive pairs
-   for contrastive LoRA training, mining hard negatives from the index.
-2. **Evaluation.** A `daecore eval` command that scores recall@5 /
-   recall@10 / MRR@10 against the golden set is on the roadmap but not
-   shipped in v0.1.0; for now the canonical author runs the
-   `eval/run_eval.py` research harness (not packaged) against the same
-   JSONL shape this doc describes. The format below is forward-
-   compatible with the planned command.
+1. **Fine-tuning.** A LoRA training pipeline can use the golden set as
+   positive pairs for contrastive training, mining hard negatives from
+   the index. The trainer is not packaged in the current wheel.
+2. **Evaluation.** The source tree includes `eval/run_eval.py`, which
+   scores recall@5 / recall@10 / MRR@10 against the same JSONL shape this
+   doc describes. A packaged `daecore eval` command is planned; the
+   format below is designed to remain compatible with it.
 
 Without a golden set you can still use daecore day-to-day. With one,
-you can train a custom embedder on your own corpus and (once `daecore
-eval` ships) tell whether a config change is real signal or noise.
+you can measure whether a config change is real signal or noise, and
+you have the input needed for any custom LoRA training workflow.
 
 ## File schema
 
@@ -86,9 +85,9 @@ purposes (training is a separate question — see below).
 - **n = 50–100:** good baseline. Sufficient for an eval harness to
   detect most changes worth caring about (the v0.1.0 release ships
   the JSONL shape; the eval CLI is planned).
-- **n ≥ 100:** the floor for `daecore train`. Below this, LoRA
-  fine-tuning typically overfits the golden set and degrades on
-  held-out queries.
+- **n ≥ 100:** the practical floor for LoRA fine-tuning. Below this,
+  training typically overfits the golden set and degrades on held-out
+  queries.
 - **n ≥ 200:** comfortable training set. The diminishing-returns curve
   flattens here.
 
@@ -158,7 +157,7 @@ The question should:
 
 ## What makes `expected` good
 
-- **`matches_substring` should be the most stable phrase in the chunk.** Pick a sentence the doc author wouldn't reword in a refactor. The chunk's title or a definitional sentence usually qualifies.
+- **`matches_substring` should be the most stable phrase in the chunk.** Pick a sentence unlikely to change in a refactor. The chunk's title or a definitional sentence usually qualifies.
 - **Avoid substrings shorter than ~30 chars.** They're prone to false matches across the corpus.
 - **One `expected` entry per question is the norm.** Multiple entries are useful when the right answer is genuinely "any of these chunks would do" — common for cross-cutting concerns where the same rule lives in `lessons.md` and `rules.md`.
 

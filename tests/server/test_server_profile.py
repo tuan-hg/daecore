@@ -27,7 +27,7 @@ class Phase8bProfileWarmupTests(unittest.TestCase):
     """
 
     def setUp(self) -> None:
-        from daecore import _profile_io
+        from daecore.observability import profile_io as _profile_io
         self._orig = os.environ.pop('DAECORE_PROFILE_WARMUP', None)
         self._orig_log_path = os.environ.pop('DAECORE_PROFILE_LOG_PATH', None)
         self._tmpdir = tempfile.mkdtemp(prefix='daecore-profile-test-')
@@ -35,7 +35,7 @@ class Phase8bProfileWarmupTests(unittest.TestCase):
         _profile_io._reset_for_tests()
 
     def tearDown(self) -> None:
-        from daecore import _profile_io
+        from daecore.observability import profile_io as _profile_io
         _profile_io._reset_for_tests()
         if self._orig is None:
             os.environ.pop('DAECORE_PROFILE_WARMUP', None)
@@ -116,7 +116,7 @@ class ProfileRecallInstrumentationTests(unittest.TestCase):
     """
 
     def setUp(self) -> None:
-        from daecore import _profile_io
+        from daecore.observability import profile_io as _profile_io
         self._orig = os.environ.pop('DAECORE_PROFILE_RECALL', None)
         # Also clear warmup env so cross-talk can't masquerade as a pass.
         self._orig_warmup = os.environ.pop('DAECORE_PROFILE_WARMUP', None)
@@ -126,7 +126,7 @@ class ProfileRecallInstrumentationTests(unittest.TestCase):
         _profile_io._reset_for_tests()
 
     def tearDown(self) -> None:
-        from daecore import _profile_io
+        from daecore.observability import profile_io as _profile_io
         _profile_io._reset_for_tests()
         if self._orig is None:
             os.environ.pop('DAECORE_PROFILE_RECALL', None)
@@ -177,14 +177,14 @@ class ProfileRecallInstrumentationTests(unittest.TestCase):
         # `searcher.py` library code carries its own `_profile_recall` so
         # `hybrid_search` instrumentation doesn't import `server`. Validate
         # the surface exists and respects the same env gate.
-        from daecore import searcher
+        from daecore.retrieval import searcher
         os.environ['DAECORE_PROFILE_RECALL'] = '1'
         out = self._capture(searcher, searcher._profile_recall,
                             'search_rerank', 1842.91)
         self.assertEqual(out.strip(), 'daecore recall profile: search_rerank 1842.9ms')
 
     def test_searcher_profile_recall_silent_when_env_unset(self):
-        from daecore import searcher
+        from daecore.retrieval import searcher
         out = self._capture(searcher, searcher._profile_recall, 'search_dense', 12.4)
         self.assertEqual(out, '')
 
@@ -280,7 +280,7 @@ class Phase8bProfileFileSinkTests(unittest.TestCase):
     """
 
     def setUp(self) -> None:
-        from daecore import _profile_io
+        from daecore.observability import profile_io as _profile_io
         self._orig_warmup = os.environ.pop('DAECORE_PROFILE_WARMUP', None)
         self._orig_recall = os.environ.pop('DAECORE_PROFILE_RECALL', None)
         self._orig_disable = os.environ.pop('DAECORE_DISABLE_PROFILE_FILE', None)
@@ -291,7 +291,7 @@ class Phase8bProfileFileSinkTests(unittest.TestCase):
         _profile_io._reset_for_tests()
 
     def tearDown(self) -> None:
-        from daecore import _profile_io
+        from daecore.observability import profile_io as _profile_io
         _profile_io._reset_for_tests()
         for key, val in [
             ('DAECORE_PROFILE_WARMUP', self._orig_warmup),
@@ -330,7 +330,7 @@ class Phase8bProfileFileSinkTests(unittest.TestCase):
     def test_searcher_recall_appends_to_log_even_when_stderr_gate_unset(self):
         # `searcher._profile_recall` is the duplicated copy used by
         # `hybrid_search` callsites — must hit the same file sink.
-        from daecore import searcher
+        from daecore.retrieval import searcher
         searcher._profile_recall('search_dense', 18.0)
         contents = self._log_path.read_text(encoding='utf-8')
         self.assertIn('daecore recall profile: search_dense 18.0ms', contents)
@@ -347,7 +347,7 @@ class Phase8bProfileFileSinkTests(unittest.TestCase):
 
     def test_disable_env_skips_file_write(self):
         os.environ['DAECORE_DISABLE_PROFILE_FILE'] = '1'
-        from daecore import _profile_io
+        from daecore.observability import profile_io as _profile_io
         _profile_io._reset_for_tests()  # re-resolve path with disable flag
         server, _ = _load_server_with_config(_BASIC_TOML)
         server._profile_recall('query_embed', 145.3)
@@ -373,7 +373,7 @@ class Phase8bProfileFileSinkTests(unittest.TestCase):
         self._log_path.parent.mkdir(parents=True, exist_ok=True)
         with self._log_path.open('w', encoding='utf-8') as f:
             f.write('x' * (10 * 1024 * 1024 + 1))
-        from daecore import _profile_io
+        from daecore.observability import profile_io as _profile_io
         _profile_io._reset_for_tests()
         server, _ = _load_server_with_config(_BASIC_TOML)
         server._profile_recall('query_embed', 145.3)

@@ -5,7 +5,7 @@ from __future__ import annotations
 def warm_embedder(model_id: str) -> None:
     """Pre-download or initialise the configured embedder model."""
     if model_id.startswith('daecore/'):
-        from daecore.lora_embedder import LoraOnnxEmbedder
+        from daecore.inference.lora_embedder import LoraOnnxEmbedder
         LoraOnnxEmbedder()
         return
 
@@ -16,7 +16,7 @@ def warm_embedder(model_id: str) -> None:
 def warm_reranker(model_id: str) -> None:
     """Pre-download or initialise the configured reranker model."""
     if model_id.startswith('daecore/'):
-        from daecore.lora_reranker import make_reranker
+        from daecore.inference.lora_reranker import make_reranker
         make_reranker(model_id=model_id)
         return
 

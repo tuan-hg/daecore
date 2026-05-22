@@ -84,13 +84,13 @@ def _make_recall_tool(source, all_sources):
             )
             _s._profile_recall('search_total', (time.perf_counter() - t) * 1000)
             t = time.perf_counter()
-            from daecore.server_formatting import (
+            from daecore.server.formatting import (
                 format_errors_style as _format_errors_style,
             )
-            from daecore.server_formatting import (
+            from daecore.server.formatting import (
                 format_lessons_style as _format_lessons_style,
             )
-            from daecore.server_formatting import (
+            from daecore.server.formatting import (
                 format_simple_results as _format_simple_results,
             )
             if source.parser == 'bullet_lessons':

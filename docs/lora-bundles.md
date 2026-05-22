@@ -1,6 +1,6 @@
 # Distributing LoRA bundles — `daecore pull` and `daecore publish`
 
-A LoRA bundle is the output of `daecore train` packaged for distribution:
+A LoRA bundle is the output of a LoRA training workflow packaged for distribution:
 a directory containing `model.onnx`, `tokenizer.json`, `config.json`, the
 HF tokenizer side-cars, and a SHA256-pinned `manifest.json`. Bundles
 ride GitHub Releases, identified by `<namespace>/<name>[@<tag>]`.
@@ -41,7 +41,7 @@ compares against `manifest.sha256`. Any mismatch fails closed: the
 partial download is moved to `<cache>/<ns>/<name>/<tag>.rejected/` for
 forensics; the install path is never touched.
 
-The default registry allow-list is `tuan-hg` (the canonical Daecore
+The default registry allow-list is `tuan-hg` (the default Daecore
 publisher). To install bundles from a different namespace — at your own
 risk; an arbitrary bundle runs ONNX in your process — set
 `DAECORE_ALLOW_ARBITRARY_BUNDLES=1`.
@@ -176,4 +176,4 @@ re-derive the bundle:
   `daecore eval` against a freshly-rebuilt index.
 
 If any of those fields are missing in a published bundle, treat it as
-yellow-flag — the author skipped a step.
+yellow-flag — a required evidence step was skipped.

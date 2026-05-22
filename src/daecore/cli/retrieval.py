@@ -1,0 +1,307 @@
+"""Retrieval, indexing, warmup, and explain CLI commands."""
+from __future__ import annotations
+
+import json
+import sys
+import time
+
+from daecore import envconf
+from daecore.cli.common import _load_config
+
+
+def _query_variant_pairs(model, query_text: str, query_embedding) -> list[tuple[str, object]]:
+    from daecore.retrieval import query_variant_pairs
+
+    return query_variant_pairs(model, query_text, query_embedding)
+
+
+# Snippet window + sentence-boundary truncation. 500 chars gives the
+# user enough context to judge relevance without dumping a wall of text
+# per hit. Cutting at a sentence boundary near the limit keeps the tail
+# readable instead of slicing mid-word.
+_SNIPPET_WINDOW = 500
+_SNIPPET_BOUNDARY_LOOKBACK = 120  # search this far back from cap for a boundary
+
+
+def _truncate_at_sentence_boundary(text: str, max_chars: int = _SNIPPET_WINDOW) -> str:
+    text = (text or '').strip()
+    if len(text) <= max_chars:
+        return text
+    head = text[:max_chars]
+    # Prefer a paragraph break, then sentence-ending punctuation, then a space.
+    cut_window = head[max(0, max_chars - _SNIPPET_BOUNDARY_LOOKBACK):]
+    offset = max_chars - len(cut_window)
+    for boundary in ('\n\n', '. ', '! ', '? ', '\n'):
+        idx = cut_window.rfind(boundary)
+        if idx >= 0:
+            return (head[:offset + idx + len(boundary)]).rstrip() + ' …'
+    # Fallback: last whitespace before the cap.
+    idx = head.rfind(' ')
+    if idx > 0:
+        return head[:idx].rstrip() + ' …'
+    return head + '…'
+
+
+def _format_search_hit(r: dict) -> str:
+    """Render one CLI search result with a date + score + section header.
+
+    Shows both `title` and `section_path` when they're distinct so the
+    user can locate the chunk inside the file. Snippet uses sentence-
+    boundary truncation at 500 chars.
+    """
+    score = r.get('score')
+    score_str = f"{score:.3f}" if isinstance(score, int | float) else "bm25  "
+    date = r.get('date') or '          '  # 10-char placeholder so columns align
+    source = r.get('source', '?')
+    title = r.get('title') or ''
+    section = r.get('section_path') or ''
+    if title and section and title != section:
+        label = f"{title} — {section}"
+    else:
+        label = title or section or '?'
+    snippet = _truncate_at_sentence_boundary(r.get('text') or '')
+    return (
+        f"\n[{score_str}] {date} ({source}) {label}\n"
+        f"  {r.get('source_path', '?')}\n"
+        f"  {snippet}"
+    )
+
+def cmd_refresh(args):
+    from daecore.retrieval.indexer import build_index
+    config = _load_config(args)
+    print(f"daecore refresh: index={config.index_path}", file=sys.stderr)
+    t0 = time.perf_counter()
+    result = build_index(config)
+    elapsed = time.perf_counter() - t0
+    chunk_count = result.get('chunk_count', 0)
+    print(
+        f"  chunks: {chunk_count} "
+        f"(cached={result.get('cached', 0)}, embedded={result.get('embedded', 0)}) "
+        f"in {elapsed:.1f}s"
+    )
+    # Indexed zero chunks usually means a stale path or wrong glob.
+    # Surfacing the per-source paths the indexer actually expanded helps
+    # the user spot a typo without hunting through daecore.toml.
+    if chunk_count == 0:
+        print(
+            "\n  (no chunks indexed — common causes:)\n"
+            "    - source path doesn't exist or is empty\n"
+            "    - `glob` pattern excludes every file (try `glob = \"*.md\"` for a directory walk)\n"
+            "    - `recursive = false` skips nested files\n"
+            "  configured sources:",
+            file=sys.stderr,
+        )
+        for s in config.sources:
+            target = s.path or s.path_glob or '?'
+            print(
+                f"    [[sources]] name={s.name!r} path={target!r} "
+                f"glob={s.glob!r} recursive={s.recursive}",
+                file=sys.stderr,
+            )
+    return 0
+
+
+def cmd_search(args):
+    from daecore import storage
+    from daecore.retrieval.indexer import (
+        _index_is_stale,
+        build_index,
+        make_embedder,
+        query_path_providers,
+    )
+    from daecore.retrieval.searcher import SemanticSearcher
+
+    config = _load_config(args)
+    db_path = config.index_path
+    if not db_path.exists():
+        print("ERROR: no index. Run `daecore refresh` first.", file=sys.stderr)
+        return 1
+
+    # Staleness check: source mtimes or config-hash drift since the last
+    # build. Without this the CLI happily searches an out-of-date or
+    # cross-config index. The MCP server has the same check; keeping
+    # CLI in parity prevents the two surfaces from diverging silently.
+    if _index_is_stale(config):
+        if bool(envconf.get('DAECORE_AUTO_REFRESH_ON_STALE')):
+            print(
+                "daecore: index is stale; auto-refreshing "
+                "(DAECORE_AUTO_REFRESH_ON_STALE=1).",
+                file=sys.stderr,
+            )
+            build_index(config)
+        else:
+            print(
+                "WARNING: index is stale (sources changed or config "
+                "drifted since last build). Search results may be "
+                "out-of-date or wrong. Run `daecore refresh` to rebuild, "
+                "or set DAECORE_AUTO_REFRESH_ON_STALE=1 to auto-refresh "
+                "on every CLI search.",
+                file=sys.stderr,
+            )
+
+    try:
+        searcher = SemanticSearcher(
+            str(db_path),
+            embedder_model=config.embedder_model,
+            reranker_model=config.reranker_model,
+        )
+    except storage.SchemaMismatchError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    try:
+        model = make_embedder(
+            providers=query_path_providers(),
+            model_id=config.embedder_model,
+        )
+        q_emb = list(model.embed([storage.EMBED_QUERY_PREFIX + args.query]))[0]
+
+        if args.pipeline == 'dense':
+            results = searcher.search(
+                q_emb, source_filter=args.source, threshold=args.threshold,
+                max_results=args.top_k,
+            )
+        else:
+            results = searcher.hybrid_search(
+                args.query, q_emb, source_filter=args.source,
+                top_k=args.top_k, top_n=max(args.top_k * 4, 20),
+                dense_threshold=args.threshold,
+                fusion=config.fusion.mode, alpha=config.fusion.alpha,
+                query_variants=_query_variant_pairs(model, args.query, q_emb),
+            )
+
+        if not results:
+            # The default 0.30 threshold is the most common reason a
+            # query returns nothing; suggest the relaxation up front so
+            # the user doesn't have to read the help to diagnose.
+            print("(no matches above threshold)")
+            print(
+                "  hint: try `--threshold 0.20` to relax the cut, "
+                "or `--pipeline dense` to skip the BM25-fusion floor"
+            )
+            return 0
+
+        for r in results:
+            print(_format_search_hit(r))
+        return 0
+    finally:
+        searcher.close()
+
+
+def cmd_stats(args):
+    from daecore import storage
+    from daecore.retrieval.strategy import describe_strategy, select_index_strategy
+
+    config = _load_config(args)
+    db_path = config.index_path
+    if not db_path.exists():
+        print("ERROR: no index. Run `daecore refresh` first.", file=sys.stderr)
+        return 1
+
+    conn = storage.open_db(str(db_path))
+    try:
+        n = storage.get_chunk_count(conn)
+        model = storage.get_meta(conn, 'embedder_model')
+        dim = storage.get_meta(conn, 'embedder_dim')
+        schema_version = storage.get_meta(conn, 'schema_version')
+        indexed_at = storage.get_meta(conn, 'indexed_at')
+
+        print(f"chunks: {n}")
+        print(f"embedder: {model} (dim={dim})")
+        # Show the resolved (config-or-env) reranker, not just the env
+        # default — otherwise a daecore.toml override won't be visible here.
+        print(f"reranker: {config.reranker_model}")
+        print(f"schema_version: {schema_version}")
+        if indexed_at:
+            ago = time.time() - float(indexed_at)
+            human = (
+                f"{int(ago)}s ago" if ago < 60 else
+                f"{int(ago/60)}m ago" if ago < 3600 else
+                f"{int(ago/3600)}h ago" if ago < 86400 else
+                f"{int(ago/86400)}d ago"
+            )
+            print(f"indexed_at: {human}")
+
+        rows = conn.execute(
+            "SELECT source, COUNT(*) as n FROM chunks GROUP BY source ORDER BY n DESC"
+        ).fetchall()
+        print("\nby source:")
+        for r in rows:
+            print(f"  {r['source']:>16s}: {r['n']}")
+
+        # Zero chunks but the index file exists — the user ran refresh
+        # but every source resolved to an empty set. Same hint as
+        # cmd_refresh, surfaced here for users who hit `stats` first.
+        if n == 0:
+            print(
+                "\n(0 chunks indexed — your `[[sources]]` paths probably don't match anything.\n"
+                " run `daecore refresh` to see the resolved paths and globs.)"
+            )
+
+        strategy = select_index_strategy(n)
+        print(f"\nstrategy: {strategy}")
+        print(f"  {describe_strategy(strategy)}")
+        return 0
+    finally:
+        conn.close()
+
+
+def cmd_warm(args):
+    # Pre-download the resolved (config-or-env) models, not the env-time
+    # defaults — otherwise users with a TOML LoRA config would download
+    # bge-base unnecessarily and never download their LoRA.
+    from daecore import storage
+    from daecore.inference.warm import warm_embedder, warm_reranker
+    config = _load_config(args)
+    embedder = config.embedder_model
+    reranker = config.reranker_model
+    # `cmd_setup` runs the same allow-list check that `make_embedder` /
+    # `make_reranker` enforce at runtime. Without it, a user with
+    # `DAECORE_EMBED_MODEL=evil/typosquat` would download a malicious
+    # model at setup time before the runtime guard had a chance to fire.
+    try:
+        storage._check_model_allowed(
+            embedder, storage.ALLOWED_EMBEDDER_MODELS, 'embedder',
+        )
+        storage._check_model_allowed(
+            reranker, storage.ALLOWED_RERANKER_MODELS, 'reranker',
+        )
+    except ValueError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    print(f"Pre-downloading embedder: {embedder}", file=sys.stderr)
+    try:
+        warm_embedder(embedder)
+    except Exception as e:
+        print(f"  embedder download failed: {e}", file=sys.stderr)
+        return 1
+    print(f"Pre-downloading reranker: {reranker}", file=sys.stderr)
+    try:
+        warm_reranker(reranker)
+    except Exception as e:
+        print(f"  reranker download failed: {e}", file=sys.stderr)
+        return 1
+    print("Models cached. First daecore query should now be fast.")
+    return 0
+
+def cmd_explain(args):
+    """Explain why Daecore retrieved each result for a query."""
+    from daecore.agentic import explain_query, render_explain_markdown
+
+    config = _load_config(args)
+    try:
+        report = explain_query(
+            config,
+            args.query,
+            source=args.source,
+            top_k=args.top_k,
+            threshold=args.threshold,
+            pipeline=args.pipeline,
+        )
+    except ValueError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    if args.format == 'json':
+        print(json.dumps(report, indent=2, sort_keys=True))
+    else:
+        print(render_explain_markdown(report))
+    return 0 if not report.get('error') else 1

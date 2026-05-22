@@ -124,8 +124,8 @@ def cmd_mine_neg(args):
     sys.path.insert(0, str(TOOLS_DIR / "src"))
     from daecore import storage
     from daecore.config import load_config
-    from daecore.indexer import make_embedder, query_path_providers, rerank_providers
-    from daecore.lora_reranker import make_reranker
+    from daecore.inference.lora_reranker import make_reranker
+    from daecore.retrieval.indexer import make_embedder, query_path_providers, rerank_providers
 
     pairs = [json.loads(line) for line in PAIRS_PATH.open(encoding="utf-8") if line.strip()]
     print(f"mining negatives for {len(pairs)} pairs (K={N_HARD_NEG})", file=sys.stderr)

@@ -19,7 +19,7 @@ from .execute import apply_plans
 from .merge import MergeAction
 from .plan import HostPlan, PlanItem, build_plan
 from .plan_file import SAMPLE_PLAN_YAML, load_plan_file
-from .render import build_render_params
+from .render import build_render_params, runtime_project_location
 from .self_heal import (
     scrub_dispatcher_orphan_entries as _scrub_dispatcher_orphan_entries,
 )
@@ -59,6 +59,7 @@ class CliOptions:
     interactive: bool
     prompt_on_tty: bool = False
     migrate: bool = False
+    allow_editable_runtime: bool = False
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -106,6 +107,14 @@ def build_parser() -> argparse.ArgumentParser:
         action='store_true',
         help='Remove project-scope artefacts after user-scope install.',
     )
+    p.add_argument(
+        '--allow-editable-runtime',
+        action='store_true',
+        help=(
+            'Allow MCP host configs to use an editable/source-checkout Daecore runtime. '
+            'Use only for Daecore development; normal installs should use a wheel/pipx runtime.'
+        ),
+    )
     return p
 
 
@@ -137,6 +146,7 @@ def main(argv: list[str] | None = None) -> int:
         interactive=interactive,
         prompt_on_tty=prompt_on_tty,
         migrate=bool(args.migrate),
+        allow_editable_runtime=bool(args.allow_editable_runtime),
     )
 
     if options.refresh_config:
@@ -156,13 +166,6 @@ def _run(opts: CliOptions) -> int:
         if opts.config_path is not None
         else (opts.project_root / 'daecore.toml').resolve()
     )
-    render_params = build_render_params(
-        daecore_version=_version.__version__,
-        daemon_port=setup_config.daemon_port,
-        daemon_bind_host=setup_config.daemon_bind_host,
-        config_path=str(config_path),
-    )
-
     plan_file_scopes: dict[str, str] | None = None
     if opts.plan_file is not None:
         parsed = load_plan_file(opts.plan_file)
@@ -199,6 +202,15 @@ def _run(opts: CliOptions) -> int:
             file=sys.stderr,
         )
         return 2
+
+    _validate_runtime_isolation(enabled, opts)
+
+    render_params = build_render_params(
+        daecore_version=_version.__version__,
+        daemon_port=setup_config.daemon_port,
+        daemon_bind_host=setup_config.daemon_bind_host,
+        config_path=str(config_path),
+    )
 
     host_scopes: dict[str, str] | None = dict(plan_file_scopes) if plan_file_scopes else None
     if opts.scope == 'project':
@@ -392,6 +404,30 @@ def _refresh_risk_domains(opts: CliOptions) -> int:
     tmp.replace(target)
     print(f'  refreshed: {target}')
     return 0
+
+
+def _validate_runtime_isolation(enabled: dict[str, bool], opts: CliOptions) -> None:
+    """Refuse accidental global MCP wiring to an editable Daecore checkout."""
+    mcp_hosts = {'claude', 'codex', 'cursor'}
+    if not any(enabled.get(host) for host in mcp_hosts):
+        return
+    if opts.allow_editable_runtime:
+        return
+    if os.environ.get('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', '').strip().lower() in {
+        '1', 'true', 'yes', 'on',
+    }:
+        return
+    source_backed = runtime_project_location()
+    if source_backed is None:
+        return
+    raise ValueError(
+        'refusing to write MCP host config from an editable/source Daecore runtime. '
+        f'This interpreter imports live source from {source_backed}; wiring Codex, '
+        'Claude, or Cursor to it means normal tool calls change when the OSS '
+        'checkout is edited. Reinstall Daecore as a non-editable wheel/pipx '
+        'runtime, or pass --allow-editable-runtime only for deliberate Daecore '
+        'development.'
+    )
 
 
 def _enabled_from_flags(hosts: tuple[str, ...], signals: dict) -> dict[str, bool]:

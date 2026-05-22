@@ -7,8 +7,9 @@ Path resolution:
   - Wheel-shipped console script: `daecore-mcp` entrypoint runs
     `daecore.scripts.mcp_launcher:main` from the installed package.
   - Source checkout: `<repo>/src/daecore/scripts/mcp_launcher.py` or
-    this repo-root convenience copy may be invoked directly with any Python
-    interpreter; `daecore.toml` is resolved by walking upward from DAECORE_ROOT.
+    the repo-root convenience copy `<repo>/scripts/mcp_launcher.py`
+    may be invoked directly with any Python interpreter; `daecore.toml` is
+    resolved by walking upward from DAECORE_ROOT.
 
 Strategy: anchor DAECORE_ROOT on the directory that contains the
 `src/daecore/` package. Walk upward from DAECORE_ROOT to find `daecore.toml`;
@@ -77,15 +78,66 @@ def _prepend_pythonpath(path: Path) -> None:
     if path_text not in parts:
         os.environ["PYTHONPATH"] = os.pathsep.join([path_text, *parts])
 
-def _find_config(daecore_root: Path) -> Path | None:
+
+def _env_get(name: str):
+    """Read a Daecore env var after the package is importable."""
+    from daecore import envconf
+
+    return envconf.get(name)
+
+
+def _launcher_action_hint(host: str, port: int) -> str:
+    return (
+        "action_hint: run `daecore doctor --fix`, then retry the MCP client. "
+        f"If {host}:{port} is owned by another local process, stop that process "
+        "or set DAECORE_DAEMON_PORT to a free localhost port."
+    )
+
+
+def _print_launcher_failure(message: str, host: str, port: int) -> None:
+    print(message, file=sys.stderr)
+    print(_launcher_action_hint(host, port), file=sys.stderr)
+
+
+def _bootstrap_source_checkout(script: Path) -> None:
+    """Apply source-checkout path/config setup for direct-script invocation."""
+    daecore_root = _find_daecore_root(script)
+    src_root = daecore_root / "src"
+    globals()["DAECORE_ROOT"] = daecore_root
+    globals()["SRC_ROOT"] = src_root
+    _prepend_pythonpath(src_root)
+
+    config = _find_config(daecore_root=daecore_root)
+    if config is not None:
+        os.environ.setdefault("DAECORE_CONFIG", str(config))
+        os.chdir(config.parent)
+    else:
+        os.chdir(daecore_root)
+
+
+def _remove_pythonpath_entry(env: dict[str, str], path: Path) -> None:
+    """Remove one source path from an env copy's PYTHONPATH."""
+    existing = env.get("PYTHONPATH")
+    if not existing:
+        return
+    target = str(path)
+    kept = [part for part in existing.split(os.pathsep) if part and not _paths_match(part, target)]
+    if kept:
+        env["PYTHONPATH"] = os.pathsep.join(kept)
+    else:
+        env.pop("PYTHONPATH", None)
+
+
+def _find_config(daecore_root: Path | None = None) -> Path | None:
     """Locate `daecore.toml`. Resolution order:
 
     1. Explicit `DAECORE_CONFIG` env var (operator override).
-    2. cwd parents (operator's workspace — works for pipx-installed launchers
-       called from a workspace dir).
-    3. DAECORE_ROOT parents (source-checkout layout).
+    2. cwd parents (operator's workspace — works for pipx-installed
+       launchers called from a workspace dir).
+    3. DAECORE_ROOT parents (source-checkout layout); only consulted
+       when `daecore_root` is provided (script-mode invocation).
     """
-    explicit = os.environ.get("DAECORE_CONFIG")
+    explicit = _env_get('DAECORE_CONFIG')
     if explicit:
         path = Path(explicit).expanduser()
         if path.is_file():
@@ -95,28 +147,17 @@ def _find_config(daecore_root: Path) -> Path | None:
         candidate = parent / "daecore.toml"
         if candidate.is_file():
             return candidate
-    for parent in (daecore_root, *daecore_root.parents):
-        candidate = parent / "daecore.toml"
-        if candidate.is_file():
-            return candidate
+    if daecore_root is not None:
+        for parent in (daecore_root, *daecore_root.parents):
+            candidate = parent / "daecore.toml"
+            if candidate.is_file():
+                return candidate
     return None
 
 
-DAECORE_ROOT = _find_daecore_root(Path(__file__))
-SRC_ROOT = DAECORE_ROOT / "src"
-_prepend_pythonpath(SRC_ROOT)
-
-config = _find_config(DAECORE_ROOT)
-if config is not None:
-    os.environ.setdefault("DAECORE_CONFIG", str(config))
-    os.chdir(config.parent)
-else:
-    os.chdir(DAECORE_ROOT)
-
-
 def _daecore_home() -> Path:
-    home = os.environ.get("DAECORE_HOME")
-    return Path(home).expanduser() if home else Path.home() / ".daecore"
+    from daecore.paths import home
+    return home()
 
 
 def _pidfile_path() -> Path:
@@ -169,7 +210,7 @@ def _resolve_daemon_url() -> tuple[str, str, int, bool]:
     appended so that the MCP streamablehttp_client POSTs to the correct
     endpoint instead of receiving a 404 from the root handler.
     """
-    explicit_url = os.environ.get("DAECORE_DAEMON_URL")
+    explicit_url = _env_get('DAECORE_DAEMON_URL')
     if explicit_url:
         host, port = _parse_host_port(explicit_url)
         normalized = _ensure_mcp_path(explicit_url)
@@ -182,7 +223,7 @@ def _resolve_daemon_url() -> tuple[str, str, int, bool]:
         return f"http://{host}:{port}/mcp", host, port, False
 
     host = "127.0.0.1"
-    port = int(os.environ.get("DAECORE_DAEMON_PORT", "7424"))
+    port = int(_env_get('DAECORE_DAEMON_PORT'))
     return f"http://{host}:{port}/mcp", host, port, False
 
 
@@ -328,7 +369,7 @@ def _pidfile_claims_daemon(host: str, port: int) -> bool:
         return False
 
     claimed_config = pidfile.get("config")
-    expected_config = os.environ.get("DAECORE_CONFIG")
+    expected_config = _env_get('DAECORE_CONFIG')
     if expected_config:
         if not claimed_config or not _paths_match(str(claimed_config), expected_config):
             return False
@@ -338,64 +379,88 @@ def _pidfile_claims_daemon(host: str, port: int) -> bool:
 def _target_has_daecore(target: Path) -> bool:
     """Return True iff ``target`` (a venv root) contains an importable daecore.
 
-    Defense-in-depth: ``runtime/current`` is normally only flipped after pip
-    install succeeds, but operator edits, partial restores, and third-party
-    flips bypass that guarantee. Cheap filesystem glob.
+    Defense-in-depth: ``install_side_by_side`` flips ``runtime/current`` only
+    after ``pip install daecore`` succeeds, so in the standard install flow
+    the pointer never references a daecore-less venv. The check guards
+    operator edits, partial restores, and third-party flips that bypass the
+    install primitive. Cheap filesystem glob — no subprocess cost on
+    every daemon spawn.
     """
+    site_packages_init = ("daecore", "__init__.py")
     if os.name == "nt":
-        return (target / "Lib" / "site-packages" / "daecore" / "__init__.py").exists()
+        return (target / "Lib" / "site-packages" / Path(*site_packages_init)).exists()
+    # POSIX layouts vary by minor version (``lib/python3.12/...``) and by
+    # 64-bit-only distros (``lib64/...``); glob handles both.
     for base in ("lib", "lib64"):
-        if any((target / base).glob("python*/site-packages/daecore/__init__.py")):
+        if any((target / base).glob(f"python*/site-packages/{site_packages_init[0]}/{site_packages_init[1]}")):
             return True
     return False
-
-
-def _resolve_current_target_python() -> str | None:
-    """Read ``$DAECORE_HOME/runtime/current`` and return its interpreter, or None.
-
-    Inlined pointer resolution: this standalone repo-root launcher cannot
-    import ``daecore.runtime`` (daecore may not be installed in the
-    interpreter that's running the script). The pointer is either a POSIX
-    symlink or a Windows text-marker file containing the target directory
-    path. The target's interpreter is validated AND daecore importability
-    is confirmed before returning.
-    """
-    home_env = os.environ.get("DAECORE_HOME", "").strip()
-    home_dir = Path(home_env) if home_env else (Path.home() / ".daecore")
-    pointer = home_dir / "runtime" / "current"
-    if not pointer.exists():
-        return None
-    try:
-        target = pointer.resolve() if pointer.is_symlink() else Path(pointer.read_text().strip())
-    except OSError:
-        return None
-    if not target.exists():
-        return None
-    candidate = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    if not candidate.is_file() or not _target_has_daecore(target):
-        return None
-    return str(candidate)
 
 
 def _daemon_python_executable() -> str:
     """Resolve the interpreter the spawned daemon should run under.
 
     Resolution order:
-      1. ``runtime/current`` pointer — when auto-update has flipped the
-         pointer to a side-by-side install, the new venv's interpreter
-         wins. Validated; any failure silently falls through.
+      1. ``runtime.current_target()`` — when ``auto_update.flip_to`` has
+         pointed ``runtime/current`` at a freshly installed side-by-side
+         venv, that venv's interpreter wins. Both the interpreter file
+         and an importable ``daecore`` are validated before returning;
+         a stale, partial, or operator-edited target silently falls
+         through to step 2 rather than blocking daemon spawn.
       2. Launcher's own ``sys.executable``, with the Windows ``pythonw.exe``
          swap for detached daemons.
+
+    Without step 1, auto-update can flip ``runtime/current`` to a new venv
+    while every subsequent daemon spawn keeps using the launcher's
+    interpreter — upgrade reports success but the live daemon never
+    actually changes version.
     """
-    target_python = _resolve_current_target_python()
-    if target_python is not None:
-        return target_python
+    try:
+        from daecore.daemon import runtime as _runtime
+        target = _runtime.current_target()
+    except Exception:
+        target = None
+    if target is not None:
+        candidate = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        if candidate.is_file() and _target_has_daecore(target):
+            return str(candidate)
+
     launcher_python = Path(sys.executable)
     if os.name == "nt" and launcher_python.name.lower() == "python.exe":
         pythonw = launcher_python.with_name("pythonw.exe")
         if pythonw.is_file():
             return str(pythonw)
     return sys.executable
+
+
+def _current_target_python() -> str | None:
+    """Return the active side-by-side runtime interpreter, if any."""
+    try:
+        from daecore.daemon import runtime as _runtime
+        target = _runtime.current_target()
+    except Exception:
+        return None
+    if target is None:
+        return None
+    candidate = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    if candidate.is_file() and _target_has_daecore(target):
+        return str(candidate)
+    return None
+
+
+def _daemon_spawn_env(daemon_python: str) -> dict[str, str]:
+    """Build the detached daemon env without leaking dev source into stable runtimes."""
+    env = os.environ.copy()
+    current_target_python = _current_target_python()
+    if current_target_python is not None and _paths_match(daemon_python, current_target_python):
+        # Source-checkout launchers prepend `<repo>/src` so direct-script dev
+        # launches work. A side-by-side runtime is the isolation boundary;
+        # carrying that PYTHONPATH forward would make the "stable" daemon
+        # import the live checkout anyway.
+        source_root = globals().get("SRC_ROOT")
+        if isinstance(source_root, Path):
+            _remove_pythonpath_entry(env, source_root)
+    return env
 
 
 def _daemon_alive_and_trusted(host: str, port: int, *, explicit_url: bool) -> bool:
@@ -624,8 +689,9 @@ def _spawn_daemon_detached(host: str, port: int) -> None:
     propagate — otherwise a custom-pathed launcher would spawn a
     daemon reading stale defaults.
     """
+    daemon_python = _daemon_python_executable()
     cmd = [
-        _daemon_python_executable(), "-m", "daecore.cli", "serve",
+        daemon_python, "-m", "daecore.cli", "serve",
         "--host", host,
         "--port", str(port),
     ]
@@ -636,7 +702,7 @@ def _spawn_daemon_detached(host: str, port: int) -> None:
         "stderr": subprocess.DEVNULL,
         "close_fds": True,
         "cwd": os.getcwd(),
-        "env": os.environ.copy(),
+        "env": _daemon_spawn_env(daemon_python),
     }
 
     if os.name == "nt":
@@ -726,7 +792,7 @@ def _release_spawn_lock(fd: int) -> None:
 
 
 def _run_in_process_stdio() -> None:
-    """Fallback: serve MCP in-process over stdio. Pre-daemon behaviour."""
+    """Serve MCP in-process over stdio for explicit DAECORE_DAEMON_MODE=off."""
     from daecore.server import run_stdio
     run_stdio()
 
@@ -781,7 +847,7 @@ def _spawn_and_wait_with_backoff(host: str, port: int, explicit_url: bool) -> bo
     total wait to 70 minutes.
     """
     _ATTEMPT_CEILING = 300.0
-    base_timeout = float(os.environ.get("DAECORE_SPAWN_TIMEOUT", "30"))
+    base_timeout = float(_env_get('DAECORE_SPAWN_TIMEOUT'))
     for attempt in range(1, 4):  # 3 attempts total
         if attempt > 1:
             # Don't re-spawn if a previous attempt's daemon eventually bound
@@ -808,7 +874,7 @@ def _route_and_run() -> None:
     off            — run in-process over stdio (operator's explicit choice).
     force          — proxy to daemon; fail hard if not reachable.
     """
-    mode = os.environ.get("DAECORE_DAEMON_MODE", "auto").lower()
+    mode = _env_get('DAECORE_DAEMON_MODE').lower()
     if mode == "off":
         _run_in_process_stdio()
         return
@@ -820,53 +886,56 @@ def _route_and_run() -> None:
             _run_proxy_hard(url)
             return
         if mode == "force":
-            print(
+            _print_launcher_failure(
                 f"daecore launcher: daemon at {host}:{port} is alive but does not "
                 f"match the current launcher environment; refusing to proxy.",
-                file=sys.stderr,
+                host,
+                port,
             )
             sys.exit(2)
         if not _recover_untrusted_daemon(host, port):
-            print(
+            _print_launcher_failure(
                 f"daecore launcher: daemon at {host}:{port} is alive but does not "
                 f"match the current launcher environment or health contract and "
-                f"could not be replaced automatically; falling back to in-process stdio.",
-                file=sys.stderr,
+                f"could not be replaced automatically.",
+                host,
+                port,
             )
-            _run_in_process_stdio()
-            return
+            sys.exit(2)
 
     if mode == "force":
-        print(
+        _print_launcher_failure(
             f"daecore launcher: DAECORE_DAEMON_MODE=force but no daemon at {host}:{port}.",
-            file=sys.stderr,
+            host,
+            port,
         )
         sys.exit(2)
 
     lock_fd = _acquire_spawn_lock(timeout_sec=5.0)
     if lock_fd is None:
-        print(
-            "daecore launcher: spawn lock unavailable; falling back to in-process stdio.",
-            file=sys.stderr,
+        _print_launcher_failure(
+            "daecore launcher: spawn lock unavailable; refusing in-process fallback.",
+            host,
+            port,
         )
-        _run_in_process_stdio()
-        return
+        sys.exit(2)
     try:
         if _tcp_alive(host, port):
             if not _daemon_alive_and_trusted(host, port, explicit_url=explicit_url):
-                print(
+                _print_launcher_failure(
                     f"daecore launcher: daemon at {host}:{port} is still alive "
-                    f"but untrusted after recovery; falling back to in-process stdio.",
-                    file=sys.stderr,
+                    f"but untrusted after recovery.",
+                    host,
+                    port,
                 )
-                _run_in_process_stdio()
-                return
+                sys.exit(2)
         else:
             if not _spawn_and_wait_with_backoff(host, port, explicit_url):
-                print(
+                _print_launcher_failure(
                     f"daecore launcher: daemon failed to bind {host}:{port} after "
                     f"retries.",
-                    file=sys.stderr,
+                    host,
+                    port,
                 )
                 sys.exit(2)
     finally:
@@ -901,5 +970,31 @@ def _run_proxy_hard(url: str) -> None:
         sys.exit(2)
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """Console-script entry point for `daecore-mcp`.
+
+    Resolves `daecore.toml` via the cwd-walk path only (the package is
+    already importable in console-script mode, so the source-checkout
+    sys.path tampering isn't needed). Then chdirs into config.parent and
+    dispatches by `DAECORE_DAEMON_MODE` (auto / off / force).
+    """
+    config = _find_config()
+    if config is not None:
+        os.environ.setdefault("DAECORE_CONFIG", str(config))
+        os.chdir(config.parent)
     _route_and_run()
+
+
+def _run_module_or_source_script(script: Path) -> None:
+    """Dispatch `python -m ...` as installed module, source paths as checkout."""
+    try:
+        _find_daecore_root(script)
+    except SystemExit:
+        main()
+        return
+    _bootstrap_source_checkout(script)
+    _route_and_run()
+
+
+if __name__ == "__main__":
+    _run_module_or_source_script(Path(__file__))

@@ -21,7 +21,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.runtime import _read_pointer  # noqa: E402
+from daecore.daemon.runtime import _read_pointer  # noqa: E402
 
 
 class ReadPointerBrokenSymlinkTests(unittest.TestCase):
@@ -109,8 +109,8 @@ class HealthBrokenPointerTests(unittest.TestCase):
         """health() must return BROKEN when the runtime/current symlink is broken."""
         from unittest.mock import patch
 
-        from daecore import runtime
-        from daecore.runtime import RuntimeState
+        from daecore.daemon import runtime
+        from daecore.daemon.runtime import RuntimeState
 
         with TemporaryDirectory() as td:
             home = Path(td)

@@ -112,11 +112,11 @@ The default `max_results=20` matches the eval framework's hit@K target.
 
 ### Shared daemon for parallel-subagent fanout (optional)
 
-The default `daecore-mcp` (or `mcp_launcher.py`) runs in stdio
-mode — one Daecore process per MCP client. For solo workflows that's
-fine. For parallel-subagent fanout (Codex, GSD orchestrators) every
-spawned subagent pays a fresh ONNX model load and index hydration;
-the cumulative cost dominates.
+The setup-generated launcher (`python -m daecore.scripts.mcp_launcher`)
+runs in auto mode. It uses one shared daemon when possible and exits
+non-zero if the daemon path cannot be made safe. For parallel subagent
+fanout (Codex, GSD orchestrators), this avoids every spawned subagent
+paying a fresh ONNX model load and index hydration.
 
 To share one warm process across every MCP client on the host:
 
@@ -240,7 +240,7 @@ instead of deleting either side.
 ### "Wiring daecore into existing tooling."
 
 The MCP server is the supported interface. Direct Python imports
-(`from daecore.searcher import SemanticSearcher`) work but the API
+(`from daecore.retrieval.searcher import SemanticSearcher`) work but the API
 shape is not stable across minor versions.
 
 For an agent-driven setup walkthrough, see [`/.agent/skills/setting-up-daecore/SKILL.md`](../.agent/skills/setting-up-daecore/SKILL.md) — invokable from any MCP host.

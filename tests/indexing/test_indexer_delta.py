@@ -24,7 +24,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from daecore import indexer, storage
+from daecore import storage
 from daecore.config import (
     Config,
     FusionConfig,
@@ -33,6 +33,7 @@ from daecore.config import (
     LiveReindexConfig,
     SourceConfig,
 )
+from daecore.retrieval import indexer
 
 # ---------------------------------------------------------------------------
 # Stub embedder — yields objects whose .tolist() returns a 768-dim zero

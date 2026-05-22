@@ -13,7 +13,7 @@ def _stub_deps():
 
 
 _stub_deps()
-from daecore import searcher  # noqa: E402
+from daecore.retrieval import searcher  # noqa: E402
 
 
 class RrfFuseTests(unittest.TestCase):

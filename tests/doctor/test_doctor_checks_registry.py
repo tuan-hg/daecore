@@ -87,14 +87,16 @@ def test_find_check_returns_none_for_unknown_name():
 def test_registry_order_is_stable():
     """First and last entries pin the ordering contract.
 
-    Bootstrap checks (``python``, ``sqlite-vec``) must come first so a
-    fundamentally broken install fails fast; observability checks
+    Bootstrap checks (``python``, ``runtime-install``, ``sqlite-vec``)
+    must come first so a fundamentally broken install fails fast;
+    observability checks
     (``read-audit-rate``) come last so a healthy install still surfaces
     log anomalies after the structural checks pass.
     """
     names = [n for n, _, _ in checks.CHECK_REGISTRY]
     assert names[0] == 'python'
-    assert names[1] == 'sqlite-vec'
+    assert names[1] == 'runtime-install'
+    assert names[2] == 'sqlite-vec'
     assert names[-1] == 'read-audit-rate'
 
 

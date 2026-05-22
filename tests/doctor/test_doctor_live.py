@@ -95,7 +95,7 @@ class OverlappingSourcesDoctorTests(unittest.TestCase):
 
 class FilesModifiedSinceIndexedTests(unittest.TestCase):
     def test_returns_empty_when_no_index(self):
-        from daecore import indexer
+        from daecore.retrieval import indexer
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp).resolve()
             (repo / 'docs').mkdir()

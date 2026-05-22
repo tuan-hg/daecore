@@ -36,6 +36,7 @@ def scaffolded(tmp_path, monkeypatch):
     codex_home = fake_home / '.codex'
     codex_home.mkdir()
     monkeypatch.setenv('CODEX_HOME', str(codex_home))
+    monkeypatch.setenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', '1')
     # Both env vars are consulted by Path.home() on Windows / POSIX.
     monkeypatch.setenv('HOME', str(fake_home))
     monkeypatch.setenv('USERPROFILE', str(fake_home))
@@ -77,6 +78,39 @@ class CliTests:
         assert rc == 0
         assert 'daecore setup plan v1' in out
         assert 'hosts:' in out
+
+    def test_mcp_hosts_refuse_editable_runtime_without_opt_in(self, scaffolded, monkeypatch, capsys):
+        from daecore.setup import cli
+
+        monkeypatch.delenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', raising=False)
+        monkeypatch.setattr(
+            cli,
+            'runtime_project_location',
+            lambda: ROOT,
+        )
+
+        rc = cli.main(['--host', 'codex', '--yes',
+                       '--project-root', str(scaffolded)])
+
+        assert rc == 2
+        err = capsys.readouterr().err
+        assert 'editable/source Daecore runtime' in err
+        assert 'source' in err
+
+    def test_allow_editable_runtime_opt_in_allows_dev_setup(self, scaffolded, monkeypatch):
+        from daecore.setup import cli
+
+        monkeypatch.delenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', raising=False)
+        monkeypatch.setattr(
+            cli,
+            'runtime_project_location',
+            lambda: ROOT,
+        )
+
+        rc = cli.main(['--host', 'codex', '--yes', '--allow-editable-runtime',
+                       '--project-root', str(scaffolded)])
+
+        assert rc == 0
 
     def test_dry_run_writes_no_files(self, scaffolded):
         from daecore.setup import cli
@@ -203,12 +237,12 @@ class CliTests:
 
         user_doc = json.loads(user_mcp.read_text(encoding='utf-8'))
         assert user_doc['mcpServers']['puppeteer']['command'] == 'node'
-        assert user_doc['mcpServers']['daecore']['args'][0].endswith('mcp_launcher.py')
+        assert user_doc['mcpServers']['daecore']['args'] == ['-m', 'daecore.scripts.mcp_launcher']
         assert user_doc['mcpServers']['daecore']['_daecore_owned'] == 'cursor.mcp.daecore@1'
 
         project_doc = json.loads(project_mcp.read_text(encoding='utf-8'))
         assert project_doc['mcpServers']['brave-search']['command'] == 'cmd'
-        assert project_doc['mcpServers']['daecore']['args'][0].endswith('mcp_launcher.py')
+        assert project_doc['mcpServers']['daecore']['args'] == ['-m', 'daecore.scripts.mcp_launcher']
         project_text = project_mcp.read_text(encoding='utf-8')
         assert 'daecore_mcp_launcher.py' not in project_text
         assert 'old-model' not in project_text
@@ -229,7 +263,7 @@ class CliTests:
         assert cursor_mcp.exists()
         cursor_mcp_doc = json.loads(cursor_mcp.read_text(encoding='utf-8'))
         assert cursor_mcp_doc['mcpServers']['daecore']['command'].endswith('python.exe')
-        assert cursor_mcp_doc['mcpServers']['daecore']['args'][0].endswith('mcp_launcher.py')
+        assert cursor_mcp_doc['mcpServers']['daecore']['args'] == ['-m', 'daecore.scripts.mcp_launcher']
         assert cursor_mcp_doc['mcpServers']['daecore']['_daecore_owned'] == 'cursor.mcp.daecore@1'
         # Project still owns AGENTS.md, copilot, and the risk-domains JSON.
         assert (scaffolded / 'AGENTS.md').exists()
@@ -244,7 +278,7 @@ class CliTests:
         assert mcp_path.exists()
         mcp_doc = _json.loads(mcp_path.read_text(encoding='utf-8'))
         assert mcp_doc['mcpServers']['daecore']['command'].endswith('python.exe')
-        assert mcp_doc['mcpServers']['daecore']['args'][0].endswith('mcp_launcher.py')
+        assert mcp_doc['mcpServers']['daecore']['args'] == ['-m', 'daecore.scripts.mcp_launcher']
         assert mcp_doc['mcpServers']['daecore']['env']['DAECORE_CONFIG'].endswith('daecore.toml')
         assert mcp_doc['mcpServers']['daecore']['env']['DAECORE_DAEMON_PORT'] == '7424'
         assert mcp_doc['mcpServers']['daecore']['_daecore_owned'] == 'claude.mcp.daecore@1'

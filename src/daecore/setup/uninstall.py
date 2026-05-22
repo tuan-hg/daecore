@@ -116,7 +116,7 @@ def daecore_hook_prefixes() -> tuple[str, ...]:
 
     Derived from the canonical install/uninstall target list so adding
     a new hook in one place automatically updates the drift-audit
-    surface in :mod:`daecore.install`.
+    surface in :mod:`daecore.setup.install`.
     """
     return tuple(name.split('.', 1)[0] for _sub, name in _DAECORE_HOOK_FILES)
 

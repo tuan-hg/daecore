@@ -17,11 +17,17 @@ import threading
 import time
 from pathlib import Path
 
-from daecore import _profile_io, envconf, storage
+from daecore import envconf, storage
 from daecore.config import Config, load_config
-from daecore.indexer import _index_is_stale, build_index, make_embedder, query_path_providers
 from daecore.memory.store import migrate_per_repo_memory_if_needed
-from daecore.searcher import SemanticSearcher
+from daecore.observability import profile_io as _profile_io
+from daecore.retrieval.indexer import (
+    _index_is_stale,
+    build_index,
+    make_embedder,
+    query_path_providers,
+)
+from daecore.retrieval.searcher import SemanticSearcher
 from daecore.server import _state  # noqa: PLC0415 — submodule, no circular risk
 
 # ---------------------------------------------------------------------------
@@ -495,7 +501,7 @@ def _background_rebuild_and_swap() -> None:
     swap completes, at which point ``_state._searcher`` is closed + cleared
     so the next ``_get_searcher`` reopens against the swapped-in index.
     """
-    from daecore.indexer import build_index_into  # local import: avoid module-load cost
+    from daecore.retrieval.indexer import build_index_into  # local import: avoid module-load cost
 
     config = _get_config()
     src_path = Path(config.index_path)
@@ -539,7 +545,7 @@ def _background_rebuild_and_swap() -> None:
         # populated one. A typo'd source path or a missing-on-boot synced
         # corpus dir during startup would otherwise wipe a working index
         # silently. Override with ``DAECORE_ALLOW_EMPTY_REBUILD=1``.
-        from daecore.indexer import _existing_index_is_populated  # noqa: PLC0415
+        from daecore.retrieval.indexer import _existing_index_is_populated  # noqa: PLC0415
         if (
             result.get('chunk_count', 0) == 0
             and _existing_index_is_populated(str(src_path))

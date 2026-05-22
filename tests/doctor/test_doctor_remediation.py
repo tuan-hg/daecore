@@ -238,7 +238,7 @@ class WarmRerankerRemediationTests:
         monkeypatch,
         tmp_path,
     ):
-        from daecore import warm
+        from daecore.inference import warm
 
         config = object()
         calls: list[object] = []
@@ -257,7 +257,7 @@ class WarmRerankerRemediationTests:
         assert calls == [config]
 
     def test_warm_reranker_reports_warm_failure(self, monkeypatch, tmp_path):
-        from daecore import warm
+        from daecore.inference import warm
 
         def fake_warm_models(_config):
             raise RuntimeError('cache unavailable')

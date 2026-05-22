@@ -30,6 +30,14 @@ daecore setup --upgrade
 daecore setup --refresh-config
 ```
 
+For Codex, Claude Code, and Cursor MCP wiring, run setup from a
+non-editable Daecore install. Setup refuses to write those global MCP
+configs from an editable/source checkout because that would make normal
+daemon behavior change whenever the checkout is edited. Use
+`--allow-editable-runtime` only for deliberate Daecore development.
+The same flag is available on `daecore install` and is passed through
+to its setup step.
+
 ## What gets written
 
 The default install splits files between **user-scope** (universal
@@ -135,6 +143,13 @@ silently disable a host.
 Customisation detection compares an on-disk content hash against the
 hash recorded at install. If you edited a Daecore-owned section, the
 upgrade prompt surfaces the conflict so changes aren't clobbered.
+
+MCP host configs use `python -m daecore.scripts.mcp_launcher` rather
+than a checked-out `scripts/mcp_launcher.py` path. Upgrading the
+installed Daecore package is therefore the boundary between development
+work in the OSS checkout and the runtime used by Codex, Claude Code, or
+Cursor. A source checkout should not affect those hosts until you
+install or upgrade that runtime.
 
 ## Section markers — anatomy
 

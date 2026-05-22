@@ -89,10 +89,10 @@ class WarmupCallTests:
                     self.target()
 
         with (
-            patch('daecore.cli._resolve_idle_timeout', return_value=28800),
-            patch('daecore.cli._preflight_embed_warmup', side_effect=_fake_warmup),
-            patch('daecore.cli._start_idle_watcher'),
-            patch('daecore.cli._start_heartbeat'),
+            patch('daecore.cli.daemon_commands._resolve_idle_timeout', return_value=28800),
+            patch('daecore.cli.daemon_commands._preflight_embed_warmup', side_effect=_fake_warmup),
+            patch('daecore.cli.daemon_commands._start_idle_watcher'),
+            patch('daecore.cli.daemon_commands._start_heartbeat'),
             patch('threading.Thread', FakeThread),
         ):
             with patch('socket.socket') as mock_sock_cls:
@@ -137,10 +137,10 @@ class WarmupCallTests:
                     self.target()
 
         with (
-            patch('daecore.cli._resolve_idle_timeout', return_value=28800),
-            patch('daecore.cli._preflight_embed_warmup', side_effect=_fake_warmup),
-            patch('daecore.cli._start_idle_watcher', side_effect=_fake_watcher),
-            patch('daecore.cli._start_heartbeat'),
+            patch('daecore.cli.daemon_commands._resolve_idle_timeout', return_value=28800),
+            patch('daecore.cli.daemon_commands._preflight_embed_warmup', side_effect=_fake_warmup),
+            patch('daecore.cli.daemon_commands._start_idle_watcher', side_effect=_fake_watcher),
+            patch('daecore.cli.daemon_commands._start_heartbeat'),
             patch('threading.Thread', FakeThread),
         ):
             with patch('socket.socket') as mock_sock_cls:

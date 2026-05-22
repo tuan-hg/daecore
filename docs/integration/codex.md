@@ -23,9 +23,10 @@ Optional shadow repair:
 <workspace>/.codex/config.toml    # only touched when it already contains a Daecore block
 ```
 
-Codex uses the auto-spawn launcher (`scripts/mcp_launcher.py`)
-so a single shared daemon serves every Codex subagent rather than
-each subagent spawning its own MCP server.
+Codex uses the installed auto-spawn launcher module
+(`python -m daecore.scripts.mcp_launcher`) so a single shared daemon
+serves every Codex subagent rather than each subagent spawning its own
+MCP server.
 
 ## Block shape (after `daecore setup`)
 
@@ -35,7 +36,7 @@ each subagent spawning its own MCP server.
 # _daecore_owned: codex.mcp_servers.daecore@1
 [mcp_servers.daecore]
 command = 'C:\Users\You\.venvs\daecore\Scripts\python.exe'
-args = ['C:\Users\You\.venvs\daecore\Lib\site-packages\daecore\scripts\mcp_launcher.py']
+args = ['-m', 'daecore.scripts.mcp_launcher']
 startup_timeout_sec = 60
 tool_timeout_sec = 30
 
@@ -95,10 +96,16 @@ It does not rename or remove unrelated MCP servers.
 - **Daecore appears in `codex mcp list` but tools are absent in the
   current chat** — MCP tools are loaded when Codex starts. Re-run
   `daecore setup --host codex --upgrade`, confirm `codex mcp list`
-  shows the current `mcp_launcher.py` path, then restart Codex. On
+  shows the Daecore module launcher, then restart Codex. On
   Windows, current launchers tolerate `OpenProcess` access denial from
   sandboxed clients as long as the daemon pidfile's interpreter and
   config still match.
+- **`daecore setup` refuses an editable runtime** — this is intentional
+  for Codex, Claude Code, and Cursor MCP wiring. A global MCP config
+  pointed at an editable/source checkout would change behavior whenever
+  that checkout is edited. Install or upgrade Daecore as a non-editable
+  wheel/pipx runtime for normal use. Use `--allow-editable-runtime` only
+  when deliberately developing Daecore itself.
 - **`KeyAlreadyPresent` planning error** — run `daecore setup --host codex
   --yes` with the current Daecore release. Current setup upgrades legacy
   Daecore tables in place; a remaining duplicate-key error means the file

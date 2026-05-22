@@ -14,8 +14,8 @@ import unittest
 from pathlib import Path
 
 from daecore import config as daecore_config
-from daecore import indexer
 from daecore.parsers import induced_rules
+from daecore.retrieval import indexer
 
 
 class IndexerInductionHookTests(unittest.TestCase):

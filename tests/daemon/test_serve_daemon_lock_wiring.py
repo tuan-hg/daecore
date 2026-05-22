@@ -43,11 +43,11 @@ def _make_args(tmp_path: Path) -> Namespace:
     )
 
 
-def _neutralise_cmd_serve_side_effects(monkeypatch, cli, srv_mod):
+def _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, srv_mod):
     """Patch out singleton check, embedder warmup, heartbeat, and run_http."""
-    monkeypatch.setattr(cli, '_check_singleton', lambda *_a, **_k: None)
-    monkeypatch.setattr(cli, '_preflight_embed_warmup', lambda: None)
-    monkeypatch.setattr(cli, '_start_heartbeat', lambda *_a, **_k: None)
+    monkeypatch.setattr(cli_daemon, '_check_singleton', lambda *_a, **_k: None)
+    monkeypatch.setattr(cli_daemon, '_preflight_embed_warmup', lambda: None)
+    monkeypatch.setattr(cli_daemon, '_start_heartbeat', lambda *_a, **_k: None)
     monkeypatch.setattr(srv_mod, 'run_http', lambda host, port: None)
 
 
@@ -59,6 +59,7 @@ class CmdServeLockWiringTests:
 
         from daecore import cli
         from daecore import server as srv_mod
+        from daecore.cli import daemon_commands as cli_daemon
         from daecore.daemon import lock as _lock_mod
 
         acquired_paths: list[Path] = []
@@ -69,7 +70,7 @@ class CmdServeLockWiringTests:
             yield None
 
         monkeypatch.setattr(_lock_mod, 'acquire_exclusive', tracking_acquire)
-        _neutralise_cmd_serve_side_effects(monkeypatch, cli, srv_mod)
+        _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, srv_mod)
 
         rc = cli.cmd_serve(_make_args(tmp_path))
 
@@ -85,6 +86,7 @@ class CmdServeLockWiringTests:
 
         from daecore import cli
         from daecore import server as srv_mod
+        from daecore.cli import daemon_commands as cli_daemon
         from daecore.daemon import lock as _lock_mod
 
         @contextlib.contextmanager
@@ -93,7 +95,7 @@ class CmdServeLockWiringTests:
             yield  # pragma: no cover
 
         monkeypatch.setattr(_lock_mod, 'acquire_exclusive', held_acquire)
-        _neutralise_cmd_serve_side_effects(monkeypatch, cli, srv_mod)
+        _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, srv_mod)
 
         rc = cli.cmd_serve(_make_args(tmp_path))
 
@@ -134,8 +136,10 @@ class LockContractIntegrationTests:
         fake_target.mkdir(parents=True)
         (tmp_path / 'runtime' / 'current').write_text(str(fake_target) + '\n')
 
-        from daecore import cli, runtime
+        from daecore import cli
         from daecore import server as srv_mod
+        from daecore.cli import daemon_commands as cli_daemon
+        from daecore.daemon import runtime
 
         in_lock_window = threading.Event()
         release_signal = threading.Event()
@@ -145,9 +149,9 @@ class LockContractIntegrationTests:
             # Main thread releases this once it has observed state.
             release_signal.wait(timeout=5.0)
 
-        monkeypatch.setattr(cli, '_check_singleton', lambda *_a, **_k: None)
-        monkeypatch.setattr(cli, '_preflight_embed_warmup', lambda: None)
-        monkeypatch.setattr(cli, '_start_heartbeat', lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_daemon, '_check_singleton', lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_daemon, '_preflight_embed_warmup', lambda: None)
+        monkeypatch.setattr(cli_daemon, '_start_heartbeat', lambda *_a, **_k: None)
         monkeypatch.setattr(srv_mod, 'run_http', blocking_run_http)
         # IMPORTANT: do NOT monkeypatch acquire_exclusive — the real OS-level
         # lock is what runtime.health() probes. A regression that wraps with
@@ -193,10 +197,11 @@ class LockContractIntegrationTests:
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
         from daecore import cli
+        from daecore.cli import daemon_commands as cli_daemon
         from daecore.daemon.lock import acquire_exclusive
         from daecore.paths import home
 
-        _neutralise_cmd_serve_side_effects(monkeypatch, cli, __import__('daecore.server', fromlist=['_']))
+        _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, __import__('daecore.server', fromlist=['_']))
         # Force the non-localhost SystemExit branch by passing a non-loopback host.
         args = Namespace(
             host='0.0.0.0',

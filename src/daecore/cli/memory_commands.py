@@ -1,0 +1,504 @@
+"""Generated-memory CLI commands."""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+from daecore import envconf
+from daecore.cli.common import _load_config
+from daecore.cli.retrieval import _query_variant_pairs
+
+
+def cmd_maintain(args):
+    """Agent-facing maintenance report with safe generated artifacts."""
+    from daecore.agentic import (
+        maintenance_report,
+        render_maintenance_markdown,
+        write_safe_artifacts,
+    )
+
+    config = _load_config(args)
+    report = maintenance_report(
+        config,
+        query_limit=args.query_limit,
+        candidate_stale_days=args.candidate_stale_days,
+        candidate_min_keep_confidence=args.candidate_min_keep_confidence,
+        candidate_hygiene_limit=args.candidate_hygiene_limit,
+    )
+    artifact_result = None
+    if args.apply_safe:
+        artifact_result = write_safe_artifacts(
+            config,
+            report,
+            candidate_limit=args.candidate_limit,
+        )
+    clean_report = {k: v for k, v in report.items() if not k.startswith('_')}
+    if artifact_result is not None:
+        clean_report['safe_artifacts'] = artifact_result
+    if args.format == 'json':
+        print(json.dumps(clean_report, indent=2, sort_keys=True))
+    else:
+        print(render_maintenance_markdown(report))
+        if artifact_result is not None:
+            print("## Safe artifacts")
+            for path in artifact_result['written']:
+                print(f"- {path}")
+    has_error = any(i.get('severity') == 'error' for i in report.get('issues', []))
+    return 2 if has_error and args.fail_on_error else 0
+
+
+def _memory_store(args):
+    from daecore.memory import MemoryStore
+
+    return MemoryStore(_load_config(args))
+
+
+def _record_json(record) -> dict:
+    return record.to_dict()
+
+
+def cmd_remember(args):
+    """Write or reinforce a generated Daecore memory record."""
+    from daecore.memory import MemoryTier
+
+    store = _memory_store(args)
+    record = store.remember(
+        args.content,
+        tier=MemoryTier(args.tier),
+        source=args.source,
+        scope=args.scope,
+        confidence=args.confidence,
+        tags=args.tag or [],
+    )
+    if args.format == 'json':
+        print(json.dumps(_record_json(record), indent=2, sort_keys=True))
+    else:
+        print(f"remembered {record.id} [{record.tier.value}] strength={record.strength:.3f}")
+    return 0
+
+
+def cmd_memory_search(args):
+    """Search generated Daecore memory records."""
+    from daecore.memory import MemoryTier, search_memory
+
+    store = _memory_store(args)
+    tier = MemoryTier(args.tier) if args.tier else None
+    hits = search_memory(store, args.query, tier=tier, limit=args.limit)
+    if args.format == 'json':
+        print(json.dumps([
+            {
+                'id': hit.record.id,
+                'score': hit.score,
+                'reasons': hit.reasons,
+                'record': hit.record.to_dict(),
+            }
+            for hit in hits
+        ], indent=2, sort_keys=True))
+    else:
+        for hit in hits:
+            print(f"[{hit.score:.3f}] {hit.record.id} ({hit.record.tier.value}, {hit.record.state.value})")
+            print(f"  {hit.record.content}")
+            print(f"  reasons: {', '.join(hit.reasons)}")
+    return 0
+
+
+def cmd_brief(args):
+    """Build an agent-facing memory brief and reinforce included memories."""
+    from daecore.memory import MemoryEventType, search_memory
+
+    store = _memory_store(args)
+    hits = search_memory(store, args.query, limit=args.limit)
+    ids = [hit.record.id for hit in hits]
+    for hit in hits:
+        store.activate(
+            hit.record.id,
+            MemoryEventType.BRIEF,
+            reason='included in daecore brief',
+            coactivated_ids=[i for i in ids if i != hit.record.id],
+        )
+    if args.format == 'json':
+        print(json.dumps([
+            {
+                'id': hit.record.id,
+                'score': hit.score,
+                'reasons': hit.reasons,
+                'record': hit.record.to_dict(),
+            }
+            for hit in hits
+        ], indent=2, sort_keys=True))
+    else:
+        print(f"# Daecore memory brief: {args.query}\n")
+        if not hits:
+            print('No generated memory matched.')
+        for hit in hits:
+            print(f"## {hit.record.id}")
+            print(f"- tier: `{hit.record.tier.value}`")
+            print(f"- score: `{hit.score:.3f}`")
+            print(f"- strength: `{hit.record.strength:.3f}`")
+            print(f"- reasons: `{', '.join(hit.reasons)}`")
+            print('')
+            print(hit.record.content)
+            print('')
+    return 0
+
+
+def cmd_memory_activate(args):
+    """Reinforce or weaken one generated memory record."""
+    from daecore.memory import MemoryEventType
+
+    record = _memory_store(args).activate(
+        args.id,
+        MemoryEventType(args.event),
+        reason=args.reason,
+        coactivated_ids=args.coactivate or [],
+    )
+    print(json.dumps(record.to_dict(), indent=2, sort_keys=True))
+    return 0
+
+
+def cmd_memory_decay(args):
+    """Apply or preview adaptive memory decay."""
+    from daecore.memory import apply_decay
+
+    report = apply_decay(_memory_store(args), apply=args.apply)
+    print(json.dumps(report, indent=2, sort_keys=True))
+    return 0
+
+
+def cmd_memory_resolve(args):
+    """Resolve generated-memory conflicts automatically."""
+    from daecore.memory import resolve_conflicts
+
+    decisions = resolve_conflicts(_memory_store(args), apply=args.apply)
+    print(json.dumps([d.to_dict() for d in decisions], indent=2, sort_keys=True))
+    return 0
+
+
+def cmd_memory_conflicts(args):
+    """Emit generated-memory conflict packets for agent reasoning."""
+    from daecore.memory import build_conflict_packets
+
+    packets = build_conflict_packets(_memory_store(args))
+    if args.format == 'json':
+        print(json.dumps(packets, indent=2, sort_keys=True))
+        return 0
+    if not packets:
+        print('No generated-memory conflicts found.')
+        return 0
+    for packet in packets:
+        print(f"## {packet['conflict_id']}")
+        print(f"- suggested_action: {packet['suggested_action']}")
+        print(f"- suggested_winner_id: {packet['suggested_winner_id']}")
+        print(f"- suggested_loser_id: {packet['suggested_loser_id']}")
+        print(f"- confidence: {packet['suggested_confidence']:.3f}")
+        print('- records:')
+        for record in packet['records']:
+            print(f"  - {record['id']} [{record['tier']}/{record['state']}]: {record['content']}")
+        print('')
+    return 0
+
+
+def cmd_memory_apply_resolution(args):
+    """Apply a primary-agent conflict-resolution decision JSON file."""
+    from daecore.memory import apply_agent_resolution
+
+    decision = json.loads(Path(args.decision).read_text(encoding='utf-8'))
+    result = apply_agent_resolution(
+        _memory_store(args),
+        decision,
+        min_confidence=args.min_confidence,
+    )
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0
+
+
+def cmd_memory_synthesize(args):
+    """Create coactivation synthesis candidates from repeated memory use."""
+    from daecore.memory import synthesize_coactivations
+
+    records = synthesize_coactivations(
+        _memory_store(args),
+        threshold=args.threshold,
+        apply=args.apply,
+    )
+    payload = [
+        r.to_dict() if hasattr(r, 'to_dict') else r
+        for r in records
+    ]
+    print(json.dumps(payload, indent=2, sort_keys=True))
+    return 0
+
+
+def cmd_memory_budget(args):
+    """Report generated-memory active caps, bytes, and archive candidates."""
+    from daecore.memory import memory_budget_report
+
+    report = memory_budget_report(_memory_store(args))
+    if args.format == 'json':
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return 0
+    print('# Memory budget')
+    print(f"- total_records: {report['total_records']}")
+    print(f"- active_records: {report['active_records']}")
+    print(f"- total_edges: {report['total_edges']}")
+    print(f"- total_bytes: {report['total_bytes']}")
+    for tier, detail in report['tiers'].items():
+        print(
+            f"- {tier}: active={detail['active_count']}/{detail['active_cap']} "
+            f"over={detail['over_active_cap']} bytes={detail['bytes']}"
+        )
+    return 0
+
+
+def cmd_memory_graph(args):
+    """Report durable generated-memory coactivation edges and clusters."""
+    from daecore.memory import memory_graph_report
+
+    report = memory_graph_report(_memory_store(args))
+    if args.format == 'json':
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return 0
+    print('# Memory graph')
+    print(f"- edge_count: {report['edge_count']}")
+    for cluster in report['clusters']:
+        print(f"- cluster size={cluster['size']} records={', '.join(cluster['record_ids'])}")
+    return 0
+
+
+def cmd_memory_compact(args):
+    """Plan or apply safe generated-memory compaction."""
+    from daecore.memory import memory_compaction_plan
+
+    plan = memory_compaction_plan(_memory_store(args), apply=args.apply)
+    if args.format == 'json':
+        print(json.dumps(plan, indent=2, sort_keys=True))
+        return 0
+    print('# Memory compaction')
+    print(f"- applied: {plan['applied']}")
+    print(f"- synthesis_candidates: {len(plan['synthesis_candidates'])}")
+    print(f"- archive_candidates: {len(plan['archive_candidates'])}")
+    print(f"- archived_ids: {len(plan['archived_ids'])}")
+    return 0
+
+
+def cmd_memory_eval(args):
+    """Evaluate generated-memory retrieval against a JSONL golden set."""
+    from daecore.memory import evaluate_memory_cases, load_memory_golden_set
+
+    cases = load_memory_golden_set(Path(args.golden))
+    context_only = [
+        case.get('id') or case.get('query')
+        for case in cases
+        if not (
+            case.get('expected_ids')
+            or case.get('expected_contains')
+            or case.get('forbidden_ids')
+            or case.get('forbidden_contains')
+        )
+    ]
+    if context_only:
+        print(
+            "ERROR: daecore memory eval only accepts generated-memory "
+            "expected/forbidden cases. Use `daecore memory eval-context` "
+            f"for context-composition cases: {', '.join(map(str, context_only))}",
+            file=sys.stderr,
+        )
+        return 1
+    gates = {
+        'min_recall_at_k': args.min_recall_at_k,
+        'max_forbidden_hit_rate': args.max_forbidden_hit_rate,
+        'max_stale_hit_rate': args.max_stale_hit_rate,
+        'max_overload_hit_rate': args.max_overload_hit_rate,
+        'max_candidate_hit_rate': args.max_candidate_hit_rate,
+    }
+    result = evaluate_memory_cases(_memory_store(args), cases, gates=gates)
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0 if result.get('passed') else 1
+
+
+def cmd_memory_eval_context(args):
+    """Evaluate saved prepare_agent_context JSON bundles against context cases."""
+    from daecore.eval.context import evaluate_context_bundle_cases
+    from daecore.memory import load_memory_golden_set
+
+    cases = load_memory_golden_set(Path(args.golden))
+    payload = json.loads(Path(args.bundle).read_text(encoding='utf-8'))
+    if isinstance(payload, dict) and 'sections' in payload:
+        case_id = args.case_id or (cases[0]['id'] if cases else payload.get('query'))
+        bundles: dict[str, dict] | list[dict] = {str(case_id): payload}
+    elif isinstance(payload, dict) and 'bundles' in payload:
+        bundles = payload['bundles']
+    elif isinstance(payload, list):
+        bundles = payload
+    else:
+        bundles = payload
+    result = evaluate_context_bundle_cases(cases, bundles)
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0 if result.get('passed') else 1
+
+
+def cmd_memory_capture_context(args):
+    """Capture live prepare_agent_context-equivalent bundles for context eval."""
+    from daecore import storage
+    from daecore.eval.context import capture_context_bundles_for_cases
+    from daecore.memory import MemoryStore, load_memory_golden_set
+    from daecore.retrieval import capture_context_source_results
+    from daecore.retrieval.indexer import (
+        _index_is_stale,
+        build_index,
+        make_embedder,
+        query_path_providers,
+    )
+    from daecore.retrieval.searcher import SemanticSearcher
+
+    config = _load_config(args)
+    if not config.index_path.exists():
+        print("ERROR: no index. Run `daecore refresh` first.", file=sys.stderr)
+        return 1
+    if _index_is_stale(config):
+        if bool(envconf.get('DAECORE_AUTO_REFRESH_ON_STALE')):
+            print(
+                "daecore memory capture-context: index is stale; auto-refreshing "
+                "(DAECORE_AUTO_REFRESH_ON_STALE=1).",
+                file=sys.stderr,
+            )
+            build_index(config)
+        else:
+            print(
+                "WARNING: index is stale; captured context metrics may not reflect current sources. "
+                "Run `daecore refresh` first, or set DAECORE_AUTO_REFRESH_ON_STALE=1.",
+                file=sys.stderr,
+            )
+    cases = load_memory_golden_set(Path(args.golden))
+    try:
+        searcher = SemanticSearcher(
+            str(config.index_path),
+            embedder_model=config.embedder_model,
+            reranker_model=config.reranker_model,
+        )
+    except storage.SchemaMismatchError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    try:
+        model = make_embedder(
+            providers=query_path_providers(),
+            model_id=config.embedder_model,
+        )
+
+        def corpus_retriever(query: str):
+            q_emb = list(model.embed([storage.EMBED_QUERY_PREFIX + query]))[0]
+            query_variants = _query_variant_pairs(model, query, q_emb)
+            results: list[dict] = []
+            for source in config.sources:
+                results.extend(capture_context_source_results(
+                    searcher,
+                    config,
+                    source,
+                    query,
+                    q_emb,
+                    max_per_source=args.max_per_source,
+                    threshold=args.threshold,
+                    query_variants=query_variants,
+                ))
+            return results
+
+        payload = capture_context_bundles_for_cases(
+            cases,
+            corpus_retriever=corpus_retriever,
+            memory_store=MemoryStore(config),
+            max_corpus=args.max_per_source * max(1, len(config.sources)),
+            max_memory=args.max_memory,
+            include_candidates=args.include_candidates,
+        )
+    finally:
+        searcher.close()
+    text = json.dumps(payload, indent=2, sort_keys=True) + '\n'
+    if args.output:
+        output = Path(args.output)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(text, encoding='utf-8')
+        print(f'daecore memory capture-context: wrote {output}')
+    else:
+        print(text, end='')
+    return 0
+
+
+def cmd_memory_bootstrap_golden(args):
+    """Derive a starter generated-memory golden set from the local memory store."""
+    from daecore.memory import build_memory_golden_cases, write_memory_golden_set
+
+    config = _load_config(args)
+    output = Path(args.output) if args.output else config.repo_root / 'eval' / 'memory_golden.jsonl'
+    cases = build_memory_golden_cases(_memory_store(args), target_per_type=args.target_per_type)
+    if not cases:
+        print('ERROR: no generated-memory records available for memory golden-set bootstrap', file=sys.stderr)
+        return 1
+    try:
+        write_memory_golden_set(output, cases, overwrite=args.force)
+    except FileExistsError as e:
+        print(f'ERROR: {e}. Re-run with --force to overwrite.', file=sys.stderr)
+        return 1
+    if args.format == 'json':
+        print(json.dumps({'output': str(output), 'case_count': len(cases), 'cases': cases}, indent=2, sort_keys=True))
+    else:
+        print(f'daecore memory bootstrap-golden: wrote {len(cases)} case(s) to {output}')
+    return 0
+
+
+def cmd_memory_baseline(args):
+    """Run and optionally save a generated-memory pre-training baseline report."""
+    from daecore.memory import build_memory_eval_baseline, load_memory_golden_set
+
+    golden_path = Path(args.golden)
+    cases = load_memory_golden_set(golden_path)
+    gates = {
+        'min_recall_at_k': args.min_recall_at_k,
+        'max_forbidden_hit_rate': args.max_forbidden_hit_rate,
+        'max_stale_hit_rate': args.max_stale_hit_rate,
+        'max_overload_hit_rate': args.max_overload_hit_rate,
+        'max_candidate_hit_rate': args.max_candidate_hit_rate,
+    }
+    baseline = build_memory_eval_baseline(
+        _memory_store(args),
+        cases,
+        golden_path=golden_path,
+        gates=gates,
+        min_training_examples=args.min_training_examples,
+    )
+    text = json.dumps(baseline, indent=2, sort_keys=True) + '\n'
+    if args.output:
+        output = Path(args.output)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(text, encoding='utf-8')
+        print(f'daecore memory baseline: wrote {output}')
+    else:
+        print(text, end='')
+    return 1 if args.strict and not baseline['eval']['passed'] else 0
+
+
+def cmd_memory_export_training(args):
+    """Export memory lifecycle signals for later retriever/reranker tuning."""
+    from daecore.memory import build_training_dataset, build_training_examples
+
+    store = _memory_store(args)
+    if args.dataset:
+        dataset = build_training_dataset(
+            store,
+            split_seed=args.split_seed,
+            validation_fraction=args.validation_fraction,
+            holdout_fraction=args.holdout_fraction,
+        )
+        text = json.dumps(dataset, indent=2, sort_keys=True) + '\n'
+    else:
+        examples = build_training_examples(store)
+        text = ''.join(json.dumps(example, sort_keys=True) + '\n' for example in examples)
+    if args.output:
+        Path(args.output).write_text(text, encoding='utf-8')
+    else:
+        print(text, end='')
+    return 0
+
+
+def cmd_memory(args):
+    return args.memory_func(args)

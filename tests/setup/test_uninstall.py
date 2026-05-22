@@ -22,7 +22,7 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.uninstall import (  # noqa: E402
+from daecore.setup.uninstall import (  # noqa: E402
     apply_uninstall,
     build_uninstall_plan,
     purge_memory_dir,

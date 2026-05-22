@@ -216,7 +216,7 @@ def maintenance_report(
     candidate_hygiene_limit: int = 5000,
 ) -> dict[str, Any]:
     """Build the report-only agentic maintenance snapshot."""
-    from daecore.indexer import _index_is_stale
+    from daecore.retrieval.indexer import _index_is_stale
 
     index = _read_index_summary(config)
     queries = _query_log_summary(limit=query_limit)

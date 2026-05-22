@@ -47,6 +47,7 @@ class OwnerCategory(str, Enum):
     MEMORY = 'memory'
     SERVER = 'server'
     SECURITY = 'security'
+    SETUP = 'setup'
 
 
 # === Coercion ===
@@ -68,7 +69,7 @@ def _coerce(raw: str, type_: type) -> Any:
         return Path(raw).expanduser()
     if type_ is list:
         # Convention: comma-separated str list. No list[int] / list[Path]
-        # for now — typed lists would need explicit (list, int)-tuple
+        # Typed lists would need explicit (list, int)-tuple
         # registry encoding, not a coercion-side change.
         return [s.strip() for s in raw.split(',') if s.strip()]
     raise ValueError(f'unsupported envconf type: {type_}')
@@ -142,6 +143,11 @@ _REGISTRY: dict[str, EnvVar] = {
         'DAECORE_MEMORY_HOME', Path, None,
         'Override for memory store root',
         OwnerCategory.CONFIG,
+    ),
+    'DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME': EnvVar(
+        'DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', bool, False,
+        'Allow setup to render MCP host configs from an editable/source runtime',
+        OwnerCategory.SETUP,
     ),
     'DAECORE_ALLOW_OUTSIDE_REPO': EnvVar(
         'DAECORE_ALLOW_OUTSIDE_REPO', bool, False,
@@ -361,7 +367,7 @@ _REGISTRY: dict[str, EnvVar] = {
     # === Daemon ===
     'DAECORE_DAEMON_MODE': EnvVar(
         'DAECORE_DAEMON_MODE', str, 'auto',
-        'Daemon mode: auto | stdio | http', OwnerCategory.DAEMON,
+        'Daemon mode: auto | off | force', OwnerCategory.DAEMON,
     ),
     'DAECORE_DAEMON_URL': EnvVar(
         'DAECORE_DAEMON_URL', str, None,

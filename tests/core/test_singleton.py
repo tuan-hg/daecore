@@ -40,7 +40,7 @@ def test_singleton_returns_0_when_alive_daemon_matches(monkeypatch, tmp_path):
             "config": None,
         }), encoding="utf-8")
 
-        monkeypatch.setattr("daecore.cli.sys", sys)
+        monkeypatch.setattr("daecore.cli.daemon_commands.sys", sys)
 
         # Provide a fake pid that appears alive by patching _check_singleton
         # internals via monkeypatching os.kill / ctypes only on POSIX.

@@ -1,0 +1,109 @@
+"""Daecore CLI package facade.
+
+The public console-script target remains ``daecore.cli:main``. Command
+implementations live in domain modules so new CLI features do not keep
+expanding one root module.
+"""
+# ruff: noqa: F401
+from __future__ import annotations
+
+import sys
+
+# Windows cp1252 default stdout chokes on <=, arrows, and em dashes.
+try:
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+except (AttributeError, OSError):
+    pass
+
+from daecore.cli import daemon_commands as daemon_commands
+from daecore.cli.common import _load_config
+from daecore.cli.daemon_commands import (
+    _check_singleton,
+    _daecore_version,
+    _default_last_seen_path,
+    _default_pidfile_path,
+    _preflight_embed_warmup,
+    _render_lifecycle_results,
+    _resolve_idle_timeout,
+    _start_heartbeat,
+    _start_idle_watcher,
+    cmd_disable,
+    cmd_doctor,
+    cmd_enable,
+    cmd_serve,
+    cmd_status,
+    cmd_update,
+    cmd_version,
+)
+from daecore.cli.eval_commands import (
+    _classify_question_type,
+    _matches_substring_for,
+    cmd_bootstrap_golden_set,
+    cmd_evaluate,
+)
+from daecore.cli.lora_commands import cmd_publish, cmd_pull, cmd_train
+from daecore.cli.memory_commands import (
+    _memory_store,
+    _record_json,
+    cmd_brief,
+    cmd_maintain,
+    cmd_memory,
+    cmd_memory_activate,
+    cmd_memory_apply_resolution,
+    cmd_memory_baseline,
+    cmd_memory_bootstrap_golden,
+    cmd_memory_budget,
+    cmd_memory_capture_context,
+    cmd_memory_compact,
+    cmd_memory_conflicts,
+    cmd_memory_decay,
+    cmd_memory_eval,
+    cmd_memory_eval_context,
+    cmd_memory_export_training,
+    cmd_memory_graph,
+    cmd_memory_resolve,
+    cmd_memory_search,
+    cmd_memory_synthesize,
+    cmd_remember,
+)
+from daecore.cli.parser import main
+from daecore.cli.retrieval import (
+    _format_search_hit,
+    _query_variant_pairs,
+    _truncate_at_sentence_boundary,
+    cmd_explain,
+    cmd_refresh,
+    cmd_search,
+    cmd_stats,
+    cmd_warm,
+)
+from daecore.cli.setup_commands import (
+    _AI_CANDIDATE_DIRS,
+    _AI_CANDIDATE_FILES,
+    _AI_PERSONA_THRESHOLD,
+    _MCP_JSON_SNIPPET,
+    _ask_yes_no,
+    _count_markdown_files,
+    _delegated_argv,
+    _delegated_subcommand_from_argv,
+    _run_auto_flow,
+    cmd_init,
+    cmd_install,
+    cmd_setup,
+    cmd_uninstall,
+)
+from daecore.cli.ui_commands import (
+    _kill_process_tree,
+    _spawn_vite_dev_server,
+    _wait_for_port,
+    cmd_ui,
+)
+
+__all__ = [
+    name
+    for name in globals()
+    if name == 'main'
+    or name.startswith('cmd_')
+    or (name.startswith('_') and not name.startswith('__'))
+]

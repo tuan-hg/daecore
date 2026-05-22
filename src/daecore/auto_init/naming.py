@@ -84,7 +84,7 @@ def assign_names(
         resolver uses `input()` against stderr; tests inject deterministic
         ones.
     """
-    # Phase 1 — derive a candidate name per source + record sanitization.
+    # Pass 1 — derive a candidate name per source + record sanitization.
     derived: list[str] = []
     renames: dict[str, str] = {}
     for src in sources:
@@ -94,7 +94,7 @@ def assign_names(
             renames[src.path] = f'{original} → {sanitized}'
         derived.append(sanitized)
 
-    # Phase 2 — group by collision; resolve collisions.
+    # Pass 2 — group by collision; resolve collisions.
     name_to_indices: dict[str, list[int]] = defaultdict(list)
     for i, name in enumerate(derived):
         name_to_indices[name].append(i)
@@ -129,7 +129,7 @@ def assign_names(
             if new_name != derived[idx]:
                 collisions_resolved[sources[idx].path] = new_name
 
-    # Phase 3 — final uniqueness sanity check. Any residual collision is
+    # Pass 3 — final uniqueness sanity check. Any residual collision is
     # a bug; raise so we don't ship a broken daecore.toml.
     if len(set(final_names)) != len(final_names):
         seen: dict[str, int] = {}

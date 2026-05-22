@@ -8,11 +8,6 @@ import unittest
 from datetime import UTC, datetime
 from pathlib import Path
 
-from daecore.context_composer import (
-    compose_context_bundle,
-    render_context_bundle,
-    retrieve_memory_context,
-)
 from daecore.eval.context import (
     capture_context_bundles_for_cases,
     evaluate_context_bundle_cases,
@@ -20,6 +15,11 @@ from daecore.eval.context import (
 from daecore.eval.memory import load_memory_golden_set
 from daecore.memory import MemoryEventType, MemoryStore, MemoryTier
 from daecore.memory.search import MemorySearchHit
+from daecore.retrieval.context_composer import (
+    compose_context_bundle,
+    render_context_bundle,
+    retrieve_memory_context,
+)
 
 
 def _config(root: Path):
@@ -153,7 +153,7 @@ class ContextComposerTests(unittest.TestCase):
         self.assertEqual(rendered.count("</memory-excerpt>"), 1)
 
     def test_generated_memory_composite_score_stays_below_canonical_floor(self):
-        from daecore.context_composer import _memory_item
+        from daecore.retrieval.context_composer import _memory_item
 
         now = datetime(2026, 5, 7, tzinfo=UTC)
         with tempfile.TemporaryDirectory() as td:

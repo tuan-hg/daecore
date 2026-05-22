@@ -31,9 +31,9 @@ def _stub_sqlite_vec():
 
 _stub_sqlite_vec()
 
-from daecore import indexer  # noqa: E402
 from daecore.config import Config, FusionConfig, GraphConfig, SourceConfig  # noqa: E402
-from daecore.indexer import ScannerUnavailableError  # noqa: E402
+from daecore.retrieval import indexer  # noqa: E402
+from daecore.retrieval.indexer import ScannerUnavailableError  # noqa: E402
 
 
 def _build_minimal_config(

@@ -65,6 +65,7 @@ class InstallOptions:
     config_path: Path | None
     host: tuple[str, ...]
     scope: str | None
+    allow_editable_runtime: bool = False
 
 
 @dataclass
@@ -107,6 +108,14 @@ def build_parser() -> argparse.ArgumentParser:
         '--scope',
         choices=['project', 'user'],
         help='Pass-through to the setup step.',
+    )
+    p.add_argument(
+        '--allow-editable-runtime',
+        action='store_true',
+        help=(
+            'Pass through to setup. Use only when deliberately wiring MCP '
+            'hosts to an editable Daecore development checkout.'
+        ),
     )
     p.add_argument(
         '--project-root',
@@ -240,6 +249,7 @@ def main(argv: list[str] | None = None) -> int:
         config_path=args.config,
         host=tuple(args.host) or ('all',),
         scope=args.scope,
+        allow_editable_runtime=bool(args.allow_editable_runtime),
     )
     return run_install(opts)
 
@@ -402,7 +412,7 @@ def _orphan_target_filenames(project_root: Path) -> list[str]:
     # settings.json uses `${CLAUDE_PROJECT_DIR}/.claude/hooks/...` and
     # chains/*.js uses `../<sub>/<stem>`. A same-named user-scope file
     # at `~/.claude/hooks/<sub>/<name>` does not satisfy these paths.
-    from daecore.uninstall import is_daecore_owned_hook
+    from daecore.setup.uninstall import is_daecore_owned_hook
 
     orphans: list[str] = []
     for name in referenced:
@@ -505,7 +515,7 @@ def _print_summary(results: list[StepResult]) -> None:
 def _run_init(opts: InstallOptions) -> int:
     """Skip if daecore.toml exists and is valid; else delegate to `daecore init --auto --no-prompt`.
 
-    Namespace fields here must match `init_p.add_argument(...)` in cli.py —
+    Namespace fields here must match `init_p.add_argument(...)` in daecore.cli —
     missing fields raise `AttributeError` inside `cmd_init` at runtime.
 
     When daecore.toml exists but is malformed (zero-byte, invalid TOML, unreadable),
@@ -584,6 +594,8 @@ def _run_setup(opts: InstallOptions) -> int:
         argv.append('--upgrade')
     if opts.scope:
         argv.extend(['--scope', opts.scope])
+    if opts.allow_editable_runtime:
+        argv.append('--allow-editable-runtime')
     for host in opts.host:
         argv.extend(['--host', host])
     argv.extend(['--project-root', str(opts.project_root)])

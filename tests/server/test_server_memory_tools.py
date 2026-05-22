@@ -54,7 +54,7 @@ class RecallMemoryTests(unittest.TestCase):
                         'filtered_reasons': {}}
         # Patch both the lazy import target and the MemoryStore so the
         # tool runs without touching the real memory SQL store.
-        with patch('daecore.context_composer.retrieve_memory_context',
+        with patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=fake_context), \
              patch('daecore.memory.MemoryStore', autospec=True) as fake_store:
             fake_store.return_value = object()
@@ -69,7 +69,7 @@ class RecallMemoryTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         empty_context = {'items': [], 'filtered_total': 0,
                          'filtered_reasons': {}}
-        with patch('daecore.context_composer.retrieve_memory_context',
+        with patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_context), \
              patch('daecore.memory.MemoryStore', autospec=True):
             body = server.recall_memory('topic with no memory')
@@ -83,7 +83,7 @@ class RecallMemoryTests(unittest.TestCase):
         from unittest.mock import patch
         server, _ = _load_server_with_config(_BASIC_TOML)
         empty = {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
-        with patch('daecore.context_composer.retrieve_memory_context',
+        with patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty), \
              patch('daecore.memory.MemoryStore', autospec=True), \
              patch.object(server.query_log, 'append_recall') as fake_log:
@@ -98,7 +98,7 @@ class RecallMemoryTests(unittest.TestCase):
         from unittest.mock import patch
         server, _ = _load_server_with_config(_BASIC_TOML)
         empty = {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
-        with patch('daecore.context_composer.retrieve_memory_context',
+        with patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty) as fake_retrieve, \
              patch('daecore.memory.MemoryStore', autospec=True):
             # Non-int (e.g. None) clamps to the per-tool default.
@@ -146,7 +146,7 @@ class PrepareAgentContextBudgetTests(unittest.TestCase):
                         'filtered_reasons': {}}
         with patch.object(server, '_search_corpus', return_value=[]), \
              patch.object(server, '_embed', return_value=[0.0] * 8), \
-             patch('daecore.context_composer.retrieve_memory_context',
+             patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory), \
              patch('daecore.memory.MemoryStore', autospec=True):
             with warnings.catch_warnings(record=True) as caught:
@@ -165,7 +165,7 @@ class PrepareAgentContextBudgetTests(unittest.TestCase):
                         'filtered_reasons': {}}
         with patch.object(server, '_search_corpus', return_value=[]), \
              patch.object(server, '_embed', return_value=[0.0] * 8), \
-             patch('daecore.context_composer.retrieve_memory_context',
+             patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory), \
              patch('daecore.memory.MemoryStore', autospec=True):
             body = server.prepare_agent_context('q', format='json')
@@ -182,7 +182,7 @@ class PrepareAgentContextBudgetTests(unittest.TestCase):
                         'filtered_reasons': {}}
         with patch.object(server, '_search_corpus', return_value=[]), \
              patch.object(server, '_embed', return_value=[0.0] * 8), \
-             patch('daecore.context_composer.retrieve_memory_context',
+             patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory) as fake_retrieve, \
              patch('daecore.memory.MemoryStore', autospec=True):
             server.prepare_agent_context('q')
@@ -201,7 +201,7 @@ class PrepareAgentContextBudgetTests(unittest.TestCase):
              patch.object(server, '_search_source',
                           side_effect=AssertionError('per-source fanout used')), \
              patch.object(server, '_embed', return_value=[0.0] * 8), \
-             patch('daecore.context_composer.retrieve_memory_context',
+             patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory), \
              patch('daecore.memory.MemoryStore', autospec=True):
             server.prepare_agent_context('q', max_corpus=8, max_memory=6)
@@ -250,7 +250,7 @@ class PrepareAgentContextBudgetTests(unittest.TestCase):
                           side_effect=AssertionError('global corpus search used')), \
              patch.object(server, '_search_source', side_effect=fake_source), \
              patch.object(server, '_embed', return_value=[0.0] * 8), \
-             patch('daecore.context_composer.retrieve_memory_context',
+             patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory), \
              patch('daecore.memory.MemoryStore', autospec=True):
             body = server.prepare_agent_context(
@@ -571,7 +571,7 @@ class Phase2RecallMemoryScopeMcpTests(unittest.TestCase):
             captured['scope'] = scope
             return {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
 
-        with patch('daecore.context_composer.retrieve_memory_context',
+        with patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    side_effect=fake_retrieve), \
              patch('daecore.memory.MemoryStore', autospec=True):
             server.recall_memory('q', scope='git@github.com:user/repo-a.git')
@@ -581,7 +581,7 @@ class Phase2RecallMemoryScopeMcpTests(unittest.TestCase):
         from unittest.mock import patch
         server, _ = _load_server_with_config(_BASIC_TOML)
         empty = {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
-        with patch('daecore.context_composer.retrieve_memory_context',
+        with patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty), \
              patch('daecore.memory.MemoryStore', autospec=True):
             body = server.recall_memory('q', scope='git@github.com:user/repo-a.git')
@@ -718,8 +718,8 @@ class Phase25RecallActivateWiringTests(unittest.TestCase):
         # Direct test of the composer (the chokepoint for both
         # `recall_memory` MCP tool and `prepare_agent_context`). Two
         # distinct queries surfacing the same record must promote it.
-        from daecore.context_composer import retrieve_memory_context
         from daecore.memory import MemoryState, MemoryStore, MemoryTier
+        from daecore.retrieval.context_composer import retrieve_memory_context
         with tempfile.TemporaryDirectory() as td:
             cfg = types.SimpleNamespace(repo_root=Path(td))
             store = MemoryStore(cfg)

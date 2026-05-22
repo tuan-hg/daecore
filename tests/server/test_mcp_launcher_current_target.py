@@ -159,6 +159,42 @@ class StandaloneLauncherCurrentTargetTests:
 
         assert Path(result) == interp
 
+    def test_spawn_env_strips_source_pythonpath_for_runtime_target(
+        self, monkeypatch, tmp_path, standalone_launcher,
+    ):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        source_root = ROOT / 'src'
+        monkeypatch.setattr(standalone_launcher, 'SRC_ROOT', source_root, raising=False)
+        monkeypatch.setenv(
+            'PYTHONPATH',
+            os.pathsep.join([str(source_root), 'keep-me']),
+        )
+        target, interp = _make_target_with_interpreter(tmp_path)
+        _write_pointer(tmp_path, target)
+
+        env = standalone_launcher._daemon_spawn_env(str(interp))
+
+        parts = env.get('PYTHONPATH', '').split(os.pathsep)
+        assert str(source_root) not in parts
+        assert 'keep-me' in parts
+
+    def test_spawn_env_keeps_source_pythonpath_for_dev_fallback(
+        self, monkeypatch, tmp_path, standalone_launcher,
+    ):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        source_root = ROOT / 'src'
+        monkeypatch.setattr(standalone_launcher, 'SRC_ROOT', source_root, raising=False)
+        monkeypatch.setenv(
+            'PYTHONPATH',
+            os.pathsep.join([str(source_root), 'keep-me']),
+        )
+
+        env = standalone_launcher._daemon_spawn_env(sys.executable)
+
+        parts = env.get('PYTHONPATH', '').split(os.pathsep)
+        assert str(source_root) in parts
+        assert 'keep-me' in parts
+
     def test_falls_back_when_no_pointer(self, monkeypatch, tmp_path, standalone_launcher):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 

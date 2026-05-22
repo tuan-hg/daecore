@@ -24,7 +24,7 @@ grows past ~500 chunks.
 
 A corpus that an agent can usefully recall against tends to converge
 on four logical shapes. They differ in *write cadence*, *recall query
-shape*, and *who authored them*:
+shape*, and *where they came from*:
 
 | Shape | Cadence | Query shape | Usually detected as |
 |---|---|---|---|
@@ -328,10 +328,10 @@ This produces `recall@k`, `MRR@k`, `nDCG@k`, `hit@k`, `covers_all@k`
 plus 95% bias-corrected accelerated bootstrap CIs. The schema is
 locked at `schema_version=1` for stable comparison across releases.
 
-If you decide to fine-tune a LoRA on top, the same golden set is
-the input to `daecore train`, and the held-out split feeds
-`daecore publish`'s lift gate (refuses to publish a bundle below
-+3 percentage points recall@10 over the base model).
+If you decide to fine-tune a LoRA on top, the same golden set feeds the
+training workflow, and the held-out split feeds `daecore publish`'s lift
+gate (refuses to publish a bundle below +3 percentage points recall@10
+over the base model).
 
 ---
 
@@ -350,8 +350,8 @@ the input to `daecore train`, and the held-out split feeds
 6. **Add archive rotation only when the live file crosses ~500
    entries or ~50 KB.** Below that, rotation is pure overhead.
 7. **Author a golden set early.** ~30 entries lets `daecore eval` give
-   you a recall floor before you tune anything; the same set later
-   feeds `daecore train` if you go that direction.
+   you a recall floor before you tune anything; the same set can later
+   feed LoRA training if you go that direction.
 
 The patterns exist because their absence has a specific failure
 mode in retrieval — wrong chunk boundary, blurred recall unit, lost

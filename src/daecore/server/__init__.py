@@ -15,19 +15,23 @@ from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 
-from daecore import _profile_io, server_cache, storage
+from daecore import storage
 from daecore.config import Config
-from daecore.indexer import _index_is_stale, make_embedder, query_path_providers
 from daecore.memory.schema import MemoryState
 from daecore.memory.store import MemoryStore
+from daecore.observability import profile_io as _profile_io
 from daecore.observability import query_log
-from daecore.reconstitution import reconstitute_errors_entries as _reconstitute_errors_entries
+from daecore.retrieval.indexer import _index_is_stale, make_embedder, query_path_providers
+from daecore.retrieval.reconstitution import (
+    reconstitute_errors_entries as _reconstitute_errors_entries,
+)
 
 # ---------------------------------------------------------------------------
 # Lifecycle layer — singleton access, warmup, and background-rebuild helpers.
 # State lives in _state to avoid circular imports between __init__ and lifecycle.
 # ---------------------------------------------------------------------------
 from daecore.server import _state
+from daecore.server import cache as server_cache
 from daecore.server._utils import (
     _collect_terms,
     _count_attr,
@@ -48,6 +52,12 @@ from daecore.server.banner import (
     _render_daecore_token,
     _wrap_with_banner,
 )
+from daecore.server.formatting import (
+    score_str as _score_str,
+)
+from daecore.server.formatting import (
+    wrap_excerpt as _wrap_excerpt,
+)
 from daecore.server.lifecycle import (
     _background_rebuild_and_swap,
     _detect_scope,
@@ -63,6 +73,7 @@ from daecore.server.lifecycle import (
     _resolve_rerank_eager,
     _warmup,
 )
+from daecore.server.prompts import register_agentic_prompts
 from daecore.server.search import (
     _MCP_DEFAULT_THRESHOLD,
     _MCP_MAX_QUERY_CHARS,
@@ -81,13 +92,6 @@ from daecore.server.search import (
     _search_source,
     _union_memtable,
 )
-from daecore.server_formatting import (
-    score_str as _score_str,
-)
-from daecore.server_formatting import (
-    wrap_excerpt as _wrap_excerpt,
-)
-from daecore.server_prompts import register_agentic_prompts
 
 # Re-export stable-identity primitives only. Locks are never reassigned —
 # import-time binding shares the same object identity with _state, so
@@ -148,7 +152,7 @@ def _cache_put(
 ) -> None:
     # Cache the raw search results too so cache hits can still emit
     # `query_recorded` SSE events with the per-chunk activation list.
-    # Without this, the Console brain wouldn't pulse on repeated recalls.
+    # Without this, the Console graph would not pulse on repeated recalls.
     server_cache.put(key, body, hits, results)
 
 
@@ -188,7 +192,7 @@ _watcher_started_lock = _state._watcher_started_lock
 
 
 # `_index_is_stale` is shared with the CLI (`daecore search`) and lives in
-# `daecore.indexer`. Imported above; re-exposed here as a module-level
+# `daecore.retrieval.indexer`. Imported above; re-exposed here as a module-level
 # name for back-compat with any external consumer that imported it.
 
 

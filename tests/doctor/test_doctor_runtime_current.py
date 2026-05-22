@@ -2,7 +2,7 @@
 
 Pre-decomposition state: the check lives in ``daecore.cli`` and the
 remediation lives in ``daecore.doctor.remediation``. Both consume
-``daecore.runtime`` primitives — the check via ``runtime.health()``,
+``daecore.daemon.runtime`` primitives — the check via ``runtime.health()``,
 the remediation via ``runtime.find_repair_target`` + ``runtime.flip_to``.
 """
 from __future__ import annotations
@@ -115,7 +115,7 @@ class RemediateRepairRuntimeCurrentTests(unittest.TestCase):
             self.assertEqual(outcome.status, 'fixed')
             self.assertIn(str(t2), outcome.detail)
             # Verify the pointer was actually written.
-            from daecore import runtime
+            from daecore.daemon import runtime
             self.assertEqual(runtime.current_target(), t2)
 
     def test_returns_skipped_when_no_repair_target(self):
@@ -133,7 +133,7 @@ class RemediateRepairRuntimeCurrentTests(unittest.TestCase):
             self.assertEqual(outcome.status, 'fixed')
             self.assertIn('dry-run', outcome.detail)
             # Pointer NOT written on dry-run.
-            from daecore import runtime
+            from daecore.daemon import runtime
             self.assertIsNone(runtime.current_target())
 
 

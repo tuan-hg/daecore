@@ -8,12 +8,26 @@ Notable changes to Daecore are recorded here. The format follows
 
 ### Fixed
 
+- **MCP runtime isolation hardening (2026-05-21).**
+  Setup-generated Codex, Claude Code, and Cursor MCP configs now call
+  the installed launcher module (`python -m daecore.scripts.mcp_launcher`)
+  instead of baking a source-checkout script path into host config.
+  `daecore setup` refuses to wire global MCP hosts from an editable or
+  source-backed Daecore runtime unless explicitly opted in with
+  `--allow-editable-runtime` or `DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME=1`.
+  `daecore install` exposes the same opt-in and passes it through to
+  setup.
+  Doctor now reports editable/source-backed runtimes and probes daemon
+  `/health`, so a listening-but-unresponsive daemon is visible instead
+  of being mistaken for a healthy process.
+
 - **MCP tool-call startup hardening (2026-05-21).**
   Auto-mode launchers now require a responsive Daecore `/health`
   response before trusting an existing pidfile daemon, recover
   trusted-but-unhealthy daemons, retry transient Windows spawn-lock
-  permission races, and fall back to in-process stdio when the daemon
-  path cannot be used. Stale read-only indexes now serve the existing
+  permission races, and exit non-zero when the daemon path cannot be
+  made safe. In-process stdio is now limited to explicit
+  `DAECORE_DAEMON_MODE=off`. Stale read-only indexes now serve the existing
   snapshot instead of failing recall, and `prepare_agent_context`
   degrades to canonical-only context when generated-memory storage is
   unavailable. The real MCP smoke test now calls `health` and
@@ -71,9 +85,9 @@ Notable changes to Daecore are recorded here. The format follows
   `doctor --fix` setup-drift and reranker remediation paths now have
   direct regression coverage, and `status --live` now has loop-level
   coverage for refresh/update/KeyboardInterrupt handling. The reranker
-  remediation path now shares the new `daecore.warm` helper module with
+  remediation path now shares the new `daecore.inference.warm` helper module with
   `daecore warm`, fixing the previous import of a non-existent
-  `daecore.warm.warm_models` module.
+  `daecore.inference.warm.warm_models` module.
 
 - **Install delegate Namespace validation (2026-05-21).**
   `daecore install` now validates the argparse namespace shape before
@@ -1340,7 +1354,7 @@ Notable changes to Daecore are recorded here. The format follows
   manifest at all when lift is below the gate — a no-lift LoRA is
   worse than shipping nothing. Network upload (`gh release upload`)
   stays a separate step so CI can run it with scoped credentials.
-- `daecore.lora_bundle` module — public `BundleManifest` dataclass,
+- `daecore.inference.lora_bundle` module — public `BundleManifest` dataclass,
   `verify_bundle`, `pull_bundle`, `publish_bundle`, `assert_lift_gate`.
   `BUNDLE_SCHEMA_VERSION = 1`. Closes the v0.2 P2 hardening item from
   `LAUNCH_PLAN_V2.md` line 179 ("No SHA256 hash-pinning for LoRA

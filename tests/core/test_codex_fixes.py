@@ -227,7 +227,7 @@ class ScannerFlagPersistenceTests:
 class WarmupNonBlockingTests:
     def test_cli_source_spawns_warmup_on_thread(self):
         """`cmd_serve` hands warmup to a background daemon thread."""
-        src = (ROOT / 'src' / 'daecore' / 'cli.py').read_text(encoding='utf-8')
+        src = (ROOT / 'src' / 'daecore' / 'cli' / 'daemon_commands.py').read_text(encoding='utf-8')
         start = src.find('def cmd_serve(')
         assert start >= 0
         end = src.find('\ndef ', start + 1)

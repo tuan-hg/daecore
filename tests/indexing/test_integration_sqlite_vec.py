@@ -57,12 +57,12 @@ sqlite_vec = _ensure_real_sqlite_vec()
 if sqlite_vec is None:
     pytest.skip("sqlite_vec real C extension not available", allow_module_level=True)
 
-# Force daecore.storage and daecore.searcher to re-bind the real sqlite_vec.
+# Force daecore.storage and daecore.retrieval.searcher to re-bind the real sqlite_vec.
 sys.modules.pop("daecore.storage", None)
-sys.modules.pop("daecore.searcher", None)
+sys.modules.pop("daecore.retrieval.searcher", None)
 
 from daecore import storage  # noqa: E402
-from daecore.searcher import SemanticSearcher  # noqa: E402
+from daecore.retrieval.searcher import SemanticSearcher  # noqa: E402
 
 # Defensive: if some other module captured a stale `storage.sqlite_vec`
 # earlier, force-rebind to the real one we just imported.

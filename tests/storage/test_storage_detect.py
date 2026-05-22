@@ -250,11 +250,11 @@ def test_run_install_short_circuits_on_newer_schema(
     project = tmp_path / 'project'
     project.mkdir()
 
-    from daecore.install import InstallOptions, run_install
+    from daecore.setup.install import InstallOptions, run_install
 
     # Spy: if any step runner fires, the short-circuit failed.
     fired: list[str] = []
-    import daecore.install as install_mod
+    import daecore.setup.install as install_mod
     for name in install_mod._STEP_RUNNERS:
         monkeypatch.setitem(install_mod._STEP_RUNNERS, name,
                             lambda _opts, _n=name: fired.append(_n) or 0)
@@ -283,8 +283,8 @@ def test_run_install_proceeds_on_same_schema(
     project = tmp_path / 'project'
     project.mkdir()
 
-    import daecore.install as install_mod
-    from daecore.install import InstallOptions, run_install
+    import daecore.setup.install as install_mod
+    from daecore.setup.install import InstallOptions, run_install
 
     for name in install_mod._STEP_RUNNERS:
         monkeypatch.setitem(install_mod._STEP_RUNNERS, name,
@@ -313,8 +313,8 @@ def test_run_install_proceeds_on_no_store(
     project = tmp_path / 'project'
     project.mkdir()
 
-    import daecore.install as install_mod
-    from daecore.install import InstallOptions, run_install
+    import daecore.setup.install as install_mod
+    from daecore.setup.install import InstallOptions, run_install
 
     for name in install_mod._STEP_RUNNERS:
         monkeypatch.setitem(install_mod._STEP_RUNNERS, name,

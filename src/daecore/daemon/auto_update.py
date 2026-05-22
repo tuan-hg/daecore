@@ -324,7 +324,7 @@ def install_side_by_side(
     # Capture the previously-active target BEFORE the flip so the
     # upgrade.installed event carries the rollback target for `daecore
     # version` consumers.
-    from daecore import runtime as _runtime
+    from daecore.daemon import runtime as _runtime
     prior_dir = _runtime.current_target()
 
     current_link = root / 'current'
@@ -440,7 +440,7 @@ def _default_flip_current_symlink(link: Path, target: Path) -> None:
     the ``(link, target)`` calling convention; the seam is preserved
     purely for that ergonomic.
     """
-    from daecore import runtime as _runtime
+    from daecore.daemon import runtime as _runtime
     _runtime.flip_to(target)
 
 

@@ -630,7 +630,7 @@ class DoctorSourceQualityTests(unittest.TestCase):
 # ----------------------------------------------------------------------------
 
 class CliAutoFlowTests(unittest.TestCase):
-    """Exercises the cli.py wrapper around run_auto_init.
+    """Exercises the daecore.cli wrapper around run_auto_init.
 
     Engine correctness is covered by FixtureRunTests above; these tests
     pin the CLI's user-facing behavior: deprecation warning, --preview

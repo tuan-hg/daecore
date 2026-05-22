@@ -179,7 +179,7 @@ async def main():
     env.pop("DAECORE_DAEMON_URL", None)
     params = StdioServerParameters(
         command=sys.executable,
-        args=[{str(SRC / "daecore" / "scripts" / "mcp_launcher.py")!r}],
+        args=["-m", "daecore.scripts.mcp_launcher"],
         env=env,
         cwd={str(ROOT)!r},
     )

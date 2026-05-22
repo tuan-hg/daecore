@@ -344,7 +344,7 @@ def parse_markdown_h1_h2(
 
 
 # ----------------------------------------------------------------------------
-# jsonl_records — one chunk per JSONL record (P2 deliverable, 2026-05-13)
+# jsonl_records — one chunk per JSONL record.
 # ----------------------------------------------------------------------------
 
 # Schemas vary widely between JSONL files. The parser opportunistically
@@ -465,7 +465,7 @@ def parse_jsonl_records(
 
 
 # ----------------------------------------------------------------------------
-# plaintext_blocks — fixed-size + overlap blocks (P3 deliverable, 2026-05-13)
+# plaintext_blocks — fixed-size + overlap blocks.
 # ----------------------------------------------------------------------------
 
 @register('plaintext_blocks')
@@ -484,7 +484,7 @@ def parse_plaintext_blocks(
 
     Semantic / embedding-similarity chunking is DELIBERATELY not the default
     here — the literature consistently shows fixed-size+overlap matching or
-    beating semantic split in production RAG (see plan doc P5 lever notes).
+    beating semantic split in production RAG.
 
     Optional metadata from filename: YYYY-MM-DD prefix sets `date`; file
     stem becomes `title` (override with `title_from_filename = false`).

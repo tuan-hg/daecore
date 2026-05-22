@@ -1,8 +1,8 @@
 """ONNX execution-provider selection.
 
 Shared by both write-side (indexer warm-rebuild) and read-side (searcher
-reranker init). Lives at package root because indexer and searcher both
-depend on it and importing one from the other inverts the layering.
+reranker init). Lives in the inference package because indexer and searcher
+both depend on it and importing one from the other inverts the layering.
 
 ``_embedder_providers`` is GPU-first (bulk inference dominates).
 ``query_path_providers`` is always CPU (single-query dispatch overhead

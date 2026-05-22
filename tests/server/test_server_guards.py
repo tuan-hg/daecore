@@ -65,7 +65,7 @@ class BackgroundRebuildEmptySwapGuardTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         # Pretend `build_index_into` produced 0 chunks AND the existing
         # index file is populated. The swap path must refuse.
-        from daecore import indexer
+        from daecore.retrieval import indexer
         with (
             patch.object(
                 indexer, 'build_index_into',
@@ -89,7 +89,7 @@ class BackgroundRebuildEmptySwapGuardTests(unittest.TestCase):
         behavior (intentional clear). Mirrors `build_index`'s gate."""
         from unittest.mock import patch
         server, _ = _load_server_with_config(_BASIC_TOML)
-        from daecore import indexer
+        from daecore.retrieval import indexer
         os.environ['DAECORE_ALLOW_EMPTY_REBUILD'] = '1'
         try:
             with (

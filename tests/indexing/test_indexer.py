@@ -1,4 +1,4 @@
-"""daecore.indexer — atomic build + reranker import-path regressions.
+"""daecore.retrieval.indexer — atomic build + reranker import-path regressions.
 
 Snapshot/restore helpers are tested independently of the full
 embed-and-write pipeline so the suite runs without the sqlite-vec C
@@ -22,7 +22,7 @@ def _stub_sqlite_vec():
 
 
 _stub_sqlite_vec()
-from daecore import indexer  # noqa: E402
+from daecore.retrieval import indexer  # noqa: E402
 
 
 class SnapshotTests(unittest.TestCase):
@@ -376,14 +376,14 @@ class RerankerImportPathTests(unittest.TestCase):
     """
 
     def test_lora_reranker_exposes_make_reranker(self):
-        from daecore import lora_reranker
+        from daecore.inference import lora_reranker
         self.assertTrue(hasattr(lora_reranker, 'make_reranker'))
         self.assertTrue(hasattr(lora_reranker, 'LoraOnnxReranker'))
 
     def test_lora_embedder_exposes_make_embedder_via_indexer(self):
-        from daecore import indexer as _indexer
+        from daecore.retrieval import indexer as _indexer
         # `make_embedder` is the entry point that searcher / cli /
-        # server all import. It MUST be on `daecore.indexer` (not just on
+        # server all import. It MUST be on `daecore.retrieval.indexer` (not just on
         # bare `indexer`) for installed-package mode to work.
         self.assertTrue(hasattr(_indexer, 'make_embedder'))
 
@@ -391,7 +391,7 @@ class RerankerImportPathTests(unittest.TestCase):
         """Read searcher.py source and require all internal-module
         imports use the `daecore.` prefix. Cheap regression guard against
         a future re-introduction of the bare-import bug."""
-        from daecore import searcher
+        from daecore.retrieval import searcher
         src = Path(searcher.__file__).read_text(encoding='utf-8')
         # Negative match: bare `from indexer import` or `from
         # lora_reranker import` must not appear at the top of the file.
@@ -430,7 +430,7 @@ class LoraTokenizerSwapTests(unittest.TestCase):
         transformers. Heavy import (~74s warm / ~21min cold on this
         OneDrive venv) blocks every concurrent recall on `_singleton_lock`.
         """
-        from daecore import lora_embedder
+        from daecore.inference import lora_embedder
         src = Path(lora_embedder.__file__).read_text(encoding='utf-8')
         self.assertNotIn(
             'from transformers',
@@ -444,7 +444,7 @@ class LoraTokenizerSwapTests(unittest.TestCase):
         self.assertIn('from tokenizers import Tokenizer', src)
 
     def test_lora_reranker_does_not_import_transformers(self):
-        from daecore import lora_reranker
+        from daecore.inference import lora_reranker
         src = Path(lora_reranker.__file__).read_text(encoding='utf-8')
         self.assertNotIn('from transformers', src)
         self.assertNotIn('import transformers', src)
@@ -459,7 +459,7 @@ class LoraTokenizerSwapTests(unittest.TestCase):
             self.skipTest(f'bundle missing: {bundle}')
         import numpy as np
 
-        from daecore.lora_embedder import LoraOnnxEmbedder
+        from daecore.inference.lora_embedder import LoraOnnxEmbedder
         e = LoraOnnxEmbedder()
         vecs = list(e.embed(['fix payment idempotency']))
         self.assertEqual(len(vecs), 1)
@@ -471,7 +471,7 @@ class LoraTokenizerSwapTests(unittest.TestCase):
         bundle = Path(__file__).resolve().parents[2] / 'models' / 'bge-reranker-lora'
         if not bundle.exists():
             self.skipTest(f'bundle missing: {bundle}')
-        from daecore.lora_reranker import LoraOnnxReranker
+        from daecore.inference.lora_reranker import LoraOnnxReranker
         r = LoraOnnxReranker()
         scores = list(r.rerank(
             'payment idempotency',

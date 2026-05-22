@@ -1,4 +1,4 @@
-"""Tests for ``daecore.providers`` — ONNX execution-provider selection.
+"""Tests for ``daecore.inference.providers`` — ONNX execution-provider selection.
 
 Covers the ``DAECORE_USE_GPU`` env contract for ``_embedder_providers``
 and ``rerank_providers``, the always-CPU ``query_path_providers`` rule,
@@ -18,7 +18,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.providers import (  # noqa: E402
+from daecore.inference.providers import (  # noqa: E402
     _detect_best_providers,
     _embedder_providers,
     query_path_providers,

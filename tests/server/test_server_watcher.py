@@ -474,7 +474,7 @@ class ApplyDeltaEventTests(unittest.TestCase):
     def test_cache_cleared_on_insert(self):
         """When delta returns inserted>0, _cache_clear is called."""
         test_file = self._make_test_file()
-        with patch('daecore.indexer.delta_update_for_file',
+        with patch('daecore.retrieval.indexer.delta_update_for_file',
                    return_value=self._make_delta_result(inserted=1)), \
              patch.object(self.server, '_cache_clear') as mock_clear, \
              patch('daecore.server.watcher._append_reindex_event'):
@@ -484,7 +484,7 @@ class ApplyDeltaEventTests(unittest.TestCase):
     def test_cache_cleared_on_delete(self):
         """When delta returns deleted>0, _cache_clear is called."""
         test_file = self._make_test_file()
-        with patch('daecore.indexer.delta_update_for_file',
+        with patch('daecore.retrieval.indexer.delta_update_for_file',
                    return_value=self._make_delta_result(deleted=1)), \
              patch.object(self.server, '_cache_clear') as mock_clear, \
              patch('daecore.server.watcher._append_reindex_event'):
@@ -494,7 +494,7 @@ class ApplyDeltaEventTests(unittest.TestCase):
     def test_cache_not_cleared_on_unchanged(self):
         """When delta returns inserted=0 and deleted=0, _cache_clear is NOT called."""
         test_file = self._make_test_file()
-        with patch('daecore.indexer.delta_update_for_file',
+        with patch('daecore.retrieval.indexer.delta_update_for_file',
                    return_value=self._make_delta_result(unchanged=3)), \
              patch.object(self.server, '_cache_clear') as mock_clear, \
              patch('daecore.server.watcher._append_reindex_event'):
@@ -508,7 +508,7 @@ class ApplyDeltaEventTests(unittest.TestCase):
         with self.server._singleton_lock:
             self.server._state._searcher = mock_searcher
         try:
-            with patch('daecore.indexer.delta_update_for_file',
+            with patch('daecore.retrieval.indexer.delta_update_for_file',
                        return_value=self._make_delta_result(inserted=1)), \
                  patch.object(self.server, '_cache_clear'), \
                  patch('daecore.server.watcher._append_reindex_event'):
@@ -521,7 +521,7 @@ class ApplyDeltaEventTests(unittest.TestCase):
     def test_outside_repo_path_skips_delta(self):
         """A path outside repo_root is skipped -- delta never called."""
         outside_path = Path(tempfile.gettempdir()) / 'outside_repo' / 'file.md'
-        with patch('daecore.indexer.delta_update_for_file') as mock_delta, \
+        with patch('daecore.retrieval.indexer.delta_update_for_file') as mock_delta, \
              patch('daecore.server.watcher._append_reindex_event'):
             self.server._apply_delta_event(outside_path)
         mock_delta.assert_not_called()
@@ -560,7 +560,7 @@ class ApplyDeltaEventTests(unittest.TestCase):
             self.server._state._config = cfg
 
         excluded_file = self._make_test_file('docs/drafts/scratch.md')
-        with patch('daecore.indexer.delta_update_for_file') as mock_delta, \
+        with patch('daecore.retrieval.indexer.delta_update_for_file') as mock_delta, \
              patch('daecore.server.watcher._append_reindex_event'):
             self.server._apply_delta_event(excluded_file)
         mock_delta.assert_not_called()
@@ -571,7 +571,7 @@ class ApplyDeltaEventTests(unittest.TestCase):
         appended: list[dict] = []
         # _apply_delta_event calls _append_reindex_event within watcher.py;
         # patch at the watcher module so the call is intercepted.
-        with patch('daecore.indexer.delta_update_for_file',
+        with patch('daecore.retrieval.indexer.delta_update_for_file',
                    side_effect=RuntimeError('db locked')), \
              patch('daecore.server.watcher._append_reindex_event',
                    side_effect=lambda e: appended.append(e)):

@@ -10,7 +10,7 @@ from __future__ import annotations
 import threading
 
 from daecore.config import Config
-from daecore.searcher import SemanticSearcher
+from daecore.retrieval.searcher import SemanticSearcher
 
 # ---------------------------------------------------------------------------
 # Singleton state variables

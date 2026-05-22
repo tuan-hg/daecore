@@ -23,11 +23,11 @@ applies. Deprecated entries are kept until a future release and emit a
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `DAECORE_AUTO_UPDATE` | bool | `False` | Opt in to auto-update polling |
-| `DAECORE_DAEMON_MODE` | str | `auto` | Daemon mode: auto \| stdio \| http |
+| `DAECORE_DAEMON_MODE` | str | `auto` | Daemon mode: auto \| off \| force |
 | `DAECORE_DAEMON_PORT` | int | `7424` | Daemon HTTP port |
 | `DAECORE_DAEMON_URL` | str | _(unset)_ | Override daemon URL for client connections |
 | `DAECORE_IDLE_TIMEOUT_SEC` | int | `1800` | Idle-timeout before auto-shutdown |
-| `DAECORE_SPAWN_TIMEOUT` | int | `15` | Daemon spawn /health probe timeout (sec) |
+| `DAECORE_SPAWN_TIMEOUT` | int | `60` | Daemon spawn /health probe timeout (sec); ONNX cold start can take 30-60s on first daemon spawn, so 15s was insufficient |
 
 ## memory
 
@@ -103,6 +103,12 @@ applies. Deprecated entries are kept until a future release and emit a
 |---|---|---|---|
 | `DAECORE_AUTO_REFRESH_ON_STALE` | bool | `False` | Auto-trigger refresh when index is stale on capture-context |
 | `DAECORE_MCP_ALLOW_REFRESH` | bool | `False` | Allow the MCP refresh_archive tool to mutate |
+
+## setup
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME` | bool | `False` | Allow setup to render MCP host configs from an editable/source runtime |
 
 ## ui
 

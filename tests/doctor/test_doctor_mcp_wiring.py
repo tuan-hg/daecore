@@ -1,6 +1,7 @@
-"""Tests for the three MCP-wiring doctor checks.
+"""Tests for MCP-wiring and runtime-isolation doctor checks.
 
   - ``_check_daemon_pidfile``   — surfaces bound-but-no-pidfile gap
+  - ``_check_daemon_http_health`` — surfaces bound-but-unhealthy daemon
   - ``_check_mcp_json_paths``   — verifies .mcp.json paths resolve on disk
   - ``_check_mcp_json_template_hash`` — detects template and content hash drift
 """
@@ -19,9 +20,11 @@ if str(SRC) not in sys.path:
 
 from daecore.doctor.checks import (  # noqa: E402,I001
     _check_codex_cli_config_home,
+    _check_daemon_http_health,
     _check_daemon_pidfile,
     _check_mcp_json_paths,
     _check_mcp_json_template_hash,
+    _check_runtime_install_isolation,
 )
 
 
@@ -133,6 +136,71 @@ class CheckDaemonPidfileTests(unittest.TestCase):
         self.assertEqual(name, 'daemon-pidfile')
         self.assertEqual(status, 'OK')
         self.assertIn('99887', msg)
+
+
+class CheckDaemonHealthTests(unittest.TestCase):
+    """Tests for ``_check_daemon_http_health``."""
+
+    def _patch_tcp(self, alive: bool):
+        if alive:
+            return patch('socket.create_connection', return_value=MagicMock(__enter__=lambda s: s, __exit__=MagicMock(return_value=False)))
+        return patch('socket.create_connection', side_effect=OSError('refused'))
+
+    def test_no_daemon_returns_ok(self):
+        with self._patch_tcp(alive=False):
+            name, status, msg = _check_daemon_http_health()
+
+        self.assertEqual(name, 'daemon-health')
+        self.assertEqual(status, 'OK')
+        self.assertIn('no daemon listening', msg)
+
+    def test_bound_but_unhealthy_returns_warn(self):
+        with self._patch_tcp(alive=True), \
+             patch('urllib.request.urlopen', side_effect=TimeoutError('hung')):
+            name, status, msg = _check_daemon_http_health()
+
+        self.assertEqual(name, 'daemon-health')
+        self.assertEqual(status, 'WARN')
+        self.assertIn('/health', msg)
+        self.assertIn('TimeoutError', msg)
+
+    def test_valid_health_payload_returns_ok(self):
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.__exit__.return_value = False
+        response.read.return_value = json.dumps({
+            'version': '0.1.0',
+            'drain': {'state': 'active'},
+        }).encode('utf-8')
+
+        with self._patch_tcp(alive=True), \
+             patch('urllib.request.urlopen', return_value=response):
+            name, status, msg = _check_daemon_http_health()
+
+        self.assertEqual(name, 'daemon-health')
+        self.assertEqual(status, 'OK')
+        self.assertIn('0.1.0', msg)
+
+
+class CheckRuntimeInstallIsolationTests(unittest.TestCase):
+    """Tests for ``_check_runtime_install_isolation``."""
+
+    def test_non_editable_runtime_is_ok(self):
+        with patch('daecore.setup.render.runtime_project_location', return_value=None):
+            name, status, msg = _check_runtime_install_isolation()
+
+        self.assertEqual(name, 'runtime-install')
+        self.assertEqual(status, 'OK')
+        self.assertIn('non-editable', msg)
+
+    def test_editable_runtime_warns(self):
+        with patch('daecore.setup.render.runtime_project_location', return_value=ROOT):
+            name, status, msg = _check_runtime_install_isolation()
+
+        self.assertEqual(name, 'runtime-install')
+        self.assertEqual(status, 'WARN')
+        self.assertIn('editable', msg)
+        self.assertIn(str(ROOT), msg)
 
 
 # ---------------------------------------------------------------------------

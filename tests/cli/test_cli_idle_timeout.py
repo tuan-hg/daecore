@@ -28,7 +28,7 @@ _EXPECTED_DEFAULT = 28800
 class ArgparseDefaultTests:
     def test_default_constant_is_28800(self):
         """Source contains 'default=28800' for --idle-timeout-sec."""
-        cli_src = (ROOT / 'src' / 'daecore' / 'cli.py').read_text(encoding='utf-8')
+        cli_src = (ROOT / 'src' / 'daecore' / 'cli' / 'parser.py').read_text(encoding='utf-8')
         assert 'default=28800' in cli_src, (
             "Expected argparse default=28800 for --idle-timeout-sec"
         )

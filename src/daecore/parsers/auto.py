@@ -1,21 +1,14 @@
 """Universal parser — auto-detects markdown shape and dispatches to a per-shape extractor.
 
-See: tools/daecore/docs/plans/universal-parser-v1.md (P1).
-
 `parser = "auto"` in daecore.toml routes here. The agent-facing UX win: users no
 longer pick `bullet_lessons` / `bullet_errors` / `markdown_section` /
 `markdown_h1_h2` per source. The detector classifies each file's shape from
 its raw text and dispatches to the per-shape extractor.
 
-P1 scope (parity-gated): shape detection + dispatch to the existing regex
+The current scope is shape detection plus dispatch to the existing regex
 extractors in `builtin.py`. Each dispatch path produces byte-identical
-ChunkDict output to the corresponding existing parser, so paired-bootstrap
-parity on the canonical corpus is guaranteed by construction (worse-side
-bound = 0pp).
-
-Future phases (P4 induction layer + per-shape MDAST extractors) replace the
-regex extractors with AST-based ones; the dispatcher contract stays stable so
-the rest of the pipeline doesn't notice.
+ChunkDict output to the corresponding named parser. Future extractors can
+replace the regex implementation behind the same dispatcher contract.
 """
 from __future__ import annotations
 
@@ -57,7 +50,7 @@ _H2 = re.compile(r'^## ', re.M)
 # label detection happens via `options.labels` arrival at parse_bullet_lessons
 # itself. Auto-mode files using non-default labels won't hit bullet_lessons
 # routing without an explicit override — that's a known limitation of pure
-# auto-detection and is acceptable for P1 parity (canonical lessons.md uses
+# auto-detection and is acceptable for the compatibility path (lessons.md uses
 # the default label set).
 
 
@@ -66,8 +59,8 @@ def detect_shape(path: Path, content: str) -> Shape:
 
     Deterministic and fast: file-extension dispatch first (cheap), regex
     pattern matching second. No MDAST parse, no embedding. Output drives
-    `parse_auto`'s dispatch. The contract is stable across phases —
-    replacing per-shape extractors at P4 does not change this function.
+    `parse_auto`'s dispatch. The contract is stable even when the
+    per-shape extractors change.
     """
     # Non-markdown shapes dispatch by file extension first — cheaper than
     # content sniffing and impossible to false-match. `.ndjson` is a JSONL
@@ -142,13 +135,13 @@ def parse_auto(
     else:
         # Unknown shape: generic sections parser is the safe fallback. It emits
         # one chunk for the whole body (no H2 to split on), which is better
-        # than dropping the file entirely. P4b auto-induction will improve
+        # than dropping the file entirely. Auto-induction can improve
         # this case by inducing structure from sloppy / partly-structured input.
         chunks = builtin.parse_markdown_section(
             filepath, source_name, options, repo_root,
         )
 
-    # P4a application layer: read `.daecore/induced-rules.json` and enrich
+    # Induced-rule application layer: read `.daecore/induced-rules.json` and enrich
     # chunks with rule-extracted fields + `parser_trace` provenance. Parity
     # is preserved by construction when the sidecar is missing — the loader
     # returns an empty LoadedRules and `apply` adds only parser_trace, which

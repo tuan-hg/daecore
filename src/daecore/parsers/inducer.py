@@ -1,12 +1,10 @@
-"""Frequency-based auto-induction of structural patterns (P4b).
-
-See: tools/daecore/docs/plans/universal-parser-v1.md (P4 § Pattern inducer).
+"""Frequency-based auto-induction of structural patterns.
 
 Scans a corpus of chunks (already produced by the structural parsers in
 `auto.py`) and emits `.daecore/induced-rules.json` containing high-frequency
 line-prefix patterns that the static parsers don't already extract.
 
-Five guardrails (the plan's requirements):
+Five guardrails:
 
     1. Confidence threshold per rule — `confidence_threshold` (default 0.70).
        A candidate fires for `evidence_count` chunks out of `evidence_total`
@@ -28,12 +26,12 @@ Five guardrails (the plan's requirements):
        sidecar is missing entirely.
 
 This module produces the sidecar; it does NOT trigger reindexing or change
-the indexing pipeline by itself. CLI/host integration is P4c's job; the
-inducer's contract is pure: chunks in → sidecar out.
+the indexing pipeline by itself. The inducer's contract is pure:
+chunks in → sidecar out.
 
-P4d (LLM-driven discovery) stays out of scope. Frequency-based induction is
-deterministic, auditable, and cheap. LLM discovery is the right tool for
-"rare but valuable" patterns — gated by user opt-in per the plan.
+LLM-driven discovery stays out of scope. Frequency-based induction is
+deterministic, auditable, and cheap. LLM discovery is reserved for
+"rare but valuable" patterns and requires explicit user opt-in.
 """
 from __future__ import annotations
 
@@ -186,7 +184,7 @@ def _build_candidate_pattern(field_raw: str, regex_class: str) -> str:
 class InductionConfig:
     """Tunable knobs for an induction pass. Defaults come from the plan.
 
-    Exposed via `daecore.toml` `[induce]` in P4c.
+    Exposed via `daecore.toml` `[induce]`.
     """
 
     confidence_threshold: float = DEFAULT_CONFIDENCE_THRESHOLD

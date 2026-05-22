@@ -28,7 +28,8 @@ in `(chunks_changed × per-chunk-embed-time)` regardless of corpus size.
 Set `DAECORE_USE_GPU=dml` (or `=cuda` if `onnxruntime-gpu` + CUDA 12 + cuDNN 9
 runtime are installed) before running the indexer. The query path stays on
 CPU regardless — single-shot inference latency is best on CPU; GPU's win
-is bulk inference throughput. See `indexer.py` for the EP-pinning logic.
+is bulk inference throughput. See `retrieval/indexer.py` for the
+EP-pinning logic.
 
 ## Tier 2 (deferred — parallel embedding)
 

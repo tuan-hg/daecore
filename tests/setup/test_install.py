@@ -17,7 +17,7 @@ class CliParserTests:
     """Argparse surface stays stable across releases."""
 
     def test_help_lists_all_step_skip_choices(self, capsys):
-        from daecore.install import build_parser
+        from daecore.setup.install import build_parser
         parser = build_parser()
         with pytest.raises(SystemExit):
             parser.parse_args(['--help'])
@@ -26,16 +26,21 @@ class CliParserTests:
             assert step in out
 
     def test_repeated_skip_flags_aggregate(self):
-        from daecore.install import build_parser
+        from daecore.setup.install import build_parser
         args = build_parser().parse_args(['--skip', 'warm', '--skip', 'refresh'])
         assert set(args.skip) == {'warm', 'refresh'}
+
+    def test_allow_editable_runtime_flag_is_exposed(self):
+        from daecore.setup.install import build_parser
+        args = build_parser().parse_args(['--allow-editable-runtime'])
+        assert args.allow_editable_runtime is True
 
 
 class OrchestratorTests:
     """`run_install` walks steps in order, honours `--skip`, summarises results."""
 
     def test_skip_set_short_circuits_runners(self, tmp_path, capsys, monkeypatch):
-        from daecore import install
+        from daecore.setup import install
         # Redirect Path.home() so user-scope hook writes land in tempdir.
         fake_home = tmp_path / '_home'
         fake_home.mkdir()
@@ -54,6 +59,7 @@ class OrchestratorTests:
             config_path=None,
             host=('all',),
             scope=None,
+            allow_editable_runtime=True,
         )
         rc = install.run_install(opts)
         out = capsys.readouterr().out
@@ -65,7 +71,7 @@ class OrchestratorTests:
         assert '[SKIPPED] doctor' in out
 
     def test_run_install_returns_1_when_step_fails(self, tmp_path, monkeypatch):
-        from daecore import install
+        from daecore.setup import install
         # Force setup to fail by pointing project-root at a file (not dir),
         # which makes detect_all raise.
         bogus = tmp_path / 'not-a-dir.txt'
@@ -78,6 +84,7 @@ class OrchestratorTests:
             config_path=None,
             host=('all',),
             scope=None,
+            allow_editable_runtime=True,
         )
         rc = install.run_install(opts)
         assert rc == 1
@@ -85,7 +92,7 @@ class OrchestratorTests:
     def test_run_install_is_idempotent(self, tmp_path, capsys, monkeypatch):
         """Second call on an already-configured workspace returns rc=0 and
         setup reports 'nothing to do' (no file writes)."""
-        from daecore import install
+        from daecore.setup import install
 
         fake_home = tmp_path / '_home'
         fake_home.mkdir()
@@ -108,6 +115,7 @@ class OrchestratorTests:
             config_path=None,
             host=('all',),
             scope=None,
+            allow_editable_runtime=True,
         )
 
         # First call — wires the workspace.
@@ -136,7 +144,7 @@ class OrchestratorTests:
         import json
         from pathlib import Path
 
-        from daecore import install
+        from daecore.setup import install
 
         fake_home = tmp_path / '_home'
         fake_home.mkdir()
@@ -211,7 +219,7 @@ class OrchestratorTests:
 
     def test_run_init_skips_when_daecore_toml_is_valid(self, tmp_path, capsys):
         """_run_init returns 0 and prints the skip message when daecore.toml parses cleanly."""
-        from daecore import install
+        from daecore.setup import install
 
         workspace = tmp_path / 'ws_valid_toml'
         workspace.mkdir()
@@ -238,7 +246,7 @@ class OrchestratorTests:
     ):
         """_run_init backs up the bad file, calls cmd_init with force=True."""
         import daecore.cli as cli_mod
-        from daecore import install
+        from daecore.setup import install
 
         workspace = tmp_path / 'ws_corrupt_toml'
         workspace.mkdir()
@@ -282,7 +290,7 @@ class OrchestratorTests:
         """Integration: corrupt daecore.toml is replaced with valid TOML by the real cmd_init."""
         import tomllib
 
-        from daecore import install
+        from daecore.setup import install
 
         workspace = tmp_path / 'ws_e2e_recovery'
         workspace.mkdir()
@@ -324,7 +332,7 @@ class OrchestratorTests:
     ):
         """If renaming the malformed file raises OSError, init still proceeds with force=True."""
         import daecore.cli as cli_mod
-        from daecore import install
+        from daecore.setup import install
 
         workspace = tmp_path / 'ws_rename_fail'
         workspace.mkdir()
@@ -389,7 +397,7 @@ class DriftAuditTests:
     ):
         import json
 
-        from daecore.install import _orphan_target_filenames
+        from daecore.setup.install import _orphan_target_filenames
         project = tmp_path / 'project'
         (project / '.claude').mkdir(parents=True)
         (project / '.claude' / 'settings.json').write_text(json.dumps({
@@ -416,7 +424,7 @@ class DriftAuditTests:
         # report the missing project-scope target.
         import json
 
-        from daecore.install import _orphan_target_filenames
+        from daecore.setup.install import _orphan_target_filenames
         project = tmp_path / 'project'
         (project / '.claude').mkdir(parents=True)
         (fake_home / '.claude' / 'hooks' / 'stop').mkdir(parents=True)
@@ -444,7 +452,7 @@ class DriftAuditTests:
         # not an orphan. User-scope absent.
         import json
 
-        from daecore.install import _orphan_target_filenames
+        from daecore.setup.install import _orphan_target_filenames
         project = tmp_path / 'project'
         (project / '.claude' / 'hooks' / 'stop').mkdir(parents=True)
         (project / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js').write_text(
@@ -467,7 +475,7 @@ class DriftAuditTests:
     def test_drift_audit_scrubs_and_logs(self, fake_home, tmp_path, capsys):
         import json
 
-        from daecore.install import _drift_audit
+        from daecore.setup.install import _drift_audit
         project = tmp_path / 'project'
         (project / '.claude' / 'hooks' / 'chains').mkdir(parents=True)
         (project / '.claude' / 'hooks' / 'chains' / 'stop-chain.js').write_text(
@@ -516,7 +524,7 @@ class DriftAuditTests:
         assert log_entries[0]['errors'] == []
 
     def test_drift_audit_noop_when_no_orphans(self, fake_home, tmp_path, capsys):
-        from daecore.install import _drift_audit
+        from daecore.setup.install import _drift_audit
         project = tmp_path / 'project'
         project.mkdir()
 
@@ -543,7 +551,7 @@ class CheckRecordsTests:
             encoding='utf-8',
         )
 
-        from daecore.install import cmd_check_records
+        from daecore.setup.install import cmd_check_records
         rc = cmd_check_records()
         assert rc == 0
         out = capsys.readouterr().out
@@ -561,7 +569,7 @@ class CheckRecordsTests:
             encoding='utf-8',
         )
 
-        from daecore.install import cmd_check_records
+        from daecore.setup.install import cmd_check_records
         rc = cmd_check_records()
         assert rc == 1
         out = capsys.readouterr().out
@@ -575,7 +583,7 @@ class SafeCallTests(unittest.TestCase):
     """Strict int-coercion contract for `_safe_call`."""
 
     def setUp(self):
-        from daecore.install import _safe_call
+        from daecore.setup.install import _safe_call
         self._safe_call = _safe_call
 
     def test_none_returns_zero(self):

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import unittest
 
-from daecore.strategy import (
+from daecore.retrieval.strategy import (
     TIER1_MAX_CHUNKS,
     describe_strategy,
     select_index_strategy,

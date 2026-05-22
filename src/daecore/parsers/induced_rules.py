@@ -1,8 +1,6 @@
-"""Pattern-rule sidecar — manual rule loading + application (P4a).
+"""Pattern-rule sidecar — manual rule loading + application.
 
-See: tools/daecore/docs/plans/universal-parser-v1.md (P4 § Pattern inducer).
-
-P4a scope (this module):
+Scope:
     - Sidecar JSON loader (`.daecore/induced-rules.json`)
     - Application pipeline: post-process chunks emitted by `parse_auto`,
       run each rule against chunk content, write extracted value to the
@@ -11,9 +9,8 @@ P4a scope (this module):
     - Defensive validation: malformed sidecar → no rules loaded, indexing
       continues with shape-only parsing (never crashes the index pass)
 
-P4a is manual rules only. The auto-induction pass that emits this sidecar
-from corpus scanning lives in P4b. P4a ships the loader + apply pipeline so
-a developer can hand-author rules today.
+This module accepts manual rules and rules emitted by the auto-induction
+pass. The loader + apply pipeline also let a developer hand-author rules.
 
 Sidecar schema (JSON):
 
@@ -26,7 +23,7 @@ Sidecar schema (JSON):
           "name": "adr_status_field",
           "applies_to_shape": "titled_sections",
           "applies_to_source": null,           # null = any source
-          "pattern_type": "regex",             # P4a: regex only
+          "pattern_type": "regex",             # regex only
           "pattern": "^Status:\\s*(Active|Superseded|Draft)\\b",
           "field": "status",
           "extract": "$1",                     # $0 = full match, $1.. = group N
@@ -68,7 +65,7 @@ SUPPORTED_PATTERN_TYPES = ('regex',)
 
 # Per-(repo_root, sidecar-mtime) memo: indexing passes call load_sidecar once
 # per file via parse_auto, but the sidecar changes on the order of weeks (or
-# never, before P4b). Re-reading + JSON-parsing it per file is wasted I/O —
+# never. Re-reading + JSON-parsing it per file is wasted I/O —
 # OneDrive's cldflt.sys filter driver compounds the cost. Cache keys on
 # (repo_root, mtime_ns) so an external edit to the sidecar invalidates
 # automatically; absent-sidecar entries cache by mtime=None so subsequent
@@ -136,7 +133,7 @@ def _validate_rule(raw: Any, index: int) -> Rule | None:
     pattern_type = raw.get('pattern_type', 'regex')
     if pattern_type not in SUPPORTED_PATTERN_TYPES:
         logger.warning(
-            'induced-rules: entry %d pattern_type=%r unsupported (P4a accepts %s), skipped',
+            'induced-rules: entry %d pattern_type=%r unsupported (accepted: %s), skipped',
             index, pattern_type, SUPPORTED_PATTERN_TYPES,
         )
         return None

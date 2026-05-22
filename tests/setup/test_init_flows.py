@@ -1,4 +1,4 @@
-"""Tests for :mod:`daecore.init_flows`.
+"""Tests for :mod:`daecore.setup.init_flows`.
 
 The scaffold flow is invoked by ``daecore init --auto`` when the target
 repo has too few markdown files for auto-detect to produce a useful
@@ -21,7 +21,7 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.init_flows import (  # noqa: E402
+from daecore.setup.init_flows import (  # noqa: E402
     _scaffold_daecore_toml_for_starters,
     run_scaffold_flow,
 )

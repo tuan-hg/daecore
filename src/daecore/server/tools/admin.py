@@ -221,7 +221,7 @@ def resolve_conflict(
     metadata: `resolution`, `note`, `agent_runtime`, `agent_session`,
     `prior_confidence`, `new_confidence`. Telemetry over time exposes
     patterns ("60% of conflicts resolve `canonical_stale` on this
-    corpus") that a future human-review or heuristic phase can act on.
+    corpus") that a future human-review or heuristic pass can act on.
 
     Args:
         memory_record_id: id of the memory record being resolved
@@ -311,11 +311,11 @@ def refresh_archive() -> str:
     agent.
     """
     import daecore.server as _s
-    from daecore import server_cache
     from daecore.config import load_config
-    from daecore.indexer import build_index
-    from daecore.searcher import SemanticSearcher
+    from daecore.retrieval.indexer import build_index
+    from daecore.retrieval.searcher import SemanticSearcher
     from daecore.server import _state
+    from daecore.server import cache as server_cache
 
     if not envconf.get('DAECORE_MCP_ALLOW_REFRESH'):
         return (

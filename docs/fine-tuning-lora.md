@@ -1,9 +1,9 @@
 # Fine-tuning a LoRA on your corpus
 
-`daecore train` produces an ONNX bundle that replaces the default
-`bge-base-en-v1.5` embedder for your project. Typical lift: +5pp
-recall@10 on the corpus you trained against. Training takes ~8 minutes
-on a consumer GPU.
+The current wheel can load local or pulled LoRA bundles, but it does
+not package the trainer. This page documents the workflow for producing
+an ONNX bundle outside the shipped CLI, then pointing Daecore at it.
+Typical lift: +5pp recall@10 on the corpus used for training.
 
 This is an opt-in step. Daecore works fine without it — the default
 embedder is solid, and a poorly-built LoRA can hurt more than help.
@@ -31,7 +31,7 @@ All four must be true:
 If you can't say yes to all four, skip training. Use `daecore search`
 + threshold tuning instead.
 
-## What `daecore train` does
+## What the training pipeline does
 
 ```
 golden_set.jsonl
@@ -90,13 +90,10 @@ not recommended.
 Disk: the `<output>.workspace/` sibling dir holds intermediate
 artifacts (~1.5 GB) during training; it's safe to delete after.
 
-## Install training extras
+## Training dependencies
 
-```bash
-pip install 'daecore[lora,training]'
-```
-
-This pulls in:
+The current wheel does not publish a training extra. A source build of
+the trainer needs the same dependency families:
 
 - `transformers==4.45.2`
 - `peft==0.13.2`
@@ -105,19 +102,18 @@ This pulls in:
 - `optimum[onnxruntime]>=1.24`
 - a few smaller deps (`datasets`, `pyarrow`, `onnx`)
 
-The pinned versions are deliberate — newer transformers / peft combos
-have introduced breaking changes mid-train that v0.1.0 hasn't been
-validated against. Loosen at your own risk.
+The pinned versions are deliberate. Newer transformers / peft combos
+have introduced breaking changes mid-train in prior experiments.
+Loosen them only after validating the full train/export/eval cycle.
 
-## Run training
+## Produce a bundle
 
-```bash
-daecore train \
-  --golden eval/golden_set.jsonl \
-  --output models/<your-repo>-lora
-```
+Use a source-build or external training entry point to read
+`eval/golden_set.jsonl` and write an ONNX bundle under
+`models/<your-repo>-lora/`. The shipped `daecore train` command exits
+with guidance instead of running a trainer.
 
-Defaults are tuned for the typical case:
+Typical training scripts expose these knobs:
 
 | Flag | Default | When to change |
 |---|---|---|
@@ -180,22 +176,21 @@ updates aren't usually large enough to move the needle.
   `alpha = 0.7-0.8`) hasn't been tried. Sometimes the win is in the
   fusion math, not the embedding space.
 
-## What `daecore train` does NOT do
+## What the training workflow does not do
 
-- Train the cross-encoder reranker. Reranker LoRA training is
-  experimental (`eval/phase8a_reranker_lora.py` in the source tree),
-  not exposed via the CLI.
+- Train the cross-encoder reranker. Reranker LoRA experiments live under
+  `eval/`, but they are not exposed through the CLI.
 - Multilingual fine-tuning. The BGE-base teacher is English-only.
-- Continual / online training. Each `daecore train` run is from-scratch
-  off the base model.
+- Continual / online training. Each training run is from-scratch off
+  the base model.
 
 ## Distribution
 
-Daecore v0.1.0 does NOT ship pre-trained LoRA weights. The default
+The current release does NOT ship pre-trained LoRA weights. The default
 `bge-base-en-v1.5` is the universal baseline, and LoRA quality depends
-heavily on the corpus you train against — a LoRA trained on someone
+heavily on the corpus used for training. A LoRA trained on someone
 else's docs underperforms the off-the-shelf baseline on yours. The
-intentional shape: train your own bundle, point daecore at it, keep it
+intentional shape: produce a local bundle, point Daecore at it, keep it
 local.
 
 If a public benchmark / shared LoRA story emerges later, this doc will

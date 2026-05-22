@@ -82,7 +82,7 @@ def run_scaffold_flow(
     print("  3. `daecore refresh`   — index the seeded content.")
     print("  4. `daecore search 'your query'` once you've added real entries.")
     print(
-        "  5. Skip LoRA training for now — your corpus is below the ~100-chunk floor "
+        "  5. Skip LoRA training — your corpus is below the ~100-chunk floor "
         "for meaningful fine-tuning."
     )
     print()

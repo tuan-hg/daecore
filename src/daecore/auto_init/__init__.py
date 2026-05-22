@@ -51,7 +51,7 @@ DIR_PARSER_AGREEMENT_THRESHOLD = 0.70
 # own retrieval surface."
 DIR_MIN_FILES_FOR_GLOB_SOURCE = 3
 
-# Phase 2 only promotes directories at depth ≤ this from the repo root
+# Directory grouping only promotes paths at depth ≤ this from the repo root
 # into their own sources. Beyond this depth, files spill into the
 # catch-all. Walker's WALK_DEPTH_CAP is for *discovering* files;
 # this knob is for *naming subdirs as sources*.
@@ -109,7 +109,7 @@ _SPECIALIZED_PARSERS = frozenset({'bullet_lessons', 'bullet_errors'})
 
 # Below this count of markdown files the auto-detect bails out and the
 # caller should fall back to the seed/scaffold flow. Aligned with the
-# existing _AI_PERSONA_THRESHOLD in cli.py for behavior continuity.
+# existing _AI_PERSONA_THRESHOLD in daecore.cli for behavior continuity.
 SEED_MODE_THRESHOLD = 5
 
 
@@ -187,19 +187,19 @@ def _group_into_sources(
 ) -> list[GroupedSource]:
     """Group per-file inferences into [[sources]] blocks.
 
-    Three-phase grouping:
+    Three-pass grouping:
       1. Specialized + high-confidence files → own single_file source
          (bullet_lessons/bullet_errors with confidence='high')
       2. Same-directory files with ≥70% parser agreement → directory_glob
       3. Anything left → catch_all (docs_general or repo-root .md)
 
     The catch_all's `exclude_globs` is populated to drop files already
-    covered by phase 1 + phase 2 sources, preventing double-indexing.
+    covered by earlier passes, preventing double-indexing.
     """
     sources: list[GroupedSource] = []
     consumed: set[Path] = set()
 
-    # Phase 1: specialized single-file sources.
+    # Pass 1: specialized single-file sources.
     # Only carve a file into its own source when it's the SOLE specialized
     # file (with the same parser) in its directory. When a directory holds
     # multiple specialized files of the same shape — e.g. monthly journal
@@ -228,7 +228,7 @@ def _group_into_sources(
             ))
             consumed.add(inf.path)
 
-    # Phase 2: directory-grouped sources.
+    # Pass 2: directory-grouped sources.
     by_dir: dict[Path, list[InferredFile]] = defaultdict(list)
     for inf in inferred:
         if inf.path in consumed:
@@ -300,16 +300,16 @@ def _group_into_sources(
         for f in files:
             consumed.add(f.path)
 
-    # Phase 3: catch-all for residue.
+    # Pass 3: catch-all for residue.
     residue = [inf for inf in inferred if inf.path not in consumed]
     if residue:
         catch_all = _build_catch_all(residue, repo_root, exclude_from=sources)
         if catch_all is not None:
             sources.append(catch_all)
 
-    # Phase 4: ensure earlier directory_glob sources don't overlap with
+    # Pass 4: ensure earlier directory_glob sources don't overlap with
     # the catch-all by emitting `exclude_globs` on the catch-all itself.
-    # (Already handled inside _build_catch_all; phase 4 is a no-op marker.)
+    # (Already handled inside _build_catch_all; pass 4 is a no-op marker.)
 
     return sources
 
@@ -336,8 +336,8 @@ def _build_catch_all(
         `top_level_md` (path='.', glob='*.md', recursive=False) + a
         `docs_general` if any docs/ residue exists
 
-    For now we ship one catch-all max. Multi-catch-all is a v0.3
-    refinement once we see real corpora that need it.
+    The current implementation ships one catch-all max. Multi-catch-all
+    handling is a later refinement for corpora that need it.
     """
     if not residue:
         return None

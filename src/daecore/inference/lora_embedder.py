@@ -5,8 +5,8 @@ same `.embed(texts, batch_size, parallel)` generator surface as
 `fastembed.TextEmbedding`, so the indexer / searcher / server treat
 both as interchangeable behind `make_embedder()`. We bypass fastembed's
 custom-model loader because `fastembed.add_custom_model()` rejects
-`file://` URLs for ONNX weights, which is the path users land on after
-`daecore train` finishes.
+`file://` URLs for ONNX weights, which is a common shape for local
+bundles.
 
 Pooling: CLS token (bge family convention), then L2-normalize. No query
 prefix — `bge-base-en-v1.5` is prefix-free per its v1.5 release notes.
@@ -31,21 +31,22 @@ from __future__ import annotations
 # Resolution order:
 #   1. DAECORE_LORA_ONNX_DIR env var (most common — used by power users,
 #      agent-driven setup, and CI overrides).
-#   2. `<repo_root>/models/bge-base-lora/` — the conventional location
-#      `daecore train` writes to. The wheel doesn't ship a bundle, so OSS
-#      users without the env var (or without the directory) see a clear
-#      "path not found" error directing them to one of the two options.
+#   2. `<repo_root>/models/bge-base-lora/` — the source-tree convention.
+#      The wheel doesn't ship a bundle, so OSS users without the env var
+#      (or without the directory) see a clear "path not found" error
+#      directing them to one of the two options.
 #
 # Resolving from `Path(__file__).parent` would point at the installed
-# package directory, where users won't drop their bundles — the model
-# would never load without the env override. `parents[2]` walks up to
-# the repo root.
+# package directory, where users won't drop their bundles. Walk upward
+# for a source checkout; installed wheels fall back to the runtime model
+# directory so the error message points users at the right location.
 import json as _json
 import sys as _sys
 import time as _time
 from pathlib import Path
 
-from daecore import _profile_io, envconf
+from daecore import envconf
+from daecore.observability import profile_io as _profile_io
 from daecore.paths import home
 
 
@@ -63,6 +64,15 @@ def _emit_init(stage: str, dt_ms: float | None = None) -> None:
     if bool(envconf.get('DAECORE_PROFILE_WARMUP')):
         print(line, file=_sys.stderr)
 
+
+def _source_tree_models_dir() -> Path:
+    """Return `<repo>/models` for source checkouts, else the runtime models dir."""
+    for parent in Path(__file__).resolve().parents:
+        if (parent / "pyproject.toml").is_file() and (parent / "src" / "daecore").is_dir():
+            return parent / "models"
+    return home() / "models"
+
+
 def _resolve_default_onnx_dir() -> Path:
     """Bundle dir resolution. Order:
 
@@ -70,8 +80,7 @@ def _resolve_default_onnx_dir() -> Path:
     2. `~/.daecore/models/bge-base-lora/` — canonical runtime location
        for pipx-installed daecore (matches the runtime data dir at
        `~/.daecore/` per canon § 2).
-    3. `<repo_root>/models/bge-base-lora/` — source-tree convention
-       (`daecore train` writes here under a development checkout).
+    3. `<repo_root>/models/bge-base-lora/` — source-tree convention.
 
     Returning the path even when it doesn't exist preserves the prior
     behaviour of deferring the "path not found" error to `__init__`,
@@ -83,7 +92,7 @@ def _resolve_default_onnx_dir() -> Path:
     runtime = home() / "models" / "bge-base-lora"
     if runtime.is_dir():
         return runtime
-    return Path(__file__).resolve().parents[2] / "models" / "bge-base-lora"
+    return _source_tree_models_dir() / "bge-base-lora"
 
 
 DEFAULT_ONNX_DIR = _resolve_default_onnx_dir()

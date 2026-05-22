@@ -48,21 +48,25 @@ stay out of the way otherwise.*
 - **Empty repo:** seeds starter `docs/` files with placeholders the user replaces (lessons.md, decisions.md, how-to.md, …). You get useful examples on day one, even before you have content.
 - **Existing repo:** detects your source layout, picks a matching template (`engineering-kb`, `python-package`, `js-monorepo`, `ml-research`, `obsidian-vault`, etc.), and writes a `daecore.toml` with `parser = "auto"` so your existing docs can be indexed without reshaping them first.
 
-**Optional custom embedder.** Once you have ~100+ real chunks indexed, `daecore train` fine-tunes a LoRA on your own corpus in ~8 minutes on a consumer GPU. Typical lift: +5pp recall@10 over the off-the-shelf `bge-base-en-v1.5` baseline. Nothing else in the local-RAG-for-agents space tells you to train against your own docs.
+**Optional custom embedder.** Daecore can load local LoRA bundles trained
+against your own corpus. In internal experiments, a well-curated golden
+set and tuned LoRA produced about +5pp recall@10 over the off-the-shelf
+`bge-base-en-v1.5` baseline. The current wheel loads and distributes
+bundles; it does not package the trainer.
 
 ## Realistic best-case
 
 On a real ~2,500-chunk markdown corpus (lessons, ADRs, errors, rules, runbooks):
 
-| | Off-the-shelf bge-base | After `daecore train` |
+| | Off-the-shelf bge-base | With tuned LoRA |
 |---|---|---|
 | recall@5 | ~0.74 | ~0.79 |
 | recall@10 | ~0.82 | ~0.87 |
 | MRR@10 | ~0.51 | ~0.57 |
 
-These are eval-harness numbers from one repo (the one this project
-incubated in). Yours will differ — that's why the differentiator is
-"trains against *your* corpus," not "ships pre-baked weights."
+These are eval-harness numbers from one real markdown corpus. Yours will
+differ — the point is to evaluate against your own corpus instead of
+trusting pre-baked weights.
 
 The cold-rebuild envelope:
 

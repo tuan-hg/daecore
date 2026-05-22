@@ -1,6 +1,6 @@
 """LoRA bundle distribution — `manifest.json` schema, verify chain, `daecore pull`.
 
-Bundles produced by `daecore train` are flat directories containing
+LoRA bundles are flat directories containing
 `model.onnx`, `tokenizer.json`, `config.json`, and a few HF-required
 tokenizer side-files. Safe distribution adds a `manifest.json`
 *inside* the same directory that:
@@ -40,9 +40,7 @@ Bundle trust model:
 # Status: DEPRECATED / dormant — LoRA retrieval research did not produce
 # a quality lift over fastembed defaults on the daecore eval set. The
 # module is retained so an existing bundle can still be distributed or
-# verified if the LoRA path is revived; no production callers exercise
-# it on the default install. The training pipeline that produces these
-# bundles is archived to ``attic/training/``.
+# verified; no production callers exercise it on the default install.
 from __future__ import annotations
 
 import hashlib
@@ -69,8 +67,7 @@ BUNDLE_FILES_REQUIRED: tuple[str, ...] = (
     "config.json",
 )
 
-# Files the manifest CAN hash if present (HF tokenizer side-cars). When
-# `daecore train`'s ONNX export emits these, we hash them too.
+# Files the manifest CAN hash if present (HF tokenizer side-cars).
 BUNDLE_FILES_OPTIONAL: tuple[str, ...] = (
     "special_tokens_map.json",
     "tokenizer_config.json",

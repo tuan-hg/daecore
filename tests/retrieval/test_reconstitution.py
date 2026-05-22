@@ -1,4 +1,4 @@
-"""Tests for daecore.reconstitution.reconstitute_errors_entries.
+"""Tests for daecore.retrieval.reconstitution.reconstitute_errors_entries.
 
 Pins six behaviors:
   1. Passthrough: results without ' :: ' in section_path are returned unchanged.
@@ -12,7 +12,7 @@ Pins six behaviors:
 """
 import unittest
 
-from daecore.reconstitution import reconstitute_errors_entries
+from daecore.retrieval.reconstitution import reconstitute_errors_entries
 
 
 def _entry(
