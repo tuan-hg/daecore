@@ -552,14 +552,61 @@ def _remediate_mcp_json_template_hash(ctx: RemediationContext) -> RemediationOut
 # Registry — check name → entry.
 # ----------------------------------------------------------------------
 # Check names are the strings the doctor checks emit as their first
-# tuple element.  Names absent from this table are treated as
-# UNFIXABLE and surface as informational rows in the --fix output.
+# tuple element.  Every registered doctor check must appear here with
+# either a remediation or an explicit operator-action rationale. Names
+# absent from this table are treated as unknown UNFIXABLE findings.
 
 REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
+    # Bootstrap/install checks — explicit operator-action contracts.
+    'python': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Install Python 3.12 or newer, then reinstall Daecore in that runtime.',
+    ),
+    'runtime-install': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description=(
+            'Install a non-editable Daecore runtime for normal MCP daemon use; '
+            'use editable/source-backed runtimes only for deliberate development.'
+        ),
+    ),
+    'sqlite-vec': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Reinstall Daecore so the sqlite-vec dependency is present in the active runtime.',
+    ),
     'runtime-current': RemediationEntry(
         tier=SafetyTier.AUTO,
         fn=_remediate_repair_runtime_current,
         description='Repoint runtime/current to the newest valid daecore-*/ target.',
+    ),
+    'daemon-health': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Reconnect or restart the MCP host so the launcher can replace an unhealthy daemon.',
+    ),
+    'codex-cli-config-home': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Set CODEX_HOME for the process that launches Codex, or run daecore setup for Codex.',
+    ),
+    # Config/model/index checks — keep doctor --fix read-only until a
+    # dedicated refresh/install remediation contract is designed.
+    'config': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Run daecore init or create daecore.toml for this workspace.',
+    ),
+    'env-shadow': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Unset or correct the DAECORE_* environment variables shadowing daecore.toml.',
+    ),
+    'embedder': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Run daecore warm or daecore setup to install the configured embedder bundle.',
     ),
     'setup-split-scope': RemediationEntry(
         tier=SafetyTier.AUTO,
@@ -594,6 +641,36 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
             'for this machine.'
         ),
     ),
+    'index': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Run daecore refresh to build or repair the SQLite index.',
+    ),
+    'schema': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Run daecore refresh to rebuild the index with the current schema.',
+    ),
+    'source-quality': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Review daecore.toml source globs/parsers, then run daecore refresh.',
+    ),
+    'source-globs': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Review daecore.toml and split or narrow overlapping source globs.',
+    ),
+    'sample-query': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Run daecore refresh and inspect index/source configuration if queries stay unavailable.',
+    ),
+    'memory-store': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Run daecore install --check-records and review generated-memory store errors.',
+    ),
     # MCP-wiring checks — daemon pidfile recovery and .mcp.json freshness.
     'daemon-pidfile': RemediationEntry(
         tier=SafetyTier.AUTO,
@@ -610,6 +687,11 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         fn=_remediate_mcp_json_template_hash,
         description='Template hash drift — operator runs `daecore setup --upgrade`.',
     ),
+    'daecore-on-path': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Set PATH so the daecore CLI shim is visible to fresh shells.',
+    ),
     # Informational signals — --fix surfaces them but cannot resolve.
     'live-reindex': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
@@ -619,17 +701,27 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
     'event-log-errors': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='Errors in the event log need root-cause analysis, not retry.',
+        description='Inspect event logs and root-cause the recorded errors; retry alone is not a fix.',
     ),
     'scanner-flagged': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
         description='Flagged records need operator review before quarantine clearance.',
     ),
+    'env-vars': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Unset or rename unknown/deprecated DAECORE_* environment variables.',
+    ),
+    'mcp-rate-limit': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Inspect mcp_events.jsonl and slow or stop the retrying MCP client.',
+    ),
     'read-audit-rate': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='Rate anomaly is a signal, not a defect — investigate the agent loop.',
+        description='Inspect the agent loop that is producing the read-audit rate anomaly.',
     ),
     'scope-default': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
@@ -675,17 +767,10 @@ def dispatch(
     if status == 'OK':
         return RemediationOutcome(status='noop', detail='check passed; no action')
     entry = classify(check_name)
-    if entry.fn is None:
+    if entry.tier == SafetyTier.UNFIXABLE:
         return RemediationOutcome(
             status='skipped',
-            detail=f'no remediation registered for {check_name!r}',
-        )
-    if entry.tier == SafetyTier.UNFIXABLE:
-        return entry.fn(ctx)
-    if entry.tier == SafetyTier.PROMPT and not ctx.yes:
-        return RemediationOutcome(
-            status='prompt-required',
-            detail=f'{entry.description} Re-run with --yes to proceed.',
+            detail=f'{entry.description} Requires operator action; --fix cannot resolve automatically.',
         )
     if entry.tier == SafetyTier.INTERACTIVE:
         return RemediationOutcome(
@@ -694,6 +779,16 @@ def dispatch(
                 f'{entry.description} CUSTOMIZED file detected; '
                 'sidecar `.new` written. Resolve by hand, then re-run.'
             ),
+        )
+    if entry.fn is None:
+        return RemediationOutcome(
+            status='skipped',
+            detail=f'no remediation registered for {check_name!r}',
+        )
+    if entry.tier == SafetyTier.PROMPT and not ctx.yes:
+        return RemediationOutcome(
+            status='prompt-required',
+            detail=f'{entry.description} Re-run with --yes to proceed.',
         )
     return entry.fn(ctx)
 

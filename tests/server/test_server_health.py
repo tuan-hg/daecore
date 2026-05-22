@@ -7,7 +7,9 @@ Starlette plumbing is a thin layer over JSONResponse.
 """
 from __future__ import annotations
 
+import sqlite3
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -32,6 +34,72 @@ class TestHealthSnapshot:
             'version', 'started_at', 'uptime_sec', 'in_flight',
             'last_request_at', 'drain', 'last_upgrade',
         }
+
+    def test_snapshot_reports_last_index_duration(self, monkeypatch, tmp_path):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        from daecore.server import daemon as server_daemon
+
+        monkeypatch.setattr(
+            server_daemon,
+            '_read_last_index_duration_ms',
+            lambda: 5432.1,
+            raising=False,
+        )
+
+        snap = server_daemon._build_health_snapshot()
+
+        assert snap['last_index_duration_ms'] == pytest.approx(5432.1)
+
+    def test_last_index_duration_reader_is_read_only(self, monkeypatch, tmp_path):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        from daecore.retrieval.indexer import LAST_INDEX_DURATION_MS_META
+        from daecore.server import daemon as server_daemon
+
+        index_path = tmp_path / 'index.db'
+        conn = sqlite3.connect(index_path)
+        try:
+            conn.execute('CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT)')
+            conn.execute(
+                'INSERT INTO daecore_meta (key, value) VALUES (?, ?)',
+                (LAST_INDEX_DURATION_MS_META, '1234.500'),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        monkeypatch.setattr(
+            server,
+            '_get_config',
+            lambda: types.SimpleNamespace(index_path=index_path),
+        )
+
+        assert server_daemon._read_last_index_duration_ms() == pytest.approx(1234.5)
+        assert not index_path.with_name(f'{index_path.name}-wal').exists()
+
+    def test_last_index_duration_reader_ignores_invalid_metadata(self, monkeypatch, tmp_path):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        from daecore.retrieval.indexer import LAST_INDEX_DURATION_MS_META
+        from daecore.server import daemon as server_daemon
+
+        index_path = tmp_path / 'index.db'
+        conn = sqlite3.connect(index_path)
+        try:
+            conn.execute('CREATE TABLE daecore_meta (key TEXT PRIMARY KEY, value TEXT)')
+            conn.execute(
+                'INSERT INTO daecore_meta (key, value) VALUES (?, ?)',
+                (LAST_INDEX_DURATION_MS_META, 'not-a-number'),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        monkeypatch.setattr(
+            server,
+            '_get_config',
+            lambda: types.SimpleNamespace(index_path=index_path),
+        )
+
+        assert server_daemon._read_last_index_duration_ms() is None
 
     def test_uptime_is_non_negative(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))

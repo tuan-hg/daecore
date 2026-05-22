@@ -42,6 +42,32 @@ def fake_home(monkeypatch, tmp_path):
 
 
 class RegistryShapeTests:
+    def test_every_registered_doctor_check_has_remediation_contract(self):
+        from daecore.doctor import checks
+
+        real_check_names = {
+            name
+            for name, _fn, _arg_kind in checks.CHECK_REGISTRY
+            if not name.startswith('__')
+        }
+        missing = real_check_names - set(REMEDIATION_REGISTRY)
+
+        assert not missing, f'doctor checks missing remediation/action contract: {sorted(missing)}'
+
+    def test_unfixable_doctor_contracts_have_actionable_rationale(self):
+        from daecore.doctor import checks
+
+        for name, _fn, _arg_kind in checks.CHECK_REGISTRY:
+            entry = REMEDIATION_REGISTRY[name]
+            if entry.tier != SafetyTier.UNFIXABLE:
+                continue
+            assert entry.description, name
+            assert entry.description != 'no remediation registered', name
+            assert any(
+                token in entry.description.lower()
+                for token in ('run ', 'install ', 'set ', 'review ', 'inspect ', 'reconnect ', 'operator')
+            ), name
+
     def test_every_entry_has_valid_tier(self):
         for name, entry in REMEDIATION_REGISTRY.items():
             assert isinstance(entry, RemediationEntry), name
@@ -78,6 +104,24 @@ class RegistryShapeTests:
         assert classify('mcp-json-paths').tier == SafetyTier.PROMPT
         assert classify('mcp-json-template-hash').tier == SafetyTier.PROMPT
 
+    def test_fixable_setup_remediations_route_through_sentinel_scoped_engines(self):
+        setup_auto = {
+            name: entry
+            for name, entry in REMEDIATION_REGISTRY.items()
+            if name.startswith('setup-') and entry.tier == SafetyTier.AUTO
+        }
+
+        assert set(setup_auto) == {
+            'setup-split-scope',
+            'setup-sentinel-orphans',
+            'setup-ledger-writer',
+            'setup-schema-version',
+        }
+        assert {entry.fn for entry in setup_auto.values()} <= {
+            _remediate_setup_drift,
+            _remediate_setup_sentinel_orphans,
+        }
+
 
 class DispatcherTests:
     def test_ok_status_returns_noop_without_running_fn(self, tmp_path):
@@ -108,6 +152,7 @@ class DispatcherTests:
         outcome = dispatch('live-reindex', 'WARN', ctx=ctx)
         assert outcome.status == 'skipped'
         assert 'operator action' in outcome.detail.lower()
+        assert 'watchdog' in outcome.detail.lower()
 
     def test_unknown_check_returns_skipped(self, tmp_path):
         ctx = RemediationContext(project_root=tmp_path)

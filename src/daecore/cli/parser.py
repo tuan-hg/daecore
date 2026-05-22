@@ -217,7 +217,8 @@ def main():
         action='store_true',
         help=(
             'htop-style refresh-every-1s view of the daemon\'s operational '
-            'surface (version, uptime, in-flight, drain state, last upgrade). '
+            'surface (runtime fingerprint, uptime, in-flight, drain state, '
+            'MCP clients, event summaries, last index duration). '
             'Reads /health when the daemon is alive; falls back to on-disk '
             'snapshots when it is down.'
         ),

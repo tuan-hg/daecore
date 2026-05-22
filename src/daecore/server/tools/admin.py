@@ -12,6 +12,7 @@ import time
 from mcp.server.fastmcp import Context
 
 from daecore import envconf
+from daecore.humanize import format_duration_ms_with_seconds
 from daecore.retrieval.indexer import LAST_INDEX_DURATION_MS_META
 from daecore.server import mcp  # mcp is bound before tools is imported
 from daecore.server.tool_runtime import mcp_tool_guard
@@ -26,23 +27,7 @@ _RESOLUTION_CONFIDENCE_DELTA = {
 
 
 def _format_duration_ms(raw: str | None) -> str:
-    if raw is None:
-        return '?'
-    try:
-        value = float(raw)
-    except (TypeError, ValueError):
-        return '?'
-    if value < 0:
-        return '?'
-    if value < 1000:
-        return f'{value:.0f}ms'
-    seconds = value / 1000
-    if seconds < 60:
-        return f'{seconds:.1f}s'
-    minutes = seconds / 60
-    if minutes < 60:
-        return f'{minutes:.1f}m'
-    return f'{minutes / 60:.1f}h'
+    return format_duration_ms_with_seconds(raw, placeholder='?')
 
 
 @mcp.tool()

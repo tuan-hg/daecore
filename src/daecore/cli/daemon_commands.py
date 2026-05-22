@@ -120,10 +120,10 @@ def cmd_status(args):
     """Report per-scope enabled/disabled state + memory-store presence.
 
     Read-only.  `--live` switches to an htop-style refresh-every-1s view
-    of the daemon's operational surface (version, uptime, heartbeat,
-    last upgrade, scope mode) sourced from on-disk artifacts.  Plain
-    `daecore status` keeps the lifecycle disabled/enabled view; `--json`
-    emits the same shape machine-readably.
+    of the daemon's operational surface sourced from `/health` plus
+    on-disk fallback artifacts.  Plain `daecore status` keeps the
+    lifecycle disabled/enabled view; `--json` emits the same shape
+    machine-readably.
     """
     if getattr(args, 'live', False):
         from daecore.doctor.live_status import run_live

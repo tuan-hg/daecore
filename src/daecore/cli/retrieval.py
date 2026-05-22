@@ -7,6 +7,7 @@ import time
 
 from daecore import envconf
 from daecore.cli.common import _load_config
+from daecore.humanize import format_duration_ms_with_seconds
 
 
 def _query_variant_pairs(model, query_text: str, query_embedding) -> list[tuple[str, object]]:
@@ -24,23 +25,7 @@ _SNIPPET_BOUNDARY_LOOKBACK = 120  # search this far back from cap for a boundary
 
 
 def _format_duration_ms(raw: str | float | None) -> str:
-    if raw is None:
-        return '?'
-    try:
-        value = float(raw)
-    except (TypeError, ValueError):
-        return '?'
-    if value < 0:
-        return '?'
-    if value < 1000:
-        return f'{value:.0f}ms'
-    seconds = value / 1000
-    if seconds < 60:
-        return f'{seconds:.1f}s'
-    minutes = seconds / 60
-    if minutes < 60:
-        return f'{minutes:.1f}m'
-    return f'{minutes / 60:.1f}h'
+    return format_duration_ms_with_seconds(raw, placeholder='?')
 
 
 def _truncate_at_sentence_boundary(text: str, max_chars: int = _SNIPPET_WINDOW) -> str:

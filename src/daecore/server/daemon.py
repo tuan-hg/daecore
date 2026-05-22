@@ -19,6 +19,7 @@ from here.
 from __future__ import annotations
 
 import os
+import sqlite3
 import sys
 import threading
 import time
@@ -362,8 +363,8 @@ def _build_health_snapshot() -> dict:
 
     Pulls live tracking state under the idle-track lock, drain
     controller state from the singleton, and the last upgrade event
-    via the auto_update reader.  Failure-tolerant: any sub-component
-    that raises is reported with its error string so /health stays
+    via the auto_update reader.  Failure-tolerant: optional
+    sub-components that raise degrade to ``None`` so /health stays
     serializable even when one subsystem is broken.
     """
     _ensure_daemon_start_times()
@@ -405,7 +406,40 @@ def _build_health_snapshot() -> dict:
         'last_request_at': last_request_at_wall,
         'drain': drain_block,
         'last_upgrade': last_upgrade,
+        'last_index_duration_ms': _read_last_index_duration_ms(),
     }
+
+
+def _read_last_index_duration_ms() -> float | None:
+    """Read the most recent full-index duration without mutating SQLite state."""
+    try:
+        mod = _server_mod()
+        config = mod._get_config()
+        index_path = Path(config.index_path)
+        if not index_path.exists():
+            return None
+        from daecore.retrieval.indexer import LAST_INDEX_DURATION_MS_META
+
+        conn = sqlite3.connect(
+            f'{index_path.resolve().as_uri()}?mode=ro',
+            uri=True,
+            timeout=0.1,
+        )
+        try:
+            row = conn.execute(
+                'SELECT value FROM daecore_meta WHERE key = ?',
+                (LAST_INDEX_DURATION_MS_META,),
+            ).fetchone()
+            if row is None:
+                return None
+            try:
+                return float(row[0])
+            except (TypeError, ValueError):
+                return None
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 — /health must survive broken index/config state.
+        return None
 
 
 # ---------------------------------------------------------------------------

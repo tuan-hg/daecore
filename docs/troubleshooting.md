@@ -277,6 +277,18 @@ and check `~/.daecore/mcp_events.jsonl` for `mcp_tool_timed_out`,
 best-effort in `~/.daecore/mcp_connections.json`. Repeated timeouts mean
 the daemon should be restarted after collecting the event log.
 
+For a live operator view, run:
+
+```bash
+daecore status --live
+```
+
+The live status view reads daemon `/health`, MCP connection state, and
+recent event summaries. It shows runtime fingerprint, in-flight request
+count, drain state, connected MCP clients, last index duration, and the
+last auto-update/check signal without requiring direct log inspection
+for the common case.
+
 ## LoRA training (source builds)
 
 The current wheel does not package a LoRA trainer. These notes apply

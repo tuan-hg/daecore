@@ -50,12 +50,31 @@ Notable changes to Daecore are recorded here. The format follows
   read-only `daecore://index/stats` resource surface that value so slow
   rebuilds are visible after the fact.
 
+- **Live status observability parity (2026-05-22).**
+  `daecore status --live` now consumes daemon `/health`,
+  `mcp_connections.json`, and recent MCP/daemon/reindex event summaries.
+  The live view includes runtime fingerprint, in-flight request count,
+  drain state, connected MCP clients, last index duration, and the last
+  auto-update/check signal while still falling back to disk snapshots
+  when the daemon is unreachable.
+
 ### Changed
+
+- **Human-readable duration labels (2026-05-22).**
+  CLI, MCP, live-status, and Console duration displays now show both
+  milliseconds and a two-decimal seconds equivalent, for example
+  `1234 ms (1.23s)`.
 
 - **Auto-update is pre-release opt-in (2026-05-22).**
   `DAECORE_AUTO_UPDATE` and `[update].auto` now default to disabled.
   Daecore performs no PyPI polling or side-by-side install work unless
   the operator explicitly opts in with a truthy env var or config value.
+
+- **Doctor remediation contract is explicit for every check (2026-05-22).**
+  Every registered doctor row now has either a concrete `doctor --fix`
+  remediation or an explicit unfixable/operator-action rationale. Tests
+  fail if a future doctor check is added without that contract, and
+  fixable setup remediations are pinned to sentinel-scoped setup engines.
 
 ### Fixed
 

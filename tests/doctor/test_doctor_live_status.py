@@ -6,6 +6,9 @@ Coverage:
   - alive=True only when pidfile present AND heartbeat fresh
   - alive=False when heartbeat older than HEARTBEAT_FRESH_SEC
   - last_upgrade reads the newest upgrade event from daemon_events.jsonl
+  - /health enriches runtime fields when the daemon is reachable
+  - mcp_connections.json contributes active/recent MCP client counts
+  - recent warn/error event summaries are surfaced without dumping full logs
   - render_snapshot returns a Rich Table without crashing on missing values
   - duration formatter handles second / minute / hour / day ranges
 """
@@ -25,6 +28,7 @@ if str(SRC) not in sys.path:
 from daecore.doctor.live_status import (  # noqa: E402
     HEARTBEAT_FRESH_SEC,
     _fmt_duration,
+    _fmt_duration_ms,
     build_snapshot,
     render_snapshot,
     run_live,
@@ -59,6 +63,154 @@ class SnapshotShapeTests:
         assert snap['version'] == '0.1.0'
         assert snap['started_at'] == 900.0
         assert snap['uptime_sec'] == pytest.approx(100.0)
+
+    def test_health_endpoint_enriches_operational_fields(self, monkeypatch, tmp_path):
+        from daecore.doctor import live_status
+
+        (tmp_path / 'daemon.pid').write_text(json.dumps({
+            'pid': 12345,
+            'host': '127.0.0.1',
+            'port': 7423,
+            'version': '0.1.0',
+            'runtime_fingerprint': 'pid-fingerprint',
+            'started_at': 900.0,
+        }), encoding='utf-8')
+        (tmp_path / 'daemon.last_seen').write_text('999.0', encoding='utf-8')
+
+        def fake_fetch_health(host, port):
+            assert (host, port) == ('127.0.0.1', 7423)
+            return {
+                'version': '0.1.1',
+                'runtime_fingerprint': 'runtime-current',
+                'started_at': 850.0,
+                'uptime_sec': 150.0,
+                'in_flight': 2,
+                'last_request_at': 995.0,
+                'drain': {'state': 'draining'},
+                'last_index_duration_ms': 5432.1,
+                'last_upgrade': {
+                    'kind': 'upgrade.pending_restart',
+                    'target_version': '0.1.1',
+                    'timestamp': 't-health',
+                },
+            }
+
+        monkeypatch.setattr(live_status, '_fetch_health', fake_fetch_health, raising=False)
+
+        snap = build_snapshot(daecore_home=tmp_path, now=1000.0)
+
+        assert snap['alive'] is True
+        assert snap['version'] == '0.1.1'
+        assert snap['runtime_fingerprint'] == 'runtime-current'
+        assert snap['in_flight'] == 2
+        assert snap['drain_state'] == 'draining'
+        assert snap['last_request_at'] == 995.0
+        assert snap['last_index_duration_ms'] == pytest.approx(5432.1)
+        assert snap['last_upgrade']['timestamp'] == 't-health'
+
+    def test_health_fetch_failure_keeps_disk_snapshot(self, monkeypatch, tmp_path):
+        from daecore.doctor import live_status
+
+        (tmp_path / 'daemon.pid').write_text(json.dumps({
+            'pid': 12345,
+            'host': '127.0.0.1',
+            'port': 7423,
+            'version': '0.1.0',
+            'runtime_fingerprint': 'pid-fingerprint',
+            'started_at': 900.0,
+        }), encoding='utf-8')
+        (tmp_path / 'daemon.last_seen').write_text('999.0', encoding='utf-8')
+
+        def fake_fetch_health(_host, _port):
+            raise OSError('connection refused')
+
+        monkeypatch.setattr(live_status, '_fetch_health', fake_fetch_health, raising=False)
+
+        snap = build_snapshot(daecore_home=tmp_path, now=1000.0)
+
+        assert snap['alive'] is True
+        assert snap['version'] == '0.1.0'
+        assert snap['runtime_fingerprint'] == 'pid-fingerprint'
+        assert 'connection refused' in snap['health_error']
+
+
+class MCPConnectionSnapshotTests:
+    def test_mcp_connection_state_is_summarized(self, tmp_path):
+        (tmp_path / 'mcp_connections.json').write_text(json.dumps({
+            'active': {
+                'conn-a': {
+                    'connection_id': 'conn-a',
+                    'url': 'http://127.0.0.1:7424/mcp',
+                    'launcher_pid': 111,
+                    'opened_at': '2026-05-22T10:00:00+00:00',
+                },
+                'conn-b': {
+                    'connection_id': 'conn-b',
+                    'url': 'http://127.0.0.1:7424/mcp',
+                    'launcher_pid': 222,
+                    'opened_at': '2026-05-22T10:01:00+00:00',
+                },
+            },
+            'recent': [
+                {'connection_id': 'old-ok', 'reason': 'stdio_closed', 'level': 'info'},
+                {'connection_id': 'old-fail', 'reason': 'proxy_failed', 'level': 'error'},
+            ],
+        }), encoding='utf-8')
+
+        snap = build_snapshot(daecore_home=tmp_path, now=1000.0)
+
+        assert snap['mcp_connections']['active_count'] == 2
+        assert snap['mcp_connections']['recent_count'] == 2
+        assert snap['mcp_connections']['recent_failures'] == 1
+        assert snap['mcp_connections']['active'][0]['connection_id'] == 'conn-a'
+
+
+class EventSummaryTests:
+    def test_recent_event_summaries_include_actionable_warn_and_error_records(self, tmp_path):
+        (tmp_path / 'mcp_events.jsonl').write_text(
+            '\n'.join([
+                json.dumps({
+                    'timestamp': '2026-05-22T10:00:00+00:00',
+                    'kind': 'mcp_connection_opened',
+                    'level': 'info',
+                }),
+                json.dumps({
+                    'timestamp': '2026-05-22T10:01:00+00:00',
+                    'kind': 'mcp_tool_timeout',
+                    'level': 'error',
+                    'action_hint': 'restart MCP client',
+                }),
+            ]) + '\n',
+            encoding='utf-8',
+        )
+        (tmp_path / 'daemon_events.jsonl').write_text(
+            json.dumps({
+                'timestamp': '2026-05-22T10:02:00+00:00',
+                'kind': 'upgrade.poll_failed',
+                'level': 'warn',
+                'action_hint': 'check network',
+            }) + '\n',
+            encoding='utf-8',
+        )
+        (tmp_path / 'reindex_events.jsonl').write_text(
+            json.dumps({
+                'timestamp': '2026-05-22T10:03:00+00:00',
+                'kind': 'watcher_failed',
+                'level': 'error',
+            }) + '\n',
+            encoding='utf-8',
+        )
+
+        snap = build_snapshot(daecore_home=tmp_path, now=1000.0)
+
+        assert [event['kind'] for event in snap['event_summary']] == [
+            'mcp_tool_timeout',
+            'upgrade.poll_failed',
+            'watcher_failed',
+        ]
+        assert snap['event_summary'][0]['source'] == 'mcp_events.jsonl'
+        assert snap['event_summary'][0]['action_hint'] == 'restart MCP client'
+        assert snap['last_upgrade']['kind'] == 'upgrade.poll_failed'
 
 
 class LivenessTests:
@@ -215,3 +367,9 @@ class DurationFormatterTests:
 
     def test_bad_input_returns_placeholder(self):
         assert _fmt_duration('not a number') == '—'
+
+    def test_milliseconds_include_two_decimal_seconds(self):
+        assert _fmt_duration_ms(5432.1) == '5432 ms (5.43s)'
+
+    def test_millisecond_bad_input_returns_placeholder(self):
+        assert _fmt_duration_ms('not a number') == '—'

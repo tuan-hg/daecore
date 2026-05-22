@@ -1,12 +1,9 @@
 """Live operational snapshot for ``daecore status --live``.
 
-Reads on-disk artifacts the daemon maintains during its lifecycle —
-pidfile (`~/.daecore/daemon.pid`), heartbeat (`daemon.last_seen`),
-upgrade event log (`daemon_events.jsonl`).  The HTTP `/health` endpoint
-carries strictly more live data (in-flight count, monotonic uptime) but
-the on-disk surface is enough for an htop-style "is the daemon alive
-and which version" view, and it works when the daemon is between
-respawns or hasn't bound its port yet.
+Reads the daemon's HTTP `/health` endpoint when it is reachable and
+falls back to on-disk artifacts the daemon maintains during its
+lifecycle — pidfile (`~/.daecore/daemon.pid`), heartbeat
+(`daemon.last_seen`), upgrade/event logs, and MCP connection telemetry.
 
 Three layers stay separate so each is unit-testable:
 
@@ -21,10 +18,25 @@ import time
 from pathlib import Path
 from typing import Any
 
+from daecore.humanize import format_duration_ms_with_seconds
+
 HEARTBEAT_FRESH_SEC: float = 300.0
 """Heartbeat-staleness threshold.  Daemon writes ``daemon.last_seen``
 every 60 s; older than 5 × that suggests the daemon died and the file
 is a stale tombstone."""
+
+_EVENT_LOGS: tuple[str, ...] = (
+    'mcp_events.jsonl',
+    'daemon_events.jsonl',
+    'reindex_events.jsonl',
+)
+
+_LEVEL_RANK: dict[str, int] = {
+    'debug': 0,
+    'info': 1,
+    'warn': 2,
+    'error': 3,
+}
 
 
 def default_daecore_home() -> Path:
@@ -45,12 +57,21 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
     last_seen = _read_last_seen(home)
     last_upgrade = _read_last_upgrade(home)
     scope_state = _read_scope_state(home)
+    mcp_connections = _read_mcp_connections(home)
+    event_summary = _read_event_summary(home)
 
     pid = pid_data.get('pid') if pid_data else None
     started_at = pid_data.get('started_at') if pid_data else None
     version = pid_data.get('version') if pid_data else None
     host = pid_data.get('host') if pid_data else None
     port = pid_data.get('port') if pid_data else None
+    runtime_fingerprint = pid_data.get('runtime_fingerprint') if pid_data else None
+    last_request_at = None
+    in_flight = None
+    drain_state = None
+    last_index_duration_ms = None
+    health = None
+    health_error = None
 
     uptime_sec: float | None = None
     if started_at is not None:
@@ -64,20 +85,60 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
         # alone is unreliable (daemon may have crashed without cleanup).
         alive = pid_data is not None and heartbeat_age_sec < HEARTBEAT_FRESH_SEC
 
+    if host is not None and port is not None:
+        try:
+            health = _fetch_health(str(host), int(port))
+        except Exception as exc:  # noqa: BLE001 — status must not crash when daemon is down.
+            health_error = f'{type(exc).__name__}: {exc}'
+
+    if isinstance(health, dict):
+        alive = True
+        version = health.get('version') or version
+        runtime_fingerprint = health.get('runtime_fingerprint') or runtime_fingerprint
+        started_at = health.get('started_at') if health.get('started_at') is not None else started_at
+        uptime_sec = _coerce_float(health.get('uptime_sec'))
+        if uptime_sec is None and started_at is not None:
+            uptime_sec = max(0.0, now - float(started_at))
+        in_flight = health.get('in_flight')
+        last_request_at = health.get('last_request_at')
+        drain = health.get('drain')
+        if isinstance(drain, dict):
+            drain_state = drain.get('state')
+        last_index_duration_ms = health.get('last_index_duration_ms')
+        if isinstance(health.get('last_upgrade'), dict):
+            last_upgrade = health['last_upgrade']
+
     return {
         'version': version,
+        'runtime_fingerprint': runtime_fingerprint,
         'pid': pid,
         'host': host,
         'port': port,
         'alive': alive,
         'started_at': started_at,
         'uptime_sec': uptime_sec,
+        'in_flight': in_flight,
+        'last_request_at': last_request_at,
+        'drain_state': drain_state,
+        'last_index_duration_ms': last_index_duration_ms,
         'last_seen': last_seen,
         'heartbeat_age_sec': heartbeat_age_sec,
+        'health_error': health_error,
         'last_upgrade': last_upgrade,
+        'mcp_connections': mcp_connections,
+        'event_summary': event_summary,
         'scope_state': scope_state,
         'daecore_home': str(home),
     }
+
+
+def _fetch_health(host: str, port: int) -> dict | None:
+    from urllib.request import Request, urlopen
+
+    request = Request(f'http://{host}:{port}/health', method='GET')
+    with urlopen(request, timeout=1.0) as response:  # noqa: S310 - localhost daemon.
+        payload = json.loads(response.read(65536).decode('utf-8'))
+    return payload if isinstance(payload, dict) else None
 
 
 def _read_pidfile(home: Path) -> dict | None:
@@ -125,17 +186,101 @@ def _read_last_upgrade(home: Path) -> dict | None:
     return last
 
 
+def _read_mcp_connections(home: Path) -> dict:
+    data = _read_json_dict(home / 'mcp_connections.json')
+    active_raw = data.get('active')
+    recent_raw = data.get('recent')
+    active_map = active_raw if isinstance(active_raw, dict) else {}
+    recent_rows = [row for row in recent_raw if isinstance(row, dict)] if isinstance(recent_raw, list) else []
+
+    active_rows = []
+    for connection_id, row in active_map.items():
+        if isinstance(row, dict):
+            item = dict(row)
+            item.setdefault('connection_id', str(connection_id))
+        else:
+            item = {'connection_id': str(connection_id)}
+        active_rows.append(item)
+    active_rows.sort(key=lambda item: str(item.get('opened_at') or item.get('connection_id') or ''))
+
+    recent_failures = sum(
+        1 for row in recent_rows
+        if row.get('level') == 'error' or 'fail' in str(row.get('reason', '')).lower()
+    )
+    return {
+        'active_count': len(active_rows),
+        'recent_count': len(recent_rows),
+        'recent_failures': recent_failures,
+        'active': active_rows,
+        'recent': recent_rows[-10:],
+    }
+
+
+def _read_event_summary(home: Path, *, limit: int = 5) -> list[dict]:
+    records: list[dict] = []
+    warn_rank = _LEVEL_RANK['warn']
+    for fname in _EVENT_LOGS:
+        for record in _read_jsonl_tail(home / fname, n=250):
+            level = str(record.get('level') or 'debug')
+            if _LEVEL_RANK.get(level, 0) < warn_rank:
+                continue
+            row = {
+                'source': fname,
+                'timestamp': record.get('timestamp'),
+                'kind': record.get('kind', '?'),
+                'level': level,
+            }
+            if record.get('action_hint'):
+                row['action_hint'] = record.get('action_hint')
+            records.append(row)
+    records.sort(key=lambda item: str(item.get('timestamp') or ''))
+    return records[-limit:]
+
+
+def _read_jsonl_tail(path: Path, *, n: int) -> list[dict]:
+    try:
+        lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError:
+        return []
+    rows: list[dict] = []
+    for raw in lines[-n:]:
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(record, dict):
+            rows.append(record)
+    return rows
+
+
 def _read_scope_state(home: Path) -> dict | None:
     path = home / 'scope_state.json'
+    data = _read_json_dict(path)
+    return data or None
+
+
+def _read_json_dict(path: Path) -> dict:
     try:
         text = path.read_text(encoding='utf-8')
     except (FileNotFoundError, OSError):
-        return None
+        return {}
     try:
         data = json.loads(text)
     except json.JSONDecodeError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _coerce_float(value: Any) -> float | None:
+    if value is None:
         return None
-    return data if isinstance(data, dict) else None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def render_snapshot(snapshot: dict) -> Any:
@@ -154,13 +299,26 @@ def render_snapshot(snapshot: dict) -> Any:
     alive_label = '[green]alive[/green]' if alive else '[red]down[/red]'
     table.add_row('state', alive_label)
     table.add_row('version', _fmt_str(snapshot.get('version')))
+    table.add_row('runtime fingerprint', _fmt_str(snapshot.get('runtime_fingerprint')))
     table.add_row('pid', _fmt_int(snapshot.get('pid')))
     table.add_row('bind', _fmt_bind(snapshot.get('host'), snapshot.get('port')))
     table.add_row('uptime', _fmt_duration(snapshot.get('uptime_sec')))
     table.add_row('heartbeat age', _fmt_duration(snapshot.get('heartbeat_age_sec')))
+    table.add_row('in-flight', _fmt_int(snapshot.get('in_flight')))
+    table.add_row('drain', _fmt_str(snapshot.get('drain_state')))
+    table.add_row('last request', _fmt_str(snapshot.get('last_request_at')))
+    table.add_row('last index duration', _fmt_duration_ms(snapshot.get('last_index_duration_ms')))
+
+    health_error = snapshot.get('health_error')
+    if health_error:
+        from rich.markup import escape
+        table.add_row('health', f'[yellow]{escape(str(health_error))}[/yellow]')
 
     upgrade = snapshot.get('last_upgrade') or {}
-    table.add_row('last upgrade', _fmt_upgrade(upgrade))
+    table.add_row('last auto-update', _fmt_upgrade(upgrade))
+
+    table.add_row('mcp clients', _fmt_mcp_connections(snapshot.get('mcp_connections')))
+    table.add_row('recent events', _fmt_event_summary(snapshot.get('event_summary')))
 
     scope_state = snapshot.get('scope_state') or {}
     mode = scope_state.get('mode') if isinstance(scope_state, dict) else None
@@ -205,12 +363,48 @@ def _fmt_duration(seconds: Any) -> str:
     return f'{int(s // 86400)}d {int((s % 86400) // 3600)}h'
 
 
+def _fmt_duration_ms(ms: Any) -> str:
+    return format_duration_ms_with_seconds(ms, placeholder='—')
+
+
 def _fmt_upgrade(upgrade: dict) -> str:
     if not upgrade:
         return '—'
-    ver = upgrade.get('target_version', '?')
+    kind = upgrade.get('kind', 'upgrade')
+    ver = upgrade.get('target_version') or upgrade.get('version') or '?'
     ts = upgrade.get('timestamp', '?')
-    return f'{ver} @ {ts}'
+    return f'{kind} {ver} @ {ts}'
+
+
+def _fmt_mcp_connections(summary: Any) -> str:
+    if not isinstance(summary, dict):
+        return '—'
+    active = summary.get('active_count', 0)
+    recent = summary.get('recent_count', 0)
+    failures = summary.get('recent_failures', 0)
+    if not active and not recent:
+        return 'none'
+    return f'{active} active, {recent} recent, {failures} failed'
+
+
+def _fmt_event_summary(events: Any) -> str:
+    if not isinstance(events, list) or not events:
+        return 'none'
+    parts = []
+    for event in events[:3]:
+        if not isinstance(event, dict):
+            continue
+        kind = event.get('kind', '?')
+        level = event.get('level', '?')
+        hint = event.get('action_hint')
+        item = f'{level} {kind}'
+        if hint:
+            item += f' ({hint})'
+        parts.append(item)
+    if len(events) > 3:
+        parts.append(f'+{len(events) - 3} more')
+    return '; '.join(parts) if parts else 'none'
+
 
 
 def run_live(*, refresh_sec: float = 1.0, daecore_home: Path | None = None) -> int:
