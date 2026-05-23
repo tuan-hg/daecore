@@ -13,6 +13,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .. import _version
+from .auto_repair import (
+    scrub_dispatcher_orphan_entries as _scrub_dispatcher_orphan_entries,
+)
+from .auto_repair import (
+    scrub_settings_json_orphan_blocks as _scrub_settings_json_orphan_blocks,
+)
 from .config import load_setup_config
 from .detection import detect_all, detect_project_scope_artefacts
 from .execute import apply_plans
@@ -20,12 +26,6 @@ from .merge import MergeAction
 from .plan import HostPlan, PlanItem, build_plan
 from .plan_file import SAMPLE_PLAN_YAML, load_plan_file
 from .render import build_render_params, runtime_project_location
-from .self_heal import (
-    scrub_dispatcher_orphan_entries as _scrub_dispatcher_orphan_entries,
-)
-from .self_heal import (
-    scrub_settings_json_orphan_blocks as _scrub_settings_json_orphan_blocks,
-)
 
 HOST_NAMES = ('agents_md', 'claude_md', 'claude', 'codex', 'cursor', 'copilot')
 
@@ -105,7 +105,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         '--migrate',
         action='store_true',
-        help='Remove project-scope artefacts after user-scope install.',
+        help=argparse.SUPPRESS,
     )
     p.add_argument(
         '--allow-editable-runtime',
@@ -238,10 +238,13 @@ def _run(opts: CliOptions) -> int:
         for p in project_artefacts:
             print(f'    {p}')
         print('  These will fire alongside the new user-scope hooks unless removed.')
-        print('  Run with --migrate to delete them; or keep them and pass --scope project.')
+        print('  Remove them before relying on user-scope hooks, or keep them and pass --scope project.')
     elif project_artefacts and opts.migrate:
         removed_files: list[Path] = []
         for p in project_artefacts:
+            if opts.dry_run:
+                print(f'  dry-run: would remove {p}')
+                continue
             try:
                 p.unlink()
                 removed_files.append(p)
@@ -261,7 +264,7 @@ def _run(opts: CliOptions) -> int:
                 opts.project_root, removed_files,
             )
             if scrubbed_blocks:
-                print(f'  scrubbed: {scrubbed_blocks} orphan sentinel '
+                print(f'  scrubbed: {scrubbed_blocks} orphan settings '
                       f'block(s) from .claude/settings.json')
             if scrubbed_lines:
                 print(f'  scrubbed: {scrubbed_lines} orphan dispatcher '
@@ -553,7 +556,7 @@ def _do_check(plans: list[HostPlan], *, project_root: Path | None = None) -> int
     if project_root is not None:
         project_artefacts = detect_project_scope_artefacts(project_root)
         for p in project_artefacts:
-            print(f'  PROJECT-SCOPE [migrate]  {p}  — pre-existing project-scope artefact')
+            print(f'  PROJECT-SCOPE [auto-repair]  {p}  — pre-existing project-scope artefact')
         # Risk-domains JSON drift check: regenerate when daecore.toml is
         # newer than the cached JSON (design pin §6).
         risk_json = project_root / '.claude' / 'hooks' / 'lib' / 'daecore-risk-domains.json'
@@ -568,7 +571,10 @@ def _do_check(plans: list[HostPlan], *, project_root: Path | None = None) -> int
         if stale:
             msg.append(f'{stale} file(s) need update (run `daecore setup --upgrade`)')
         if project_artefacts:
-            msg.append(f'{len(project_artefacts)} project-scope file(s) (run `daecore setup --migrate`)')
+            msg.append(
+                f'{len(project_artefacts)} project-scope file(s) '
+                '(remove them or keep project mode with `daecore setup --scope project`)'
+            )
         if stale_risk_json:
             msg.append('risk-domains JSON stale (run `daecore setup --refresh-config`)')
         print()

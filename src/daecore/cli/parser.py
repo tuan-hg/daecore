@@ -5,14 +5,67 @@ import argparse
 import os
 import sys
 from collections.abc import Iterable
+from enum import Enum
 
-_DEV_ONLY_COMMANDS = {
-    'init',
-    'serve',
-    'bootstrap-golden-set',
-    'maintain',
-    'train',
-    'publish',
+
+class VisibilityClass(str, Enum):
+    OPERATOR = 'operator'
+    DEV_ONLY = 'dev_only'
+
+
+_TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
+    'init': VisibilityClass.DEV_ONLY,
+    'refresh': VisibilityClass.OPERATOR,
+    'stats': VisibilityClass.OPERATOR,
+    'warm': VisibilityClass.OPERATOR,
+    'export': VisibilityClass.OPERATOR,
+    'import': VisibilityClass.OPERATOR,
+    'backup': VisibilityClass.OPERATOR,
+    'restore': VisibilityClass.OPERATOR,
+    'inspect': VisibilityClass.OPERATOR,
+    'forget': VisibilityClass.OPERATOR,
+    'recover': VisibilityClass.OPERATOR,
+    'setup': VisibilityClass.OPERATOR,
+    'install': VisibilityClass.OPERATOR,
+    'uninstall': VisibilityClass.OPERATOR,
+    'disable': VisibilityClass.OPERATOR,
+    'version': VisibilityClass.OPERATOR,
+    'update': VisibilityClass.OPERATOR,
+    'enable': VisibilityClass.OPERATOR,
+    'status': VisibilityClass.OPERATOR,
+    'doctor': VisibilityClass.OPERATOR,
+    'serve': VisibilityClass.DEV_ONLY,
+    'ui': VisibilityClass.OPERATOR,
+    'bootstrap-golden-set': VisibilityClass.DEV_ONLY,
+    'search': VisibilityClass.OPERATOR,
+    'explain': VisibilityClass.OPERATOR,
+    'remember': VisibilityClass.OPERATOR,
+    'brief': VisibilityClass.OPERATOR,
+    'memory': VisibilityClass.OPERATOR,
+    'maintain': VisibilityClass.DEV_ONLY,
+    'train': VisibilityClass.DEV_ONLY,
+    'eval': VisibilityClass.OPERATOR,
+    'pull': VisibilityClass.OPERATOR,
+    'publish': VisibilityClass.DEV_ONLY,
+}
+
+_MEMORY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
+    'search': VisibilityClass.OPERATOR,
+    'activate': VisibilityClass.OPERATOR,
+    'decay': VisibilityClass.OPERATOR,
+    'resolve-conflicts': VisibilityClass.OPERATOR,
+    'conflicts': VisibilityClass.OPERATOR,
+    'apply-resolution': VisibilityClass.OPERATOR,
+    'synthesize': VisibilityClass.DEV_ONLY,
+    'budget': VisibilityClass.OPERATOR,
+    'graph': VisibilityClass.OPERATOR,
+    'compact': VisibilityClass.OPERATOR,
+    'bootstrap-golden': VisibilityClass.DEV_ONLY,
+    'eval': VisibilityClass.DEV_ONLY,
+    'eval-context': VisibilityClass.DEV_ONLY,
+    'capture-context': VisibilityClass.DEV_ONLY,
+    'baseline': VisibilityClass.DEV_ONLY,
+    'export-training': VisibilityClass.DEV_ONLY,
 }
 _TRUTHY_ENV = {'1', 'true', 'yes', 'on'}
 
@@ -21,27 +74,48 @@ def _show_dev_commands() -> bool:
     return os.environ.get('DAECORE_SHOW_DEV', '').strip().lower() in _TRUTHY_ENV
 
 
-def _visible_command_metavar(commands: Iterable[str], show_dev: bool) -> str:
+def _is_visible(
+    name: str,
+    show_dev: bool,
+    visibility: dict[str, VisibilityClass],
+) -> bool:
+    return show_dev or visibility.get(name, VisibilityClass.OPERATOR) is VisibilityClass.OPERATOR
+
+
+def _visible_command_metavar(
+    commands: Iterable[str],
+    show_dev: bool,
+    visibility: dict[str, VisibilityClass],
+) -> str:
     visible = [
         name for name in commands
-        if show_dev or name not in _DEV_ONLY_COMMANDS
+        if _is_visible(name, show_dev, visibility)
     ]
     return '{' + ','.join(visible) + '}'
 
 
-def _help_for(name: str, help_text: str) -> str:
-    if name in _DEV_ONLY_COMMANDS and not _show_dev_commands():
+def _help_for(
+    name: str,
+    help_text: str,
+    *,
+    visibility: dict[str, VisibilityClass] = _TOP_LEVEL_VISIBILITY,
+) -> str:
+    if not _is_visible(name, _show_dev_commands(), visibility):
         return argparse.SUPPRESS
     return help_text
 
 
-def _finalize_help_surface(sub: argparse._SubParsersAction, show_dev: bool) -> None:
-    sub.metavar = _visible_command_metavar(sub.choices, show_dev)
+def _finalize_help_surface(
+    sub: argparse._SubParsersAction,
+    show_dev: bool,
+    visibility: dict[str, VisibilityClass],
+) -> None:
+    sub.metavar = _visible_command_metavar(sub.choices, show_dev, visibility)
     if show_dev:
         return
     sub._choices_actions = [  # noqa: SLF001 - argparse exposes no public hook for this.
         action for action in sub._choices_actions  # noqa: SLF001
-        if action.dest not in _DEV_ONLY_COMMANDS
+        if _is_visible(action.dest, show_dev, visibility)
     ]
 
 
@@ -694,6 +768,8 @@ def main():
     memory_train_p.add_argument('--holdout-fraction', type=float, default=0.20)
     memory_train_p.set_defaults(memory_func=_cli.cmd_memory_export_training)
 
+    _finalize_help_surface(memory_sub, show_dev, _MEMORY_COMMAND_VISIBILITY)
+
     maintain_p = sub.add_parser(
         'maintain',
         help=_help_for(
@@ -870,7 +946,7 @@ def main():
         help='Corpus provenance JSON (e.g. \'{"url":"https://...","sha256":"...","license":"Apache-2.0"}\')',
     )
 
-    _finalize_help_surface(sub, show_dev)
+    _finalize_help_surface(sub, show_dev, _TOP_LEVEL_VISIBILITY)
 
     args = parser.parse_args()
     handler = {

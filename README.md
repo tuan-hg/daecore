@@ -40,7 +40,7 @@ search box.
 - **LoRA bundle support** — load local embedder or reranker bundles via `DAECORE_LORA_ONNX_DIR` / `DAECORE_LORA_RERANKER_DIR`, and distribute verified bundles with `daecore pull` / `daecore publish`. The trainer itself is not packaged in the current wheel.
 - **`daecore pull` / `daecore publish`** — distribute LoRA bundles via GitHub Releases with SHA256 hash-pinning and a held-out lift gate (`daecore publish` refuses to write the manifest below +3pp recall@10 over the base model). Trust chain: TLS to github.com authenticates the release API response; the fetched manifest's `sha256` entries authenticate every bundle file. Mismatched or partial pulls fail closed into a `.rejected/` sibling for forensics. For strongest provenance, use immutable version tags and verify the recorded corpus / golden-set digests. Pull-source allow-list defaults to `tuan-hg`.
 - **Latency layer** — vocabulary preflight short-circuits short queries with no corpus-term overlap (saves the full ~100-250ms pipeline); reranker early-exit skips the cross-encoder when no candidate has reasonable dense affinity. Both fail open.
-- **Agentic maintenance + evidence** — `daecore maintain` gives MCP-aware agents a report-only memory health check; `--apply-safe` writes generated artifacts only. `daecore explain` returns retrieval provenance (`chunk_id`, source path, content hash, index signature, pipeline, score) so agents can verify context before relying on it.
+- **Agentic maintenance + evidence** — `daecore maintain` gives MCP-aware agents a report-only memory health check; it is dev-only in default help and `--apply-safe` writes generated artifacts only. `daecore explain` returns retrieval provenance (`chunk_id`, source path, content hash, index signature, pipeline, score) so agents can verify context before relying on it.
 - **Adaptive generated memory** — MCP `remember`, CLI `daecore remember`, `daecore brief`, and `daecore memory ...` add working / short / long memory records under `~/.daecore/memory/` by default. Memories decay over time, useful recalls reinforce strength and half-life, burst intake enters overload probation, coactivation writes durable graph edges, generated-memory conflicts can emit agent reasoning packets for any MCP-aware agent to resolve, deterministic auto-resolution remains available, and repeated graph clusters can synthesize long-term candidates without mutating canonical source docs.
 - **Portable memory export/import** — `daecore export --format portable FILE` writes generated-memory records as portable JSONL only: no SQLite index, model cache, pidfile, daemon state, events, or graph sidecars. Local absolute paths are normalized for cross-machine restore. `daecore import FILE` restores records and refreshes the index; `--force` is required before replacing a non-empty memory store or pending write queue, and forced import clears stale App-WAL files so old acknowledged writes cannot replay.
 - **Full same-host backup/restore** — `daecore backup DIR` snapshots the SQLite index with SQLite's online backup API, copies generated-memory JSONL under the memory-store lock, and includes the app-level write-ahead log so acknowledged pending writes survive restore. `daecore restore DIR` refuses to replace non-empty memory without `--force`, rolls back destination files if any restore step fails, and requires explicit key-migration confirmation for cross-machine full restore.
@@ -234,23 +234,24 @@ The MCP write surface is intentionally narrow. `remember` writes generated memor
 | `daecore memory conflicts [--format json]` | Emit structured conflict packets for the primary agent to reason over |
 | `daecore memory apply-resolution --decision FILE` | Apply a primary-agent conflict decision with confidence and reasoning guardrails |
 | `daecore memory resolve-conflicts [--apply]` | Auto-resolve generated-memory conflicts |
-| `daecore memory synthesize [--apply]` | Create long-term candidates from repeated coactivation |
+| `daecore memory synthesize [--apply]` | Create long-term candidates from repeated coactivation; hidden from default memory help |
 | `daecore memory graph [--format json]` | Inspect durable coactivation edges and memory clusters |
 | `daecore memory budget [--format json]` | Report active caps, bytes, edge counts, and archive candidates |
 | `daecore memory compact [--apply]` | Dry-run or apply synthesis plus low-value archive compaction |
-| `daecore memory bootstrap-golden [--output FILE]` | Derive a starter memory golden set from current generated-memory records |
-| `daecore memory eval --golden FILE [--min-recall-at-k N] [--max-forbidden-hit-rate N] [--max-stale-hit-rate N]` | Score generated-memory recall, suppression, MRR/NDCG, and lifecycle leakage against expected/forbidden memories |
-| `daecore memory baseline --golden FILE [--output FILE]` | Save a pre-training memory baseline with eval gates, store snapshot, and training-readiness counts |
-| `daecore memory capture-context --golden FILE --output FILE` | Capture live `prepare_agent_context`-equivalent JSON bundles from the current index/store |
-| `daecore memory eval-context --golden FILE --bundle FILE` | Score saved `prepare_agent_context(..., format="json")` bundles for canonical-precedence and memory-noise failures |
-| `daecore memory export-training [--dataset] [--output FILE]` | Export validated memory lifecycle labels, deterministic splits, and an optional manifest for future retriever/reranker tuning |
+| `daecore memory bootstrap-golden [--output FILE]` | Derive a starter memory golden set from current generated-memory records; hidden from default memory help |
+| `daecore memory eval --golden FILE [--min-recall-at-k N] [--max-forbidden-hit-rate N] [--max-stale-hit-rate N]` | Score generated-memory recall, suppression, MRR/NDCG, and lifecycle leakage; hidden from default memory help |
+| `daecore memory baseline --golden FILE [--output FILE]` | Save a pre-training memory baseline with eval gates, store snapshot, and training-readiness counts; hidden from default memory help |
+| `daecore memory capture-context --golden FILE --output FILE` | Capture live `prepare_agent_context`-equivalent JSON bundles; hidden from default memory help |
+| `daecore memory eval-context --golden FILE --bundle FILE` | Score saved `prepare_agent_context(..., format="json")` bundles for canonical-precedence and memory-noise failures; hidden from default memory help |
+| `daecore memory export-training [--dataset] [--output FILE]` | Export validated memory lifecycle labels, deterministic splits, and an optional manifest for future retriever/reranker tuning; hidden from default memory help |
 | `daecore maintain --json` | Agent-facing memory health report; hidden from default `--help`; `--apply-safe` writes generated artifacts only |
 | `daecore train` | Archived developer entry point; hidden from default `--help`; exits with guidance |
 | `daecore pull NAMESPACE/NAME[@TAG]` | Fetch + verify a LoRA bundle from a GitHub Release |
 | `daecore publish DIR` | Publisher-only; hidden from default `--help`; stamp `manifest.json` after a held-out lift gate |
 
 Set `DAECORE_SHOW_DEV=1` to include hidden developer/diagnostic verbs in
-top-level help. Hidden verbs remain callable by name.
+top-level help and hidden eval/curation verbs in `daecore memory --help`.
+Hidden verbs remain callable by name.
 
 Memory-specific model work should start with `daecore memory bootstrap-golden`, then `daecore memory baseline --golden ... --output eval/memory_baseline.json`, then `daecore memory export-training --dataset`. The eval output includes recall@k, MRR@k, NDCG@k, forbidden/stale/overload/candidate hit rates, per-type breakdowns, and gate pass/fail status. The dataset export is intended for retriever/reranker tuning; it is not the same format as the corpus-level LoRA golden-set pipeline.
 

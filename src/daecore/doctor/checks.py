@@ -649,9 +649,9 @@ def _check_setup_split_scope(project_root: Path) -> tuple[str, str, str]:
             'setup-split-scope', 'WARN',
             f'user-scope daecore hooks at {user_hooks_dir} but project chain '
             f'dispatcher still references project-scope paths ({sample}). '
-            f'Re-run `daecore setup --upgrade --migrate` to scrub stale '
-            f'refs, or `daecore setup --scope project` to keep hooks '
-            f'project-scope so the dispatcher reaches them.',
+            f'Remove stale dispatcher refs before relying on user-scope hooks, '
+            f'or `daecore setup --scope project` to keep hooks project-scope '
+            f'so the dispatcher reaches them.',
         )
     return ('setup-split-scope', 'OK', 'no scope mismatch detected')
 

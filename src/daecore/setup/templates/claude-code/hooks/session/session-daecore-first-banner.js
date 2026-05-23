@@ -22,7 +22,8 @@
 //
 // Escape hatch
 //
-//   DAECORE_FIRST_BANNER=0   suppress the banner
+//   DAECORE_BANNER=0         suppress the banner (preferred)
+//   DAECORE_FIRST_BANNER=0   suppress the banner (legacy alias)
 //   DAECORE_DISABLE=1        silence ALL Daecore hooks in this workspace (env)
 //   `daecore disable`        durable disable via ~/.daecore/disabled
 'use strict';
@@ -46,7 +47,7 @@ if (process.env.DAECORE_DISABLE === '1') process.exit(0);
   ) { process.exit(0); }
 })();
 
-if (process.env.DAECORE_FIRST_BANNER === '0') process.exit(0);
+if (process.env.DAECORE_BANNER === '0' || process.env.DAECORE_FIRST_BANNER === '0') process.exit(0);
 
 
 function readAdoptionLedger() {

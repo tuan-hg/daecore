@@ -81,7 +81,7 @@ class SplitScopeTests:
         assert 'stop-chain.js' in msg
         assert 'stop-daecore-write-nudge' in msg
         assert 'daecore setup --scope project' in msg
-        assert 'daecore setup --upgrade --migrate' in msg
+        assert '--migrate' not in msg
 
     def test_ok_when_dispatcher_has_no_daecore_refs(self, fake_home, tmp_path):
         """Post-migrate state: dispatcher exists but no daecore stems remain.

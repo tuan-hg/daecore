@@ -132,9 +132,10 @@ class DispatcherTests:
     def test_auto_tier_runs_in_dry_run(self, tmp_path):
         ctx = RemediationContext(project_root=tmp_path, dry_run=True)
         outcome = dispatch('setup-split-scope', 'WARN', ctx=ctx)
-        # dry_run path returns the fixed status with the would-run command in detail.
+        # dry_run path returns the fixed status without exposing hidden cleanup flags.
         assert outcome.status == 'fixed'
         assert 'dry-run' in outcome.detail
+        assert '--migrate' not in outcome.detail
 
     def test_prompt_tier_refuses_without_yes(self, tmp_path):
         ctx = RemediationContext(project_root=tmp_path, dry_run=False, yes=False)

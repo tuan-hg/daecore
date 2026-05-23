@@ -105,6 +105,8 @@ def build_uninstall_plan(
 # two surfaces cannot drift apart.
 _DAECORE_HOOK_FILES: tuple[tuple[str, str], ...] = (
     ('session', 'session-daecore-first-banner.js'),
+    ('session', 'session-start-daecore-daemon.js'),
+    ('prompt', 'prompt-lessons-injector.js'),
     ('prompt', 'prompt-daecore-intent-hint.js'),
     ('stop', 'stop-daecore-write-nudge.js'),
     ('pre', 'pre-daecore-subagent-reminder.js'),
@@ -134,9 +136,15 @@ def _user_scope_targets() -> list[UninstallItem]:
 
     hook_targets = [
         ('session', 'session-daecore-first-banner.js', 'claude.hooks.session-start-banner@1'),
+        ('session', 'session-start-daecore-daemon.js', 'claude.hooks.session-daemon-autostart@1'),
+        ('prompt', 'prompt-lessons-injector.js', 'claude.hooks.user-prompt-intent-hint@1'),
         ('prompt', 'prompt-daecore-intent-hint.js', 'claude.hooks.user-prompt-intent-hint@1'),
         ('stop', 'stop-daecore-write-nudge.js', 'claude.hooks.stop-write-nudge@1'),
         ('pre', 'pre-daecore-subagent-reminder.js', 'claude.hooks.pre-agent-daecore-reminder@1'),
+        ('lib', 'daecore-client.js', 'claude.hooks.lib-daecore-client@1'),
+        ('lib', 'daecore-write-outbox.js', 'claude.hooks.lib-daecore-write-outbox@1'),
+        ('lib', 'daecore-dedup.js', 'claude.hooks.lib-daecore-dedup@1'),
+        ('lib', 'daecore-telemetry.js', 'claude.hooks.lib-daecore-telemetry@1'),
     ]
     for subdir, name, _sentinel in hook_targets:
         out.append(UninstallItem(
@@ -153,6 +161,7 @@ def _user_scope_targets() -> list[UninstallItem]:
         kind='json-remove-by-sentinel',
         sentinels=[
             'claude.hooks.session-start-banner@1',
+            'claude.hooks.session-daemon-autostart@1',
             'claude.hooks.user-prompt-intent-hint@1',
             'claude.hooks.pre-agent-daecore-reminder@1',
             'claude.hooks.stop-write-nudge@1',
@@ -164,6 +173,12 @@ def _user_scope_targets() -> list[UninstallItem]:
             '/hooks/Stop',
         ],
         rationale='Daecore hook entries in Claude settings.json',
+    ))
+    out.append(UninstallItem(
+        target_path=user_claude / 'CLAUDE.md',
+        kind='markdown-remove-section',
+        md_section='daecore-memory-layer',
+        rationale='Daecore framing section in user Claude instructions',
     ))
 
     # Cursor MDC — wholly-owned file.
@@ -196,9 +211,15 @@ def _project_scope_targets(project_root: Path) -> list[UninstallItem]:
     # Project hook surface (if a project-scope install was used).
     hook_targets = [
         ('session', 'session-daecore-first-banner.js'),
+        ('session', 'session-start-daecore-daemon.js'),
+        ('prompt', 'prompt-lessons-injector.js'),
         ('prompt', 'prompt-daecore-intent-hint.js'),
         ('stop', 'stop-daecore-write-nudge.js'),
         ('pre', 'pre-daecore-subagent-reminder.js'),
+        ('lib', 'daecore-client.js'),
+        ('lib', 'daecore-write-outbox.js'),
+        ('lib', 'daecore-dedup.js'),
+        ('lib', 'daecore-telemetry.js'),
     ]
     for subdir, name in hook_targets:
         out.append(UninstallItem(
@@ -214,6 +235,7 @@ def _project_scope_targets(project_root: Path) -> list[UninstallItem]:
         kind='json-remove-by-sentinel',
         sentinels=[
             'claude.hooks.session-start-banner@1',
+            'claude.hooks.session-daemon-autostart@1',
             'claude.hooks.user-prompt-intent-hint@1',
             'claude.hooks.pre-agent-daecore-reminder@1',
             'claude.hooks.stop-write-nudge@1',

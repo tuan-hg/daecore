@@ -1,4 +1,4 @@
-"""Self-heal scrubs for orphaned Daecore wiring.
+"""Auto-repair scrubs for orphaned Daecore wiring.
 
 Both scrubs are idempotent — safe to call repeatedly — and return the
 count of items removed so callers can report drift. They operate on a
@@ -6,9 +6,9 @@ project root plus a caller-supplied list of just-deleted file paths;
 neither walks the filesystem to discover orphans on its own. Callers
 own the "what was deleted" tracking.
 
-``scrub_settings_json_orphan_blocks`` removes ``_daecore_owned`` hook
-blocks from workspace ``.claude/settings.json`` when the underlying
-hook command file no longer exists on disk.
+``scrub_settings_json_orphan_blocks`` removes hook blocks from workspace
+``.claude/settings.json`` when the underlying hook command references a
+file the migrate step just deleted.
 ``scrub_dispatcher_orphan_entries`` removes dispatcher chain entries
 under ``.claude/hooks/chains/*.js`` whose target hook file is absent.
 """
@@ -16,15 +16,71 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
+
+_QUOTED_PATH_RE = re.compile(r"""["'](?P<path>[^"']+?\.js)["']""")
+
+
+def _path_key(path: Path) -> str:
+    return os.path.normcase(os.path.abspath(os.fspath(path))).replace('\\', '/')
+
+
+def _command_path_tokens(command: str) -> list[str]:
+    tokens: list[str] = [m.group('path') for m in _QUOTED_PATH_RE.finditer(command)]
+    for token in command.split():
+        stripped = token.strip().strip('"\'')
+        if stripped.endswith('.js') and stripped not in tokens:
+            tokens.append(stripped)
+    return tokens
+
+
+def _normalise_command_path(project_root: Path, token: str) -> Path:
+    expanded = (
+        token.replace('${CLAUDE_PROJECT_DIR}', str(project_root))
+        .replace('$CLAUDE_PROJECT_DIR', str(project_root))
+        .replace('%CLAUDE_PROJECT_DIR%', str(project_root))
+    )
+    path = Path(expanded)
+    if path.is_absolute():
+        return path
+    parts = path.parts
+    if parts and parts[0] == 'hooks':
+        return project_root / '.claude' / path
+    return project_root / path
+
+
+def _command_references_removed_file(
+    project_root: Path,
+    command: str,
+    removed_file_keys: set[str],
+) -> bool:
+    for token in _command_path_tokens(command):
+        if _path_key(_normalise_command_path(project_root, token)) in removed_file_keys:
+            return True
+    return False
+
+
+def _dispatcher_targets_removed_file(
+    dispatcher: Path,
+    line: str,
+    removed_file_keys: set[str],
+) -> bool:
+    for quoted in re.findall(r"""["'](?P<target>\.\./[^"']+)["']""", line):
+        target = dispatcher.parent / quoted
+        if target.suffix != '.js':
+            target = target.with_suffix('.js')
+        if _path_key(target) in removed_file_keys:
+            return True
+    return False
 
 
 def scrub_settings_json_orphan_blocks(
     project_root: Path,
     removed_files: list[Path],
 ) -> int:
-    """Remove ``_daecore_owned`` hook blocks from ``.claude/settings.json``
-    whose ``hooks[].command`` references a just-deleted file.
+    """Remove hook blocks from ``.claude/settings.json`` whose
+    ``hooks[].command`` references a just-deleted file.
 
     Returns the number of blocks scrubbed. Idempotent: no-op when
     ``settings.json`` is absent, malformed, or contains no matching
@@ -41,20 +97,27 @@ def scrub_settings_json_orphan_blocks(
     if not isinstance(hooks_section, dict):
         return 0
 
-    removed_names = {p.name for p in removed_files}
+    removed_file_keys = {_path_key(p) for p in removed_files}
+    if not removed_file_keys:
+        return 0
+
     scrubbed = 0
     for event_name, entries in list(hooks_section.items()):
         if not isinstance(entries, list):
             continue
         kept = []
         for entry in entries:
-            if not isinstance(entry, dict) or '_daecore_owned' not in entry:
+            if not isinstance(entry, dict):
                 kept.append(entry)
                 continue
             commands = entry.get('hooks', [])
             references_removed = any(
                 isinstance(cmd, dict)
-                and any(name in str(cmd.get('command', '')) for name in removed_names)
+                and _command_references_removed_file(
+                    project_root,
+                    str(cmd.get('command', '')),
+                    removed_file_keys,
+                )
                 for cmd in commands
             )
             if references_removed:
@@ -83,8 +146,8 @@ def scrub_dispatcher_orphan_entries(
     chains_dir = project_root / '.claude' / 'hooks' / 'chains'
     if not chains_dir.is_dir():
         return 0
-    stems = {p.stem for p in removed_files}
-    if not stems:
+    removed_file_keys = {_path_key(p) for p in removed_files}
+    if not removed_file_keys:
         return 0
 
     total_removed = 0
@@ -97,7 +160,7 @@ def scrub_dispatcher_orphan_entries(
         kept = []
         dropped = 0
         for line in lines:
-            if any(f'/{stem}\'' in line or f'/{stem}"' in line for stem in stems):
+            if _dispatcher_targets_removed_file(dispatcher, line, removed_file_keys):
                 dropped += 1
                 continue
             kept.append(line)

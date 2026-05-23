@@ -256,7 +256,9 @@ const REFLEX_SOURCE_PROFILES = {
 
 function sourceProfileForIntent(intent) {
   if (intent === 'actionable') return 'reflex_actionable';
-  if (intent === 'conversational') return 'reflex_planning';
+  if (intent === 'planning' || intent === 'research' || intent === 'conversational') {
+    return 'reflex_planning';
+  }
   return null;
 }
 
@@ -284,6 +286,9 @@ function applySourceProfile(chunks, sourceProfile) {
  * sees familiar formatting whether the reflex layer is on or off.
  */
 function renderChunks(query, chunks, ms) {
+  if (chunks.length === 0) {
+    return '';
+  }
   const lines = [];
   lines.push(`**\`Daecore\`** · reflex · ${chunks.length} hits · ${ms}ms\n`);
   lines.push(`# Agent context for: ${query}\n`);
@@ -292,10 +297,6 @@ function renderChunks(query, chunks, ms) {
     'they conflict. Captured dates are inline; verify against current code ' +
     'before acting on time-sensitive guidance.\n',
   );
-  if (chunks.length === 0) {
-    lines.push('_No fresh chunks after recency + dedup filters._');
-    return lines.join('\n');
-  }
   chunks.forEach((c, i) => {
     const score = typeof c.score === 'number' ? c.score.toFixed(4) : '?';
     const date = extractChunkDate(c) || 'undated';

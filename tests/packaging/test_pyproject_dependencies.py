@@ -14,6 +14,13 @@ def test_rich_is_declared_as_base_runtime_dependency() -> None:
     assert any(dep.startswith('rich>=') for dep in deps)
 
 
+def test_sqlcipher_driver_is_declared_as_encryption_extra() -> None:
+    data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
+
+    deps = data['project']['optional-dependencies']['sqlcipher']
+    assert any(dep.startswith('sqlcipher3>=') for dep in deps)
+
+
 def test_canonical_source_paths_json_is_included_in_wheel_artifacts() -> None:
     data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
 

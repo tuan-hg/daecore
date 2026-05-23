@@ -53,6 +53,16 @@ def _seed_install(fake_home: Path, project_root: Path) -> None:
         "'use strict';\nfunction appendLedger() {}\n",
         encoding='utf-8',
     )
+    claude_md = fake_home / '.claude' / 'CLAUDE.md'
+    claude_md.write_text(
+        '# User Claude Rules\n\nUser-authored content above.\n\n'
+        '<!-- daecore-setup-template: v1.0.0 sha:abc12345 content_hash:def67890 -->\n'
+        '<!-- daecore-setup:begin section=daecore-memory-layer -->\n'
+        '## Daecore First\nintent table\n'
+        '<!-- daecore-setup:end section=daecore-memory-layer -->\n'
+        '\n## Local Claude Conventions\nUser-authored content below.\n',
+        encoding='utf-8',
+    )
 
     # User-scope Cursor MDC.
     mdc = fake_home / '.cursor' / 'rules' / '00-daecore-memory-layer.mdc'
@@ -305,6 +315,21 @@ def test_uninstall_strips_agents_md_section_preserves_user_prose(fake_home, tmp_
     assert '# Project Rules' in text
     assert 'User-authored content above.' in text
     assert '## Local Conventions' in text
+
+
+def test_uninstall_strips_user_claude_md_section_preserves_user_prose(fake_home, tmp_path):
+    project = tmp_path / 'project'
+    project.mkdir()
+    _seed_install(fake_home, project)
+    items = build_uninstall_plan(project, scope='user')
+    apply_uninstall(items, dry_run=False)
+    claude_md = fake_home / '.claude' / 'CLAUDE.md'
+    text = claude_md.read_text(encoding='utf-8')
+    assert '<!-- daecore-setup:begin' not in text
+    assert '<!-- daecore-setup-template:' not in text
+    assert '# User Claude Rules' in text
+    assert 'User-authored content above.' in text
+    assert '## Local Claude Conventions' in text
 
 
 def test_scope_user_only_skips_project_targets(fake_home, tmp_path):

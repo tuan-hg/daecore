@@ -65,6 +65,7 @@ class OrchestratorTests:
             host=('all',),
             scope=None,
             allow_editable_runtime=True,
+            force_virtualized_fs=True,
         )
         rc = install.run_install(opts)
         out = capsys.readouterr().out
@@ -75,6 +76,48 @@ class OrchestratorTests:
         assert '[OK     ] setup' in out
         assert '[SKIPPED] refresh' in out
         assert '[SKIPPED] doctor' in out
+
+    def test_default_install_setup_wires_claude_on_fresh_project(
+        self, tmp_path, monkeypatch,
+    ):
+        from daecore.setup import install
+
+        fake_home = tmp_path / '_home'
+        fake_home.mkdir()
+        codex_home = fake_home / '.codex'
+        codex_home.mkdir()
+        monkeypatch.setenv('CODEX_HOME', str(codex_home))
+        monkeypatch.setenv('HOME', str(fake_home))
+        monkeypatch.setenv('USERPROFILE', str(fake_home))
+        monkeypatch.setenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', '1')
+        mem_home = fake_home / '.daecore' / 'memory'
+        mem_home.mkdir(parents=True)
+        monkeypatch.setenv('DAECORE_MEMORY_HOME', str(mem_home))
+
+        opts = install.InstallOptions(
+            skip=frozenset({'init', 'warm', 'refresh', 'doctor'}),
+            yes=True,
+            upgrade=False,
+            project_root=tmp_path,
+            config_path=None,
+            host=('all',),
+            scope=None,
+            allow_editable_runtime=True,
+            force_virtualized_fs=True,
+        )
+
+        rc = install.run_install(opts)
+
+        assert rc == 0
+        assert (
+            fake_home / '.claude' / 'hooks' / 'prompt' / 'prompt-lessons-injector.js'
+        ).exists()
+        assert (
+            fake_home / '.claude' / 'hooks' / 'session' / 'session-start-daecore-daemon.js'
+        ).exists()
+        user_claude_md = fake_home / '.claude' / 'CLAUDE.md'
+        assert user_claude_md.exists()
+        assert 'Daecore First' in user_claude_md.read_text(encoding='utf-8')
 
     def test_run_install_returns_1_when_step_fails(self, tmp_path, monkeypatch):
         from daecore.setup import install
@@ -91,6 +134,7 @@ class OrchestratorTests:
             host=('all',),
             scope=None,
             allow_editable_runtime=True,
+            force_virtualized_fs=True,
         )
         rc = install.run_install(opts)
         assert rc == 1
@@ -122,6 +166,7 @@ class OrchestratorTests:
             host=('all',),
             scope=None,
             allow_editable_runtime=True,
+            force_virtualized_fs=True,
         )
 
         # First call — wires the workspace.
@@ -195,6 +240,7 @@ class OrchestratorTests:
             config_path=None,
             host=('all',),
             scope=None,
+            force_virtualized_fs=True,
         )
 
         rc = install.run_install(opts)

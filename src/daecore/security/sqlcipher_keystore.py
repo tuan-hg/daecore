@@ -1,6 +1,6 @@
 """At-rest encryption keystore for the daecore daemon.
 
-Provides the platform abstraction over key storage for the deferred SQLCipher
+Provides the platform abstraction over key storage for the SQLCipher
 integration.
 
 Backend selection precedence:
@@ -28,8 +28,9 @@ Operators do not provide or hold a direct key.  Per canon § 1 Principle 7b
 no passphrase prompt is used, and the keystore returns bytes through a sealed
 handle the daemon discards on shutdown.
 
-Encryption-at-rest itself is off by default until SQLCipher compatibility
-against sqlite-vec, libsqlcipher, and WAL mode is proven at scale.
+Encryption-at-rest itself is off by default. The SQLCipher driver stack is
+compatible locally with sqlite-vec and WAL mode; storage-side integration
+still has to explicitly opt in and fail closed when enabled.
 ``encryption_enabled()`` reads
 ``DAECORE_ENCRYPT_AT_REST`` and the ``[security].encrypt_at_rest``
 config flag; the default for both is ``False``.
@@ -91,8 +92,8 @@ def encryption_enabled(*, config: Any | None = None) -> bool:
     Precedence:
       1. ``DAECORE_ENCRYPT_AT_REST`` env (``'1'``/``'true'``/``'yes'``/``'on'`` enables).
       2. ``[security].encrypt_at_rest`` from the loaded config.
-      3. Default ``False`` — the compat-spike gate stays closed until
-         the operator opts in explicitly.
+      3. Default ``False`` — encrypted storage stays opt-in until the
+         storage-side integration ships.
 
     The bool flip is what triggers the deferred storage-side
     integration; until either source returns ``True`` the daemon

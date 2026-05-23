@@ -9,13 +9,15 @@ layer — not a passive search server.
 Without `daecore setup`, the MCP `instructions=` block delivers framing at
 session handshake; that framing fades from the agent's working context
 after ~10-20 turns. `daecore setup` installs per-turn reinforcement
-(SessionStart banner, UserPromptSubmit hint, Stop-time write nudge,
-PreToolUse subagent reminder) plus a cross-host `AGENTS.md` primer.
+(SessionStart banner, SessionStart daemon auto-spawn, daemon-backed
+UserPromptSubmit reflex injection with local telemetry and dedup, Stop-time
+write nudge, PreToolUse subagent reminder) plus a cross-host `AGENTS.md`
+primer.
 
 ## Quick start
 
 ```bash
-# Pick hosts interactively (auto-detects .claude/, .cursor/, etc.)
+# Pick hosts interactively (Claude/AGENTS can be created on fresh projects)
 daecore setup
 
 # Non-interactive: install all detected hosts, no confirmation prompt
@@ -49,10 +51,14 @@ agent discipline — install once per machine) and **project-scope**
 |---|---|---|---|
 | Cross-host primer | `AGENTS.md` (project root) | project | section-marker merge |
 | Claude Code | `~/.claude/hooks/session/session-daecore-first-banner.js` | **user** | wholly owned |
-| Claude Code | `~/.claude/hooks/prompt/prompt-daecore-intent-hint.js` | **user** | wholly owned |
+| Claude Code | `~/.claude/hooks/session/session-start-daecore-daemon.js` | **user** | wholly owned |
+| Claude Code | `~/.claude/hooks/prompt/prompt-lessons-injector.js` | **user** | wholly owned |
+| Claude Code | `~/.claude/hooks/prompt/prompt-daecore-intent-hint.js` | **user** | wholly owned legacy compatibility |
 | Claude Code | `~/.claude/hooks/stop/stop-daecore-write-nudge.js` | **user** | wholly owned |
 | Claude Code | `~/.claude/hooks/pre/pre-daecore-subagent-reminder.js` | **user** | wholly owned |
+| Claude Code | `~/.claude/hooks/lib/daecore-*.js` | **user** | wholly owned shared helpers |
 | Claude Code | `~/.claude/settings.json` | **user** | sentinel-aware JSON patch |
+| Claude Code | `~/.claude/CLAUDE.md` | **user** | section-marker merge |
 | Claude Code | `.claude/hooks/lib/daecore-risk-domains.json` | project | derived from `daecore.toml` |
 | Codex CLI | `~/.codex/config.toml` | user | sentinel-aware TOML block |
 | Cursor | `~/.cursor/rules/00-daecore-memory-layer.mdc` | **user** | whole-file (frontmatter-owned) |
@@ -66,6 +72,10 @@ agent discipline — install once per machine) and **project-scope**
   reminder) is identical across every workspace. Installing once per
   machine means a fresh `git clone` immediately has Daecore framing
   without re-running setup.
+- **User-scope** for `~/.claude/CLAUDE.md`: Claude Code instruction
+  primers are also universal Daecore framing, so `daecore install`
+  creates/merges the Daecore section even when the project has no
+  `.claude/` directory yet.
 - **Project-scope** for AGENTS.md and copilot-instructions.md: these
   files are committed by convention so teammates inherit them via the
   repo.
@@ -99,9 +109,10 @@ template rename across versions doesn't duplicate entries.
 
 ```toml
 [setup.risk_domains]
-# Keyword lists that trigger the Claude UserPromptSubmit hint. Add domains
-# your repo cares about so the per-prompt reinforcement fires on relevant
-# work, not random words.
+# Keyword lists that trigger Claude UserPromptSubmit Reflex injection or,
+# when Reflex is disabled/unavailable, the compact hint fallback. Add domains
+# your repo cares about so per-prompt reinforcement fires on relevant work,
+# not random words.
 money_movement = ["webhook", "ledger", "payout", "refund", "settlement"]
 auth_session   = ["auth", "session", "jwt", "cookie", "csrf"]
 data_schema    = ["migration", "schema", "rls", "trigger", "partition"]
@@ -114,6 +125,13 @@ fire_on_actionable = true
 port = 7424                   # changes propagate to Codex config.toml
 bind_host = "127.0.0.1"       # do not expose remotely without auth
 ```
+
+Prompt-time Claude behavior has two independent environment opt-outs:
+
+- `DAECORE_REFLEX=0` disables daemon-backed context injection and keeps the
+  compact hint fallback.
+- `DAECORE_OUTBOX=0` disables failed-write outbox recovery. Leave this on
+  unless diagnosing the outbox path; it is separate from prompt verbosity.
 
 `daecore setup --refresh-config` re-derives the Claude hook's JSON cache
 from this file. The single source of truth is `daecore.toml`; the JSON is
@@ -165,7 +183,7 @@ plus a template-version line:
 ```
 
 To remove Daecore from a host: delete content between `begin` / `end`
-markers (or whole files for hosks that Daecore owns wholesale). The
+markers (or whole files for hooks that Daecore owns wholesale). The
 marker comments themselves are inert.
 
 ## Adoption instrumentation
@@ -175,7 +193,7 @@ Per-session adoption is recorded automatically at
 
 ```json
 {"session_id": "...", "ts": "2026-05-12T...", "total_tool_calls": 47,
- "edits": 12, "recall_calls": 8, "daecore_remember_calls": 3,
+ "edits": 12, "recall_calls": 8, "remember_calls": 3,
  "prepare_context_calls": 1}
 ```
 
@@ -184,6 +202,13 @@ adoption rate at the top of every session — empirical pressure beats
 abstract exhortation. The Stop hook emits a `[DAECORE FINDING]` line at
 session end when a substantive session (>=12 tool calls or >=3 edits)
 called `remember` zero times.
+
+Prompt Reflex writes a separate local-only trace at
+`~/.claude/hooks/data/daecore-reflex-trace.jsonl` (or the project-scope
+equivalent when installed with `--scope project`). It records prompt
+hashes, fire/suppression outcomes, chunk ids, byte counts, and elapsed
+time so operators can diagnose hook behavior without sending data to a
+hosted service.
 
 **Known limitation — deferred MCP tools.** Claude Code currently defers
 MCP tools beyond a certain count, so `mcp__daecore__remember` and
@@ -210,9 +235,10 @@ Manual removal is also safe when you preserve sibling user entries:
 | Artefact | Removal |
 |---|---|
 | AGENTS.md / copilot-instructions.md section | Delete content between begin/end markers (or remove the markers + content together). |
-| `.claude/hooks/**/*.js` | Delete the four hook files Daecore created. |
+| `.claude/hooks/**/*.js` | Delete Daecore-owned hook files under `session/`, `prompt/`, `stop/`, `pre/`, and `lib/`. |
 | `.claude/hooks/lib/daecore-risk-domains.json` | Delete the file. |
 | `.claude/settings.json` Daecore entries | Delete every object with a `_daecore_owned: claude.*` key. |
+| `~/.claude/CLAUDE.md` section | Delete the Daecore section between begin/end markers; keep surrounding user instructions. |
 | `~/.codex/config.toml` `[mcp_servers.daecore*]` | Delete every block preceded by `# _daecore_owned: codex.*`. |
 | `.cursor/rules/00-daecore-memory-layer.mdc` | Delete the whole file. |
 | `~/.cursor/mcp.json` / `.cursor/mcp.json` Daecore entry | Delete only the `mcpServers.daecore` object carrying `_daecore_owned: cursor.mcp.daecore@1`. |

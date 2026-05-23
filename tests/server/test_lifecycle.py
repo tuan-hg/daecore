@@ -248,6 +248,8 @@ def test_invalid_scope_raises(fake_daecore_home, tmp_path):
 
 HOOK_TEMPLATES = ROOT / 'src' / 'daecore' / 'setup' / 'templates' / 'claude-code' / 'hooks'
 SESSION_HOOK = HOOK_TEMPLATES / 'session' / 'session-daecore-first-banner.js'
+PROMPT_REFLEX_HOOK = HOOK_TEMPLATES / 'prompt' / 'prompt-lessons-injector.js'
+DAEMON_AUTOSTART_HOOK = HOOK_TEMPLATES / 'session' / 'session-start-daecore-daemon.js'
 
 
 def _resolve_node() -> str | None:
@@ -310,3 +312,212 @@ def test_session_hook_exits_silently_when_project_sentinel_present(
     )
     assert proc.returncode == 0
     assert proc.stderr == ''
+
+
+@pytest.mark.skipif(_resolve_node() is None, reason='node not on PATH')
+def test_session_hook_daecore_banner_env_suppresses_output(
+    fake_daecore_home, tmp_path,
+):
+    """DAECORE_BANNER=0 is the public banner opt-out for SessionStart."""
+    project = tmp_path / 'project'
+    project.mkdir()
+
+    env = os.environ.copy()
+    env['DAECORE_HOME'] = str(fake_daecore_home)
+    env['CLAUDE_PROJECT_DIR'] = str(project)
+    env['DAECORE_BANNER'] = '0'
+    env.pop('DAECORE_DISABLE', None)
+    env.pop('DAECORE_FIRST_BANNER', None)
+
+    proc = subprocess.run(
+        [_resolve_node(), str(SESSION_HOOK)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert proc.returncode == 0
+    assert proc.stderr == ''
+    assert proc.stdout == ''
+
+
+@pytest.mark.skipif(_resolve_node() is None, reason='node not on PATH')
+def test_daecore_client_render_chunks_suppresses_zero_hit_banner():
+    """Zero filtered chunks must not render a noisy reflex banner."""
+    client_hook = HOOK_TEMPLATES / 'lib' / 'daecore-client.js'
+    script = (
+        "const assert = require('node:assert/strict');"
+        f"const client = require({json.dumps(str(client_hook))});"
+        "assert.equal(client.renderChunks('test query', [], 12), '');"
+        "const text = client.renderChunks('test query', "
+        "[{chunk_id:'c1', source:'rules', source_path:'rules.md', "
+        "text:'rule body', score:0.5}], 12);"
+        "assert.match(text, /1 hits/);"
+        "assert.doesNotMatch(text, /0 hits/);"
+    )
+    proc = subprocess.run(
+        [_resolve_node(), '-e', script],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.skipif(_resolve_node() is None, reason='node not on PATH')
+def test_prompt_reflex_env_knobs_are_independent():
+    """DAECORE_REFLEX and DAECORE_OUTBOX control different hook behaviors."""
+    script = (
+        "const assert = require('node:assert/strict');"
+        f"const hook = require({json.dumps(str(PROMPT_REFLEX_HOOK))});"
+        "process.env.DAECORE_REFLEX = '0';"
+        "process.env.DAECORE_OUTBOX = '1';"
+        "assert.equal(hook.isReflexEnabled(), false);"
+        "assert.equal(hook.isOutboxEnabled(), true);"
+        "process.env.DAECORE_REFLEX = '1';"
+        "process.env.DAECORE_OUTBOX = '0';"
+        "assert.equal(hook.isReflexEnabled(), true);"
+        "assert.equal(hook.isOutboxEnabled(), false);"
+    )
+    proc = subprocess.run(
+        [_resolve_node(), '-e', script],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.skipif(_resolve_node() is None, reason='node not on PATH')
+def test_prompt_reflex_suppresses_single_domain_research_prompt(tmp_path):
+    """Research-only prompts with one broad risk-domain should stay quiet."""
+    script = (
+        "const assert = require('node:assert/strict');"
+        "const fs = require('node:fs');"
+        "const path = require('node:path');"
+        f"const hook = require({json.dumps(str(PROMPT_REFLEX_HOOK))});"
+        f"process.env.DAECORE_HOME = {json.dumps(str(tmp_path / 'home'))};"
+        f"process.env.DAECORE_HOOK_DATA_DIR = {json.dumps(str(tmp_path / 'hook-data'))};"
+        "process.env.DAECORE_REFLEX = '0';"
+        "process.env.DAECORE_OUTBOX = '0';"
+        "async function main() {"
+        "  const prompt = 'Explain schema migration strategies at a high level.';"
+        "  assert.equal(hook.classifyIntent(prompt), 'research');"
+        "  assert.equal(hook.hasBroadDomainCorroboration(hook.detectRiskDomains(prompt)), false);"
+        "  const text = await hook.run({ prompt, session_id: 's1' });"
+        "  assert.equal(text, '');"
+        "  const trace = path.join(process.env.DAECORE_HOOK_DATA_DIR, 'daecore-reflex-trace.jsonl');"
+        "  const entries = fs.readFileSync(trace, 'utf8').trim().split('\\n').map(JSON.parse);"
+        "  assert.equal(entries.length, 1);"
+        "  assert.equal(entries[0].outcome, 'suppressed_uncorroborated_research');"
+        "}"
+        "main().catch((err) => { console.error(err.stack || err); process.exit(1); });"
+    )
+    proc = subprocess.run(
+        [_resolve_node(), '-e', script],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.skipif(_resolve_node() is None, reason='node not on PATH')
+def test_prompt_reflex_keeps_actionable_and_corroborated_planning_prompts(tmp_path):
+    """Noise gate must not suppress actionable or multi-domain planning prompts."""
+    script = (
+        "const assert = require('node:assert/strict');"
+        f"const hook = require({json.dumps(str(PROMPT_REFLEX_HOOK))});"
+        f"process.env.DAECORE_HOME = {json.dumps(str(tmp_path / 'home'))};"
+        f"process.env.DAECORE_HOOK_DATA_DIR = {json.dumps(str(tmp_path / 'hook-data'))};"
+        "process.env.DAECORE_REFLEX = '0';"
+        "process.env.DAECORE_OUTBOX = '0';"
+        "async function main() {"
+        "  const actionable = await hook.run({"
+        "    prompt: 'Fix the auth session guard regression.',"
+        "    session_id: 's2',"
+        "  });"
+        "  assert.match(actionable, /^\\[DAECORE HINT\\]/);"
+        "  assert.match(actionable, /recall_lessons/);"
+        "  const planningPrompt = 'Let us plan auth session and payment webhook cleanup.';"
+        "  assert.equal(hook.classifyIntent(planningPrompt), 'planning');"
+        "  assert.equal(hook.hasBroadDomainCorroboration(hook.detectRiskDomains(planningPrompt)), true);"
+        "  const planning = await hook.run({ prompt: planningPrompt, session_id: 's3' });"
+        "  assert.match(planning, /^\\[DAECORE HINT\\]/);"
+        "}"
+        "main().catch((err) => { console.error(err.stack || err); process.exit(1); });"
+    )
+    proc = subprocess.run(
+        [_resolve_node(), '-e', script],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.skipif(_resolve_node() is None, reason='node not on PATH')
+def test_prompt_reflex_transport_failure_preserves_actionable_hint():
+    """Daemon failures should degrade to the useful recall hint."""
+    script = (
+        "const assert = require('node:assert/strict');"
+        f"const hook = require({json.dumps(str(PROMPT_REFLEX_HOOK))});"
+        "  const text = hook.buildReflexFallback({"
+        "    intent: 'actionable',"
+        "    list: 'webhook',"
+        "    reflexResult: { ok: false, reason: 'daemon_down' },"
+        "  });"
+        "  assert.match(text, /^\\[DAECORE HINT\\]/);"
+        "  assert.match(text, /recall_lessons/);"
+        "  assert.doesNotMatch(text, /unavailable \\(daemon_down\\)/);"
+    )
+    proc = subprocess.run(
+        [_resolve_node(), '-e', script],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.skipif(_resolve_node() is None, reason='node not on PATH')
+def test_prompt_reflex_template_has_no_sample_project_dependencies():
+    """The shipped rich injector must be generic Daecore template code."""
+    script = (
+        "const assert = require('node:assert/strict');"
+        "const fs = require('node:fs');"
+        f"const hook = require({json.dumps(str(PROMPT_REFLEX_HOOK))});"
+        f"const text = fs.readFileSync({json.dumps(str(PROMPT_REFLEX_HOOK))}, 'utf8');"
+        "assert.equal(typeof hook.classifyIntent, 'function');"
+        "assert.equal(typeof hook.detectRiskDomains, 'function');"
+        "assert.doesNotMatch(text, /companion-paths|profile-gate|docs\\/agents|\\.agent\\/recipes/);"
+    )
+    proc = subprocess.run(
+        [_resolve_node(), '-e', script],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.skipif(_resolve_node() is None, reason='node not on PATH')
+def test_session_daemon_autostart_template_uses_rendered_runtime():
+    """Auto-spawn uses the installed Daecore runtime/config, not project heuristics."""
+    script = (
+        "const assert = require('node:assert/strict');"
+        "const fs = require('node:fs');"
+        f"const hook = require({json.dumps(str(DAEMON_AUTOSTART_HOOK))});"
+        f"const text = fs.readFileSync({json.dumps(str(DAEMON_AUTOSTART_HOOK))}, 'utf8');"
+        "const env = hook.daemonEnv('C:/work/project');"
+        "assert.equal(env.DAECORE_DAEMON_PORT, '7424');"
+        "assert.match(env.DAECORE_CONFIG, /daecore\\.toml$/);"
+        "assert.doesNotMatch(text, /tools[\\\\/]daecore|bge-base-lora|companion|sample-project/);"
+    )
+    proc = subprocess.run(
+        [_resolve_node(), '-e', script],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert proc.returncode == 0, proc.stderr

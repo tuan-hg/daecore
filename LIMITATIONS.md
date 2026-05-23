@@ -6,7 +6,8 @@ Daecore is a local-first retrieval and memory workbench for coding agents. It is
 
 - **Single-user local UI.** `daecore ui` is designed for `127.0.0.1` / `localhost`. Binding to any other host now requires `--allow-remote`; no authentication or CSRF layer is provided.
 - **Local query persistence is intentional.** Recalls and `prepare_*` calls are logged to `~/.daecore/queries.jsonl` by default so Console can render recent activity and coverage. Disable with `DAECORE_QUERY_LOG=0` or override with `DAECORE_QUERY_LOG_PATH`.
-- **No telemetry.** Daecore does not phone home or send usage data to a hosted service.
+- **No hosted telemetry.** Daecore does not phone home or send usage data to a hosted service. Local query logs, adoption ledgers, and Claude Reflex traces are workstation-local files for operator diagnostics.
+- **At-rest SQLCipher encryption is not enabled yet.** The Phase Closure spike script (`scripts/sqlcipher_spike.py`) now passes locally after installing `sqlcipher3==0.6.2`, proving the `sqlite-vec + WAL + SQLCipher` stack is compatible on the active runtime. The remaining limitation is implementation scope: encrypted stores, keychain enforcement, and page-checksum breach handling still need to be wired before Daecore can claim encrypted storage.
 - **Local files are the trust boundary.** If a user points Daecore at sensitive docs, those chunks are indexed locally and can be displayed by local CLI, MCP, and Console surfaces.
 
 ## Retrieval and evaluation

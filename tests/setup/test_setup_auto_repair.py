@@ -1,4 +1,4 @@
-"""Tests for ``daecore.setup.self_heal`` — orphan-scrub primitives.
+"""Tests for Daecore setup auto-repair orphan-scrub primitives.
 
 Both scrubs operate on a project root plus a list of just-deleted file
 paths. The tests fabricate ``.claude/`` fixtures inside a temp dir and
@@ -17,7 +17,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.setup.self_heal import (  # noqa: E402
+from daecore.setup.auto_repair import (  # noqa: E402
     scrub_dispatcher_orphan_entries,
     scrub_settings_json_orphan_blocks,
 )
@@ -109,21 +109,80 @@ class ScrubSettingsJsonOrphanBlocksTests(unittest.TestCase):
             removed = [root / "any.js"]
             self.assertEqual(scrub_settings_json_orphan_blocks(root, removed), 0)
 
-    def test_skips_blocks_without_daecore_owned_marker(self):
+    def test_removes_legacy_block_without_daecore_owned_marker(self):
         with TemporaryDirectory() as td:
             root = Path(td)
             _write_settings(root, {
                 "hooks": {
-                    "Stop": [
+                    "UserPromptSubmit": [
                         {
-                            "hooks": [{"command": "node hooks/stop/stop-orphan.js"}],
+                            "hooks": [
+                                {
+                                    "command": (
+                                        "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/"
+                                        "prompt/prompt-lessons-injector.js\""
+                                    ),
+                                },
+                            ],
+                        },
+                        {
+                            "hooks": [
+                                {
+                                    "command": (
+                                        "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/"
+                                        "prompt/companion-preflight.js\""
+                                    ),
+                                },
+                            ],
                         },
                     ],
                 },
             })
-            removed = [root / ".claude" / "hooks" / "stop" / "stop-orphan.js"]
+            removed = [
+                root / ".claude" / "hooks" / "prompt" / "prompt-lessons-injector.js",
+            ]
+            count = scrub_settings_json_orphan_blocks(root, removed)
+            self.assertEqual(count, 1)
+            after = json.loads((root / ".claude" / "settings.json").read_text())
+            commands = [
+                hook["command"]
+                for entry in after["hooks"]["UserPromptSubmit"]
+                for hook in entry["hooks"]
+            ]
+            self.assertEqual(commands, [
+                'node "${CLAUDE_PROJECT_DIR}/.claude/hooks/prompt/companion-preflight.js"',
+            ])
+
+    def test_keeps_unowned_command_with_same_basename_outside_project_hooks(self):
+        with TemporaryDirectory() as td:
+            root = Path(td)
+            _write_settings(root, {
+                "hooks": {
+                    "UserPromptSubmit": [
+                        {
+                            "hooks": [
+                                {
+                                    "command": (
+                                        'node "C:/custom/hooks/prompt-lessons-injector.js"'
+                                    ),
+                                },
+                            ],
+                        },
+                    ],
+                },
+            })
+            removed = [
+                root / ".claude" / "hooks" / "prompt" / "prompt-lessons-injector.js",
+            ]
             count = scrub_settings_json_orphan_blocks(root, removed)
             self.assertEqual(count, 0)
+            after = json.loads((root / ".claude" / "settings.json").read_text())
+            commands = [
+                hook["command"]
+                for entry in after["hooks"]["UserPromptSubmit"]
+                for hook in entry["hooks"]
+            ]
+            self.assertEqual(commands, ['node "C:/custom/hooks/prompt-lessons-injector.js"'])
 
 
 class ScrubDispatcherOrphanEntriesTests(unittest.TestCase):
@@ -137,7 +196,7 @@ class ScrubDispatcherOrphanEntriesTests(unittest.TestCase):
                 "];\n"
             )
             _write_dispatcher(root, "stop-chain.js", body)
-            removed = [root / "stop-orphan.js"]
+            removed = [root / ".claude" / "hooks" / "stop" / "stop-orphan.js"]
             count = scrub_dispatcher_orphan_entries(root, removed)
             self.assertEqual(count, 1)
             after = (root / ".claude" / "hooks" / "chains" / "stop-chain.js").read_text()
@@ -162,7 +221,7 @@ class ScrubDispatcherOrphanEntriesTests(unittest.TestCase):
                 "];\n"
             )
             _write_dispatcher(root, "stop-chain.js", body)
-            removed = [root / "stop-orphan.js"]
+            removed = [root / ".claude" / "hooks" / "stop" / "stop-orphan.js"]
             first = scrub_dispatcher_orphan_entries(root, removed)
             second = scrub_dispatcher_orphan_entries(root, removed)
             self.assertEqual(first, 1)

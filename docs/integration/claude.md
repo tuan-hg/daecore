@@ -1,7 +1,8 @@
 # Claude Code integration
 
 `daecore setup --host claude` writes per-turn reinforcement into Claude's
-hook surface plus a sentinel-aware patch into `.claude/settings.json`.
+hook surface plus sentinel-aware patches into `~/.claude/settings.json`
+and `~/.claude/CLAUDE.md`.
 The default install is user-scoped so one setup reaches every Claude
 Code workspace on the machine.
 
@@ -17,13 +18,18 @@ because it's re-generated per workspace from each project's
 ~/.claude/                                   # user-scope
 ├── hooks/
 │   ├── session/session-daecore-first-banner.js   # SessionStart — banner + intent table
-│   ├── prompt/prompt-daecore-intent-hint.js      # UserPromptSubmit — risk-domain nudges
+│   ├── session/session-start-daecore-daemon.js   # SessionStart — daemon auto-spawn
+│   ├── prompt/prompt-lessons-injector.js         # UserPromptSubmit — daemon-backed Reflex injection
+│   ├── prompt/prompt-daecore-intent-hint.js      # legacy compatibility hint script
 │   ├── stop/stop-daecore-write-nudge.js          # Stop — write nudge after busy sessions
 │   ├── pre/pre-daecore-subagent-reminder.js      # PreToolUse:Agent — subagent reminder
 │   └── lib/                                    # shared HTTP/outbox helpers
 │       ├── daecore-client.js
-│       └── daecore-write-outbox.js
-└── settings.json                            # 4 hook entries via sentinel patch
+│       ├── daecore-write-outbox.js
+│       ├── daecore-dedup.js
+│       └── daecore-telemetry.js
+├── settings.json                            # 5 hook entries via sentinel patch
+└── CLAUDE.md                                # Daecore instruction primer section
 
 <project>/.claude/                           # project-scope
 └── hooks/lib/daecore-risk-domains.json        # derived from daecore.toml
@@ -44,12 +50,21 @@ MCP wiring are config-only; this env doesn't affect them.)
 | Hook | Trigger | Behavior |
 |---|---|---|
 | `session-daecore-first-banner` | SessionStart | One-time banner with intent → tool table; teaches the agent what `recall_*` / `prepare_agent_context` / `remember` are. |
-| `prompt-daecore-intent-hint` | UserPromptSubmit | When the user's prompt matches a `[setup.risk_domains]` keyword, injects a one-line hint suggesting the right recall tool. If a richer project-local Reflex injector is installed beside it, this lightweight hook stays silent unless `DAECORE_INTENT_HINT_FORCE=1`. |
+| `session-start-daecore-daemon` | SessionStart | Starts the local HTTP daemon when no matching daemon pidfile is alive, using the rendered Python runtime, the active workspace's `daecore.toml`, bind host, and port. Set `DAECORE_CONFIG` to override the config path, or `DAECORE_DAEMON_AUTOSTART=0` to disable only this auto-spawn path. |
+| `prompt-lessons-injector` | UserPromptSubmit | Classifies the prompt by intent and `[setup.risk_domains]`, calls `prepare_agent_context` through the local daemon, filters recent/deduped chunks, and injects Daecore context inline. Research-only prompts require at least two risk-domain matches before firing; actionable and planning prompts still fire. If the daemon is unavailable or `DAECORE_REFLEX=0`, it falls back to the compact `[DAECORE HINT]` directive. |
+| `prompt-daecore-intent-hint` | UserPromptSubmit | Legacy compatibility script for older settings entries. Fresh setup points UserPromptSubmit at `prompt-lessons-injector`; this script stays silent when the richer hook is installed unless `DAECORE_INTENT_HINT_FORCE=1`. |
 | `stop-daecore-write-nudge` | Stop | If the session had ≥12 tool calls or ≥3 edits AND zero `remember` calls, prints a stderr nudge. It also scans the transcript for explicit `remember` tool calls that failed with `Session terminated`, queues their exact inputs in a local outbox, and flushes them through the HTTP daemon when available with `daecore-write-recovery` attribution. |
 | `pre-daecore-subagent-reminder` | PreToolUse (Agent matcher) | Reminds dispatched subagents to use Daecore. Skips `Explore` / `Plan` subagents to avoid noise. |
 
 All hooks honor `DAECORE_DISABLE=1` to globally suppress; individual
 hooks honor their own opt-out env vars listed in the hook source.
+Prompt-time behavior has two separate knobs: `DAECORE_REFLEX=0`
+disables daemon-backed context injection while keeping the compact hint
+fallback, and `DAECORE_OUTBOX=0` disables failed-write outbox recovery.
+Prompt Reflex also writes a local-only trace at
+`~/.claude/hooks/data/daecore-reflex-trace.jsonl` so operators can
+inspect fire/suppression behavior. Set `DAECORE_HOOK_DATA_DIR` to
+relocate this trace and the per-session dedup cache.
 
 ## settings.json patches
 
@@ -71,7 +86,12 @@ The hook reads the JSON synchronously (~0.5ms) per prompt.
 
 - **Banner doesn't fire on session start** — Claude Code caches hook
   manifests; restart the session after first install.
-- **Hint never fires on prompts** — check that `daecore-risk-domains.json`
-  exists and lists at least one keyword matching your prompt text.
+- **Reflex or hint never fires on prompts** — check that
+  `daecore-risk-domains.json` exists and lists at least one keyword
+  matching your prompt text. If `DAECORE_REFLEX=0`, the hook should still
+  emit the compact `[DAECORE HINT]` fallback.
+- **Reflex falls back to hints** — the daemon is unavailable, timed out,
+  or returned an unparsable response. The SessionStart daemon hook should
+  auto-spawn the daemon unless `DAECORE_DAEMON_AUTOSTART=0` is set.
 - **Stop nudge is too noisy** — set `DAECORE_NUDGE_MIN_TOOLS=20` (or
   higher) in your project env to raise the threshold.

@@ -151,20 +151,20 @@ def _detect_agents_md(root: Path) -> HostSignal:
 
 
 def _detect_claude(root: Path) -> HostSignal:
-    """Claude Code is in scope when a `.claude/` directory exists at the project root."""
+    """Claude Code user-scope setup is installable even in fresh projects."""
     claude_dir = root / '.claude'
     if claude_dir.is_dir():
         return HostSignal(
             host='claude',
             detected=True,
             project_paths=(claude_dir,),
-            notes=('Detected `.claude/` — 4 hooks + settings merge.',),
+            notes=('Detected `.claude/` — rich hooks, settings, and user instructions.',),
         )
     return HostSignal(
         host='claude',
-        detected=False,
+        detected=True,
         project_paths=(claude_dir,),
-        notes=('No `.claude/` directory at project root.',),
+        notes=('No `.claude/` directory at project root; will create user-scope Claude hooks/settings/instructions.',),
     )
 
 
@@ -244,13 +244,19 @@ def detect_project_scope_artefacts(project_root: Path) -> list[Path]:
 
     Under the user-scope default, project-scope copies sit alongside the
     new user-scope install — hosts read both and fire hooks twice per
-    turn. `daecore setup --migrate` removes the project-scope copies.
+    turn. The hidden legacy auto-repair path removes the project-scope copies.
     """
     candidates = [
         project_root / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js',
+        project_root / '.claude' / 'hooks' / 'session' / 'session-start-daecore-daemon.js',
+        project_root / '.claude' / 'hooks' / 'prompt' / 'prompt-lessons-injector.js',
         project_root / '.claude' / 'hooks' / 'prompt' / 'prompt-daecore-intent-hint.js',
         project_root / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js',
         project_root / '.claude' / 'hooks' / 'pre' / 'pre-daecore-subagent-reminder.js',
+        project_root / '.claude' / 'hooks' / 'lib' / 'daecore-client.js',
+        project_root / '.claude' / 'hooks' / 'lib' / 'daecore-write-outbox.js',
+        project_root / '.claude' / 'hooks' / 'lib' / 'daecore-dedup.js',
+        project_root / '.claude' / 'hooks' / 'lib' / 'daecore-telemetry.js',
         project_root / '.cursor' / 'rules' / '00-daecore-memory-layer.mdc',
     ]
     return [p for p in candidates if p.exists()]

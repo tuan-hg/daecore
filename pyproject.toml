@@ -118,6 +118,11 @@ training = [
 eval = [
     "scipy>=1.11",
 ]
+# SQLCipher driver for encrypted storage work. Kept as an extra until
+# encrypted storage is implemented and enabled by default.
+sqlcipher = [
+    "sqlcipher3>=0.6.2",
+]
 # File-watcher dep for `[live_reindex]`. Watchdog uses native FS events
 # (inotify / ReadDirectoryChangesW / FSEvents) so idle CPU is ~0; idle
 # polling at 500ms over a multi-source globbed corpus would burn cycles.

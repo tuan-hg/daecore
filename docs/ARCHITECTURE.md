@@ -99,7 +99,7 @@ Always present:
 - `daecore forget --scope SCOPE | --before DATE | --all` / `daecore recover --from SNAPSHOT` — operator-only recoverable deletion path for generated memory. Forget records the selected memory ids, requires exact typed confirmation, waits 24 hours before execution, writes `forget_*` audit events to `~/.daecore/archon.jsonl`, journals `executing` with the recovery snapshot before deleting records and related graph edges, and resumes interrupted executions idempotently from that journal. `daecore forget --status` lists pending/in-flight operations; `--cancel ID` aborts during the delay window before execution begins. The pre-Archon CLI ships the durable operation log and due-execution primitive, while OS keychain re-auth, SQLCipher snapshot encryption, doctor surfacing, and autonomous Archon execution remain future work.
 - `prepare_context(file_path, max_results)` — load any markdown file, query every source with extracted terms, return top-K per source.
 - `prepare_brief(query, max_per_source)` — corpus-only cross-source sweep. Runs `query` against every `[[sources]]` entry in parallel; returns chunks grouped by source label. No memory channel and no cross-source rerank — the source label is the semantic dimension.
-- `prepare_agent_context(query, max_corpus, max_memory, source_profile?)` — composed context packet. Default budget **10 canonical corpus + 10 generated memory = 20 chunks total**. Corpus side pools all `[[sources]]` and picks top-`max_corpus` by composite score (no per-source quota). Memory side returns up to `max_memory` lifecycle-gated items. Authority precedence (canonical > memory) is enforced at composition / render time, not at the per-source recall layer. Legacy `max_per_source` parameter is accepted as a deprecated alias and maps to `max_corpus = max_per_source × len(sources)` to preserve pre-2026-05-08 behavior. Automatic injectors may pass `source_profile="reflex_actionable"` to search lessons/errors only, or `source_profile="reflex_planning"` to prefer decisions/rules/docs plus a small trap budget; handoffs are intentionally excluded from both profiles unless the caller asks for handoff-specific recall directly.
+- `prepare_agent_context(query, max_corpus, max_memory, source_profile?)` — composed context packet. Default budget **10 canonical corpus + 10 generated memory = 20 chunks total**. Corpus side pools all `[[sources]]` and picks top-`max_corpus` by composite score (no per-source quota). Memory side returns up to `max_memory` lifecycle-gated items. Authority precedence (canonical > memory) is enforced at composition / render time, not at the per-source recall layer. Legacy `max_per_source` parameter is accepted as a deprecated alias and maps to `max_corpus = max_per_source × len(sources)` to preserve pre-2026-05-08 behavior. Automatic injectors may pass `source_profile="reflex_actionable"` to search lessons/errors only, or `source_profile="reflex_planning"` to prefer decisions/rules/docs plus a small trap budget for planning and corroborated research prompts; handoffs are intentionally excluded from both profiles unless the caller asks for handoff-specific recall directly.
 - `flag_conflict(memory_record_id, canonical_chunk_id, note)` / `resolve_conflict(memory_record_id, resolution, note)` — conflict sidecars for generated-memory versus canonical-corpus disagreement. They feed confidence/lifecycle signals rather than deleting records directly.
 - `refresh_archive()` — rebuild the index in-process (cache-hot)
 - `health()` — diagnostic: chunk_count, embedder, schema_version, fusion mode, per-source breakdown
@@ -161,11 +161,12 @@ normal full rebuild.
 | `daecore search QUERY` | Ad-hoc retrieval against the index |
 | `daecore stats` | Index health snapshot |
 | `daecore doctor` | Health checks for Python, deps, config, filesystem placement, models, GPU runtime, schema, sample query, MCP wiring, and memory-store state |
-| `daecore bootstrap-golden-set --target N` | Advanced eval helper; interactively build an `eval/golden_set.jsonl` from indexed chunks |
+| `daecore bootstrap-golden-set --target N` | Advanced eval helper; hidden from default `--help` but callable by name |
+| `daecore maintain --json` | Dev-only memory maintenance report; hidden from default `--help` but callable by name |
 | `daecore train` | Archived developer entry point; hidden from default `--help`; exits with guidance |
 
 Set `DAECORE_SHOW_DEV=1` to include hidden developer/diagnostic verbs in
-top-level help.
+top-level help and hidden eval/curation verbs in `daecore memory --help`.
 
 ## Performance envelope
 

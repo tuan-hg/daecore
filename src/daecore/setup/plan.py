@@ -8,7 +8,7 @@ to disk.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from daecore.sentinel.hashing import compute_content_hash as hash_content
@@ -274,6 +274,10 @@ def _plan_claude(
     hook_files = [
         ('hooks/session/session-daecore-first-banner.js',
          'hooks/session/session-daecore-first-banner.js'),
+        ('hooks/session/session-start-daecore-daemon.js',
+         'hooks/session/session-start-daecore-daemon.js'),
+        ('hooks/prompt/prompt-lessons-injector.js',
+         'hooks/prompt/prompt-lessons-injector.js'),
         ('hooks/prompt/prompt-daecore-intent-hint.js',
          'hooks/prompt/prompt-daecore-intent-hint.js'),
         ('hooks/stop/stop-daecore-write-nudge.js',
@@ -284,14 +288,19 @@ def _plan_claude(
          'hooks/lib/daecore-client.js'),
         ('hooks/lib/daecore-write-outbox.js',
          'hooks/lib/daecore-write-outbox.js'),
+        ('hooks/lib/daecore-dedup.js',
+         'hooks/lib/daecore-dedup.js'),
+        ('hooks/lib/daecore-telemetry.js',
+         'hooks/lib/daecore-telemetry.js'),
     ]
     js_engine = WholeFileSentinelEngine('.js')
+    hook_params = replace(params, config_path='') if scope == 'user' else params
     for tmpl_rel, target_rel in hook_files:
         items.append(
             _plain_file_item(
                 base / tmpl_rel,
                 discipline_root / target_rel,
-                params,
+                hook_params,
                 engine=js_engine,
                 scope=scope,
                 strip_render=True,
@@ -342,6 +351,36 @@ def _plan_claude(
             scope=scope,
         )
     )
+
+    if scope == 'user':
+        instructions_tmpl = template_root() / 'CLAUDE.md.tmpl'
+        raw_instructions = instructions_tmpl.read_text(encoding='utf-8')
+        instructions_text = render(raw_instructions, params)
+        instructions_hash = hash_content(normalise_newlines(raw_instructions))
+        instructions_target = user_claude / 'CLAUDE.md'
+        instructions_engine = MarkdownSectionEngine()
+        existing_instructions = (
+            instructions_target.read_text(encoding='utf-8')
+            if instructions_target.exists()
+            else None
+        )
+        instructions_plan = instructions_engine.plan(
+            existing_instructions,
+            instructions_text,
+            params.daecore_version,
+            template_hash=instructions_hash,
+        )
+        instructions_plan.target_path = instructions_target
+        items.append(
+            PlanItem(
+                target_path=instructions_target,
+                engine=instructions_engine,
+                template_text=instructions_text,
+                template_hash=instructions_hash,
+                merge_plan=instructions_plan,
+                scope='user',
+            )
+        )
 
     # `.mcp.json` MCP server registration. Always project-scoped because
     # Claude Code reads `.mcp.json` from the project root for per-project

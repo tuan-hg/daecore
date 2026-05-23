@@ -21,6 +21,22 @@
     },
     {
       "op": "upsert-by-sentinel",
+      "path": "/hooks/SessionStart",
+      "sentinel": "claude.hooks.session-daemon-autostart@1",
+      "value": {
+        "_daecore_owned": "claude.hooks.session-daemon-autostart@1",
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{claude_hooks_root}}/session/session-start-daecore-daemon.js\"",
+            "timeout": 5
+          }
+        ]
+      }
+    },
+    {
+      "op": "upsert-by-sentinel",
       "path": "/hooks/UserPromptSubmit",
       "sentinel": "claude.hooks.user-prompt-intent-hint@1",
       "value": {
@@ -28,7 +44,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"{{claude_hooks_root}}/prompt/prompt-daecore-intent-hint.js\"",
+            "command": "node \"{{claude_hooks_root}}/prompt/prompt-lessons-injector.js\"",
             "timeout": 5
           }
         ]

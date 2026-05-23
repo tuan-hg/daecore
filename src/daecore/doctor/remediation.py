@@ -91,7 +91,7 @@ class RemediationEntry:
 
 
 def _remediate_setup_drift(ctx: RemediationContext) -> RemediationOutcome:
-    """Re-run ``daecore setup --upgrade --migrate`` to clear drift findings.
+    """Re-run setup's hidden cleanup path to clear drift findings.
 
     Covers ``setup-split-scope`` and ``setup-sentinel-orphans`` style
     findings whose root cause is a stale template + stale dispatcher
@@ -103,7 +103,7 @@ def _remediate_setup_drift(ctx: RemediationContext) -> RemediationOutcome:
     if ctx.dry_run:
         return RemediationOutcome(
             status='fixed',
-            detail='dry-run: would run `daecore setup --upgrade --migrate --yes`',
+            detail='dry-run: would refresh setup and remove stale project-scope Daecore hook refs',
         )
     from daecore.setup import cli as setup_cli
 
@@ -153,7 +153,7 @@ def _remediate_setup_sentinel_orphans(ctx: RemediationContext) -> RemediationOut
             parts.append(f'would back up {len(to_backup)} orphan hook file(s)')
         if setup_only:
             parts.append(f'would repair {len(setup_only)} partial sentinel file(s)')
-        parts.append('would run `daecore setup --upgrade --migrate --yes`')
+        parts.append('would refresh setup and remove stale project-scope Daecore hook refs')
         return RemediationOutcome(status='fixed', detail='dry-run: ' + '; '.join(parts))
 
     backups: list[tuple[Path, Path]] = []

@@ -8,6 +8,59 @@ Notable changes to Daecore are recorded here. The format follows
 
 ### Added
 
+- **Phase Closure trigger-noise reduction (2026-05-23).**
+  The Claude prompt reflex hook now separates `research` from `planning`
+  and suppresses research-only prompts unless at least two risk domains
+  match. Actionable prompts and planning prompts still fire; single-domain
+  research prompts such as high-level schema explanations stay quiet.
+
+- **Phase Closure SQLCipher compatibility spike (2026-05-23).**
+  Added `scripts/sqlcipher_spike.py`, which produces a structured JSON
+  result for the `sqlite-vec + WAL + SQLCipher` stack. The first local
+  run surfaced a missing SQLCipher DB-API driver; after installing
+  `sqlcipher3==0.6.2`, the spike passed with WAL mode, `sqlite-vec`,
+  encrypted reopen, concurrent read, vector match, and backup reopen/read
+  verification all green. The `sqlcipher` optional extra now declares this
+  driver path for the encrypted-storage implementation slice.
+
+- **Phase Closure rich-install parity (2026-05-23).**
+  Claude Code setup now installs the daemon-backed prompt reflex hook,
+  per-session dedup cache, local reflex telemetry, and SessionStart daemon
+  auto-spawn hook from the Daecore package template. Fresh
+  `daecore install --yes` runs now get rich prompt-time context injection
+  instead of only the lightweight hint path, and Claude setup is enabled
+  even in projects with no pre-existing `.claude/` directory. The install
+  plan also merges the Daecore primer into `~/.claude/CLAUDE.md` so the
+  Claude instruction layer lands with the hook layer. `DAECORE_REFLEX`
+  and `DAECORE_OUTBOX` are independent: operators can silence prompt
+  injection without disabling failed-write outbox recovery. User-scope
+  daemon auto-spawn resolves the active workspace's `daecore.toml` at
+  runtime instead of pinning the first project that installed the global
+  hook.
+
+- **Phase Closure hook operability (2026-05-23).**
+  Claude Code SessionStart banners now honor `DAECORE_BANNER=0`
+  as the public opt-out while keeping `DAECORE_FIRST_BANNER=0` as a
+  legacy alias. Reflex chunk rendering now returns no output for
+  zero-hit/empty filtered results, preventing noisy `0 hits` banners.
+
+- **Phase Closure consumer auto-repair hardening (2026-05-23).**
+  The internal project-scope auto-repair path now removes legacy unowned
+  Claude settings entries that point at just-deleted project-scope
+  Daecore hooks, not only entries carrying `_daecore_owned`. The
+  auto-repair matcher compares resolved project hook paths instead of
+  broad filename substrings, so unrelated adopter hooks with the same
+  basename are preserved. The auto-repair dry-run path now reports planned
+  removals without deleting files or scrubbing settings.
+
+- **Phase Closure CLI visibility policy (2026-05-23).**
+  `daecore maintain` is formally retained as a hidden dev-only
+  diagnostics verb for v1, callable by name and visible with
+  `DAECORE_SHOW_DEV=1`. The `daecore memory` subcommand cluster now has
+  explicit visibility classes: operator verbs remain in default help,
+  while eval/curation/training verbs are hidden from default memory help
+  and revealed by `DAECORE_SHOW_DEV=1`.
+
 - **Phase 2c onboarding guardrails (2026-05-22).**
   Default top-level help now shows the public command surface while
   keeping developer/diagnostic verbs callable by name behind
@@ -468,11 +521,11 @@ Notable changes to Daecore are recorded here. The format follows
     - `pre/pre-daecore-subagent-reminder.js` → `pre/pre-daecore-subagent-reminder.js`
   `plan.py` `_plan_claude` hook target paths and `settings.json.patch`
   command paths updated. `detection.py` legacy-artefact scanner keeps
-  BOTH the new and pre-rename names so `daecore setup --migrate` cleans up
+  BOTH the new and pre-rename names so the hidden auto-repair path covers
   installs done under either convention. Docs (`docs/setup.md`,
   `docs/integration/claude.md`) refreshed. Pre-existing test assertions
-  on the install paths updated; the legacy-migration test deliberately
-  retains the old name to keep verifying the `--migrate` cleanup path.
+  on the install paths updated; the legacy auto-repair test deliberately
+  retains the old name to keep verifying that escape hatch.
   Sweep: 806/1 canonical, 808/3 public — unchanged from the previous
   setup path release (no new tests in this step; existing coverage adapts
   to the new paths).

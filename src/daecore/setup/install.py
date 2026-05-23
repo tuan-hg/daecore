@@ -363,7 +363,7 @@ def _detect_and_report_memory_store():
 
 
 def _drift_audit(project_root: Path) -> None:
-    """Pre-install self-heal: scrub orphan `_daecore_owned` blocks in
+    """Pre-install auto-repair: scrub orphan `_daecore_owned` blocks in
     workspace settings.json + dispatcher entries whose target hook file
     no longer exists. Findings logged to `~/.daecore/install_audit.jsonl`.
     """
@@ -455,19 +455,21 @@ def _orphan_target_filenames(project_root: Path) -> list[str]:
 def _autofix_orphans(
     project_root: Path, orphan_names: list[str],
 ) -> tuple[list[str], list[tuple[str, int]]]:
-    """Delegate scrubbing to the migrate-self-heal helpers.
+    """Delegate scrubbing to the migrate auto-repair helpers.
 
-    Builds synthetic `Path` objects so the helpers' file-name matching
-    fires; they don't need the paths to exist on disk (they were just
-    deleted, which is the whole point of this audit).
+    Builds synthetic `Path` objects for every known hook subdirectory; the
+    paths don't need to exist (they were just deleted, which is the whole
+    point of this audit), but exact-path matching still needs the correct
+    project-anchored candidates.
     """
-    from daecore.setup.self_heal import (
+    from daecore.setup.auto_repair import (
         scrub_dispatcher_orphan_entries,
         scrub_settings_json_orphan_blocks,
     )
     synth_paths = [
-        project_root / '.claude' / 'hooks' / 'stop' / name
+        project_root / '.claude' / 'hooks' / subdir / name
         for name in orphan_names
+        for subdir in ('session', 'prompt', 'stop', 'pre')
     ]
     block_count = scrub_settings_json_orphan_blocks(project_root, synth_paths)
     line_count = scrub_dispatcher_orphan_entries(project_root, synth_paths)

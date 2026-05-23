@@ -77,3 +77,46 @@ def test_hidden_init_command_still_works_by_name() -> None:
     assert result.returncode == 0
     assert '--auto' in result.stdout
     assert '--template' in result.stdout
+
+
+def test_default_memory_help_hides_dev_only_subcommands() -> None:
+    result = _run_cli('memory', '--help')
+
+    assert result.returncode == 0
+    commands = _usage_commands(result.stdout)
+    assert {'search', 'conflicts', 'budget', 'graph', 'compact'} <= commands
+    for hidden in (
+        'synthesize',
+        'bootstrap-golden',
+        'eval',
+        'eval-context',
+        'capture-context',
+        'baseline',
+        'export-training',
+    ):
+        assert hidden not in commands
+        assert f'    {hidden}' not in result.stdout
+
+
+def test_show_dev_reveals_memory_dev_only_subcommands() -> None:
+    result = _run_cli('memory', '--help', env={'DAECORE_SHOW_DEV': '1'})
+
+    assert result.returncode == 0
+    commands = _usage_commands(result.stdout)
+    for visible in (
+        'synthesize',
+        'bootstrap-golden',
+        'eval',
+        'eval-context',
+        'capture-context',
+        'baseline',
+        'export-training',
+    ):
+        assert visible in commands
+
+
+def test_hidden_memory_subcommands_still_work_by_name() -> None:
+    result = _run_cli('memory', 'eval', '--help')
+
+    assert result.returncode == 0
+    assert '--golden' in result.stdout
