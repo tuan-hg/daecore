@@ -19,3 +19,42 @@ def test_canonical_source_paths_json_is_included_in_wheel_artifacts() -> None:
 
     artifacts = data['tool']['hatch']['build']['targets']['wheel']['artifacts']
     assert 'src/daecore/setup/canonical_source_paths.json' in artifacts
+
+
+def test_release_wheel_artifacts_cover_setup_launcher_and_console() -> None:
+    data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
+
+    artifacts = set(data['tool']['hatch']['build']['targets']['wheel']['artifacts'])
+    assert {
+        'src/daecore/ui/static/dist/**',
+        'src/daecore/setup/canonical_source_paths.json',
+        'src/daecore/setup/templates/**',
+        'src/daecore/scripts/**',
+    } <= artifacts
+
+
+def test_release_sdist_includes_public_docs_and_spa_artifacts() -> None:
+    data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
+
+    sdist = data['tool']['hatch']['build']['targets']['sdist']
+    includes = set(sdist['include'])
+    artifacts = set(sdist['artifacts'])
+    assert {
+        'src/daecore/**',
+        'README.md',
+        'LICENSE',
+        'CHANGELOG.md',
+        'LIMITATIONS.md',
+        'docs/**',
+    } <= includes
+    assert 'src/daecore/ui/static/dist/**' in artifacts
+
+
+def test_readme_documents_canonical_install_and_language_limit() -> None:
+    text = (ROOT / 'README.md').read_text(encoding='utf-8')
+
+    assert 'pipx install daecore' in text
+    assert 'daecore install --yes' in text
+    assert 'Language note: v1 defaults are English-focused' in text
+    assert 'BAAI/bge-base-en-v1.5' in text
+    assert 'jinaai/jina-reranker-v1-turbo-en' in text

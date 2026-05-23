@@ -1,0 +1,666 @@
+"""Operator forget protocol helpers for generated-memory records."""
+from __future__ import annotations
+
+import getpass
+import json
+import os
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from daecore.memory.schema import (
+    MemoryEdge,
+    MemoryEvent,
+    MemoryRecord,
+    format_time,
+    parse_time,
+    utc_now,
+)
+from daecore.memory.store import MemoryStore
+from daecore.paths import home as default_home
+
+FORGET_SCHEMA_VERSION = 1
+FORGET_OPERATION_KIND = 'daecore_forget_operation'
+FORGET_SNAPSHOT_KIND = 'daecore_forget_snapshot'
+FORGET_OPERATIONS_FILE = 'forget_operations.jsonl'
+FORGET_DELAY_MIN_HOURS = 1.0
+FORGET_DELAY_DEFAULT_HOURS = 24.0
+FORGET_RECOVERY_MIN_DAYS = 7
+FORGET_RECOVERY_DEFAULT_DAYS = 30
+FORGET_BY_FIELDS = {'created_at', 'valid_at', 'observed_at'}
+
+
+class ForgetError(RuntimeError):
+    """Raised when a forget operation cannot be planned or executed safely."""
+
+
+@dataclass(frozen=True)
+class ForgetSelector:
+    scope: str | None = None
+    before: str | datetime | None = None
+    by: str = 'created_at'
+    all_records: bool = False
+
+
+@dataclass(frozen=True)
+class ForgetPlan:
+    selector: dict[str, Any]
+    record_ids: list[str]
+    record_count: int
+    confirmation_phrase: str
+
+
+@dataclass(frozen=True)
+class ForgetScheduleResult:
+    forget_id: str
+    record_count: int
+    execute_after: datetime
+    recovery_expires_at: datetime
+
+
+@dataclass
+class ForgetOperation:
+    forget_id: str
+    selector: dict[str, Any]
+    record_ids: list[str]
+    record_count: int
+    status: str
+    created_at: datetime
+    execute_after: datetime
+    recovery_expires_at: datetime
+    canceled_at: datetime | None = None
+    executed_at: datetime | None = None
+    snapshot_path: Path | None = None
+
+
+@dataclass(frozen=True)
+class ForgetExecutionResult:
+    forget_id: str
+    record_count: int
+    snapshot_path: Path | None
+
+
+@dataclass(frozen=True)
+class ForgetRecoveryResult:
+    snapshot_path: Path
+    records_recovered: int
+    edges_recovered: int
+
+
+def _utc_now() -> datetime:
+    return utc_now()
+
+
+def _daecore_home(config) -> Path:
+    memory_root = getattr(config, 'memory_root', None)
+    if memory_root is not None:
+        return Path(memory_root).parent
+    return default_home()
+
+
+def _operations_path(config) -> Path:
+    return _daecore_home(config) / FORGET_OPERATIONS_FILE
+
+
+def _archon_path(config) -> Path:
+    return _daecore_home(config) / 'archon.jsonl'
+
+
+def _quarantine_dir(config) -> Path:
+    return _daecore_home(config) / 'quarantine'
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f'.{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp')
+    try:
+        with tmp.open('w', encoding='utf-8', newline='\n') as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
+    _atomic_write_text(
+        path,
+        ''.join(json.dumps(row, sort_keys=True) + '\n' for row in rows),
+    )
+
+
+def _append_archon_event(
+    config,
+    kind: str,
+    *,
+    now: datetime,
+    level: str = 'info',
+    **extra: Any,
+) -> None:
+    path = _archon_path(config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    event = {
+        'schema_version': FORGET_SCHEMA_VERSION,
+        'kind': kind,
+        'level': level,
+        'timestamp': format_time(now),
+        'created_at': format_time(now),
+        'operator': getpass.getuser(),
+        **extra,
+    }
+    with path.open('a', encoding='utf-8', newline='\n') as fh:
+        fh.write(json.dumps(event, sort_keys=True) + '\n')
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def _selector_to_dict(selector: ForgetSelector) -> dict[str, Any]:
+    active = [
+        value is not None and value is not False
+        for value in (selector.scope, selector.before, selector.all_records)
+    ]
+    if sum(active) != 1:
+        raise ForgetError('choose exactly one forget selector: --scope, --before, or --all')
+    if selector.by not in FORGET_BY_FIELDS:
+        raise ForgetError(
+            f"unsupported forget date field {selector.by!r}; "
+            f"expected one of {sorted(FORGET_BY_FIELDS)}"
+        )
+    if selector.scope is not None:
+        return {'type': 'scope', 'scope': selector.scope}
+    if selector.before is not None:
+        return {
+            'type': 'before',
+            'before': format_time(parse_time(selector.before)),
+            'by': selector.by,
+        }
+    return {'type': 'all'}
+
+
+def _scope_matches(record: MemoryRecord, scope: str) -> bool:
+    if record.scope == scope:
+        return True
+    alternates = (record.metadata or {}).get('migration_alternate_scopes') or []
+    return scope in alternates
+
+
+def _record_time(record: MemoryRecord, field: str) -> datetime | None:
+    if field == 'created_at':
+        return record.created_at
+    value = (record.metadata or {}).get(field)
+    if value is None:
+        return None
+    try:
+        return parse_time(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _matches_selector(record: MemoryRecord, selector: dict[str, Any]) -> bool:
+    selector_type = selector['type']
+    if selector_type == 'all':
+        return True
+    if selector_type == 'scope':
+        return _scope_matches(record, selector['scope'])
+    if selector_type == 'before':
+        record_time = _record_time(record, selector.get('by', 'created_at'))
+        if record_time is None:
+            return False
+        return record_time < parse_time(selector['before'])
+    raise ForgetError(f'unsupported forget selector type: {selector_type!r}')
+
+
+def required_confirmation_phrase(record_count: int, *, all_records: bool = False) -> str:
+    if all_records:
+        return (
+            'I understand I am erasing ALL my Daecore memory and this '
+            'cannot be undone after 30 days'
+        )
+    return (
+        f'I understand I am erasing {record_count} records and this '
+        'cannot be undone after 30 days'
+    )
+
+
+def plan_forget(config, selector: ForgetSelector) -> ForgetPlan:
+    selector_payload = _selector_to_dict(selector)
+    store = MemoryStore(config)
+    records = [
+        record for record in store.list_records(include_inactive=True)
+        if _matches_selector(record, selector_payload)
+    ]
+    records.sort(key=lambda item: (item.created_at, item.id))
+    if not records:
+        raise ForgetError('no matching generated-memory records')
+    return ForgetPlan(
+        selector=selector_payload,
+        record_ids=[record.id for record in records],
+        record_count=len(records),
+        confirmation_phrase=required_confirmation_phrase(
+            len(records),
+            all_records=selector_payload['type'] == 'all',
+        ),
+    )
+
+
+def _delay_hours(value: float | None) -> float:
+    if value is None:
+        raw = os.environ.get('DAECORE_FORGET_DELAY_HOURS', '').strip()
+        value = float(raw) if raw else FORGET_DELAY_DEFAULT_HOURS
+    return max(FORGET_DELAY_MIN_HOURS, float(value))
+
+
+def _recovery_days(value: int | None) -> int:
+    if value is None:
+        raw = os.environ.get('DAECORE_FORGET_RECOVERY_DAYS', '').strip()
+        value = int(raw) if raw else FORGET_RECOVERY_DEFAULT_DAYS
+    return max(FORGET_RECOVERY_MIN_DAYS, int(value))
+
+
+def _operation_to_dict(operation: ForgetOperation) -> dict[str, Any]:
+    return {
+        'schema_version': FORGET_SCHEMA_VERSION,
+        'kind': FORGET_OPERATION_KIND,
+        'forget_id': operation.forget_id,
+        'selector': dict(operation.selector),
+        'record_ids': list(operation.record_ids),
+        'record_count': operation.record_count,
+        'status': operation.status,
+        'created_at': format_time(operation.created_at),
+        'execute_after': format_time(operation.execute_after),
+        'recovery_expires_at': format_time(operation.recovery_expires_at),
+        'canceled_at': (
+            format_time(operation.canceled_at) if operation.canceled_at else None
+        ),
+        'executed_at': (
+            format_time(operation.executed_at) if operation.executed_at else None
+        ),
+        'snapshot_path': str(operation.snapshot_path) if operation.snapshot_path else None,
+    }
+
+
+def _operation_from_dict(data: dict[str, Any]) -> ForgetOperation:
+    if data.get('kind') != FORGET_OPERATION_KIND:
+        raise ForgetError(f"unsupported forget operation kind: {data.get('kind')!r}")
+    schema_version = int(data.get('schema_version', 0))
+    if schema_version > FORGET_SCHEMA_VERSION:
+        raise ForgetError(
+            f'forget operation schema_version {schema_version} is newer '
+            f'than this runtime supports ({FORGET_SCHEMA_VERSION})'
+        )
+    snapshot = data.get('snapshot_path')
+    return ForgetOperation(
+        forget_id=data['forget_id'],
+        selector=dict(data.get('selector') or {}),
+        record_ids=list(data.get('record_ids') or []),
+        record_count=int(data.get('record_count', 0)),
+        status=data.get('status', 'pending'),
+        created_at=parse_time(data.get('created_at')),
+        execute_after=parse_time(data.get('execute_after')),
+        recovery_expires_at=parse_time(data.get('recovery_expires_at')),
+        canceled_at=(
+            parse_time(data.get('canceled_at')) if data.get('canceled_at') else None
+        ),
+        executed_at=(
+            parse_time(data.get('executed_at')) if data.get('executed_at') else None
+        ),
+        snapshot_path=Path(snapshot) if snapshot else None,
+    )
+
+
+def _read_operations(config) -> list[ForgetOperation]:
+    path = _operations_path(config)
+    if not path.exists():
+        return []
+    operations: list[ForgetOperation] = []
+    for line in path.read_text(encoding='utf-8').splitlines():
+        if not line.strip():
+            continue
+        operations.append(_operation_from_dict(json.loads(line)))
+    return operations
+
+
+def _write_operations(config, operations: list[ForgetOperation]) -> None:
+    _write_jsonl(
+        _operations_path(config),
+        [_operation_to_dict(operation) for operation in operations],
+    )
+
+
+def schedule_forget(
+    config,
+    selector: ForgetSelector,
+    *,
+    confirmation: str,
+    now: datetime | None = None,
+    delay_hours: float | None = None,
+    recovery_days: int | None = None,
+) -> ForgetScheduleResult:
+    at = now or _utc_now()
+    plan = plan_forget(config, selector)
+    if confirmation != plan.confirmation_phrase:
+        raise ForgetError('confirmation did not match the required phrase')
+    execute_after = at + timedelta(hours=_delay_hours(delay_hours))
+    recovery_expires_at = execute_after + timedelta(days=_recovery_days(recovery_days))
+    forget_id = f'fg_{uuid.uuid4().hex[:12]}'
+    operation = ForgetOperation(
+        forget_id=forget_id,
+        selector=plan.selector,
+        record_ids=plan.record_ids,
+        record_count=plan.record_count,
+        status='pending',
+        created_at=at,
+        execute_after=execute_after,
+        recovery_expires_at=recovery_expires_at,
+    )
+    _append_archon_event(
+        config,
+        'forget_requested',
+        now=at,
+        forget_id=forget_id,
+        selector=plan.selector,
+        record_count=plan.record_count,
+    )
+    _append_archon_event(
+        config,
+        'forget_confirmed',
+        now=at,
+        forget_id=forget_id,
+        execute_after=format_time(execute_after),
+        recovery_expires_at=format_time(recovery_expires_at),
+    )
+    operations = _read_operations(config)
+    operations.append(operation)
+    _write_operations(config, operations)
+    return ForgetScheduleResult(
+        forget_id=forget_id,
+        record_count=plan.record_count,
+        execute_after=execute_after,
+        recovery_expires_at=recovery_expires_at,
+    )
+
+
+def list_forgets(config, *, include_completed: bool = False) -> list[ForgetOperation]:
+    operations = _read_operations(config)
+    if include_completed:
+        return operations
+    return [
+        operation for operation in operations
+        if operation.status in {'pending', 'executing'}
+    ]
+
+
+def _find_operation(operations: list[ForgetOperation], forget_id: str) -> ForgetOperation:
+    for operation in operations:
+        if operation.forget_id == forget_id:
+            return operation
+    raise ForgetError(f'forget operation not found: {forget_id}')
+
+
+def cancel_forget(
+    config,
+    forget_id: str,
+    *,
+    now: datetime | None = None,
+) -> ForgetOperation:
+    at = now or _utc_now()
+    operations = _read_operations(config)
+    operation = _find_operation(operations, forget_id)
+    if operation.status == 'executed':
+        raise ForgetError(
+            f'forget already executed at {format_time(operation.executed_at)}; '
+            'use daecore recover --from <snapshot> to restore'
+        )
+    if operation.status == 'executing':
+        raise ForgetError(
+            'forget execution has already started; wait for completion or '
+            'rerun daecore forget --execute-due to resume'
+        )
+    if operation.status == 'canceled':
+        return operation
+    operation.status = 'canceled'
+    operation.canceled_at = at
+    _write_operations(config, operations)
+    _append_archon_event(
+        config,
+        'forget_aborted',
+        now=at,
+        forget_id=forget_id,
+    )
+    return operation
+
+
+def _write_records(path: Path, records: list[MemoryRecord]) -> None:
+    _write_jsonl(path, [record.to_dict() for record in records])
+
+
+def _write_events(path: Path, events: list[MemoryEvent]) -> None:
+    _write_jsonl(path, [event.to_dict() for event in events])
+
+
+def _write_edges(path: Path, edges: list[MemoryEdge]) -> None:
+    _write_jsonl(path, [edge.to_dict() for edge in edges])
+
+
+def _snapshot_path(config, operation: ForgetOperation, *, now: datetime) -> Path:
+    stamp = format_time(now).replace(':', '').replace('-', '').replace('.', '')
+    stamp = stamp.replace('Z', 'Z')
+    return _quarantine_dir(config) / f'pre-forget-{stamp}-{operation.forget_id}'
+
+
+def _create_snapshot(
+    config,
+    operation: ForgetOperation,
+    *,
+    records: list[MemoryRecord],
+    events: list[MemoryEvent],
+    edges: list[MemoryEdge],
+    now: datetime,
+) -> Path:
+    path = _snapshot_path(config, operation, now=now)
+    if path.exists():
+        raise ForgetError(f'forget snapshot already exists: {path}')
+    memory_dir = path / 'memory'
+    memory_dir.mkdir(parents=True)
+    _write_records(memory_dir / 'records.jsonl', records)
+    _write_events(memory_dir / 'events.jsonl', events)
+    _write_edges(memory_dir / 'edges.jsonl', edges)
+    manifest = {
+        'schema_version': FORGET_SCHEMA_VERSION,
+        'kind': FORGET_SNAPSHOT_KIND,
+        'forget_id': operation.forget_id,
+        'created_at': format_time(now),
+        'expires_at': format_time(operation.recovery_expires_at),
+        'selector': dict(operation.selector),
+        'record_ids': [record.id for record in records],
+        'record_count': len(records),
+        'files': {
+            'records': 'memory/records.jsonl',
+            'events': 'memory/events.jsonl',
+            'edges': 'memory/edges.jsonl',
+        },
+    }
+    _atomic_write_text(
+        path / 'manifest.json',
+        json.dumps(manifest, indent=2, sort_keys=True) + '\n',
+    )
+    return path
+
+
+def _event_related_to_ids(event: MemoryEvent, record_ids: set[str]) -> bool:
+    return event.record_id in record_ids or any(
+        item in record_ids for item in event.coactivated_ids
+    )
+
+
+def execute_due_forgets(
+    config,
+    *,
+    now: datetime | None = None,
+) -> list[ForgetExecutionResult]:
+    at = now or _utc_now()
+    operations = _read_operations(config)
+    due = [
+        operation for operation in operations
+        if (
+            operation.status == 'executing'
+            or (operation.status == 'pending' and operation.execute_after <= at)
+        )
+    ]
+    if not due:
+        return []
+    store = MemoryStore(config)
+    results: list[ForgetExecutionResult] = []
+    with store._locked():
+        records = store._backend._read_records()
+        edges = store._backend._read_edges()
+        events = store.list_events()
+        for operation in due:
+            snapshot: Path
+            result_count: int
+            delete_ids = {
+                record_id for record_id in operation.record_ids
+                if record_id in records
+            }
+            if operation.status == 'pending':
+                selected_records = [
+                    records[record_id]
+                    for record_id in operation.record_ids
+                    if record_id in delete_ids
+                ]
+                selected_events = [
+                    event for event in events
+                    if _event_related_to_ids(event, delete_ids)
+                ]
+                selected_edges = [
+                    edge for edge in edges.values()
+                    if edge.source_id in delete_ids or edge.target_id in delete_ids
+                ]
+                snapshot = _create_snapshot(
+                    config,
+                    operation,
+                    records=selected_records,
+                    events=selected_events,
+                    edges=selected_edges,
+                    now=at,
+                )
+                operation.status = 'executing'
+                operation.snapshot_path = snapshot
+                _write_operations(config, operations)
+                result_count = len(selected_records)
+            else:
+                if operation.snapshot_path is None:
+                    raise ForgetError(
+                        f'forget operation {operation.forget_id} is executing '
+                        'without a recovery snapshot'
+                    )
+                snapshot = operation.snapshot_path
+                if not snapshot.exists():
+                    raise ForgetError(
+                        f'forget recovery snapshot is missing: {snapshot}'
+                    )
+                result_count = operation.record_count
+            for record_id in delete_ids:
+                records.pop(record_id, None)
+            edges = {
+                edge_id: edge for edge_id, edge in edges.items()
+                if edge.source_id not in delete_ids and edge.target_id not in delete_ids
+            }
+            operation.status = 'executed'
+            operation.executed_at = at
+            operation.snapshot_path = snapshot
+            results.append(ForgetExecutionResult(
+                forget_id=operation.forget_id,
+                record_count=result_count,
+                snapshot_path=snapshot,
+            ))
+        store._backend._write_records(records)
+        store._backend._write_edges(edges)
+    _write_operations(config, operations)
+    for result in results:
+        _append_archon_event(
+            config,
+            'forget_executed',
+            now=at,
+            forget_id=result.forget_id,
+            record_count=result.record_count,
+            snapshot_path=str(result.snapshot_path) if result.snapshot_path else None,
+        )
+    return results
+
+
+def _load_snapshot(path: Path) -> tuple[dict[str, Any], list[MemoryRecord], list[MemoryEvent], list[MemoryEdge]]:
+    manifest_path = path / 'manifest.json'
+    if not manifest_path.exists():
+        raise ForgetError(f'forget snapshot manifest not found: {manifest_path}')
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    except json.JSONDecodeError as exc:
+        raise ForgetError(f'forget snapshot manifest is not valid JSON: {exc}') from exc
+    if manifest.get('kind') != FORGET_SNAPSHOT_KIND:
+        raise ForgetError(f"unsupported forget snapshot kind: {manifest.get('kind')!r}")
+    schema_version = int(manifest.get('schema_version', 0))
+    if schema_version > FORGET_SCHEMA_VERSION:
+        raise ForgetError(
+            f'forget snapshot schema_version {schema_version} is newer than '
+            f'this runtime supports ({FORGET_SCHEMA_VERSION})'
+        )
+    files = manifest.get('files') or {}
+    memory_dir = path
+
+    def read_rows(name: str) -> list[dict[str, Any]]:
+        file_path = memory_dir / files[name]
+        if not file_path.exists():
+            return []
+        return [
+            json.loads(line)
+            for line in file_path.read_text(encoding='utf-8').splitlines()
+            if line.strip()
+        ]
+
+    records = [MemoryRecord.from_dict(row) for row in read_rows('records')]
+    events = [MemoryEvent.from_dict(row) for row in read_rows('events')]
+    edges = [MemoryEdge.from_dict(row) for row in read_rows('edges')]
+    return manifest, records, events, edges
+
+
+def recover_forget_snapshot(
+    config,
+    snapshot: str | Path,
+    *,
+    now: datetime | None = None,
+) -> ForgetRecoveryResult:
+    at = now or _utc_now()
+    snapshot_path = Path(snapshot)
+    manifest, records, events, edges = _load_snapshot(snapshot_path)
+    expires_at = parse_time(manifest.get('expires_at'))
+    if at > expires_at:
+        raise ForgetError(f'snapshot expired at {format_time(expires_at)}')
+    store = MemoryStore(config)
+    with store._locked():
+        existing = store._backend._read_records()
+        for record in records:
+            existing[record.id] = record
+        store._backend._write_records(existing)
+        existing_edges = store._backend._read_edges()
+        for edge in edges:
+            existing_edges[edge.id] = edge
+        store._backend._write_edges(existing_edges)
+        for event in events:
+            store._backend._append_event_unlocked(event)
+    _append_archon_event(
+        config,
+        'forget_recovered',
+        now=at,
+        forget_id=str(manifest.get('forget_id') or ''),
+        snapshot_path=str(snapshot_path),
+        record_count=len(records),
+    )
+    return ForgetRecoveryResult(
+        snapshot_path=snapshot_path,
+        records_recovered=len(records),
+        edges_recovered=len(edges),
+    )

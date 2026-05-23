@@ -13,6 +13,7 @@ Daecore is a local-first retrieval and memory workbench for coding agents. It is
 
 - **Golden-set scoring is only as honest as the golden set.** `daecore eval` supports unresolved-entry handling and bootstrap confidence intervals, but biased or stale expected substrings still produce biased metrics.
 - **Hybrid retrieval is not magic.** BM25 + dense + fusion + rerank helps common coding-memory queries, but a poorly structured corpus will still produce poor recall.
+- **English-focused default models.** The default embedder (`BAAI/bge-base-en-v1.5`) and reranker (`jinaai/jina-reranker-v1-turbo-en`) are English-focused. Non-English corpora can be indexed, but quality is not a supported baseline until a multilingual configuration is evaluated.
 - **LoRA is optional.** `daecore train` can help on a curated in-domain corpus, but it can also underperform the base model. Treat held-out eval lift as the gate, not the fact that training completed.
 - **Substring resolution is brittle.** Golden-set entries use source substrings to resolve expected chunks. Large doc rewrites can invalidate entries even when the intent still exists.
 
@@ -37,7 +38,7 @@ chunk, which is tracked as future work.
 
 ## Operations
 
-- **No backup / restore wrapper.** The index is a single SQLite file; back it up like any other local artifact.
+- **Two backup modes, different scopes.** `daecore export --format portable FILE` is the cross-machine generated-memory path. `daecore backup DIR` is the same-host full backup path for the SQLite index, memory JSONL, and pending App-WAL state. Do not treat `cp -r ~/.daecore/` as an equivalent backup while Daecore may be running.
 - **No hosted synchronization.** Cross-machine sharing is outside the current product scope.
 - **No multi-tenant guarantees.** Console, query logs, bundle cache, and local indexes assume a trusted single-user workstation.
 - **No mirror workflow.** The OSS checkout is the source tree. Consumer projects should refresh their installed Daecore runtime and run consumer-side drills after implementation batches.

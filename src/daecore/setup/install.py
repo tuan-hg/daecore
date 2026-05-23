@@ -493,6 +493,11 @@ def _print_banner(opts: InstallOptions) -> None:
     print('  Daecore install — bootstrap workspace')
     print(f'  project root: {opts.project_root}')
     print(f'  steps: {", ".join(s for s in STEP_NAMES if s not in opts.skip)}')
+    print(
+        '  language: English-focused retrieval by default '
+        '(BAAI/bge-base-en-v1.5 + jinaai/jina-reranker-v1-turbo-en). '
+        'Use a multilingual model config before relying on non-English corpora.'
+    )
     if opts.skip:
         print(f'  skipping: {", ".join(sorted(opts.skip))}')
     # Layer 4 injection scanner disclosure — canon § 4 mandate.

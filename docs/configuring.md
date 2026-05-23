@@ -93,6 +93,10 @@ By default, Daecore uses fastembed-shipped models on the CPU path:
 - Embedder: `BAAI/bge-base-en-v1.5`
 - Reranker: `jinaai/jina-reranker-v1-turbo-en`
 
+Both defaults are English-focused. Non-English corpora can be indexed,
+but configure and evaluate a multilingual model before relying on
+semantic recall quality.
+
 To opt in to LoRA-finetuned bundles (advanced — requires producing a
 bundle separately):
 

@@ -88,7 +88,7 @@ vector DB. See [`../LIMITATIONS.md`](../LIMITATIONS.md).
 ## Who daecore is NOT for
 
 - **Teams indexing >100K markdown files.** sqlite-vec brute-force degrades. Use Qdrant / Milvus / pgvector at that scale.
-- **Multilingual corpora.** Default embedders are English-only. The architecture supports swapping to `bge-m3` or a multilingual SBERT, but it's untested.
+- **Multilingual corpora.** Default models are English-focused. The architecture supports swapping to `bge-m3` or a multilingual SBERT, but that path is not a supported baseline yet.
 - **Multi-tenant / shared-index scenarios.** Daecore is single-machine, single-user. No auth, no per-user views, no concurrent-write coordination.
 - **Code-completion / IDE-autocomplete.** That's Continue.dev's lane. Daecore indexes prose, not source code.
 

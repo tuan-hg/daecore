@@ -33,7 +33,7 @@ search box.
 
 ## What's in the box
 
-- **Hybrid retrieval pipeline** — BM25 (FTS5) + dense (sqlite-vec) + RRF / TM2C2 fusion, with optional cross-encoder rerank via `DAECORE_RERANK_MODE`, all local. SQLite single-file index. No cloud, no API keys, no recurring cost at query time.
+- **Hybrid retrieval pipeline** — BM25 (FTS5) + dense (sqlite-vec) + RRF / TM2C2 fusion, with optional cross-encoder rerank via `DAECORE_RERANK_MODE`, all local. SQLite single-file index. Full refreshes reuse unchanged embeddings through a content-hash cache; `daecore refresh --incremental` applies source-file deltas when you want a fast opt-in update. No cloud, no API keys, no recurring cost at query time.
 - **Per-source MCP tools** — `recall_lessons`, `recall_decisions`, `recall_runbooks`, … auto-generated from your `[[sources]]` blocks. The agent calls the tool whose name matches the question's shape, not a generic `search()`. `parser = "auto"` is the normal default, so users do not need to pre-format docs before indexing.
 - **Daecore Console** — localhost FastAPI + React UI. 3D graph visualization of the corpus, recent activations as the agent retrieves, drag-to-pin layout, UMAP-3D embedding-space toggle, and read-only operational stats. Launch with `daecore ui`.
 - **`daecore eval`** — recall@k, MRR, nDCG, hit@k, covers_all@k against a JSONL golden set with 95% bias-corrected accelerated bootstrap CIs. Three pipelines compared (`dense` / `hybrid` / `hybrid_rerank`). `schema_version=1` JSON or markdown report.
@@ -42,6 +42,10 @@ search box.
 - **Latency layer** — vocabulary preflight short-circuits short queries with no corpus-term overlap (saves the full ~100-250ms pipeline); reranker early-exit skips the cross-encoder when no candidate has reasonable dense affinity. Both fail open.
 - **Agentic maintenance + evidence** — `daecore maintain` gives MCP-aware agents a report-only memory health check; `--apply-safe` writes generated artifacts only. `daecore explain` returns retrieval provenance (`chunk_id`, source path, content hash, index signature, pipeline, score) so agents can verify context before relying on it.
 - **Adaptive generated memory** — MCP `remember`, CLI `daecore remember`, `daecore brief`, and `daecore memory ...` add working / short / long memory records under `~/.daecore/memory/` by default. Memories decay over time, useful recalls reinforce strength and half-life, burst intake enters overload probation, coactivation writes durable graph edges, generated-memory conflicts can emit agent reasoning packets for any MCP-aware agent to resolve, deterministic auto-resolution remains available, and repeated graph clusters can synthesize long-term candidates without mutating canonical source docs.
+- **Portable memory export/import** — `daecore export --format portable FILE` writes generated-memory records as portable JSONL only: no SQLite index, model cache, pidfile, daemon state, events, or graph sidecars. Local absolute paths are normalized for cross-machine restore. `daecore import FILE` restores records and refreshes the index; `--force` is required before replacing a non-empty memory store or pending write queue, and forced import clears stale App-WAL files so old acknowledged writes cannot replay.
+- **Full same-host backup/restore** — `daecore backup DIR` snapshots the SQLite index with SQLite's online backup API, copies generated-memory JSONL under the memory-store lock, and includes the app-level write-ahead log so acknowledged pending writes survive restore. `daecore restore DIR` refuses to replace non-empty memory without `--force`, rolls back destination files if any restore step fails, and requires explicit key-migration confirmation for cross-machine full restore.
+- **Operator memory inspection** — `daecore inspect record MEMORY_ID` displays a generated-memory record, metadata, linked records, coactivation edges, and lifecycle events. The shortcut `daecore inspect MEMORY_ID` is also accepted. Inspection is CLI-only, not exposed through MCP, and writes an `inspect_invoked` audit event to `~/.daecore/archon.jsonl`.
+- **Recoverable forget** — `daecore forget --scope SCOPE`, `--before DATE`, and `--all` schedule generated-memory deletion after a 24-hour delay with exact typed confirmation. `daecore forget --status` lists pending operations, `--cancel ID` aborts during the delay window, and `daecore recover --from SNAPSHOT` restores an executed pre-forget snapshot within the 30-day recovery window. Forget is CLI-only and not exposed through MCP.
 - **Security defaults** — model id allow-list, `[[sources]]` repo-root containment, MCP write-tool guard (`refresh_archive` requires `DAECORE_MCP_ALLOW_REFRESH=1`), native MCP tool deadlines (`DAECORE_MCP_TOOL_TIMEOUT_SEC`, default 25s), schema-mismatch errors with non-destructive readers, atomic build + Windows EBUSY recovery, control-char + length / threshold / `max_results` clamps on every MCP input.
 - **Local query log** — MCP recalls and `prepare_*` calls append local NDJSON to `~/.daecore/queries.jsonl` by default so Console can show recent activations and coverage. Nothing is sent to a service. Disable writes with `DAECORE_QUERY_LOG=0`, override the path with `DAECORE_QUERY_LOG_PATH`, and clear from Console settings when needed.
 
@@ -71,8 +75,13 @@ None of those rows alone is novel. The combination — local, structure-aware, p
 
 ```bash
 pipx install daecore
-daecore install  # one-shot: config + warm + setup + refresh + doctor
+daecore install --yes  # one-shot: config + warm + setup + refresh + doctor
 ```
+
+Language note: v1 defaults are English-focused (`BAAI/bge-base-en-v1.5`
+embedder and `jinaai/jina-reranker-v1-turbo-en` reranker). Non-English
+corpora can be indexed, but semantic recall quality is not a supported
+baseline; configure and evaluate a multilingual model before relying on it.
 
 <details>
 <summary>GPU acceleration for cold rebuilds</summary>
@@ -111,6 +120,48 @@ Move `DAECORE_HOME` to a local-only path before install. If you
 deliberately accept the data-integrity risk, pass
 `--force-virtualized-fs`; doctor will keep reporting the persistent
 `fs_virtualization_acknowledged` warning for that home.
+
+</details>
+
+<details>
+<summary>Backups: portable memory and same-host full restore</summary>
+
+Use `daecore export --format portable memory.jsonl` as the supported
+cross-machine backup for generated memory. The file contains only
+memory records and replaces local absolute paths with portable tokens.
+It intentionally excludes the SQLite index, daemon pidfiles, model
+caches, and runtime sidecars.
+
+Restore with:
+
+```bash
+daecore import memory.jsonl
+```
+
+Import refuses to replace a non-empty memory store unless you pass
+`--force`. A non-empty App-WAL write queue also counts as existing
+memory: forced import clears the queue so stale acknowledged writes
+cannot replay into the imported store. After a successful import,
+Daecore runs `daecore refresh` so the local index is rebuilt under
+the destination config.
+
+Use `daecore backup daecore-backup/` when you need a same-host full
+snapshot, including the SQLite index, generated-memory JSONL, and
+pending app-WAL writes. Restore with:
+
+```bash
+daecore restore daecore-backup/
+```
+
+Restore refuses to replace existing generated memory unless you pass
+`--force`. If the full backup was created on another machine, restore
+requires `--confirm-key-migration` after the local encryption keys have
+been migrated. Restore snapshots the destination files first and rolls
+them back if any memory, index, or App-WAL restore step fails.
+
+Do not use `cp -r ~/.daecore/` as a backup. That directory can contain
+host-specific runtime state, SQLite WAL sidecars, model artifacts, and
+files being written concurrently.
 
 </details>
 
@@ -159,7 +210,15 @@ The MCP write surface is intentionally narrow. `remember` writes generated memor
 | `daecore init [--auto] [--template]` | Advanced/diagnostic config scaffold; hidden from default `--help` but callable by name |
 | `daecore warm` | Warm local cache with embedder + reranker bundles (~150 MB) |
 | `daecore setup` | Wire Daecore into agent hosts (.claude/, .codex/, .cursor/, AGENTS.md) |
-| `daecore refresh` | Re-index source files (incremental via content-hash cache) |
+| `daecore refresh [--incremental]` | Re-index source files; default is a full metadata rebuild with content-hash embedding reuse, `--incremental` applies source-file deltas |
+| `daecore export --format portable FILE` | Export generated-memory records as portable JSONL |
+| `daecore import FILE [--force]` | Restore portable generated-memory JSONL and refresh the index |
+| `daecore backup DIR [--force]` | Create a WAL-safe same-host backup directory |
+| `daecore restore DIR [--force] [--confirm-key-migration]` | Restore a full backup directory |
+| `daecore inspect record MEMORY_ID [--format json]` | Inspect a generated-memory record with metadata, related records, edges, events, and an audit trail |
+| `daecore forget --scope SCOPE \| --before DATE \| --all` | Schedule generated-memory deletion after exact typed confirmation and a 24-hour delay |
+| `daecore forget --status [ID]` / `daecore forget --cancel ID` | List or cancel pending forget operations |
+| `daecore recover --from SNAPSHOT` | Restore an executed pre-forget snapshot within the recovery window |
 | `daecore search QUERY` | Ad-hoc retrieval against the index |
 | `daecore stats` | Index health snapshot |
 | `daecore doctor` | Run health checks, including install/runtime, filesystem, MCP, index, and memory-store state; exits 1 on any FAIL |
@@ -217,7 +276,7 @@ See [`docs/ai-workflow-template.md`](docs/ai-workflow-template.md) for optional 
 
 ## Architecture (one-paragraph)
 
-Markdown corpus → parser → SQLite + sqlite-vec + FTS5 single file. Query routes through hybrid BM25 + dense fusion (RRF or TM2C2), with optional cross-encoder rerank when `DAECORE_RERANK_MODE` is set, then MCP response. Default index storage path is per-repo at `<repo_root>/.daecore/index.db` (override via `[index].path` or `DAECORE_INDEX`). Default generated-memory storage is `~/.daecore/memory/` (override via `DAECORE_MEMORY_HOME`). Default embedder: `BAAI/bge-base-en-v1.5`. Default reranker: `jinaai/jina-reranker-v1-turbo-en`. Both are swappable per config; `daecore/...` model ids route to local LoRA bundles or bundles fetched with `daecore pull`.
+Markdown corpus → parser → SQLite + sqlite-vec + FTS5 single file. Query routes through hybrid BM25 + dense fusion (RRF or TM2C2), with optional cross-encoder rerank when `DAECORE_RERANK_MODE` is set, then MCP response. Default index storage path is per-repo at `<repo_root>/.daecore/index.db` (override via `[index].path` or `DAECORE_INDEX`). Default generated-memory storage is `~/.daecore/memory/` (override via `DAECORE_MEMORY_HOME`). Default embedder: `BAAI/bge-base-en-v1.5`. Default reranker: `jinaai/jina-reranker-v1-turbo-en`. Both defaults are English-focused and swappable per config; `daecore/...` model ids route to local LoRA bundles or bundles fetched with `daecore pull`.
 
 Full details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
@@ -234,7 +293,7 @@ Full details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 | [`docs/fine-tuning-lora.md`](docs/fine-tuning-lora.md) | LoRA training notes and bundle-loading guidance |
 | [`docs/troubleshooting.md`](docs/troubleshooting.md) | Cryptic-error → fix table |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Durable architecture description |
-| [`LIMITATIONS.md`](LIMITATIONS.md) | Explicit non-goals — single-user, English-only embedders by default, ~50K-100K chunk practical ceiling, markdown only |
+| [`LIMITATIONS.md`](LIMITATIONS.md) | Explicit non-goals — single-user, English-focused default models, ~50K-100K chunk practical ceiling, markdown only |
 
 ## License
 

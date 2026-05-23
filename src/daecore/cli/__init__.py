@@ -17,6 +17,7 @@ except (AttributeError, OSError):
     pass
 
 from daecore.cli import daemon_commands as daemon_commands
+from daecore.cli.backup_commands import cmd_backup, cmd_restore
 from daecore.cli.common import _load_config
 from daecore.cli.daemon_commands import (
     _check_singleton,
@@ -42,6 +43,8 @@ from daecore.cli.eval_commands import (
     cmd_bootstrap_golden_set,
     cmd_evaluate,
 )
+from daecore.cli.forget_commands import cmd_forget, cmd_recover
+from daecore.cli.inspect_commands import cmd_inspect
 from daecore.cli.lora_commands import cmd_publish, cmd_pull, cmd_train
 from daecore.cli.memory_commands import (
     _memory_store,
@@ -68,6 +71,7 @@ from daecore.cli.memory_commands import (
     cmd_remember,
 )
 from daecore.cli.parser import main
+from daecore.cli.portable_commands import cmd_export, cmd_import
 from daecore.cli.retrieval import (
     _format_search_hit,
     _query_variant_pairs,

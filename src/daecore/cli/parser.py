@@ -116,11 +116,124 @@ def main():
         help='Force sparse scaffold mode or existing-repo adopt mode',
     )
 
-    sub.add_parser('refresh', help='Re-index source files')
+    refresh_p = sub.add_parser('refresh', help='Re-index source files')
+    refresh_p.add_argument(
+        '--incremental',
+        action='store_true',
+        help=(
+            'Apply source-file deltas against the current index; falls back '
+            'to a full rebuild when the index is missing or structurally stale'
+        ),
+    )
     sub.add_parser('stats', help='Index health and strategy advice')
     sub.add_parser(
         'warm',
         help='Warm the local cache with the embedder + reranker model bundles',
+    )
+    export_p = sub.add_parser(
+        'export',
+        help='Export generated memory as portable JSONL records',
+    )
+    export_p.add_argument(
+        '--format',
+        choices=['portable'],
+        default='portable',
+        help='Export format (default: portable)',
+    )
+    export_p.add_argument('archive', help='Output JSONL archive path')
+    import_p = sub.add_parser(
+        'import',
+        help='Import portable generated-memory JSONL records and refresh',
+    )
+    import_p.add_argument('archive', help='Portable JSONL archive path')
+    import_p.add_argument(
+        '--force',
+        action='store_true',
+        help='Replace existing generated-memory records',
+    )
+    backup_p = sub.add_parser(
+        'backup',
+        help='Create a WAL-safe same-host Daecore backup directory',
+    )
+    backup_p.add_argument(
+        '--force',
+        action='store_true',
+        help='Replace an existing non-empty backup directory',
+    )
+    backup_p.add_argument('path', help='Output backup directory path')
+    restore_p = sub.add_parser(
+        'restore',
+        help='Restore a full same-host Daecore backup directory',
+    )
+    restore_p.add_argument('path', help='Backup directory path')
+    restore_p.add_argument(
+        '--force',
+        action='store_true',
+        help='Replace existing generated-memory records',
+    )
+    restore_p.add_argument(
+        '--confirm-key-migration',
+        action='store_true',
+        help='Confirm local key migration for a backup created on another machine',
+    )
+    inspect_p = sub.add_parser(
+        'inspect',
+        help='Inspect operator-visible Daecore state',
+    )
+    inspect_p.add_argument(
+        'inspect_target',
+        help='Inspection target: "record" or a memory id shortcut',
+    )
+    inspect_p.add_argument(
+        'memory_id',
+        nargs='?',
+        help='Memory id when using `daecore inspect record <memory_id>`',
+    )
+    inspect_p.add_argument(
+        '--format',
+        choices=['markdown', 'json'],
+        default='markdown',
+        help='Output format (default: markdown)',
+    )
+    forget_p = sub.add_parser(
+        'forget',
+        help='Schedule or manage generated-memory forget operations',
+    )
+    forget_group = forget_p.add_mutually_exclusive_group(required=True)
+    forget_group.add_argument('--scope', help='Forget records under this memory scope')
+    forget_group.add_argument('--before', help='Forget records before this ISO-8601 date')
+    forget_group.add_argument(
+        '--all',
+        action='store_true',
+        help='Schedule a full generated-memory reset',
+    )
+    forget_group.add_argument(
+        '--status',
+        nargs='?',
+        const='',
+        help='List pending forget operations, optionally restricted to one forget id',
+    )
+    forget_group.add_argument('--cancel', help='Cancel a pending forget id')
+    forget_group.add_argument(
+        '--execute-due',
+        action='store_true',
+        help=argparse.SUPPRESS,
+    )
+    forget_p.add_argument(
+        '--by',
+        choices=['created_at', 'valid_at', 'observed_at'],
+        default='created_at',
+        help='Date field for --before (default: created_at)',
+    )
+    recover_p = sub.add_parser(
+        'recover',
+        help='Recover generated memory from a pre-forget snapshot',
+    )
+    recover_p.add_argument(
+        '--from',
+        dest='snapshot',
+        required=True,
+        help='Path to a pre-forget recovery snapshot directory',
     )
     sub.add_parser(
         'setup',
@@ -766,6 +879,13 @@ def main():
         'search': _cli.cmd_search,
         'stats': _cli.cmd_stats,
         'warm': _cli.cmd_warm,
+        'export': _cli.cmd_export,
+        'import': _cli.cmd_import,
+        'backup': _cli.cmd_backup,
+        'restore': _cli.cmd_restore,
+        'inspect': _cli.cmd_inspect,
+        'forget': _cli.cmd_forget,
+        'recover': _cli.cmd_recover,
         'setup': _cli.cmd_setup,
         'install': _cli.cmd_install,
         'uninstall': _cli.cmd_uninstall,

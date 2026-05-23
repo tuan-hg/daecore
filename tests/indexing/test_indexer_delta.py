@@ -20,7 +20,9 @@ from __future__ import annotations
 
 import sqlite3
 import tempfile
+import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -106,6 +108,26 @@ def _ref_count_for(db_path: Path, dst_path: str) -> int:
             "SELECT COUNT(*) FROM chunk_references WHERE dst_source_path = ?",
             (dst_path,),
         ).fetchone()[0]
+    finally:
+        conn.close()
+
+
+def _source_path_count(db_path: Path, source_path: str) -> int:
+    conn = sqlite3.connect(str(db_path))
+    try:
+        return conn.execute(
+            "SELECT COUNT(*) FROM chunks WHERE source_path = ?",
+            (source_path,),
+        ).fetchone()[0]
+    finally:
+        conn.close()
+
+
+def _meta(db_path: Path, key: str) -> str | None:
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    try:
+        return storage.get_meta(conn, key)
     finally:
         conn.close()
 
@@ -354,6 +376,112 @@ class DeltaUpdateTests(unittest.TestCase):
             before,
             f"rollback failed: chunk count changed from {before} to {after}",
         )
+
+
+class IncrementalRefreshTests(unittest.TestCase):
+    """Planner-level tests for `build_index_incremental`.
+
+    The per-file delta primitive is tested above. These tests pin the
+    CLI-facing refresh mode: it must plan source-file additions,
+    modifications, and deletions without taking the full-rebuild
+    `reset_corpus` path.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self._tmp.name).resolve()
+        (self.repo / "docs").mkdir()
+        self.cfg = _make_config(self.repo)
+        self.primary = self.repo / "docs" / "notes.md"
+        self.secondary = self.repo / "docs" / "old.md"
+        self.primary.write_text(
+            f"## Section A\n\n{BODY_A}\n\n## Section B\n\n{BODY_B}\n"
+        )
+        self.secondary.write_text(f"## Old\n\n{BODY_A}\n")
+        with _stub_embedder():
+            indexer.build_index(self.cfg)
+        self.assertEqual(_chunk_count(self.cfg.index_path), 3)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _touch_future(self, path: Path) -> None:
+        future = time.time() + 2
+        path.touch()
+        import os
+        os.utime(path, (future, future))
+
+    def test_incremental_refresh_updates_changed_and_deleted_files_without_reset(self) -> None:
+        self.primary.write_text(
+            f"## Section A\n\n{BODY_A}\n\n"
+            f"## Section B\n\n{BODY_B}\n\n"
+            f"## Section C\n\n{BODY_C}\n"
+        )
+        self._touch_future(self.primary)
+        self.secondary.unlink()
+
+        with patch.object(
+            storage,
+            "reset_corpus",
+            side_effect=AssertionError("incremental refresh must not reset corpus"),
+        ):
+            with _stub_embedder():
+                result = indexer.build_index_incremental(self.cfg)
+
+        self.assertEqual(result["mode"], "incremental")
+        self.assertEqual(result["updated_files"], 1)
+        self.assertEqual(result["deleted_files"], 1)
+        self.assertEqual(result["embedded"], 1)
+        self.assertGreaterEqual(result["deleted"], 1)
+        self.assertEqual(result["chunk_count"], 3)
+        self.assertEqual(_source_path_count(self.cfg.index_path, "docs/notes.md"), 3)
+        self.assertEqual(_source_path_count(self.cfg.index_path, "docs/old.md"), 0)
+        self.assertIsNotNone(_meta(self.cfg.index_path, indexer.LAST_INDEX_DURATION_MS_META))
+
+    def test_incremental_refresh_indexes_new_file_even_when_mtime_is_old(self) -> None:
+        fresh = self.repo / "docs" / "fresh.md"
+        fresh.write_text(f"## Fresh\n\n{BODY_C}\n")
+        import os
+        old = 946684800.0
+        os.utime(fresh, (old, old))
+
+        with patch.object(
+            storage,
+            "reset_corpus",
+            side_effect=AssertionError("new-file discovery should not need full reset"),
+        ):
+            with _stub_embedder():
+                result = indexer.build_index_incremental(self.cfg)
+
+        self.assertEqual(result["mode"], "incremental")
+        self.assertEqual(result["updated_files"], 1)
+        self.assertEqual(result["deleted_files"], 0)
+        self.assertEqual(result["embedded"], 1)
+        self.assertEqual(_source_path_count(self.cfg.index_path, "docs/fresh.md"), 1)
+
+    def test_incremental_refresh_falls_back_to_full_when_config_hash_changes(self) -> None:
+        drifted_cfg = replace(
+            self.cfg,
+            sources=(
+                SourceConfig(
+                    name="docs",
+                    path_glob="docs/**/*.md",
+                    parser="markdown_section",
+                    recursive=True,
+                    parser_options={"heading_level": 2},
+                ),
+            ),
+        )
+
+        def _fake_full_rebuild(config: Config) -> dict:
+            self.assertIs(config, drifted_cfg)
+            return {"chunk_count": 3, "cached": 3, "embedded": 0}
+
+        with patch.object(indexer, "build_index", side_effect=_fake_full_rebuild):
+            result = indexer.build_index_incremental(drifted_cfg)
+
+        self.assertEqual(result["mode"], "full")
+        self.assertEqual(result["fallback_reason"], "config_hash_changed")
 
 
 if __name__ == "__main__":

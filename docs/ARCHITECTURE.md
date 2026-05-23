@@ -18,6 +18,9 @@ markdown corpus (per daecore.toml [[sources]])
        ▼
    retrieval.indexer.build_index()  ← content-hash cache; cold ~2 min on DML GPU,
        │                              warm ~5s; atomic backup-and-restore on failure
+       │
+       └─ build_index_incremental() ← opt-in source-file delta planner for
+                                      `daecore refresh --incremental`
        ▼
    SQLite + sqlite-vec + FTS5 single file
        │  default: <repo_root>/.daecore/index.db
@@ -90,6 +93,10 @@ Always present:
 
 - `recall_memory(query, max_results)` — peer recall over the generated adaptive memory channel. Same per-call K shape as `recall_<source>`. By default, candidates are included so freshly written memories can surface and feed the distinct-query promotion gate; pass `include_candidates=false` for stricter promoted-memory-only recall. Overload-flagged memories are suppressed. Recall is itself a lifecycle event (recall_count++); the tool bypasses the result cache for this reason.
 - `remember(content, types, tier?, scope?, tags?, confidence?)` — generated-memory write path for reusable traps, patterns, decisions, constraints, observations, and handoff state. Records are stamped with MCP producer attribution, scoped to the current repo by default, stored under the portable memory home, and inserted as lower-trust candidates until lifecycle gates promote them. A success response is a confirmed persistence acknowledgement; lock, disk, or fsync failures return an explicit unpersisted-write error instead of silently dropping the memory.
+- `daecore export --format portable FILE` / `daecore import FILE [--force]` — cross-machine generated-memory backup path. The archive is record-only JSONL with local absolute paths tokenized; it excludes index files, models, pidfiles, events, and graph sidecars. Import refuses to overwrite existing records or pending App-WAL entries without `--force`, replaces stale sidecars/App-WAL files on forced restore, and runs a full `daecore refresh`.
+- `daecore backup DIR [--force]` / `daecore restore DIR [--force] [--confirm-key-migration]` — same-host full backup path. Backup uses SQLite's online backup API for the index, snapshots generated-memory JSONL under the memory-store lock, and includes the app-level WAL/tombstone files so acknowledged pending writes survive restore. Restore refuses non-empty memory without `--force`, snapshots destination files before mutation, rolls them back if any restore step fails, clears stale SQLite/app-WAL sidecars, and requires key-migration confirmation when the backup manifest names another machine.
+- `daecore inspect record MEMORY_ID [--format json]` — operator-only generated-memory inspection path. It displays the record, metadata, linked records, coactivation edges, and lifecycle events, and appends an `inspect_invoked` audit event to `~/.daecore/archon.jsonl`. The shortcut `daecore inspect MEMORY_ID` resolves to record inspection. This is intentionally not exposed through MCP.
+- `daecore forget --scope SCOPE | --before DATE | --all` / `daecore recover --from SNAPSHOT` — operator-only recoverable deletion path for generated memory. Forget records the selected memory ids, requires exact typed confirmation, waits 24 hours before execution, writes `forget_*` audit events to `~/.daecore/archon.jsonl`, journals `executing` with the recovery snapshot before deleting records and related graph edges, and resumes interrupted executions idempotently from that journal. `daecore forget --status` lists pending/in-flight operations; `--cancel ID` aborts during the delay window before execution begins. The pre-Archon CLI ships the durable operation log and due-execution primitive, while OS keychain re-auth, SQLCipher snapshot encryption, doctor surfacing, and autonomous Archon execution remain future work.
 - `prepare_context(file_path, max_results)` — load any markdown file, query every source with extracted terms, return top-K per source.
 - `prepare_brief(query, max_per_source)` — corpus-only cross-source sweep. Runs `query` against every `[[sources]]` entry in parallel; returns chunks grouped by source label. No memory channel and no cross-source rerank — the source label is the semantic dimension.
 - `prepare_agent_context(query, max_corpus, max_memory, source_profile?)` — composed context packet. Default budget **10 canonical corpus + 10 generated memory = 20 chunks total**. Corpus side pools all `[[sources]]` and picks top-`max_corpus` by composite score (no per-source quota). Memory side returns up to `max_memory` lifecycle-gated items. Authority precedence (canonical > memory) is enforced at composition / render time, not at the per-source recall layer. Legacy `max_per_source` parameter is accepted as a deprecated alias and maps to `max_corpus = max_per_source × len(sources)` to preserve pre-2026-05-08 behavior. Automatic injectors may pass `source_profile="reflex_actionable"` to search lessons/errors only, or `source_profile="reflex_planning"` to prefer decisions/rules/docs plus a small trap budget; handoffs are intentionally excluded from both profiles unless the caller asks for handoff-specific recall directly.
@@ -125,9 +132,14 @@ Schema migrations live in `storage.init_schema`. Drift is detected via
 `daecore_meta.schema_version` and either auto-rebuilds (server path) or
 surfaces a hard `SchemaMismatchError` (CLI search path).
 
-The cache layer in `retrieval.indexer.build_index` keys on `sha256(content)` per
-chunk, so re-running `daecore refresh` after editing one file only
-re-embeds chunks that changed.
+The cache layer in `retrieval.indexer.build_index` keys on the stable
+chunk id (`content + source_path + section_path`), so default
+`daecore refresh` rewrites index metadata while only re-embedding chunks
+whose identity changed. `daecore refresh --incremental` is narrower: it
+first verifies the existing index schema, embedder, and config hash, then
+applies `delta_update_for_file` to changed, newly discovered, and deleted
+source files. If any structural drift is detected, it falls back to the
+normal full rebuild.
 
 ## CLI surface
 
@@ -137,7 +149,15 @@ re-embeds chunks that changed.
 | `daecore init [--template] [--auto]` | Advanced/diagnostic config scaffold; hidden from default `--help` but callable by name |
 | `daecore warm` | Warm local cache with embedder + reranker bundles (~150 MB) |
 | `daecore setup` | Wire Daecore into agent hosts (.claude/, .codex/, .cursor/, AGENTS.md) |
-| `daecore refresh` | Re-index source files (incremental via content-hash cache) |
+| `daecore refresh [--incremental]` | Re-index source files; default is a full metadata rebuild with content-hash embedding reuse, `--incremental` applies source-file deltas |
+| `daecore export --format portable FILE` | Export generated-memory records as portable JSONL |
+| `daecore import FILE [--force]` | Restore portable generated-memory JSONL and refresh the index |
+| `daecore backup DIR [--force]` | Create a WAL-safe same-host backup directory |
+| `daecore restore DIR [--force] [--confirm-key-migration]` | Restore a full backup directory |
+| `daecore inspect record MEMORY_ID [--format json]` | Inspect a generated-memory record with metadata, related records, edges, events, and an audit trail |
+| `daecore forget --scope SCOPE \| --before DATE \| --all` | Schedule generated-memory deletion after exact typed confirmation and a 24-hour delay |
+| `daecore forget --status [ID]` / `daecore forget --cancel ID` | List or cancel pending forget operations |
+| `daecore recover --from SNAPSHOT` | Restore an executed pre-forget snapshot within the recovery window |
 | `daecore search QUERY` | Ad-hoc retrieval against the index |
 | `daecore stats` | Index health snapshot |
 | `daecore doctor` | Health checks for Python, deps, config, filesystem placement, models, GPU runtime, schema, sample query, MCP wiring, and memory-store state |
@@ -182,7 +202,7 @@ those bounds.
 ## What Daecore is NOT
 
 - A vector database (use Qdrant/Milvus past ~100K chunks; sqlite-vec brute-force degrades).
-- Multilingual (English-only embedders by default).
+- Multilingual quality guarantees (the default embedder/reranker are English-focused).
 - A cloud service (single-machine, single-file storage; no multi-tenant story).
 - An LLM (optional cross-encoder rerankers are classifiers, not generative models, in the retrieval path).
 

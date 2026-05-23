@@ -100,9 +100,128 @@ def test_delegated_subcommand_config_overrides_global_config(
             'cmd_memory_compact',
             {'memory_cmd': 'compact', 'apply': False},
         ),
+        (
+            ['daecore', 'export', '--format', 'portable', 'backup.jsonl'],
+            'cmd_export',
+            {'cmd': 'export', 'format': 'portable', 'archive': 'backup.jsonl'},
+        ),
+        (
+            ['daecore', 'import', 'backup.jsonl', '--force'],
+            'cmd_import',
+            {'cmd': 'import', 'archive': 'backup.jsonl', 'force': True},
+        ),
+        (
+            ['daecore', 'backup', '--force', 'full-backup'],
+            'cmd_backup',
+            {'cmd': 'backup', 'path': 'full-backup', 'force': True},
+        ),
+        (
+            [
+                'daecore',
+                'restore',
+                'full-backup',
+                '--force',
+                '--confirm-key-migration',
+            ],
+            'cmd_restore',
+            {
+                'cmd': 'restore',
+                'path': 'full-backup',
+                'force': True,
+                'confirm_key_migration': True,
+            },
+        ),
+        (
+            ['daecore', 'inspect', 'record', 'mem_123', '--format', 'json'],
+            'cmd_inspect',
+            {
+                'cmd': 'inspect',
+                'inspect_target': 'record',
+                'memory_id': 'mem_123',
+                'format': 'json',
+            },
+        ),
+        (
+            ['daecore', 'inspect', 'mem_123'],
+            'cmd_inspect',
+            {
+                'cmd': 'inspect',
+                'inspect_target': 'mem_123',
+                'memory_id': None,
+                'format': 'markdown',
+            },
+        ),
+        (
+            ['daecore', 'forget', '--scope', 'repo'],
+            'cmd_forget',
+            {
+                'cmd': 'forget',
+                'scope': 'repo',
+                'before': None,
+                'by': 'created_at',
+                'all': False,
+                'status': None,
+                'cancel': None,
+                'execute_due': False,
+            },
+        ),
+        (
+            ['daecore', 'forget', '--before', '2025-01-01', '--by', 'observed_at'],
+            'cmd_forget',
+            {
+                'cmd': 'forget',
+                'scope': None,
+                'before': '2025-01-01',
+                'by': 'observed_at',
+                'all': False,
+                'status': None,
+                'cancel': None,
+                'execute_due': False,
+            },
+        ),
+        (
+            ['daecore', 'forget', '--status'],
+            'cmd_forget',
+            {
+                'cmd': 'forget',
+                'status': '',
+            },
+        ),
+        (
+            ['daecore', 'forget', '--cancel', 'fg_123'],
+            'cmd_forget',
+            {
+                'cmd': 'forget',
+                'cancel': 'fg_123',
+            },
+        ),
+        (
+            ['daecore', 'forget', '--all'],
+            'cmd_forget',
+            {
+                'cmd': 'forget',
+                'all': True,
+            },
+        ),
+        (
+            ['daecore', 'recover', '--from', 'snapshot-dir'],
+            'cmd_recover',
+            {
+                'cmd': 'recover',
+                'snapshot': 'snapshot-dir',
+            },
+        ),
+        (
+            ['daecore', 'refresh', '--incremental'],
+            'cmd_refresh',
+            {
+                'cmd': 'refresh',
+                'incremental': True,
+            },
+        ),
     ],
 )
-def test_memory_subcommands_dispatch_to_expected_handler(
+def test_cli_commands_dispatch_to_expected_handler(
     monkeypatch: pytest.MonkeyPatch,
     argv: list[str],
     handler_name: str,

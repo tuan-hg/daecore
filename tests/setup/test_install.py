@@ -69,6 +69,7 @@ class OrchestratorTests:
         rc = install.run_install(opts)
         out = capsys.readouterr().out
         assert rc == 0
+        assert 'language: English-focused retrieval by default' in out
         assert '[SKIPPED] init' in out
         assert '[SKIPPED] warm' in out
         assert '[OK     ] setup' in out

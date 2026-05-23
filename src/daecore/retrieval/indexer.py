@@ -49,6 +49,21 @@ EMBED_BATCH_SIZE = int(envconf.get('DAECORE_EMBED_BATCH_SIZE'))
 LAST_INDEX_DURATION_MS_META = 'last_index_duration_ms'
 
 
+def _indexed_at_threshold(conn) -> float | None:
+    """Return the most precise indexed-at timestamp available."""
+
+    indexed_at_micro = storage.get_meta(conn, 'indexed_at_micro')
+    indexed_at = storage.get_meta(conn, 'indexed_at')
+    for raw in (indexed_at_micro, indexed_at):
+        if not raw:
+            continue
+        try:
+            return float(raw)
+        except ValueError:
+            continue
+    return None
+
+
 def _index_is_stale(config: Config) -> bool:
     """True if the on-disk index is older than its sources or its config.
 
@@ -74,7 +89,7 @@ def _index_is_stale(config: Config) -> bool:
     conn = None
     try:
         conn = storage.open_db(str(config.index_path))
-        indexed_at = storage.get_meta(conn, 'indexed_at')
+        index_epoch = _indexed_at_threshold(conn)
         stored_config_hash = storage.get_meta(conn, 'config_hash')
     except Exception:
         return True
@@ -84,7 +99,7 @@ def _index_is_stale(config: Config) -> bool:
                 conn.close()
             except Exception:
                 pass
-    if not indexed_at:
+    if index_epoch is None:
         return True
     if stored_config_hash != config.index_signature():
         # Either an older index that pre-dates the config-hash field, or
@@ -98,11 +113,6 @@ def _index_is_stale(config: Config) -> bool:
                 file=sys.stderr,
             )
         return True
-    try:
-        index_epoch = float(indexed_at)
-    except ValueError:
-        return True
-
     for source in config.sources:
         for src in expand_paths(
             source.path,
@@ -439,7 +449,7 @@ def files_modified_since_indexed(config: Config) -> list[Path]:
     conn = None
     try:
         conn = storage.open_db(str(config.index_path))
-        indexed_at = storage.get_meta(conn, 'indexed_at')
+        threshold = _indexed_at_threshold(conn)
     except Exception:
         return []
     finally:
@@ -448,11 +458,7 @@ def files_modified_since_indexed(config: Config) -> list[Path]:
                 conn.close()
             except Exception:
                 pass
-    if not indexed_at:
-        return []
-    try:
-        threshold = float(indexed_at)
-    except ValueError:
+    if threshold is None:
         return []
 
     out: list[Path] = []
@@ -471,6 +477,194 @@ def files_modified_since_indexed(config: Config) -> list[Path]:
             except OSError:
                 continue
     return out
+
+
+def _current_source_file_map(config: Config) -> dict[str, Path]:
+    """Return current indexed source files keyed by stored source_path form."""
+
+    out: dict[str, Path] = {}
+    for source in config.sources:
+        for src in expand_paths(
+            source.path,
+            source.path_glob,
+            source.glob,
+            source.recursive,
+            config.repo_root,
+            exclude_globs=source.exclude_globs,
+        ):
+            try:
+                if not src.is_file():
+                    continue
+                resolved = src.resolve()
+                source_path = normalize_source_path(resolved, config.repo_root)
+            except OSError:
+                continue
+            # Preserve first-source-wins semantics for overlapping sources.
+            out.setdefault(source_path, resolved)
+    return out
+
+
+def _indexed_source_paths(config: Config) -> set[str]:
+    """Source paths currently present in the SQLite index."""
+
+    conn = storage.open_db(str(config.index_path))
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT source_path FROM chunks "
+            "WHERE source_path IS NOT NULL AND source_path <> ''"
+        ).fetchall()
+        return {str(row['source_path']) for row in rows}
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def _source_path_to_abs(config: Config, source_path: str) -> Path:
+    stored = Path(source_path)
+    if stored.is_absolute():
+        return stored
+    return Path(config.repo_root) / stored
+
+
+def _incremental_fallback_reason(config: Config) -> str | None:
+    """Return why incremental refresh is unsafe, or None when safe."""
+
+    p = Path(config.index_path)
+    if not p.exists():
+        return 'missing_index'
+
+    effective_embedder = config.embedder_model
+    effective_dim = storage.infer_embed_dim(effective_embedder)
+    conn = None
+    try:
+        conn = storage.open_db(str(config.index_path))
+        storage.verify_schema(
+            conn,
+            embed_dim=effective_dim,
+            embedder_model=effective_embedder,
+        )
+        stored_config_hash = storage.get_meta(conn, 'config_hash')
+    except (storage.SchemaMismatchError, storage.EmbedderMismatchError) as exc:
+        return f'schema_or_embedder_drift:{type(exc).__name__}'
+    except Exception as exc:  # noqa: BLE001
+        return f'unreadable_index:{type(exc).__name__}'
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    current_hash = config.index_signature()
+    if stored_config_hash != current_hash:
+        return 'config_hash_changed'
+    return None
+
+
+def _chunk_count_for_index(config: Config) -> int:
+    conn = storage.open_db(str(config.index_path))
+    try:
+        return storage.get_chunk_count(conn)
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def build_index_incremental(config: Config) -> dict:
+    """Apply source-file deltas against the existing index.
+
+    This is the CLI-facing incremental refresh planner. It only runs when
+    the on-disk index was built under the current schema, embedder, and
+    config signature. Unsafe cases fall back to `build_index`, which keeps
+    the existing snapshot/restore guardrails.
+    """
+
+    started = time.perf_counter()
+    fallback_reason = _incremental_fallback_reason(config)
+    if fallback_reason is not None:
+        result = build_index(config)
+        result.setdefault('mode', 'full')
+        result['fallback_reason'] = fallback_reason
+        return result
+
+    current_sources = _current_source_file_map(config)
+    indexed_sources = _indexed_source_paths(config)
+
+    changed: dict[str, Path] = {}
+    for src in files_modified_since_indexed(config):
+        try:
+            source_path = normalize_source_path(src, config.repo_root)
+        except OSError:
+            continue
+        if source_path in current_sources:
+            changed[source_path] = current_sources[source_path]
+
+    for source_path in sorted(set(current_sources) - indexed_sources):
+        changed[source_path] = current_sources[source_path]
+
+    deleted = sorted(indexed_sources - set(current_sources))
+
+    inserted_count = 0
+    deleted_count = 0
+    unchanged_count = 0
+    updated_files = 0
+    unchanged_files = 0
+    deleted_files = 0
+    actions: list[dict] = []
+    chunk_count = _chunk_count_for_index(config)
+
+    for source_path in sorted(changed):
+        result = delta_update_for_file(config, changed[source_path])
+        actions.append(result)
+        if result.get('action') == 'no_index':
+            full = build_index(config)
+            full.setdefault('mode', 'full')
+            full['fallback_reason'] = 'index_disappeared'
+            return full
+        if result.get('action') in {'created', 'modified'}:
+            updated_files += 1
+        elif result.get('action') == 'no_chunks':
+            unchanged_files += 1
+        inserted_count += int(result.get('inserted', 0) or 0)
+        deleted_count += int(result.get('deleted', 0) or 0)
+        unchanged_count += int(result.get('unchanged', 0) or 0)
+        chunk_count = int(result.get('chunk_count', chunk_count) or chunk_count)
+
+    for source_path in deleted:
+        result = delta_update_for_file(config, _source_path_to_abs(config, source_path))
+        actions.append(result)
+        if result.get('action') == 'deleted':
+            deleted_files += 1
+        deleted_count += int(result.get('deleted', 0) or 0)
+        unchanged_count += int(result.get('unchanged', 0) or 0)
+        chunk_count = int(result.get('chunk_count', chunk_count) or chunk_count)
+
+    if not changed and not deleted:
+        chunk_count = _chunk_count_for_index(config)
+
+    duration_ms = (time.perf_counter() - started) * 1000
+    _record_last_index_duration(str(config.index_path), duration_ms)
+
+    embedded_count = inserted_count
+    cached_count = max(chunk_count - embedded_count, 0)
+    return {
+        'mode': 'incremental',
+        'chunk_count': chunk_count,
+        'cached': cached_count,
+        'embedded': embedded_count,
+        'inserted': inserted_count,
+        'deleted': deleted_count,
+        'unchanged': unchanged_count,
+        'updated_files': updated_files,
+        'unchanged_files': unchanged_files,
+        'deleted_files': deleted_files,
+        'actions': actions,
+        LAST_INDEX_DURATION_MS_META: duration_ms,
+    }
 
 
 def normalize_source_path(abs_path: Path | str, repo_root: Path) -> str:

@@ -42,13 +42,23 @@ leave a persistent `fs_virtualization_acknowledged` doctor warning.
 
 ```bash
 cd your-project/
-daecore install         # one-shot: config + warm + setup + refresh + doctor
+daecore install --yes   # one-shot: config + warm + setup + refresh + doctor
 ```
 
-That's it — `daecore install` walks the full bootstrap. Re-run any time;
+That's it — `daecore install --yes` walks the full bootstrap. Re-run any time;
 each step is idempotent (skips when already done).
 
-For CI / scripting, add `--yes` to skip interactive prompts:
+For an interactive install, omit `--yes` and answer prompts directly:
+
+```bash
+daecore install
+```
+
+Language note: v1 defaults to English-focused embedding and reranking
+models. Non-English corpora can be indexed, but configure and evaluate a
+multilingual model before relying on semantic recall quality.
+
+For CI / scripting, keep `--yes` to skip interactive prompts:
 
 ```bash
 daecore install --yes --host all
@@ -70,6 +80,11 @@ daecore doctor          # 5. Health checks; exits 1 on any [FAIL].
 
 daecore search "how to handle webhook signatures"
 ```
+
+Use `daecore refresh --incremental` when the index already exists and
+you want to update only changed, new, or deleted source files. If the
+index is missing or structurally stale, Daecore falls back to the normal
+full refresh.
 
 Skip a step in the orchestrator with `--skip`:
 

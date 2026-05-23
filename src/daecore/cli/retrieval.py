@@ -73,20 +73,28 @@ def _format_search_hit(r: dict) -> str:
 
 def cmd_refresh(args):
     from daecore.inference.accelerator import accelerator_notice
-    from daecore.retrieval.indexer import build_index
+    from daecore.retrieval.indexer import build_index, build_index_incremental
     config = _load_config(args)
     print(f"daecore refresh: index={config.index_path}", file=sys.stderr)
     notice = accelerator_notice()
     if notice:
         print(f"  accelerator: {notice}", file=sys.stderr)
     t0 = time.perf_counter()
-    result = build_index(config)
+    incremental = bool(getattr(args, 'incremental', False))
+    result = build_index_incremental(config) if incremental else build_index(config)
     elapsed = time.perf_counter() - t0
     chunk_count = result.get('chunk_count', 0)
+    mode = result.get('mode', 'incremental' if incremental else 'full')
+    detail = f"mode={mode}"
+    if incremental:
+        detail += (
+            f", updated_files={result.get('updated_files', 0)}, "
+            f"deleted_files={result.get('deleted_files', 0)}"
+        )
     print(
         f"  chunks: {chunk_count} "
         f"(cached={result.get('cached', 0)}, embedded={result.get('embedded', 0)}) "
-        f"in {elapsed:.1f}s"
+        f"in {elapsed:.1f}s [{detail}]"
     )
     # Indexed zero chunks usually means a stale path or wrong glob.
     # Surfacing the per-source paths the indexer actually expanded helps

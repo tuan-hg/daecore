@@ -1,0 +1,72 @@
+"""Operator inspection behavior for generated-memory records."""
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from daecore.memory import MemoryEventType, MemoryStore
+from daecore.memory.inspection import (
+    MemoryInspectionError,
+    inspect_memory_record,
+    write_inspection_audit,
+)
+
+
+def _config(root):
+    return SimpleNamespace(
+        repo_root=root / 'project',
+        memory_root=root / 'home' / 'memory',
+    )
+
+
+def test_inspect_memory_record_returns_record_events_edges_and_links(tmp_path):
+    config = _config(tmp_path)
+    store = MemoryStore(config)
+    linked = store.remember('linked memory', types=['pattern'])
+    record = store.remember(
+        'inspectable memory',
+        types=['decision'],
+        tags=['ops'],
+        evidence={'source': 'test'},
+        metadata={'provenance': 'unit-test'},
+        linked_memory_ids=[linked.id],
+    )
+    store.append_event_type(record.id, MemoryEventType.USED, reason='operator test')
+    store.reinforce_edges([record.id, linked.id])
+
+    payload = inspect_memory_record(config, record.id, audit=False)
+
+    assert payload['kind'] == 'memory_record_inspection'
+    assert payload['record']['id'] == record.id
+    assert payload['record']['content'] == 'inspectable memory'
+    assert payload['record']['metadata'] == {'provenance': 'unit-test'}
+    assert [item['id'] for item in payload['linked_records']] == [linked.id]
+    assert {event['event_type'] for event in payload['events']} >= {'created', 'used'}
+    assert payload['edges'][0]['source_id'] == linked.id
+    assert payload['edges'][0]['target_id'] == record.id
+
+
+def test_inspect_memory_record_raises_for_missing_record(tmp_path):
+    with pytest.raises(MemoryInspectionError, match='not found'):
+        inspect_memory_record(_config(tmp_path), 'mem_missing', audit=False)
+
+
+def test_write_inspection_audit_appends_archon_event(tmp_path):
+    config = _config(tmp_path)
+
+    path = write_inspection_audit(
+        config,
+        subcommand='record',
+        args={'memory_id': 'mem_123'},
+    )
+
+    lines = path.read_text(encoding='utf-8').splitlines()
+    assert path == config.memory_root.parent / 'archon.jsonl'
+    assert len(lines) == 1
+    event = json.loads(lines[0])
+    assert event['kind'] == 'inspect_invoked'
+    assert event['subcommand'] == 'record'
+    assert event['args'] == {'memory_id': 'mem_123'}
+    assert event['operator']

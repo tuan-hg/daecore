@@ -67,6 +67,14 @@ allowed and don't need the env override.
 
 ## Refresh / indexing
 
+### When to use `daecore refresh --incremental`
+
+Use `--incremental` when you already have a healthy index and only a few
+source files changed. It applies file-level deltas and re-embeds only
+new chunk ids. If the index is missing, unreadable, schema-stale, built
+with another embedder, or built under a different `daecore.toml` index
+signature, Daecore falls back to a normal full refresh.
+
 ### `daecore refresh` reports `chunks: 0`
 
 **Cause:** your `[[sources]]` paths in `daecore.toml` don't match anything.
@@ -138,7 +146,7 @@ or `HUGGINGFACE_HUB_CACHE` should point at a persistent location.
 **Causes (most → least common):**
 
 1. The default `--threshold 0.30` is too strict for your query. Try `--threshold 0.20`.
-2. The query is in a language the embedder doesn't speak (default is English-only).
+2. The query is outside the default English-focused model distribution.
 3. The corpus genuinely doesn't contain the answer.
 4. You're querying with `--source <name>` and the chunks are in a different source.
 

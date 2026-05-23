@@ -1,0 +1,191 @@
+"""CLI behavior for operator forget commands."""
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+from daecore.cli import forget_commands
+from daecore.memory.forget import (
+    ForgetError,
+    ForgetPlan,
+    ForgetScheduleResult,
+    required_confirmation_phrase,
+)
+
+
+def _plan(record_count: int = 2) -> ForgetPlan:
+    return ForgetPlan(
+        selector={'type': 'scope', 'scope': 'repo'},
+        record_ids=[f'mem_{idx}' for idx in range(record_count)],
+        record_count=record_count,
+        confirmation_phrase=required_confirmation_phrase(record_count),
+    )
+
+
+def test_cmd_forget_scope_requires_exact_confirmation(monkeypatch, capsys):
+    config = SimpleNamespace()
+    calls: dict[str, object] = {}
+    now = datetime(2026, 5, 22, tzinfo=UTC)
+    result = ForgetScheduleResult(
+        forget_id='fg_123',
+        record_count=2,
+        execute_after=now + timedelta(hours=24),
+        recovery_expires_at=now + timedelta(days=31),
+    )
+    monkeypatch.setattr(forget_commands, '_load_config', lambda _args: config)
+    monkeypatch.setattr(forget_commands, 'plan_forget', lambda _config, _selector: _plan())
+    monkeypatch.setattr('builtins.input', lambda _prompt='': 'wrong')
+
+    args = SimpleNamespace(
+        scope='repo',
+        before=None,
+        by='created_at',
+        all=False,
+        status=None,
+        cancel=None,
+        execute_due=False,
+    )
+
+    assert forget_commands.cmd_forget(args) == 1
+    assert 'confirmation did not match' in capsys.readouterr().err
+
+    monkeypatch.setattr('builtins.input', lambda _prompt='': required_confirmation_phrase(2))
+
+    def _schedule(config_arg, selector, *, confirmation):
+        calls['schedule'] = (config_arg, selector, confirmation)
+        return result
+
+    monkeypatch.setattr(forget_commands, 'schedule_forget', _schedule)
+
+    assert forget_commands.cmd_forget(args) == 0
+    assert calls['schedule'][0] is config
+    assert calls['schedule'][1].scope == 'repo'
+    assert calls['schedule'][2] == required_confirmation_phrase(2)
+    out = capsys.readouterr().out
+    assert 'Forget scheduled' in out
+    assert 'fg_123' in out
+
+
+def test_cmd_forget_status_cancel_execute_due_and_recover(monkeypatch, capsys, tmp_path):
+    config = SimpleNamespace()
+    monkeypatch.setattr(forget_commands, '_load_config', lambda _args: config)
+    monkeypatch.setattr(
+        forget_commands,
+        'list_forgets',
+        lambda _config: [
+            SimpleNamespace(
+                forget_id='fg_1',
+                status='pending',
+                record_count=3,
+                execute_after=datetime(2026, 5, 23, tzinfo=UTC),
+            )
+        ],
+    )
+    monkeypatch.setattr(
+        forget_commands,
+        'cancel_forget',
+        lambda _config, forget_id: SimpleNamespace(
+            forget_id=forget_id,
+            status='canceled',
+        ),
+    )
+    monkeypatch.setattr(
+        forget_commands,
+        'execute_due_forgets',
+        lambda _config: [
+            SimpleNamespace(
+                forget_id='fg_2',
+                record_count=1,
+                snapshot_path=tmp_path / 'snapshot',
+            )
+        ],
+    )
+    monkeypatch.setattr(
+        forget_commands,
+        'recover_forget_snapshot',
+        lambda _config, snapshot: SimpleNamespace(
+            snapshot_path=Path(snapshot),
+            records_recovered=4,
+        ),
+    )
+
+    assert forget_commands.cmd_forget(SimpleNamespace(
+        scope=None,
+        before=None,
+        by='created_at',
+        all=False,
+        status='',
+        cancel=None,
+        execute_due=False,
+    )) == 0
+    assert 'fg_1' in capsys.readouterr().out
+
+    assert forget_commands.cmd_forget(SimpleNamespace(
+        scope=None,
+        before=None,
+        by='created_at',
+        all=False,
+        status=None,
+        cancel='fg_1',
+        execute_due=False,
+    )) == 0
+    assert 'canceled fg_1' in capsys.readouterr().out
+
+    assert forget_commands.cmd_forget(SimpleNamespace(
+        scope=None,
+        before=None,
+        by='created_at',
+        all=False,
+        status=None,
+        cancel=None,
+        execute_due=True,
+    )) == 0
+    assert 'executed fg_2' in capsys.readouterr().out
+
+    assert forget_commands.cmd_recover(SimpleNamespace(snapshot=str(tmp_path / 'snapshot'))) == 0
+    assert 'recovered 4 record' in capsys.readouterr().out
+
+
+def test_cmd_forget_reports_core_errors(monkeypatch, capsys):
+    monkeypatch.setattr(forget_commands, '_load_config', lambda _args: SimpleNamespace())
+    monkeypatch.setattr(
+        forget_commands,
+        'plan_forget',
+        lambda _config, _selector: (_ for _ in ()).throw(ForgetError('no matching records')),
+    )
+
+    args = SimpleNamespace(
+        scope='repo',
+        before=None,
+        by='created_at',
+        all=False,
+        status=None,
+        cancel=None,
+        execute_due=False,
+    )
+
+    assert forget_commands.cmd_forget(args) == 1
+    assert 'no matching records' in capsys.readouterr().err
+
+
+def test_cmd_forget_execute_due_reports_io_failures(monkeypatch, capsys):
+    monkeypatch.setattr(forget_commands, '_load_config', lambda _args: SimpleNamespace())
+    monkeypatch.setattr(
+        forget_commands,
+        'execute_due_forgets',
+        lambda _config: (_ for _ in ()).throw(OSError('operation log locked')),
+    )
+
+    result = forget_commands.cmd_forget(SimpleNamespace(
+        scope=None,
+        before=None,
+        by='created_at',
+        all=False,
+        status=None,
+        cancel=None,
+        execute_due=True,
+    ))
+
+    assert result == 1
+    assert 'operation log locked' in capsys.readouterr().err

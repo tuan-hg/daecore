@@ -23,6 +23,67 @@ Notable changes to Daecore are recorded here. The format follows
   Drive) unless `--force-virtualized-fs` is passed; forced installs
   write a persistent `fs_virtualization_acknowledged` doctor warning.
 
+- **Phase 2c release-distribution checks (2026-05-22).**
+  `scripts/build_release.py` now verifies the built wheel contains the
+  Console SPA, setup templates, canonical source-path JSON, and packaged
+  MCP launcher before declaring the release artifact ready. The release
+  builder also runs the wheel artifact-residue scanner so stale
+  pre-rebrand identifiers cannot be pulled into a distribution unnoticed.
+  README, `LIMITATIONS.md`, and the `daecore install` banner now disclose
+  that v1 defaults to English-focused embedding/reranking models.
+
+- **Portable generated-memory export/import (2026-05-22).**
+  `daecore export --format portable <archive>` now writes record-only
+  generated-memory JSONL with local absolute paths tokenized for
+  cross-machine restore. `daecore import <archive>` restores records,
+  refuses to replace non-empty memory or a pending App-WAL write queue
+  without `--force`, clears stale events/edges/App-WAL files on forced
+  replacement, and runs a full `daecore refresh`.
+
+- **Full same-host backup/restore (2026-05-22).**
+  `daecore backup <path>` now creates a WAL-safe backup directory using
+  SQLite's online backup API for the index, a memory-store lock for
+  generated-memory JSONL, and app-WAL/tombstone snapshots for
+  acknowledged writes not yet drained to JSONL. `daecore restore <path>`
+  restores the index, memory store, and app-WAL with rollback to the
+  original destination files if any restore step fails, refuses to replace
+  non-empty memory without `--force`, clears stale sidecars on forced
+  replacement, and requires explicit key-migration confirmation for a full
+  backup created on another machine.
+
+- **Operator memory inspection (2026-05-22).**
+  `daecore inspect record <memory_id>` now displays a generated-memory
+  record, metadata, linked records, coactivation edges, and lifecycle
+  events, with `--format json` for machine-readable output. The shortcut
+  `daecore inspect <memory_id>` is accepted. Every inspection appends an
+  `inspect_invoked` audit event to `~/.daecore/archon.jsonl`; the command
+  remains CLI-only and is not exposed through MCP.
+
+- **Recoverable generated-memory forget (2026-05-22).**
+  `daecore forget --scope <scope>`, `daecore forget --before <date>`,
+  and `daecore forget --all` now schedule generated-memory deletion
+  after exact typed confirmation and a 24-hour delay. `daecore forget
+  --status` lists pending operations, `--cancel <forget_id>` aborts
+  during the delay window, and `daecore recover --from <snapshot>`
+  restores an executed pre-forget snapshot within the recovery window.
+  Executed forgets journal an `executing` state before deletion, create
+  snapshots under `~/.daecore/quarantine/`, remove selected records and
+  related graph edges, resume interrupted executions idempotently, and
+  write `forget_*` audit events to `~/.daecore/archon.jsonl`. This is the
+  pre-Archon operator CLI surface; keychain re-authentication, SQLCipher
+  snapshot encryption, doctor surfacing, and autonomous Archon execution
+  remain future work.
+
+- **Incremental CLI refresh (2026-05-22).**
+  `daecore refresh --incremental` now applies source-file deltas against
+  the existing SQLite index. It reuses the live delta indexer for changed
+  and newly discovered source files, removes rows for deleted source files,
+  records `last_index_duration_ms`, and falls back to a normal full
+  rebuild when the index is missing, unreadable, schema-stale, embedder-
+  mismatched, or built under a different config hash. Default
+  `daecore refresh` remains the correctness-first full rebuild with
+  content-hash embedding reuse.
+
 - **Runtime wiring hardening (2026-05-22).**
   Auto-update checks are now scheduler-driven only when explicitly
   enabled, MCP tool handlers enforce the per-client per-tool rate
