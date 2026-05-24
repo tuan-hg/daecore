@@ -77,7 +77,7 @@ def build_render_params(
     daecore_root: str = '',
 ) -> RenderParams:
     """Resolve render-time parameters from runtime + caller-provided values."""
-    python = sys.executable
+    python = _mcp_python_executable(sys.executable)
     launcher = _resolve_launcher_path()
     return RenderParams(
         python_executable=python,
@@ -92,6 +92,28 @@ def build_render_params(
         lora_reranker_dir=lora_reranker_dir,
         daecore_root=daecore_root,
     )
+
+
+def _mcp_python_executable(executable: str) -> str:
+    """Return the Python executable setup should render into MCP configs.
+
+    On Windows, ``python.exe`` is a console executable. MCP stdio bridges are
+    intentionally long-lived for the host session, so rendering ``python.exe``
+    can leave a visible terminal window open under GUI-launched hosts. The
+    sibling ``pythonw.exe`` keeps the same environment semantics without
+    opening a console window. Non-Windows runtimes keep ``sys.executable``.
+    """
+    if sys.platform != 'win32':
+        return executable
+
+    path = Path(executable)
+    if path.name.lower() != 'python.exe':
+        return executable
+
+    pythonw = path.with_name('pythonw.exe')
+    if pythonw.is_file():
+        return str(pythonw)
+    return executable
 
 
 def _resolve_launcher_path() -> str:

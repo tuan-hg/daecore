@@ -40,6 +40,11 @@ class CliParserTests:
         args = build_parser().parse_args(['--force-virtualized-fs'])
         assert args.force_virtualized_fs is True
 
+    def test_confirm_detected_flag_is_exposed(self):
+        from daecore.setup.install import build_parser
+        args = build_parser().parse_args(['--confirm-detected'])
+        assert args.confirm_detected is True
+
 
 class OrchestratorTests:
     """`run_install` walks steps in order, honours `--skip`, summarises results."""
@@ -76,6 +81,92 @@ class OrchestratorTests:
         assert '[OK     ] setup' in out
         assert '[SKIPPED] refresh' in out
         assert '[SKIPPED] doctor' in out
+
+    def test_install_confirm_detected_imports_native_codex_memory(
+        self, tmp_path, monkeypatch,
+    ):
+        from daecore.memory.store import MemoryStore
+        from daecore.setup import install
+
+        fake_home = tmp_path / '_home'
+        fake_home.mkdir()
+        monkeypatch.setattr(Path, 'home', classmethod(lambda cls: fake_home))
+        monkeypatch.setenv('HOME', str(fake_home))
+        monkeypatch.setenv('USERPROFILE', str(fake_home))
+        monkeypatch.setenv('DAECORE_HOME', str(fake_home / '.daecore'))
+        monkeypatch.setenv('DAECORE_MEMORY_HOME', str(fake_home / '.daecore' / 'memory'))
+        codex_home = fake_home / '.codex'
+        codex_memory = codex_home / 'memories'
+        codex_memory.mkdir(parents=True)
+        monkeypatch.setenv('CODEX_HOME', str(codex_home))
+        (codex_memory / 'memory_summary.md').write_text('Persisted Codex profile.', encoding='utf-8')
+
+        opts = install.InstallOptions(
+            skip=frozenset({'init', 'warm', 'setup', 'refresh', 'doctor'}),
+            yes=True,
+            upgrade=False,
+            project_root=tmp_path,
+            config_path=None,
+            host=('all',),
+            scope=None,
+            allow_editable_runtime=True,
+            force_virtualized_fs=True,
+            confirm_detected=True,
+        )
+
+        rc = install.run_install(opts)
+
+        records = MemoryStore(SimpleNamespace(
+            repo_root=tmp_path,
+            memory_root=fake_home / '.daecore' / 'memory',
+        )).list_records(include_inactive=True)
+        assert rc == 0
+        assert len(records) == 1
+        assert records[0].source == 'imported:codex'
+        assert records[0].content == 'Persisted Codex profile.'
+
+    def test_ci_yes_without_confirm_detected_skips_native_memory_import(
+        self, tmp_path, capsys, monkeypatch,
+    ):
+        from daecore.memory.store import MemoryStore
+        from daecore.setup import install
+
+        fake_home = tmp_path / '_home'
+        fake_home.mkdir()
+        monkeypatch.setattr(Path, 'home', classmethod(lambda cls: fake_home))
+        monkeypatch.setenv('HOME', str(fake_home))
+        monkeypatch.setenv('USERPROFILE', str(fake_home))
+        monkeypatch.setenv('DAECORE_HOME', str(fake_home / '.daecore'))
+        monkeypatch.setenv('DAECORE_MEMORY_HOME', str(fake_home / '.daecore' / 'memory'))
+        monkeypatch.setenv('CI', 'true')
+        codex_home = fake_home / '.codex'
+        codex_memory = codex_home / 'memories'
+        codex_memory.mkdir(parents=True)
+        monkeypatch.setenv('CODEX_HOME', str(codex_home))
+        (codex_memory / 'memory_summary.md').write_text('CI should not import this.', encoding='utf-8')
+
+        opts = install.InstallOptions(
+            skip=frozenset({'init', 'warm', 'setup', 'refresh', 'doctor'}),
+            yes=True,
+            upgrade=False,
+            project_root=tmp_path,
+            config_path=None,
+            host=('all',),
+            scope=None,
+            allow_editable_runtime=True,
+            force_virtualized_fs=True,
+        )
+
+        rc = install.run_install(opts)
+        out = capsys.readouterr().out
+
+        records = MemoryStore(SimpleNamespace(
+            repo_root=tmp_path,
+            memory_root=fake_home / '.daecore' / 'memory',
+        )).list_records(include_inactive=True)
+        assert rc == 0
+        assert records == []
+        assert 'CI + --yes detected' in out
 
     def test_default_install_setup_wires_claude_on_fresh_project(
         self, tmp_path, monkeypatch,

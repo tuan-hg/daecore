@@ -235,6 +235,10 @@ or use a full path in `.mcp.json`:
 }
 ```
 
+On Windows, prefer the venv's `pythonw.exe` for GUI-launched hosts
+so the long-lived MCP stdio bridge does not open a visible console
+window.
+
 ### Tools still behave like the old install after reinstalling Daecore
 
 **Cause:** an existing MCP connection can keep talking to the daemon that

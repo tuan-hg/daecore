@@ -287,7 +287,11 @@ class CliTests:
         cursor_mcp = fake_home / '.cursor' / 'mcp.json'
         assert cursor_mcp.exists()
         cursor_mcp_doc = json.loads(cursor_mcp.read_text(encoding='utf-8'))
-        assert cursor_mcp_doc['mcpServers']['daecore']['command'].endswith('python.exe')
+        command = cursor_mcp_doc['mcpServers']['daecore']['command']
+        if sys.platform == 'win32':
+            assert command.endswith('pythonw.exe')
+        else:
+            assert command.endswith('python')
         assert cursor_mcp_doc['mcpServers']['daecore']['args'] == ['-m', 'daecore.scripts.mcp_launcher']
         assert cursor_mcp_doc['mcpServers']['daecore']['_daecore_owned'] == 'cursor.mcp.daecore@1'
         # Project still owns AGENTS.md, copilot, and the risk-domains JSON.
@@ -302,7 +306,11 @@ class CliTests:
         mcp_path = scaffolded / '.mcp.json'
         assert mcp_path.exists()
         mcp_doc = _json.loads(mcp_path.read_text(encoding='utf-8'))
-        assert mcp_doc['mcpServers']['daecore']['command'].endswith('python.exe')
+        mcp_command = mcp_doc['mcpServers']['daecore']['command']
+        if sys.platform == 'win32':
+            assert mcp_command.endswith('pythonw.exe')
+        else:
+            assert mcp_command.endswith('python')
         assert mcp_doc['mcpServers']['daecore']['args'] == ['-m', 'daecore.scripts.mcp_launcher']
         assert mcp_doc['mcpServers']['daecore']['env']['DAECORE_CONFIG'].endswith('daecore.toml')
         assert mcp_doc['mcpServers']['daecore']['env']['DAECORE_DAEMON_PORT'] == '7424'

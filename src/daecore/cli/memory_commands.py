@@ -282,6 +282,58 @@ def cmd_memory_compact(args):
     return 0
 
 
+def cmd_memory_sync_native(args):
+    """Synchronize consented Claude/Codex native-memory files."""
+    from daecore.memory.native_import import sync_native_memory_sources
+
+    config = _load_config(args)
+    report = sync_native_memory_sources(
+        config,
+        project_root=config.repo_root,
+        confirm_detected=args.confirm_detected,
+    )
+    payload = {
+        'sources_detected': report.sources_detected,
+        'sources_selected': report.sources_selected,
+        'files_seen': report.files_seen,
+        'records_imported': report.records_imported,
+        'records_updated': report.records_updated,
+        'records_archived': report.records_archived,
+        'records_pruned': report.records_pruned,
+        'skipped_unchanged': report.skipped_unchanged,
+        'skipped_tombstoned': report.skipped_tombstoned,
+        'scanner_flagged': report.scanner_flagged,
+        'scanner_unavailable': report.scanner_unavailable,
+        'errors': list(report.errors),
+    }
+    if args.format == 'json':
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return 0 if not report.errors else 1
+    print('# Native memory sync')
+    print(f"- sources: {report.sources_selected}/{report.sources_detected} selected")
+    print(f"- files_seen: {report.files_seen}")
+    print(
+        f"- records: {report.records_imported} imported, "
+        f"{report.records_updated} updated, "
+        f"{report.records_archived} archived, "
+        f"{report.records_pruned} pruned, "
+        f"{report.skipped_unchanged} unchanged"
+    )
+    if report.skipped_tombstoned:
+        print(f"- tombstoned_skips: {report.skipped_tombstoned}")
+    if report.scanner_flagged or report.scanner_unavailable:
+        print(
+            f"- scanner: {report.scanner_flagged} flagged, "
+            f"{report.scanner_unavailable} admitted unscanned"
+        )
+    if report.errors:
+        print(f"- errors: {len(report.errors)}", file=sys.stderr)
+        for error in report.errors:
+            print(f"  - {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_memory_eval(args):
     """Evaluate generated-memory retrieval against a JSONL golden set."""
     from daecore.memory import evaluate_memory_cases, load_memory_golden_set

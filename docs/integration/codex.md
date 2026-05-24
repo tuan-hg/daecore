@@ -26,7 +26,8 @@ Optional shadow repair:
 Codex uses the installed auto-spawn launcher module
 (`python -m daecore.scripts.mcp_launcher`) so a single shared daemon
 serves every Codex subagent rather than each subagent spawning its own
-MCP server.
+MCP server. On Windows, setup renders `pythonw.exe` when available so
+the long-lived stdio bridge does not open a visible console window.
 
 ## Block shape (after `daecore setup`)
 
@@ -35,7 +36,7 @@ MCP server.
 
 # _daecore_owned: codex.mcp_servers.daecore@1
 [mcp_servers.daecore]
-command = 'C:\Users\You\.venvs\daecore\Scripts\python.exe'
+command = 'C:\Users\You\.venvs\daecore\Scripts\pythonw.exe'
 args = ['-m', 'daecore.scripts.mcp_launcher']
 startup_timeout_sec = 60
 tool_timeout_sec = 30

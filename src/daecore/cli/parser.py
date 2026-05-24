@@ -60,6 +60,7 @@ _MEMORY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'budget': VisibilityClass.OPERATOR,
     'graph': VisibilityClass.OPERATOR,
     'compact': VisibilityClass.OPERATOR,
+    'sync-native': VisibilityClass.OPERATOR,
     'bootstrap-golden': VisibilityClass.DEV_ONLY,
     'eval': VisibilityClass.DEV_ONLY,
     'eval-context': VisibilityClass.DEV_ONLY,
@@ -701,6 +702,22 @@ def main():
     memory_compact_p.add_argument('--apply', action='store_true')
     memory_compact_p.add_argument('--format', choices=['markdown', 'json'], default='markdown')
     memory_compact_p.set_defaults(memory_func=_cli.cmd_memory_compact)
+
+    memory_sync_native_p = memory_sub.add_parser(
+        'sync-native',
+        help='Synchronize consented Claude/Codex native-memory files',
+    )
+    memory_sync_native_p.add_argument(
+        '--confirm-detected',
+        action='store_true',
+        help='Consent and import newly detected native-memory sources',
+    )
+    memory_sync_native_p.add_argument(
+        '--format',
+        choices=['markdown', 'json'],
+        default='markdown',
+    )
+    memory_sync_native_p.set_defaults(memory_func=_cli.cmd_memory_sync_native)
 
     memory_bootstrap_p = memory_sub.add_parser(
         'bootstrap-golden',

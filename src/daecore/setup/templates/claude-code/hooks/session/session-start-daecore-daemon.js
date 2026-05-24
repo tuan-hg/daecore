@@ -88,16 +88,35 @@ function daemonAlive() {
 
 function pythonCandidates() {
   const rendered = renderedValue(RENDERED_PYTHON);
+  const renderedPythonw = pythonwSibling(rendered);
   const home = os.homedir();
-  return [
+  return dedupe([
     process.env.DAECORE_PYTHON,
+    renderedPythonw,
     rendered,
     path.join(home, 'pipx', 'venvs', 'daecore', 'Scripts', 'pythonw.exe'),
     path.join(home, 'pipx', 'venvs', 'daecore', 'Scripts', 'python.exe'),
     path.join(home, '.local', 'share', 'pipx', 'venvs', 'daecore', 'bin', 'python'),
     'python',
     'python3',
-  ].filter(Boolean);
+  ].filter(Boolean));
+}
+
+function pythonwSibling(pyExe) {
+  if (!pyExe || process.platform !== 'win32') return '';
+  if (path.basename(pyExe).toLowerCase() !== 'python.exe') return '';
+  return path.join(path.dirname(pyExe), 'pythonw.exe');
+}
+
+function dedupe(values) {
+  const seen = new Set();
+  const out = [];
+  for (const value of values) {
+    if (seen.has(value)) continue;
+    seen.add(value);
+    out.push(value);
+  }
+  return out;
 }
 
 function resolvePython(env) {

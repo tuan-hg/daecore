@@ -53,3 +53,9 @@ _watcher_observer = None
 # True once the Observer has started successfully this process lifetime.
 _watcher_started: bool = False
 _watcher_started_lock: threading.Lock = threading.Lock()
+
+# Periodic native-memory sync loop; started by the live watcher so native
+# delete archives can be hard-pruned after their retention window even when no
+# later filesystem event arrives.
+_native_memory_sync_thread_started: bool = False
+_native_memory_sync_thread_started_lock: threading.Lock = threading.Lock()

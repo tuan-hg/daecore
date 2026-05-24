@@ -28,6 +28,14 @@ def _load_agents_template() -> str:
     return template_path.read_text(encoding="utf-8")
 
 
+def _load_session_daemon_template() -> str:
+    template_path = (
+        ROOT / "src" / "daecore" / "setup" / "templates" / "claude-code"
+        / "hooks" / "session" / "session-start-daecore-daemon.js"
+    )
+    return template_path.read_text(encoding="utf-8")
+
+
 def test_claude_mcp_command_uses_python_module_not_source_script():
     """Rendered Claude Code MCP config must not bake a source-checkout launcher path."""
     config_path = ROOT / "daecore.toml"
@@ -129,6 +137,54 @@ def test_render_normalises_backslash_paths_in_substituted_values():
     rendered = render('cfg: {{config_path}}', params)
     assert '\\' not in rendered
     assert 'C:/Users/op/daecore.toml' in rendered
+
+
+def test_build_render_params_prefers_pythonw_for_windows_mcp(monkeypatch, tmp_path):
+    scripts = tmp_path / 'Scripts'
+    scripts.mkdir()
+    python = scripts / 'python.exe'
+    pythonw = scripts / 'pythonw.exe'
+    python.write_text('', encoding='utf-8')
+    pythonw.write_text('', encoding='utf-8')
+
+    monkeypatch.setattr(render_mod.sys, 'platform', 'win32')
+    monkeypatch.setattr(render_mod.sys, 'executable', str(python))
+
+    params = build_render_params(daecore_version='0.0.0-test')
+
+    assert params.python_executable == str(pythonw)
+
+
+def test_session_daemon_template_renders_pythonw_on_windows(monkeypatch, tmp_path):
+    scripts = tmp_path / 'Scripts'
+    scripts.mkdir()
+    python = scripts / 'python.exe'
+    pythonw = scripts / 'pythonw.exe'
+    python.write_text('', encoding='utf-8')
+    pythonw.write_text('', encoding='utf-8')
+
+    monkeypatch.setattr(render_mod.sys, 'platform', 'win32')
+    monkeypatch.setattr(render_mod.sys, 'executable', str(python))
+
+    params = build_render_params(daecore_version='0.0.0-test')
+    rendered = render(_load_session_daemon_template(), params)
+
+    assert f"const RENDERED_PYTHON = '{str(pythonw).replace(chr(92), '/')}';" in rendered
+    assert 'function pythonwSibling' in rendered
+
+
+def test_build_render_params_keeps_python_when_pythonw_missing(monkeypatch, tmp_path):
+    scripts = tmp_path / 'Scripts'
+    scripts.mkdir()
+    python = scripts / 'python.exe'
+    python.write_text('', encoding='utf-8')
+
+    monkeypatch.setattr(render_mod.sys, 'platform', 'win32')
+    monkeypatch.setattr(render_mod.sys, 'executable', str(python))
+
+    params = build_render_params(daecore_version='0.0.0-test')
+
+    assert params.python_executable == str(python)
 
 
 def test_editable_project_location_reads_direct_url(monkeypatch, tmp_path):

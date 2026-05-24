@@ -27,6 +27,8 @@ from daecore.server import _state
 from daecore.server import cache as server_cache
 from daecore.server.lifecycle import _get_config
 
+NATIVE_MEMORY_PERIODIC_SYNC_INTERVAL_SECONDS = 24 * 60 * 60
+
 
 def _append_reindex_event(event: dict) -> None:
     """Append one event line to reindex_events.jsonl. Best-effort.
@@ -35,7 +37,7 @@ def _append_reindex_event(event: dict) -> None:
         {
           "ts": "<ISO8601 UTC>",
           "kind": "created" | "modified" | "deleted" | "no_match"
-                | "no_chunks" | "watcher_failed",
+                | "no_chunks" | "native_memory_sync" | "watcher_failed" | "error",
           "source_path": "<repo-relative posix>" (omitted on watcher_failed),
           "inserted": <int>, "deleted": <int>, "unchanged": <int>,
           "chunk_count": <int>,
@@ -149,13 +151,70 @@ def _apply_delta_event(abs_path: Path) -> None:
     })
 
 
+def _apply_native_memory_event(abs_path: Path, source) -> None:
+    """Synchronize the consented native-memory source containing ``abs_path``."""
+    config = _get_config()
+    t0 = time.perf_counter()
+    try:
+        from daecore.memory.native_import import import_native_memory_sources
+        with _state._rebuild_lock:
+            report = import_native_memory_sources(config, [source])
+    except Exception as e:  # noqa: BLE001 - watcher must never crash
+        print(
+            f"daecore native-memory-sync: failed for {abs_path} ({e})",
+            file=sys.stderr,
+        )
+        _append_reindex_event({
+            'kind': 'error',
+            'source_path': str(abs_path),
+            'inserted': 0,
+            'deleted': 0,
+            'unchanged': 0,
+            'chunk_count': 0,
+            'error': str(e),
+        })
+        return
+
+    if report.changed_records:
+        from daecore.server import _cache_clear  # noqa: PLC0415
+        with _state._singleton_lock:
+            _cache_clear()
+
+    duration_ms = int((time.perf_counter() - t0) * 1000)
+    _append_reindex_event({
+        'kind': 'native_memory_sync',
+        'source_path': str(abs_path),
+        'inserted': report.records_imported,
+        'updated': report.records_updated,
+        'deleted': report.records_archived + report.records_pruned,
+        'archived': report.records_archived,
+        'pruned': report.records_pruned,
+        'unchanged': report.skipped_unchanged,
+        'chunk_count': report.records_imported + report.records_updated,
+        'duration_ms': duration_ms,
+        'scanner_flagged': report.scanner_flagged,
+        'scanner_unavailable': report.scanner_unavailable,
+        'errors': list(report.errors),
+    })
+
+
+def _apply_watched_event(abs_path: Path) -> None:
+    """Dispatch one debounced file event to corpus reindex or native sync."""
+    config = _get_config()
+    source = _matching_native_memory_source(config, abs_path)
+    if source is not None and _is_native_memory_event_path(config, abs_path):
+        _apply_native_memory_event(abs_path, source)
+        return
+    _apply_delta_event(abs_path)
+
+
 def _drain_pending_events() -> None:
     """Drain the debounce buffer and apply each pending event."""
     with _state._pending_events_lock:
         snapshot = dict(_state._pending_events)
         _state._pending_events.clear()
     for abs_path_str in snapshot:
-        _apply_delta_event(Path(abs_path_str))
+        _apply_watched_event(Path(abs_path_str))
 
 
 def _enqueue_event(abs_path: str) -> None:
@@ -171,23 +230,70 @@ def _enqueue_event(abs_path: str) -> None:
         _state._debounce_timer.start()
 
 
-def _make_watcher_handler():
-    """Build a watchdog handler that filters and enqueues markdown events.
+def _consented_native_memory_sources(config: Config) -> list:
+    try:
+        from daecore.memory.native_import import (
+            consent_state,
+            discover_native_memory_sources,
+            has_consent,
+        )
+        state = consent_state()
+        return [
+            source for source in discover_native_memory_sources(
+                project_root=config.repo_root,
+                include_empty=True,
+            )
+            if has_consent(source, state)
+        ]
+    except Exception:  # noqa: BLE001 - native sync is best-effort
+        return []
 
-    Filter chain: directory events are skipped; non-.md extensions are
-    skipped; paths not matched by any [[sources]] block are skipped.
+
+def _matching_native_memory_source(config: Config, path: Path):
+    for source in _consented_native_memory_sources(config):
+        if _path_within_or_equal(path, source.path):
+            return source
+    return None
+
+
+def _is_native_memory_event_path(config: Config, path: Path) -> bool:
+    source = _matching_native_memory_source(config, path)
+    if source is None:
+        return False
+    try:
+        from daecore.memory.native_import import is_importable_native_memory_file
+        return is_importable_native_memory_file(source.kind, path)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _path_within_or_equal(path: str | Path, root: str | Path) -> bool:
+    path_text = os.path.normcase(os.path.abspath(os.fspath(path)))
+    root_text = os.path.normcase(os.path.abspath(os.fspath(root)))
+    return path_text == root_text or path_text.startswith(root_text + os.sep)
+
+
+def _make_watcher_handler():
+    """Build a watchdog handler that filters and enqueues watched events.
+
+    Corpus source files are markdown-only and matched against ``[[sources]]``.
+    Consented native Claude/Codex memory files are matched by source directory
+    plus known native filename.
     """
     from watchdog.events import FileSystemEventHandler
 
     class _Handler(FileSystemEventHandler):
         def _accept(self, path: str) -> bool:
+            config = _get_config()
+            if _is_native_memory_event_path(config, Path(path)):
+                return True
             if not path.lower().endswith('.md'):
                 return False
             # Match check: only enqueue if a [[sources]] block covers the file.
             # Cheap (O(sources)); avoids burning the worker thread on noise.
             try:
                 from daecore.retrieval.indexer import _matching_source
-                return _matching_source(_get_config(), Path(path)) is not None
+                return _matching_source(config, Path(path)) is not None
             except Exception:  # noqa: BLE001
                 return False
 
@@ -207,9 +313,13 @@ def _make_watcher_handler():
         def on_deleted(self, event):
             if event.is_directory:
                 return
-            # File-deletion accepts even non-matching paths (ext check only) —
-            # the path may have been a source file before the delete fired.
-            if event.src_path.lower().endswith('.md'):
+            # File-deletion accepts native paths and markdown paths even when
+            # the deleted file can no longer be matched by the indexer.
+            config = _get_config()
+            if (
+                _is_native_memory_event_path(config, Path(event.src_path))
+                or event.src_path.lower().endswith('.md')
+            ):
                 _enqueue_event(event.src_path)
 
         def on_moved(self, event):
@@ -217,7 +327,11 @@ def _make_watcher_handler():
                 return
             # Treat as DELETE(old) + CREATE(new). Net result: chunks for old
             # path go away; new path gets indexed if it matches.
-            if event.src_path.lower().endswith('.md'):
+            config = _get_config()
+            if (
+                _is_native_memory_event_path(config, Path(event.src_path))
+                or event.src_path.lower().endswith('.md')
+            ):
                 _enqueue_event(event.src_path)
             if event.dest_path.lower().endswith('.md'):
                 self._handle(event.dest_path)
@@ -257,10 +371,94 @@ def _resolve_watch_specs(config: Config) -> list[tuple[Path, bool]]:
             )
             recursive = '**' in source.path_glob or bool(source.recursive)
             specs.append((base, recursive))
+    if config.live_reindex.enabled:
+        for source in _consented_native_memory_sources(config):
+            try:
+                specs.append((Path(source.path).resolve(), True))
+            except OSError:
+                continue
     by_dir: dict[Path, bool] = {}
     for d, r in specs:
         by_dir[d] = by_dir.get(d, False) or r
     return [(d, r) for d, r in by_dir.items() if d.exists()]
+
+
+def _sync_native_memory_on_startup(config: Config, *, startup: bool = True) -> None:
+    sources = _consented_native_memory_sources(config)
+    if not sources:
+        return
+    t0 = time.perf_counter()
+    try:
+        from daecore.memory.native_import import import_native_memory_sources
+        with _state._rebuild_lock:
+            report = import_native_memory_sources(config, sources)
+    except Exception as e:  # noqa: BLE001
+        print(f"daecore: native memory startup sync skipped ({e})", file=sys.stderr)
+        _append_reindex_event({
+            'kind': 'error',
+            'source_path': 'native-memory',
+            'inserted': 0,
+            'deleted': 0,
+            'unchanged': 0,
+            'chunk_count': 0,
+            'error': str(e),
+        })
+        return
+    if report.changed_records:
+        from daecore.server import _cache_clear  # noqa: PLC0415
+        with _state._singleton_lock:
+            _cache_clear()
+    duration_ms = int((time.perf_counter() - t0) * 1000)
+    event = {
+        'kind': 'native_memory_sync',
+        'source_path': 'native-memory',
+        'inserted': report.records_imported,
+        'updated': report.records_updated,
+        'deleted': report.records_archived + report.records_pruned,
+        'archived': report.records_archived,
+        'pruned': report.records_pruned,
+        'unchanged': report.skipped_unchanged,
+        'chunk_count': report.records_imported + report.records_updated,
+        'duration_ms': duration_ms,
+        'scanner_flagged': report.scanner_flagged,
+        'scanner_unavailable': report.scanner_unavailable,
+        'errors': list(report.errors),
+    }
+    if startup:
+        event['startup'] = True
+    _append_reindex_event(event)
+    if report.changed_records:
+        print(
+            "daecore: native memory synchronized "
+            f"({report.records_imported} new, {report.records_updated} updated, "
+            f"{report.records_archived} archived, {report.records_pruned} pruned)",
+            file=sys.stderr,
+        )
+
+
+def _start_periodic_native_memory_sync(config: Config) -> None:
+    """Start a daily native-memory sync loop for retention pruning."""
+    with _state._native_memory_sync_thread_started_lock:
+        if _state._native_memory_sync_thread_started:
+            return
+        _state._native_memory_sync_thread_started = True
+
+    def _loop() -> None:
+        while True:
+            time.sleep(NATIVE_MEMORY_PERIODIC_SYNC_INTERVAL_SECONDS)
+            try:
+                _sync_native_memory_on_startup(config, startup=False)
+            except Exception as e:  # noqa: BLE001 - background loop is best-effort
+                print(
+                    f"daecore: periodic native memory sync skipped ({e})",
+                    file=sys.stderr,
+                )
+
+    threading.Thread(
+        target=_loop,
+        name='daecore-native-memory-sync',
+        daemon=True,
+    ).start()
 
 
 def _start_file_watcher() -> None:
@@ -330,6 +528,9 @@ def _start_file_watcher() -> None:
             f"watching: {watch_summary})",
             file=sys.stderr,
         )
+
+        _sync_native_memory_on_startup(config)
+        _start_periodic_native_memory_sync(config)
 
         # Synthetic mtime sweep: replay any source-file edits made between
         # warmup completion and Observer.start() as if watchdog had reported

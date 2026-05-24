@@ -8,6 +8,52 @@ Notable changes to Daecore are recorded here. The format follows
 
 ### Added
 
+- **Slot 10 operational verification fixes (2026-05-24).**
+  Installed-runtime verification surfaced three hardening fixes. Parallel
+  MCP launchers that lose the spawn lock now wait for the winning launcher
+  to bind the daemon before failing, preserving the no in-process fallback
+  invariant without making concurrent starts flaky. Windows venv daemons now
+  launch the base `pythonw.exe` with `__PYVENV_LAUNCHER__`, avoiding the
+  venv redirector stub so process/listener checks see exactly one daemon.
+  `recall_memory` and `prepare_agent_context` now honor strict generated
+  memory scope by default, while explicit `scope=` remains available for
+  intentional cross-workspace recall. Pending App-WAL memory rows now render
+  their content in immediate `recall_memory` results instead of showing empty
+  excerpts before the drainer persists them. Windows setup now renders
+  `pythonw.exe` for MCP stdio host commands when available, preventing
+  Claude/Codex/Cursor from opening a visible console window for the
+  long-lived bridge process.
+
+- **Phase 2d native memory import + sync (2026-05-23).**
+  `daecore install` now discovers dedicated Claude Code and Codex native
+  memory directories, shows the detected sources, and imports consented
+  files into Daecore generated memory with unified
+  `_daecore_provenance` metadata. Claude imports are consented per project;
+  Codex imports are user-wide. The importer skips `MEMORY.md`,
+  rollout summaries, skills, extensions, binary files, unknown filenames,
+  and files over 200 KB. Imported files are normalized through the universal
+  parser into generated-memory chunks with parser/chunk metadata; records use
+  the Phase 2d type mapping, carry source-path/content-hash metadata, are
+  constrained to generated-memory tier budgets before storage, pass through
+  the Layer 4 scanner, and are flagged rather than quarantined when scanner
+  patterns match. Claude imports
+  discovered during install use the current project root as their exact
+  Daecore scope and repair prior lossy decoded-scope imports by source path
+  instead of duplicating them. Native imports land in the generated-memory
+  store; they are not embedded into the SQLite corpus index during import.
+  `daecore memory sync-native` resynchronizes consented sources, archives
+  records for deleted native files/chunks, hard-prunes those archives after
+  three days, and can consent newly detected sources with `--confirm-detected`.
+  If the native file/chunk reappears before pruning, the generated-memory
+  record is restored to active state instead of staying archived. When live
+  reindex is enabled, the daemon watches consented native-memory directories
+  and runs the same sync at startup, on file changes, and daily for retention
+  pruning. `--confirm-detected` is available for
+  non-interactive install acceptance; CI `--yes` runs do not accept newly
+  detected external memory without it. Import tombstones at
+  `~/.daecore/import_tombstones.jsonl` are now consulted so decayed/dropped
+  identical content is not resurrected.
+
 - **Phase Closure trigger-noise reduction (2026-05-23).**
   The Claude prompt reflex hook now separates `research` from `planning`
   and suppresses research-only prompts unless at least two risk domains

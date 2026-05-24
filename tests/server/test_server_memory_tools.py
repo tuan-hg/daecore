@@ -3,6 +3,7 @@ import json
 import tempfile
 import types
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from tests._server_test_helpers import (  # noqa: E402
@@ -78,6 +79,53 @@ class RecallMemoryTests(unittest.TestCase):
         self.assertIn('No matching generated memory', body)
         self.assertIn('prepare_brief', body)
         self.assertIn('recall_<source>', body)
+
+    def test_recall_memory_renders_pending_memtable_content(self):
+        from unittest.mock import patch
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        empty_context = {'items': [], 'filtered_total': 0,
+                         'filtered_reasons': {}}
+
+        class FakeWriteQueue:
+            def scan(self, query, limit=20):
+                return [
+                    {
+                        'chunk_id': 'mem-pending',
+                        'content': 'pending memtable content about slot10',
+                        'scope': 'scope-a',
+                        'score': 0.5,
+                    },
+                ]
+
+        with patch('daecore.retrieval.context_composer.retrieve_memory_context',
+                   return_value=empty_context), \
+             patch('daecore.memory.MemoryStore', autospec=True), \
+             patch.object(server, '_get_write_queue', return_value=FakeWriteQueue()):
+            body = server.recall_memory('slot10', scope='scope-a')
+
+        self.assertIn('memory:mem-pending', body)
+        self.assertIn('pending memtable content about slot10', body)
+
+    def test_recall_memory_applies_strict_scope_by_default(self):
+        from unittest.mock import patch
+
+        from daecore.config.schema import ScopeConfig
+
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        server._state._config = replace(
+            server._state._config,
+            scope=ScopeConfig(mode='strict', _auto_detected=False),
+        )
+        empty_context = {'items': [], 'filtered_total': 0,
+                         'filtered_reasons': {}}
+
+        with patch('daecore.retrieval.context_composer.retrieve_memory_context',
+                   return_value=empty_context) as fake_retrieve, \
+             patch('daecore.memory.MemoryStore', autospec=True), \
+             patch.object(server, '_detect_scope', return_value='scope-a'):
+            server.recall_memory('q')
+
+        self.assertEqual(fake_retrieve.call_args.kwargs['scope'], 'scope-a')
 
     def test_recall_memory_logs_max_results_to_query_log(self):
         from unittest.mock import patch
@@ -189,6 +237,30 @@ class PrepareAgentContextBudgetTests(unittest.TestCase):
             server.prepare_agent_context('q')
 
         self.assertEqual(fake_retrieve.call_count, 2)
+
+    def test_prepare_agent_context_applies_strict_scope_by_default(self):
+        from unittest.mock import patch
+
+        from daecore.config.schema import ScopeConfig
+
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        server._state._config = replace(
+            server._state._config,
+            scope=ScopeConfig(mode='strict', _auto_detected=False),
+        )
+        server._cache_clear()
+        empty_memory = {'items': [], 'filtered_total': 0,
+                        'filtered_reasons': {}}
+
+        with patch.object(server, '_search_corpus', return_value=[]), \
+             patch.object(server, '_embed', return_value=[0.0] * 8), \
+             patch('daecore.retrieval.context_composer.retrieve_memory_context',
+                   return_value=empty_memory) as fake_retrieve, \
+             patch('daecore.memory.MemoryStore', autospec=True), \
+             patch.object(server, '_detect_scope', return_value='scope-a'):
+            server.prepare_agent_context('q')
+
+        self.assertEqual(fake_retrieve.call_args.kwargs['scope'], 'scope-a')
 
     def test_prepare_agent_context_uses_single_global_corpus_search(self):
         from unittest.mock import patch

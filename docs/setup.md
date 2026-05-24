@@ -33,6 +33,63 @@ daecore setup --upgrade
 daecore setup --refresh-config
 ```
 
+## Native memory import during `daecore install`
+
+`daecore install` also performs Phase 2d external-memory discovery before
+the normal init/warm/setup/refresh/doctor step loop. This is separate from
+`daecore setup`: setup only wires host adapters, while install can import
+prior native memories.
+
+The importer only reads dedicated host memory directories:
+
+- Claude Code: `~/.claude/projects/<encoded-project>/memory/`
+- Codex: `~/.codex/memories/` or `$CODEX_HOME/memories/`
+
+It imports known memory files (`feedback_*.md`, `user_*.md`,
+`reference_*.md`, `project_*.md`, `memory_summary.md`, and
+`raw_memories.md`) and always skips `MEMORY.md`, rollout summaries,
+skills, extensions, `.git`, binary files, unknown filenames, and files
+larger than 200 KB. Imported files are normalized through the universal
+parser, so one large native file can become multiple generated-memory
+records with parser source path, section path, title/date, chunk index, raw
+file hash, and chunk hash metadata. Records also carry
+`_daecore_provenance` values such as `imported:claude-code` or
+`imported:codex` and the Phase 2d type mapping. Stored chunk content is
+constrained to the target generated-memory tier budget before scanner review
+and persistence; the raw file hash remains metadata for idempotency and
+tombstone checks. Claude Code imports discovered from `daecore install` use
+the current project root as the exact Daecore scope, while Codex imports are
+user-wide. Claude Code consent is stored per project; Codex consent is
+user-wide in `~/.daecore/external_imports.json`.
+
+Native imports are generated-memory records, not corpus sources. They reuse
+the universal parser for normalization, but they are not written to the
+SQLite `chunks` / `vec_chunks` corpus index and are not embedded as corpus
+documents during import. The normal install-time `refresh` still parses and
+embeds configured corpus sources separately; imported Claude/Codex memories
+are consumed through generated-memory recall and agent-context tools.
+
+After consent is recorded, `daecore memory sync-native` resynchronizes the
+same native sources without prompting. It updates changed chunks and archives
+generated-memory records whose native file or parser chunk disappeared. Those
+archives are hard-pruned after three days unless the native file/chunk
+reappears first, in which case the generated-memory record is restored to
+active state. Pass `--confirm-detected` only when you explicitly want the
+command to consent and import newly detected native sources. When
+`[live_reindex].enabled = true`, the daemon also watches already-consented
+native-memory directories and runs the same sync on startup and on
+created/modified/deleted file events. The daemon also runs a daily native
+sync so expired native-delete archives are pruned even when no later file
+event arrives.
+
+Interactive installs prompt before importing newly detected sources.
+Local `daecore install --yes` accepts them. In CI, `--yes` does not accept
+newly detected external memory unless `--confirm-detected` is also passed.
+Non-interactive runs without `--yes` or `--confirm-detected` skip import
+and continue. Import tombstones live at `~/.daecore/import_tombstones.jsonl`
+so content intentionally dropped by decay or future drop-import commands is
+not re-imported unchanged.
+
 For Codex, Claude Code, and Cursor MCP wiring, run setup from a
 non-editable Daecore install. Setup refuses to write those global MCP
 configs from an editable/source checkout because that would make normal
@@ -164,11 +221,13 @@ hash recorded at install. If you edited a Daecore-owned section, the
 upgrade prompt surfaces the conflict so changes aren't clobbered.
 
 MCP host configs use `python -m daecore.scripts.mcp_launcher` rather
-than a checked-out `scripts/mcp_launcher.py` path. Upgrading the
-installed Daecore package is therefore the boundary between development
-work in the OSS checkout and the runtime used by Codex, Claude Code, or
-Cursor. A source checkout should not affect those hosts until you
-install or upgrade that runtime.
+than a checked-out `scripts/mcp_launcher.py` path. On Windows, setup
+renders `pythonw.exe` when available so the long-lived stdio MCP bridge
+does not open a visible console window. Upgrading the installed Daecore
+package is therefore the boundary between development work in the OSS
+checkout and the runtime used by Codex, Claude Code, or Cursor. A source
+checkout should not affect those hosts until you install or upgrade that
+runtime.
 
 ## Section markers — anatomy
 

@@ -74,6 +74,7 @@ class InstallOptions:
     scope: str | None
     allow_editable_runtime: bool = False
     force_virtualized_fs: bool = False
+    confirm_detected: bool = False
 
 
 @dataclass
@@ -104,6 +105,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument('--yes', action='store_true',
                    help='Skip confirmation prompts (CI-friendly).')
+    p.add_argument(
+        '--confirm-detected',
+        action='store_true',
+        help=(
+            'Accept newly detected external Claude/Codex memory sources during '
+            'non-interactive install. Required with --yes in CI to import them.'
+        ),
+    )
     p.add_argument('--upgrade', action='store_true',
                    help='Run setup with --upgrade (refresh stale templates).')
     p.add_argument(
@@ -268,6 +277,7 @@ def main(argv: list[str] | None = None) -> int:
         scope=args.scope,
         allow_editable_runtime=bool(args.allow_editable_runtime),
         force_virtualized_fs=bool(args.force_virtualized_fs),
+        confirm_detected=bool(args.confirm_detected),
     )
     return run_install(opts)
 
@@ -308,6 +318,7 @@ def run_install(opts: InstallOptions) -> int:
         pass
     if detected is not None and detected.install_should_refuse:
         return 1
+    _run_native_memory_import(opts)
     _drift_audit(opts.project_root)
     results: list[StepResult] = []
     for name in STEP_NAMES:
@@ -360,6 +371,161 @@ def _detect_and_report_memory_store():
             file=sys.stderr,
         )
         return None
+
+
+def _run_native_memory_import(opts: InstallOptions) -> None:
+    """Discover and optionally import native Claude/Codex memory.
+
+    Phase 2d makes this a fail-open install path: discovery, consent, scanner,
+    or write failures are surfaced to the operator, but they never abort the
+    install orchestrator.
+    """
+    try:
+        from daecore.memory.native_import import (
+            consent_state,
+            discover_native_memory_sources,
+            has_consent,
+            import_native_memory_sources,
+            record_consent,
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f'  [external-memory] native import unavailable ({exc}); continuing.',
+            file=sys.stderr,
+        )
+        return
+
+    try:
+        sources = discover_native_memory_sources(project_root=opts.project_root)
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f'  [external-memory] discovery failed ({exc}); continuing.',
+            file=sys.stderr,
+        )
+        return
+    if not sources:
+        print('  external memory: no importable Claude/Codex native memory detected.')
+        return
+
+    _print_native_memory_sources(sources)
+    state = consent_state()
+    selected = [source for source in sources if has_consent(source, state)]
+    new_sources = [source for source in sources if not has_consent(source, state)]
+    if new_sources:
+        newly_selected = _confirm_native_memory_sources(opts, new_sources)
+        for source in newly_selected:
+            try:
+                record_consent(source, enabled=True)
+            except Exception as exc:  # noqa: BLE001
+                print(
+                    f'  [external-memory] could not persist consent for {source.path}: {exc}',
+                    file=sys.stderr,
+                )
+        selected.extend(newly_selected)
+
+    if not selected:
+        print('  external memory: detected sources were not imported.')
+        return
+
+    try:
+        report = import_native_memory_sources(opts.project_root, selected)
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f'  [external-memory] import failed ({exc}); continuing.',
+            file=sys.stderr,
+        )
+        return
+    print(
+        '  external memory import: '
+        f'{report.records_imported} new, {report.records_updated} updated, '
+        f'{report.records_archived} archived, '
+        f'{report.records_pruned} pruned, '
+        f'{report.skipped_unchanged} unchanged, '
+        f'{report.skipped_tombstoned} tombstoned skip(s).'
+    )
+    if report.scanner_flagged or report.scanner_unavailable:
+        print(
+            '  external memory scanner: '
+            f'{report.scanner_flagged} flagged, '
+            f'{report.scanner_unavailable} admitted unscanned.'
+        )
+    if report.errors:
+        print(
+            f'  external memory import: {len(report.errors)} file error(s); '
+            'continuing.',
+            file=sys.stderr,
+        )
+
+
+def _print_native_memory_sources(sources) -> None:
+    print('  external memory detected:')
+    for source in sources:
+        label = 'Claude Code' if source.kind == 'claude-code' else 'Codex'
+        counts = ', '.join(
+            f'{name}={count}' for name, count in sorted(source.prefix_counts.items())
+        )
+        print(f'    {label}: {len(source.files)} file(s) at {source.path}')
+        if counts:
+            print(f'      {counts}')
+
+
+def _confirm_native_memory_sources(
+    opts: InstallOptions,
+    sources,
+) -> list:
+    if opts.confirm_detected:
+        return list(sources)
+    if opts.yes:
+        if _running_in_ci():
+            print(
+                '  external memory: CI + --yes detected; not importing newly '
+                'detected sources without --confirm-detected.'
+            )
+            return []
+        print(
+            '  external memory: --yes accepted newly detected native memories.'
+        )
+        return list(sources)
+    if not sys.stdin.isatty():
+        print(
+            '  external memory: non-interactive terminal; pass --confirm-detected '
+            'to import newly detected native memories.'
+        )
+        return []
+    return _prompt_native_memory_sources(sources)
+
+
+def _prompt_native_memory_sources(sources) -> list:
+    try:
+        import questionary
+        choices = [
+            questionary.Choice(
+                title=f'{source.kind}: {len(source.files)} file(s) at {source.path}',
+                value=source,
+                checked=True,
+            )
+            for source in sources
+        ]
+        answer = questionary.checkbox(
+            'Import external Claude/Codex memories into Daecore?',
+            choices=choices,
+        ).ask()
+        return list(answer or [])
+    except Exception:  # noqa: BLE001
+        selected = []
+        for source in sources:
+            label = f'{source.kind}: {len(source.files)} file(s) at {source.path}'
+            try:
+                answer = input(f'  Import {label}? [y/N] ').strip().lower()
+            except (EOFError, KeyboardInterrupt):
+                return selected
+            if answer in {'y', 'yes'}:
+                selected.append(source)
+        return selected
+
+
+def _running_in_ci() -> bool:
+    return any(os.environ.get(name) for name in ('CI', 'GITHUB_ACTIONS', 'GITLAB_CI'))
 
 
 def _drift_audit(project_root: Path) -> None:
@@ -614,6 +780,8 @@ def _rerun_install_after_accelerator_fix(opts: InstallOptions) -> int:
         argv.append('--allow-editable-runtime')
     if opts.force_virtualized_fs:
         argv.append('--force-virtualized-fs')
+    if opts.confirm_detected:
+        argv.append('--confirm-detected')
     argv.extend(['--project-root', str(opts.project_root)])
     if opts.config_path:
         argv.extend(['--config', str(opts.config_path)])

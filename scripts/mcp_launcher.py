@@ -56,6 +56,8 @@ import time
 import uuid
 from pathlib import Path
 
+_DAEMON_PYVENV_LAUNCHER: str | None = None
+
 
 def _find_daecore_root(script: Path) -> Path:
     """Find the nearest parent containing `src/daecore/`."""
@@ -428,6 +430,68 @@ def _target_has_daecore(target: Path) -> bool:
     return False
 
 
+def _windows_base_python_for_venv(executable: Path) -> tuple[str, str] | None:
+    """Return `(base_python, pyvenv_launcher)` for a Windows venv executable.
+
+    Windows venv ``python.exe`` / ``pythonw.exe`` are redirector stubs. Spawning
+    the stub as a long-lived daemon leaves two ``daecore serve`` processes in
+    ``ps``: the venv stub plus the real base interpreter. Launching the base
+    interpreter directly with ``__PYVENV_LAUNCHER__`` preserves venv import
+    semantics while leaving only the actual daemon process visible.
+    """
+    if os.name != "nt":
+        return None
+    launcher = executable
+    if launcher.name.lower() == "python.exe":
+        pythonw = launcher.with_name("pythonw.exe")
+        if pythonw.is_file():
+            launcher = pythonw
+
+    pyvenv_cfg = launcher.parent.parent / "pyvenv.cfg"
+    if not pyvenv_cfg.is_file():
+        return None
+
+    home_value: str | None = None
+    try:
+        for line in pyvenv_cfg.read_text(encoding="utf-8").splitlines():
+            key, sep, value = line.partition("=")
+            if sep and key.strip().lower() == "home":
+                home_value = value.strip()
+                break
+    except OSError:
+        return None
+    if not home_value:
+        return None
+
+    base = Path(home_value) / launcher.name
+    if base.is_file():
+        return str(base), str(launcher)
+
+    base_executable = getattr(sys, "_base_executable", None)
+    if base_executable:
+        candidate = Path(base_executable).with_name(launcher.name)
+        if candidate.is_file():
+            return str(candidate), str(launcher)
+    return None
+
+
+def _windows_daemon_python(executable: Path) -> str:
+    """Choose a Windows daemon interpreter without leaving a venv stub process."""
+    global _DAEMON_PYVENV_LAUNCHER
+    base = _windows_base_python_for_venv(executable)
+    if base is not None:
+        daemon_python, launcher_hint = base
+        _DAEMON_PYVENV_LAUNCHER = launcher_hint
+        return daemon_python
+
+    _DAEMON_PYVENV_LAUNCHER = None
+    if executable.name.lower() == "python.exe":
+        pythonw = executable.with_name("pythonw.exe")
+        if pythonw.is_file():
+            return str(pythonw)
+    return str(executable)
+
+
 def _daemon_python_executable() -> str:
     """Resolve the interpreter the spawned daemon should run under.
 
@@ -454,13 +518,13 @@ def _daemon_python_executable() -> str:
     if target is not None:
         candidate = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         if candidate.is_file() and _target_has_daecore(target):
+            if os.name == "nt":
+                return _windows_daemon_python(candidate)
             return str(candidate)
 
     launcher_python = Path(sys.executable)
-    if os.name == "nt" and launcher_python.name.lower() == "python.exe":
-        pythonw = launcher_python.with_name("pythonw.exe")
-        if pythonw.is_file():
-            return str(pythonw)
+    if os.name == "nt":
+        return _windows_daemon_python(launcher_python)
     return sys.executable
 
 
@@ -482,8 +546,29 @@ def _current_target_python() -> str | None:
 def _daemon_spawn_env(daemon_python: str) -> dict[str, str]:
     """Build the detached daemon env without leaking dev source into stable runtimes."""
     env = os.environ.copy()
+    launcher_hint = globals().get("_DAEMON_PYVENV_LAUNCHER")
+    if os.name == "nt" and launcher_hint:
+        env["__PYVENV_LAUNCHER__"] = str(launcher_hint)
+
     current_target_python = _current_target_python()
-    if current_target_python is not None and _paths_match(daemon_python, current_target_python):
+    target_pythonw = (
+        str(Path(current_target_python).with_name("pythonw.exe"))
+        if current_target_python is not None
+        else None
+    )
+    is_current_target = (
+        current_target_python is not None
+        and (
+            _paths_match(daemon_python, current_target_python)
+            or (launcher_hint is not None and _paths_match(launcher_hint, current_target_python))
+            or (
+                launcher_hint is not None
+                and target_pythonw is not None
+                and _paths_match(launcher_hint, target_pythonw)
+            )
+        )
+    )
+    if is_current_target:
         # Source-checkout launchers prepend `<repo>/src` so direct-script dev
         # launches work. A side-by-side runtime is the isolation boundary;
         # carrying that PYTHONPATH forward would make the "stable" daemon
@@ -829,6 +914,14 @@ def _release_spawn_lock(fd: int) -> None:
         pass
 
 
+def _peer_spawn_wait_timeout() -> float:
+    """Bounded wait budget when another launcher owns the spawn lock."""
+    try:
+        return min(float(_env_get('DAECORE_SPAWN_TIMEOUT')), 300.0)
+    except (TypeError, ValueError):
+        return 60.0
+
+
 def _run_in_process_stdio() -> None:
     """Serve MCP in-process over stdio for explicit DAECORE_DAEMON_MODE=off."""
     from daecore.server import run_stdio
@@ -1011,8 +1104,17 @@ def _route_and_run() -> None:
 
     lock_fd = _acquire_spawn_lock(timeout_sec=5.0)
     if lock_fd is None:
+        if _wait_for_daemon(
+            host,
+            port,
+            timeout_sec=_peer_spawn_wait_timeout(),
+            explicit_url=explicit_url,
+        ):
+            _run_proxy_hard(url)
+            return
         _print_launcher_failure(
-            "daecore launcher: spawn lock unavailable; refusing in-process fallback.",
+            "daecore launcher: spawn lock unavailable and no peer daemon became "
+            "ready; refusing in-process fallback.",
             host,
             port,
         )

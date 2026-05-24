@@ -8,6 +8,8 @@
 # _daecore_owned: codex.mcp_servers.daecore@1
 # Paths are TOML literal strings ('...') so Windows backslashes pass through
 # without `\U` / `\\` ambiguity. Do not switch to basic-strings ("...") here.
+# On Windows setup renders pythonw.exe when available so the long-lived stdio
+# MCP bridge does not open a visible console window.
 [mcp_servers.daecore]
 command = '{{python_executable}}'
 args = ['-m', 'daecore.scripts.mcp_launcher']

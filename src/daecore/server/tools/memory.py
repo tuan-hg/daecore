@@ -145,12 +145,11 @@ def recall_memory(
     suppressed regardless.
 
     **Scope:** memory is portable across workspaces. By default `recall_memory`
-    spans every scope ever written. Pass `scope=` (typically a git remote URL
-    like `git@github.com:user/repo.git`) to restrict results to a single
-    workspace's memories — useful when agents work across related repos and
-    want to keep recall contained to one of them. Records merged across repos
-    during migration carry alternate scopes; a `scope=` filter matches the
-    primary scope OR any alternate.
+    honours `[scope] mode`: `strict` restricts to the current workspace scope,
+    `all` spans every scope, and an explicit `scope=` overrides either mode.
+    Scope values are typically git remote URLs like `git@github.com:user/repo.git`.
+    Records merged across repos during migration carry alternate scopes; a
+    `scope=` filter matches the primary scope OR any alternate.
 
     Each call activates the returned memories (recall_count++) — recall is
     itself a lifecycle event. Caching is bypassed for the same reason.
@@ -160,7 +159,8 @@ def recall_memory(
             `recall_<source>` tools; dense retrieval works best on
             question-passage shapes.
         max_results: cap on returned memories (default 20).
-        scope: optional workspace identifier to filter on. None spans all.
+        scope: optional workspace identifier to filter on. None follows the
+            configured scope mode.
     """
     import daecore.server as _s
     from daecore.memory import MemoryStore
@@ -176,9 +176,14 @@ def recall_memory(
     max_results = _s._clamp_max_results(max_results)
 
     config = _s._get_config()
+    scope_config = getattr(config, 'scope', None)
+    scope_mode = getattr(scope_config, 'mode', 'all')
+    read_scope = scope
+    if read_scope is None and scope_mode == 'strict':
+        read_scope = _s._detect_scope(Path(config.repo_root))
     store = MemoryStore(config)
     memory_context = retrieve_memory_context(
-        store, query, limit=max_results, scope=scope,
+        store, query, limit=max_results, scope=read_scope,
         include_candidates=include_candidates,
     )
     items = memory_context.get('items', [])
@@ -186,12 +191,12 @@ def recall_memory(
     try:
         wq = _s._get_write_queue()
         raw_memtable = wq.scan(query, limit=max_results)
-        if scope is not None:
-            filtered = [e for e in raw_memtable if e.get('scope') == scope]
+        if read_scope is not None:
+            filtered = [e for e in raw_memtable if e.get('scope') == read_scope]
         else:
             filtered = _s._scope_filter_memtable_entries(
                 raw_memtable,
-                config.scope.mode,
+                scope_mode,
                 _s._detect_scope(Path(config.repo_root)),
             )
         seen_ids = {it.get('memory_id') for it in items}
@@ -203,6 +208,7 @@ def recall_memory(
             items.append({
                 'authority': 'generated_memory',
                 'memory_id': rid,
+                'text': row.get('text') or row.get('content', ''),
                 'content': row.get('content', ''),
                 'tier': None,
                 'state': 'pending',
@@ -218,13 +224,24 @@ def recall_memory(
     if parts:
         body = '\n'.join(parts)
     else:
-        if scope is not None:
-            body = (
-                f"No matching generated memory in scope `{scope}` above "
-                'lifecycle gates. Try `recall_memory(query)` (no scope) to '
-                'span all workspaces, or `prepare_brief(query)` for canonical '
-                'evidence.'
-            )
+        if read_scope is not None:
+            if scope is None and scope_mode == 'strict':
+                body = (
+                    "No matching generated memory in current workspace scope "
+                    f"`{read_scope}` above lifecycle gates. Strict scope is "
+                    "enabled; pass an explicit `scope=` for another workspace, "
+                    "set `[scope].mode = \"all\"` to span all generated "
+                    "memory, or use `prepare_brief(query)` / "
+                    "`recall_<source>(query)` for canonical evidence."
+                )
+            else:
+                body = (
+                    f"No matching generated memory in scope `{read_scope}` "
+                    "above lifecycle gates. Try `recall_memory(query)` for "
+                    "the default workspace scope, pass a different `scope=`, "
+                    "or use `prepare_brief(query)` / `recall_<source>(query)` "
+                    "for canonical evidence."
+                )
         else:
             body = (
                 'No matching generated memory found above lifecycle gates. '
@@ -598,7 +615,19 @@ def prepare_agent_context(
             dense_threshold=0.20,
         )
     try:
-        memory_context = retrieve_memory_context(MemoryStore(config), query, limit=max_memory)
+        scope_config = getattr(config, 'scope', None)
+        scope_mode = getattr(scope_config, 'mode', 'all')
+        memory_scope = (
+            _s._detect_scope(Path(config.repo_root))
+            if scope_mode == 'strict'
+            else None
+        )
+        memory_context = retrieve_memory_context(
+            MemoryStore(config),
+            query,
+            limit=max_memory,
+            scope=memory_scope,
+        )
     except (OSError, MemoryStoreWriteError) as exc:
         memory_context = {
             'items': [],

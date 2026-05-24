@@ -607,7 +607,7 @@ def test_route_trusts_explicit_daemon_url(monkeypatch, tmp_path):
     assert calls == ["http://127.0.0.1:7424/mcp"]
 
 
-def test_auto_mode_exits_when_spawn_lock_unavailable(monkeypatch, tmp_path, capsys):
+def test_auto_mode_waits_for_peer_spawn_when_spawn_lock_unavailable(monkeypatch, tmp_path):
     launcher = load_launcher(monkeypatch, tmp_path)
     calls = []
 
@@ -622,6 +622,53 @@ def test_auto_mode_exits_when_spawn_lock_unavailable(monkeypatch, tmp_path, caps
     monkeypatch.setattr(launcher, "_acquire_spawn_lock", lambda timeout_sec: None)
     monkeypatch.setattr(
         launcher,
+        "_wait_for_daemon",
+        lambda host, port, timeout_sec, explicit_url: calls.append(
+            ("wait", host, port, timeout_sec, explicit_url)
+        ) or True,
+    )
+    monkeypatch.setattr(
+        launcher,
+        "_spawn_daemon_detached",
+        lambda host, port: pytest.fail("spawn should not run without a lock"),
+    )
+    monkeypatch.setattr(launcher, "_run_proxy_hard", lambda url: calls.append(("proxy", url)))
+    monkeypatch.setattr(launcher, "_run_in_process_stdio", lambda: calls.append("stdio"))
+
+    launcher._route_and_run()
+
+    assert calls == [
+        ("wait", "127.0.0.1", 7424, 60.0, False),
+        ("proxy", "http://127.0.0.1:7424/mcp"),
+    ]
+
+
+def test_auto_mode_exits_when_spawn_lock_unavailable_and_peer_never_binds(
+    monkeypatch,
+    tmp_path,
+    capsys,
+):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    calls = []
+
+    monkeypatch.delenv("DAECORE_DAEMON_URL", raising=False)
+    monkeypatch.setenv("DAECORE_DAEMON_MODE", "auto")
+    monkeypatch.setattr(
+        launcher,
+        "_resolve_daemon_url",
+        lambda: ("http://127.0.0.1:7424/mcp", "127.0.0.1", 7424, False),
+    )
+    monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port: False)
+    monkeypatch.setattr(launcher, "_acquire_spawn_lock", lambda timeout_sec: None)
+    monkeypatch.setattr(
+        launcher,
+        "_wait_for_daemon",
+        lambda host, port, timeout_sec, explicit_url: calls.append(
+            ("wait", host, port, timeout_sec, explicit_url)
+        ) and False,
+    )
+    monkeypatch.setattr(
+        launcher,
         "_spawn_daemon_detached",
         lambda host, port: pytest.fail("spawn should not run without a lock"),
     )
@@ -631,7 +678,7 @@ def test_auto_mode_exits_when_spawn_lock_unavailable(monkeypatch, tmp_path, caps
         launcher._route_and_run()
 
     assert exc.value.code == 2
-    assert calls == []
+    assert calls == [("wait", "127.0.0.1", 7424, 60.0, False)]
     assert_action_hint(capsys.readouterr().err)
 
 

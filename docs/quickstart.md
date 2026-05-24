@@ -111,9 +111,11 @@ Restart Claude Code, Codex, Cursor, Continue, or any MCP host. The agent
 now sees one `recall_<source>` tool per `[[sources]]` block in your
 `daecore.toml`, plus:
 
-- `recall_memory(query, max_results=20)` — peer recall over the
+- `recall_memory(query, max_results=20, scope?)` — peer recall over the
   generated adaptive memory channel. Lifecycle-gated; lower-authority
-  than canonical recalls.
+  than canonical recalls. In strict scope mode, omitted `scope` means
+  the current workspace; pass explicit `scope=` to query another
+  workspace's generated memory.
 - `remember(content, types, tier?, scope?, tags?, confidence?)` —
   write reusable generated memory to `~/.daecore/memory/`. Records start
   as lower-trust candidates and are promoted only by lifecycle signals.
@@ -125,7 +127,8 @@ now sees one `recall_<source>` tool per `[[sources]]` block in your
   context across all sources for a markdown file.
 - `prepare_agent_context(query, max_corpus=10, max_memory=10)` — one
   smart packet (10 canonical corpus + 10 memory chunks = 20 total)
-  with authority precedence rendered.
+  with authority precedence rendered. Its generated-memory channel
+  follows the configured scope mode.
 - `flag_conflict(...)` / `resolve_conflict(...)` — record
   generated-memory versus canonical-corpus disagreements and feed the
   lifecycle gradient after verification.
@@ -144,7 +147,9 @@ The setup-generated launcher (`python -m daecore.scripts.mcp_launcher`)
 runs in auto mode. It uses one shared daemon when possible and exits
 non-zero if the daemon path cannot be made safe. For parallel subagent
 fanout (Codex, GSD orchestrators), this avoids every spawned subagent
-paying a fresh ONNX model load and index hydration.
+paying a fresh ONNX model load and index hydration. On Windows, setup
+uses `pythonw.exe` for the MCP stdio bridge when available so GUI
+hosts do not leave a visible console window open for the session.
 
 To share one warm process across every MCP client on the host:
 

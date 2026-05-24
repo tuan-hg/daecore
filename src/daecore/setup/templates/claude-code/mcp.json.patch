@@ -1,7 +1,7 @@
 {
   "$schema": "https://daecore.dev/schemas/setup/settings-patch-v1.json",
   "_daecore_setup_version": "{{daecore_version}}",
-  "description": "MCP server registration for Claude Code's `.mcp.json`. Uses an absolute Python executable and module invocation so daemon auto-spawn works under GUI-launched Claude on Windows without baking in a source-checkout script path. The sentinel allows `daecore setup --upgrade` to refresh the entry without touching sibling MCP servers, and `daecore uninstall` to remove the entry while preserving the user's other MCP wiring.",
+  "description": "MCP server registration for Claude Code's `.mcp.json`. Uses an absolute Python executable and module invocation so daemon auto-spawn works under GUI-launched Claude on Windows without baking in a source-checkout script path. On Windows, setup renders pythonw.exe when available so the long-lived stdio bridge does not open a visible console window. The sentinel allows `daecore setup --upgrade` to refresh the entry without touching sibling MCP servers, and `daecore uninstall` to remove the entry while preserving the user's other MCP wiring.",
   "patches": [
     {
       "op": "upsert-by-key",

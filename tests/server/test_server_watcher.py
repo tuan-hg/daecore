@@ -25,7 +25,12 @@ from tests._server_test_helpers import (  # noqa: E402
 _stub_deps()
 
 
-def _make_config(repo_root: Path, sources_raw: list[dict]):
+def _make_config(
+    repo_root: Path,
+    sources_raw: list[dict],
+    *,
+    live_reindex_enabled: bool = False,
+):
     """Build a minimal Config with the given source dicts and repo_root."""
     from daecore.config import (
         DEFAULT_EMBED_MODEL,
@@ -58,7 +63,7 @@ def _make_config(repo_root: Path, sources_raw: list[dict]):
         fusion=FusionConfig(),
         graph=GraphConfig(),
         prepare_context_patterns=(),
-        live_reindex=LiveReindexConfig(enabled=False),
+        live_reindex=LiveReindexConfig(enabled=live_reindex_enabled),
     )
 
 
@@ -236,6 +241,63 @@ class ResolveWatchSpecsTests(unittest.TestCase):
         self.assertEqual(dirs.count(docs_dir.resolve()), 1)
         matched = next((r for p, r in specs if p == docs_dir.resolve()), None)
         self.assertTrue(matched)
+
+    def test_consented_native_memory_source_is_watched(self):
+        """Consented Claude/Codex native-memory dirs are live-sync watch targets."""
+        fake_home = self.tmpdir / 'home'
+        codex_home = fake_home / '.codex'
+        codex_memory = codex_home / 'memories'
+        codex_memory.mkdir(parents=True)
+        (codex_memory / 'raw_memories.md').write_text('Native memory for watcher.')
+        daecore_home = fake_home / '.daecore'
+
+        with patch.dict(os.environ, {
+            'CODEX_HOME': str(codex_home),
+            'DAECORE_HOME': str(daecore_home),
+        }):
+            from daecore.memory.native_import import (
+                discover_native_memory_sources,
+                record_consent,
+            )
+            source = discover_native_memory_sources(fake_home)[0]
+            record_consent(source)
+            cfg = _make_config(self.tmpdir, [], live_reindex_enabled=True)
+            specs = self.server._resolve_watch_specs(cfg)
+
+        dirs = [p for p, _r in specs]
+        self.assertIn(codex_memory.resolve(), dirs)
+        matched = next((r for p, r in specs if p == codex_memory.resolve()), None)
+        self.assertTrue(matched)
+
+    def test_periodic_native_memory_sync_thread_starts_once(self):
+        """The retention-prune sync loop is daemon-scoped and idempotent."""
+        cfg = _make_config(self.tmpdir, [], live_reindex_enabled=True)
+        started = []
+
+        class FakeThread:
+            def __init__(self, *, target, name, daemon):
+                started.append({
+                    'target': target,
+                    'name': name,
+                    'daemon': daemon,
+                    'started': False,
+                })
+
+            def start(self):
+                started[-1]['started'] = True
+
+        with patch.object(self.server.threading, 'Thread', FakeThread):
+            self.server._state._native_memory_sync_thread_started = False
+            try:
+                self.server._start_periodic_native_memory_sync(cfg)
+                self.server._start_periodic_native_memory_sync(cfg)
+            finally:
+                self.server._state._native_memory_sync_thread_started = False
+
+        self.assertEqual(len(started), 1)
+        self.assertEqual(started[0]['name'], 'daecore-native-memory-sync')
+        self.assertTrue(started[0]['daemon'])
+        self.assertTrue(started[0]['started'])
 
 
 # ---------------------------------------------------------------------------

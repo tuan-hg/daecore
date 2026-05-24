@@ -67,6 +67,7 @@ from daecore.cli.memory_commands import (
     cmd_memory_graph,
     cmd_memory_resolve,
     cmd_memory_search,
+    cmd_memory_sync_native,
     cmd_memory_synthesize,
     cmd_remember,
 )

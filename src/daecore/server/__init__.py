@@ -181,6 +181,7 @@ from daecore.server.watcher import (
     _make_watcher_handler,
     _resolve_watch_specs,
     _start_file_watcher,
+    _start_periodic_native_memory_sync,
     _watcher_supervisor,
 )
 
