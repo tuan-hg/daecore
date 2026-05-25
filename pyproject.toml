@@ -135,8 +135,8 @@ live = [
 # React bundle. Optional extra; no runtime dependency from the wheel
 # core. `uvicorn[standard]` adds h11 + httptools + watchfiles +
 # websockets for production-grade ASGI. `networkx` powers Louvain
-# community detection over the chunk graph (UI_DESIGN §6.8); without
-# it the UI still renders, just without cluster hulls.
+# community detection over the chunk graph; without it the UI still
+# renders, just without cluster hulls.
 ui = [
     "fastapi>=0.110",
     "uvicorn[standard]>=0.27",
@@ -254,7 +254,7 @@ markers = [
     "smoke: operational smoke gate (real CLI + lock + import); run with pytest -m smoke",
 ]
 # Suppress DeprecationWarning noise from third-party deps (sentence-
-# transformers, optimum, transformers); we don't own those.
+# transformers, optimum, transformers); those warnings are upstream-owned.
 filterwarnings = [
     "ignore::DeprecationWarning",
 ]

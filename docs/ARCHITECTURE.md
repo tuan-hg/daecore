@@ -24,7 +24,7 @@ markdown corpus (per daecore.toml [[sources]])
        ▼
    SQLite + sqlite-vec + FTS5 single file
        │  default: <repo_root>/.daecore/index.db
-       │  internal db schema = 4   (distinct from the user-facing
+       │  index db schema = 4      (distinct from the user-facing
        │                            `schema_version = 1` in daecore.toml)
        ▼
    retrieval.searcher.hybrid_search()  → BM25 + dense → RRF/TM2C2 fusion

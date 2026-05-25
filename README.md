@@ -19,16 +19,16 @@ generated-memory store. Claude Code, Codex, Cursor, and other MCP
 clients should treat Daecore as an active memory layer, not a generic
 search box.
 
-> **Validated on a real corpus.** ~8 months of daily use on a private
-> dev-tooling corpus (~2,500 chunks, 209 authored
+> **Validated on a real corpus.** ~8 months of daily use on a
+> private engineering corpus (~2,500 chunks, 209 authored
 > held-out queries — 179 currently scored after substring resolution;
 > 30 pending golden-set refresh); **recall@10 = 0.95**, 95% bootstrap
 > CI [0.92, 0.97], on the hybrid_rerank evaluation pipeline. Runtime
 > recall defaults to hybrid fusion; cross-encoder rerank is opt-in via
 > `DAECORE_RERANK_MODE` when ranking latency is worth the cost.
 > The `engineering-kb` template that ships with `daecore init` uses
-> similar source-layout patterns. The corpus stays private; the
-> optional layout guide is open and reproducible — see
+> similar source-layout patterns. The corpus itself is not distributed;
+> the optional layout guide is open and reproducible — see
 > [`docs/ai-workflow-template.md`](docs/ai-workflow-template.md).
 
 ## What's in the box

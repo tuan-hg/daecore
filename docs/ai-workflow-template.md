@@ -1,6 +1,6 @@
 # Optional AI workflow patterns for sharper retrieval
 
-> **Validated on a private dev-tooling corpus**
+> **Validated on a private engineering corpus**
 > (~2,500 chunks, 209 held-out queries; **recall@10 = 0.94** on the
 > hybrid_rerank evaluation pipeline). The source-layout patterns
 > described here are similar to the ones that corpus uses.
@@ -357,5 +357,5 @@ The patterns exist because their absence has a specific failure
 mode in retrieval — wrong chunk boundary, blurred recall unit, lost
 temporal anchor. None of them are arbitrary, and none of them are
 required before a fresh Daecore install is useful. On the validated
-private corpus, maintaining these patterns made strong recall possible
-before fine-tuning; fine-tuning is the diminishing-returns layer on top.
+corpus, maintaining these patterns made strong recall possible before
+fine-tuning; fine-tuning is the diminishing-returns layer on top.
