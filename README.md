@@ -164,17 +164,6 @@ Do not use `cp -r ~/.daecore/` as a backup. That directory can contain
 host-specific runtime state, SQLite WAL sidecars, model artifacts, and
 files being written concurrently.
 
-**Storage posture (encrypted by default).** Memory content lives in
-per-project SQLCipher databases on disk; daemon operational state
-(pidfile, event logs, model artifacts) stays plaintext so you can still
-inspect what the daemon is doing without unlocking anything. Operators
-keep full control: `daecore export --format portable` produces a
-decrypted, inspectable backup after a fresh keychain unlock;
-`daecore backup` produces a same-host encrypted snapshot. Nothing leaves
-the machine; the operator's keychain is the only trust root. Sensitive
-content is sanitized at ingest before it ever touches storage. Full-disk
-encryption remains recommended as additional defense-in-depth.
-
 </details>
 
 ## 90-second quickstart

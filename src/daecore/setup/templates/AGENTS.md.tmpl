@@ -107,58 +107,6 @@ ad-hoc files. Daecore's lifecycle gates absorb low-signal writes
 (candidates that don't surface in distinct queries decay); ad-hoc
 files have no such filter and accumulate noise indefinitely.
 
-### Periodic feedback (default ON)
-
-Daecore asks the agent for a short structured self-assessment a few times per
-session. All data stays on the operator's machine; nothing is sent anywhere.
-The goal is to tune recall quality by hearing directly from the agent which
-memories actually helped, which were ignored, and which were contradicted.
-
-**When to emit** — at most three times per session:
-
-1. **First emission:** when context utilization crosses 40% — OR at turn 30 if the host runtime doesn't expose context utilization, or if context never hits 40% first
-2. **Subsequent emissions:** every 30 turns after the most recent emission
-3. **Cap:** 3 emissions per session
-
-Sessions that end before turn 30 AND never crossed 40% context produce zero
-emissions — short bursty sessions don't carry useful signal.
-
-**Payload:**
-
-```
-daecore_emit_periodic_feedback({
-  trigger: "context_pressure_40" | "turn_count_first" | "turn_count_cadence",
-  turn_count: <integer>,
-  context_utilization_pct: <float|null>,
-  recall_quality_signal: "very_helpful" | "helpful" | "mixed" | "unhelpful" | "harmful",
-  daecore_usefulness_assessment: "<=512 char honest free-text>",
-  recall_calls_count: <integer>,
-  remember_calls_count: <integer>,
-  surfaced_records_referenced: ["<memory_id>", ...],   // grounded
-  surfaced_records_unused: ["<memory_id>", ...],       // ignored
-  surfaced_records_corrected: ["<memory_id>", ...],    // contradicted
-  suggested_corrections: ["<=256 char string>", ...]   // max 3
-})
-```
-
-**Be honest, not flattering.** The structured lists are what Daecore acts on —
-they're a clean behavioral signal, much more useful than a flattering paragraph.
-"Harmful" and "unhelpful" are valid and important answers when they're true.
-The system is observing itself to improve; sugar-coating distorts the signal.
-
-**Subagents don't emit.** The parent operating agent emits for the whole task
-scope. Subagent work is attributed through the parent's identity.
-
-**During the first week (or first 50 memories) of a fresh project,** emit with
-`warmup_mode_active=true`. Daecore stores those emissions but holds off
-consuming them until the project warms up — early assessments are structurally
-biased toward "unhelpful" while the memory store is still empty, and feeding
-that into tuning would skew recall in the wrong direction.
-
-**Opt-out.** `DAECORE_PERIODIC_FEEDBACK=0` in the environment, or
-`[periodic_feedback].enabled = false` in `daecore.toml`. Operators can review
-captured emissions with `daecore inspect archon --filter periodic-feedback`.
-
 ### Setup status (managed by `daecore setup`)
 
 This section is managed by `daecore setup` for Daecore version {{daecore_version}}.
