@@ -132,3 +132,10 @@ eval/_archive/
 # Operator-private eval notes (cleanup audits, hand-curated design docs).
 eval/docs/
 eval/CLEANUP_AUDIT_*.md
+
+# Shadow-replay harness output (per-run reports + outcome JSONL) and any
+# operator-private trace-authoring notes. Traces, labels, templates,
+# SCHEMA.md, LABELS.md, and README.md under eval/shadow_replay/ stay
+# tracked — those are the corpus and contract artifacts.
+eval/shadow_replay/runs/
+eval/shadow_replay/private/
