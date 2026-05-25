@@ -1,0 +1,19 @@
+{
+  "$schema": "https://daecore.dev/schemas/setup/mcp-patch-v1.json",
+  "_comment": "Daecore MCP server registration for Antigravity 2.0. Target path: ~/.gemini/antigravity/mcp_config.json. Antigravity uses 'command'/'args' for local stdio MCP (NOT 'serverUrl', which is for remote HTTP servers). Sentinel-keyed so re-apply is idempotent.",
+  "patches": [
+    {
+      "op": "upsert-by-key",
+      "path": "/mcpServers/daecore",
+      "value": {
+        "_daecore_owned": "antigravity.mcp_servers.daecore@1",
+        "command": "{{python_executable}}",
+        "args": ["{{launcher_path}}"],
+        "env": {
+          "DAECORE_HOME": "${HOME}/.daecore",
+          "DAECORE_HOST_RUNTIME": "antigravity"
+        }
+      }
+    }
+  ]
+}
