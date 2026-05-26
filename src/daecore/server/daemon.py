@@ -397,9 +397,16 @@ def _build_health_snapshot() -> dict:
     except Exception:  # noqa: BLE001
         last_upgrade = None
 
+    # daecore_home exposes the daemon's resolved DAECORE_HOME so external
+    # callers (notably the shadow-replay smoke harness) can defend against the
+    # singleton-attach trap: when a launcher silently reuses a stale daemon
+    # bound to the right port but the wrong DAECORE_HOME, this field makes
+    # the mismatch detectable without admin-route access.
+    from daecore.paths import home as _daecore_home_path
     return {
         'version': _daecore_version_inline(),
         'runtime_fingerprint': runtime_fingerprint(),
+        'daecore_home': str(_daecore_home_path()),
         'started_at': started_wall,
         'uptime_sec': uptime,
         'in_flight': in_flight,
