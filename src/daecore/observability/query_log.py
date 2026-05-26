@@ -69,6 +69,7 @@ from daecore.observability.eval_candidates import (
     read_eval_candidates as read_eval_candidates,  # re-export for callers reading through query_log
 )
 from daecore.observability.rotate import append_with_rotation as _rotate_append
+from daecore.observability.semconv import validate_event_record
 
 # 30 days; matches the Console query-log retention contract.
 RETENTION_DAYS: int = 30
@@ -149,6 +150,13 @@ def append_recall(
             agent_runtime=agent_runtime,
             agent_session=agent_session,
         )
+        issues = validate_event_record('queries', entry, file=path.name)
+        if issues:
+            print(
+                f'daecore query_log: dropped invalid event ({issues[0].message})',
+                file=sys.stderr,
+            )
+            return None
         line = json.dumps(entry, ensure_ascii=False, separators=(',', ':')) + '\n'
         _rotate_append(path, line)
         _maybe_append_eval_candidate(entry)

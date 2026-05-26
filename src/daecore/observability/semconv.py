@@ -1,0 +1,611 @@
+"""Semantic conventions for Daecore event logs."""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+SEMCONV_VERSION = 1
+
+_LEVELS = {'debug', 'info', 'warn', 'error'}
+
+
+@dataclass(frozen=True)
+class FieldSpec:
+    kind: str
+    allow_none: bool = False
+
+
+STR = FieldSpec('str')
+NULLABLE_STR = FieldSpec('str', allow_none=True)
+INT = FieldSpec('int')
+NUMBER = FieldSpec('number')
+BOOL = FieldSpec('bool')
+LIST = FieldSpec('list')
+DICT = FieldSpec('dict')
+
+
+@dataclass(frozen=True)
+class EventSchema:
+    required: dict[str, FieldSpec] = field(default_factory=dict)
+    optional: dict[str, FieldSpec] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class LogSchema:
+    filename: str
+    base_required: dict[str, FieldSpec]
+    events: dict[str, EventSchema]
+    event_field: str | None = 'kind'
+    synthetic_event: str | None = None
+
+
+@dataclass(frozen=True)
+class EventValidationIssue:
+    log_name: str
+    code: str
+    message: str
+    file: str | None = None
+    line: int | None = None
+    event_name: str | None = None
+    field: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            'log_name': self.log_name,
+            'code': self.code,
+            'message': self.message,
+            'file': self.file,
+            'line': self.line,
+            'event_name': self.event_name,
+            'field': self.field,
+        }
+
+
+@dataclass(frozen=True)
+class EventVerificationReport:
+    home: str
+    files_checked: int
+    records_checked: int
+    issues: list[EventValidationIssue]
+
+    @property
+    def ok(self) -> bool:
+        return not self.issues
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            'schema_version': SEMCONV_VERSION,
+            'home': self.home,
+            'ok': self.ok,
+            'files_checked': self.files_checked,
+            'records_checked': self.records_checked,
+            'issues': [issue.to_dict() for issue in self.issues],
+        }
+
+
+def _schema(
+    required: dict[str, FieldSpec] | None = None,
+    optional: dict[str, FieldSpec] | None = None,
+) -> EventSchema:
+    return EventSchema(required=dict(required or {}), optional=dict(optional or {}))
+
+
+_GENERIC_EVENT_BASE = {
+    'timestamp': STR,
+    'kind': STR,
+    'level': STR,
+}
+
+_COUNT_FIELDS = {
+    'inserted': INT,
+    'deleted': INT,
+    'unchanged': INT,
+    'chunk_count': INT,
+}
+
+_MCP_EVENTS = {
+    'read_audit': _schema(optional={
+        'tool': STR,
+        'records_read': INT,
+        'duration_ms': NUMBER,
+        'scores': LIST,
+        'scope': DICT,
+        'requester': STR,
+    }),
+    'rate_limited': _schema(optional={
+        'tool': STR,
+        'client_id': STR,
+        'limit_per_min': INT,
+        'retry_after_ms': INT,
+        'current_count': INT,
+    }),
+    'mcp_connection_opened': _schema({
+        'connection_id': STR,
+        'url': STR,
+        'launcher_pid': INT,
+    }),
+    'mcp_connection_closed': _schema({
+        'connection_id': STR,
+        'reason': STR,
+    }, {
+        'duration_ms': NUMBER,
+    }),
+    'mcp_connection_failed': _schema({
+        'connection_id': STR,
+        'reason': STR,
+        'error': STR,
+    }, {
+        'duration_ms': NUMBER,
+    }),
+    'mcp_tool_timed_out': _schema({
+        'tool': STR,
+        'client_id': STR,
+        'timeout_sec': NUMBER,
+        'duration_ms': NUMBER,
+        'active_timed_workers': INT,
+    }),
+    'mcp_tool_config_error': _schema({
+        'tool': STR,
+        'client_id': STR,
+        'error_type': STR,
+        'detail': STR,
+    }),
+    'mcp_tool_busy': _schema({
+        'tool': STR,
+        'client_id': STR,
+        'active_timed_workers': INT,
+    }),
+    'mcp_tool_late_finished': _schema({
+        'tool': STR,
+        'client_id': STR,
+        'duration_ms': NUMBER,
+    }),
+}
+
+_DAEMON_EVENTS = {
+    'upgrade.poll_failed': _schema({
+        'current_version': STR,
+        'detail': STR,
+    }),
+    'upgrade.refused': _schema({
+        'current_version': STR,
+        'target_version': STR,
+        'detail': STR,
+    }),
+    'upgrade.pending_restart': _schema({
+        'current_version': STR,
+        'target_version': STR,
+    }, {
+        'target_dir': NULLABLE_STR,
+    }),
+    'upgrade.install_failed': _schema({
+        'current_version': STR,
+        'target_version': STR,
+        'detail': STR,
+    }),
+    'upgrade.installed': _schema({
+        'target_version': STR,
+        'target_dir': STR,
+    }, {
+        'prior_dir': NULLABLE_STR,
+    }),
+}
+
+_REINDEX_FILE_EVENT = _schema({
+    'source_path': STR,
+    'duration_ms': INT,
+    **_COUNT_FIELDS,
+}, {
+    'inserted_ids': LIST,
+    'deleted_ids': LIST,
+})
+_REINDEX_NO_INDEX_EVENT = _schema({
+    'source_path': STR,
+    **_COUNT_FIELDS,
+}, {
+    'duration_ms': INT,
+    'inserted_ids': LIST,
+    'deleted_ids': LIST,
+})
+_REINDEX_EVENTS = {
+    'created': _REINDEX_FILE_EVENT,
+    'modified': _REINDEX_FILE_EVENT,
+    'deleted': _REINDEX_FILE_EVENT,
+    'no_chunks': _REINDEX_FILE_EVENT,
+    'no_match': _REINDEX_NO_INDEX_EVENT,
+    'no_index': _REINDEX_NO_INDEX_EVENT,
+    'error': _schema({
+        'source_path': STR,
+        'error': STR,
+        **_COUNT_FIELDS,
+    }),
+    'native_memory_sync': _schema({
+        'source_path': STR,
+        'inserted': INT,
+        'updated': INT,
+        'deleted': INT,
+        'archived': INT,
+        'pruned': INT,
+        'unchanged': INT,
+        'chunk_count': INT,
+        'duration_ms': INT,
+        'scanner_flagged': BOOL,
+        'scanner_unavailable': BOOL,
+        'errors': LIST,
+    }, {
+        'startup': BOOL,
+    }),
+    'watcher_failed': _schema({
+        'inserted': INT,
+        'deleted': INT,
+        'unchanged': INT,
+        'chunk_count': INT,
+        'error': STR,
+    }),
+}
+
+_ARCHON_EVENTS = {
+    'inspect_invoked': _schema({
+        'subcommand': STR,
+        'args': DICT,
+        'operator': STR,
+        'cwd': STR,
+    }),
+    'forget_requested': _schema({
+        'forget_id': STR,
+        'selector': DICT,
+        'record_count': INT,
+        'operator': STR,
+    }),
+    'forget_confirmed': _schema({
+        'forget_id': STR,
+        'execute_after': STR,
+        'recovery_expires_at': STR,
+        'operator': STR,
+    }),
+    'forget_aborted': _schema({
+        'forget_id': STR,
+        'operator': STR,
+    }),
+    'forget_executed': _schema({
+        'forget_id': STR,
+        'record_count': INT,
+        'snapshot_path': NULLABLE_STR,
+        'operator': STR,
+    }),
+    'forget_recovered': _schema({
+        'forget_id': STR,
+        'snapshot_path': STR,
+        'record_count': INT,
+        'operator': STR,
+    }),
+    'native_memory_pruned': _schema({
+        'level': STR,
+        'timestamp': STR,
+        'source_kind': STR,
+        'source_path': STR,
+        'source_consent_key': STR,
+        'record_count': INT,
+        'record_ids': LIST,
+        'retention_days': INT,
+    }),
+}
+
+LOG_SCHEMAS: dict[str, LogSchema] = {
+    'mcp_events': LogSchema(
+        filename='mcp_events.jsonl',
+        base_required=_GENERIC_EVENT_BASE,
+        events=_MCP_EVENTS,
+    ),
+    'daemon_events': LogSchema(
+        filename='daemon_events.jsonl',
+        base_required=_GENERIC_EVENT_BASE,
+        events=_DAEMON_EVENTS,
+    ),
+    'reindex_events': LogSchema(
+        filename='reindex_events.jsonl',
+        base_required={'kind': STR},
+        events=_REINDEX_EVENTS,
+    ),
+    'queries': LogSchema(
+        filename='queries.jsonl',
+        base_required={
+            'id': STR,
+            'ts': STR,
+            'tool': STR,
+            'query': STR,
+            'chunk_count': INT,
+            'duration_ms': INT,
+            'cache_hit': BOOL,
+            'chunks': LIST,
+        },
+        events={'query_recorded': _schema()},
+        event_field=None,
+        synthetic_event='query_recorded',
+    ),
+    'archon': LogSchema(
+        filename='archon.jsonl',
+        base_required={
+            'schema_version': INT,
+            'kind': STR,
+            'created_at': STR,
+        },
+        events=_ARCHON_EVENTS,
+    ),
+    'adoption_ledger': LogSchema(
+        filename='adoption-ledger.jsonl',
+        base_required={
+            'session_id': STR,
+            'ts': STR,
+            'total_tool_calls': INT,
+            'edits': INT,
+            'recall_calls': INT,
+            'remember_calls': INT,
+            'prepare_context_calls': INT,
+        },
+        events={'adoption_session': _schema()},
+        event_field=None,
+        synthetic_event='adoption_session',
+    ),
+}
+
+_LOG_BY_FILENAME = {schema.filename: name for name, schema in LOG_SCHEMAS.items()}
+
+
+def log_name_for_path(path: Path | str) -> str | None:
+    return _LOG_BY_FILENAME.get(Path(path).name)
+
+
+def known_event_names(log_name: str) -> frozenset[str]:
+    schema = LOG_SCHEMAS.get(log_name)
+    if schema is None:
+        return frozenset()
+    return frozenset(schema.events)
+
+
+def is_known_event(log_name: str, event_name: str) -> bool:
+    return event_name in known_event_names(log_name)
+
+
+def runtime_issues_for_path(path: Path | str, record: dict[str, Any]) -> list[EventValidationIssue]:
+    log_name = log_name_for_path(path)
+    if log_name is None:
+        return []
+    return validate_event_record(log_name, record, file=Path(path).name)
+
+
+def validate_event_record(
+    log_name: str,
+    record: dict[str, Any],
+    *,
+    file: str | None = None,
+    line: int | None = None,
+) -> list[EventValidationIssue]:
+    schema = LOG_SCHEMAS.get(log_name)
+    if schema is None:
+        return [_issue(log_name, 'unknown_log', f'unknown event log: {log_name}', file, line)]
+
+    issues: list[EventValidationIssue] = []
+    event_name = _event_name(schema, record)
+    issues.extend(_validate_fields(
+        log_name,
+        record,
+        schema.base_required,
+        {},
+        file=file,
+        line=line,
+        event_name=event_name,
+    ))
+    if 'level' in record and isinstance(record.get('level'), str) and record['level'] not in _LEVELS:
+        issues.append(_issue(
+            log_name,
+            'invalid_value',
+            f"field 'level' must be one of {sorted(_LEVELS)}",
+            file,
+            line,
+            event_name=event_name,
+            field='level',
+        ))
+    if event_name is None:
+        issues.append(_issue(
+            log_name,
+            'missing_event_name',
+            'event name is missing',
+            file,
+            line,
+        ))
+        return issues
+    if event_name not in schema.events:
+        issues.append(_issue(
+            log_name,
+            'unknown_event_name',
+            f'unknown event name: {event_name}',
+            file,
+            line,
+            event_name=event_name,
+        ))
+        return issues
+
+    event_schema = schema.events[event_name]
+    issues.extend(_validate_fields(
+        log_name,
+        record,
+        event_schema.required,
+        event_schema.optional,
+        file=file,
+        line=line,
+        event_name=event_name,
+    ))
+    return issues
+
+
+def verify_event_logs(home: Path | str) -> EventVerificationReport:
+    root = Path(home).expanduser()
+    issues: list[EventValidationIssue] = []
+    files_checked = 0
+    records_checked = 0
+    for log_name, schema in LOG_SCHEMAS.items():
+        path = root / schema.filename
+        if not path.exists():
+            continue
+        files_checked += 1
+        try:
+            lines = path.read_text(encoding='utf-8').splitlines()
+        except OSError as exc:
+            issues.append(_issue(
+                log_name,
+                'read_error',
+                f'could not read {schema.filename}: {exc}',
+                schema.filename,
+                None,
+            ))
+            continue
+        for line_number, raw_line in enumerate(lines, start=1):
+            line_text = raw_line.strip()
+            if not line_text:
+                continue
+            records_checked += 1
+            try:
+                row = json.loads(line_text)
+            except json.JSONDecodeError as exc:
+                issues.append(_issue(
+                    log_name,
+                    'invalid_json',
+                    f'invalid JSON: {exc}',
+                    schema.filename,
+                    line_number,
+                ))
+                continue
+            if not isinstance(row, dict):
+                issues.append(_issue(
+                    log_name,
+                    'invalid_record_type',
+                    'event record must be a JSON object',
+                    schema.filename,
+                    line_number,
+                ))
+                continue
+            issues.extend(validate_event_record(
+                log_name,
+                row,
+                file=schema.filename,
+                line=line_number,
+            ))
+    return EventVerificationReport(
+        home=str(root),
+        files_checked=files_checked,
+        records_checked=records_checked,
+        issues=issues,
+    )
+
+
+def _event_name(schema: LogSchema, record: dict[str, Any]) -> str | None:
+    if schema.synthetic_event is not None:
+        return schema.synthetic_event
+    if schema.event_field is None:
+        return None
+    value = record.get(schema.event_field)
+    if isinstance(value, str) and value:
+        return value
+    return None
+
+
+def _validate_fields(
+    log_name: str,
+    record: dict[str, Any],
+    required: dict[str, FieldSpec],
+    optional: dict[str, FieldSpec],
+    *,
+    file: str | None,
+    line: int | None,
+    event_name: str | None,
+) -> list[EventValidationIssue]:
+    issues: list[EventValidationIssue] = []
+    for field_name, spec in required.items():
+        if field_name not in record:
+            issues.append(_issue(
+                log_name,
+                'missing_field',
+                f"missing required field: {field_name}",
+                file,
+                line,
+                event_name=event_name,
+                field=field_name,
+            ))
+            continue
+        if not _matches_spec(record[field_name], spec):
+            issues.append(_issue(
+                log_name,
+                'invalid_type',
+                f"field '{field_name}' must be {spec.kind}",
+                file,
+                line,
+                event_name=event_name,
+                field=field_name,
+            ))
+    for field_name, spec in optional.items():
+        if field_name in record and not _matches_spec(record[field_name], spec):
+            issues.append(_issue(
+                log_name,
+                'invalid_type',
+                f"field '{field_name}' must be {spec.kind}",
+                file,
+                line,
+                event_name=event_name,
+                field=field_name,
+            ))
+    return issues
+
+
+def _matches_spec(value: Any, spec: FieldSpec) -> bool:
+    if value is None:
+        return spec.allow_none
+    if spec.kind == 'str':
+        return isinstance(value, str)
+    if spec.kind == 'int':
+        return isinstance(value, int) and not isinstance(value, bool)
+    if spec.kind == 'number':
+        return isinstance(value, int | float) and not isinstance(value, bool)
+    if spec.kind == 'bool':
+        return isinstance(value, bool)
+    if spec.kind == 'list':
+        return isinstance(value, list)
+    if spec.kind == 'dict':
+        return isinstance(value, dict)
+    return False
+
+
+def _issue(
+    log_name: str,
+    code: str,
+    message: str,
+    file: str | None,
+    line: int | None,
+    *,
+    event_name: str | None = None,
+    field: str | None = None,
+) -> EventValidationIssue:
+    return EventValidationIssue(
+        log_name=log_name,
+        code=code,
+        message=message,
+        file=file,
+        line=line,
+        event_name=event_name,
+        field=field,
+    )
+
+
+__all__ = [
+    'EventValidationIssue',
+    'EventVerificationReport',
+    'SEMCONV_VERSION',
+    'is_known_event',
+    'known_event_names',
+    'log_name_for_path',
+    'runtime_issues_for_path',
+    'validate_event_record',
+    'verify_event_logs',
+]

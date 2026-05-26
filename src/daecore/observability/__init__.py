@@ -28,10 +28,18 @@ from daecore.observability.query_log import (
     truncate,
 )
 from daecore.observability.rotate import append_with_rotation
+from daecore.observability.semconv import (
+    SEMCONV_VERSION,
+    is_known_event,
+    known_event_names,
+    validate_event_record,
+    verify_event_logs,
+)
 
 __all__ = [
     'EVAL_CANDIDATE_SCHEMA_VERSION',
     'RETENTION_DAYS',
+    'SEMCONV_VERSION',
     'append_recall',
     'append_with_rotation',
     'eval_candidate_path',
@@ -44,4 +52,8 @@ __all__ = [
     'read_eval_candidates',
     'reindex_log_path',
     'truncate',
+    'is_known_event',
+    'known_event_names',
+    'validate_event_record',
+    'verify_event_logs',
 ]

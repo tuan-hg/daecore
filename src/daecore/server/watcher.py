@@ -23,6 +23,7 @@ from pathlib import Path
 from daecore import envconf
 from daecore.config import Config
 from daecore.observability import query_log
+from daecore.observability.semconv import validate_event_record
 from daecore.server import _state
 from daecore.server import cache as server_cache
 from daecore.server.lifecycle import _get_config
@@ -54,6 +55,13 @@ def _append_reindex_event(event: dict) -> None:
         path = query_log.reindex_log_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         full = {'ts': _dt.now(_UTC).strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3] + 'Z', **event}
+        issues = validate_event_record('reindex_events', full, file=path.name)
+        if issues:
+            print(
+                f"daecore reindex_log: dropped invalid event ({issues[0].message})",
+                file=sys.stderr,
+            )
+            return
         line = _json.dumps(full, ensure_ascii=False, separators=(',', ':')) + '\n'
         _rotate_append(path, line)
     except OSError as e:

@@ -43,6 +43,7 @@ from daecore.cli.eval_commands import (
     cmd_bootstrap_golden_set,
     cmd_evaluate,
 )
+from daecore.cli.event_commands import cmd_verify_events
 from daecore.cli.forget_commands import cmd_forget, cmd_recover
 from daecore.cli.inspect_commands import cmd_inspect
 from daecore.cli.lora_commands import cmd_publish, cmd_pull, cmd_train

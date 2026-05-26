@@ -8,6 +8,17 @@ Notable changes to Daecore are recorded here. The format follows
 
 ### Added
 
+- **Slot 13 event semantic conventions (2026-05-26).**
+  Daecore now has a central event-name registry and lightweight payload
+  schemas for `mcp_events.jsonl`, `daemon_events.jsonl`,
+  `reindex_events.jsonl`, `queries.jsonl`, `archon.jsonl`, and
+  `adoption-ledger.jsonl`. Runtime writers validate known Daecore logs
+  before appending and drop unknown event names. The new
+  `daecore verify-events [--home PATH] [--format markdown|json]` command
+  scans existing local logs and exits non-zero on unknown names, malformed
+  JSON, or missing required fields; CI now runs it against a checked valid
+  fixture.
+
 - **Phase 5.6 multi-axis record schema upgrade (2026-05-26).**
   Records now carry a composite epistemic axis (`content_type`,
   `epistemic_class`, `lifecycle_state`, `validation_status`,

@@ -108,8 +108,24 @@ function countByMembership(toolCalls, set) {
   return n;
 }
 
+function isLedgerCount(value) {
+  return Number.isInteger(value) && value >= 0;
+}
+
+function isValidLedgerEntry(entry) {
+  return entry
+    && typeof entry.session_id === 'string'
+    && typeof entry.ts === 'string'
+    && isLedgerCount(entry.total_tool_calls)
+    && isLedgerCount(entry.edits)
+    && isLedgerCount(entry.recall_calls)
+    && isLedgerCount(entry.remember_calls)
+    && isLedgerCount(entry.prepare_context_calls);
+}
+
 function appendLedger(entry) {
   try {
+    if (!isValidLedgerEntry(entry)) return;
     const dir = path.dirname(LEDGER_PATH);
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     fs.appendFileSync(LEDGER_PATH, JSON.stringify(entry) + '\n');

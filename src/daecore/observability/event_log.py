@@ -27,6 +27,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from daecore.observability.rotate import append_with_rotation
+from daecore.observability.semconv import runtime_issues_for_path
 
 # Log file names rooted under DAECORE_HOME.
 _MCP_EVENTS = "mcp_events.jsonl"
@@ -60,7 +61,7 @@ def append_event(
     action_hint: str | None = None,
     max_bytes: int = _DEFAULT_MAX_BYTES,
     **fields,
-) -> None:
+) -> bool:
     """Append one structured event record to *path*.
 
     Parameters
@@ -72,12 +73,15 @@ def append_event(
         ``"version_mismatch"``, ``"scanner_quarantine"``.
     level:
         Severity string: ``"debug"``, ``"info"``, ``"warn"``, ``"error"``.
-        Unknown levels are stored verbatim.
     action_hint:
         Optional human-readable guidance surfaced by ``daecore doctor``
         next to the error line — e.g. ``"run daecore refresh to rebuild"``.
     **fields:
         Any additional key-value pairs to merge into the record.
+
+    Returns ``True`` when the event was appended. Events targeting a known
+    Daecore log file are validated against the semantic-convention registry;
+    unknown event names or invalid payloads are dropped.
     """
     record: dict = {
         "timestamp": _utc_now(),
@@ -87,23 +91,26 @@ def append_event(
     if action_hint is not None:
         record["action_hint"] = action_hint
     record.update(fields)
+    if runtime_issues_for_path(path, record):
+        return False
     line = json.dumps(record, default=str) + "\n"
     append_with_rotation(path, line, max_bytes=max_bytes)
+    return True
 
 
-def append_mcp_event(kind: str, level: str, *, action_hint: str | None = None, **fields) -> None:
+def append_mcp_event(kind: str, level: str, *, action_hint: str | None = None, **fields) -> bool:
     """Convenience wrapper that targets ``mcp_events.jsonl``."""
-    append_event(_daecore_home() / _MCP_EVENTS, kind, level, action_hint=action_hint, **fields)
+    return append_event(_daecore_home() / _MCP_EVENTS, kind, level, action_hint=action_hint, **fields)
 
 
-def append_daemon_event(kind: str, level: str, *, action_hint: str | None = None, **fields) -> None:
+def append_daemon_event(kind: str, level: str, *, action_hint: str | None = None, **fields) -> bool:
     """Convenience wrapper that targets ``daemon_events.jsonl``."""
-    append_event(_daecore_home() / _DAEMON_EVENTS, kind, level, action_hint=action_hint, **fields)
+    return append_event(_daecore_home() / _DAEMON_EVENTS, kind, level, action_hint=action_hint, **fields)
 
 
-def append_reindex_event(kind: str, level: str, *, action_hint: str | None = None, **fields) -> None:
+def append_reindex_event(kind: str, level: str, *, action_hint: str | None = None, **fields) -> bool:
     """Convenience wrapper that targets ``reindex_events.jsonl``."""
-    append_event(_daecore_home() / _REINDEX_EVENTS, kind, level, action_hint=action_hint, **fields)
+    return append_event(_daecore_home() / _REINDEX_EVENTS, kind, level, action_hint=action_hint, **fields)
 
 
 def tail_errors(path: Path, n: int = 500) -> list[dict]:

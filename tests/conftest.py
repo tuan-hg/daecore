@@ -129,18 +129,45 @@ if 'mcp.server.fastmcp' not in sys.modules:
 
 
 @pytest.fixture(autouse=True)
-def _daecore_env_isolation():
-    """Snapshot DAECORE_* env vars per test; restore on teardown.
+def _daecore_env_isolation(tmp_path):
+    """Isolate Daecore/user-home paths per test; restore on teardown.
 
-    `_load_server_with_config` (and a few inline tests) set DAECORE_CONFIG /
-    DAECORE_INDEX / DAECORE_QUERY_LOG_PATH to point at a tmpfile, then delete
-    the file at test end without restoring the env var. The next test that
-    lazily reads the var sees a path that no longer exists and the loader
-    raises ConfigError. Snapshotting under autouse guarantees every test
-    starts with the env state it inherited from the process — no leakage
-    across tests.
+    Tests must never write to the operator's real ``~/.daecore``. Server and
+    memory tests exercise real logging/import paths, so sandbox the process
+    home and sidecar logs unless an individual test intentionally overrides
+    them. Keep ``DAECORE_HOME`` and native-memory host overrides unset here:
+    several tests validate fallback through ``Path.home()`` and should not be
+    masked by a global override.
+    Snapshotting still matters because several legacy unittest-style tests
+    mutate ``os.environ`` directly instead of using pytest's monkeypatch.
     """
-    snapshot = {k: v for k, v in os.environ.items() if k.startswith('DAECORE_')}
+    managed_non_daecore = {'HOME', 'USERPROFILE', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR'}
+    snapshot = {
+        k: v for k, v in os.environ.items()
+        if k.startswith('DAECORE_') or k in managed_non_daecore
+    }
+    isolated = tmp_path / 'daecore-env'
+    isolated_home = isolated / 'user-home'
+    for key in (
+        'DAECORE_HOME',
+        'DAECORE_MEMORY_HOME',
+        'DAECORE_CONFIG',
+        'DAECORE_INDEX',
+        'DAECORE_OUTBOX',
+        'DAECORE_ROOT',
+        'DAECORE_PROFILE_LOG_PATH',
+        'DAECORE_HOOK_DATA_DIR',
+        'CODEX_HOME',
+        'CLAUDE_CONFIG_DIR',
+    ):
+        os.environ.pop(key, None)
+    os.environ.update({
+        'HOME': str(isolated_home),
+        'USERPROFILE': str(isolated_home),
+        'DAECORE_QUERY_LOG_PATH': str(isolated / 'queries.jsonl'),
+        'DAECORE_EVAL_CANDIDATES_PATH': str(isolated / 'eval_candidates.jsonl'),
+        'DAECORE_REINDEX_LOG_PATH': str(isolated / 'reindex_events.jsonl'),
+    })
     try:
         yield
     finally:
@@ -148,6 +175,9 @@ def _daecore_env_isolation():
         for k in [k for k in os.environ if k.startswith('DAECORE_')]:
             if k not in snapshot:
                 del os.environ[k]
+        for k in managed_non_daecore:
+            if k not in snapshot:
+                os.environ.pop(k, None)
         # Restore values that existed before the test.
         for k, v in snapshot.items():
             os.environ[k] = v

@@ -19,6 +19,7 @@ from daecore.memory.schema import (
     utc_now,
 )
 from daecore.memory.store import MemoryStore
+from daecore.observability.semconv import validate_event_record
 from daecore.paths import home as default_home
 
 FORGET_SCHEMA_VERSION = 1
@@ -151,6 +152,8 @@ def _append_archon_event(
         'operator': getpass.getuser(),
         **extra,
     }
+    if validate_event_record('archon', event, file=path.name):
+        return
     with path.open('a', encoding='utf-8', newline='\n') as fh:
         fh.write(json.dumps(event, sort_keys=True) + '\n')
         fh.flush()

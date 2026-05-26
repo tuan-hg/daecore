@@ -46,6 +46,9 @@ jobs:
       - name: Lint
         run: ruff check src tests
 
+      - name: Event semantic convention lint
+        run: daecore verify-events --home tests/fixtures/event-home
+
       - name: Unit tests
         run: python -m pytest tests/ -q
 

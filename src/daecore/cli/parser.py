@@ -34,6 +34,7 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'enable': VisibilityClass.OPERATOR,
     'status': VisibilityClass.OPERATOR,
     'doctor': VisibilityClass.OPERATOR,
+    'verify-events': VisibilityClass.OPERATOR,
     'serve': VisibilityClass.DEV_ONLY,
     'ui': VisibilityClass.OPERATOR,
     'bootstrap-golden-set': VisibilityClass.DEV_ONLY,
@@ -499,6 +500,21 @@ def main():
     doctor_p.add_argument(
         '--project-root',
         help='Project root for setup-layer remediations (defaults to CWD).',
+    )
+
+    verify_events_p = sub.add_parser(
+        'verify-events',
+        help='Lint Daecore event logs against semantic conventions',
+    )
+    verify_events_p.add_argument(
+        '--home',
+        help='Daecore home directory (default: DAECORE_HOME or ~/.daecore)',
+    )
+    verify_events_p.add_argument(
+        '--format',
+        choices=['markdown', 'json'],
+        default='markdown',
+        help='Output format (default: markdown)',
     )
 
     serve_p = sub.add_parser(
@@ -1022,6 +1038,7 @@ def main():
         'update': _cli.cmd_update,
         'status': _cli.cmd_status,
         'doctor': _cli.cmd_doctor,
+        'verify-events': _cli.cmd_verify_events,
         'serve': _cli.cmd_serve,
         'ui': _cli.cmd_ui,
         'bootstrap-golden-set': _cli.cmd_bootstrap_golden_set,

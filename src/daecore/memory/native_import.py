@@ -44,6 +44,7 @@ from daecore.memory.schema import (
 )
 from daecore.memory.store import MemoryStore, _constrain_content
 from daecore.observability.rotate import append_with_rotation as _rotate_append
+from daecore.observability.semconv import validate_event_record
 from daecore.paths import home
 
 SOURCE_CLAUDE = 'claude-code'
@@ -878,6 +879,8 @@ def _append_native_prune_audit(
         'record_ids': record_ids,
         'retention_days': NATIVE_ARCHIVE_RETENTION_DAYS,
     }
+    if validate_event_record('archon', event, file=log_path.name):
+        return
     with log_path.open('a', encoding='utf-8', newline='\n') as fh:
         fh.write(json.dumps(event, sort_keys=True) + '\n')
         fh.flush()
