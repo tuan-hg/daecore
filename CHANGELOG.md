@@ -8,6 +8,17 @@ Notable changes to Daecore are recorded here. The format follows
 
 ### Added
 
+- **Slot 11 shadow-replay corpus and private real-session measurement (2026-05-26).**
+  Phase 5.5 now has a 200-trace operator-labeled authored corpus, v0 trace
+  schema, label taxonomy, in-process replay harness, real-daemon smoke path,
+  scale coverage profile, corpus stats, markdown/JSON reports, and the
+  `curator_dup` / `advisory_arr` no-op baseline metrics with CI-aware gate
+  status. Local-session import is available through `capture`; rolling
+  seven-day private measurement is available through `capture-rolling`; and
+  `compare-real` validates private captured sets, ranks review candidates,
+  and emits metric deltas only after operator labels make the private set
+  metric-grade. Private real-session traces and reports stay gitignored.
+
 - **Slot 10 operational verification fixes (2026-05-24).**
   Installed-runtime verification surfaced three hardening fixes. Parallel
   MCP launchers that lose the spawn lock now wait for the winning launcher
@@ -678,8 +689,8 @@ Notable changes to Daecore are recorded here. The format follows
     never silently clobbers Daecore-owned sections you've edited.
   Adds runtime deps `tomlkit`, `pyyaml`, `questionary`. Bundles
   template assets under `daecore.setup.templates` (wheel package data).
-  Design pin: `docs/daecore/setup-architecture.md` (upstream
-  sample-project checkout); user docs: `docs/setup.md` and
+  Design pin: setup architecture notes in the canonical development
+  checkout; user docs: `docs/setup.md` and
   `docs/integration/{claude,codex,cursor,copilot}.md`.
 
 ### Changed
@@ -1308,7 +1319,7 @@ Notable changes to Daecore are recorded here. The format follows
     AutoTokenizer` inside `LoraOnnxEmbedder.__init__` — captured at
     1281578.0ms (21m 22s) on cold disk, 73,621ms (74s) even on warm
     cache. Root cause: the venv lives at
-    `C:\Users\you\projects\sample-project\tools\daecore\.venv`
+    a OneDrive-synced project checkout
     (OneDrive-synced); `transformers` is 4454 files / 102 MB, and every
     file read goes through OneDrive's filter driver (`cldflt.sys`) AND
     Defender real-time scan AND the Python import machinery. Compounds
@@ -1744,7 +1755,7 @@ Notable changes to Daecore are recorded here. The format follows
   on the next `index_rebuilt`. One themed toast per file change
   in the bottom-right (`docs/lessons.md` ▲ +N ▼ -M); 3s visible
   + 600ms fade; not clickable; stacks vertically when rare
-  concurrent file changes overlap. Cyan-budget (UI_DESIGN §3.2)
+  concurrent file changes overlap. Cyan-budget from the UI design budget
   preserved — recall activations stay cyan, reindex visuals use
   amber + red exclusively. Two independent InstancedMeshes for
   the rings so the cost stays the same as the existing Activations

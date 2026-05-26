@@ -554,7 +554,17 @@ def _do_check(plans: list[HostPlan], *, project_root: Path | None = None) -> int
     project_artefacts: list = []
     stale_risk_json = False
     if project_root is not None:
-        project_artefacts = detect_project_scope_artefacts(project_root)
+        planned_project_paths = {
+            item.target_path.resolve()
+            for host_plan in plans
+            if host_plan.enabled
+            for item in host_plan.items
+            if item.scope == 'project'
+        }
+        project_artefacts = [
+            p for p in detect_project_scope_artefacts(project_root)
+            if p.resolve() not in planned_project_paths
+        ]
         for p in project_artefacts:
             print(f'  PROJECT-SCOPE [auto-repair]  {p}  — pre-existing project-scope artefact')
         # Risk-domains JSON drift check: regenerate when daecore.toml is

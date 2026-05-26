@@ -88,25 +88,22 @@ eval/lora_retrain_workspace*/
 # `resolution_failures` block — verbatim corpus text by definition.
 eval/results/
 
-# P5a LoRA span-classifier eval artifacts (canonical workspace lives in
-# sample-project/tools/daecore/eval/). Forkers can re-run the pipeline
-# end-to-end via the `eval/p5/p5_*.py` scripts; data files below carry
+# P5a LoRA span-classifier eval artifacts. Forkers can re-run the
+# pipeline end-to-end via the `eval/p5/p5_*.py` scripts; data files carry
 # verbatim corpus prose or trained adapter weights and stay private.
 eval/p5-prose-chunks/
 eval/p5-lora-bundle/
 eval/synthetic-dirty-corpus-v1/
 eval/p5/artifacts/
 
-# 2026-05-18 audit: agent-replay traces. Each line carries an
-# `excerpt_first_200_chars` field with verbatim chunk text from the
-# canonical maintainer's private corpus (sample-project errors-
-# resolved.md / lessons.md). Generic schema, non-generic payload.
+# 2026-05-18 audit: agent-replay traces. Each line carries
+# `excerpt_first_200_chars` with verbatim chunk text from local corpus
+# notes. Generic schema, non-generic payload.
 eval/synthetic-traffic-*.jsonl
 
 # SUBAGENT-PROMPTS.md is the maintainer's bootstrap recipe for
-# synthetic-traffic-v1; every persona's example queries are
-# sample-project-specific (vendor choices, approvals,
-# customer tiers, audit logs). Canonical-only.
+# synthetic-traffic-v1; example queries are corpus-specific and not
+# suitable for public distribution. Canonical-only.
 eval/SUBAGENT-PROMPTS.md
 eval/p5/SUBAGENT-PROMPTS.md
 
@@ -129,7 +126,7 @@ eval/experiments/
 # shipping pipeline.
 eval/_archive/
 
-# Operator-private eval notes (cleanup audits, hand-curated design docs).
+# Operator-private eval notes and hand-curated analysis.
 eval/docs/
 eval/CLEANUP_AUDIT_*.md
 
@@ -139,3 +136,6 @@ eval/CLEANUP_AUDIT_*.md
 # tracked — those are the corpus and contract artifacts.
 eval/shadow_replay/runs/
 eval/shadow_replay/private/
+eval/shadow_replay/real_sessions/
+eval/shadow_replay/private_runs/
+eval/shadow_replay/redaction_reports/

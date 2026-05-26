@@ -522,7 +522,7 @@ class CliTests:
         assert artefact.exists()
         assert settings_path.read_text(encoding='utf-8') == original_settings
 
-    def test_scope_project_override_writes_everything_in_repo(self, scaffolded):
+    def test_scope_project_override_writes_everything_in_repo(self, scaffolded, capsys):
         from daecore.setup import cli
         rc = cli.main(['--host', 'all', '--yes', '--scope', 'project',
                        '--project-root', str(scaffolded)])
@@ -539,6 +539,12 @@ class CliTests:
         assert not (fake_home / '.claude' / 'hooks').exists()
         assert not (fake_home / '.cursor' / 'rules').exists()
         assert not (fake_home / '.cursor' / 'mcp.json').exists()
+
+        rc = cli.main(['--host', 'all', '--check', '--scope', 'project',
+                       '--project-root', str(scaffolded)])
+        assert rc == 0
+        out = capsys.readouterr().out
+        assert 'All Daecore setup artifacts are current.' in out
 
 
 class PlanFileTests:
