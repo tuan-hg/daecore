@@ -8,6 +8,44 @@ Notable changes to Daecore are recorded here. The format follows
 
 ### Added
 
+- **Phase 5.6 multi-axis record schema upgrade (2026-05-26).**
+  Records now carry a composite epistemic axis (`content_type`,
+  `epistemic_class`, `lifecycle_state`, `validation_status`,
+  `action_vector`), spatial anchors (`zone`, `code_anchors`), bi-temporal
+  validity (`valid_at`, `invalid_at`, `observed_at`, `superseded_at`), and
+  a `memory_kind` axis (episodic / semantic / procedural).
+  `MEMORY_SCHEMA_VERSION` is bumped 1 -> 2 with backwards-compatible
+  flat-field extension to `MemoryRecord`. `MemoryRecord.from_dict`
+  backfills Phase 5.6 defaults for legacy v1 records via the provenance
+  -> epistemic_class derivation cascade; reads remain back-compatible.
+  Writes always emit v2. `Engine.remember()` populates `content_type` /
+  `action_vector` / `memory_kind` defaults from coordinate maps at write
+  time, enforces monotonic `observed_at` per daemon install, and calls
+  `validate_record` before persistence. The `ContentType` enum includes
+  `synthesis` (preserves the existing `TYPE_TO_TIER_DEFAULT['synthesis']`
+  contract for synthesis records).
+  A new `daecore migrate schema-v2` one-shot idempotent backfill verb
+  rewrites an existing `records.jsonl` atomically through a `.v2tmp`
+  sidecar; re-running on a v2 corpus reports `migrated=0 already_v2=N`
+  while still normalizing each row through the v2 schema reader/writer,
+  and failure paths leave the original untouched. Future schema versions
+  are rejected instead of being silently passed through. Record identity is
+  preserved because `memory_id(content, tier, scope)` is content-derived
+  and version-independent. Legacy records carrying the removed
+  `epistemic_class = refuted` value re-route to
+  `lifecycle_state = refuted` + `epistemic_class = imported` (fallback
+  when the prior class is not recoverable from the evidence_refs chain).
+  A new `bi_temporal_skew_detected` doctor signal surfaces when a
+  record's source-provided `valid_at` predates the local `observed_at`,
+  indicating cross-machine restore; operator review is recommended.
+  `derive_zone(code_anchors)` auto-derives a hierarchical dotted zone
+  string from code-anchor file paths, and `validate_record(rec)` performs
+  cross-field schema validation with `RecordValidationError`.
+
+  Migration notes: run `daecore migrate schema-v2 --home <path>` to
+  upgrade an existing v1 `records.jsonl` in place. The migrate verb is
+  idempotent and atomic via the `.v2tmp` sidecar.
+
 - **Slot 11 shadow-replay corpus and private real-session measurement (2026-05-26).**
   Phase 5.5 now has a 200-trace operator-labeled authored corpus, v0 trace
   schema, label taxonomy, in-process replay harness, real-daemon smoke path,

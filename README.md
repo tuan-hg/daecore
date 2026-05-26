@@ -216,6 +216,7 @@ The MCP write surface is intentionally narrow. `remember` writes generated memor
 | `daecore import FILE [--force]` | Restore portable generated-memory JSONL and refresh the index |
 | `daecore backup DIR [--force]` | Create a WAL-safe same-host backup directory |
 | `daecore restore DIR [--force] [--confirm-key-migration]` | Restore a full backup directory |
+| `daecore migrate schema-v2 [--home DIR]` | Normalize generated-memory JSONL records to the current v2 schema |
 | `daecore inspect record MEMORY_ID [--format json]` | Inspect a generated-memory record with metadata, related records, edges, events, and an audit trail |
 | `daecore memory sync-native [--confirm-detected]` | Resynchronize consented Claude/Codex native-memory files into generated memory |
 | `daecore forget --scope SCOPE \| --before DATE \| --all` | Schedule generated-memory deletion after exact typed confirmation and a 24-hour delay |

@@ -100,7 +100,7 @@ def test_claude_discovery_with_project_root_uses_exact_project_scope(
     tmp_path, monkeypatch,
 ):
     fake_home = _wire_home(monkeypatch, tmp_path)
-    project = tmp_path / 'Tuan Hoang' / 'sample-project'
+    project = tmp_path / 'Tuan Hoang' / 'sample-app'
     project.mkdir(parents=True)
     matching_memory = (
         fake_home / '.claude' / 'projects' / _claude_project_dir_name(project) / 'memory'
@@ -137,6 +137,14 @@ def test_import_persists_provenance_scope_and_type_mapping(tmp_path, monkeypatch
     assert record.source_origin == 'imported'
     assert record.scope == '/tmp/project'
     assert record.types == ['constraint']
+    assert record.schema_version == 2
+    assert record.content_type == 'constraint'
+    assert record.epistemic_class == 'imported'
+    assert record.lifecycle_state == 'active'
+    assert record.validation_status == 'unverified'
+    assert record.action_vector == 'inform'
+    assert record.memory_kind == 'semantic'
+    assert record.observed_at is not None
     assert record.metadata['_daecore_provenance'] == 'imported:claude-code'
     assert record.metadata['_daecore_imported_prefix'] == 'feedback'
     assert record.metadata['_daecore_source_path'].endswith('feedback_rules.md')
@@ -146,7 +154,7 @@ def test_import_repairs_prior_claude_records_with_lossy_decoded_scope(
     tmp_path, monkeypatch,
 ):
     fake_home = _wire_home(monkeypatch, tmp_path)
-    project = tmp_path / 'Tuan Hoang' / 'sample-project'
+    project = tmp_path / 'Tuan Hoang' / 'sample-app'
     project.mkdir(parents=True)
     claude_memory = (
         fake_home / '.claude' / 'projects' / _claude_project_dir_name(project) / 'memory'
@@ -307,6 +315,7 @@ def test_sync_native_archives_removed_native_file(tmp_path, monkeypatch):
     assert second.records_archived == 1
     assert len(records) == 1
     assert records[0].state == MemoryState.ARCHIVED
+    assert records[0].lifecycle_state == 'archived'
     assert records[0].metadata['_daecore_archive_reason']
 
 

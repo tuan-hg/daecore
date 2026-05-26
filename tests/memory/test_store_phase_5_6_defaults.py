@@ -1,0 +1,111 @@
+"""MemoryStore writes populate Phase 5.6 defaults + validate before commit."""
+from __future__ import annotations
+
+import types
+from pathlib import Path
+
+import pytest
+
+from daecore.memory.coordinates import ActionVector, MemoryKind
+from daecore.memory.schema import MemoryRecord, MemoryTier
+from daecore.memory.store import MemoryStore
+from daecore.memory.validation import RecordValidationError
+
+
+def _store(tmp_path: Path) -> MemoryStore:
+    return MemoryStore(types.SimpleNamespace(memory_root=tmp_path))
+
+
+def test_add_populates_content_type_from_types_first_value(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    rec = store.remember(content='trap content', tier=MemoryTier.LONG, types=['trap'])
+    assert rec.content_type == 'trap'
+
+
+def test_add_populates_action_vector_from_content_type_default(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    rec = store.remember(content='trap content', tier=MemoryTier.LONG, types=['trap'])
+    assert rec.action_vector == ActionVector.GUARD.value
+
+
+def test_add_populates_memory_kind_from_content_type_default(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    rec = store.remember(content='rule content', tier=MemoryTier.LONG, types=['rule'])
+    assert rec.memory_kind == MemoryKind.SEMANTIC.value
+
+
+def test_add_defaults_observed_at_to_created_at(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    rec = store.remember(content='x', tier=MemoryTier.LONG, types=['observation'])
+    assert rec.observed_at is not None
+    assert rec.observed_at == rec.created_at
+
+
+def test_add_zone_unanchored_when_no_code_anchors(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    rec = store.remember(content='x', tier=MemoryTier.LONG, types=['observation'])
+    assert rec.zone == 'unanchored'
+
+
+def test_add_validates_before_commit_unknown_content_type(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    with pytest.raises(RecordValidationError, match='content_type'):
+        store.remember(content='x', tier=MemoryTier.LONG, types=['trap'], content_type='unknown_type')
+
+
+def test_add_validates_before_commit_unknown_memory_kind(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    with pytest.raises(RecordValidationError, match='memory_kind'):
+        store.remember(content='x', tier=MemoryTier.LONG, types=['trap'], memory_kind='invalid_kind')
+
+
+def test_add_explicit_content_type_overrides_types_inference(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    # If caller explicitly sets content_type, that wins over types[0] inference
+    rec = store.remember(content='x', tier=MemoryTier.LONG, types=['trap'], content_type='heuristic')
+    assert rec.content_type == 'heuristic'
+    # action_vector + memory_kind re-derive from the EXPLICIT content_type
+    assert rec.action_vector == ActionVector.RECOMMEND.value  # heuristic default
+
+
+def test_add_explicit_action_vector_overrides_default(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    rec = store.remember(content='x', tier=MemoryTier.LONG, types=['trap'], action_vector='require')
+    assert rec.action_vector == 'require'  # explicit override stays
+
+
+def test_add_code_anchors_derives_zone(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    anchors = [{
+        'file_path_pattern': 'api/src/transactions/x.ts',
+        'symbol_name': 'svc',
+        'ast_node_hash': None,
+    }]
+    rec = store.remember(
+        content='x', tier=MemoryTier.LONG, types=['observation'],
+        code_anchors=anchors,
+    )
+    assert rec.zone == 'api.transactions.x'  # derive_zone() output
+
+
+def test_save_record_validates_before_commit_unknown_content_type(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    rec = MemoryRecord(
+        id='mem_bad',
+        content='x',
+        tier=MemoryTier.LONG,
+        types=['trap'],
+        content_type='unknown_type',
+    )
+    with pytest.raises(RecordValidationError, match='content_type'):
+        store.save_record(rec)
+    assert store.list_records(include_inactive=True) == []
+
+
+def test_update_many_validates_before_commit_unknown_memory_kind(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    rec = store.remember(content='x', tier=MemoryTier.LONG, types=['trap'])
+    rec.memory_kind = 'invalid_kind'
+    with pytest.raises(RecordValidationError, match='memory_kind'):
+        store.update_many([rec])
+    assert store.get(rec.id).memory_kind == MemoryKind.SEMANTIC.value

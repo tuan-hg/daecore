@@ -7,9 +7,19 @@ from datetime import UTC, datetime
 from enum import Enum
 from typing import Any, ClassVar
 
+from daecore.memory.coordinates import (
+    DEFAULT_ACTION_VECTOR,
+    DEFAULT_MEMORY_KIND,
+    ActionVector,
+    ContentType,
+    EpistemicClass,
+    LifecycleState,
+    ValidationStatus,
+)
+
 # Schema-version constant for the memory-record JSONL format.
 # See docs/schema-versioning.md for the three-version coordination rules.
-MEMORY_SCHEMA_VERSION = 1
+MEMORY_SCHEMA_VERSION = 2
 
 
 class MemoryTier(str, Enum):
@@ -281,6 +291,20 @@ class MemoryRecord:
     evidence: dict[str, Any] = field(default_factory=dict)
     superseded_by: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    # Multi-axis coordinate fields for the records.jsonl schema upgrade.
+    # Stored as enum-value strings so JSONL round-trip stays native.
+    content_type: str | None = None
+    epistemic_class: str | None = None
+    lifecycle_state: str = 'active'
+    validation_status: str = 'unverified'
+    action_vector: str | None = None
+    memory_kind: str | None = None
+    zone: str = 'unanchored'
+    code_anchors: list[dict[str, Any]] = field(default_factory=list)
+    valid_at: datetime | None = None
+    invalid_at: datetime | None = None
+    observed_at: datetime | None = None
+    superseded_at: datetime | None = None
     schema_version: int = MEMORY_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
@@ -340,6 +364,18 @@ class MemoryRecord:
             'evidence': dict(self.evidence),
             'superseded_by': self.superseded_by,
             'metadata': dict(self.metadata),
+            'content_type': self.content_type,
+            'epistemic_class': self.epistemic_class,
+            'lifecycle_state': self.lifecycle_state,
+            'validation_status': self.validation_status,
+            'action_vector': self.action_vector,
+            'memory_kind': self.memory_kind,
+            'zone': self.zone,
+            'code_anchors': list(self.code_anchors),
+            'valid_at': format_time(self.valid_at) if self.valid_at else None,
+            'invalid_at': format_time(self.invalid_at) if self.invalid_at else None,
+            'observed_at': format_time(self.observed_at) if self.observed_at else None,
+            'superseded_at': format_time(self.superseded_at) if self.superseded_at else None,
         }
 
     @classmethod
@@ -361,7 +397,74 @@ class MemoryRecord:
         else:
             single = data.get('type', data.get('kind', 'observation'))
             record_types = [single]
-        return cls(
+
+        # Backfill cascade for v1 records reading into the v2 schema.
+        # Provenance string → EpistemicClass derivation table.
+        provenance = (data.get('metadata') or {}).get('_daecore_provenance', '')
+        legacy_epistemic_class = data.get('epistemic_class')
+        legacy_schema = schema_version < MEMORY_SCHEMA_VERSION
+        legacy_refuted = False
+        if legacy_schema and (provenance == 'refuted' or legacy_epistemic_class == 'refuted'):
+            # Legacy epistemic_class=refuted moves to lifecycle_state=refuted + fallback class.
+            legacy_refuted = True
+            epistemic_default = EpistemicClass.IMPORTED.value
+        elif provenance in {member.value for member in EpistemicClass}:
+            epistemic_default = provenance
+        elif provenance.startswith('imported:'):
+            epistemic_default = EpistemicClass.IMPORTED.value
+        elif provenance == 'manual-source':
+            epistemic_default = EpistemicClass.USER_CONFIRMED.value
+        elif provenance == 'auto-detected':
+            epistemic_default = EpistemicClass.OBSERVED_RUNTIME.value
+        elif provenance.startswith('daecore_remember:'):
+            epistemic_default = EpistemicClass.AGENT_AUTHORED.value
+        elif provenance == 'derived_synthesis':
+            epistemic_default = EpistemicClass.DERIVED_SYNTHESIS.value
+        elif provenance == 'generated_synth':
+            epistemic_default = EpistemicClass.GENERATED_SYNTH.value
+        elif provenance == 'advisory_synth':
+            epistemic_default = EpistemicClass.ADVISORY_SYNTH.value
+        else:
+            epistemic_default = EpistemicClass.IMPORTED.value
+
+        explicit_content_type = data.get('content_type')
+        content_type_str = explicit_content_type or record_types[0]
+        try:
+            ct_enum = ContentType(content_type_str)
+        except ValueError:
+            if explicit_content_type is not None:
+                raise ValueError(
+                    f"Unsupported memory record content_type {content_type_str!r}; "
+                    f"expected one of {[m.value for m in ContentType]}"
+                ) from None
+            ct_enum = ContentType.OBSERVATION
+            content_type_str = ContentType.OBSERVATION.value
+
+        action_vector_default = DEFAULT_ACTION_VECTOR.get(
+            ct_enum, ActionVector.INFORM).value
+        memory_kind_default = DEFAULT_MEMORY_KIND.get(ct_enum, None)
+        memory_kind_default_value = (
+            memory_kind_default.value if memory_kind_default else None
+        )
+
+        epistemic_class = epistemic_default if legacy_refuted else (
+            data.get('epistemic_class') or epistemic_default
+        )
+        if epistemic_class in {
+            EpistemicClass.CANONICAL.value,
+            EpistemicClass.USER_CONFIRMED.value,
+            EpistemicClass.OBSERVED_RUNTIME.value,
+            EpistemicClass.EXPERTISE_CANONICAL.value,
+        }:
+            validation_default = ValidationStatus.EMPIRICALLY_VALIDATED.value
+        else:
+            validation_default = ValidationStatus.UNVERIFIED.value
+
+        lifecycle = data.get('lifecycle_state')
+        if lifecycle is None:
+            lifecycle = LifecycleState.REFUTED.value if legacy_refuted else LifecycleState.ACTIVE.value
+
+        record = cls(
             id=data['id'],
             content=data['content'],
             tier=MemoryTier(data['tier']),
@@ -391,8 +494,22 @@ class MemoryRecord:
             evidence=dict(data.get('evidence') or {}),
             superseded_by=data.get('superseded_by'),
             metadata=dict(data.get('metadata') or {}),
-            schema_version=schema_version,
+            content_type=content_type_str,
+            epistemic_class=epistemic_class,
+            lifecycle_state=lifecycle,
+            validation_status=data.get('validation_status') or validation_default,
+            action_vector=data.get('action_vector') or action_vector_default,
+            memory_kind=data.get('memory_kind') or memory_kind_default_value,
+            zone=data.get('zone') or 'unanchored',
+            code_anchors=list(data.get('code_anchors') or []),
+            valid_at=parse_time(data.get('valid_at')) if data.get('valid_at') else None,
+            invalid_at=parse_time(data.get('invalid_at')) if data.get('invalid_at') else None,
+            observed_at=parse_time(data.get('observed_at')) if data.get('observed_at') else parse_time(data.get('created_at')),
+            superseded_at=parse_time(data.get('superseded_at')) if data.get('superseded_at') else None,
         )
+        from daecore.memory.validation import validate_record
+        validate_record(record)
+        return record
 
 
 @dataclass

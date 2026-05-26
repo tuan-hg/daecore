@@ -185,6 +185,21 @@ class JsonlBackend:
                 records[record.id] = record
         return records
 
+    def last_observed_at(self):
+        """Return the maximum ``observed_at`` across all on-disk records.
+
+        Used by the engine's monotonic-clock enforcement:
+        a new record's ``observed_at`` MUST NOT regress below the most-recent
+        ``observed_at`` already in the store. Returns ``None`` when the store
+        is empty or no record carries an ``observed_at`` field (legacy v1
+        records written before the multi-axis schema bump).
+        """
+        records = self._read_records()
+        candidates = [r.observed_at for r in records.values() if r.observed_at is not None]
+        if not candidates:
+            return None
+        return max(candidates)
+
     def _write_records(self, records: dict[str, MemoryRecord]) -> None:
         ordered = sorted(records.values(), key=lambda r: (r.created_at, r.id))
         self._atomic_write_text(

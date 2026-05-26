@@ -285,6 +285,18 @@ class MemoryStore:
         _stamped_source: str | None = None,
         scanner_flagged: bool = False,
         scanner_unavailable: bool = False,
+        content_type: str | None = None,
+        epistemic_class: str | None = None,
+        lifecycle_state: str | None = None,
+        validation_status: str | None = None,
+        action_vector: str | None = None,
+        memory_kind: str | None = None,
+        zone: str | None = None,
+        code_anchors: list[dict[str, Any]] | None = None,
+        valid_at=None,
+        invalid_at=None,
+        observed_at=None,
+        superseded_at=None,
     ) -> MemoryRecord:
         return self._engine.remember(
             content,
@@ -296,6 +308,12 @@ class MemoryStore:
             overload_window_hours=overload_window_hours,
             source_origin=source_origin, _stamped_source=_stamped_source,
             scanner_flagged=scanner_flagged, scanner_unavailable=scanner_unavailable,
+            content_type=content_type, epistemic_class=epistemic_class,
+            lifecycle_state=lifecycle_state, validation_status=validation_status,
+            action_vector=action_vector, memory_kind=memory_kind,
+            zone=zone, code_anchors=code_anchors,
+            valid_at=valid_at, invalid_at=invalid_at,
+            observed_at=observed_at, superseded_at=superseded_at,
         )
 
     def activate(

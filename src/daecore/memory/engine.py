@@ -10,6 +10,18 @@ from __future__ import annotations
 from itertools import combinations
 from typing import TYPE_CHECKING, Any
 
+from daecore.memory.coordinates import (
+    DEFAULT_ACTION_VECTOR as _DEFAULT_ACTION_VECTOR,
+)
+from daecore.memory.coordinates import (
+    DEFAULT_MEMORY_KIND as _DEFAULT_MEMORY_KIND,
+)
+from daecore.memory.coordinates import (
+    CodeAnchor as _CodeAnchor,
+)
+from daecore.memory.coordinates import (
+    ContentType as _ContentType,
+)
 from daecore.memory.decay import current_strength
 from daecore.memory.policy import ACTIVATABLE_STATES, TERMINAL_STATES, clamp_half_life
 from daecore.memory.schema import (
@@ -29,6 +41,8 @@ from daecore.memory.schema import (
     tier_for_types,
     utc_now,
 )
+from daecore.memory.validation import validate_record as _validate_record
+from daecore.memory.zone import derive_zone as _derive_zone
 
 if TYPE_CHECKING:
     from daecore.memory.store import MemoryStore
@@ -240,6 +254,7 @@ class Engine:
         event_type: MemoryEventType | None = None,
         reason: str | None = None,
     ) -> MemoryRecord:
+        _validate_record(record)
         with self._store._locked():
             records = self._b._read_records()
             records[record.id] = record
@@ -277,6 +292,21 @@ class Engine:
         _stamped_source: str | None = None,
         scanner_flagged: bool = False,
         scanner_unavailable: bool = False,
+        # Multi-axis coordinate fields. Defaults are derived from
+        # content_type / types[0] at write time so records are fully classified
+        # on first commit without requiring callers to specify every axis.
+        content_type: str | None = None,
+        epistemic_class: str | None = None,
+        lifecycle_state: str | None = None,
+        validation_status: str | None = None,
+        action_vector: str | None = None,
+        memory_kind: str | None = None,
+        zone: str | None = None,
+        code_anchors: list[dict[str, Any]] | None = None,
+        valid_at=None,
+        invalid_at=None,
+        observed_at=None,
+        superseded_at=None,
     ) -> MemoryRecord:
         # Type-taxonomy resolution. Canonical kwarg is `types=` (list); the
         # single-value `type=` and the legacy `kind=` aliases lift to a
@@ -401,6 +431,46 @@ class Engine:
                     state = MemoryState.CANDIDATE
                 strength = TIER_DEFAULT_STRENGTH[tier] * max(0.25, 1.0 - (0.75 * pressure))
                 half_life = TIER_DEFAULT_HALF_LIFE_HOURS[tier] * max(0.10, 1.0 - (0.85 * pressure))
+            # Resolve multi-axis coordinate defaults before construction so the
+            # record is fully classified on first write. Explicit caller values
+            # win; absent fields fall back to content_type-driven defaults
+            # validate_record() then enforces enum membership
+            # before any bytes reach disk.
+            resolved_content_type = content_type or (resolved_types[0] if resolved_types else None)
+            resolved_action_vector = action_vector
+            resolved_memory_kind = memory_kind
+            if resolved_content_type is not None:
+                try:
+                    ct_enum = _ContentType(resolved_content_type)
+                    if resolved_action_vector is None:
+                        av = _DEFAULT_ACTION_VECTOR.get(ct_enum)
+                        if av is not None:
+                            resolved_action_vector = av.value
+                    if resolved_memory_kind is None:
+                        mk = _DEFAULT_MEMORY_KIND.get(ct_enum)
+                        if mk is not None:
+                            resolved_memory_kind = mk.value
+                except ValueError:
+                    pass
+            resolved_observed_at = observed_at if observed_at is not None else created_at
+            # observed_at must not regress per daemon installation.
+            # Clamp forward against the most-recent observed_at already on disk so
+            # a backdated write (cross-machine restore, clock skew) cannot pull
+            # the per-daemon time origin backwards.
+            last_seen_observed_at = self._b.last_observed_at()
+            if last_seen_observed_at is not None and resolved_observed_at < last_seen_observed_at:
+                resolved_observed_at = last_seen_observed_at
+            # Source-provided valid_at earlier than local observed_at is a
+            # legitimate cross-machine restore signal — accept the write but
+            # raise bi_temporal_skew_detected so an operator can review the
+            # restored snapshot for drift. The flag rides on the CREATED event
+            # metadata so it persists across daemon restarts via events.jsonl.
+            skew_detected = valid_at is not None and valid_at < resolved_observed_at
+            resolved_zone = zone or 'unanchored'
+            resolved_code_anchors = list(code_anchors or [])
+            if resolved_code_anchors and resolved_zone == 'unanchored':
+                anchors = [_CodeAnchor.from_dict(a) for a in resolved_code_anchors]
+                resolved_zone = _derive_zone(anchors)
             record = MemoryRecord(
                 id=record_id,
                 content=content,
@@ -420,7 +490,20 @@ class Engine:
                 last_activated_at=created_at,
                 linked_memory_ids=list(linked_memory_ids or []),
                 metadata=metadata,
+                content_type=resolved_content_type,
+                epistemic_class=epistemic_class,
+                lifecycle_state=lifecycle_state or 'active',
+                validation_status=validation_status or 'unverified',
+                action_vector=resolved_action_vector,
+                memory_kind=resolved_memory_kind,
+                zone=resolved_zone,
+                code_anchors=resolved_code_anchors,
+                valid_at=valid_at,
+                invalid_at=invalid_at,
+                observed_at=resolved_observed_at,
+                superseded_at=superseded_at,
             )
+            _validate_record(record)
             records[record.id] = record
             self._b._write_records(records)
             self._b._append_event_unlocked(MemoryEvent(
@@ -432,6 +515,7 @@ class Engine:
                     'content_bytes': len(record.content.encode('utf-8')),
                     **({'content_budget': content_budget} if content_budget else {}),
                     **({'overload': overload} if overload['overloaded'] else {}),
+                    **({'bi_temporal_skew_detected': True} if skew_detected else {}),
                 },
             ))
             return record
@@ -572,6 +656,8 @@ class Engine:
         event_type: MemoryEventType | None = None,
         reason: str | None = None,
     ) -> None:
+        for record in records_to_update:
+            _validate_record(record)
         with self._store._locked():
             records = self._b._read_records()
             for record in records_to_update:

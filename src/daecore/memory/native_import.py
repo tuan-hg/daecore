@@ -26,6 +26,14 @@ from types import SimpleNamespace
 from typing import Any
 
 from daecore import envconf
+from daecore.memory.coordinates import (
+    DEFAULT_ACTION_VECTOR,
+    DEFAULT_MEMORY_KIND,
+    ContentType,
+    EpistemicClass,
+    LifecycleState,
+    ValidationStatus,
+)
 from daecore.memory.schema import (
     TIER_CONTENT_BYTE_LIMITS,
     MemoryEvent,
@@ -619,6 +627,8 @@ def _import_chunk(
         return
 
     now = datetime.now(tz=UTC)
+    content_type = ContentType(item.memory_type)
+    observed_at = prior.observed_at if prior and prior.observed_at else now
     record = MemoryRecord(
         id=record_id,
         content=stored_content,
@@ -646,6 +656,13 @@ def _import_chunk(
         created_at=prior.created_at if prior else now,
         updated_at=now,
         last_activated_at=prior.last_activated_at if prior else None,
+        content_type=content_type.value,
+        epistemic_class=EpistemicClass.IMPORTED.value,
+        lifecycle_state=LifecycleState.ACTIVE.value,
+        validation_status=ValidationStatus.UNVERIFIED.value,
+        action_vector=DEFAULT_ACTION_VECTOR[content_type].value,
+        memory_kind=DEFAULT_MEMORY_KIND[content_type].value,
+        observed_at=observed_at,
     )
     _save_native_record(
         store,
@@ -756,6 +773,7 @@ def _archive_missing_native_records(
             metadata['_daecore_archived_at'] = _utc_now()
             metadata['_daecore_archive_reason'] = NATIVE_ARCHIVE_REASON
             record.state = MemoryState.ARCHIVED
+            record.lifecycle_state = LifecycleState.ARCHIVED.value
             record.updated_at = now
             record.metadata = metadata
             records[record.id] = record
@@ -899,6 +917,13 @@ def _save_native_record(
     event_type: MemoryEventType,
     reason: str,
 ) -> None:
+    # Cross-field schema validation belongs on every persistence path, not just
+    # the canonical Engine.remember() write. Native imports construct
+    # ``MemoryRecord`` directly without going through ``Engine.remember``, so
+    # call ``validate_record`` here to keep enum-membership + temporal-ordering
+    # invariants enforced consistently across all write entrypoints.
+    from daecore.memory.validation import validate_record
+    validate_record(record)
     with store._locked():
         records = store._backend._read_records()
         if stale_record_id:

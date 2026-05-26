@@ -14,6 +14,11 @@ on-disk surface; bumps to one do NOT imply bumps to the others.
   records of an unsupported version
 - **Writer:** `daecore.memory.engine` stamps the current version on
   every record written
+- **Forward migration:** `daecore migrate schema-v2 [--home DIR]`
+  normalizes existing `memory/records.jsonl` rows through the current
+  `MemoryRecord` reader/writer. Older rows are upgraded, current-version
+  rows are rewritten in canonical v2 form, and future versions are
+  rejected instead of being passed through.
 
 ## `SCHEMA_VERSION` (SQLite)
 
@@ -59,5 +64,6 @@ version".
   `run_pending_migrations`; no separate doctor row)
 
 A failing `schema` row means a chunk-table layout drifted; a failing
-`setup-schema-version` means the memory store is from a newer Daecore
-than this runtime understands.
+`setup-schema-version` means the memory store is either older than the
+current runtime and needs the matching forward migration, or newer than
+this runtime and cannot be safely read by this package version.

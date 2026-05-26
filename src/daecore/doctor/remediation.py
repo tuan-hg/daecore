@@ -700,6 +700,23 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         fn=_remediate_unfixable,
         description='Set PATH so the daecore CLI shim is visible to fresh shells.',
     ),
+    # Bi-temporal skew on cross-machine restore — operator-review only.
+    # Detected when a source-provided ``valid_at`` is earlier than the local
+    # ``observed_at`` resolved by Engine.remember(); the durable signal lives
+    # in events.jsonl CREATED-event metadata, read via the helper
+    # ``has_bi_temporal_skew_detected()`` exposed below. The registry key uses
+    # snake_case to mirror the schema signal identifier (the existing kebab-case
+    # keys correspond to doctor-checks-side names; this key is the signal
+    # name itself).
+    'bi_temporal_skew_detected': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description=(
+            'Bi-temporal skew detected on a restored record (source valid_at '
+            'predates local observed_at). Review the restored snapshot for '
+            'cross-machine clock or provenance drift; --fix cannot resolve.'
+        ),
+    ),
     # Informational signals — --fix surfaces them but cannot resolve.
     'live-reindex': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
@@ -801,6 +818,30 @@ def dispatch(
     return entry.fn(ctx)
 
 
+def has_bi_temporal_skew_detected(store) -> bool:
+    """Return True when any record in ``store`` carries a skew-detected signal.
+
+    The signal is set by ``Engine.remember()`` on the CREATED event metadata
+    whenever a caller-supplied ``valid_at`` is earlier than the resolved
+    local ``observed_at``. Because events.jsonl is the
+    durable append-only history, the signal survives daemon restarts and
+    fresh ``MemoryStore`` instances pointing at the same memory root.
+
+    The store accepts any object exposing ``list_events()`` returning event
+    records with a ``.metadata`` dict — that matches both the public
+    ``MemoryStore`` and the underlying ``JsonlBackend``.
+    """
+    try:
+        events = store.list_events()
+    except Exception:  # noqa: BLE001
+        return False
+    for event in events:
+        metadata = getattr(event, 'metadata', None) or {}
+        if metadata.get('bi_temporal_skew_detected') is True:
+            return True
+    return False
+
+
 __all__ = [
     'REMEDIATION_REGISTRY',
     'RemediationContext',
@@ -810,4 +851,5 @@ __all__ = [
     'SafetyTier',
     'classify',
     'dispatch',
+    'has_bi_temporal_skew_detected',
 ]

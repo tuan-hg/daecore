@@ -785,6 +785,49 @@ def _check_setup_schema_version(config) -> tuple[str, str, str]:
     )
 
 
+def _check_bi_temporal_skew(config) -> tuple[str, str, str]:
+    """Surface ``bi_temporal_skew_detected`` when a restored record predates observation.
+
+    Engine.remember() flags the CREATED-event metadata with
+    ``bi_temporal_skew_detected = True`` whenever a caller-supplied
+    ``valid_at`` is earlier than the locally resolved ``observed_at``
+    (the multi-axis schema clock-skew rule). Cross-machine snapshot restores are the common
+    cause: the source's wall clock differs from the local clock, so the
+    durable source-truth ``valid_at`` predates this machine's
+    ``observed_at`` ledger. The condition is operator-review-only — the
+    paired ``REMEDIATION_REGISTRY`` entry classifies it as UNFIXABLE
+    because only a human can decide whether the imported timestamps are
+    correct.
+
+    The check key uses snake_case (``bi_temporal_skew_detected``) to
+    mirror the schema signal identifier rather than the doctor-side
+    kebab-case naming convention; the matching ``REMEDIATION_REGISTRY``
+    key already follows the same convention.
+    """
+    try:
+        from daecore.memory import MemoryStore
+        store = MemoryStore(config)
+    except Exception as exc:  # noqa: BLE001 — doctor reports, never crashes
+        return (
+            'bi_temporal_skew_detected', 'SKIP',
+            f'memory store unavailable: {type(exc).__name__}: {exc}',
+        )
+
+    from daecore.doctor.remediation import has_bi_temporal_skew_detected
+
+    if has_bi_temporal_skew_detected(store):
+        return (
+            'bi_temporal_skew_detected', 'WARN',
+            'Source-provided valid_at predates local observed_at on one or '
+            'more records; cross-machine restore likely. Operator review '
+            'recommended — verify the imported timestamps are correct.',
+        )
+    return (
+        'bi_temporal_skew_detected', 'OK',
+        'no bi-temporal skew detected on restored records',
+    )
+
+
 # === Event-log + scope + audit-rate + scanner ===
 
 
@@ -1621,6 +1664,7 @@ CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
     ('setup-sentinel-orphans', _check_setup_sentinel_orphans, ARG_PROJECT_ROOT),
     ('setup-ledger-writer', _check_setup_ledger_writer, ARG_NONE),
     ('setup-schema-version', _check_setup_schema_version, ARG_CONFIG),
+    ('bi_temporal_skew_detected', _check_bi_temporal_skew, ARG_CONFIG),
     ('daecore-on-path', _check_daecore_on_path, ARG_NONE),
     ('event-log-errors', _check_event_log_errors, ARG_NONE),
     ('scope-default', _check_scope_default, ARG_CONFIG),

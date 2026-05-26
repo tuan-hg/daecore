@@ -47,6 +47,11 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'eval': VisibilityClass.OPERATOR,
     'pull': VisibilityClass.OPERATOR,
     'publish': VisibilityClass.DEV_ONLY,
+    'migrate': VisibilityClass.OPERATOR,
+}
+
+_MIGRATE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
+    'schema-v2': VisibilityClass.OPERATOR,
 }
 
 _MEMORY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
@@ -787,6 +792,29 @@ def main():
 
     _finalize_help_surface(memory_sub, show_dev, _MEMORY_COMMAND_VISIBILITY)
 
+    # `migrate` is a top-level verb with sub-subcommands. Mirrors the
+    # `memory` group's set_defaults(memory_func=...) dispatch indirection
+    # so cmd_migrate routes to the right verb by attribute lookup.
+    from daecore.cli.migration_v2_commands import (
+        cmd_migrate_schema_v2 as _cmd_migrate_schema_v2,
+    )
+    migrate_p = sub.add_parser(
+        'migrate',
+        help='Schema and data migrations.',
+    )
+    migrate_sub = migrate_p.add_subparsers(dest='migrate_cmd', required=True)
+    migrate_schema_v2_p = migrate_sub.add_parser(
+        'schema-v2',
+        help='Migrate records.jsonl to MEMORY_SCHEMA_VERSION=2 (idempotent).',
+    )
+    migrate_schema_v2_p.add_argument(
+        '--home',
+        default='~/.daecore',
+        help='Daecore home directory (default: ~/.daecore).',
+    )
+    migrate_schema_v2_p.set_defaults(migrate_func=_cmd_migrate_schema_v2)
+    _finalize_help_surface(migrate_sub, show_dev, _MIGRATE_COMMAND_VISIBILITY)
+
     maintain_p = sub.add_parser(
         'maintain',
         help=_help_for(
@@ -965,6 +993,12 @@ def main():
 
     _finalize_help_surface(sub, show_dev, _TOP_LEVEL_VISIBILITY)
 
+    # Direct import for the `migrate` handler -- not yet re-exported via
+    # `daecore.cli.__init__`, so parser binds by module reference here instead
+    # of going through `_cli.cmd_migrate`. Mirrors the import-direct-into-
+    # parser pattern used for the nested `migrate_func` dispatcher above.
+    from daecore.cli.migration_v2_commands import cmd_migrate as _cmd_migrate
+
     args = parser.parse_args()
     handler = {
         'init': _cli.cmd_init,
@@ -1000,6 +1034,7 @@ def main():
         'maintain': _cli.cmd_maintain,
         'pull': _cli.cmd_pull,
         'publish': _cli.cmd_publish,
+        'migrate': _cmd_migrate,
     }[args.cmd]
     sys.exit(handler(args))
 
