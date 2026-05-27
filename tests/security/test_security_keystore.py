@@ -59,17 +59,26 @@ class EncryptionFlagTests:
 
 
 class ResolveKeyTests:
-    def test_resolve_key_returns_machine_derived_in_scaffold(self):
+    def test_resolve_key_returns_machine_derived_when_strong_tiers_unavailable(self, monkeypatch):
+        # Pin the chain semantic: when both strong tiers explicitly
+        # return None, resolve_key lands on machine-derived. Windows DPAPI
+        # is now wired as a strong tier, so this monkeypatches
+        # both _try_*_backend hooks to None to exercise the fallback
+        # leg without depending on platform availability.
+        from daecore.security import sqlcipher_keystore as sk
+        monkeypatch.setattr(sk, '_try_tpm_backend', lambda: None)
+        monkeypatch.setattr(sk, '_try_os_keychain_backend', lambda: None)
         verdict = resolve_key()
-        # TPM and keychain stubs return None today; chain lands on
-        # machine-derived until those backends ship.
         assert verdict.backend == KeystoreBackend.MACHINE_DERIVED
         assert verdict.key is not None
         assert len(verdict.key) == KEYSTORE_KEY_BYTES
         assert verdict.warning is not None
         assert 'machine-derived' in verdict.warning
 
-    def test_machine_derived_key_is_deterministic(self):
+    def test_machine_derived_key_is_deterministic(self, monkeypatch):
+        from daecore.security import sqlcipher_keystore as sk
+        monkeypatch.setattr(sk, '_try_tpm_backend', lambda: None)
+        monkeypatch.setattr(sk, '_try_os_keychain_backend', lambda: None)
         a = resolve_key()
         b = resolve_key()
         assert a.key == b.key

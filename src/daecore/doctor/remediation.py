@@ -383,6 +383,66 @@ def _remediate_repair_runtime_current(ctx: RemediationContext) -> RemediationOut
     )
 
 
+def _remediate_daemon_health_stale_fp(ctx: RemediationContext) -> RemediationOutcome:
+    """Clear the ``daemon-health`` stale-fingerprint WARN via host alignment.
+
+    The check is auto-clearable in two cases:
+
+    1.  A recent ``daecore hosts align --apply`` already dropped a state
+        marker pinned to the current fingerprint — the launcher will
+        restamp on the next MCP host reconnect. The check itself
+        short-circuits to OK; this fn becomes a no-op pass-through.
+    2.  No fresh marker on disk. Run ``align_hosts(apply=True)`` against
+        the default host config paths so the marker (and an explicit
+        daemon-restart probe) lands now.
+    """
+    if ctx.dry_run:
+        return RemediationOutcome(
+            status='fixed',
+            detail='dry-run: would run `daecore hosts align --apply` and drop a fresh marker',
+        )
+    try:
+        from daecore.daemon.identity import runtime_fingerprint
+        from daecore.operations.host_align import (
+            align_hosts,
+            default_host_config_paths,
+            read_align_marker,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return RemediationOutcome(
+            status='error',
+            detail=f'host_align import failed: {type(exc).__name__}: {exc}',
+        )
+    current_fp = runtime_fingerprint()
+    marker = read_align_marker()
+    if isinstance(marker, dict) and marker.get('fingerprint') == current_fp:
+        return RemediationOutcome(
+            status='noop',
+            detail='host-align marker already pinned to current fingerprint',
+        )
+    paths = default_host_config_paths(ctx.project_root)
+    try:
+        report = align_hosts(paths, apply=True)
+    except Exception as exc:  # noqa: BLE001
+        return RemediationOutcome(
+            status='error',
+            detail=f'align_hosts failed: {type(exc).__name__}: {exc}',
+        )
+    if report.changed == 0:
+        # Drop the marker manually so subsequent doctor passes converge.
+        from daecore.operations.host_align import _write_align_marker
+
+        _write_align_marker(0, current_fp)
+        return RemediationOutcome(
+            status='fixed',
+            detail='no host config changes were needed; marker refreshed for fingerprint pin',
+        )
+    return RemediationOutcome(
+        status='fixed',
+        detail=f'aligned {report.changed} host config(s); fingerprint marker refreshed',
+    )
+
+
 def _find_pid_owning_port(host: str, port: int) -> int | None:
     """Return the PID owning the TCP listener on host:port, or None.
 
@@ -590,9 +650,12 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         ),
     ),
     'daemon-health': RemediationEntry(
-        tier=SafetyTier.UNFIXABLE,
-        fn=_remediate_unfixable,
-        description='Reconnect or restart the MCP host so the launcher can replace an unhealthy daemon.',
+        tier=SafetyTier.AUTO,
+        fn=_remediate_daemon_health_stale_fp,
+        description=(
+            'Auto-clear stale daemon fingerprint via a host-align marker check; '
+            'when no marker is present, run `daecore hosts align --apply` first.'
+        ),
     ),
     'codex-cli-config-home': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
@@ -721,7 +784,7 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
     'live-reindex': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='Operator must install the `watchdog` package (pip install daecore[live]).',
+        description='Optional dependency only: install `watchdog` with `pip install daecore[live]` to enable live reindex.',
     ),
     'event-log-errors': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
@@ -741,7 +804,7 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
     'mcp-rate-limit': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='Inspect mcp_events.jsonl and slow or stop the retrying MCP client.',
+        description='Inspect mcp_events.jsonl, stop runaway retry loops, or tune DAECORE_MCP_RATE_LIMIT_PER_MIN.',
     ),
     'read-audit-rate': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,

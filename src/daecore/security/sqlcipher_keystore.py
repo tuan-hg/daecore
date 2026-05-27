@@ -39,9 +39,11 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import importlib
 import os
 import platform
 import socket
+import sys
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
@@ -113,7 +115,12 @@ def encryption_enabled(*, config: Any | None = None) -> bool:
     return False
 
 
-def resolve_key(*, prefer_machine_derived: bool = False) -> KeystoreVerdict:
+def resolve_key(
+    *,
+    prefer_machine_derived: bool = False,
+    config: Any | None = None,
+    encryption_required: bool | None = None,
+) -> KeystoreVerdict:
     """Resolve a key via the most-trusted backend the platform supports.
 
     Order of attempts: TPM → OS keychain → machine-derived.  Each
@@ -132,29 +139,89 @@ def resolve_key(*, prefer_machine_derived: bool = False) -> KeystoreVerdict:
         verdict = _try_os_keychain_backend()
         if verdict is not None:
             return verdict
-    return _machine_derived_backend()
+    verdict = _machine_derived_backend()
+    required = encryption_enabled(config=config) if encryption_required is None else encryption_required
+    if required and verdict.backend is KeystoreBackend.MACHINE_DERIVED:
+        if os.environ.get('DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK', '').strip().lower() in {'1', 'true', 'yes', 'on'}:
+            return KeystoreVerdict(
+                backend=verdict.backend,
+                key=verdict.key,
+                warning=(verdict.warning or '') + ' Explicit weak-key override is enabled.',
+            )
+        raise KeystoreUnavailableError(
+            'F-encstore-machine-derived-tier-refused: encrypt-at-rest is enabled '
+            'but no TPM or OS keychain backend returned a key. Refusing the '
+            'machine-derived fallback by default. Install/configure a strong '
+            'backend, or set DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK=1 for local '
+            'development only.'
+        )
+    return verdict
 
 
 def _try_tpm_backend() -> KeystoreVerdict | None:
     """Best-effort TPM key resolution.
 
-    Returns ``None`` when no TPM is available so the caller falls
-    through to the next backend.  Real TPM integration is deferred —
-    this scaffold documents the contract a future implementation must
-    satisfy without committing the daemon to a specific TPM SDK today.
+    Returns ``None`` when no TPM-equivalent is available so the caller
+    falls through to the next backend. On Windows this routes to
+    DPAPI-sealed storage (operationally TPM-equivalent for daecore's
+    threat model); on Linux + macOS this routes to stable-contract
+    scaffolds whose real implementation is deferred to the encrypted-storage
+    workstream.
+
+    Exception narrowing: catch ``ImportError`` (module missing),
+    ``OSError`` (filesystem / DPAPI transport failure), ``ValueError``
+    (corrupt sealed bytes), and ``RuntimeError`` (TPM SDK typed
+    errors). Programming bugs (``AttributeError`` on wrong contract
+    shape, ``TypeError`` on bad arg) still raise so tests catch them.
     """
-    return None
+    module_name = _platform_module_name('tpm')
+    if module_name is None:
+        return None
+    try:
+        module = importlib.import_module(module_name)
+        key = module.resolve_key()
+    except (ImportError, OSError, ValueError, RuntimeError):
+        return None
+    if not key:
+        return None
+    return KeystoreVerdict(backend=KeystoreBackend.TPM, key=bytes(key))
 
 
 def _try_os_keychain_backend() -> KeystoreVerdict | None:
     """Best-effort OS keychain resolution.
 
-    Mirrors the TPM scaffold.  A real implementation routes per
-    ``sys.platform`` to ``keyring`` (Mac Keychain / Win Credential
-    Manager / Linux libsecret).  Until the compat spike lands, this
-    returns ``None`` so the chain falls through.
+    Routes per ``sys.platform`` to the ``keyring``-backed shim (Mac
+    Keychain / Win Credential Manager / Linux libsecret); the platform
+    shim emits its own WARN on failure and returns ``None``.
+
+    Exception narrowing matches :func:`_try_tpm_backend` — known
+    transport failure categories fall through silently; programming
+    bugs raise.
     """
-    return None
+    module_name = _platform_module_name('keychain')
+    if module_name is None:
+        return None
+    try:
+        module = importlib.import_module(module_name)
+        result = module.resolve_key()
+    except (ImportError, OSError, ValueError, RuntimeError):
+        return None
+    if result is None:
+        return None
+    key = getattr(result, 'key', result)
+    return KeystoreVerdict(backend=KeystoreBackend.OS_KEYCHAIN, key=bytes(key))
+
+
+def _platform_module_name(prefix: str) -> str | None:
+    if sys.platform == 'win32':
+        suffix = 'windows'
+    elif sys.platform == 'darwin':
+        suffix = 'macos'
+    elif sys.platform.startswith('linux'):
+        suffix = 'linux'
+    else:
+        return None
+    return f'daecore.security.{prefix}_{suffix}'
 
 
 def _machine_derived_backend() -> KeystoreVerdict:

@@ -17,11 +17,56 @@ import sqlite3
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import sqlite_vec
 
 from daecore import envconf, storage
 from daecore.observability import profile_io as _profile_io
+from daecore.retrieval.adaptive_topk import AdaptiveTopKPolicy
+
+
+class SearchResults(list):
+    """A list subclass that carries adaptive-expansion metadata.
+
+    Returned by `SemanticSearcher.search` / `hybrid_search` so callers
+    can inspect whether `AdaptiveTopKPolicy` re-ran the underlying
+    retrieval with a larger `top_k`. `expansion_metadata` is `None` when
+    the policy did NOT fire (the common case); a dict when it did, with
+    the shape documented in `_build_expansion_metadata`.
+
+    Subclassing `list` preserves the existing `list[dict]` contract for
+    indexing, iteration, `len`, and JSON-serialization once unwrapped —
+    only attribute access exposes the new metadata, so existing callers
+    that don't know about expansion stay correct without changes.
+    """
+
+    __slots__ = ("expansion_metadata",)
+
+    def __init__(self, *args: Any, expansion_metadata: dict[str, Any] | None = None) -> None:
+        super().__init__(*args)
+        self.expansion_metadata: dict[str, Any] | None = expansion_metadata
+
+
+def _build_expansion_metadata(
+    *,
+    triggers: list[str],
+    original_top_k: int,
+    expanded_top_k: int,
+) -> dict[str, Any]:
+    return {
+        "triggered": True,
+        "triggers": list(triggers),
+        "original_max_results": int(original_top_k),
+        "expanded_max_results": int(expanded_top_k),
+    }
+
+
+# Module-level singleton policy. AdaptiveTopKPolicy is a frozen dataclass
+# with no per-call state; sharing one instance keeps construction off the
+# hot path while remaining trivially overridable in tests via
+# `monkeypatch.setattr(searcher_mod, "_ADAPTIVE_TOPK_POLICY", custom)`.
+_ADAPTIVE_TOPK_POLICY = AdaptiveTopKPolicy()
 
 
 def _profile_recall(stage: str, dt_ms: float | None = None) -> None:
@@ -214,6 +259,7 @@ class SemanticSearcher:
         self.close()
         self._vocab_cache = None
         self._rowids_cache: dict[str, set[int]] = {}
+        self._known_zones_cache = None
         self._load()
 
     def invalidate_caches(self):
@@ -221,8 +267,8 @@ class SemanticSearcher:
 
         Used by the live-reindex path: the index file changed in place
         (delta insert/delete) but the connection is still valid because
-        SQLite handles concurrent writers. We just need to flush any
-        derived state that was computed against the old chunk set.
+        SQLite handles concurrent writers. Only derived state computed
+        against the old chunk set needs to be flushed.
 
         Today this is `_vocab_cache` (drives the vocab-preflight
         short-circuit in `hybrid_search`). Without invalidation, a
@@ -234,6 +280,7 @@ class SemanticSearcher:
         """
         self._vocab_cache = None
         self._rowids_cache: dict[str, set[int]] = {}
+        self._known_zones_cache = None
 
     def close(self):
         """Release the SQLite handle. Required on Windows before unlinking."""
@@ -245,6 +292,7 @@ class SemanticSearcher:
             self.conn = None
         self._vocab_cache = None
         self._rowids_cache: dict[str, set[int]] = {}
+        self._known_zones_cache = None
 
     @property
     def _vocab(self) -> set[str]:
@@ -282,7 +330,7 @@ class SemanticSearcher:
 
         Returns True only when ALL of:
           - query has ≤ `_VOCAB_PREFLIGHT_MAX_TOKENS` tokens
-          - corpus vocab is non-empty (fail-open if we don't know it)
+          - corpus vocab is non-empty (fail-open if it is unknown)
           - at least one query token is absent from the corpus vocab
 
         False is the safe default: it lets the full pipeline run.
@@ -293,7 +341,7 @@ class SemanticSearcher:
         # Cheap tokenization that mirrors FTS5's unicode61 split-on-non-word
         # behavior closely enough for vocab comparison. A more careful split
         # would only matter if a query token edge-case slipped through both
-        # vocab AND BM25; the cost would be the few false-misses we'd catch.
+        # vocab AND BM25; the cost would be the few false-misses this catches.
         import re as _re
         tokens = [t for t in _re.split(r'\W+', query_text.lower()) if t]
         if not tokens:
@@ -416,7 +464,7 @@ class SemanticSearcher:
         """Returns [(rowid, bm25_score), ...] in BM25 order (best first).
 
         FTS5 emits NEGATIVE scores; lower (more negative) = more relevant.
-        We return the raw FTS5 score; consumers (TM2C2) normalize as needed.
+        Returns the raw FTS5 score; consumers (TM2C2) normalize as needed.
         """
         if self.conn is None or top_n <= 0 or not query_text.strip():
             return []
@@ -552,8 +600,8 @@ class SemanticSearcher:
                 file=_sys.stderr,
             )
             return candidate_rowids
-        # Defensive: if reranker returned the wrong count, fall back so we
-        # don't silently drop candidates by zip-truncation.
+        # Defensive: if reranker returned the wrong count, fall back to avoid
+        # silently dropping candidates by zip-truncation.
         if len(scores) != len(passages):
             return candidate_rowids
         # _fetch_rows may have filtered some rowids; pair scores with the
@@ -744,18 +792,31 @@ class SemanticSearcher:
     # ------------------------------------------------------------------
 
     def search(self, query_embedding, source_filter=None,
-               threshold=0.35, max_results=20):
+               threshold=0.35, max_results=20,
+               query_text: str = "", expand_if_weak: bool = False,
+               _already_expanded: bool = False):
         """Dense cosine search with similarity threshold filter.
 
-        With `source_filter`, we widen the dense pool to the entire
+        With `source_filter`, the dense pool widens to the entire
         corpus before filtering. sqlite-vec doesn't support a `WHERE`
         clause on the MATCH side, so a small over-fetch followed by
         post-filter would let cross-source dominators crowd out good
         in-source matches. Going wide is acceptable because sqlite-vec
         is brute-force and emitting all rows ranked is one pass.
+
+        Returns a `SearchResults` (a `list[dict]` subclass) so the
+        adaptive top-k expansion can attach `expansion_metadata` to
+        the call's outcome without changing the per-item dict shape.
+
+        `query_text` is optional for callers that have only the
+        embedding; without it the `insufficient_zone_coverage` trigger
+        can't fire (no tokens to match against the known-zone set),
+        which is the conservative default. `_already_expanded` is a
+        private one-shot cap; recursive re-runs set it True to prevent
+        recursion beyond a single Fibonacci hop.
         """
         if self.chunk_count == 0:
-            return []
+            return SearchResults()
 
         # Pre-compute the allowed rowid set so the post-filter is a
         # cheap membership check instead of a per-row source compare.
@@ -765,7 +826,7 @@ class SemanticSearcher:
 
         # Pool sizing:
         #   - No source filter: oversample 5x or 50, whichever larger.
-        #   - With source filter: pool = full corpus so we don't miss
+        #   - With source filter: pool = full corpus to avoid missing
         #     in-source matches that other sources displaced from a
         #     too-small window.
         if allowed_rowids is None:
@@ -774,7 +835,17 @@ class SemanticSearcher:
             pool_size = self.chunk_count
         pool = self._dense_retrieve(query_embedding, top_n=pool_size)
         if not pool:
-            return []
+            return self._maybe_adaptive_expand(
+                SearchResults(),
+                kind="search",
+                query_text=query_text,
+                query_embedding=query_embedding,
+                source_filter=source_filter,
+                original_top_k=max_results,
+                already_expanded=_already_expanded,
+                expand_if_weak=expand_if_weak,
+                threshold=threshold,
+            )
 
         kept_rowids = []
         scores_by_rowid = {}
@@ -786,24 +857,46 @@ class SemanticSearcher:
             kept_rowids.append(rowid)
             scores_by_rowid[rowid] = sim
             if len(kept_rowids) >= max_results:
-                # We've found enough survivors; no need to keep
+                # Enough survivors were found; no need to keep
                 # walking the pool.
                 break
 
         if not kept_rowids:
-            return []
+            return self._maybe_adaptive_expand(
+                SearchResults(),
+                kind="search",
+                query_text=query_text,
+                query_embedding=query_embedding,
+                source_filter=source_filter,
+                original_top_k=max_results,
+                already_expanded=_already_expanded,
+                expand_if_weak=expand_if_weak,
+                threshold=threshold,
+            )
 
         rows = self._fetch_rows(kept_rowids)
         results = [self._to_result(r, score=scores_by_rowid[int(r['rowid'])]) for r in rows]
         results.sort(key=lambda r: r['score'], reverse=True)
-        return results[:max_results]
+        return self._maybe_adaptive_expand(
+            SearchResults(results[:max_results]),
+            kind="search",
+            query_text=query_text,
+            query_embedding=query_embedding,
+            source_filter=source_filter,
+            original_top_k=max_results,
+            already_expanded=_already_expanded,
+            expand_if_weak=expand_if_weak,
+            threshold=threshold,
+        )
 
     def hybrid_search(self, query_text, query_embedding,
                       source_filter=None, top_k=5, top_n=20,
                       rrf_k=RRF_K_DEFAULT, dense_threshold=None,
                       fusion='rrf', alpha=0.6,
                       graph_expand_max=0,
-                      query_variants=None):
+                      query_variants=None,
+                      expand_if_weak: bool = False,
+                      _already_expanded: bool = False):
         """BM25 + dense + (RRF or TM2C2) fusion + optional cross-encoder rerank.
 
         `fusion`: 'rrf' (rank-based, k=rrf_k) or 'tm2c2' (min-max normalized
@@ -821,9 +914,15 @@ class SemanticSearcher:
         and code are retained for future graph-aware features (e.g.,
         diversity reranking); should not be re-enabled without a fresh
         eval that beats the configured baseline on your corpus.
+
+        Returns a `SearchResults` (a `list[dict]` subclass) so adaptive
+        top-k can attach `expansion_metadata` when the
+        `AdaptiveTopKPolicy` fires (DEC-14.4). One-shot cap: recursive
+        re-runs pass `_already_expanded=True` to prevent unbounded
+        ladder climbing within a single call.
         """
         if self.chunk_count == 0:
-            return []
+            return SearchResults()
 
         # Source-filter widening: sqlite-vec MATCH and FTS5 don't accept
         # WHERE-clause source predicates, so a small top_n followed by
@@ -897,7 +996,25 @@ class SemanticSearcher:
         _profile_recall('search_fusion', fusion_dt)
 
         if not variant_rankings:
-            return []
+            return self._maybe_adaptive_expand(
+                SearchResults(),
+                kind="hybrid",
+                query_text=query_text,
+                query_embedding=query_embedding,
+                source_filter=source_filter,
+                original_top_k=top_k,
+                already_expanded=_already_expanded,
+                expand_if_weak=expand_if_weak,
+                hybrid_kwargs={
+                    'top_n': top_n,
+                    'rrf_k': rrf_k,
+                    'dense_threshold': dense_threshold,
+                    'fusion': fusion,
+                    'alpha': alpha,
+                    'graph_expand_max': graph_expand_max,
+                    'query_variants': query_variants,
+                },
+            )
 
         fused = (
             variant_rankings[0]
@@ -905,7 +1022,25 @@ class SemanticSearcher:
             else self._rrf_fuse(variant_rankings, k=rrf_k)
         )
         if not fused:
-            return []
+            return self._maybe_adaptive_expand(
+                SearchResults(),
+                kind="hybrid",
+                query_text=query_text,
+                query_embedding=query_embedding,
+                source_filter=source_filter,
+                original_top_k=top_k,
+                already_expanded=_already_expanded,
+                expand_if_weak=expand_if_weak,
+                hybrid_kwargs={
+                    'top_n': top_n,
+                    'rrf_k': rrf_k,
+                    'dense_threshold': dense_threshold,
+                    'fusion': fusion,
+                    'alpha': alpha,
+                    'graph_expand_max': graph_expand_max,
+                    'query_variants': query_variants,
+                },
+            )
 
         if graph_expand_max > 0:
             fused = self._graph_expand(fused, max_new=graph_expand_max)
@@ -920,7 +1055,25 @@ class SemanticSearcher:
             dense_threshold=dense_threshold,
         )
         if routed is not None:
-            return routed
+            return self._maybe_adaptive_expand(
+                SearchResults(routed),
+                kind="hybrid",
+                query_text=query_text,
+                query_embedding=query_embedding,
+                source_filter=source_filter,
+                original_top_k=top_k,
+                already_expanded=_already_expanded,
+                expand_if_weak=expand_if_weak,
+                hybrid_kwargs={
+                    'top_n': top_n,
+                    'rrf_k': rrf_k,
+                    'dense_threshold': dense_threshold,
+                    'fusion': fusion,
+                    'alpha': alpha,
+                    'graph_expand_max': graph_expand_max,
+                    'query_variants': query_variants,
+                },
+            )
 
         reranked = self._apply_rerank_path(
             query_text=query_text,
@@ -930,7 +1083,25 @@ class SemanticSearcher:
             dense_threshold=dense_threshold,
         )
         if reranked is not None:
-            return reranked
+            return self._maybe_adaptive_expand(
+                SearchResults(reranked),
+                kind="hybrid",
+                query_text=query_text,
+                query_embedding=query_embedding,
+                source_filter=source_filter,
+                original_top_k=top_k,
+                already_expanded=_already_expanded,
+                expand_if_weak=expand_if_weak,
+                hybrid_kwargs={
+                    'top_n': top_n,
+                    'rrf_k': rrf_k,
+                    'dense_threshold': dense_threshold,
+                    'fusion': fusion,
+                    'alpha': alpha,
+                    'graph_expand_max': graph_expand_max,
+                    'query_variants': query_variants,
+                },
+            )
 
         t = time.perf_counter()
         built = self._build_results(
@@ -940,7 +1111,25 @@ class SemanticSearcher:
             dense_threshold=dense_threshold,
         )
         _profile_recall('search_build', (time.perf_counter() - t) * 1000)
-        return built
+        return self._maybe_adaptive_expand(
+            SearchResults(built),
+            kind="hybrid",
+            query_text=query_text,
+            query_embedding=query_embedding,
+            source_filter=source_filter,
+            original_top_k=top_k,
+            already_expanded=_already_expanded,
+            expand_if_weak=expand_if_weak,
+            hybrid_kwargs={
+                'top_n': top_n,
+                'rrf_k': rrf_k,
+                'dense_threshold': dense_threshold,
+                'fusion': fusion,
+                'alpha': alpha,
+                'graph_expand_max': graph_expand_max,
+                'query_variants': query_variants,
+            },
+        )
 
     def _apply_paraphrase_router(
         self,
@@ -1051,6 +1240,127 @@ class SemanticSearcher:
         self._rowids_cache[source] = result
         return result
 
+    # ------------------------------------------------------------------
+    # Adaptive top-k (Fibonacci ladder, DEC-14.4)
+    # ------------------------------------------------------------------
+
+    def _known_zones(self) -> frozenset[str]:
+        """Dynamically discover the set of zone tokens in the live index.
+
+        Returns the distinct `source` values from the `chunks` table.
+        These are the zone-equivalent tokens for canonical-corpus
+        retrieval (one row per [[sources]] entry in daecore.toml). The
+        adaptive policy uses this set to evaluate the
+        `insufficient_zone_coverage` trigger against the user's query.
+
+        Falls back to an empty set on any SQLite error so the trigger
+        becomes inert rather than failing the search.
+        """
+        cached = getattr(self, "_known_zones_cache", None)
+        if cached is not None:
+            return cached
+        if self.conn is None:
+            self._known_zones_cache = frozenset()
+            return self._known_zones_cache
+        try:
+            rows = self.conn.execute(
+                'SELECT DISTINCT source FROM chunks WHERE source IS NOT NULL'
+            ).fetchall()
+            self._known_zones_cache = frozenset(
+                str(r['source']).lower() for r in rows if r and r['source']
+            )
+        except (sqlite3.Error, AttributeError, TypeError):
+            # AttributeError / TypeError: callers (or unit tests) may
+            # plug a non-DB-API object into `self.conn`. The zone
+            # vocabulary trigger is the only adaptive feature that
+            # depends on this query; failing inert keeps existing
+            # retrieval paths working unchanged.
+            self._known_zones_cache = frozenset()
+        return self._known_zones_cache
+
+    def _maybe_adaptive_expand(
+        self,
+        results: 'SearchResults',
+        *,
+        kind: str,
+        query_text: str,
+        query_embedding,
+        source_filter,
+        original_top_k: int,
+        already_expanded: bool,
+        expand_if_weak: bool,
+        threshold: float | None = None,
+        hybrid_kwargs: dict | None = None,
+    ) -> 'SearchResults':
+        """Evaluate `AdaptiveTopKPolicy` and re-run with an expanded top_k.
+
+        Implements DEC-14.4. Single-hop only: if the policy fires, the
+        underlying search is re-invoked exactly once with the next
+        Fibonacci-ladder value; the recursive call sets
+        `_already_expanded=True` so a second hop is impossible.
+
+        Results from the expanded call replace the original; the
+        returned `SearchResults` carries `expansion_metadata` describing
+        which triggers fired and the original / expanded `top_k`
+        values. When the policy does not fire (or env opt-out is set,
+        or this call is already the expanded one) the results pass
+        through with `expansion_metadata=None`.
+        """
+        if already_expanded:
+            return results
+        policy = _ADAPTIVE_TOPK_POLICY
+        if not policy.enabled():
+            return results
+        known = self._known_zones()
+        decision = policy.next_top_k(
+            current_top_k=int(original_top_k),
+            results=list(results),
+            query=query_text or "",
+            expand_if_weak=expand_if_weak,
+            known_zones=known,
+        )
+        if not decision.expanded:
+            return results
+        if decision.top_k <= int(original_top_k):
+            # Ladder cap reached — emitting the metadata without re-running
+            # keeps callers honest about the policy state.
+            results.expansion_metadata = _build_expansion_metadata(
+                triggers=decision.triggers,
+                original_top_k=original_top_k,
+                expanded_top_k=decision.top_k,
+            )
+            return results
+        metadata = _build_expansion_metadata(
+            triggers=decision.triggers,
+            original_top_k=original_top_k,
+            expanded_top_k=decision.top_k,
+        )
+        if kind == "search":
+            expanded = self.search(
+                query_embedding,
+                source_filter=source_filter,
+                threshold=threshold if threshold is not None else 0.35,
+                max_results=decision.top_k,
+                query_text=query_text,
+                expand_if_weak=False,  # one-shot: don't re-trigger explicit override
+                _already_expanded=True,
+            )
+        else:
+            kwargs = dict(hybrid_kwargs or {})
+            expanded = self.hybrid_search(
+                query_text,
+                query_embedding,
+                source_filter=source_filter,
+                top_k=decision.top_k,
+                expand_if_weak=False,
+                _already_expanded=True,
+                **kwargs,
+            )
+        if not isinstance(expanded, SearchResults):
+            expanded = SearchResults(expanded)
+        expanded.expansion_metadata = metadata
+        return expanded
+
 
 _FTS_MAX_TERMS = 32  # cap to keep the FTS5 query bounded (DoS guard).
 
@@ -1153,10 +1463,10 @@ def _fts_query(text: str) -> str:
 
     A naïve "strip non-word, concatenate" pass makes `ADR-007` look like
     `adr007` to FTS5 — and FTS5's tokenizer indexes `ADR` / `007` as
-    separate tokens, so the rewritten query never matches. We split on
+    separate tokens, so the rewritten query never matches. Split on
     non-word boundaries and keeps each fragment as a separate OR term.
 
-    FTS5 has special syntax (AND/OR/NEAR/quotes/punctuation). We tokenize
+    FTS5 has special syntax (AND/OR/NEAR/quotes/punctuation). Tokenize
     on whitespace AND non-word boundaries, keep parts of length ≥ 2,
     OR-join the result. Empty input returns a no-op match-nothing query.
     """

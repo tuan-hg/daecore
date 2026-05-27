@@ -38,8 +38,9 @@ def detect_virtualized_path(path: Path) -> FsVirtualizationFinding | None:
                 'atomic replace and mmap consistency guarantees.'
             ),
             action_hint=(
-                'Move DAECORE_HOME to a local-only path, or rerun install '
-                'with --force-virtualized-fs after accepting data-loss risk.'
+                'Move DAECORE_HOME to a local-only path with `daecore '
+                'relocate-home --to <path>`, or rerun install with '
+                '--force-virtualized-fs after accepting data-loss risk.'
             ),
         )
     if any(part.startswith('dropbox') for part in parts):
@@ -51,8 +52,9 @@ def detect_virtualized_path(path: Path) -> FsVirtualizationFinding | None:
                 'filesystem virtualization.'
             ),
             action_hint=(
-                'Move DAECORE_HOME to a local-only path, or rerun install '
-                'with --force-virtualized-fs after accepting data-loss risk.'
+                'Move DAECORE_HOME to a local-only path with `daecore '
+                'relocate-home --to <path>`, or rerun install with '
+                '--force-virtualized-fs after accepting data-loss risk.'
             ),
         )
     if any(part in {'google drive', 'drivefs'} or part.startswith('gdrive') for part in parts):
@@ -64,8 +66,9 @@ def detect_virtualized_path(path: Path) -> FsVirtualizationFinding | None:
                 'filesystem virtualization.'
             ),
             action_hint=(
-                'Move DAECORE_HOME to a local-only path, or rerun install '
-                'with --force-virtualized-fs after accepting data-loss risk.'
+                'Move DAECORE_HOME to a local-only path with `daecore '
+                'relocate-home --to <path>`, or rerun install with '
+                '--force-virtualized-fs after accepting data-loss risk.'
             ),
         )
     return None

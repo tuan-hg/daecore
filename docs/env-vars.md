@@ -27,6 +27,7 @@ applies. Deprecated entries are kept until a future release and emit a
 | `DAECORE_DAEMON_PORT` | int | `7424` | Daemon HTTP port |
 | `DAECORE_DAEMON_URL` | str | _(unset)_ | Override daemon URL for client connections |
 | `DAECORE_IDLE_TIMEOUT_SEC` | int | `1800` | Idle-timeout before auto-shutdown |
+| `DAECORE_LAUNCHER_SPAWN_BUDGET_SEC` | float | `30.0` | Overall daemon auto-spawn budget before the launcher gives up |
 | `DAECORE_SPAWN_TIMEOUT` | int | `60` | Daemon spawn /health probe timeout (sec); ONNX cold start can take 30-60s on first daemon spawn, so 15s was insufficient |
 
 ## memory
@@ -65,6 +66,7 @@ applies. Deprecated entries are kept until a future release and emit a
 
 | Name | Type | Default | Description |
 |---|---|---|---|
+| `DAECORE_ADAPTIVE_TOPK` | str | `on` | Adaptive retrieval expansion: on \| off |
 | `DAECORE_ALLOW_ARBITRARY_BUNDLES` | bool | `False` | Disable bundle namespace allow-list (UNSAFE) |
 | `DAECORE_ALLOW_ARBITRARY_MODELS` | bool | `False` | Allow non-fastembed, non-LoRA model IDs |
 | `DAECORE_ALLOW_EMBEDDER_MISMATCH` | bool | `False` | Allow embedder mismatch vs index signature |
@@ -88,6 +90,7 @@ applies. Deprecated entries are kept until a future release and emit a
 | `DAECORE_RERANK_MODE` | str | `''` | Rerank mode: "" (unset / inherit) \| off \| cross-encoder |
 | `DAECORE_RERANK_STICKY_CPU_SECONDS` | int | `300` | Sticky-CPU window after GPU failure |
 | `DAECORE_RESULT_CACHE` | bool | `True` | Enable in-memory recall result cache |
+| `DAECORE_SPREADING_ACTIVATION` | str | `off` | Opt-in 1-hop generated-memory spreading activation: on \| off |
 | `DAECORE_USE_GPU` | str | `''` | Provider override: "" (auto) \| cuda \| dml \| directml \| cpu \| off |
 | `DAECORE_WARMUP_SKIP_REBUILD` | bool | `False` | Skip rebuild during warmup (debug) |
 
@@ -96,6 +99,7 @@ applies. Deprecated entries are kept until a future release and emit a
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `DAECORE_ENCRYPT_AT_REST` | str | `''` | Enable SQLCipher encryption (requires keystore). Truthy values: 1/true/yes/on. |
+| `DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK` | bool | `False` | Explicitly allow machine-derived encryption key fallback for development only. |
 
 ## server
 

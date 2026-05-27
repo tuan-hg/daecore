@@ -36,7 +36,8 @@ same remediation with `daecore doctor --fix --yes`.
 Keep Daecore's home on local storage. `daecore install` refuses
 `DAECORE_HOME` / `~/.daecore` paths under OneDrive, Dropbox, or Google
 Drive unless you explicitly pass `--force-virtualized-fs`; forced installs
-leave a persistent `fs_virtualization_acknowledged` doctor warning.
+leave a persistent `fs_virtualization_acknowledged` doctor warning. To move
+an existing home, run `daecore relocate-home --to <local-path>`.
 
 ## The one command
 

@@ -56,6 +56,14 @@ dependencies = [
     "tomlkit>=0.13",
     "pyyaml>=6.0",
     "questionary>=2.0",
+    # OS keychain backend for at-rest encryption keystore: dispatches to
+    # Windows Credential Manager / macOS Keychain Services / freedesktop
+    # Secret Service. Required so the OS-keychain tier in
+    # `daecore.security.sqlcipher_keystore` is reachable on default
+    # install; without it the chain silently falls through to the
+    # machine-derived weak tier and `DAECORE_ENCRYPT_AT_REST=1` refuses
+    # to start unless `_ALLOW_WEAK=1` is also set.
+    "keyring>=24.0",
 ]
 # `onnxruntime` is intentionally NOT a base dependency. fastembed pulls
 # the CPU runtime transitively, and listing it here would conflict with

@@ -35,7 +35,7 @@ daecore setup --refresh-config
 
 ## Native memory import during `daecore install`
 
-`daecore install` also performs Phase 2d external-memory discovery before
+`daecore install` also performs external-memory discovery before
 the normal init/warm/setup/refresh/doctor step loop. This is separate from
 `daecore setup`: setup only wires host adapters, while install can import
 prior native memories.
@@ -54,7 +54,7 @@ parser, so one large native file can become multiple generated-memory
 records with parser source path, section path, title/date, chunk index, raw
 file hash, and chunk hash metadata. Records also carry
 `_daecore_provenance` values such as `imported:claude-code` or
-`imported:codex` and the Phase 2d type mapping. Stored chunk content is
+`imported:codex` and the native-import type mapping. Stored chunk content is
 constrained to the target generated-memory tier budget before scanner review
 and persistence; the raw file hash remains metadata for idempotency and
 tombstone checks. Claude Code imports discovered from `daecore install` use
@@ -371,9 +371,10 @@ virtualized filesystem, `daecore install` exits before mutating install
 state.
 
 Move `DAECORE_HOME` to a local-only path and rerun install. On Windows,
-use a path outside OneDrive, such as `%LOCALAPPDATA%\daecore`. The escape
-hatch is `daecore install --force-virtualized-fs`, which writes a
-persistent `fs_virtualization_acknowledged` doctor warning for that home.
+use a path outside OneDrive, such as `%LOCALAPPDATA%\daecore`. Existing
+state can be moved with `daecore relocate-home --to %LOCALAPPDATA%\daecore`.
+The escape hatch is `daecore install --force-virtualized-fs`, which writes
+a persistent `fs_virtualization_acknowledged` doctor warning for that home.
 
 ### Other platforms
 

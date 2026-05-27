@@ -79,6 +79,9 @@ def _memory_item(hit: MemorySearchHit) -> dict[str, Any]:
         'source': 'generated_memory',
         'tier': record.tier.value,
         'state': record.state.value,
+        'zone': record.zone,
+        'epistemic_class': record.epistemic_class,
+        'validation_status': record.validation_status,
         'score': hit.score,
         'lifecycle_score': lifecycle_score,
         'tags': list(record.tags),
@@ -134,6 +137,11 @@ def retrieve_memory_context(
             # Decision 3 / 2026-05-09 amendment). Normalisation lives in
             # `MemoryStore.activate`; pass the original query unchanged.
             store.activate(memory_id, MemoryEventType.RECALLED, now=now, query=query)
+    try:
+        from daecore.retrieval.spreading_activation import spread_memory_results
+        items = spread_memory_results(store, items, max_results=limit)
+    except Exception:
+        pass
     items.sort(key=lambda item: (item['composite_score'], item['memory_id']), reverse=True)
     return {
         'channel': 'generated_memory',

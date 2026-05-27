@@ -1037,17 +1037,26 @@ def _spawn_and_wait_with_backoff(host: str, port: int, explicit_url: bool) -> bo
     operator-configured DAECORE_SPAWN_TIMEOUT=600 from inflating the
     total wait to 70 minutes.
     """
+    from daecore.launcher.spawn_budget import SpawnBudget, budget_exceeded_message
+
     _ATTEMPT_CEILING = 300.0
     base_timeout = float(_env_get('DAECORE_SPAWN_TIMEOUT'))
+    budget = SpawnBudget(float(_env_get('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC')))
     for attempt in range(1, 4):  # 3 attempts total
+        if budget.exceeded:
+            print(budget_exceeded_message(host, port), file=sys.stderr)
+            return False
         if attempt > 1:
             # Don't re-spawn if a previous attempt's daemon eventually bound
-            # while we were waiting between attempts.
+            # while the launcher was waiting between attempts.
             if _tcp_alive(host, port):
                 return _daemon_alive_and_trusted(host, port, explicit_url=explicit_url)
         if not _tcp_alive(host, port):
             _spawn_daemon_detached(host, port)
-        timeout = min(base_timeout * (2 ** (attempt - 1)), _ATTEMPT_CEILING)
+        timeout = budget.cap_timeout(min(base_timeout * (2 ** (attempt - 1)), _ATTEMPT_CEILING))
+        if timeout <= 0:
+            print(budget_exceeded_message(host, port), file=sys.stderr)
+            return False
         if _wait_for_daemon(host, port, timeout_sec=timeout, explicit_url=explicit_url):
             return _daemon_alive_and_trusted(host, port, explicit_url=explicit_url)
         print(
@@ -1055,6 +1064,9 @@ def _spawn_and_wait_with_backoff(host: str, port: int, explicit_url: bool) -> bo
             f"{'retrying' if attempt < 3 else 'giving up'}.",
             file=sys.stderr,
         )
+        if budget.exceeded:
+            print(budget_exceeded_message(host, port), file=sys.stderr)
+            return False
     return False
 
 

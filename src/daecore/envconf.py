@@ -213,6 +213,15 @@ _REGISTRY: dict[str, EnvVar] = {
         'DAECORE_PARAPHRASE_ROUTE', bool, True,
         'Enable paraphrase router (default ON)', OwnerCategory.SEARCH,
     ),
+    'DAECORE_ADAPTIVE_TOPK': EnvVar(
+        'DAECORE_ADAPTIVE_TOPK', str, 'on',
+        'Adaptive retrieval expansion: on | off', OwnerCategory.SEARCH,
+    ),
+    'DAECORE_SPREADING_ACTIVATION': EnvVar(
+        'DAECORE_SPREADING_ACTIVATION', str, 'off',
+        'Opt-in 1-hop generated-memory spreading activation: on | off',
+        OwnerCategory.SEARCH,
+    ),
     'DAECORE_USE_GPU': EnvVar(
         'DAECORE_USE_GPU', str, '',
         'Provider override: "" (auto) | cuda | dml | directml | cpu | off',
@@ -394,6 +403,11 @@ _REGISTRY: dict[str, EnvVar] = {
         '30-60s on first daemon spawn, so 15s was insufficient',
         OwnerCategory.DAEMON,
     ),
+    'DAECORE_LAUNCHER_SPAWN_BUDGET_SEC': EnvVar(
+        'DAECORE_LAUNCHER_SPAWN_BUDGET_SEC', float, 30.0,
+        'Overall daemon auto-spawn budget before the launcher gives up',
+        OwnerCategory.DAEMON,
+    ),
     'DAECORE_IDLE_TIMEOUT_SEC': EnvVar(
         'DAECORE_IDLE_TIMEOUT_SEC', int, 1800,
         'Idle-timeout before auto-shutdown', OwnerCategory.DAEMON,
@@ -407,6 +421,11 @@ _REGISTRY: dict[str, EnvVar] = {
     'DAECORE_ENCRYPT_AT_REST': EnvVar(
         'DAECORE_ENCRYPT_AT_REST', str, '',
         'Enable SQLCipher encryption (requires keystore). Truthy values: 1/true/yes/on.',
+        OwnerCategory.SECURITY,
+    ),
+    'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK': EnvVar(
+        'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK', bool, False,
+        'Explicitly allow machine-derived encryption key fallback for development only.',
         OwnerCategory.SECURITY,
     ),
 }

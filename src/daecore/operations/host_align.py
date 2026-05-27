@@ -1,0 +1,407 @@
+"""MCP host config alignment helpers.
+
+When ``align_hosts(apply=True)`` rewrites at least one host config, it
+also (1) writes a state marker at ``<DAECORE_HOME>/state/last-host-align.json``
+so the doctor's ``daemon-health`` check can auto-clear the stale-fingerprint
+WARN, and (2) probes the running daemon (if any) for restart so it picks
+up the unified fingerprint without waiting for the next MCP host reconnect.
+
+Both side effects are best-effort: marker-write failures and missing
+daemons are silent. Tests inject seam functions for the restart probe to
+avoid touching a real process.
+"""
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+
+@dataclass(frozen=True)
+class HostConfigResult:
+    path: str
+    found: bool
+    drift: bool
+    changed: bool
+    detail: str
+
+
+@dataclass(frozen=True)
+class HostAlignReport:
+    hosts: list[HostConfigResult]
+
+    @property
+    def checked(self) -> int:
+        return len(self.hosts)
+
+    @property
+    def drifted(self) -> int:
+        return sum(1 for host in self.hosts if host.drift)
+
+    @property
+    def changed(self) -> int:
+        return sum(1 for host in self.hosts if host.changed)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "checked": self.checked,
+            "drifted": self.drifted,
+            "changed": self.changed,
+            "hosts": [host.__dict__ for host in self.hosts],
+        }
+
+
+def align_hosts(
+    config_paths: list[Path],
+    *,
+    canonical_command: str = "daecore-mcp",
+    canonical_args: list[str] | None = None,
+    apply: bool = False,
+    restart_daemon_fn: Callable[[], bool] | None = None,
+    write_marker_fn: Callable[[int, str | None], Path | None] | None = None,
+) -> HostAlignReport:
+    """Check and optionally align known MCP host configs.
+
+    Side effects when ``apply=True`` and at least one host changed:
+
+    - Drops a state marker at ``<DAECORE_HOME>/state/last-host-align.json``
+      so the ``daemon-health`` doctor check can auto-clear its stale
+      runtime-fingerprint WARN on the next probe.
+    - Triggers a daemon-restart probe so the launcher picks up the
+      unified fingerprint immediately (no-op when no daemon is running).
+
+    Both behaviors are best-effort. Failures degrade silently.
+    """
+    results: list[HostConfigResult] = []
+    expected_args = list(canonical_args or [])
+    for path in config_paths:
+        if not path.exists():
+            results.append(HostConfigResult(str(path), False, False, False, "missing"))
+            continue
+        if path.name == ".mcp.json":
+            results.append(_align_mcp_json(path, canonical_command, expected_args, apply=apply))
+        elif path.name == "config.toml":
+            results.append(_align_codex_toml(path, canonical_command, expected_args, apply=apply))
+        else:
+            results.append(HostConfigResult(str(path), True, False, False, "unsupported host config"))
+    report = HostAlignReport(results)
+
+    if apply and report.changed > 0:
+        marker_writer = write_marker_fn or _write_align_marker
+        try:
+            marker_writer(report.changed, None)
+        except Exception:  # noqa: BLE001 - marker is best-effort
+            pass
+        restart = restart_daemon_fn if restart_daemon_fn is not None else _probe_daemon_restart
+        try:
+            restart()
+        except Exception:  # noqa: BLE001 - restart is best-effort
+            pass
+
+    return report
+
+
+def default_host_config_paths(project_root: Path) -> list[Path]:
+    home = Path.home()
+    return [
+        project_root / ".mcp.json",
+        home / ".codex" / "config.toml",
+    ]
+
+
+_ALIGN_MARKER_FILENAME = "last-host-align.json"
+
+
+def align_marker_path() -> Path:
+    """Resolve the on-disk path for the host-align state marker."""
+    from daecore.paths import home as daecore_home
+
+    return daecore_home() / "state" / _ALIGN_MARKER_FILENAME
+
+
+def _write_align_marker(changed: int, fingerprint: str | None) -> Path | None:
+    """Persist ``last-host-align.json`` so daemon-health can auto-clear.
+
+    The marker carries the host-align timestamp + fingerprint so the
+    next ``daecore doctor`` run can short-circuit the stale-fingerprint
+    WARN once the running daemon's reported fingerprint matches.
+    """
+    if fingerprint is None:
+        try:
+            from daecore.daemon.identity import runtime_fingerprint
+
+            fingerprint = runtime_fingerprint()
+        except Exception:  # noqa: BLE001 - fingerprint compute is best-effort
+            fingerprint = None
+    payload = {
+        "timestamp": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+        "epoch": _utc_epoch(),
+        "fingerprint": fingerprint,
+        "changed": changed,
+    }
+    marker = align_marker_path()
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(
+            json.dumps(payload, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        return marker
+    except OSError:
+        return None
+
+
+def read_align_marker() -> dict[str, Any] | None:
+    """Read the host-align state marker if present and parseable."""
+    marker = align_marker_path()
+    if not marker.exists():
+        return None
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return data
+
+
+def _utc_epoch() -> int:
+    """Return wall-clock UTC epoch seconds (test-injectable indirectly)."""
+    return int(datetime.utcnow().timestamp())
+
+
+def _probe_daemon_restart() -> bool:
+    """Spawn a detached MCP launcher to pick up the unified fingerprint.
+
+    Idempotent — no-op when no daemon is bound on the configured port.
+    Best-effort: returns True on a successful detach spawn, False
+    otherwise. Tests inject ``restart_daemon_fn`` to bypass.
+    """
+    try:
+        from daecore import envconf as _envconf
+
+        port = int(_envconf.get("DAECORE_DAEMON_PORT"))
+    except Exception:  # noqa: BLE001
+        port = 7424
+    host = "127.0.0.1"
+    if not _tcp_alive(host, port):
+        return False
+    cmd = [sys.executable, "-m", "daecore.scripts.mcp_launcher"]
+    kwargs: dict = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+        "env": os.environ.copy(),
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = (
+            subprocess.DETACHED_PROCESS  # type: ignore[attr-defined]
+            | subprocess.CREATE_NEW_PROCESS_GROUP
+        )
+    else:
+        kwargs["start_new_session"] = True
+    try:
+        subprocess.Popen(cmd, **kwargs)
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _tcp_alive(host: str, port: int, *, timeout: float = 0.5) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _align_mcp_json(
+    path: Path,
+    canonical_command: str,
+    canonical_args: list[str],
+    *,
+    apply: bool,
+) -> HostConfigResult:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return HostConfigResult(str(path), True, False, False, f"unreadable: {exc}")
+    entry = _mcp_json_entry(data)
+    if entry is None:
+        return HostConfigResult(str(path), True, False, False, "no daecore MCP entry")
+    old_command = str(entry.get("command") or "")
+    old_args = list(entry.get("args") or [])
+    drift = old_command != canonical_command or old_args != canonical_args
+    if not drift:
+        if apply and _restamp_json_content_hash(data):
+            path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            return HostConfigResult(str(path), True, False, True, "content hash restamped")
+        return HostConfigResult(str(path), True, False, False, "already aligned")
+    if apply:
+        entry["command"] = canonical_command
+        entry["args"] = canonical_args
+        _restamp_json_content_hash(data)
+        path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return HostConfigResult(
+        str(path),
+        True,
+        True,
+        apply,
+        f"{old_command} {old_args} -> {canonical_command} {canonical_args}",
+    )
+
+
+def _mcp_json_entry(data: dict[str, Any]) -> dict[str, Any] | None:
+    servers = data.get("mcpServers")
+    if isinstance(servers, dict) and isinstance(servers.get("daecore"), dict):
+        return servers["daecore"]
+    servers = data.get("servers")
+    if isinstance(servers, dict) and isinstance(servers.get("daecore"), dict):
+        return servers["daecore"]
+    return None
+
+
+def _restamp_json_content_hash(data: dict[str, Any]) -> bool:
+    if "_daecore_setup_content_hash" not in data:
+        return False
+    try:
+        from daecore.sentinel.hashing import compute_content_hash as hash_content
+        from daecore.setup.merge.json_patch import _canonical_json, _collect_owned_payload
+    except Exception:  # noqa: BLE001
+        return False
+    owned = _collect_owned_payload(data)
+    if owned:
+        current = hash_content(_canonical_json(owned))
+        if data["_daecore_setup_content_hash"] != current:
+            data["_daecore_setup_content_hash"] = current
+            return True
+    return False
+
+
+def _align_codex_toml(
+    path: Path,
+    canonical_command: str,
+    canonical_args: list[str],
+    *,
+    apply: bool,
+) -> HostConfigResult:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        return HostConfigResult(str(path), True, False, False, f"unreadable: {exc}")
+    if _toml_section_bounds(text.splitlines(), "[mcp_servers.daecore]") is None:
+        return HostConfigResult(str(path), True, False, False, "no daecore MCP entry")
+    command_line = _find_assignment_in_section(text, "[mcp_servers.daecore]", "command")
+    args_line = _find_assignment_in_section(text, "[mcp_servers.daecore]", "args")
+    expected_args = "[" + ", ".join(repr(arg) for arg in canonical_args) + "]"
+    drift = (command_line != f"command = '{canonical_command}'") or (
+        args_line != f"args = {expected_args}"
+    )
+    if apply and drift:
+        text = _replace_assignment_in_section(
+            text,
+            "[mcp_servers.daecore]",
+            "command",
+            f"command = '{canonical_command}'",
+        )
+        text = _replace_assignment_in_section(
+            text,
+            "[mcp_servers.daecore]",
+            "args",
+            f"args = {expected_args}",
+        )
+        path.write_text(text, encoding="utf-8")
+    return HostConfigResult(
+        str(path),
+        True,
+        drift,
+        apply and drift,
+        "aligned" if not drift else f"{command_line}; {args_line}",
+    )
+
+
+def _find_assignment(text: str, key: str) -> str | None:
+    for line in text.splitlines():
+        if line.strip().startswith(f"{key} ="):
+            return line.strip()
+    return None
+
+
+def _find_assignment_in_section(text: str, header: str, key: str) -> str | None:
+    lines = text.splitlines()
+    bounds = _toml_section_bounds(lines, header)
+    if bounds is None:
+        return None
+    start, end = bounds
+    for line in lines[start + 1 : end]:
+        if line.strip().startswith(f"{key} ="):
+            return line.strip()
+    return None
+
+
+def _replace_assignment(text: str, key: str, replacement: str) -> str:
+    lines = []
+    replaced = False
+    for line in text.splitlines():
+        if not replaced and line.strip().startswith(f"{key} ="):
+            prefix = line[: len(line) - len(line.lstrip())]
+            lines.append(prefix + replacement)
+            replaced = True
+        else:
+            lines.append(line)
+    if not replaced:
+        lines.append(replacement)
+    return "\n".join(lines) + ("\n" if text.endswith("\n") else "")
+
+
+def _replace_assignment_in_section(text: str, header: str, key: str, replacement: str) -> str:
+    lines = text.splitlines()
+    bounds = _toml_section_bounds(lines, header)
+    if bounds is None:
+        return text
+    start, end = bounds
+    replaced = False
+    for index in range(start + 1, end):
+        if lines[index].strip().startswith(f"{key} ="):
+            prefix = lines[index][: len(lines[index]) - len(lines[index].lstrip())]
+            lines[index] = prefix + replacement
+            replaced = True
+            break
+    if not replaced:
+        lines.insert(end, replacement)
+    return "\n".join(lines) + ("\n" if text.endswith("\n") else "")
+
+
+def _toml_section_bounds(lines: list[str], header: str) -> tuple[int, int] | None:
+    start = None
+    for index, line in enumerate(lines):
+        if line.strip() == header:
+            start = index
+            break
+    if start is None:
+        return None
+    end = len(lines)
+    for index in range(start + 1, len(lines)):
+        stripped = lines[index].strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            end = index
+            break
+    return start, end
+
+
+__all__ = [
+    "HostAlignReport",
+    "HostConfigResult",
+    "align_hosts",
+    "align_marker_path",
+    "default_host_config_paths",
+    "read_align_marker",
+]

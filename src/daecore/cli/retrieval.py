@@ -306,8 +306,12 @@ def cmd_warm(args):
 def cmd_explain(args):
     """Explain why Daecore retrieved each result for a query."""
     from daecore.agentic import explain_query, render_explain_markdown
+    from daecore.cli.explain_commands import cmd_explain_memory
+    from daecore.memory import MemoryStore
 
     config = _load_config(args)
+    if str(args.query).startswith('mem_') and MemoryStore(config).get(args.query) is not None:
+        return cmd_explain_memory(args)
     try:
         report = explain_query(
             config,

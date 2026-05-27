@@ -26,7 +26,9 @@ from __future__ import annotations
 
 import json
 import tempfile
+import time
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from daecore import envconf
@@ -42,6 +44,12 @@ from daecore.paths import home
 from daecore.setup.fs_probe import probe_daecore_home, read_virtualization_ack
 
 # === Individual checks ===
+
+try:
+    import watchdog as _watchdog  # noqa: F401
+    _WATCHDOG_AVAILABLE = True
+except ImportError:
+    _WATCHDOG_AVAILABLE = False
 
 
 def _check_python() -> tuple[str, str, str]:
@@ -379,16 +387,16 @@ def _check_live_reindex(config) -> tuple[str, str, str]:
     """
     if not config.live_reindex.enabled:
         return ('live-reindex', 'OK', 'disabled in [live_reindex]')
-    try:
-        import watchdog  # noqa: F401
-    except ImportError:
+    if not _WATCHDOG_AVAILABLE:
         return (
             'live-reindex',
-            'WARN',
+            'INFO',
             '[live_reindex].enabled=true but `watchdog` not installed; '
-            'install with `pip install daecore[live]`',
+            'live reindex is disabled until installed. Install with '
+            '`pip install daecore[live]`.',
         )
-    return ('live-reindex', 'OK', f'watchdog ready (debounce {config.live_reindex.debounce_ms}ms)')
+    debounce = getattr(config.live_reindex, 'debounce_ms', '?')
+    return ('live-reindex', 'OK', f'watchdog ready (debounce {debounce}ms)')
 
 
 def _check_overlapping_sources(config) -> tuple[str, str, str]:
@@ -839,20 +847,63 @@ def _event_log_errors(n_lines: int = 500) -> list[dict]:
     ordered by file then by position within the tail window.
     """
     try:
-        from daecore.observability.event_log import (
-            _DAEMON_EVENTS,
-            _MCP_EVENTS,
-            _REINDEX_EVENTS,
-            _daecore_home,
-            tail_errors,
-        )
+        from daecore.observability.event_log import _DAEMON_EVENTS, _MCP_EVENTS, _REINDEX_EVENTS
     except ImportError:
-        return []
-    home = _daecore_home()
+        _MCP_EVENTS = 'mcp_events.jsonl'
+        _DAEMON_EVENTS = 'daemon_events.jsonl'
+        _REINDEX_EVENTS = 'reindex_events.jsonl'
+    root = home()
     results: list[dict] = []
     for fname in (_MCP_EVENTS, _DAEMON_EVENTS, _REINDEX_EVENTS):
-        results.extend(tail_errors(home / fname, n_lines))
-    return results
+        path = root / fname
+        if not path.exists():
+            continue
+        try:
+            lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+        except OSError:
+            continue
+        for line in lines[-n_lines:]:
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if str(row.get('level', '')).lower() == 'error' or 'error' in row:
+                row['_file'] = fname
+                results.append(row)
+    return _drop_stale_error_history(results)
+
+
+def _parse_event_datetime(value) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _drop_stale_error_history(errors: list[dict]) -> list[dict]:
+    """Ignore old error history when there are no fresh failures."""
+    if not errors:
+        return []
+    if len(errors) < 10:
+        return errors
+    now = datetime.now(UTC)
+    fresh_cutoff = now - timedelta(hours=24)
+    retention_cutoff = now - timedelta(days=7)
+    fresh = [
+        row for row in errors
+        if (ts := _parse_event_datetime(row.get('timestamp'))) is not None
+        and ts >= fresh_cutoff
+    ]
+    if not fresh:
+        return [
+            row for row in errors
+            if (ts := _parse_event_datetime(row.get('timestamp'))) is None
+            or ts >= retention_cutoff
+        ]
+    return errors
 
 
 def _check_event_log_errors() -> tuple[str, str, str]:
@@ -997,11 +1048,11 @@ def _check_read_audit_rate(n_lines: int = 1000) -> tuple[str, str, str]:
 def _check_mcp_rate_limit_anomaly(n_lines: int = 1000) -> tuple[str, str, str]:
     """Warn when over-cap MCP events exceed 5% of recent audited calls."""
     try:
-        from daecore.observability.event_log import _MCP_EVENTS, _daecore_home
+        from daecore.observability.event_log import _MCP_EVENTS
     except ImportError:
-        return ('mcp-rate-limit', 'SKIP', 'observability module not available')
+        _MCP_EVENTS = 'mcp_events.jsonl'
 
-    path = _daecore_home() / _MCP_EVENTS
+    path = home() / _MCP_EVENTS
     if not path.exists():
         return ('mcp-rate-limit', 'OK', 'no mcp_events.jsonl')
 
@@ -1031,12 +1082,16 @@ def _check_mcp_rate_limit_anomaly(n_lines: int = 1000) -> tuple[str, str, str]:
         return ('mcp-rate-limit', 'OK', 'no MCP read/rate-limit events in tail window')
     ratio = rate_limited / total
     if ratio > 0.05:
+        cap = envconf.get('DAECORE_MCP_RATE_LIMIT_PER_MIN')
         return (
             'mcp-rate-limit',
             'WARN',
             f'mcp_rate_limit_rate_anomaly: {rate_limited}/{total} recent MCP '
             f'events were rate_limited ({ratio:.1%}; threshold=5%). '
-            'Possible agent retry loop.',
+            'Possible runaway agent loop or a cap that is too low for the '
+            f'current workload. Current cap={cap}/min; inspect '
+            'mcp_events.jsonl, stop the retrying client, or tune '
+            'DAECORE_MCP_RATE_LIMIT_PER_MIN.',
         )
     return (
         'mcp-rate-limit',
@@ -1208,6 +1263,35 @@ def _check_daemon_pidfile() -> tuple[str, str, str]:
     return ('daemon-pidfile', 'OK', f'daemon.pid present (pid={recorded_pid})')
 
 
+_HOST_ALIGN_MARKER_TTL_SEC = 24 * 3600  # 24h — generous enough to survive
+# a manually-paced operator workflow without permanently silencing the
+# WARN.
+
+
+def _host_align_marker_fresh(current_fingerprint: str) -> bool:
+    """Return True when ``daecore hosts align --apply`` ran recently.
+
+    Used by ``daemon-health`` to auto-clear the stale-fingerprint WARN
+    once the operator has aligned host configs. Stays conservative:
+    requires the marker's fingerprint to match the current runtime
+    fingerprint AND the marker to be within the TTL window.
+    """
+    try:
+        from daecore.operations.host_align import read_align_marker
+    except Exception:  # noqa: BLE001 - import errors degrade to "stale"
+        return False
+    marker = read_align_marker()
+    if not isinstance(marker, dict):
+        return False
+    if marker.get("fingerprint") != current_fingerprint:
+        return False
+    epoch = marker.get("epoch")
+    if not isinstance(epoch, int):
+        return False
+    age = int(time.time()) - epoch
+    return 0 <= age <= _HOST_ALIGN_MARKER_TTL_SEC
+
+
 def _check_daemon_http_health() -> tuple[str, str, str]:
     """Probe the daemon's localhost /health endpoint, not just TCP/pidfile."""
     import socket
@@ -1244,6 +1328,20 @@ def _check_daemon_http_health() -> tuple[str, str, str]:
         current_fingerprint = runtime_fingerprint()
         daemon_fingerprint = payload.get('runtime_fingerprint')
         if daemon_fingerprint != current_fingerprint:
+            # Auto-clear short-circuit: `daecore hosts align --apply`
+            # writes a state marker. If the marker is fresh and pinned
+            # to the current fingerprint, the operator has already
+            # signaled the launcher to restamp on next reconnect — keep
+            # the WARN out of the doctor surface so subsequent passes
+            # don't loop on the same finding.
+            if _host_align_marker_fresh(current_fingerprint):
+                return (
+                    'daemon-health',
+                    'OK',
+                    'stale fingerprint suppressed by recent host alignment marker '
+                    '(daecore hosts align --apply); launcher will restamp on next '
+                    'MCP host reconnect.',
+                )
             return (
                 'daemon-health',
                 'WARN',

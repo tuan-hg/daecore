@@ -162,7 +162,10 @@ class SpawnAndWaitBackoffTests(unittest.TestCase):
             return False
 
         spawn_calls = []
-        with mock.patch.dict(os.environ, {'DAECORE_SPAWN_TIMEOUT': '200'}), \
+        with mock.patch.dict(os.environ, {
+                 'DAECORE_SPAWN_TIMEOUT': '200',
+                 'DAECORE_LAUNCHER_SPAWN_BUDGET_SEC': '1000',
+             }), \
              mock.patch.object(launcher, '_tcp_alive', return_value=False), \
              mock.patch.object(launcher, '_spawn_daemon_detached',
                                side_effect=lambda h, p: spawn_calls.append((h, p))), \

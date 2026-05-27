@@ -4,12 +4,13 @@ Render-time parameters use `{{name}}` (resolved at install). Host-time
 parameters use `${VAR}` (untouched by render; resolved by the host
 runtime — e.g. Claude expands `${CLAUDE_PROJECT_DIR}`).
 
-See design pin §4 for the parameter classes and their authorities.
+See the setup rendering contract for parameter classes and authorities.
 """
 from __future__ import annotations
 
 import json
 import re
+import shutil
 import sys
 from dataclasses import dataclass
 from importlib import import_module, resources
@@ -36,6 +37,8 @@ class RenderParams:
     reranker_model: str
     lora_onnx_dir: str
     lora_reranker_dir: str
+    codex_command: str
+    codex_args: str
     daecore_root: str = ''
 
     def as_mapping(self) -> dict[str, str]:
@@ -60,6 +63,8 @@ class RenderParams:
             'reranker_model': self.reranker_model,
             'lora_onnx_dir': _fwd(self.lora_onnx_dir),
             'lora_reranker_dir': _fwd(self.lora_reranker_dir),
+            'codex_command': _fwd(self.codex_command),
+            'codex_args': self.codex_args,
             'daecore_root': _fwd(self.daecore_root),
         }
 
@@ -79,6 +84,7 @@ def build_render_params(
     """Resolve render-time parameters from runtime + caller-provided values."""
     python = _mcp_python_executable(sys.executable)
     launcher = _resolve_launcher_path()
+    codex_command, codex_args = _codex_mcp_invocation(python)
     return RenderParams(
         python_executable=python,
         launcher_path=launcher,
@@ -90,6 +96,8 @@ def build_render_params(
         reranker_model=reranker_model,
         lora_onnx_dir=lora_onnx_dir,
         lora_reranker_dir=lora_reranker_dir,
+        codex_command=codex_command,
+        codex_args=codex_args,
         daecore_root=daecore_root,
     )
 
@@ -114,6 +122,13 @@ def _mcp_python_executable(executable: str) -> str:
     if pythonw.is_file():
         return str(pythonw)
     return executable
+
+
+def _codex_mcp_invocation(python_executable: str) -> tuple[str, str]:
+    """Return command/args rendered into Codex config.toml."""
+    if shutil.which('daecore-mcp'):
+        return 'daecore-mcp', '[]'
+    return python_executable, "['-m', 'daecore.scripts.mcp_launcher']"
 
 
 def _resolve_launcher_path() -> str:

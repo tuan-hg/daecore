@@ -8,7 +8,77 @@ Notable changes to Daecore are recorded here. The format follows
 
 ### Added
 
-- **Slot 13 event semantic conventions (2026-05-26).**
+- **Stabilization closeout (2026-05-26).**
+  Adversarial review after the initial stabilization implementation surfaced gaps
+  across all six clusters; this pass closes them. Cluster B: real
+  `daecore relocate-home` verb now executes daemon-stop, backup, env-hint
+  output, and daemon-restart (previously was a CLI skeleton);
+  `hosts align` gained a daemon-restart probe; daemon-health auto-clear
+  remediation tier wired; `tests/doctor/test_split_scope.py` added for
+  dispatcher-resolution refinement. Cluster C: Windows DPAPI TPM wire-up
+  fully implemented; Linux/macOS TPM backends ship as stable-contract
+  scaffolds with OS-keychain real-bytes round-trip tests via
+  `fake-keyring` fixture (underlying kernel calls — macOS Secure Enclave,
+  Linux `tpm2-pytss` — deferred until operator demand surfaces on
+  non-Windows hardware; contract stable); `keyring>=24.0` added to
+  required dependencies; C4 retrofit decision: Option B —
+  operator-controlled migration via `daecore migrate-to-encrypted` at
+  the encrypted-storage milestone, with no retrofit of existing plaintext store. Cluster D:
+  `AdaptiveTopKPolicy` wired end-to-end into `searcher.py`; spreading
+  activation 1-hop cap enforced via original_sources frozenset; `daecore
+  demo` substantive 30-record exercise across 7 subsystems. Cluster E:
+  counterfactual randomization fixed (arm-assignment flip, not
+  label-swap); paired-bootstrap CI hook wired; `methodology.md` expanded
+  with Pearl/do-calculus heritage note. Cluster F: `archon` and
+  `adoption_ledger` LogSchemas declare `correlation_id` and
+  `causality_parent_event_id`; persistent-MCP-session note moved to
+  `plan-phase-5.5 § Risks`; refuted-no-silent-emission test now exercises
+  the actual loader path. Phase ordering: +ECS Phase ordering pin retired;
+  +ECS ships between the stabilization close and Archon entry;
+  +PM planning moves after Archon entry accordingly.
+
+- **Operational debt-clearance foundations (2026-05-26).**
+  Added launcher overall spawn budgets, MCP host alignment checks,
+  `daecore relocate-home`, sandboxed `daecore demo` scaffolding, memory
+  provenance explain payloads, adaptive top-k policy primitives, opt-in
+  generated-memory spreading activation, session token-budget and session
+  continuation MCP stubs, counterfactual eval scaffolds, LoCoMo /
+  LongMemEval harness loaders, SemConv correlation fields, and the
+  bi-temporal skew reconciler stub. Encrypt-at-rest key resolution now
+  refuses the machine-derived fallback by default when encryption is
+  enabled unless `DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK=1` is set for local
+  development.
+
+- **Security crypto closeout (pre-reqs for +ECS).**
+  Windows DPAPI-backed sealed-storage backend (`tpm_windows.py`) now
+  resolves a 32-byte sealed master key via `CryptProtectData` /
+  `CryptUnprotectData`, persisted to
+  `~/.daecore/.keystore/tpm-windows.sealed` with atomic-replace writes
+  and 0600 mode bits. `KeystoreBackend.TPM` is operational on Windows
+  hosts where `pywin32` is present. Linux TPM2 (`tpm2-pytss`) and
+  macOS Secure Enclave (`Security.framework`) backends remain stable-
+  contract scaffolds; real impl deferred to +ECS entry per
+  DEC-14.15. Keychain + sqlcipher_keystore exception narrowing replaces
+  bare `except Exception:` with `(ImportError, OSError, ValueError,
+  RuntimeError)` and emits WARN-level logs on each fall-through so
+  operators can see which keystore tier was skipped. Test surface
+  upgraded from `hasattr` smoke checks to real round-trip coverage
+  against an in-memory fake keyring and a DPAPI sealed-file fixture
+  redirected under `tmp_path`.
+
+- **Encrypted-storage retrofit decision recorded.**
+  +ECS ships its own `daecore migrate-to-encrypted` flow for
+  pre-encryption multi-axis-schema plaintext records; no retrofit is
+  performed. Operators retain agency over when the migration happens;
+  pre-encryption records persist as readable plaintext until the operator
+  invokes the +ECS migration verb. The +ECS migration flow is
+  well-scoped (`rfcs/encrypted-canonical-storage.md § 6`) and
+  consolidates schema-upgrade + encryption-enable into one operator
+  surface. (This is the substance of the plan's Task C4 Option A;
+  the task instruction labeled the same substance "Option B" — the
+  CHANGELOG cites the substance to remain unambiguous.)
+
+- **Event semantic conventions (2026-05-26).**
   Daecore now has a central event-name registry and lightweight payload
   schemas for `mcp_events.jsonl`, `daemon_events.jsonl`,
   `reindex_events.jsonl`, `queries.jsonl`, `archon.jsonl`, and
@@ -19,7 +89,7 @@ Notable changes to Daecore are recorded here. The format follows
   JSON, or missing required fields; CI now runs it against a checked valid
   fixture.
 
-- **Phase 5.6 multi-axis record schema upgrade (2026-05-26).**
+- **Multi-axis record schema upgrade (2026-05-26).**
   Records now carry a composite epistemic axis (`content_type`,
   `epistemic_class`, `lifecycle_state`, `validation_status`,
   `action_vector`), spatial anchors (`zone`, `code_anchors`), bi-temporal
@@ -27,7 +97,7 @@ Notable changes to Daecore are recorded here. The format follows
   a `memory_kind` axis (episodic / semantic / procedural).
   `MEMORY_SCHEMA_VERSION` is bumped 1 -> 2 with backwards-compatible
   flat-field extension to `MemoryRecord`. `MemoryRecord.from_dict`
-  backfills Phase 5.6 defaults for legacy v1 records via the provenance
+  backfills schema-v2 defaults for legacy v1 records via the provenance
   -> epistemic_class derivation cascade; reads remain back-compatible.
   Writes always emit v2. `Engine.remember()` populates `content_type` /
   `action_vector` / `memory_kind` defaults from coordinate maps at write
@@ -57,18 +127,18 @@ Notable changes to Daecore are recorded here. The format follows
   upgrade an existing v1 `records.jsonl` in place. The migrate verb is
   idempotent and atomic via the `.v2tmp` sidecar.
 
-- **Slot 11 shadow-replay corpus and private real-session measurement (2026-05-26).**
-  Phase 5.5 now has a 200-trace operator-labeled authored corpus, v0 trace
+- **Shadow-replay corpus and local real-session measurement (2026-05-26).**
+  Shadow replay now has a 200-trace operator-labeled authored corpus, v0 trace
   schema, label taxonomy, in-process replay harness, real-daemon smoke path,
   scale coverage profile, corpus stats, markdown/JSON reports, and the
   `curator_dup` / `advisory_arr` no-op baseline metrics with CI-aware gate
   status. Local-session import is available through `capture`; rolling
-  seven-day private measurement is available through `capture-rolling`; and
-  `compare-real` validates private captured sets, ranks review candidates,
-  and emits metric deltas only after operator labels make the private set
-  metric-grade. Private real-session traces and reports stay gitignored.
+  seven-day local measurement is available through `capture-rolling`; and
+  `compare-real` validates local captured sets, ranks review candidates,
+  and emits metric deltas only after operator labels make the local set
+  metric-grade. Real-session traces and reports stay gitignored.
 
-- **Slot 10 operational verification fixes (2026-05-24).**
+- **Operational verification fixes (2026-05-24).**
   Installed-runtime verification surfaced three hardening fixes. Parallel
   MCP launchers that lose the spawn lock now wait for the winning launcher
   to bind the daemon before failing, preserving the no in-process fallback
@@ -84,7 +154,7 @@ Notable changes to Daecore are recorded here. The format follows
   Claude/Codex/Cursor from opening a visible console window for the
   long-lived bridge process.
 
-- **Phase 2d native memory import + sync (2026-05-23).**
+- **Native memory import + sync (2026-05-23).**
   `daecore install` now discovers dedicated Claude Code and Codex native
   memory directories, shows the detected sources, and imports consented
   files into Daecore generated memory with unified
@@ -93,7 +163,7 @@ Notable changes to Daecore are recorded here. The format follows
   rollout summaries, skills, extensions, binary files, unknown filenames,
   and files over 200 KB. Imported files are normalized through the universal
   parser into generated-memory chunks with parser/chunk metadata; records use
-  the Phase 2d type mapping, carry source-path/content-hash metadata, are
+  the native-import type mapping, carry source-path/content-hash metadata, are
   constrained to generated-memory tier budgets before storage, pass through
   the Layer 4 scanner, and are flagged rather than quarantined when scanner
   patterns match. Claude imports
@@ -114,13 +184,13 @@ Notable changes to Daecore are recorded here. The format follows
   `~/.daecore/import_tombstones.jsonl` are now consulted so decayed/dropped
   identical content is not resurrected.
 
-- **Phase Closure trigger-noise reduction (2026-05-23).**
+- **Trigger-noise reduction (2026-05-23).**
   The Claude prompt reflex hook now separates `research` from `planning`
   and suppresses research-only prompts unless at least two risk domains
   match. Actionable prompts and planning prompts still fire; single-domain
   research prompts such as high-level schema explanations stay quiet.
 
-- **Phase Closure SQLCipher compatibility spike (2026-05-23).**
+- **SQLCipher compatibility spike (2026-05-23).**
   Added `scripts/sqlcipher_spike.py`, which produces a structured JSON
   result for the `sqlite-vec + WAL + SQLCipher` stack. The first local
   run surfaced a missing SQLCipher DB-API driver; after installing
@@ -129,7 +199,7 @@ Notable changes to Daecore are recorded here. The format follows
   verification all green. The `sqlcipher` optional extra now declares this
   driver path for the encrypted-storage implementation slice.
 
-- **Phase Closure rich-install parity (2026-05-23).**
+- **Rich-install parity (2026-05-23).**
   Claude Code setup now installs the daemon-backed prompt reflex hook,
   per-session dedup cache, local reflex telemetry, and SessionStart daemon
   auto-spawn hook from the Daecore package template. Fresh
@@ -144,14 +214,14 @@ Notable changes to Daecore are recorded here. The format follows
   runtime instead of pinning the first project that installed the global
   hook.
 
-- **Phase Closure hook operability (2026-05-23).**
+- **Hook operability (2026-05-23).**
   Claude Code SessionStart banners now honor `DAECORE_BANNER=0`
   as the public opt-out while keeping `DAECORE_FIRST_BANNER=0` as a
   legacy alias. Reflex chunk rendering now returns no output for
   zero-hit/empty filtered results, preventing noisy `0 hits` banners.
 
-- **Phase Closure consumer auto-repair hardening (2026-05-23).**
-  The internal project-scope auto-repair path now removes legacy unowned
+- **Consumer auto-repair hardening (2026-05-23).**
+  The project-scope auto-repair path now removes legacy unowned
   Claude settings entries that point at just-deleted project-scope
   Daecore hooks, not only entries carrying `_daecore_owned`. The
   auto-repair matcher compares resolved project hook paths instead of
@@ -159,7 +229,7 @@ Notable changes to Daecore are recorded here. The format follows
   basename are preserved. The auto-repair dry-run path now reports planned
   removals without deleting files or scrubbing settings.
 
-- **Phase Closure CLI visibility policy (2026-05-23).**
+- **CLI visibility policy (2026-05-23).**
   `daecore maintain` is formally retained as a hidden dev-only
   diagnostics verb for v1, callable by name and visible with
   `DAECORE_SHOW_DEV=1`. The `daecore memory` subcommand cluster now has
@@ -167,7 +237,7 @@ Notable changes to Daecore are recorded here. The format follows
   while eval/curation/training verbs are hidden from default memory help
   and revealed by `DAECORE_SHOW_DEV=1`.
 
-- **Phase 2c onboarding guardrails (2026-05-22).**
+- **Onboarding guardrails (2026-05-22).**
   Default top-level help now shows the public command surface while
   keeping developer/diagnostic verbs callable by name behind
   `DAECORE_SHOW_DEV=1`. The package now declares Rich as a base
@@ -182,7 +252,7 @@ Notable changes to Daecore are recorded here. The format follows
   Drive) unless `--force-virtualized-fs` is passed; forced installs
   write a persistent `fs_virtualization_acknowledged` doctor warning.
 
-- **Phase 2c release-distribution checks (2026-05-22).**
+- **Release-distribution checks (2026-05-22).**
   `scripts/build_release.py` now verifies the built wheel contains the
   Console SPA, setup templates, canonical source-path JSON, and packaged
   MCP launcher before declaring the release artifact ready. The release
@@ -689,7 +759,7 @@ Notable changes to Daecore are recorded here. The format follows
   (5) daecore setup --refresh-config actually executes — previously
   parsed but never branched on. daecore setup --check also surfaces
   a stale risk-domains JSON when daecore.toml is newer than the
-  cached JSON (design pin §6).
+  cached JSON.
 
 - **User-scope default for universal agent discipline (2026-05-12).**
   Claude hooks, `.claude/settings.json` patches, and the Cursor MDC
@@ -738,8 +808,7 @@ Notable changes to Daecore are recorded here. The format follows
     never silently clobbers Daecore-owned sections you've edited.
   Adds runtime deps `tomlkit`, `pyyaml`, `questionary`. Bundles
   template assets under `daecore.setup.templates` (wheel package data).
-  Design pin: setup architecture notes in the canonical development
-  checkout; user docs: `docs/setup.md` and
+  Implementation notes live in source; user docs: `docs/setup.md` and
   `docs/integration/{claude,codex,cursor,copilot}.md`.
 
 ### Changed
@@ -1020,7 +1089,7 @@ Notable changes to Daecore are recorded here. The format follows
   MCP entry point (`recall_*`, `prepare_context`, `prepare_brief`,
   `prepare_agent_context`). Field is optional — older log entries pass
   through unchanged for back-compat.
-- **`tools/daecore/eval/analyze_query_log.py`** — operator script that
+- **`eval/analyze_query_log.py`** — operator script that
   reports `max_results` distribution, result-pool saturation
   (chunk_count == max_results), tool mix, latency percentiles, cache
   hit rate, and zero-result rate against the live query log. Run
@@ -1467,7 +1536,7 @@ Notable changes to Daecore are recorded here. The format follows
     surfaced anywhere readable, and `/mcp` reconnect respawns
     `daecore-mcp` with the parent's launch-time env (so a post-launch
     `DAECORE_PROFILE_RECALL=1` never reaches the child). New
-    `tools/daecore/src/daecore/_profile_io.py` adds a side channel that
+    `src/daecore/_profile_io.py` adds a side channel that
     appends every `_profile` / `_profile_state` / `_profile_recall`
     line to `~/.daecore/profile.log` regardless of the stderr env gate.
     Stderr emission stays env-gated as an independent control in case
@@ -1948,12 +2017,11 @@ Initial public release.
 
 ### Background
 
-Daecore was extracted from a private dev-tooling harness used for
-several months on a prior client engagement. The hybrid-retrieval
-pipeline, atomic-build defenses, schema-mismatch read path, and MCP
-per-source tool registration all shook out from real day-to-day use
-before this v0.1.0 commit landed publicly. The history starts here, but
-the project doesn't.
+Daecore originated as a local development-memory tool and is now packaged
+as a standalone OSS project. The hybrid-retrieval pipeline, atomic-build
+defenses, schema-mismatch read path, and MCP per-source tool registration
+were hardened through day-to-day use before this v0.1.0 release landed
+publicly. The public history starts here, but the project does not.
 
 ### Added
 

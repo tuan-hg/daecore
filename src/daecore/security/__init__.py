@@ -5,3 +5,21 @@ The SQLCipher compatibility spike has a working ``sqlcipher3`` driver path;
 the keystore and flag wiring are present before storage-side encryption is
 implemented and enabled.
 """
+
+from daecore.security import (
+    keychain_linux,
+    keychain_macos,
+    keychain_windows,
+    tpm_linux,
+    tpm_macos,
+    tpm_windows,
+)
+
+__all__ = [
+    "keychain_linux",
+    "keychain_macos",
+    "keychain_windows",
+    "tpm_linux",
+    "tpm_macos",
+    "tpm_windows",
+]

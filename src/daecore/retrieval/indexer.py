@@ -436,8 +436,8 @@ def files_modified_since_indexed(config: Config) -> list[Path]:
     Used by the live-reindex watcher to catch a small race window:
     the period between warmup completing (when `indexed_at` was set
     to "now") and `Observer.start()` firing. Edits made in that
-    window aren't a watchdog event for us — the file system event
-    happened before we registered. The mtime sweep replays them as
+    window are not watchdog events — the file system event happened
+    before watcher registration. The mtime sweep replays them as
     synthetic events at watcher startup.
 
     Returns absolute paths. Empty list if the index doesn't exist
@@ -1093,10 +1093,10 @@ def build_index(config: Config) -> dict:
     backup_path = _maybe_snapshot_existing_index(db_path)
 
     # Empty-rebuild guard: if an existing populated index is on disk
-    # AND we'd rebuild to zero chunks, refuse before doing anything
+    # AND the rebuild would produce zero chunks, refuse before doing anything
     # destructive. Decoupled from snapshot success: snapshot can fail
     # (disk full, EBUSY) while the existing index is still populated;
-    # in that case we still MUST refuse the wipe.
+    # in that case the wipe still MUST be refused.
     allow_empty = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
     if not raw and existing_populated and not allow_empty:
         if backup_path is not None:

@@ -1,4 +1,10 @@
-"""Cross-runtime native-memory import coverage."""
+r"""Cross-runtime native-memory import coverage.
+
+Windows note: run this file with
+``--basetemp C:\tmp\daecore-pytest -p no:cacheprovider``. That keeps
+pytest temp files away from OneDrive/AppData ACL edge cases that caused
+historic false skips in native-import audit runs.
+"""
 from __future__ import annotations
 
 import hashlib

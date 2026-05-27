@@ -16,6 +16,47 @@ from daecore.server import mcp  # mcp is bound before tools is imported
 from daecore.server.tool_runtime import mcp_tool_guard
 
 
+@mcp.tool(name='daecore_session_token_budget')
+@mcp_tool_guard('daecore_session_token_budget')
+def daecore_session_token_budget(
+    session_id: str = 'unknown',
+    context_window_tokens: int = 128000,
+    estimated_used_tokens: int = 0,
+    ctx: Context | None = None,
+) -> dict:
+    """Return a lightweight session token-budget suggestion packet."""
+    from daecore.server.budget import session_token_budget
+
+    return session_token_budget(
+        session_id=session_id,
+        context_window_tokens=context_window_tokens,
+        estimated_used_tokens=estimated_used_tokens,
+    )
+
+
+@mcp.tool()
+@mcp_tool_guard('recall_session_continuation')
+def recall_session_continuation(
+    project_id: str,
+    since: str | None = None,
+    limit: int = 20,
+    ctx: Context | None = None,
+) -> dict:
+    """Schema stub for future cross-session continuation recall.
+
+    The retrieval backend is deferred. This tool registers the stable response
+    shape so clients can integrate without depending on the future backend.
+    """
+    return {
+        'schema_version': '1.0',
+        'project_id': project_id,
+        'since': since,
+        'limit': int(limit),
+        'items': [],
+        'status': 'deferred',
+    }
+
+
 @mcp.tool()
 @mcp_tool_guard('prepare_context')
 def prepare_context(file_path: str, max_results: int = 20, ctx: Context | None = None) -> str:

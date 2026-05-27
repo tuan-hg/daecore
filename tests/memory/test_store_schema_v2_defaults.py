@@ -1,4 +1,4 @@
-"""MemoryStore writes populate Phase 5.6 defaults + validate before commit."""
+"""MemoryStore writes populate schema-v2 defaults and validate before commit."""
 from __future__ import annotations
 
 import types

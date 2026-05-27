@@ -37,6 +37,7 @@ class LogSchema:
     filename: str
     base_required: dict[str, FieldSpec]
     events: dict[str, EventSchema]
+    base_optional: dict[str, FieldSpec] = field(default_factory=dict)
     event_field: str | None = 'kind'
     synthetic_event: str | None = None
 
@@ -96,6 +97,11 @@ _GENERIC_EVENT_BASE = {
     'timestamp': STR,
     'kind': STR,
     'level': STR,
+}
+
+_GENERIC_EVENT_OPTIONAL = {
+    'correlation_id': STR,
+    'causality_parent_event_id': STR,
 }
 
 _COUNT_FIELDS = {
@@ -298,16 +304,19 @@ LOG_SCHEMAS: dict[str, LogSchema] = {
         filename='mcp_events.jsonl',
         base_required=_GENERIC_EVENT_BASE,
         events=_MCP_EVENTS,
+        base_optional=_GENERIC_EVENT_OPTIONAL,
     ),
     'daemon_events': LogSchema(
         filename='daemon_events.jsonl',
         base_required=_GENERIC_EVENT_BASE,
         events=_DAEMON_EVENTS,
+        base_optional=_GENERIC_EVENT_OPTIONAL,
     ),
     'reindex_events': LogSchema(
         filename='reindex_events.jsonl',
         base_required={'kind': STR},
         events=_REINDEX_EVENTS,
+        base_optional=_GENERIC_EVENT_OPTIONAL,
     ),
     'queries': LogSchema(
         filename='queries.jsonl',
@@ -333,6 +342,7 @@ LOG_SCHEMAS: dict[str, LogSchema] = {
             'created_at': STR,
         },
         events=_ARCHON_EVENTS,
+        base_optional=_GENERIC_EVENT_OPTIONAL,
     ),
     'adoption_ledger': LogSchema(
         filename='adoption-ledger.jsonl',
@@ -348,6 +358,7 @@ LOG_SCHEMAS: dict[str, LogSchema] = {
         events={'adoption_session': _schema()},
         event_field=None,
         synthetic_event='adoption_session',
+        base_optional=_GENERIC_EVENT_OPTIONAL,
     ),
 }
 
@@ -393,7 +404,7 @@ def validate_event_record(
         log_name,
         record,
         schema.base_required,
-        {},
+        schema.base_optional,
         file=file,
         line=line,
         event_name=event_name,

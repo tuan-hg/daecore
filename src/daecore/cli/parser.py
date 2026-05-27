@@ -39,6 +39,9 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'ui': VisibilityClass.OPERATOR,
     'bootstrap-golden-set': VisibilityClass.DEV_ONLY,
     'search': VisibilityClass.OPERATOR,
+    'hosts': VisibilityClass.OPERATOR,
+    'relocate-home': VisibilityClass.OPERATOR,
+    'demo': VisibilityClass.OPERATOR,
     'explain': VisibilityClass.OPERATOR,
     'remember': VisibilityClass.OPERATOR,
     'brief': VisibilityClass.OPERATOR,
@@ -625,6 +628,38 @@ def main():
     search_p.add_argument('--top-k', type=int, default=5)
     search_p.add_argument('--threshold', type=float, default=0.30)
 
+    hosts_p = sub.add_parser('hosts', help='Manage MCP host config alignment')
+    hosts_sub = hosts_p.add_subparsers(dest='hosts_cmd', required=True)
+    hosts_align_p = hosts_sub.add_parser('align', help='Detect or repair Daecore MCP host config drift')
+    hosts_align_p.add_argument('--config', action='append', default=[], help='Host config path to inspect')
+    hosts_align_p.add_argument('--apply', action='store_true', help='Rewrite supported drifted host configs')
+    hosts_align_p.add_argument('--format', choices=['text', 'json'], default='text')
+
+    relocate_p = sub.add_parser('relocate-home', help='Move DAECORE_HOME to a local-only path')
+    relocate_p.add_argument('--to', required=True, help='New DAECORE_HOME path')
+    relocate_p.add_argument('--from-path', help='Override current Daecore home path')
+    relocate_p.add_argument('--dry-run', action='store_true')
+    relocate_p.add_argument(
+        '--update-profile',
+        action='store_true',
+        help=(
+            'Persist DAECORE_HOME into the operator shell profile '
+            '(Windows: setx; POSIX: ~/.bashrc + ~/.zshrc). Default OFF — '
+            'use the marker file instructions instead.'
+        ),
+    )
+    relocate_p.add_argument('--format', choices=['text', 'json'], default='text')
+
+    demo_p = sub.add_parser('demo', help='Run a sandboxed Daecore scripted demo')
+    demo_p.add_argument('--name', default='local')
+    demo_p.add_argument('--duration-minutes', type=int, default=10)
+    demo_p.add_argument('--keep', action='store_true')
+    demo_p.add_argument(
+        '--ts',
+        default=None,
+        help='Override the timestamp suffix on the sandbox path (test reproducibility).',
+    )
+
     explain_p = sub.add_parser(
         'explain',
         help='Show retrieval provenance and evidence contract for a query',
@@ -1020,6 +1055,9 @@ def main():
         'init': _cli.cmd_init,
         'refresh': _cli.cmd_refresh,
         'search': _cli.cmd_search,
+        'hosts': _cli.cmd_hosts,
+        'relocate-home': _cli.cmd_relocate_home,
+        'demo': _cli.cmd_demo,
         'stats': _cli.cmd_stats,
         'warm': _cli.cmd_warm,
         'export': _cli.cmd_export,

@@ -6,12 +6,57 @@ so patch.object(server, ...) in tests patches the live binding.
 """
 from __future__ import annotations
 
+import json
 import time
 
 from mcp.server.fastmcp import Context
 
 from daecore.server import mcp  # mcp is bound before tools is imported
 from daecore.server.tool_runtime import mcp_tool_guard
+
+
+def empty_result_metadata(
+    *,
+    query: str,
+    corpus_size_in_zone: int,
+    warmup: bool,
+) -> dict:
+    """Return structured metadata for zero-result recall responses."""
+    query_l = (query or '').lower()
+    knowledge_terms = {'what', 'why', 'how', 'pattern', 'rule', 'decision', 'lesson', 'error'}
+    suggested = 'prepare_agent_context'
+    if any(term in query_l for term in knowledge_terms):
+        suggested = 'recall_expertise'
+    reason = (
+        'warmup_mode_active'
+        if warmup else
+        'empty_source_zone'
+        if corpus_size_in_zone == 0 else
+        'no_hits_above_threshold'
+    )
+    return {
+        'warmup': bool(warmup),
+        'corpus_size_in_zone': int(corpus_size_in_zone),
+        'suggested_next_tool': suggested,
+        'reason': reason,
+    }
+
+
+def _source_corpus_size(source_name: str) -> int:
+    try:
+        import daecore.server as _s
+        searcher = _s._get_searcher()
+        if getattr(searcher, 'conn', None) is None:
+            return 0
+        row = searcher.conn.execute(
+            'SELECT COUNT(*) AS n FROM chunks WHERE source = ?',
+            (source_name,),
+        ).fetchone()
+        if row is None:
+            return 0
+        return int(row['n'] if isinstance(row, dict) or hasattr(row, 'keys') else row[0])
+    except Exception:
+        return 0
 
 
 def _routing_nudge(current_source_name: str, all_sources) -> str:
@@ -106,10 +151,18 @@ def _make_recall_tool(source, all_sources):
                 body = '\n'.join(parts)
             else:
                 no_match_msg = f'No matching {label.lower()} found above threshold.'
-                body = (
-                    f'{no_match_msg}\n\n{routing_nudge}'
-                    if routing_nudge else no_match_msg
+                metadata = empty_result_metadata(
+                    query=query,
+                    corpus_size_in_zone=_source_corpus_size(source.name),
+                    warmup=False,
                 )
+                metadata_block = (
+                    "\n\nmetadata: "
+                    + json.dumps(metadata, sort_keys=True)
+                )
+                body = f'{no_match_msg}{metadata_block}'
+                if routing_nudge:
+                    body += f'\n\n{routing_nudge}'
             _s._profile_recall('format', (time.perf_counter() - t) * 1000)
             hits = len(results)
             _s._cache_put(cache_key, body, hits, results)

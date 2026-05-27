@@ -17,6 +17,7 @@ except (AttributeError, OSError):
     pass
 
 from daecore.cli import daemon_commands as daemon_commands
+from daecore.cli.align_commands import cmd_hosts
 from daecore.cli.backup_commands import cmd_backup, cmd_restore
 from daecore.cli.common import _load_config
 from daecore.cli.daemon_commands import (
@@ -37,6 +38,7 @@ from daecore.cli.daemon_commands import (
     cmd_update,
     cmd_version,
 )
+from daecore.cli.demo_commands import cmd_demo
 from daecore.cli.eval_commands import (
     _classify_question_type,
     _matches_substring_for,
@@ -74,6 +76,7 @@ from daecore.cli.memory_commands import (
 )
 from daecore.cli.parser import main
 from daecore.cli.portable_commands import cmd_export, cmd_import
+from daecore.cli.relocate_commands import cmd_relocate_home
 from daecore.cli.retrieval import (
     _format_search_hit,
     _query_variant_pairs,
