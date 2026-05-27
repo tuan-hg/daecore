@@ -198,7 +198,7 @@ def _spawn_vite_dev_server():
 def _kill_process_tree(proc) -> None:
     """Take down the pnpm/node/Vite tree on backend shutdown. Falls
     through escalating signals (CTRL_BREAK / SIGTERM → terminate → kill)
-    so a hung Vite can't keep :5173 bound after we exit.
+    so a hung Vite cannot keep :5173 bound after this process exits.
     """
     import os
     import signal as _sig

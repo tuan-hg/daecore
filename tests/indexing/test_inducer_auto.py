@@ -1,6 +1,6 @@
 """Tests for P4b — frequency-based auto-induction (parsers/inducer.py).
 
-See: tools/daecore/docs/plans/universal-parser-v1.md (P4 § Pattern inducer).
+Universal parser inducer coverage.
 
 Coverage map:
     MineChunkTests           — line-prefix + bullet-label extraction

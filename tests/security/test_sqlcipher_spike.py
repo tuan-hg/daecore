@@ -1,4 +1,4 @@
-"""Phase Closure SQLCipher compatibility spike tests."""
+"""SQLCipher compatibility spike tests."""
 from __future__ import annotations
 
 import importlib.util

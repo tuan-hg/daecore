@@ -16,7 +16,7 @@ class SetupError(Exception):
     """Surface failure during detect / plan / apply.
 
     Carries `host` so the CLI can keep going across the other hosts
-    when one engine aborts (§9 of the design pin).
+    when one engine aborts.
     """
 
     def __init__(self, message: str, *, host: str | None = None) -> None:

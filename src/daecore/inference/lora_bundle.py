@@ -74,7 +74,7 @@ BUNDLE_FILES_OPTIONAL: tuple[str, ...] = (
     "vocab.txt",
 )
 
-# The canonical OSS registry. `DAECORE_BUNDLE_REGISTRY` overrides for
+# Default bundle registry. `DAECORE_BUNDLE_REGISTRY` overrides for
 # self-hosted forks; `DAECORE_ALLOW_ARBITRARY_BUNDLES=1` bypasses entirely.
 DEFAULT_REGISTRY_OWNER = "tuan-hg"
 DEFAULT_REGISTRY_REPO = "daecore"
@@ -357,7 +357,7 @@ def _extract_tar_gz(archive: Path, dest: Path) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     with tarfile.open(archive, "r:gz") as tf:
         # Reject members that escape `dest` via `..` or absolute paths.
-        # Python 3.12+ exposes `data_filter` which enforces this; we add
+        # Python 3.12+ exposes `data_filter` which enforces this; add
         # a belt-and-braces check for older interpreters.
         for member in tf.getmembers():
             target = (dest / member.name).resolve()
@@ -435,9 +435,9 @@ def pull_bundle(
         else:
             staging = extract_dir
 
-        # Pin the manifest we just authenticated *into* the staged dir
+        # Pin the authenticated manifest *into* the staged dir
         # so verify_bundle sees the same hashes. If the archive already
-        # contained one, ours wins (the URL'd manifest is the authority).
+        # contained one, the URL'd manifest wins as the authority.
         write_manifest(manifest, staging)
 
         try:

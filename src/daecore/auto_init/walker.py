@@ -47,7 +47,7 @@ DEFAULT_SKIP_DIRS: frozenset[str] = frozenset({
     '.idea',
     '.vscode',
     # Conventional non-indexable content. `_archive` / `archive` are the
-    # near-universal "old stuff we keep but don't query" pattern.
+    # near-universal "old content kept but not queried" pattern.
     # `templates` and `fixtures` hold scaffolding/test inputs that look
     # docs-like but aren't load-bearing for retrieval.
     '_archive',
@@ -72,7 +72,7 @@ LARGE_CHANGELOG_BYTES: int = 100_000
 # `docs/` or the repo root to be visited.
 DIR_PROMOTION_MIN_MD_COUNT: int = 3
 
-# Depth (under repo_root) at which we look for promotion candidates.
+# Depth (under repo_root) at which promotion candidates are discovered.
 # 2 = repo_root and its immediate children. Going deeper invites
 # false-positive walk roots in monorepo packages.
 DIR_PROMOTION_MAX_DEPTH: int = 2
@@ -157,9 +157,9 @@ def _identify_walk_roots(
             continue
         if _md_count_at_depth(entry, max_depth=2) >= DIR_PROMOTION_MIN_MD_COUNT:
             # Skip if the directory is already a child of the repo root
-            # we're going to walk anyway. _walk_root will pick it up.
+            # the walker is going to descend anyway. _walk_root will pick it up.
             # The promotion is mainly meaningful when the user has a
-            # non-`docs/`-named conventions directory we want to surface
+            # non-`docs/`-named conventions directory worth surfacing
             # in the report, but the walking path doesn't change.
             pass
 
@@ -223,7 +223,7 @@ def _iter_dir(
     """Yield (path, depth) pairs for files under `root`, pruning skip-dirs.
 
     `depth` is measured from repo_root, not `root`, so the depth cap
-    behaves consistently regardless of which walk-root we descended from.
+    behaves consistently regardless of which walk-root produced the item.
     """
     repo_root_resolved = repo_root.resolve()
     stack: list[tuple[Path, int]] = [(root, _depth_under(root, repo_root_resolved))]

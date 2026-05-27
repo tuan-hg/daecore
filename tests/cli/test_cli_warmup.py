@@ -55,7 +55,7 @@ class WarmupCallTests:
         # already present before setup_method ran.
         stub = sys.modules.get('daecore.server')
         if stub is not None and not hasattr(stub, 'mcp'):
-            # It's our stub (real module has `mcp` attribute); remove it so
+            # This is the test stub (real module has `mcp` attribute); remove it so
             # subsequent tests get a clean slate.
             del sys.modules['daecore.server']
         # Also clear daecore.cli so cmd_serve is re-imported fresh per test.

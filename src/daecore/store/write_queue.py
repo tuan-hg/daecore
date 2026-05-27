@@ -495,7 +495,7 @@ class WriteQueue:
             return False
         if self._last_flush_at is None:
             # No flush yet — only stalled if enough time has passed since start.
-            # We track thread start time via the stop_event cleared-at time;
+            # Track thread start time via the stop_event cleared-at time;
             # fall back to: not stalled until first flush opportunity has passed.
             return False
         elapsed = time.monotonic() - self._last_flush_at

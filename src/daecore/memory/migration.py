@@ -189,7 +189,7 @@ def migrate_per_repo_memory_if_needed(
     if not per_repo_memory.is_dir():
         return None
     if not (per_repo_memory / 'records.jsonl').exists():
-        # An empty .daecore/memory dir is a no-op; rename so we don't
+        # An empty .daecore/memory dir is a no-op; rename so it does not
         # re-detect on every server start.
         marker_date = (now or utc_now()).strftime('%Y-%m-%d')
         marker_dir = per_repo_root / '.daecore' / f'memory.migrated.{marker_date}'

@@ -126,7 +126,7 @@ class Scheduler:
                 callback()
                 fired.append(name)
             except Exception as exc:  # noqa: BLE001
-                # Re-acquire the lock and re-read fresh state so we don't
+                # Re-acquire the lock and re-read fresh state so this worker does not
                 # clobber concurrent mark_run or sibling-task writes.
                 interval = self._registered[name][0]
                 retry_ts = now - interval + self.RETRY_SEC

@@ -133,7 +133,7 @@ def run_migrations(
             break
 
         # Run all statements inside an explicit transaction.
-        # executescript() issues an implicit COMMIT before running, so we use
+        # executescript() issues an implicit COMMIT before running, so use
         # execute() per-statement inside a manual BEGIN/COMMIT pair instead.
         try:
             conn.execute('BEGIN')

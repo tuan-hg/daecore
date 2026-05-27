@@ -16,6 +16,34 @@ from daecore.server import mcp  # mcp is bound before tools is imported
 from daecore.server.tool_runtime import mcp_tool_guard
 
 
+def _format_remember_success_body(
+    record_id: str,
+    wal_record: dict[str, object],
+    *,
+    tier: str | None,
+    resolved_scope: str,
+    agent_runtime: str | None,
+) -> str:
+    types = wal_record.get('types')
+    if isinstance(types, list):
+        types_text = ', '.join(str(item) for item in types)
+    else:
+        types_text = str(types or 'observation')
+
+    lines = [
+        f"Stored `{record_id}`",
+        f"status: candidate | tier: {tier or 'auto'} | types: {types_text}",
+        'durability: WAL acknowledged; background flush pending',
+        f"scope: {resolved_scope}",
+        f"source: {agent_runtime or 'unknown'}",
+    ]
+    if wal_record.get('_daecore_scanner_flagged'):
+        lines.append('scan: flagged for review')
+    elif wal_record.get('_daecore_scanner_unavailable'):
+        lines.append('scan: unavailable; stored with review marker')
+    return '\n'.join(lines)
+
+
 @mcp.tool(name='daecore_session_token_budget')
 @mcp_tool_guard('daecore_session_token_budget')
 def daecore_session_token_budget(
@@ -367,7 +395,7 @@ def remember(
         confidence: 0.0-1.0; defaults to 0.70.
 
     Returns: the new (or dedup-reinforced) memory record's id and a
-    one-line summary of its lifecycle state.
+    compact lifecycle summary.
     """
     import daecore.server as _s
     from daecore.memory import MemoryStoreWriteError
@@ -452,13 +480,12 @@ def remember(
     except (TypeError, ValueError) as e:
         return f"ERROR: {e}"
 
-    body = (
-        f"Stored memory `{record_id}` (WAL-acked, drainer pending)\n"
-        f"  types: {wal_record['types']}\n"
-        f"  tier:  {tier or 'auto'}  state: candidate\n"
-        f"  scope: {resolved_scope}\n"
-        f"  source: {agent_runtime or 'unknown'} (stamped)\n"
-        "  persistence: WAL confirmed — durable after drainer flush"
+    body = _format_remember_success_body(
+        record_id,
+        wal_record,
+        tier=tier,
+        resolved_scope=resolved_scope,
+        agent_runtime=agent_runtime,
     )
     return _s._wrap_with_banner('remember', body, hits=1, ms=None)
 

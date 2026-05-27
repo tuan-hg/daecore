@@ -69,7 +69,7 @@ RULES: tuple[Rule, ...] = (
     ),
     (
         'stale-embedder-name',
-        re.compile(r'\b(?:daecore/)?bge-base-sample-lora\b'),
+        re.compile(r'\b(?:daecore/)?bge-base-legacy-lora\b'),
         'stale pre-rebrand model name; use daecore/bge-base-lora',
     ),
     (

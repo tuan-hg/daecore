@@ -92,7 +92,7 @@ def build_plan(
         scopes.update({k: v for k, v in host_scopes.items() if v in ('user', 'project')})
 
     def safely(host: str, fn):
-        # Per design pin §9, a single host's parser/permission error must
+        # A single host's parser/permission error must
         # not abort sibling hosts — record the failure and continue.
         try:
             return fn()

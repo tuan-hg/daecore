@@ -1,6 +1,6 @@
 """Marker-line parser/renderer for sentinel-owned blocks.
 
-Marker shape (§8 of the canon § 2 design pin):
+Marker shape from the setup marker contract:
 
     v{VERSION} sha:{TEMPLATE_HASH} content_hash:{INSTALLED_HASH}
 

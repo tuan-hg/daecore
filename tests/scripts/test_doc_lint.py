@@ -26,13 +26,13 @@ def test_doc_lint_reports_drift_patterns_and_ignores_archive(tmp_path) -> None:
             'historical decision D12',
             'bad-token—class',
             '{{step}}',
-            'bge-base-sample-lora',
+            'bge-base-legacy-lora',
         ]),
         encoding='utf-8',
     )
-    archive = tmp_path / 'docs' / 'daecore' / 'archive'
+    archive = tmp_path / 'docs' / 'archive'
     archive.mkdir(parents=True)
-    (archive / 'old.md').write_text('D99 and bge-base-sample-lora are archival', encoding='utf-8')
+    (archive / 'old.md').write_text('D99 and bge-base-legacy-lora are archival', encoding='utf-8')
 
     findings = doc_lint.lint_tree(tmp_path)
 

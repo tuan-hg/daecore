@@ -38,7 +38,7 @@ MAX_PROBE_BYTES: int = 32_000
 
 # Lessons-style label set. The parser_options.labels emitted in the
 # generated daecore.toml is the intersection of observed labels with this
-# set, plus any custom labels we see on enough lines to be load-bearing.
+# set, plus custom labels that appear on enough lines to be load-bearing.
 DEFAULT_LESSON_LABELS: tuple[str, ...] = (
     'TRAP', 'PATTERN', 'REVIEW_PATTERN', 'TIP', 'FIX', 'NOTE', 'WARN', 'GOTCHA',
 )

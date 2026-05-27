@@ -90,8 +90,8 @@ class Rule:
     """One induced or hand-authored pattern rule.
 
     `compiled` is the pre-compiled `re.Pattern` (raises at load time if
-    the source pattern is malformed, so apply-time is never the place we
-    discover regex problems).
+    the source pattern is malformed, so apply-time is never the right place
+    to discover regex problems).
     """
 
     name: str
@@ -297,7 +297,7 @@ def apply(
 
     for chunk in chunks:
         content = chunk.get('content', '') or ''
-        # Ensure metadata is a dict we can write to without disturbing any
+        # Ensure metadata is a dict that can be written without disturbing any
         # existing keys the base parser populated.
         meta = chunk.get('metadata')
         if not isinstance(meta, dict):

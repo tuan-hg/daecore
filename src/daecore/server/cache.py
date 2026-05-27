@@ -17,7 +17,7 @@ def enabled() -> bool:
 
 
 def _check_mtime(index_path: str | Path) -> None:
-    """Drop the whole cache if the index DB has changed under us."""
+    """Drop the whole cache if the index DB has changed underneath."""
     global _CACHE_INDEX_MTIME
     try:
         current = Path(index_path).stat().st_mtime

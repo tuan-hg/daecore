@@ -100,7 +100,7 @@ class CrossProcessLockTests(unittest.TestCase):
                 stderr=subprocess.PIPE,
             )
             try:
-                # Wait for child to acquire the lock — poll the file. We
+                # Wait for child to acquire the lock — poll the file. The test
                 # cannot match against ``child.pid`` directly: on Windows,
                 # subprocess.Popen([venv_python, ...]) returns the launcher
                 # proxy's pid, while the actual Python process writing the

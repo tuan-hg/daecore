@@ -105,7 +105,7 @@ def test_newer_schema_refuses_install(fake_daecore_home):
 
 
 def test_daecore_home_env_override_honoured(monkeypatch, tmp_path):
-    """If DAECORE_HOME points elsewhere, that's where we detect."""
+    """If DAECORE_HOME points elsewhere, detection uses that location."""
     relocated = tmp_path / 'relocated'
     relocated.mkdir()
     monkeypatch.setenv('DAECORE_HOME', str(relocated))
@@ -149,7 +149,7 @@ def test_malformed_first_line_is_unreadable(fake_daecore_home):
     _seed_store(fake_daecore_home, schema_version=MEMORY_SCHEMA_VERSION, records_count=2, malformed_first=True)
     detected = detect_existing_store()
     # First valid record still parseable → falls through to schema check.
-    # We seeded a malformed line BEFORE the valid ones, so the reader
+    # A malformed line is seeded BEFORE the valid ones, so the reader
     # should skip the malformed line and find the valid one. Verify
     # that didn't turn into a fatal verdict.
     assert detected.verdict in ('same', 'older')
@@ -170,7 +170,7 @@ def test_non_integer_schema_version_is_unreadable(fake_daecore_home):
 
 
 def test_completely_empty_records_file_is_unreadable(fake_daecore_home):
-    """A zero-byte records.jsonl can't tell us the schema — flag it."""
+    """A zero-byte records.jsonl cannot reveal the schema — flag it."""
     store = fake_daecore_home / 'memory'
     store.mkdir(parents=True, exist_ok=True)
     (store / 'records.jsonl').write_text('', encoding='utf-8')

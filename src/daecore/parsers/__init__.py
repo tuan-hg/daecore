@@ -61,7 +61,7 @@ def relpath(filepath: Path, repo_root: Path) -> str:
     content + source_path + section_path; same path → same id across runs).
 
     Note on cross-drive Windows: when `filepath` is on a different
-    drive than `repo_root` the `relative_to` call raises and we fall
+    drive than `repo_root` the `relative_to` call raises and parsing falls
     through to the absolute-posix branch. That makes the chunk id
     machine-specific (absolute paths differ across machines) and breaks
     cross-machine cache reuse. The repo-root containment check in

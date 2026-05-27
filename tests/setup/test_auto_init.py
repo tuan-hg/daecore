@@ -519,7 +519,7 @@ class DoctorSourceQualityTests(unittest.TestCase):
 
     def _build_index_with_chunks(self, chunks_per_source: dict[str, list[int]]):
         """Create a minimal sqlite index with just the `chunks` table the
-        doctor check reads. We bypass `init_schema` because the full
+        doctor check reads. Bypass `init_schema` because the full
         schema creates a `vec_chunks` virtual table that requires the
         real sqlite-vec C extension (not in the stub).
 
@@ -744,7 +744,7 @@ class CliAutoFlowTests(unittest.TestCase):
             (tmp / 'README.md').write_text('# tiny', encoding='utf-8')
             args = self._make_args(tmp, no_prompt=True)
             # Seed flow lives in cli._run_scaffold_flow which writes
-            # docs/ starter content; we just verify the call returns 0
+            # docs/ starter content; only verify the call returns 0
             # without crashing through the seed path.
             rc = cli.cmd_init(args)
             self.assertEqual(rc, 0)

@@ -231,7 +231,7 @@ class MarkdownSectionEngine:
         return new_text, True
 
     def _extract_template_inner(self, template: str) -> str:
-        """Strip surrounding markers from a shipped template so we can recompose.
+        """Strip surrounding markers from a shipped template for recomposition.
 
         Templates ship with the markers baked in (for documentation
         symmetry). The engine extracts the inner content and re-wraps
@@ -275,7 +275,7 @@ class MarkdownSectionEngine:
         before = existing[: span[0]]
         after = existing[span[3]:]
 
-        # Strip an immediately-preceding template-marker line so we don't
+        # Strip an immediately-preceding template-marker line to avoid
         # leave a stale marker above the new section.
         marker_match = TEMPLATE_MARKER_RE.search(before)
         if marker_match is not None:

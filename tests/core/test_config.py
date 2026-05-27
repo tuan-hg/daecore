@@ -9,7 +9,7 @@ from daecore import config
 
 class LoadConfigTests(unittest.TestCase):
     def setUp(self):
-        # Snapshot env vars we mutate so tests don't pollute each other.
+        # Snapshot mutated env vars so tests do not pollute each other.
         self._env_keys = (
             'DAECORE_CONFIG', 'DAECORE_INDEX', 'DAECORE_EMBED_MODEL', 'DAECORE_RERANKER',
             'DAECORE_MCP_RATE_LIMIT_PER_MIN', 'DAECORE_MCP_TOOL_TIMEOUT_SEC',

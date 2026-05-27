@@ -1,6 +1,6 @@
 """Tests for P4a — manual sidecar loader + application pipeline.
 
-See: tools/daecore/docs/plans/universal-parser-v1.md (P4 § Pattern inducer).
+Universal parser inducer coverage.
 
 Coverage map:
     SidecarLoadTests             — load_sidecar happy + every malformed case
@@ -460,7 +460,7 @@ class SidecarCacheTests(_CacheClearingTestCase):
                 'confidence': 0.5,
             }])
             first = induced_rules.load_sidecar(tdp)
-            # Bump the sidecar with a different rule + a future mtime so we
+            # Bump the sidecar with a different rule + a future mtime so the test
             # don't depend on filesystem clock resolution.
             sc = tdp / '.daecore' / 'induced-rules.json'
             _write_sidecar(tdp, [{

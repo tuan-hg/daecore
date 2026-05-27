@@ -137,7 +137,7 @@ class ResolveWatchSpecsTests(unittest.TestCase):
 
     def setUp(self):
         self.tmpdir = Path(tempfile.mkdtemp())
-        # Load a throwaway server module; we'll call _resolve_watch_specs
+        # Load a throwaway server module; the test calls _resolve_watch_specs
         # directly with hand-built Config objects.
         self.server, self.toml_path = _load_server_with_config(
             'schema_version = 1\n'
@@ -466,7 +466,7 @@ class ApplyDeltaEventTests(unittest.TestCase):
         self.tmpdir = Path(tempfile.mkdtemp())
         self.server, self.toml_path = _load_server_with_config(self._TOML)
         _cancel_debounce(self.server)
-        # Point config at our tmpdir so relative_to() checks work.
+        # Point config at the tmpdir so relative_to() checks work.
         self._patch_config()
 
     def _patch_config(self):

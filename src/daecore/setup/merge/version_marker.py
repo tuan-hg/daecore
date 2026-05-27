@@ -6,7 +6,7 @@ migrate. New code should import from ``daecore.sentinel`` directly.
 
 Original module docstring preserved below for context.
 
-Marker shape (§8 of the design pin):
+Marker shape from the setup marker contract:
 
     v{VERSION} sha:{TEMPLATE_HASH} content_hash:{INSTALLED_HASH}
 

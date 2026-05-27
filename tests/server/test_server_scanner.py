@@ -126,7 +126,7 @@ class ScannerProvenanceMarkerTests(unittest.TestCase):
             _unblock_scanner_import(key, prev)
             _restore_get_wq(self.server, orig)
 
-        self.assertIn("Stored memory", result, "remember() must return success")
+        self.assertIn("Stored `mem_", result, "remember() must return success")
         self.assertEqual(len(fake_wq.written), 1)
         record = fake_wq.written[0]
 
@@ -171,7 +171,7 @@ class ScannerProvenanceMarkerTests(unittest.TestCase):
             _unblock_scanner_import(key, prev)
             _restore_get_wq(self.server, orig)
 
-        self.assertIn("Stored memory", result)
+        self.assertIn("Stored `mem_", result)
         self.assertEqual(len(fake_wq.written), 1)
         record = fake_wq.written[0]
 
@@ -211,7 +211,7 @@ class ScannerProvenanceMarkerTests(unittest.TestCase):
             _unblock_scanner_import(key, prev)
             _restore_get_wq(self.server, orig)
 
-        self.assertIn("Stored memory", result)
+        self.assertIn("Stored `mem_", result)
         self.assertEqual(len(fake_wq.written), 1)
         record = fake_wq.written[0]
 
@@ -257,7 +257,7 @@ class ScannerProvenanceMarkerTests(unittest.TestCase):
             _unblock_scanner_import(key, prev)
             _restore_get_wq(self.server, orig)
 
-        self.assertIn("Stored memory", result)
+        self.assertIn("Stored `mem_", result)
         self.assertEqual(len(fake_wq.written), 1)
         record = fake_wq.written[0]
 

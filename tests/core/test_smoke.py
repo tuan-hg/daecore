@@ -255,7 +255,7 @@ class DaemonLockReleaseSmokeTests(unittest.TestCase):
         """read_lock_owner returns None once acquire_exclusive's context exits.
 
         The lock file persists on disk after release; the test explicitly checks
-        this to confirm we are exercising the stale-content scenario, not a
+        this to confirm the stale-content scenario is exercised, not a
         missing-file scenario.
         """
         from daecore.daemon.lock import acquire_exclusive, read_lock_owner

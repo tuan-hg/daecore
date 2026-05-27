@@ -36,7 +36,7 @@ if _SRC in sys.path:
     sys.path.remove(_SRC)
 sys.path.insert(0, _SRC)
 
-# Fail fast if the bootstrap landed us on a stale installed copy.
+# Fail fast if the bootstrap landed on a stale installed copy.
 import daecore as _daecore_bootstrap_probe  # noqa: E402
 
 _daecore_file = Path(_daecore_bootstrap_probe.__file__ or '').resolve()

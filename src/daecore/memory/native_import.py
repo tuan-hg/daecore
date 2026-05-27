@@ -1,6 +1,6 @@
 """Import native Claude Code / Codex memory files into Daecore memory.
 
-This is the Phase 2d cross-runtime import path. It intentionally reads only
+This is the cross-runtime import path. It intentionally reads only
 the dedicated host memory directories:
 
 * ``~/.claude/projects/<encoded-project>/memory/``
@@ -202,7 +202,7 @@ def import_native_memory_sources(
 ) -> NativeImportReport:
     """Import selected native-memory sources into the generated-memory store.
 
-    Per Phase 2d, this path is fail-open per file: unreadable files or scanner
+    This path is fail-open per file: unreadable files or scanner
     failures are recorded in the report and do not abort the install flow.
     """
     store = MemoryStore(_memory_store_config(config_or_root))

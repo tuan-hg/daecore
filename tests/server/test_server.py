@@ -194,7 +194,7 @@ class CollectTermsTests(unittest.TestCase):
         )
 
     def test_multi_capture_pattern_keeps_last_nonempty_group(self):
-        """`re.findall` returns tuples for 2+ groups; we used to drop them.
+        """`re.findall` returns tuples for 2+ groups; older code dropped them.
 
         NF-3 fix: take the LAST non-empty group. `(ADR|IDR)-(\\d+)` against
         `IDR-007` previously produced no terms; now produces `007`.

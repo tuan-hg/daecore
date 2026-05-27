@@ -321,7 +321,7 @@ def _run(opts: CliOptions) -> int:
 
 
 def _interactive_upgrade_prompt(plans: list[HostPlan]) -> None:
-    """Per-file `[y/n/a/q]` prompt for `--upgrade` (§7 of the design pin).
+    """Per-file `[y/n/a/q]` prompt for `--upgrade`.
 
     `[a]ll` flips every remaining item's plan to action-effective
     (leave action intact; the caller's `skip_customized=False` already
@@ -568,7 +568,7 @@ def _do_check(plans: list[HostPlan], *, project_root: Path | None = None) -> int
         for p in project_artefacts:
             print(f'  PROJECT-SCOPE [auto-repair]  {p}  — pre-existing project-scope artefact')
         # Risk-domains JSON drift check: regenerate when daecore.toml is
-        # newer than the cached JSON (design pin §6).
+        # newer than the cached JSON.
         risk_json = project_root / '.claude' / 'hooks' / 'lib' / 'daecore-risk-domains.json'
         config_toml = project_root / 'daecore.toml'
         if risk_json.exists() and config_toml.exists():

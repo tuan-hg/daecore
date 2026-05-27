@@ -28,7 +28,7 @@ from daecore.parsers import ChunkDict, expand_paths, register, relpath
 # would have dropped anyway.
 MAX_SECTION_CHARS = 6000
 
-# When a single section exceeds MAX_SECTION_CHARS we split with a small
+# When a single section exceeds MAX_SECTION_CHARS, split with a small
 # overlap so context isn't broken at the cut. Splitting (rather than
 # truncating) preserves the tail. ~50 tokens ≈ 200 chars.
 SECTION_SPLIT_OVERLAP_CHARS = 200

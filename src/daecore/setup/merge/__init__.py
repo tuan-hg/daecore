@@ -5,7 +5,7 @@ so the CLI can iterate over heterogeneous targets uniformly. The
 engines are intentionally side-effect-free at plan time — `apply`
 is the only step that touches disk.
 
-Design pin: `docs/daecore/setup-architecture.md` § 5.
+Merge engines implement the sentinel ownership contract used by setup.
 """
 from __future__ import annotations
 

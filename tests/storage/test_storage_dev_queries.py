@@ -120,7 +120,7 @@ class TestSeedDemoQueriesDeterminism:
         log_b = tmp_path / 'b.jsonl'
         seed_demo_queries(index_path, log_a, seed=42, count=10)
         seed_demo_queries(index_path, log_b, seed=42, count=10)
-        # The timestamp embeds wall-clock so we compare structural fields only.
+        # The timestamp embeds wall-clock, so compare structural fields only.
         a_entries = [json.loads(line) for line in log_a.read_text().splitlines()]
         b_entries = [json.loads(line) for line in log_b.read_text().splitlines()]
         for ea, eb in zip(a_entries, b_entries, strict=True):

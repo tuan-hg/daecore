@@ -26,7 +26,7 @@ Shape = Literal[
 # Detectors run on the file's head (first ~8KB) so shape classification stays
 # O(1) regardless of file size. Order matters: stricter shapes are checked
 # first because a file matching `dated_incidents` also matches `sections` (it
-# has H2 headers), and we want the more specific extractor.
+# has H2 headers), and the more specific extractor should win.
 #
 # Format references (kept here for auditing the detector when builtin.py
 # format expectations change):

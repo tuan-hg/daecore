@@ -93,7 +93,7 @@ def acquire_exclusive(lock_path: Path) -> Iterator[IO]:
                 raise LockHeldError("daemon.lock held by another process") from exc
 
         # Write PID + ISO timestamp for diagnostic surfaces. The lock is
-        # already ours; this stamps identity into the file body at
+        # already held by this process; this stamps identity into the file body at
         # offset 0 — well outside the Windows lock byte range.
         # datetime.now(timezone.utc) — utcnow() is deprecated in 3.12+.
         ts = datetime.datetime.now(datetime.UTC).isoformat()
@@ -121,7 +121,7 @@ def _probe_lock_held(fh) -> bool:
     Uses the same per-platform primitive as ``acquire_exclusive``:
 
     - Windows: ``msvcrt.locking`` at ``_WIN32_LOCK_BYTE`` with ``LK_NBLCK``.
-      Success means the byte was not locked; we hold it momentarily.
+      Success means the byte was not locked; the probe holds it momentarily.
       Release it immediately with ``LK_UNLCK`` before returning.
     - POSIX: ``fcntl.flock`` with ``LOCK_EX | LOCK_NB``.
       ``BlockingIOError`` means the lock is held; success means it was free.
@@ -137,7 +137,7 @@ def _probe_lock_held(fh) -> bool:
         except OSError:
             # LK_NBLCK raises OSError when locked by another process.
             return True
-        # We acquired it — release immediately so we don't block the next caller.
+        # Acquired by this probe — release immediately so the next caller is not blocked.
         fh.seek(_WIN32_LOCK_BYTE)
         msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
         return False
@@ -148,7 +148,7 @@ def _probe_lock_held(fh) -> bool:
         except BlockingIOError:
             # Another process holds the lock.
             return True
-        # We acquired it — release immediately.
+        # Acquired by this probe — release immediately.
         fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
         return False
 

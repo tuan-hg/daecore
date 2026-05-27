@@ -153,8 +153,8 @@ def _compute_excludes(ns: NamedSource) -> list[str]:
     """
     # exclude_globs are NOT a field on GroupedSource — they're computed
     # against the *full* source list during grouping and passed forward
-    # via a side channel. We extract them from the source's own data:
-    # `files` + the path/glob shape lets us re-derive what should be
+    # via a side channel. Extract them from the source's own data:
+    # `files` + the path/glob shape allows re-deriving what should be
     # excluded by walking back through prior NamedSource records.
     #
     # Cleaner approach: GroupedSource gets an `exclude_globs` field too.
@@ -175,7 +175,7 @@ def _render_exclude_globs(patterns: list[str]) -> list[str]:
 def _toml_escape(s: str) -> str:
     """Escape the bare minimum for double-quoted TOML strings.
 
-    TOML basic strings forbid unescaped " and \\. We don't currently emit
+    TOML basic strings forbid unescaped " and \\. This emitter does not currently emit
     any value containing newlines; if that changes, prefer literal
     strings (single-quoted) instead of escaping `\\n`.
     """

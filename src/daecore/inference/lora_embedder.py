@@ -3,7 +3,7 @@
 Loads a peft-tuned `bge-base-en-v1.5` exported to ONNX and exposes the
 same `.embed(texts, batch_size, parallel)` generator surface as
 `fastembed.TextEmbedding`, so the indexer / searcher / server treat
-both as interchangeable behind `make_embedder()`. We bypass fastembed's
+both as interchangeable behind `make_embedder()`. This module bypasses fastembed's
 custom-model loader because `fastembed.add_custom_model()` rejects
 `file://` URLs for ONNX weights, which is a common shape for local
 bundles.

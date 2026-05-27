@@ -4,7 +4,7 @@ P1 acceptance: shape detection routes each canonical input to the matching
 existing extractor, producing byte-identical ChunkDict output. Parity is
 guaranteed by construction; these tests verify the dispatch boundary holds.
 
-See: tools/daecore/docs/plans/universal-parser-v1.md
+Universal parser dispatch coverage.
 """
 from __future__ import annotations
 

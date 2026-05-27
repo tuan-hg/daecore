@@ -103,8 +103,8 @@ def test_invalid_at_equal_to_valid_at_is_valid() -> None:
     validate_record(rec)  # no raise
 
 
-def test_procedural_memory_kind_is_accepted_in_slot_12() -> None:
-    # +PM v1 (Slot 14.5) layers trigger_condition payload checks; Slot 12 only enforces enum membership
+def test_procedural_memory_kind_is_accepted_by_schema_v2() -> None:
+    # Procedural payload checks live outside basic enum membership validation.
     rec = _base()
     rec.memory_kind = 'procedural'
     validate_record(rec)  # no raise

@@ -122,7 +122,7 @@ class ResultCacheTests(unittest.TestCase):
         # Each test starts with a clean cache.
         self.server._cache_clear()
         # Pin the mtime watermark above any real file's mtime so the
-        # automatic stale-detection in `_cache_get` doesn't flush our
+        # automatic stale-detection in `_cache_get` does not flush the
         # synthetic entries on the first read. Tests that exercise the
         # mtime path override this explicitly.
         self.server._CACHE_INDEX_MTIME = float('inf')
@@ -171,7 +171,7 @@ class ResultCacheTests(unittest.TestCase):
         self.assertIsNone(self.server._cache_get(('t', 'q', 0.0, 1)))
 
     def test_mtime_invalidation(self):
-        # Pin the watermark to a known finite value so we control the
+        # Pin the watermark to a known finite value so the test controls the
         # whole test flow (setUp's `inf` would mask the bump).
         from unittest.mock import patch
 

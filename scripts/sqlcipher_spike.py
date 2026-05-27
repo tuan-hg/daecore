@@ -1,10 +1,10 @@
 #!/usr/bin/env python
 """Validate the sqlite-vec + WAL + SQLCipher compatibility stack.
 
-This is a Phase Closure risk spike, not production storage integration. It
+This is a compatibility risk spike, not production storage integration. It
 returns a structured decision body even when the local machine lacks a
 SQLCipher DB-API driver, because that absence is itself the ship-scope signal
-for Phase Archon.
+for the encrypted-storage workstream.
 """
 from __future__ import annotations
 

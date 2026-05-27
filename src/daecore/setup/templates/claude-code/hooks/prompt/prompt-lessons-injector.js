@@ -22,7 +22,7 @@ const DEFAULT_RISK_DOMAINS = {
   money_movement: ['webhook', 'ledger', 'payout', 'refund', 'settlement', 'payment', 'invoice'],
   auth_session: ['auth', 'session', 'jwt', 'cookie', 'csrf', 'guard', 'mfa', 'oauth'],
   data_schema: ['migration', 'schema', 'rls', 'trigger', 'partition', 'index', 'constraint'],
-  external_apis: ['stripe', 'plaid', 'circle', 'twilio', 'sumsub', 'sendgrid', 'aws', 'gcp'],
+  external_apis: ['stripe', 'plaid', 'oauth', 'twilio', 'sendgrid', 'aws', 'gcp', 'github'],
   state_machine: ['transaction', 'state machine', 'idempoten', 'circuit breaker', 'retry', 'queue'],
   privacy_security: ['pii', 'secret', 'token', 'credential', 'encrypt', 'sanitize', 'redact'],
 };

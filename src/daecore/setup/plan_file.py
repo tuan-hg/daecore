@@ -1,6 +1,6 @@
 """Plan file (YAML) — declarative spec for non-interactive setup.
 
-See design pin §3.5. Unknown keys raise rather than silent-ignore so a
+Unknown keys raise rather than silent-ignore so a
 typo in a plan file is caught immediately instead of disabling a host
 without notice.
 """

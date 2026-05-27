@@ -1,6 +1,6 @@
 """One-shot mechanical repair for stripped empty-parens corruption.
 
-Some prior tooling pass through `tools/daecore/ui/console/`
+Some prior tooling pass through `ui/console/`
 deleted empty-parens `()` from arrow-function type annotations,
 `useCallback`/`useEffect`/`useMemo` callsites, zero-arg method calls,
 and component-function declarations — leaving the source with patterns
@@ -194,7 +194,7 @@ SUBSTITUTIONS: list[tuple[str, str, str]] = [
     ),
     # Map / Set iteration: `for (const x of m.keys)` was `... m.keys()`.
     # The bare `.keys` etc. inside a `for-of` cannot be iterated and
-    # produces type errors. Anchored on `of\s+\w+\.METHOD\)` so we don't
+    # produces type errors. Anchored on `of\s+\w+\.METHOD\)` so the repair does not
     # catch property accesses on objects that happen to be named `keys`.
     (
         "for_of_iterator_call",

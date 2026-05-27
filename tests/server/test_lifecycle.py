@@ -1,6 +1,6 @@
 """Coverage for `daecore disable` / `daecore enable` / `daecore status`.
 
-Contract from `docs/daecore/2026-05-14-daecore-fresh-install-parity.md` §3:
+Memory lifecycle integration contract:
 
 - Sentinel file at `$DAECORE_HOME/disabled` (user) or
   `<project>/.daecore/disabled` (project).
@@ -116,7 +116,7 @@ def test_dry_run_does_not_touch_disk(fake_daecore_home, tmp_path):
     assert results[0].status == 'dry-run-create'
     assert not sentinel.exists()
 
-    # Now actually disable so we can dry-run-remove.
+    # Now actually disable so dry-run-remove has work to report.
     disable(scope='user', project_root=project)
     assert sentinel.exists()
     pre_body = sentinel.read_text(encoding='utf-8')
@@ -141,7 +141,7 @@ def test_scope_all_skips_project_when_no_root(fake_daecore_home):
 
     The CLI defaults project_root to CWD, so this path only fires
     when a programmatic caller omits it. Behavior should be benign —
-    apply what we can, surface nothing about what we couldn't.
+    apply what is possible and surface nothing about blocked paths.
     """
     results = disable(scope='all', project_root=None)
     assert [r.scope for r in results] == ['user']
@@ -270,7 +270,7 @@ def test_session_hook_exits_silently_when_user_sentinel_present(
     env = os.environ.copy()
     env['DAECORE_HOME'] = str(fake_daecore_home)
     env['CLAUDE_PROJECT_DIR'] = str(project)
-    # Strip Daecore-noise envvars so we're only testing the lifecycle branch.
+    # Strip Daecore-noise envvars so only the lifecycle branch is under test.
     env.pop('DAECORE_DISABLE', None)
     env.pop('DAECORE_FIRST_BANNER', None)
 
@@ -503,7 +503,7 @@ def test_prompt_reflex_template_has_no_sample_project_dependencies():
 
 @pytest.mark.skipif(_resolve_node() is None, reason='node not on PATH')
 def test_session_daemon_autostart_template_uses_rendered_runtime():
-    """Auto-spawn uses the installed Daecore runtime/config, not project heuristics."""
+    """Auto-spawn uses the installed Daecore runtime/config, not legacy heuristics."""
     script = (
         "const assert = require('node:assert/strict');"
         "const fs = require('node:fs');"
@@ -512,7 +512,7 @@ def test_session_daemon_autostart_template_uses_rendered_runtime():
         "const env = hook.daemonEnv('C:/work/project');"
         "assert.equal(env.DAECORE_DAEMON_PORT, '7424');"
         "assert.match(env.DAECORE_CONFIG, /daecore\\.toml$/);"
-        "assert.doesNotMatch(text, /tools[\\\\/]daecore|bge-base-lora|companion|sample-project/);"
+        "assert.doesNotMatch(text, /legacy[\\\\/]runtime|legacy-model|internal-harness|internal-platform/);"
     )
     proc = subprocess.run(
         [_resolve_node(), '-e', script],

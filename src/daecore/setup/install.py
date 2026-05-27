@@ -353,7 +353,7 @@ def _detect_and_report_memory_store():
 
     Returns the DetectedStore on success (so `run_install` can branch
     on `install_should_refuse`), or None when the detector itself
-    raised — in that case we log and continue rather than block install
+    raised — in that case log and continue rather than block install
     on an internal probe failure.
     """
     try:
@@ -376,7 +376,7 @@ def _detect_and_report_memory_store():
 def _run_native_memory_import(opts: InstallOptions) -> None:
     """Discover and optionally import native Claude/Codex memory.
 
-    Phase 2d makes this a fail-open install path: discovery, consent, scanner,
+    This is a fail-open install path: discovery, consent, scanner,
     or write failures are surfaced to the operator, but they never abort the
     install orchestrator.
     """

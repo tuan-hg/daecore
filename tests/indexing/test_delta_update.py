@@ -309,7 +309,7 @@ class GraphReferencesAfterDeltaTests(unittest.TestCase):
             )
             indexer.build_index(cfg)
 
-            # Confirm we built at least one dst-side reference.
+            # Confirm at least one dst-side reference was built.
             self.assertGreater(
                 self._reference_count_for(
                     cfg.index_path, "docs/idr-001-target.md",

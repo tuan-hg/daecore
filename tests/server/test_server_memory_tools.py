@@ -91,7 +91,7 @@ class RecallMemoryTests(unittest.TestCase):
                 return [
                     {
                         'chunk_id': 'mem-pending',
-                        'content': 'pending memtable content about slot10',
+                        'content': 'pending memtable content about topic10',
                         'scope': 'scope-a',
                         'score': 0.5,
                     },
@@ -101,10 +101,10 @@ class RecallMemoryTests(unittest.TestCase):
                    return_value=empty_context), \
              patch('daecore.memory.MemoryStore', autospec=True), \
              patch.object(server, '_get_write_queue', return_value=FakeWriteQueue()):
-            body = server.recall_memory('slot10', scope='scope-a')
+            body = server.recall_memory('topic10', scope='scope-a')
 
         self.assertIn('memory:mem-pending', body)
-        self.assertIn('pending memtable content about slot10', body)
+        self.assertIn('pending memtable content about topic10', body)
 
     def test_recall_memory_applies_strict_scope_by_default(self):
         from unittest.mock import patch
@@ -449,7 +449,7 @@ class Phase1AttributionExtractionTests(unittest.TestCase):
 
 
 class Phase25McpRememberTests(unittest.TestCase):
-    """ADR `2026-05-08-daecore-memory-write-policy.md` Phase 2.5. The
+    """Memory-write policy multi-type regression coverage. The
     `remember` MCP tool is the agent-reachable write surface — it
     forces `state='candidate'` (per Decision 3 tiered-trust), stamps
     `source` from MCP `clientInfo.name`, and auto-detects `scope` from
@@ -512,8 +512,8 @@ class Phase25McpRememberTests(unittest.TestCase):
                 types=['trap', 'pattern'],
                 ctx=ctx,
             )
-            self.assertIn('Stored memory', body)
-            self.assertIn('candidate', body)  # Decision 3: freeform → candidate
+            self.assertIn('Stored `mem_', body)
+            self.assertIn('status: candidate', body)  # Decision 3: freeform -> candidate
             self._flush_queue(server, td)
             from daecore.memory import MemoryStore
             store = MemoryStore(self._temp_store_config(td))
@@ -521,6 +521,29 @@ class Phase25McpRememberTests(unittest.TestCase):
             self.assertEqual(len(records), 1)
             self.assertEqual(records[0].state.value, 'candidate')
             self.assertEqual(records[0].types, ['trap', 'pattern'])
+
+    def test_remember_success_output_is_compact_and_actionable(self):
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = self._temp_store_config(td)
+            server._state._write_queue = None
+            ctx = self._ctx_with_client('Codex CLI')
+            body = server.remember(
+                content="pattern: compact MCP output keeps the useful fields",
+                types=['trap', 'pattern'],
+                tags=['ui'],
+                confidence=0.84,
+                ctx=ctx,
+            )
+
+            self.assertIn('Stored `mem_', body)
+            self.assertIn('status: candidate | tier: auto | types: trap, pattern', body)
+            self.assertIn('durability: WAL acknowledged; background flush pending', body)
+            self.assertIn('source: codex-cli', body)
+            self.assertIn('scope:', body)
+            self.assertNotIn("types: ['trap', 'pattern']", body)
+            self.assertNotIn('WAL-acked, drainer pending', body)
+            self.assertNotIn('persistence:', body)
 
     def test_remember_stamps_source_from_clientinfo(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
@@ -626,7 +649,7 @@ class Phase25McpRememberTests(unittest.TestCase):
 
 
 class Phase2RecallMemoryScopeMcpTests(unittest.TestCase):
-    """ADR Decision 6 / Phase 2. The `recall_memory` MCP tool exposes a
+    """ADR Decision 6. The `recall_memory` MCP tool exposes a
     `scope=` parameter so agents working across related repos can pin
     recall to a single workspace's memories. Zero-result on a scoped
     recall hints the agent at the broader span before falling back to
@@ -679,7 +702,7 @@ class Phase3AutoHealRoundTripTests(unittest.TestCase):
     def test_candidate_record_promotes_via_two_distinct_recalls(self):
         # Naked round trip — no resolve step. CANDIDATE write + two
         # recall_memory calls with distinct queries must promote the
-        # record to ACTIVE through the Phase 1.5 gate.
+        # record to ACTIVE through the lifecycle gate.
         from daecore.memory import MemoryState, MemoryStore, MemoryTier
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
@@ -819,7 +842,7 @@ class Phase25RecallActivateWiringTests(unittest.TestCase):
 
 
 class Phase3FlagConflictTests(unittest.TestCase):
-    """ADR `2026-05-08-daecore-memory-write-policy.md` Decision 4 / Phase 3.
+    """ADR `2026-05-08-daecore-memory-write-policy.md` Decision 4.
     `flag_conflict` is the agent-side sidecar for "I just observed
     a memory and a canonical chunk contradicting each other" — appends
     a `conflict_with_canonical` event, increments the record's

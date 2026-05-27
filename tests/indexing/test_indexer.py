@@ -127,7 +127,7 @@ class BuildIndexAtomicityTests(unittest.TestCase):
     regress while the helper tests above keep passing.
 
     Strategy: pre-populate a fake "existing" index, stub `_collect_chunks`
-    and `_build_index_core` so we don't need a real embedder or sqlite-vec,
+    and `_build_index_core` so no real embedder or sqlite-vec is needed,
     and have the core stub TRUNCATE the chunks table and then RAISE.
     Assert: the exception propagates, the chunks survive, the `.bak`
     is consumed.
@@ -384,7 +384,7 @@ class EmptyRebuildGuardTests(unittest.TestCase):
                 conn.close()
             self.assertEqual(count, 7)
 
-            # No .bak left behind — we cleaned it up before raising.
+            # No .bak left behind — cleanup happened before raising.
             self.assertFalse((db.parent / (db.name + '.bak')).exists())
 
     def test_zero_chunks_with_no_existing_index_succeeds(self):

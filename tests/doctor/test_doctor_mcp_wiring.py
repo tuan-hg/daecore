@@ -62,7 +62,7 @@ class CheckDaemonPidfileTests(unittest.TestCase):
 
     def test_daemon_alive_pidfile_missing_returns_warn(self):
         """Daemon bound + no pidfile → WARN with restart hint."""
-        # We need to redirect `home()` so the pidfile doesn't accidentally exist.
+        # Redirect `home()` so the pidfile cannot accidentally exist.
         with self._patch_tcp(alive=True), \
              patch('daecore.doctor.checks.home', return_value=Path('C:/nonexistent/__daecore_test__')):
             name, status, msg = _check_daemon_pidfile()

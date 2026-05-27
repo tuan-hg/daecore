@@ -60,7 +60,7 @@ def fresh_scaffolded(tmp_path, monkeypatch):
 
 
 class DetectionTests:
-    """Per-host filesystem probes match design pin §5.1 / §5.2 rules."""
+    """Per-host filesystem probes match setup merge rules."""
 
     def test_agents_md_singular_and_plural_both_detected(self, tmp_path):
         from daecore.setup.detection import detect_all

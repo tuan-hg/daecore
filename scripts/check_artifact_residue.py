@@ -32,7 +32,7 @@ FORBIDDEN: list[tuple[re.Pattern[str], str]] = [
     (re.compile(rf"\b{OLD_BRAND}[-_]mcp\b", re.IGNORECASE), "old MCP executable name"),
 ]
 
-# Skip non-text formats. Wheels carry no .pyc by default but we may
+# Skip non-text formats. Wheels carry no .pyc by default but the scan may
 # encounter binary assets in src/daecore/ui/static/dist/.
 BINARY_SUFFIXES = {
     ".pyc", ".pyo", ".so", ".pyd", ".dll", ".dylib",

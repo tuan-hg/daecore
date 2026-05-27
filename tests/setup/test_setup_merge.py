@@ -1,8 +1,7 @@
 """Unit coverage for the four merge engines under `daecore.setup.merge`.
 
-Every engine is tested across the six action paths documented in
-`docs/daecore/setup-architecture.md` § 5: CREATE, MERGE_SECTION /
-MERGE_KEYS, NOOP, STALE_UPGRADE, CUSTOMIZED.
+Every engine is tested across the six setup-merge action paths:
+CREATE, MERGE_SECTION / MERGE_KEYS, NOOP, STALE_UPGRADE, CUSTOMIZED.
 """
 from __future__ import annotations
 
@@ -273,12 +272,12 @@ class JsonPatchKeyOpsTests:
             )
 
     def test_remove_by_key_only_drops_owned_entry(self, tmp_path):
-        """`remove-by-key` must NOT touch a peer entry that lacks our sentinel."""
+        """`remove-by-key` must NOT touch a peer entry that lacks the sentinel."""
         eng = JsonPatchEngine()
         plan = eng.plan(None, MCP_KEY_PATCH, '1.0.0', template_hash='aa11bb22')
         target = tmp_path / 'mcp.json'
         eng.apply(target, plan)
-        # Now drop a user-authored peer alongside ours.
+        # Now drop a user-authored peer alongside the owned entry.
         doc = json.loads(target.read_text(encoding='utf-8'))
         doc['mcpServers']['user-tool'] = {'command': 'user', 'args': []}
         target.write_text(json.dumps(doc, indent=2), encoding='utf-8')

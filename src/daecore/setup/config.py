@@ -1,7 +1,7 @@
 """Adopter setup config — `[setup.*]` blocks in `daecore.toml`.
 
 The adopter's `daecore.toml` may carry `[setup.risk_domains]` /
-`[setup.injector]` blocks (§6 of the design pin). When the file is
+`[setup.injector]` blocks. When the file is
 absent or the blocks are missing, defaults ship with the package so
 fresh installs work without forcing the adopter to author a config.
 """
@@ -15,7 +15,7 @@ DEFAULT_RISK_DOMAINS: dict[str, list[str]] = {
     'money_movement': ['webhook', 'ledger', 'payout', 'refund', 'settlement', 'transfer'],
     'auth_session': ['auth', 'session', 'jwt', 'cookie', 'csrf', 'guard', 'permission'],
     'data_schema': ['migration', 'schema', 'rls', 'trigger', 'partition', 'index', 'column'],
-    'external_apis': ['stripe', 'plaid', 'twilio', 'sumsub', 'kyc', 'webhook'],
+    'external_apis': ['stripe', 'plaid', 'twilio', 'oauth', 'sendgrid', 'webhook'],
     'concurrency': ['lock', 'mutex', 'race', 'transaction', 'isolation', 'deadlock'],
 }
 

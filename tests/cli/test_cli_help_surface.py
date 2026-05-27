@@ -1,4 +1,4 @@
-"""Phase 2c help-surface tests for public vs dev-only CLI verbs."""
+"""Help-surface tests for public vs dev-only CLI verbs."""
 from __future__ import annotations
 
 import os

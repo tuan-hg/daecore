@@ -130,7 +130,7 @@ def assign_names(
                 collisions_resolved[sources[idx].path] = new_name
 
     # Pass 3 — final uniqueness sanity check. Any residual collision is
-    # a bug; raise so we don't ship a broken daecore.toml.
+    # a bug; raise so the generated daecore.toml is not broken.
     if len(set(final_names)) != len(final_names):
         seen: dict[str, int] = {}
         for i, n in enumerate(final_names):

@@ -65,7 +65,7 @@ from daecore import storage  # noqa: E402
 from daecore.retrieval.searcher import SemanticSearcher  # noqa: E402
 
 # Defensive: if some other module captured a stale `storage.sqlite_vec`
-# earlier, force-rebind to the real one we just imported.
+# earlier, force-rebind to the real one just imported.
 storage.sqlite_vec = sqlite_vec
 
 
@@ -157,7 +157,7 @@ class SqliteVecIntegrationTests(unittest.TestCase):
             query_emb = _unit_vec(3)
             results = searcher.search(
                 query_emb,
-                threshold=-1.0,  # accept all; we're checking ordering, not filtering
+                threshold=-1.0,  # accept all; this checks ordering, not filtering
                 max_results=5,
             )
             self.assertEqual(len(results), 5)
@@ -183,7 +183,7 @@ class SqliteVecIntegrationTests(unittest.TestCase):
         Without the widening fix, a small top_n followed by post-filter
         could miss in-source candidates that cross-source dominators
         displaced. Here all chunks share `source='test_source'`, so the
-        filter accepts everything — we just confirm the path runs and
+        filter accepts everything — this only confirms the path runs and
         returns a complete result set.
         """
         self._build_corpus()
@@ -209,7 +209,7 @@ class SqliteVecIntegrationTests(unittest.TestCase):
             searcher.close()
 
     def test_serialize_format_matches_sqlite_vec(self):
-        """Sanity: `sqlite_vec.serialize_float32` matches our struct.pack."""
+        """Sanity: `sqlite_vec.serialize_float32` matches local struct.pack."""
         ours = _serialize_f32([0.1, 0.2, 0.3])
         theirs = sqlite_vec.serialize_float32([0.1, 0.2, 0.3])
         self.assertEqual(ours, theirs)

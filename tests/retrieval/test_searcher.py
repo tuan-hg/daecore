@@ -145,8 +145,8 @@ class RerankerEarlyExitTests(unittest.TestCase):
     independently.
     """
     def test_threshold_below_typical_dense_floor(self):
-        """If we ever raise the early-exit threshold above the dense
-        threshold callers commonly pass (0.30), we'd start dropping
+        """If the early-exit threshold ever rises above the dense
+        threshold callers commonly pass (0.30), it would start dropping
         candidates the user explicitly wanted to see."""
         self.assertLessEqual(searcher._RERANKER_EARLY_EXIT_THRESHOLD, 0.30)
         self.assertGreater(searcher._RERANKER_EARLY_EXIT_THRESHOLD, 0.0)

@@ -7,7 +7,7 @@ date: 2026-02-10
 
 ## Context
 
-Single-primary Redis hits CPU saturation around 80K ops/sec; we're
+Single-primary Redis hits CPU saturation around 80K ops/sec; the system is
 approaching that ceiling.
 
 ## Decision

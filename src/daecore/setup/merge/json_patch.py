@@ -3,7 +3,7 @@
 Target: `.claude/settings.json` (and any future JSON-shaped host config
 that adopts the sentinel-key convention).
 
-Ownership model (§5.2 of the design pin): each Daecore-owned object
+Ownership model: each Daecore-owned object
 carries a `_daecore_owned` sentinel string. The engine upserts by that
 sentinel rather than by array index — adjacent user-authored entries
 are never reordered or dropped.
@@ -272,7 +272,7 @@ class JsonPatchEngine:
             parent[leaf] = value
         elif op == 'remove-by-key':
             # Only drop the leaf when it carries the expected sentinel.
-            # A leaf without our sentinel is a peer entry (user-authored
+            # A leaf without the Daecore sentinel is a peer entry (user-authored
             # or third-party) that uninstall must NOT touch.
             if (
                 isinstance(existing_value, dict)

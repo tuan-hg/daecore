@@ -206,7 +206,7 @@ class TomlBlockEngine:
         # Excise in reverse line order so earlier indices stay stable.
         for block in sorted(to_remove, key=lambda b: b.start_line, reverse=True):
             end = block.end_line
-            # Eat trailing blank line so we don't leave double blanks.
+            # Eat trailing blank line to avoid double blanks.
             if end < len(lines) and lines[end].strip() == '':
                 end += 1
             del lines[block.start_line:end]

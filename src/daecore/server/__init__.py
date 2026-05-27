@@ -516,7 +516,7 @@ def resource_eval_candidates() -> str:
 # against the `mcp` instance just created above.
 #
 # On importlib.reload (test isolation): the tools sub-modules are already cached
-# in sys.modules, so `from daecore.server import tools` is a no-op. We force-
+# in sys.modules, so `from daecore.server import tools` is a no-op. Force-
 # reload them explicitly so their decorators fire against the new `mcp` instance.
 # Order mirrors tools/__init__.py import order.
 # ---------------------------------------------------------------------------

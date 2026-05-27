@@ -7,7 +7,7 @@ date: 2026-02-25
 
 ## Context
 
-We need delayed + scheduled job execution outside the request path.
+Delayed + scheduled job execution is required outside the request path.
 
 ## Decision
 

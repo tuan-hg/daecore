@@ -75,7 +75,7 @@ class SchemaVersionTests(unittest.TestCase):
     def test_underscore_alias_still_callable(self):
         # Back-compat alias kept around so any external callers using
         # the leading-underscore form still work; can be removed once
-        # we're confident nothing imports it.
+        # confidence check: nothing imports it.
         self.assertIs(storage._infer_embed_dim, storage.infer_embed_dim)
 
 
@@ -116,7 +116,7 @@ class VerifySchemaTests(unittest.TestCase):
         ''')
         if with_fts:
             # FTS5 ships with stock SQLite on the supported Python builds
-            # we ship — no extension needed.
+            # shipped default — no extension needed.
             self.conn.executescript(
                 'CREATE VIRTUAL TABLE chunks_fts USING fts5(content, section_path);'
             )
@@ -402,7 +402,7 @@ class InsertChunkFullRebuildFlagTests(unittest.TestCase):
         """Return a BLOB-compatible embedding.
 
         The stub's serialize_float32 returns its input unchanged, so sqlite3
-        binding fails if we pass a list (type 'list' is not supported as BLOB).
+        binding fails if a list is passed (type 'list' is not supported as BLOB).
         Passing bytes directly works: it binds as BLOB and bypasses the stub.
         """
         import struct

@@ -1,5 +1,5 @@
 <!-- Daecore starter: decisions and rationale. `parser = "auto"` detects the heading structure. -->
-<!-- Capture the architectural / process choices your team makes plus the reasoning, so recall can answer "why did we ...?" questions later. -->
+<!-- Capture architectural / process choices plus the reasoning, so recall can answer "why was this chosen?" questions later. -->
 
 # Decisions log
 

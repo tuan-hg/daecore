@@ -1,6 +1,6 @@
 # Optional AI workflow patterns for sharper retrieval
 
-> **Validated on a private engineering corpus**
+> **Validated on a software-engineering corpus**
 > (~2,500 chunks, 209 held-out queries; **recall@10 = 0.94** on the
 > hybrid_rerank evaluation pipeline). The source-layout patterns
 > described here are similar to the ones that corpus uses.

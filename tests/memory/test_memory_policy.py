@@ -21,7 +21,7 @@ class Phase1AttributionTests(unittest.TestCase):
     """ADR `2026-05-08-daecore-memory-write-policy.md` Decisions 5 + 7 — producer
     attribution trust state and the `kind` → `type` rename.
 
-    Phase 1 ships the *shape* (fields, parameter, default behaviour); the
+    The initial policy ships the *shape* (fields, parameter, default behaviour); the
     cross-IDE telemetry hookup at the MCP edge is exercised in tests under
     `test_server.py` (the `_extract_agent_attribution` helper).
     """
@@ -156,7 +156,7 @@ class Phase15PromotionGateTests(unittest.TestCase):
     """ADR `2026-05-08-daecore-memory-write-policy.md` Decision 3 (2026-05-09
     amendment). The `candidate → active` gate counts distinct queries per
     record after `normalize_query` (lowercase + whitespace-collapse).
-    Phase 1.5 ships the gate logic in `MemoryStore.activate()` itself; the
+    Lifecycle gating lives in `MemoryStore.activate()` itself; the
     recall-side wiring (MCP `recall_X` tools calling `activate(query=...)`
     after surfacing a record) lands in a later phase.
     """
@@ -337,7 +337,7 @@ class Phase15PromotionGateTests(unittest.TestCase):
 
 class Phase25MultiTypeAndAutoTierTests(unittest.TestCase):
     """ADR `2026-05-08-daecore-memory-write-policy.md` Decision 2 amendment
-    + Phase 2.5. `MemoryRecord.type` rename to `types: list[str]` (multi-
+    + Multi-type schema migration. `MemoryRecord.type` rename to `types: list[str]` (multi-
     value); type → tier auto-routing via `schema.tier_for_types`.
     """
 
@@ -455,7 +455,7 @@ class Phase25MultiTypeAndAutoTierTests(unittest.TestCase):
 
 
 class Phase2StoreRelocationTests(unittest.TestCase):
-    """ADR `2026-05-08-daecore-memory-write-policy.md` Decision 6 / Phase 2.
+    """ADR `2026-05-08-daecore-memory-write-policy.md` Decision 6.
     Memory store moves to a portable user-home location; per-repo paths
     survive only as a back-compat fallback. Migration helper merges any
     existing per-repo store into the home store on first server start.
@@ -501,7 +501,7 @@ class Phase2StoreRelocationTests(unittest.TestCase):
 
 
 class Phase2RecallScopeFilterTests(unittest.TestCase):
-    """ADR Decision 6 / Phase 2. `recall_memory` accepts a `scope=` filter
+    """ADR Decision 6. `recall_memory` accepts a `scope=` filter
     so agents working in mixed-trust contexts can keep recall contained
     to a single repo's memories.
     """
@@ -566,7 +566,7 @@ class Phase2RecallScopeFilterTests(unittest.TestCase):
 
 
 class Phase2MigrationHelperTests(unittest.TestCase):
-    """ADR Decision 6 / Phase 2. One-shot per-repo → user-home memory
+    """ADR Decision 6. One-shot per-repo → user-home memory
     migration with collision-set scope semantics.
     """
 
@@ -662,7 +662,7 @@ class Phase2MigrationHelperTests(unittest.TestCase):
 
     def test_migration_rekeys_record_id_on_scope_stamp(self):
         # `record_id = memory_id(content, tier, scope)`. Legacy per-repo
-        # records written before Phase 1.5 have `scope=None`; their id
+        # older records can have `scope=None`; their id
         # was hashed with scope=None. Migration stamps `scope=source_scope`
         # which CHANGES the conceptual id. Without rekey, a subsequent
         # home-store write with `(content, tier, source_scope)` would

@@ -46,7 +46,7 @@ class MdcEngine:
         text = normalise_newlines(path.read_text(encoding='utf-8'))
         frontmatter = _extract_frontmatter(text)
         if not frontmatter or OWNED_FIELD not in frontmatter:
-            # File exists but isn't ours — refuse to take over.
+            # File exists but is not owned by Daecore — refuse to take over.
             return DetectionResult(
                 present=True,
                 notes=(

@@ -36,8 +36,8 @@ class RefreshArchiveGuardTests(unittest.TestCase):
     def test_opt_in_lets_it_through(self):
         """When the user opts in, the function tries to actually run.
 
-        We don't drive a full rebuild here (no real index in tmp), but
-        we DO assert it gets past the guard — the failure mode after
+        This does not drive a full rebuild here (no real index in tmp), but
+        it DOES assert the call gets past the guard — the failure mode after
         crossing the gate is a regular config/index error, not the
         guard string.
         """
@@ -46,7 +46,7 @@ class RefreshArchiveGuardTests(unittest.TestCase):
         try:
             result = server.refresh_archive()
         except Exception as e:
-            # Any error EXCEPT the guard string is fine — proves we
+            # Any error EXCEPT the guard string is fine — proves the call
             # got past the gate and into the rebuild path.
             self.assertNotIn('DAECORE_MCP_ALLOW_REFRESH', str(e))
             return
@@ -78,7 +78,7 @@ class BackgroundRebuildEmptySwapGuardTests(unittest.TestCase):
             patch('os.replace') as mock_replace,
         ):
             # The Path.with_suffix produces a sibling .rebuild file.
-            # We need it to "exist" briefly so the cleanup path tries
+            # It needs to "exist" briefly so the cleanup path tries
             # to unlink it after the guard refuses the swap.
             with patch.object(Path, 'exists', return_value=False):
                 server._background_rebuild_and_swap()
@@ -104,7 +104,7 @@ class BackgroundRebuildEmptySwapGuardTests(unittest.TestCase):
                 patch('os.replace') as mock_replace,
                 patch.object(Path, 'exists', return_value=False),
             ):
-                # Doesn't matter if the swap actually completes — we just
+                # Doesn't matter if the swap actually completes — this only
                 # want to confirm the guard does NOT short-circuit before
                 # `os.replace` would be called.
                 try:

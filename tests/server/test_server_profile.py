@@ -260,7 +260,7 @@ class RerankerEagerLoadGateTests(unittest.TestCase):
     # _warmup's full dependency graph here — earlier tests in this file
     # patch `server._get_config` via `try/finally` blocks against a
     # specific module instance, and even with `_load_server_with_config`
-    # re-importing `daecore.server` on each call, we hit residual state when
+    # re-importing `daecore.server` on each call, residual state appears when
     # the integration-style stubs run after those patches. The wiring is a
     # one-line guard (`if not rerank_eager: return`) directly readable in
     # `server._warmup`'s `_track_rerank` closure; the helper-level tests

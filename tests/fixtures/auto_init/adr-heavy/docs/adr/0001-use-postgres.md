@@ -8,7 +8,7 @@ status: accepted
 
 ## Context
 
-We need a relational store with strong consistency guarantees, JSONB for
+A relational store is required for strong consistency guarantees, JSONB for
 semi-structured payloads, and mature replication.
 
 ## Decision

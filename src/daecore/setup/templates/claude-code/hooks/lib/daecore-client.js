@@ -124,7 +124,7 @@ async function callTool({
 /**
  * Extract the inner JSON bundle from prepare_agent_context's tools/call
  * result. The server's _wrap_with_banner prepends a one-line banner to
- * the JSON body, so we strip everything before the first '{'.
+ * the JSON body, so strip everything before the first '{'.
  */
 function parseContextBundle(toolResult) {
   if (!toolResult || !Array.isArray(toolResult.content)) return null;

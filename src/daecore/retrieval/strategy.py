@@ -42,7 +42,7 @@ CPU count). Each worker handles a chunk shard; rendezvous in a single
 SQLite writer.
 
 **Why deferred**: the cache+batched approach already keeps cold rebuilds
-under 4hrs for any corpus we'd plausibly hold locally. Parallel adds
+under 4hrs for any corpus Daecore should plausibly hold locally. Parallel adds
 complexity (worker IPC, batch coordination, partial-failure semantics)
 that earns its keep only when wall-clock is genuinely painful.
 
