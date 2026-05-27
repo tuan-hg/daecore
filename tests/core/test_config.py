@@ -245,6 +245,14 @@ class LoadConfigTests(unittest.TestCase):
         self.assertEqual(cfg.mcp.tool_timeout_sec, 12.5)
         self.assertIs(cfg.security.encrypt_at_rest, True)
 
+    def test_security_encrypt_at_rest_defaults_on_for_loaded_config(self):
+        f = self._write(
+            'schema_version = 1\n'
+            '[[sources]]\nname = "x"\npath = "x"\n'
+        )
+        cfg = config.load_config(f)
+        self.assertIs(cfg.security.encrypt_at_rest, True)
+
     def test_mcp_rate_limit_per_min_must_be_positive(self):
         f = self._write(
             'schema_version = 1\n'

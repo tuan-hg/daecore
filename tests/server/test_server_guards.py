@@ -54,10 +54,10 @@ class RefreshArchiveGuardTests(unittest.TestCase):
 
 
 class BackgroundRebuildEmptySwapGuardTests(unittest.TestCase):
-    """Codex finding: `_background_rebuild_and_swap` must NOT swap a
-    zero-chunk temp DB over a populated existing index. Without the
-    guard, a typo'd `[[sources]]` path or a missing-on-boot synced
-    corpus dir during startup would silently wipe the working index.
+    """`_background_rebuild_and_swap` must not swap an empty temp DB.
+
+    Without the guard, a typo'd `[[sources]]` path or a missing-on-boot
+    synced corpus dir during startup would silently wipe the working index.
     """
 
     def test_zero_chunks_against_populated_skips_swap(self):

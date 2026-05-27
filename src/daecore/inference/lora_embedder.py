@@ -14,7 +14,7 @@ prefix — `bge-base-en-v1.5` is prefix-free per its v1.5 release notes.
 Tokenization uses the lightweight Rust `tokenizers` library directly,
 NOT `transformers.AutoTokenizer`. The latter pulls 4454 files / 102 MB
 through the venv on import and was measured at 21+ minutes cold-start
-on the OneDrive-synced production venv (vs. ~70 ms for `tokenizers`).
+on a synced-folder Windows venv (vs. ~70 ms for `tokenizers`).
 Bit-identical input_ids / attention_mask / token_type_ids on n=86 corpus
 chunks across both BERT-style ([PAD] id=0) and RoBERTa-style (<pad>
 id=1) bundles, by reading the pad config from `tokenizer.json` itself.
@@ -79,7 +79,7 @@ def _resolve_default_onnx_dir() -> Path:
     1. `DAECORE_LORA_ONNX_DIR` env var (operator override, CI overrides).
     2. `~/.daecore/models/bge-base-lora/` — canonical runtime location
        for pipx-installed daecore (matches the runtime data dir at
-       `~/.daecore/` per canon § 2).
+       `~/.daecore/`).
     3. `<repo_root>/models/bge-base-lora/` — source-tree convention.
 
     Returning the path even when it doesn't exist preserves the prior

@@ -168,6 +168,16 @@ def _make_recall_tool(source, all_sources):
             _s._cache_put(cache_key, body, hits, results)
             cache_hit = False
         elapsed_ms = (time.perf_counter() - t0) * 1000
+        summary = _s._format_retrieval_summary(
+            sources_searched=1,
+            found=hits,
+            retrieved=hits,
+        )
+        metrics = _s._format_retrieval_metrics(
+            sources_searched=1,
+            found=hits,
+            retrieved=hits,
+        )
         _s._profile_recall('total', elapsed_ms)
         query_log.append_recall(
             tool=tool_name,
@@ -202,7 +212,14 @@ def _make_recall_tool(source, all_sources):
             )
         except Exception:  # noqa: BLE001 — audit must never break recall
             pass
-        return _s._wrap_with_banner(tool_name, body, hits, elapsed_ms)
+        return _s._wrap_with_banner(
+            tool_name,
+            body,
+            hits,
+            elapsed_ms,
+            metrics=metrics,
+            summary=summary,
+        )
 
     _tool.__name__ = f'recall_{source.name}'
     purpose_block = (

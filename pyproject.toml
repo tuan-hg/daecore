@@ -64,6 +64,12 @@ dependencies = [
     # machine-derived weak tier and `DAECORE_ENCRYPT_AT_REST=1` refuses
     # to start unless `_ALLOW_WEAK=1` is also set.
     "keyring>=24.0",
+    # SQLCipher driver for encrypted canonical storage. Promoted from
+    # the `[sqlcipher]` extra to a base dependency: the migrate verb,
+    # backup, and portable export/import paths all import it
+    # unconditionally, and a default install needs encrypted-storage
+    # support reachable without an extras dance.
+    "sqlcipher3>=0.6.2",
 ]
 # `onnxruntime` is intentionally NOT a base dependency. fastembed pulls
 # the CPU runtime transitively, and listing it here would conflict with
@@ -125,11 +131,6 @@ training = [
 # Eval-harness deps (run_eval.py + bootstrap CIs in stats_utils.py).
 eval = [
     "scipy>=1.11",
-]
-# SQLCipher driver for encrypted storage work. Kept as an extra until
-# encrypted storage is implemented and enabled by default.
-sqlcipher = [
-    "sqlcipher3>=0.6.2",
 ]
 # File-watcher dep for `[live_reindex]`. Watchdog uses native FS events
 # (inotify / ReadDirectoryChangesW / FSEvents) so idle CPU is ~0; idle
@@ -260,6 +261,7 @@ python_files = ["test_*.py"]
 python_classes = ["*Tests", "Test*"]
 markers = [
     "smoke: operational smoke gate (real CLI + lock + import); run with pytest -m smoke",
+    "perf: timing-sensitive performance baseline tests; run single-threaded with -p no:xdist",
 ]
 # Suppress DeprecationWarning noise from third-party deps (sentence-
 # transformers, optimum, transformers); those warnings are upstream-owned.

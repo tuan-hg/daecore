@@ -8,8 +8,8 @@ expansion_metadata shape, env opt-out — from the heavy retrieval stack.
 The retrieval stack itself is already covered by
 `tests/indexing/test_integration_sqlite_vec.py`.
 
-DEC-14.4: ladder = 3 → 5 → 8 → 13 → 21 → 34 → 55, default ON, opt-out
-via DAECORE_ADAPTIVE_TOPK=off.
+The adaptive ladder is 3 → 5 → 8 → 13 → 21 → 34 → 55, enabled by default
+and disabled with DAECORE_ADAPTIVE_TOPK=off.
 """
 from __future__ import annotations
 
@@ -252,7 +252,7 @@ def test_one_shot_cap_no_recursion(monkeypatch):
     """Even if the expanded results would re-trigger, expansion runs once.
 
     The stub returns the same weak-confidence payload on the recursive
-    call. The cap MUST hold — only one recursive `hybrid_search` call
+    call. The cap must hold — only one recursive `hybrid_search` call
     fires, and the recursive call is invoked with
     `_already_expanded=True`.
     """

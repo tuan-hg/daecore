@@ -14,8 +14,9 @@ Backend selection precedence:
   2. OS keychain (Mac Keychain / Win Credential Manager / Linux
      libsecret).  Used when TPM is unavailable.  The keychain entry is
      scoped to the current user; daemon refuses to start under a
-     different user even when running as the same uid (per canon § 1
-     Principle 7b).
+     different user even when running as the same uid (user-binding
+     principle — the user that holds the key must be the user that
+     uses it).
 
   3. Machine-derived fallback.  HMAC(hostname + username, daemon-static
      pepper) — weak by design because the key can be recovered from disk
@@ -23,17 +24,17 @@ Backend selection precedence:
      chain stays consistent.  Suitable for development and experiments
      only.
 
-Operators do not provide or hold a direct key.  Per canon § 1 Principle 7b
-"user holding key = user can tamper", so no ``--password`` flag is exposed,
-no passphrase prompt is used, and the keystore returns bytes through a sealed
-handle the daemon discards on shutdown.
+Operators do not provide or hold a direct key. "User holding key = user
+can tamper", so no ``--password`` flag is exposed, no passphrase prompt
+is used, and the keystore returns bytes through a sealed handle the
+daemon discards on shutdown.
 
-Encryption-at-rest itself is off by default. The SQLCipher driver stack is
-compatible locally with sqlite-vec and WAL mode; storage-side integration
-still has to explicitly opt in and fail closed when enabled.
-``encryption_enabled()`` reads
-``DAECORE_ENCRYPT_AT_REST`` and the ``[security].encrypt_at_rest``
-config flag; the default for both is ``False``.
+Loaded configs default ``[security].encrypt_at_rest`` to ``True`` for fresh
+homes. Existing plaintext homes are fail-closed by ``MemoryStore`` until
+``daecore migrate-to-encrypted --no-dry-run`` moves their JSONL files into
+SQLCipher. ``encryption_enabled()`` still returns ``False`` when called
+without a config or environment override so low-level tests and legacy
+helpers do not accidentally punch through to the operator's live home.
 """
 from __future__ import annotations
 
@@ -79,8 +80,8 @@ class KeystoreVerdict:
     """Result of a single keystore resolution attempt.
 
     ``key`` is None when ``backend == UNAVAILABLE``; the daemon must
-    refuse to start in encrypt-at-rest mode with that verdict (per
-    canon § 6 fail-closed rule).
+    refuse to start in encrypt-at-rest mode with that verdict
+    (fail-closed rule).
     """
 
     backend: KeystoreBackend
@@ -94,12 +95,11 @@ def encryption_enabled(*, config: Any | None = None) -> bool:
     Precedence:
       1. ``DAECORE_ENCRYPT_AT_REST`` env (``'1'``/``'true'``/``'yes'``/``'on'`` enables).
       2. ``[security].encrypt_at_rest`` from the loaded config.
-      3. Default ``False`` — encrypted storage stays opt-in until the
-         storage-side integration ships.
+      3. Default ``False`` for bare helper calls with no loaded config.
 
-    The bool flip is what triggers the deferred storage-side
-    integration; until either source returns ``True`` the daemon
-    behaves identically to the pre-encryption build.
+    ``load_config()`` supplies ``security.encrypt_at_rest=True`` when the
+    TOML omits the field; this helper intentionally keeps the no-config
+    default false for compatibility and test isolation.
     """
     # Env presence wins over config so a security override is reachable
     # without editing daecore.toml. envconf's registry default is the

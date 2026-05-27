@@ -668,7 +668,7 @@ def _print_banner(opts: InstallOptions) -> None:
     )
     if opts.skip:
         print(f'  skipping: {", ".join(sorted(opts.skip))}')
-    # Layer 4 injection scanner disclosure — canon § 4 mandate.
+    # Layer 4 injection scanner disclosure.
     # Static disclosure (scanner always ships); the flagged-records warning
     # is suppressed once the workspace has zero flagged records.
     print()

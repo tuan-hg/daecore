@@ -200,6 +200,129 @@ def _resolve_idle_timeout(argparse_default: int) -> int:
     return argparse_default
 
 
+def bootstrap_master_key(config) -> bytes | None:
+    """Resolve the operator master key at daemon startup.
+
+    Returns the raw 32-byte master key on success, or ``None`` when
+    encryption-at-rest is disabled (the default until the operator opts
+    in). Raises :class:`KeystoreUnavailableError` when encryption is
+    enabled but no keystore backend can deliver a key — daemon must
+    refuse to start in that branch.
+
+    The returned bytes live in the daemon's process RSS only; they are
+    NEVER written to disk by this function (the keychain entry is the
+    only durable copy). Per-project keys derive lazily on first access
+    via :func:`derive_project_key`.
+
+    Separating this helper out of ``cmd_serve`` makes the test surface
+    legible — test_serve_master_key_bootstrap.py exercises this directly
+    rather than spinning up the whole daemon.
+    """
+    # Import the module (not the symbols) so monkeypatching
+    # ``sqlcipher_keystore.resolve_key`` in tests intercepts the call —
+    # ``from X import resolve_key`` would rebind the local name and
+    # bypass the patch.
+    from daecore.security import sqlcipher_keystore as _keystore
+
+    required = _keystore.encryption_enabled(config=config)
+    if not required:
+        # Encryption-at-rest opt-out path: daemon starts with no master
+        # key. JSONL backend remains the default; no SqlcipherBackend
+        # is constructed.
+        return None
+    verdict = _keystore.resolve_key(
+        config=config, encryption_required=required,
+    )
+    # resolve_key raises KeystoreUnavailableError on the machine-derived
+    # tier when encryption is required and the operator has not enabled
+    # the explicit weak override; let it propagate so cmd_serve fails
+    # fast with the operator-visible message.
+    if verdict.key is None:
+        from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
+        raise KeystoreUnavailableError(
+            'daemon refuses to start: keystore returned no key. '
+            f'verdict.backend={verdict.backend.value}; '
+            f'warning={verdict.warning!r}'
+        )
+    return verdict.key
+
+
+def derive_project_key(master_key: bytes, project_id: str) -> bytes:
+    """Derive a per-project SQLCipher key from the master via HKDF.
+
+    Salt is the project id (ASCII bytes); info string pins the protocol
+    version. Deterministic: same (master, project_id) pair always
+    yields the same 32-byte project key, so the daemon can re-derive
+    on restart without persisting any intermediary.
+    """
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+    if not isinstance(master_key, bytes | bytearray):
+        raise TypeError('master_key must be bytes-like')
+    if len(master_key) != 32:
+        raise ValueError(
+            f'master_key must be 32 bytes; got {len(master_key)}'
+        )
+    if not project_id:
+        raise ValueError('project_id must be a non-empty string')
+    hkdf = HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=project_id.encode('utf-8'),
+        info=b'daecore-ecs-project-key-v1',
+    )
+    return hkdf.derive(bytes(master_key))
+
+
+class _ProjectKeyCache:
+    """Thread-safe lazy cache of derived project keys for daemon lifetime.
+
+    Cache is in-process only; the keys never persist to disk. Held in
+    a module-level singleton so the daemon hot path (recall, remember)
+    can derive once per process-life per project.
+    """
+
+    def __init__(self) -> None:
+        self._master_key: bytes | None = None
+        self._cache: dict[str, bytes] = {}
+        self._lock = __import__('threading').RLock()
+
+    def set_master(self, master_key: bytes | None) -> None:
+        with self._lock:
+            self._master_key = master_key
+            # Master rotation MUST invalidate per-project derivations.
+            self._cache.clear()
+
+    def get_project_key(self, project_id: str) -> bytes:
+        with self._lock:
+            if self._master_key is None:
+                raise RuntimeError(
+                    'project key requested before master key bootstrap; '
+                    'call bootstrap_master_key(config) first.'
+                )
+            cached = self._cache.get(project_id)
+            if cached is not None:
+                return cached
+            derived = derive_project_key(self._master_key, project_id)
+            self._cache[project_id] = derived
+            return derived
+
+    def has_master(self) -> bool:
+        with self._lock:
+            return self._master_key is not None
+
+    def clear(self) -> None:
+        with self._lock:
+            self._master_key = None
+            self._cache.clear()
+
+
+# Module-level singleton — accessed by the daemon hot path; tests rely
+# on the explicit clear() handle.
+_PROJECT_KEY_CACHE = _ProjectKeyCache()
+
+
 def _preflight_embed_warmup() -> None:
     """Fire a synthetic embed call to amortize ONNX InferenceSession init.
 
@@ -264,6 +387,29 @@ def cmd_serve(args):
     _lock_path = _daecore_home_fn() / 'daemon.lock'
     try:
         with acquire_exclusive(_lock_path):
+            # Master key bootstrap — runs before the bind probe so a
+            # keystore-unreachable failure short-circuits the daemon
+            # start with the operator-visible
+            # F-encstore-keychain-unreachable-at-startup error before
+            # any pidfile or socket allocation.
+            try:
+                _bootstrap_cfg = _load_config(args)
+            except Exception:
+                _bootstrap_cfg = None
+            from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
+            try:
+                _master_key = bootstrap_master_key(_bootstrap_cfg)
+            except KeystoreUnavailableError as exc:
+                print(
+                    f"ERROR: daecore daemon refuses to start — {exc}",
+                    file=sys.stderr,
+                )
+                raise SystemExit(2) from None
+            # In-process cache; per-project keys derive lazily on first
+            # access. None master means encryption-at-rest is OFF; the
+            # daemon stays on the JSONL backend.
+            _PROJECT_KEY_CACHE.set_master(_master_key)
+
             if host not in ('127.0.0.1', 'localhost', '::1'):
                 if not getattr(args, 'allow_remote', False):
                     print(
@@ -709,8 +855,8 @@ def cmd_doctor(args):
         return 1 if fails else 0
 
     print("daecore doctor")
-    for name, status, msg in checks:
-        print(f"  [{status:4s}] {name:14s} {msg}")
+    for finding in checks:
+        print(f"  [{finding.status:4s}] {finding.name:14s} {finding.message}")
     print()
     if fails:
         print(f"summary: {fails} FAIL, {warns} WARN — fix FAIL items before continuing")

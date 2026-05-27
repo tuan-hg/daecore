@@ -29,19 +29,95 @@ def _render_daecore_token() -> str:
     return _BANNER_STYLES.get(style, _BANNER_STYLES['badge'])
 
 
-def _format_banner(tool: str, hits: int | None, ms: float | None) -> str:
+def _count_text(hits: int, count_label: str | tuple[str, str]) -> str:
+    if isinstance(count_label, tuple):
+        singular, plural = count_label
+    else:
+        singular = count_label
+        plural = f"{count_label}s"
+    label = singular if hits == 1 else plural
+    return f"{hits} {label}"
+
+
+def _format_retrieval_metrics(
+    *,
+    sources_searched: int | None = None,
+    found: int | None = None,
+    retrieved: int | None = None,
+    source_label: str | tuple[str, str] = ('source', 'sources'),
+    found_label: str | tuple[str, str] = ('result', 'results'),
+    retrieved_label: str | tuple[str, str] = ('result', 'results'),
+) -> list[str]:
+    metrics: list[str] = []
+    if sources_searched is not None:
+        metrics.append(_count_text(sources_searched, source_label))
+    if found is not None:
+        metrics.append(f"{_count_text(found, found_label)} found")
+    if retrieved is not None:
+        metrics.append(f"{_count_text(retrieved, retrieved_label)} retrieved")
+    return metrics
+
+
+def _format_retrieval_summary(
+    *,
+    sources_searched: int | None = None,
+    found: int | None = None,
+    retrieved: int | None = None,
+    source_label: str | tuple[str, str] = ('source', 'sources'),
+    found_label: str | tuple[str, str] = ('result', 'results'),
+    retrieved_label: str | tuple[str, str] = ('result', 'results'),
+    detail: str | None = None,
+) -> str:
+    segments: list[str] = []
+    if sources_searched is not None:
+        segments.append(f"{_count_text(sources_searched, source_label)} searched")
+    if found is not None:
+        segments.append(f"{_count_text(found, found_label)} found")
+    if retrieved is not None:
+        segment = f"{_count_text(retrieved, retrieved_label)} retrieved"
+        if detail:
+            segment += f" ({detail})"
+        segments.append(segment)
+    return f"**Retrieval:** {'; '.join(segments)}."
+
+
+def _format_banner(
+    tool: str,
+    hits: int | None,
+    ms: float | None,
+    *,
+    count_label: str | tuple[str, str] = ('hit', 'hits'),
+    metrics: list[str] | tuple[str, ...] | None = None,
+) -> str:
     parts = [_render_daecore_token(), tool]
-    if hits is not None:
-        parts.append(f"{hits} hit{'' if hits == 1 else 's'}")
+    if metrics is not None:
+        parts.extend(str(metric) for metric in metrics if metric)
+    elif hits is not None:
+        parts.append(_count_text(hits, count_label))
     if ms is not None:
         parts.append(f"{int(round(ms))}ms")
     return ' · '.join(parts)
 
 
 def _wrap_with_banner(
-    tool: str, body: str, hits: int | None, ms: float | None,
+    tool: str,
+    body: str,
+    hits: int | None,
+    ms: float | None,
+    *,
+    count_label: str | tuple[str, str] = ('hit', 'hits'),
+    metrics: list[str] | tuple[str, ...] | None = None,
+    summary: str | None = None,
 ) -> str:
     """Prepend the one-line Daecore banner unless suppressed via DAECORE_BANNER=0."""
+    if summary:
+        body = f"{summary}\n\n{body}"
     if not _banner_enabled():
         return body
-    return _format_banner(tool, hits, ms) + '\n\n' + body
+    return _format_banner(
+        tool,
+        hits,
+        ms,
+        count_label=count_label,
+        metrics=metrics,
+    ) + '\n\n' + body

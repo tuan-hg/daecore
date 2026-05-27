@@ -49,7 +49,8 @@ class LiveReindexDoctorTests(unittest.TestCase):
     def test_disabled_is_ok(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = _cfg(Path(tmp).resolve(), (), live_enabled=False)
-            name, status, msg = _doctor_check_live_reindex(cfg)
+            _finding_1 = _doctor_check_live_reindex(cfg)
+            name, status, msg = _finding_1.name, _finding_1.status, _finding_1.message
             self.assertEqual(name, 'live-reindex')
             self.assertEqual(status, 'OK')
             self.assertIn('disabled', msg)
@@ -57,7 +58,8 @@ class LiveReindexDoctorTests(unittest.TestCase):
     def test_enabled_with_watchdog_present_is_ok(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = _cfg(Path(tmp).resolve(), (), live_enabled=True)
-            name, status, msg = _doctor_check_live_reindex(cfg)
+            _finding_2 = _doctor_check_live_reindex(cfg)
+            _name, status, msg = _finding_2.name, _finding_2.status, _finding_2.message
             self.assertEqual(status, 'OK')
             self.assertIn('500ms', msg)
 
@@ -74,7 +76,8 @@ class OverlappingSourcesDoctorTests(unittest.TestCase):
                 SourceConfig(name='aa', path_glob='a/**/*.md', parser='markdown_section'),
                 SourceConfig(name='bb', path_glob='b/**/*.md', parser='markdown_section'),
             ))
-            name, status, _msg = _doctor_check_overlapping_sources(cfg)
+            _finding_3 = _doctor_check_overlapping_sources(cfg)
+            _name, status, _msg = _finding_3.name, _finding_3.status, _finding_3.message
             self.assertEqual(status, 'OK')
 
     def test_overlapping_sources_warns(self):
@@ -88,7 +91,8 @@ class OverlappingSourcesDoctorTests(unittest.TestCase):
                 SourceConfig(name='broad', path_glob='docs/**/*.md', parser='markdown_section'),
                 SourceConfig(name='narrow', path='docs/lessons.md', parser='markdown_section'),
             ))
-            name, status, msg = _doctor_check_overlapping_sources(cfg)
+            _finding_4 = _doctor_check_overlapping_sources(cfg)
+            _name, status, msg = _finding_4.name, _finding_4.status, _finding_4.message
             self.assertEqual(status, 'WARN')
             self.assertIn('broad ↔ narrow', msg)
 

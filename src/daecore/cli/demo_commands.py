@@ -1,6 +1,6 @@
 """`daecore demo` command — substantive 7-subsystem moat demonstration.
 
-Per DEC-14.5: pre-loads 30 records (3 per content_type) into a sandboxed
+Pre-loads 30 records (3 per content_type) into a sandboxed
 ``DAECORE_HOME`` and exercises 7 subsystems in order: remember, recall,
 supersede, annotate, forget, audit_dump, doctor. Prints a per-step ASCII
 table (step name | records affected | latency_ms | sample IDs) and tears

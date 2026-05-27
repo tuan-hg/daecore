@@ -52,9 +52,9 @@ if (process.env.DAECORE_BANNER === '0' || process.env.DAECORE_FIRST_BANNER === '
 
 function readAdoptionLedger() {
   // Read the last N sessions from ~/.daecore/adoption-ledger.jsonl so the
-  // banner can quote prior adoption — empirical pressure beats abstract
-  // exhortation. Returns null when the ledger doesn't exist yet (fresh
-  // install) so the banner falls back to its default framing.
+  // banner can quote prior adoption without sending telemetry to a hosted
+  // service. Returns null when the ledger doesn't exist yet (fresh install)
+  // so the banner falls back to its default framing.
   const path = require('path');
   const fs = require('fs');
   const os = require('os');

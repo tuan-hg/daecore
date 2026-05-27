@@ -1,6 +1,6 @@
 """build_index / build_index_into — ScannerUnavailableError handling.
 
-Covers the two failure modes identified in the adversarial-review finding:
+Covers scanner-unavailable failure modes:
 
 1. build_index raises ScannerUnavailableError when the scanner is missing and
    auto-parser sources are present (no silent empty-index on first build).

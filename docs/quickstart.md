@@ -118,14 +118,18 @@ now sees one `recall_<source>` tool per `[[sources]]` block in your
   the current workspace; pass explicit `scope=` to query another
   workspace's generated memory.
 - `remember(content, types, tier?, scope?, tags?, confidence?)` —
-  write reusable generated memory to `~/.daecore/memory/`. Records start
-  as lower-trust candidates and are promoted only by lifecycle signals.
+  write reusable generated memory under the Daecore home. Legacy plaintext
+  homes use `~/.daecore/memory/`; encrypted homes use per-project
+  SQLCipher `store.enc` files. Records start as lower-trust candidates
+  and are promoted only by lifecycle signals.
   A success response means the memory write was persisted; unconfirmed
   lock/disk failures are returned as explicit errors.
 - `prepare_brief(query, max_per_source=5)` — corpus-only cross-source
   sweep when you don't know which `recall_<source>` fits.
-- `prepare_context(file_path, max_results=20)` — pre-load related
-  context across all sources for a markdown file.
+- `prepare_context(file_path, max_results=25)` — pre-load related
+  context across all sources for a markdown file. It searches each
+  source up to `max_results` and reports how many total context items
+  were retrieved.
 - `prepare_agent_context(query, max_corpus=10, max_memory=10)` — one
   smart packet (10 canonical corpus + 10 memory chunks = 20 total)
   with authority precedence rendered. Its generated-memory channel
@@ -140,7 +144,10 @@ now sees one `recall_<source>` tool per `[[sources]]` block in your
 `max_corpus`) is per-call: it caps that single tool invocation, not
 the agent's per-question budget. An agent calling three `recall_*`
 tools for one question receives up to 3 × `max_results` chunks total.
-The default `max_results=20` matches the eval framework's hit@K target.
+The default recall `max_results=20` matches the eval framework's hit@K
+target. `prepare_context` is the exception: its `max_results=25`
+default is per source because the tool intentionally sweeps every
+configured source.
 
 ### Shared daemon for parallel-subagent fanout (optional)
 
@@ -219,7 +226,7 @@ See [`configuring.md`](configuring.md) for every flag and every
 
 Pick one based on where you are:
 
-### "Just installed; retrieval looks reasonable."
+### "Install succeeded; retrieval looks reasonable."
 
 You're done. Use it for a few weeks. Come back when:
 
@@ -229,7 +236,7 @@ You're done. Use it for a few weeks. Come back when:
 
 Then read [`fine-tuning-lora.md`](fine-tuning-lora.md).
 
-### "Just installed; retrieval misses obvious matches."
+### "Install succeeded; retrieval misses obvious matches."
 
 Two diagnostics first:
 

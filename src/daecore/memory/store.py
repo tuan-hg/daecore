@@ -5,7 +5,8 @@ import os
 import threading
 import time
 from contextlib import contextmanager
-from typing import Any
+from pathlib import Path
+from typing import Any, Literal
 
 # Re-exports kept here so existing ``from daecore.memory.store import X``
 # imports continue to resolve without change.
@@ -40,6 +41,7 @@ from daecore.memory.schema import (
     MemoryState,
     MemoryTier,
 )
+from daecore.memory.sqlcipher_backend import SqlcipherBackend
 
 if os.name == 'nt':
     import msvcrt
@@ -50,6 +52,7 @@ __all__ = [
     'MemoryStore',
     'MemoryStoreLockTimeout',
     'MemoryStoreWriteError',
+    'EcsRequiredButUnavailableError',
     'migrate_per_repo_memory_if_needed',
     '_constrain_content',
     '_fit_utf8',
@@ -61,7 +64,236 @@ __all__ = [
     'DEFAULT_OVERLOAD_THRESHOLD',
     'DEFAULT_OVERLOAD_WINDOW_HOURS',
     'TIER_CONTENT_BYTE_LIMITS',
+    'ECS_MARKER_FILENAME',
+    'DEFAULT_PROJECT_ID',
+    '_load_ecs_marker_and_resolve_key',
 ]
+
+
+class EcsRequiredButUnavailableError(RuntimeError):
+    """Marker present but key resolution failed — fail-closed signal.
+
+    Raised by :func:`_load_ecs_marker_and_resolve_key` when the per-home
+    ECS marker file exists (operator has migrated to encrypted storage)
+    but the keystore cannot deliver a key. The marker is an operator
+    promise that every subsequent ``MemoryStore(config)`` call site is
+    on encrypted storage; silently falling back to JsonlBackend in that
+    state would produce a split-state where new writes land in plaintext
+    ``records.jsonl`` while the encrypted ``store.enc`` still exists.
+    That violates the no-plaintext-canonical-residue invariant, so the
+    helper raises rather than returns ``None`` in this branch. The
+    marker-absent branch keeps the soft ``return None`` fallback
+    because no operator promise is in play there.
+    """
+
+
+ECS_MARKER_FILENAME = '.daecore_ecs_enabled'
+"""Per-home sentinel file written by ``daecore migrate-to-encrypted``.
+
+Mere presence is the signal — file contents are not consulted. The
+constructor below inspects this when called with default arguments
+(no explicit ``backend`` and no ``encryption_key``) and auto-routes
+to :class:`SqlcipherBackend` when the marker exists. Write-policy:
+the marker is the LAST artifact created by a successful migration,
+so its presence implies every preceding step (store.enc write,
+verify, plaintext relocation, archon.jsonl.enc) completed clean.
+"""
+
+
+DEFAULT_PROJECT_ID = 'default'
+"""Per-home default project id for the single-project layout.
+
+The canonical encrypted layout is ``<home>/projects/<id>/store.enc``.
+When no explicit ``--project`` flag was passed to migrate (the common
+single-project case), the verb uses this id and the auto-route helper
+opens the matching directory. The bare directory name is also the
+HKDF salt for :func:`derive_project_key`, so the convention is
+consistent across migrate (write), auto-route (read), export/import
+(round-trip), and doctor (integrity probe).
+"""
+
+
+def _ecs_home_for(config_or_root) -> Path | None:
+    """Resolve the per-home directory the ECS marker would live in.
+
+    Mirrors :func:`daecore.memory.forget._daecore_home` — when the
+    config carries a ``memory_root``, ``home == memory_root.parent``
+    (since the loader plants ``memory_root = home() / 'memory'``).
+    Falls back to :func:`daecore.paths.home` when no memory_root is
+    available (test fixtures constructing MemoryStore over a bare
+    repo path skip this path entirely because they pass no marker).
+
+    Returns ``None`` when no home can be resolved — auto-routing
+    refuses to fire on a config it cannot anchor.
+    """
+    memory_root = getattr(config_or_root, 'memory_root', None)
+    if memory_root is not None:
+        return Path(memory_root).parent
+    # No memory_root means the caller is one of the legacy
+    # JsonlBackend-only patterns (e.g. tests passing a bare repo_root);
+    # do not consult home() because that would punch through to the
+    # operator's live ~/.daecore. Auto-routing only activates on
+    # configs that explicitly carry a memory_root.
+    return None
+
+
+def _resolve_project_dir_for_auto_route(home: Path, config_or_root) -> Path:
+    """Pick the per-project directory the auto-route helper should open.
+
+    Canonical layout is ``<home>/projects/<id>/store.enc``. Resolution
+    order (highest priority first):
+
+    1. ``config_or_root.project_id`` — explicit caller-supplied id.
+    2. ``DAECORE_PROJECT_ID`` environment variable.
+    3. Auto-resolve: walk ``<home>/projects/`` for dirs containing
+       ``store.enc``. Exactly one found → return it. Zero found → lazy
+       target ``<home>/projects/<DEFAULT_PROJECT_ID>/``.  More than one
+       found → raise :class:`EcsRequiredButUnavailableError`; the caller
+       must supply an explicit project id via option 1 or 2.
+
+    The bare directory name is what gets fed into HKDF as the salt,
+    so the path returned here uniquely determines the project_key
+    derivation downstream — same convention migrate, export/import,
+    and doctor each use.
+    """
+    projects_root = home / 'projects'
+
+    # Explicit project id — highest priority, overrides auto-resolve
+    # regardless of how many stores exist on disk.
+    explicit_id = (getattr(config_or_root, 'project_id', None) or None) \
+        or (os.environ.get('DAECORE_PROJECT_ID') or None)
+    if explicit_id:
+        return projects_root / explicit_id
+
+    # Auto-resolve: collect all project dirs that already have a store.
+    candidates: list[Path] = []
+    if projects_root.is_dir():
+        for project_dir in sorted(projects_root.iterdir()):
+            if not project_dir.is_dir():
+                continue
+            if (project_dir / 'store.enc').is_file():
+                candidates.append(project_dir)
+
+    if len(candidates) == 1:
+        return candidates[0]
+
+    if len(candidates) > 1:
+        ids = ', '.join(p.name for p in candidates)
+        raise EcsRequiredButUnavailableError(
+            f"Multiple per-project stores found under {projects_root} "
+            f"({ids}). Auto-routing is ambiguous with more than one "
+            f"store.enc present. Pass an explicit project via "
+            f"config.project_id or the DAECORE_PROJECT_ID environment "
+            f"variable to resolve the ambiguity."
+        )
+
+    # Zero candidates — lazy target: project dir will be created on
+    # first write, matching migrate-to-encrypted default behaviour.
+    return projects_root / DEFAULT_PROJECT_ID
+
+
+def _load_ecs_marker_and_resolve_key(
+    config_or_root,
+) -> tuple[Path, bytes] | None:
+    """Return ``(project_dir, project_key)`` when ECS encryption is required.
+
+    Returns ``None`` ONLY when the soft-fallback conditions hold:
+      * the config cannot anchor a home (no ``memory_root``);
+      * neither the marker nor the loaded config requires encrypted storage.
+
+    When encryption IS required, this helper fails CLOSED rather than
+    silently routing to the plaintext backend:
+
+      * key resolver raises → :class:`EcsRequiredButUnavailableError`
+        wrapping the original exception;
+      * resolver returns a ``None`` key → :class:`EcsRequiredButUnavailableError`.
+      * a config-default encrypted home still has plaintext canonical JSONL
+        files → :class:`EcsRequiredButUnavailableError` with a migrate hint.
+
+    Falling through to JsonlBackend on a marker-present home would
+    create a split-state where new writes land in plaintext
+    ``records.jsonl`` while the encrypted ``store.enc`` still exists.
+    That violates the no-plaintext-canonical-residue invariant. The
+    operator promise the marker encodes is that every subsequent
+    ``MemoryStore(config)`` is on encrypted storage — when we cannot
+    honor that promise, we must raise, not paper over it.
+
+    Project-key derivation uses the BARE PROJECT DIRECTORY NAME as the
+    HKDF salt (``project_key = HKDF(master, salt, info)``). The
+    convention matches what migrate-to-encrypted writes, what
+    export/import use for round-trip, and what doctor uses for its
+    page-integrity probe. The bare name survives home directory
+    relocation without rekeying every project store.
+    """
+    home = _ecs_home_for(config_or_root)
+    if home is None:
+        return None
+    marker = home / ECS_MARKER_FILENAME
+    marker_present = marker.exists()
+    # Late-bound imports — sqlcipher_keystore + daemon_commands both
+    # pull in security/keychain stacks that are heavy at import time.
+    # Deferring until ECS can actually fire keeps the bare-JSONL hot path cheap.
+    from daecore.security import sqlcipher_keystore as _keystore
+
+    encryption_required = marker_present or _keystore.encryption_enabled(
+        config=config_or_root,
+    )
+    if not encryption_required:
+        return None
+
+    if not marker_present and _plaintext_canonical_residue_exists(home):
+        raise EcsRequiredButUnavailableError(
+            f"Encrypted memory is enabled for {home}, but plaintext "
+            f"canonical JSONL files already exist under {home / 'memory'}. "
+            f"Run `daecore migrate-to-encrypted --no-dry-run` to preserve "
+            f"and migrate the existing store; refusing to append more "
+            f"plaintext residue."
+        )
+
+    # Marker present or config-default encryption enabled — every failure
+    # path is fail-closed from here on.
+    from daecore.cli.daemon_commands import derive_project_key
+    try:
+        verdict = _keystore.resolve_key(
+            config=config_or_root, encryption_required=True,
+        )
+    except Exception as exc:
+        reason = f"ECS marker present at {marker}" if marker_present else (
+            f"encrypted memory enabled for {home}"
+        )
+        raise EcsRequiredButUnavailableError(
+            f"{reason} but keystore raised "
+            f"{type(exc).__name__}: {exc}. Refusing fallback to "
+            f"plaintext JsonlBackend (would create split-state)."
+        ) from exc
+    if verdict.key is None:
+        reason = f"ECS marker present at {marker}" if marker_present else (
+            f"encrypted memory enabled for {home}"
+        )
+        raise EcsRequiredButUnavailableError(
+            f"{reason} but keystore returned no "
+            f"key (backend={verdict.backend.value}, "
+            f"warning={verdict.warning!r}). Refusing fallback to "
+            f"plaintext JsonlBackend (would create split-state)."
+        )
+    project_dir = _resolve_project_dir_for_auto_route(home, config_or_root)
+    project_key = derive_project_key(verdict.key, project_dir.name)
+    return project_dir, project_key
+
+
+def _plaintext_canonical_residue_exists(home: Path) -> bool:
+    """Return True when legacy JSONL canonical memory files already exist."""
+    memory_dir = home / 'memory'
+    return any(
+        (memory_dir / name).exists()
+        for name in (
+            'records.jsonl',
+            'events.jsonl',
+            'edges.jsonl',
+            'bindings.jsonl',
+            'conversations.jsonl',
+        )
+    )
 
 
 class MemoryStore:
@@ -76,8 +308,88 @@ class MemoryStore:
     initiated by the engine or migration helpers.
     """
 
-    def __init__(self, config_or_root):
-        self._backend = JsonlBackend(config_or_root)
+    def __init__(
+        self,
+        config_or_root,
+        *,
+        backend: Literal['jsonl', 'sqlcipher'] = 'jsonl',
+        encryption_key: bytes | None = None,
+    ):
+        """Construct a MemoryStore over the requested backend.
+
+        Default dispatch: when the caller passes neither ``backend`` nor
+        ``encryption_key`` (the bare ``MemoryStore(config)`` pattern used
+        by 25+ existing call sites), the constructor consults the
+        per-home ECS marker file
+        ``<home>/.daecore_ecs_enabled``. Marker present → resolve the
+        master key via :func:`security.sqlcipher_keystore.resolve_key`,
+        derive a project key via HKDF, route to ``SqlcipherBackend``.
+        Marker absent → fall through to ``JsonlBackend`` exactly as the
+        2226 pre-ECS baseline did. The marker is written by
+        ``daecore migrate-to-encrypted --no-dry-run`` and only after the
+        migration verifies clean, so no live home enters sqlcipher mode
+        without an operator-driven migration.
+
+        ``backend='sqlcipher'`` (explicit) requires ``encryption_key``
+        (32 bytes). The store materializes a SqlcipherBackend rooted at
+        the same ``memory_dir`` the JSONL backend uses; the migrate verb
+        composes JsonlBackend (read) + SqlcipherBackend (write) inside a
+        single process.
+
+        Tier-1 invariant: the lock at ``MemoryStore._locked`` is the
+        single coordination point for multi-write transactions. Both
+        backends operate inside it; SQLCipher's internal WAL handles
+        sub-statement serialization but never replaces the store-level
+        lock.
+        """
+        # Auto-routing gate — kicks in ONLY on the bare-default call
+        # shape (backend='jsonl' AND encryption_key=None). Tests and any
+        # explicit caller that passes either argument bypass this path
+        # entirely, preserving the 2226-test baseline byte-for-byte on
+        # homes that have not migrated. The helper raises
+        # :class:`EcsRequiredButUnavailableError` when the marker is
+        # present but the keystore cannot deliver a key — see its
+        # docstring for the fail-closed rationale.
+        auto_project_dir: Path | None = None
+        if backend == 'jsonl' and encryption_key is None:
+            auto = _load_ecs_marker_and_resolve_key(config_or_root)
+            if auto is not None:
+                auto_project_dir, encryption_key = auto
+                backend = 'sqlcipher'
+
+        if backend == 'sqlcipher':
+            if encryption_key is None:
+                raise ValueError(
+                    "MemoryStore(backend='sqlcipher') requires an encryption_key "
+                    "(32 bytes). Resolve via security.sqlcipher_keystore.resolve_key "
+                    "then derive the per-project key via HKDF before construction."
+                )
+            # When auto-routing fired, the helper picked the project
+            # directory under <home>/projects/<id>/ to match the layout
+            # migrate-to-encrypted writes. When the caller passed an
+            # explicit encryption_key, fall back to JsonlBackend's
+            # path-resolution so the explicit-sqlcipher path still
+            # routes under the (unmigrated) <home>/memory/ root — that
+            # branch is exercised only by migrate-internal composition
+            # and a handful of explicit tests, neither of which writes
+            # under <home>/projects/.
+            jsonl_helper = JsonlBackend(config_or_root)
+            backend_root = (
+                auto_project_dir
+                if auto_project_dir is not None
+                else jsonl_helper.memory_dir
+            )
+            self._backend = SqlcipherBackend(backend_root, encryption_key)
+            self._backend.repo_root = jsonl_helper.repo_root  # type: ignore[attr-defined]
+            self.backend_kind: str = 'sqlcipher'
+        elif backend == 'jsonl':
+            self._backend = JsonlBackend(config_or_root)
+            self.backend_kind = 'jsonl'
+        else:
+            raise ValueError(
+                f"MemoryStore: unsupported backend {backend!r}; "
+                "expected 'jsonl' or 'sqlcipher'."
+            )
         self._engine = Engine(self)
         self._thread_lock = threading.RLock()
         self._lock_depth = 0
@@ -98,6 +410,18 @@ class MemoryStore:
                 DEFAULT_LOCK_RETRY_INTERVAL_SECONDS,
             )),
         )
+
+    # ------------------------------------------------------------------
+    # Public backend handle — forget.py + future migrate verb call into
+    # this to dispatch reads/writes without depending on the underlying
+    # backend type. Exposed as a property (not a raw attribute) so a
+    # later cluster can introduce a dispatching adapter without breaking
+    # call sites.
+    # ------------------------------------------------------------------
+
+    @property
+    def backend(self):
+        return self._backend
 
     # ------------------------------------------------------------------
     # Path attributes — back-compat; tests and callers access these directly.

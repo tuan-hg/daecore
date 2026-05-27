@@ -26,8 +26,8 @@ class FastEmbedCacheDetectionTests:
 
         cfg = SimpleNamespace(reranker_model='jinaai/jina-reranker-v1-turbo-en')
 
-        name, status, message = _check_reranker_cache(cfg)
-
+        _finding_1 = _check_reranker_cache(cfg)
+        name, status, message = _finding_1.name, _finding_1.status, _finding_1.message
         assert name == 'reranker'
         assert status == 'OK'
         assert str(model_dir) in message
@@ -41,8 +41,8 @@ class FastEmbedCacheDetectionTests:
 
         cfg = SimpleNamespace(embedder_model='BAAI/bge-base-en-v1.5')
 
-        name, status, message = _check_embedder_cache(cfg)
-
+        _finding_2 = _check_embedder_cache(cfg)
+        name, status, message = _finding_2.name, _finding_2.status, _finding_2.message
         assert name == 'embedder'
         assert status == 'OK'
         assert str(model_dir) in message

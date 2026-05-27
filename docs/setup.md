@@ -257,10 +257,9 @@ Per-session adoption is recorded automatically at
 ```
 
 The session-start banner reads the last 5 entries and shows a rolling
-adoption rate at the top of every session — empirical pressure beats
-abstract exhortation. The Stop hook emits a `[DAECORE FINDING]` line at
-session end when a substantive session (>=12 tool calls or >=3 edits)
-called `remember` zero times.
+adoption rate at the top of every session. The Stop hook emits a
+`[DAECORE FINDING]` line at session end when a substantive session
+(>=12 tool calls or >=3 edits) called `remember` zero times.
 
 Prompt Reflex writes a separate local-only trace at
 `~/.claude/hooks/data/daecore-reflex-trace.jsonl` (or the project-scope
@@ -317,11 +316,11 @@ time about the space in the home path and the `ensurepath` step
 degrades — the shim is created at `%USERPROFILE%\.local\bin\daecore.exe`
 but never appended to the user PATH environment variable.
 
-**Chicken-and-egg note.** The `daecore-on-path` doctor check only fires
-after `daecore` is invocable, which is the very problem this section
-describes. Until the manual fix below lands, drive the CLI through
-Python directly — works without the shim on PATH because pipx still
-installed the package into its venv:
+**Bootstrap note.** The `daecore-on-path` doctor check only fires after
+`daecore` is invocable, which is the failure mode this section describes.
+Until the manual fix below lands, drive the CLI through Python directly.
+This works without the shim on PATH because pipx still installed the
+package into its venv:
 
 ```powershell
 # Windows — use the pipx venv interpreter by absolute path

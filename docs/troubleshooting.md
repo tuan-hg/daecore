@@ -247,11 +247,14 @@ place. Current launchers compare the daemon pidfile and `/health` runtime
 fingerprint against the installed package and replace stale daemons on the
 next MCP attach.
 
-**Fix:** reconnect or restart the MCP host so it starts a fresh launcher.
-`daecore doctor` reports `daemon-health` as WARN when a listening daemon
-belongs to an older installed runtime. Source-checkout edits alone should
-not affect a normal non-editable daemon; reinstall or upgrade the package
-when you want the user runtime to absorb OSS changes.
+**Fix:** run `daecore doctor --fix`, then reconnect or restart the MCP host
+so it starts a fresh launcher. `doctor --fix` terminates the localhost
+daemon whose `/health.runtime_fingerprint` belongs to an older runtime and
+refreshes host alignment state. If doctor cannot map the listener to an
+owning PID, it reports `prompt-required` instead of pretending the runtime
+was replaced. Source-checkout edits alone should not affect a normal
+non-editable daemon; reinstall or upgrade the package when you want the user
+runtime to absorb OSS changes.
 
 ### `prepare_context` returns "ERROR: file_path must be a non-empty string"
 

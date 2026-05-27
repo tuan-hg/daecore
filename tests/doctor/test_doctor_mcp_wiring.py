@@ -55,7 +55,8 @@ class CheckDaemonPidfileTests(unittest.TestCase):
     def test_no_daemon_returns_ok(self):
         """Port closed → OK regardless of pidfile state."""
         with self._patch_tcp(alive=False):
-            name, status, msg = _check_daemon_pidfile()
+            _finding_1 = _check_daemon_pidfile()
+            name, status, msg = _finding_1.name, _finding_1.status, _finding_1.message
         self.assertEqual(name, 'daemon-pidfile')
         self.assertEqual(status, 'OK')
         self.assertIn('no daemon listening', msg)
@@ -65,7 +66,8 @@ class CheckDaemonPidfileTests(unittest.TestCase):
         # Redirect `home()` so the pidfile cannot accidentally exist.
         with self._patch_tcp(alive=True), \
              patch('daecore.doctor.checks.home', return_value=Path('C:/nonexistent/__daecore_test__')):
-            name, status, msg = _check_daemon_pidfile()
+            _finding_2 = _check_daemon_pidfile()
+            name, status, msg = _finding_2.name, _finding_2.status, _finding_2.message
         self.assertEqual(name, 'daemon-pidfile')
         self.assertEqual(status, 'WARN')
         self.assertIn('missing', msg)
@@ -80,7 +82,8 @@ class CheckDaemonPidfileTests(unittest.TestCase):
             (td / 'daemon.pid').write_text('', encoding='utf-8')
             with self._patch_tcp(alive=True), \
                  patch('daecore.doctor.checks.home', return_value=td):
-                name, status, msg = _check_daemon_pidfile()
+                _finding_3 = _check_daemon_pidfile()
+                name, status, msg = _finding_3.name, _finding_3.status, _finding_3.message
         finally:
             import shutil
             shutil.rmtree(td, ignore_errors=True)
@@ -96,7 +99,8 @@ class CheckDaemonPidfileTests(unittest.TestCase):
             (td / 'daemon.pid').write_text('not-a-pid-{{{', encoding='utf-8')
             with self._patch_tcp(alive=True), \
                  patch('daecore.doctor.checks.home', return_value=td):
-                name, status, msg = _check_daemon_pidfile()
+                _finding_4 = _check_daemon_pidfile()
+                name, status, msg = _finding_4.name, _finding_4.status, _finding_4.message
         finally:
             import shutil
             shutil.rmtree(td, ignore_errors=True)
@@ -112,7 +116,8 @@ class CheckDaemonPidfileTests(unittest.TestCase):
             (td / 'daemon.pid').write_text('12345\n', encoding='utf-8')
             with self._patch_tcp(alive=True), \
                  patch('daecore.doctor.checks.home', return_value=td):
-                name, status, msg = _check_daemon_pidfile()
+                _finding_5 = _check_daemon_pidfile()
+                name, status, msg = _finding_5.name, _finding_5.status, _finding_5.message
         finally:
             import shutil
             shutil.rmtree(td, ignore_errors=True)
@@ -129,7 +134,8 @@ class CheckDaemonPidfileTests(unittest.TestCase):
             (td / 'daemon.pid').write_text(pid_data, encoding='utf-8')
             with self._patch_tcp(alive=True), \
                  patch('daecore.doctor.checks.home', return_value=td):
-                name, status, msg = _check_daemon_pidfile()
+                _finding_6 = _check_daemon_pidfile()
+                name, status, msg = _finding_6.name, _finding_6.status, _finding_6.message
         finally:
             import shutil
             shutil.rmtree(td, ignore_errors=True)
@@ -148,8 +154,8 @@ class CheckDaemonHealthTests(unittest.TestCase):
 
     def test_no_daemon_returns_ok(self):
         with self._patch_tcp(alive=False):
-            name, status, msg = _check_daemon_http_health()
-
+            _finding_7 = _check_daemon_http_health()
+            name, status, msg = _finding_7.name, _finding_7.status, _finding_7.message
         self.assertEqual(name, 'daemon-health')
         self.assertEqual(status, 'OK')
         self.assertIn('no daemon listening', msg)
@@ -157,8 +163,8 @@ class CheckDaemonHealthTests(unittest.TestCase):
     def test_bound_but_unhealthy_returns_warn(self):
         with self._patch_tcp(alive=True), \
              patch('urllib.request.urlopen', side_effect=TimeoutError('hung')):
-            name, status, msg = _check_daemon_http_health()
-
+            _finding_8 = _check_daemon_http_health()
+            name, status, msg = _finding_8.name, _finding_8.status, _finding_8.message
         self.assertEqual(name, 'daemon-health')
         self.assertEqual(status, 'WARN')
         self.assertIn('/health', msg)
@@ -177,8 +183,8 @@ class CheckDaemonHealthTests(unittest.TestCase):
         with self._patch_tcp(alive=True), \
              patch('daecore.doctor.checks.runtime_fingerprint', return_value='runtime-current', create=True), \
              patch('urllib.request.urlopen', return_value=response):
-            name, status, msg = _check_daemon_http_health()
-
+            _finding_9 = _check_daemon_http_health()
+            name, status, msg = _finding_9.name, _finding_9.status, _finding_9.message
         self.assertEqual(name, 'daemon-health')
         self.assertEqual(status, 'OK')
         self.assertIn('0.1.0', msg)
@@ -196,8 +202,8 @@ class CheckDaemonHealthTests(unittest.TestCase):
         with self._patch_tcp(alive=True), \
              patch('daecore.doctor.checks.runtime_fingerprint', return_value='runtime-current', create=True), \
              patch('urllib.request.urlopen', return_value=response):
-            name, status, msg = _check_daemon_http_health()
-
+            _finding_10 = _check_daemon_http_health()
+            name, status, msg = _finding_10.name, _finding_10.status, _finding_10.message
         self.assertEqual(name, 'daemon-health')
         self.assertEqual(status, 'WARN')
         self.assertIn('stale runtime', msg)
@@ -214,8 +220,8 @@ class CheckDaemonHealthTests(unittest.TestCase):
         with self._patch_tcp(alive=True), \
              patch('daecore.doctor.checks.runtime_fingerprint', return_value='runtime-current', create=True), \
              patch('urllib.request.urlopen', return_value=response):
-            name, status, msg = _check_daemon_http_health()
-
+            _finding_11 = _check_daemon_http_health()
+            name, status, msg = _finding_11.name, _finding_11.status, _finding_11.message
         self.assertEqual(name, 'daemon-health')
         self.assertEqual(status, 'WARN')
         self.assertIn('stale runtime', msg)
@@ -226,16 +232,16 @@ class CheckRuntimeInstallIsolationTests(unittest.TestCase):
 
     def test_non_editable_runtime_is_ok(self):
         with patch('daecore.setup.render.runtime_project_location', return_value=None):
-            name, status, msg = _check_runtime_install_isolation()
-
+            _finding_12 = _check_runtime_install_isolation()
+            name, status, msg = _finding_12.name, _finding_12.status, _finding_12.message
         self.assertEqual(name, 'runtime-install')
         self.assertEqual(status, 'OK')
         self.assertIn('non-editable', msg)
 
     def test_editable_runtime_warns(self):
         with patch('daecore.setup.render.runtime_project_location', return_value=ROOT):
-            name, status, msg = _check_runtime_install_isolation()
-
+            _finding_13 = _check_runtime_install_isolation()
+            name, status, msg = _finding_13.name, _finding_13.status, _finding_13.message
         self.assertEqual(name, 'runtime-install')
         self.assertEqual(status, 'WARN')
         self.assertIn('editable', msg)
@@ -258,7 +264,8 @@ class CheckMcpJsonPathsTests(unittest.TestCase):
         self._td_obj.cleanup()
 
     def test_no_mcp_json_returns_ok(self):
-        name, status, msg = _check_mcp_json_paths(self.tmp)
+        _finding_14 = _check_mcp_json_paths(self.tmp)
+        name, status, msg = _finding_14.name, _finding_14.status, _finding_14.message
         self.assertEqual(name, 'mcp-json-paths')
         self.assertEqual(status, 'OK')
         self.assertIn('no .mcp.json', msg)
@@ -278,7 +285,8 @@ class CheckMcpJsonPathsTests(unittest.TestCase):
             }
         }
         _write_mcp_json(self.tmp, data2)
-        name, status, msg = _check_mcp_json_paths(self.tmp)
+        _finding_15 = _check_mcp_json_paths(self.tmp)
+        name, status, _msg = _finding_15.name, _finding_15.status, _finding_15.message
         self.assertEqual(name, 'mcp-json-paths')
         self.assertEqual(status, 'OK')
 
@@ -294,7 +302,8 @@ class CheckMcpJsonPathsTests(unittest.TestCase):
             }
         }
         _write_mcp_json(self.tmp, data)
-        name, status, msg = _check_mcp_json_paths(self.tmp)
+        _finding_16 = _check_mcp_json_paths(self.tmp)
+        name, status, msg = _finding_16.name, _finding_16.status, _finding_16.message
         self.assertEqual(name, 'mcp-json-paths')
         self.assertEqual(status, 'FAIL')
         self.assertIn('missing', msg.lower())
@@ -311,7 +320,8 @@ class CheckMcpJsonPathsTests(unittest.TestCase):
             }
         }
         _write_mcp_json(self.tmp, data)
-        name, status, msg = _check_mcp_json_paths(self.tmp)
+        _finding_17 = _check_mcp_json_paths(self.tmp)
+        name, status, msg = _finding_17.name, _finding_17.status, _finding_17.message
         self.assertEqual(name, 'mcp-json-paths')
         self.assertEqual(status, 'FAIL')
         self.assertIn('daecore.args[0]', msg)
@@ -319,7 +329,8 @@ class CheckMcpJsonPathsTests(unittest.TestCase):
     def test_unparseable_mcp_json_returns_fail(self):
         """Corrupt JSON → FAIL."""
         (self.tmp / '.mcp.json').write_text('{bad json', encoding='utf-8')
-        name, status, msg = _check_mcp_json_paths(self.tmp)
+        _finding_18 = _check_mcp_json_paths(self.tmp)
+        name, status, msg = _finding_18.name, _finding_18.status, _finding_18.message
         self.assertEqual(name, 'mcp-json-paths')
         self.assertEqual(status, 'FAIL')
         self.assertIn('unparseable', msg)
@@ -335,7 +346,8 @@ class CheckMcpJsonPathsTests(unittest.TestCase):
             }
         }
         _write_mcp_json(self.tmp, data)
-        name, status, msg = _check_mcp_json_paths(self.tmp)
+        _finding_19 = _check_mcp_json_paths(self.tmp)
+        name, status, _msg = _finding_19.name, _finding_19.status, _finding_19.message
         self.assertEqual(name, 'mcp-json-paths')
         self.assertEqual(status, 'FAIL')
 
@@ -365,7 +377,8 @@ class CheckMcpJsonTemplateHashTests(unittest.TestCase):
         return hash_content(normalise_newlines(tmpl.read_text(encoding='utf-8')))
 
     def test_no_mcp_json_returns_ok(self):
-        name, status, msg = _check_mcp_json_template_hash(self.tmp)
+        _finding_20 = _check_mcp_json_template_hash(self.tmp)
+        name, status, msg = _finding_20.name, _finding_20.status, _finding_20.message
         self.assertEqual(name, 'mcp-json-template-hash')
         self.assertEqual(status, 'OK')
         self.assertIn('no .mcp.json', msg)
@@ -374,7 +387,8 @@ class CheckMcpJsonTemplateHashTests(unittest.TestCase):
         """File exists but has no _daecore_setup_template_hash → SKIP."""
         data = {'mcpServers': {'other': {'command': 'python', 'args': []}}}
         _write_mcp_json(self.tmp, data)
-        name, status, msg = _check_mcp_json_template_hash(self.tmp)
+        _finding_21 = _check_mcp_json_template_hash(self.tmp)
+        name, status, msg = _finding_21.name, _finding_21.status, _finding_21.message
         self.assertEqual(name, 'mcp-json-template-hash')
         self.assertEqual(status, 'SKIP')
         self.assertIn('legacy', msg.lower())
@@ -386,7 +400,8 @@ class CheckMcpJsonTemplateHashTests(unittest.TestCase):
             '_daecore_setup_template_hash': expected,
         }
         _write_mcp_json(self.tmp, data)
-        name, status, msg = _check_mcp_json_template_hash(self.tmp)
+        _finding_22 = _check_mcp_json_template_hash(self.tmp)
+        name, status, msg = _finding_22.name, _finding_22.status, _finding_22.message
         self.assertEqual(name, 'mcp-json-template-hash')
         self.assertEqual(status, 'OK')
         self.assertIn(expected, msg)
@@ -397,7 +412,8 @@ class CheckMcpJsonTemplateHashTests(unittest.TestCase):
             '_daecore_setup_template_hash': 'deadbeef',
         }
         _write_mcp_json(self.tmp, data)
-        name, status, msg = _check_mcp_json_template_hash(self.tmp)
+        _finding_23 = _check_mcp_json_template_hash(self.tmp)
+        name, status, msg = _finding_23.name, _finding_23.status, _finding_23.message
         self.assertEqual(name, 'mcp-json-template-hash')
         self.assertEqual(status, 'WARN')
         self.assertIn('deadbeef', msg)
@@ -406,7 +422,8 @@ class CheckMcpJsonTemplateHashTests(unittest.TestCase):
     def test_unparseable_mcp_json_returns_skip(self):
         """Corrupt JSON → SKIP (covered by mcp-json-paths already)."""
         (self.tmp / '.mcp.json').write_text('{bad', encoding='utf-8')
-        name, status, msg = _check_mcp_json_template_hash(self.tmp)
+        _finding_24 = _check_mcp_json_template_hash(self.tmp)
+        name, status, msg = _finding_24.name, _finding_24.status, _finding_24.message
         self.assertEqual(name, 'mcp-json-template-hash')
         self.assertEqual(status, 'SKIP')
         self.assertIn('mcp-json-paths', msg)
@@ -427,7 +444,8 @@ class CheckMcpJsonTemplateHashTests(unittest.TestCase):
             },
         }
         _write_mcp_json(self.tmp, data)
-        name, status, msg = _check_mcp_json_template_hash(self.tmp)
+        _finding_25 = _check_mcp_json_template_hash(self.tmp)
+        name, status, msg = _finding_25.name, _finding_25.status, _finding_25.message
         self.assertEqual(name, 'mcp-json-template-hash')
         self.assertEqual(status, 'WARN')
         self.assertIn('hand-edited', msg)
@@ -467,8 +485,8 @@ class CheckCodexCliConfigHomeTests(unittest.TestCase):
         with patch.dict('os.environ', {}, clear=True), \
              patch('pathlib.Path.home', return_value=self.home), \
              patch('daecore.doctor.checks._run_codex_mcp_list', side_effect=fake_run):
-            name, status, msg = _check_codex_cli_config_home(self.project)
-
+            _finding = _check_codex_cli_config_home(self.project)
+            name, status, msg = _finding.name, _finding.status, _finding.message
         self.assertEqual(name, 'codex-cli-config-home')
         self.assertEqual(status, 'WARN')
         self.assertIn('Set CODEX_HOME', msg)
@@ -476,8 +494,8 @@ class CheckCodexCliConfigHomeTests(unittest.TestCase):
 
     def test_ok_when_codex_home_is_set(self):
         with patch.dict('os.environ', {'CODEX_HOME': str(self.home / '.codex')}, clear=True):
-            name, status, msg = _check_codex_cli_config_home(self.project)
-
+            _finding_27 = _check_codex_cli_config_home(self.project)
+            name, status, msg = _finding_27.name, _finding_27.status, _finding_27.message
         self.assertEqual(name, 'codex-cli-config-home')
         self.assertEqual(status, 'OK')
         self.assertIn('CODEX_HOME', msg)

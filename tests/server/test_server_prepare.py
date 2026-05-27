@@ -192,6 +192,84 @@ class PrepareContextCacheKeyTests(unittest.TestCase):
             doc.unlink(missing_ok=True)
 
 
+class PrepareContextBannerTests(unittest.TestCase):
+    """prepare_context banner count must describe returned context items."""
+
+    def test_banner_counts_returned_context_items_with_source_denominator(self):
+        server, tmp_toml = _load_server_with_config(_BASIC_TOML)
+        server._cache_clear()
+        repo_root = Path(tmp_toml).parent
+        doc = repo_root / 'banner.md'
+        doc.write_text('# Title\nSome content about topic.\n', encoding='utf-8')
+        try:
+            def fake_search(_query, _embedding, *, source_filter, top_k, **_kwargs):
+                return [_make_fake_result(source_filter)]
+
+            with patch.object(server, '_embed', return_value=[0.0] * 8), \
+                 patch.object(server, '_search_source', side_effect=fake_search), \
+                 patch.object(server.query_log, 'append_recall'):
+                result = server.prepare_context('banner.md', max_results=1)
+
+            banner = result.splitlines()[0]
+            self.assertIn(' · 2 sources · ', banner)
+            self.assertIn(' · 2 results found · ', banner)
+            self.assertIn(' · 2 context items retrieved · ', banner)
+            self.assertNotIn('hits', banner)
+            self.assertNotIn('bullets', banner)
+            self.assertIn(
+                '**Retrieval:** 2 sources searched; 2 results found; '
+                '2 context items retrieved.',
+                result,
+            )
+        finally:
+            doc.unlink(missing_ok=True)
+
+    def test_all_per_source_results_are_retrieved_without_total_cap(self):
+        server, tmp_toml = _load_server_with_config(_BASIC_TOML)
+        server._cache_clear()
+        repo_root = Path(tmp_toml).parent
+        doc = repo_root / 'per-source.md'
+        doc.write_text('# Title\nSome content about topic.\n', encoding='utf-8')
+        try:
+            def fake_search(_query, _embedding, *, source_filter, top_k, **_kwargs):
+                return [
+                    _make_fake_result(source_filter, text=f'{source_filter} first'),
+                    {
+                        **_make_fake_result(source_filter, text=f'{source_filter} second'),
+                        'chunk_id': f'{source_filter}-2',
+                    },
+                ][:top_k]
+
+            with patch.object(server, '_embed', return_value=[0.0] * 8), \
+                 patch.object(server, '_search_source', side_effect=fake_search), \
+                 patch.object(server.query_log, 'append_recall'):
+                result = server.prepare_context(
+                    'per-source.md',
+                    max_results=2,
+                )
+
+            banner = result.splitlines()[0]
+            self.assertIn(' · 2 sources · ', banner)
+            self.assertIn(' · 4 results found · ', banner)
+            self.assertIn(' · 4 context items retrieved · ', banner)
+            self.assertIn(
+                '**Retrieval:** 2 sources searched; 4 results found; '
+                '4 context items retrieved.',
+                result,
+            )
+            self.assertIn('### Relevant Lessons (2)', result)
+            self.assertIn('### Relevant Errors (2)', result)
+        finally:
+            doc.unlink(missing_ok=True)
+
+    def test_default_per_source_visible_cap_is_25(self):
+        import inspect
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        sig = inspect.signature(server.prepare_context)
+        self.assertEqual(sig.parameters['max_results'].default, 25)
+        self.assertNotIn('max_total', sig.parameters)
+
+
 # ---------------------------------------------------------------------------
 # prepare_brief — multi-source grouping + empty_sources + caching
 # ---------------------------------------------------------------------------
@@ -218,6 +296,15 @@ class PrepareBriefMultiSourceTests(unittest.TestCase):
         # Source-specific text should be present.
         self.assertIn('text from lessons', result)
         self.assertIn('text from errors', result)
+        banner = result.splitlines()[0]
+        self.assertIn(' · 2 sources · ', banner)
+        self.assertIn(' · 2 results found · ', banner)
+        self.assertIn(' · 2 context items retrieved · ', banner)
+        self.assertIn(
+            '**Retrieval:** 2 sources searched; 2 results found; '
+            '2 context items retrieved.',
+            result,
+        )
 
     def test_source_sections_are_labeled_by_source_name(self):
         """Section headers must carry the source label so agents can weigh by category."""

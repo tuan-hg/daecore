@@ -82,8 +82,8 @@ class SplitScopePredicateTests:
             "];\n",
         )
 
-        name, status, msg = _check_setup_split_scope(project)
-
+        _finding = _check_setup_split_scope(project)
+        name, status, msg = _finding.name, _finding.status, _finding.message
         assert name == 'setup-split-scope'
         assert status == 'WARN'
         assert 'stop-daecore-write-nudge' in msg
@@ -119,8 +119,8 @@ class SplitScopePredicateTests:
             "];\n",
         )
 
-        name, status, msg = _check_setup_split_scope(project)
-
+        _finding = _check_setup_split_scope(project)
+        name, status, msg = _finding.name, _finding.status, _finding.message
         assert name == 'setup-split-scope'
         assert status == 'OK'
         assert 'no scope mismatch detected' in msg
@@ -147,8 +147,8 @@ class SplitScopePredicateTests:
             "];\n",
         )
 
-        name, status, msg = _check_setup_split_scope(project)
-
+        _finding = _check_setup_split_scope(project)
+        status, msg = _finding.status, _finding.message
         assert status == 'OK'
         assert 'no scope mismatch detected' in msg
 
@@ -169,8 +169,8 @@ class SplitScopePredicateTests:
             "['stop-daecore-write-nudge', '../stop/stop-daecore-write-nudge']\n",
         )
 
-        name, status, msg = _check_setup_split_scope(project)
-
+        _finding_4 = _check_setup_split_scope(project)
+        _name, status, _msg = _finding_4.name, _finding_4.status, _finding_4.message
         assert status == 'OK'
 
     def test_warn_message_includes_remediation_hint(self, fake_home, tmp_path):
@@ -185,8 +185,8 @@ class SplitScopePredicateTests:
             "['stop-daecore-write-nudge', '../stop/stop-daecore-write-nudge']\n",
         )
 
-        _name, status, msg = _check_setup_split_scope(project)
-
+        _finding_5 = _check_setup_split_scope(project)
+        _name, status, msg = _finding_5.name, _finding_5.status, _finding_5.message
         assert status == 'WARN'
         assert 'daecore setup --scope project' in msg
         assert 'Remove stale dispatcher refs' in msg

@@ -156,7 +156,8 @@ def test_relaxed_to_strict_transition_signal(tmp_path, monkeypatch):
     class _FakeConfig:
         scope = ScopeConfig(mode="strict", _auto_detected=True)
 
-    name, status, msg = _doctor_check_scope_default(_FakeConfig())
+    _finding_y1 = _doctor_check_scope_default(_FakeConfig())
+    name, status, msg = _finding_y1.name, _finding_y1.status, _finding_y1.message
     assert name == "scope-default"
     assert status == "INFO"
     assert "strict" in msg
@@ -175,7 +176,7 @@ def test_first_transition_fires_signal(tmp_path, monkeypatch):
     class _StrictAuto:
         scope = ScopeConfig(mode="strict", _auto_detected=True)
 
-    _, status, _ = _doctor_check_scope_default(_StrictAuto())
+    status = _doctor_check_scope_default(_StrictAuto()).status
     assert status == "INFO"
 
 
@@ -191,7 +192,7 @@ def test_steady_state_no_signal(tmp_path, monkeypatch):
     class _StrictAuto:
         scope = ScopeConfig(mode="strict", _auto_detected=True)
 
-    _, status, _ = _doctor_check_scope_default(_StrictAuto())
+    status = _doctor_check_scope_default(_StrictAuto()).status
     assert status == "OK"
 
 

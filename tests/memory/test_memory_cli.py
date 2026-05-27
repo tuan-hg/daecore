@@ -37,6 +37,8 @@ class MemoryCliTests(unittest.TestCase):
             cfg.write_text(
                 "[daecore]\n"
                 "repo_root = \".\"\n"
+                "[security]\n"
+                "encrypt_at_rest = false\n"
                 "[[sources]]\n"
                 "name = \"docs\"\n"
                 "path_glob = \"docs/**/*.md\"\n",
@@ -90,6 +92,8 @@ class MemoryCliTests(unittest.TestCase):
             cfg.write_text(
                 "[daecore]\n"
                 "repo_root = \".\"\n"
+                "[security]\n"
+                "encrypt_at_rest = false\n"
                 "[[sources]]\n"
                 "name = \"docs\"\n"
                 "path_glob = \"docs/**/*.md\"\n",

@@ -7,6 +7,7 @@ early in daecore.server.__init__ before this module is loaded.
 """
 from __future__ import annotations
 
+import logging
 import time
 from pathlib import Path
 
@@ -14,6 +15,8 @@ from mcp.server.fastmcp import Context
 
 from daecore.server import mcp  # mcp is bound before tools is imported
 from daecore.server.tool_runtime import mcp_tool_guard
+
+logger = logging.getLogger(__name__)
 
 
 def _format_remember_success_body(
@@ -87,7 +90,11 @@ def recall_session_continuation(
 
 @mcp.tool()
 @mcp_tool_guard('prepare_context')
-def prepare_context(file_path: str, max_results: int = 20, ctx: Context | None = None) -> str:
+def prepare_context(
+    file_path: str,
+    max_results: int = 25,
+    ctx: Context | None = None,
+) -> str:
     """Pre-load related context across every indexed source for a markdown file.
 
     **Call when:** about to edit, write, or reason about a doc/spec/recipe —
@@ -102,7 +109,7 @@ def prepare_context(file_path: str, max_results: int = 20, ctx: Context | None =
 
     Args:
         file_path: path relative to repo root (or absolute, must be inside repo).
-        max_results: cap on hits returned per source (default 20).
+        max_results: visible cap per source (default 25).
     """
     import daecore.server as _s
     from daecore.observability import query_log
@@ -128,9 +135,7 @@ def prepare_context(file_path: str, max_results: int = 20, ctx: Context | None =
         query_text = ' '.join(meaningful)[:1000] or content[:1000]
         q = _s._embed(query_text)
 
-        parts = [f"## Context for: {Path(file_path).name}\n"]
-        total_hits = 0
-        all_results: list[dict] = []
+        source_groups: list[tuple[str, list[dict]]] = []
         for source in config.sources:
             results = _s._search_source(
                 query_text, q,
@@ -142,9 +147,20 @@ def prepare_context(file_path: str, max_results: int = 20, ctx: Context | None =
             )
             if not results:
                 continue
-            total_hits += len(results)
-            all_results.extend(results)
             label = source.name.replace('_', ' ').title()
+            source_groups.append((label, results))
+
+        selected_groups = source_groups
+        all_results: list[dict] = []
+        for _, results in selected_groups:
+            all_results.extend(results)
+        total_hits = len(all_results)
+
+        parts = [f"## Context for: {Path(file_path).name}\n"]
+        if total_hits == 0:
+            parts.append('No related context found across indexed sources.')
+
+        for label, results in selected_groups:
             parts.append(f"### Relevant {label} ({len(results)})\n")
             for r in results:
                 text_preview = (r.get('text') or '')[:200]
@@ -153,13 +169,23 @@ def prepare_context(file_path: str, max_results: int = 20, ctx: Context | None =
                     f"{_s._wrap_excerpt(text_preview + '...', r.get('source_path'))}"
                 )
             parts.append('')
-
-        if total_hits == 0:
-            parts.append('No related context found across indexed sources.')
         body = '\n'.join(parts)
         _s._cache_put(cache_key, body, total_hits, all_results)
         cache_hit = False
     elapsed_ms = (time.perf_counter() - t0) * 1000
+    source_count = len(config.sources)
+    summary = _s._format_retrieval_summary(
+        sources_searched=source_count,
+        found=total_hits,
+        retrieved=total_hits,
+        retrieved_label=('context item', 'context items'),
+    )
+    metrics = _s._format_retrieval_metrics(
+        sources_searched=source_count,
+        found=total_hits,
+        retrieved=total_hits,
+        retrieved_label=('context item', 'context items'),
+    )
     agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
     query_log.append_recall(
         tool='prepare_context',
@@ -171,7 +197,15 @@ def prepare_context(file_path: str, max_results: int = 20, ctx: Context | None =
         agent_runtime=agent_runtime,
         agent_session=agent_session,
     )
-    return _s._wrap_with_banner('prepare_context', body, total_hits, elapsed_ms)
+    return _s._wrap_with_banner(
+        'prepare_context',
+        body,
+        total_hits,
+        elapsed_ms,
+        count_label=('context item', 'context items'),
+        metrics=metrics,
+        summary=summary,
+    )
 
 
 @mcp.tool()
@@ -285,8 +319,11 @@ def recall_memory(
                 'composite_score': float(row.get('score', 0.5)),
             })
         items = items[:max_results]
-    except Exception:
-        pass
+    except Exception as _wal_exc:  # noqa: BLE001
+        logger.debug(
+            'recall_memory: WAL scan failed — memtable results unavailable',
+            exc_info=_wal_exc,
+        )
 
     from daecore.server.formatting import format_memory_results as _format_memory_results
     parts = _format_memory_results('Generated Memory', items)
@@ -339,7 +376,32 @@ def recall_memory(
         agent_runtime=agent_runtime,
         agent_session=agent_session,
     )
-    return _s._wrap_with_banner('recall_memory', body, len(items), elapsed_ms)
+    memory_count = len(items)
+    summary = _s._format_retrieval_summary(
+        sources_searched=1,
+        found=memory_count,
+        retrieved=memory_count,
+        source_label=('memory store', 'memory stores'),
+        found_label=('memory', 'memories'),
+        retrieved_label=('memory', 'memories'),
+    )
+    metrics = _s._format_retrieval_metrics(
+        sources_searched=1,
+        found=memory_count,
+        retrieved=memory_count,
+        source_label=('memory store', 'memory stores'),
+        found_label=('memory', 'memories'),
+        retrieved_label=('memory', 'memories'),
+    )
+    return _s._wrap_with_banner(
+        'recall_memory',
+        body,
+        memory_count,
+        elapsed_ms,
+        count_label=('memory', 'memories'),
+        metrics=metrics,
+        summary=summary,
+    )
 
 
 @mcp.tool()
@@ -487,7 +549,13 @@ def remember(
         resolved_scope=resolved_scope,
         agent_runtime=agent_runtime,
     )
-    return _s._wrap_with_banner('remember', body, hits=1, ms=None)
+    return _s._wrap_with_banner(
+        'remember',
+        body,
+        hits=1,
+        ms=None,
+        count_label=('memory', 'memories'),
+    )
 
 
 @mcp.tool()
@@ -574,6 +642,19 @@ def prepare_brief(query: str, max_per_source: int = 5, ctx: Context | None = Non
         _s._cache_put(cache_key, body, total_hits, all_results)
         cache_hit = False
     elapsed_ms = (time.perf_counter() - t0) * 1000
+    source_count = len(config.sources)
+    summary = _s._format_retrieval_summary(
+        sources_searched=source_count,
+        found=total_hits,
+        retrieved=total_hits,
+        retrieved_label=('context item', 'context items'),
+    )
+    metrics = _s._format_retrieval_metrics(
+        sources_searched=source_count,
+        found=total_hits,
+        retrieved=total_hits,
+        retrieved_label=('context item', 'context items'),
+    )
     agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
     query_log.append_recall(
         tool='prepare_brief',
@@ -585,7 +666,14 @@ def prepare_brief(query: str, max_per_source: int = 5, ctx: Context | None = Non
         agent_runtime=agent_runtime,
         agent_session=agent_session,
     )
-    return _s._wrap_with_banner('prepare_brief', body, total_hits, elapsed_ms)
+    return _s._wrap_with_banner(
+        'prepare_brief',
+        body,
+        total_hits,
+        elapsed_ms,
+        metrics=metrics,
+        summary=summary,
+    )
 
 
 @mcp.tool()
@@ -718,6 +806,38 @@ def prepare_agent_context(
         body = render_context_bundle(bundle)
     all_results = [*corpus_results, *memory_context['items']]
     total_hits = len(bundle['items'])
+    corpus_count = len(bundle['sections'][0]['items'])
+    memory_count = len(bundle['sections'][1]['items'])
+    filtered_memory_count = int(memory_context.get('filtered_total', 0))
+    found_total = len(corpus_results) + len(memory_context.get('items', [])) + filtered_memory_count
+    if source_profile is None:
+        source_count = len(config.sources)
+    else:
+        profile_caps = _s._PREPARE_AGENT_SOURCE_PROFILES[source_profile]
+        configured_sources = {source.name for source in config.sources}
+        source_count = sum(
+            1 for name, cap in profile_caps.items()
+            if cap > 0 and name in configured_sources
+        )
+    detail = (
+        f"{_s._count_text(corpus_count, ('canonical corpus', 'canonical corpus'))}, "
+        f"{_s._count_text(memory_count, ('generated memory', 'generated memories'))}"
+    )
+    if filtered_memory_count:
+        detail += f"; {_s._count_text(filtered_memory_count, ('memory', 'memories'))} filtered"
+    summary = _s._format_retrieval_summary(
+        sources_searched=source_count,
+        found=found_total,
+        retrieved=total_hits,
+        retrieved_label=('context item', 'context items'),
+        detail=detail,
+    )
+    metrics = _s._format_retrieval_metrics(
+        sources_searched=source_count,
+        found=found_total,
+        retrieved=total_hits,
+        retrieved_label=('context item', 'context items'),
+    )
     cache_hit = False
     elapsed_ms = (time.perf_counter() - t0) * 1000
     agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
@@ -733,4 +853,12 @@ def prepare_agent_context(
     )
     if output_format == 'json':
         return body
-    return _s._wrap_with_banner('prepare_agent_context', body, total_hits, elapsed_ms)
+    return _s._wrap_with_banner(
+        'prepare_agent_context',
+        body,
+        total_hits,
+        elapsed_ms,
+        count_label=('context item', 'context items'),
+        metrics=metrics,
+        summary=summary,
+    )

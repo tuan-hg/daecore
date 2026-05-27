@@ -56,7 +56,8 @@ class SplitScopeTests:
             '// _daecore_owned: claude.hooks.stop-write-nudge@1\n',
             encoding='utf-8',
         )
-        name, status, msg = _doctor_check_setup_split_scope(project)
+        _finding_1 = _doctor_check_setup_split_scope(project)
+        name, status, _msg = _finding_1.name, _finding_1.status, _finding_1.message
         assert name == 'setup-split-scope'
         assert status == 'OK'
 
@@ -76,7 +77,8 @@ class SplitScopeTests:
             '// _daecore_owned: claude.hooks.stop-write-nudge@1\n',
             encoding='utf-8',
         )
-        name, status, msg = _doctor_check_setup_split_scope(project)
+        _finding_2 = _doctor_check_setup_split_scope(project)
+        _name, status, msg = _finding_2.name, _finding_2.status, _finding_2.message
         assert status == 'WARN'
         assert 'stop-chain.js' in msg
         assert 'stop-daecore-write-nudge' in msg
@@ -104,7 +106,8 @@ class SplitScopeTests:
             '// _daecore_owned: claude.hooks.stop-write-nudge@1\n',
             encoding='utf-8',
         )
-        name, status, msg = _doctor_check_setup_split_scope(project)
+        _finding_3 = _doctor_check_setup_split_scope(project)
+        _name, status, msg = _finding_3.name, _finding_3.status, _finding_3.message
         assert status == 'OK'
         assert 'no scope mismatch detected' in msg
 
@@ -117,7 +120,8 @@ class SplitScopeTests:
             encoding='utf-8',
         )
         # No user-scope hook files created.
-        name, status, msg = _doctor_check_setup_split_scope(project)
+        _finding_4 = _doctor_check_setup_split_scope(project)
+        _name, status, _msg = _finding_4.name, _finding_4.status, _finding_4.message
         assert status == 'OK'
 
 
@@ -125,7 +129,8 @@ class SentinelOrphanTests:
     def test_ok_when_no_install_present(self, fake_home, tmp_path):
         project = tmp_path / 'project'
         project.mkdir()
-        name, status, msg = _doctor_check_setup_sentinel_orphans(project)
+        _finding_5 = _doctor_check_setup_sentinel_orphans(project)
+        _name, status, _msg = _finding_5.name, _finding_5.status, _finding_5.message
         assert status == 'OK'
 
     def test_warn_when_hook_exists_without_sentinel(self, fake_home, tmp_path):
@@ -138,7 +143,8 @@ class SentinelOrphanTests:
             "#!/usr/bin/env node\n'use strict';\nconsole.log('legacy');\n",
             encoding='utf-8',
         )
-        name, status, msg = _doctor_check_setup_sentinel_orphans(project)
+        _finding_6 = _doctor_check_setup_sentinel_orphans(project)
+        _name, status, msg = _finding_6.name, _finding_6.status, _finding_6.message
         assert status == 'WARN'
         assert 'stop-daecore-write-nudge.js' in msg
         assert 'daecore setup' in msg
@@ -161,7 +167,8 @@ class SentinelOrphanTests:
             ),
             encoding='utf-8',
         )
-        name, status, msg = _doctor_check_setup_sentinel_orphans(project)
+        _finding_7 = _doctor_check_setup_sentinel_orphans(project)
+        _name, status, _msg = _finding_7.name, _finding_7.status, _finding_7.message
         assert status == 'OK'
 
     def test_ok_when_hook_was_written_by_whole_file_setup_engine(self, fake_home, tmp_path):
@@ -187,8 +194,8 @@ class SentinelOrphanTests:
         assert plan.payload is not None
         session_hook.write_text(plan.payload, encoding='utf-8')
 
-        name, status, msg = _doctor_check_setup_sentinel_orphans(project)
-
+        _finding_8 = _doctor_check_setup_sentinel_orphans(project)
+        _name, status, _msg = _finding_8.name, _finding_8.status, _finding_8.message
         assert status == 'OK'
 
     def test_warn_when_hook_carries_ownership_without_marker(self, fake_home, tmp_path):
@@ -201,7 +208,8 @@ class SentinelOrphanTests:
             "'use strict';\nconsole.log('partial');\n",
             encoding='utf-8',
         )
-        name, status, msg = _doctor_check_setup_sentinel_orphans(project)
+        _finding_9 = _doctor_check_setup_sentinel_orphans(project)
+        _name, status, msg = _finding_9.name, _finding_9.status, _finding_9.message
         assert status == 'WARN'
         assert 'ownership_without_marker' in msg
 
@@ -215,7 +223,8 @@ class SentinelOrphanTests:
             "'use strict';\nconsole.log('wrong owner');\n",
             encoding='utf-8',
         )
-        name, status, msg = _doctor_check_setup_sentinel_orphans(project)
+        _finding_10 = _doctor_check_setup_sentinel_orphans(project)
+        _name, status, msg = _finding_10.name, _finding_10.status, _finding_10.message
         assert status == 'WARN'
         assert 'expected claude.hooks.stop-write-nudge' in msg
 
@@ -229,14 +238,16 @@ class SentinelOrphanTests:
             "'use strict';\nconsole.log('malformed');\n",
             encoding='utf-8',
         )
-        name, status, msg = _doctor_check_setup_sentinel_orphans(project)
+        _finding_11 = _doctor_check_setup_sentinel_orphans(project)
+        _name, status, msg = _finding_11.name, _finding_11.status, _finding_11.message
         assert status == 'WARN'
         assert 'stop-daecore-write-nudge.js' in msg
 
 
 class LedgerWriterTests:
     def test_skip_when_no_stop_hook(self, fake_home):
-        name, status, msg = _doctor_check_setup_ledger_writer()
+        _finding_12 = _doctor_check_setup_ledger_writer()
+        _name, status, msg = _finding_12.name, _finding_12.status, _finding_12.message
         assert status == 'SKIP'
         assert 'no user-scope Stop hook installed' in msg
 
@@ -254,7 +265,8 @@ class LedgerWriterTests:
             "// Pre-ledger Stop hook; only emits nudge, no durable write.\n",
             encoding='utf-8',
         )
-        name, status, msg = _doctor_check_setup_ledger_writer()
+        _finding_13 = _doctor_check_setup_ledger_writer()
+        _name, status, msg = _finding_13.name, _finding_13.status, _finding_13.message
         assert status == 'WARN'
         assert 'lacks ledger-writing code' in msg
         assert 'daecore setup --upgrade' in msg
@@ -269,7 +281,8 @@ class LedgerWriterTests:
             encoding='utf-8',
         )
         # Don't create the ledger file.
-        name, status, msg = _doctor_check_setup_ledger_writer()
+        _finding_14 = _doctor_check_setup_ledger_writer()
+        _name, status, msg = _finding_14.name, _finding_14.status, _finding_14.message
         assert status == 'WARN'
         assert 'has not been created' in msg
 
@@ -286,14 +299,16 @@ class LedgerWriterTests:
             '{"session_id":"a","total_tool_calls":12,"edits":3,"remember_calls":0}\n',
             encoding='utf-8',
         )
-        name, status, msg = _doctor_check_setup_ledger_writer()
+        _finding_15 = _doctor_check_setup_ledger_writer()
+        _name, status, msg = _finding_15.name, _finding_15.status, _finding_15.message
         assert status == 'OK'
         assert '(1 entries)' in msg
 
 
 class SchemaVersionTests:
     def test_skip_when_store_absent(self, fake_home):
-        name, status, msg = _doctor_check_setup_schema_version(_Cfg())
+        _finding_y1 = _doctor_check_setup_schema_version(_Cfg())
+        _name, status, _msg = _finding_y1.name, _finding_y1.status, _finding_y1.message
         assert status == 'SKIP'
 
     def test_ok_on_current_schema(self, fake_home):
@@ -303,7 +318,8 @@ class SchemaVersionTests:
             json.dumps({'id': 'x', 'content': 'y', 'schema_version': MEMORY_SCHEMA_VERSION}) + '\n',
             encoding='utf-8',
         )
-        name, status, msg = _doctor_check_setup_schema_version(_Cfg())
+        _finding_y2 = _doctor_check_setup_schema_version(_Cfg())
+        _name, status, msg = _finding_y2.name, _finding_y2.status, _finding_y2.message
         assert status == 'OK'
         assert f'schema_version={MEMORY_SCHEMA_VERSION}' in msg
 
@@ -316,7 +332,8 @@ class SchemaVersionTests:
             json.dumps({'id': 'x', 'content': 'y', 'schema_version': future_version}) + '\n',
             encoding='utf-8',
         )
-        name, status, msg = _doctor_check_setup_schema_version(_Cfg())
+        _finding_y3 = _doctor_check_setup_schema_version(_Cfg())
+        _name, status, msg = _finding_y3.name, _finding_y3.status, _finding_y3.message
         assert status == 'FAIL'
         assert 'newer than this runtime supports' in msg
 
@@ -327,6 +344,7 @@ class SchemaVersionTests:
             json.dumps({'id': 'x', 'content': 'y'}) + '\n',
             encoding='utf-8',
         )
-        name, status, msg = _doctor_check_setup_schema_version(_Cfg())
+        _finding_y4 = _doctor_check_setup_schema_version(_Cfg())
+        _name, status, msg = _finding_y4.name, _finding_y4.status, _finding_y4.message
         assert status == 'WARN'
         assert 'no schema_version field' in msg

@@ -2,9 +2,9 @@
 
 Every `daecore.toml` field, every parser option, every environment variable.
 
-If you just want a working setup fast, run `daecore install` and edit the
-generated file afterward. This doc is the reference for tuning, not the
-recommended starting point.
+For a fast working setup, run `daecore install` and edit the generated
+file afterward. This doc is the reference for tuning, not the recommended
+starting point.
 
 ## Resolution order
 

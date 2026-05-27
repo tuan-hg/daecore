@@ -24,8 +24,8 @@ def test_gpu_check_warns_when_hardware_exists_but_runtime_is_cpu_only(monkeypatc
         ),
     )
 
-    name, status, message = checks._check_gpu()
-
+    _finding_1 = checks._check_gpu()
+    name, status, message = _finding_1.name, _finding_1.status, _finding_1.message
     assert name == "gpu"
     assert status == "WARN"
     assert "GPU hardware detected" in message
@@ -48,8 +48,8 @@ def test_gpu_check_is_ok_when_accelerated_provider_available(monkeypatch):
         ),
     )
 
-    name, status, message = checks._check_gpu()
-
+    _finding_2 = checks._check_gpu()
+    name, status, message = _finding_2.name, _finding_2.status, _finding_2.message
     assert name == "gpu"
     assert status == "OK"
     assert "DmlExecutionProvider" in message

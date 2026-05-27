@@ -23,7 +23,8 @@ def test_healthy_silent_no_errors(tmp_path, monkeypatch):
         {"timestamp": "2026-05-19T00:01:00+00:00", "kind": "startup", "level": "debug"},
     ])
 
-    name, status, msg = _doctor_check_event_log_errors()
+    _finding_1 = _doctor_check_event_log_errors()
+    name, status, msg = _finding_1.name, _finding_1.status, _finding_1.message
     assert name == "event-log-errors"
     assert status == "OK"
     assert "no errors" in msg.lower()
@@ -38,7 +39,8 @@ def test_error_surfaces(tmp_path, monkeypatch):
         {"timestamp": "2026-05-19T00:00:00+00:00", "kind": "drainer_fail", "level": "error"},
     ])
 
-    name, status, msg = _doctor_check_event_log_errors()
+    _finding_2 = _doctor_check_event_log_errors()
+    _name, status, msg = _finding_2.name, _finding_2.status, _finding_2.message
     assert status == "WARN"
     assert "drainer_fail" in msg or "1 error" in msg
 
@@ -57,7 +59,8 @@ def test_action_hint_round_trip(tmp_path, monkeypatch):
         },
     ])
 
-    name, status, msg = _doctor_check_event_log_errors()
+    _finding_3 = _doctor_check_event_log_errors()
+    _name, status, msg = _finding_3.name, _finding_3.status, _finding_3.message
     assert status == "WARN"
     assert "rebuild" in msg
 
@@ -76,6 +79,7 @@ def test_version_mismatch_surfaces(tmp_path, monkeypatch):
         },
     ])
 
-    name, status, msg = _doctor_check_event_log_errors()
+    _finding_4 = _doctor_check_event_log_errors()
+    _name, status, msg = _finding_4.name, _finding_4.status, _finding_4.message
     assert status == "WARN"
     assert "version_mismatch" in msg or "1 error" in msg

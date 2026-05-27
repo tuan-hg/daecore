@@ -64,7 +64,8 @@ def _make_target(home_dir: Path, name: str = "daecore-1.0.0") -> Path:
 class RuntimeCurrentCheckTests(unittest.TestCase):
     def test_ok_when_no_pointer_exists(self):
         with _Sandbox():
-            name, status, msg = _doctor_check_runtime_current()
+            _finding_1 = _doctor_check_runtime_current()
+            name, status, msg = _finding_1.name, _finding_1.status, _finding_1.message
             self.assertEqual(name, 'runtime-current')
             self.assertEqual(status, 'OK')
             self.assertIn('no runtime pointer', msg)
@@ -73,7 +74,8 @@ class RuntimeCurrentCheckTests(unittest.TestCase):
         with _Sandbox() as home_dir:
             target = _make_target(home_dir)
             (home_dir / "runtime" / "current").write_text(str(target) + "\n")
-            name, status, msg = _doctor_check_runtime_current()
+            _finding_2 = _doctor_check_runtime_current()
+            _name, status, msg = _finding_2.name, _finding_2.status, _finding_2.message
             self.assertEqual(status, 'OK')
             self.assertIn(str(target), msg)
 
@@ -83,7 +85,8 @@ class RuntimeCurrentCheckTests(unittest.TestCase):
             (home_dir / "runtime" / "current").write_text(
                 str(home_dir / "runtime" / "ghost") + "\n"
             )
-            name, status, msg = _doctor_check_runtime_current()
+            _finding_3 = _doctor_check_runtime_current()
+            _name, status, msg = _finding_3.name, _finding_3.status, _finding_3.message
             self.assertEqual(status, 'FAIL')
             self.assertIn('target missing', msg)
 
@@ -94,7 +97,8 @@ class RuntimeCurrentCheckTests(unittest.TestCase):
                 str(home_dir / "runtime" / "ghost") + "\n"
             )
             _make_target(home_dir, "daecore-1.0.0")
-            name, status, msg = _doctor_check_runtime_current()
+            _finding_4 = _doctor_check_runtime_current()
+            _name, status, msg = _finding_4.name, _finding_4.status, _finding_4.message
             self.assertEqual(status, 'FAIL')
             self.assertIn('repair target available', msg)
 

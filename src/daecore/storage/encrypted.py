@@ -1,0 +1,216 @@
+"""SQLCipher integration for Daecore encrypted canonical storage.
+
+Public helpers wrap the ``sqlcipher3`` driver with the PRAGMA chain
+required by the storage layer (composition with the concurrency spec):
+
+  PRAGMA key = "x'<hex>'"          -- 256-bit raw key
+  PRAGMA cipher_compatibility = 4  -- pin SQLCipher 4.x format
+  PRAGMA journal_mode = WAL        -- composition with concurrency spec
+  PRAGMA synchronous = NORMAL      -- unchanged from open_db()
+  PRAGMA wal_autocheckpoint = 1000 -- unchanged from open_db()
+
+Failure modes (F-encstore-*) surface as
+:class:`EncryptedDbUnavailable` so callers can map to operator-visible
+remediation. The driver-specific exceptions
+(``sqlcipher3.DatabaseError``, ``sqlcipher3.OperationalError``) are
+wrapped at the boundary; callers should not need to import
+``sqlcipher3`` directly.
+
+Design constraint: this module ships the primitive only. Higher layers
+(the MemoryStore SqlcipherBackend peer, the master-key bootstrap in
+``cli/daemon_commands.py``) compose these helpers; this module makes no
+decisions about per-project key derivation, keystore selection, or
+WAL-checkpoint cadence.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+try:
+    import sqlcipher3 as _sqlcipher
+except ImportError as _exc:  # pragma: no cover — exercised via test_encrypted_open
+    _sqlcipher = None
+    _sqlcipher_import_error: ImportError | None = _exc
+else:
+    _sqlcipher_import_error = None
+
+
+class EncryptedDbUnavailable(RuntimeError):
+    """Raised when an encrypted database cannot be opened or verified.
+
+    Covers the operator-actionable F-encstore-* failure modes
+    (page-checksum mismatch, wrong key, missing driver, corrupt header).
+    The message is intended to surface in `daecore doctor` and CLI errors;
+    keep it operator-readable.
+    """
+
+
+def _ensure_driver_loaded() -> None:
+    if _sqlcipher is None:
+        raise EncryptedDbUnavailable(
+            'sqlcipher3 driver is not installed; cannot open encrypted store. '
+            'Reinstall daecore with the sqlcipher extra or check the venv at '
+            f'{_sqlcipher_import_error!r}.'
+        )
+
+
+def _format_key_pragma(key: bytes) -> str:
+    """Format a raw key into the SQLCipher ``PRAGMA key`` string.
+
+    SQLCipher accepts a hex-string with the ``x'...'`` literal prefix so
+    no key-derivation runs on driver-side. The 32-byte input length matches
+    SQLCipher's 256-bit AES-CBC key contract.
+    """
+    if not isinstance(key, bytes | bytearray):
+        raise TypeError(
+            f'encryption key must be bytes-like; got {type(key).__name__}'
+        )
+    if len(key) != 32:
+        raise ValueError(
+            f'encryption key must be exactly 32 bytes; got {len(key)} bytes'
+        )
+    return "x'" + bytes(key).hex() + "'"
+
+
+def _apply_pragma_chain(conn: Any, key: bytes) -> None:
+    """Apply the standard PRAGMA chain to an open connection.
+
+    Key pragma MUST run first — any other statement against an encrypted
+    database before ``PRAGMA key`` raises ``file is not a database``.
+    A wrong-key open succeeds at ``connect()`` but the first PRAGMA that
+    touches a database page (``journal_mode``) surfaces the
+    ``DatabaseError`` here; wrap it so callers see
+    :class:`EncryptedDbUnavailable` uniformly.
+    """
+    key_pragma = _format_key_pragma(key)
+    try:
+        conn.execute(f'PRAGMA key = "{key_pragma}"')
+        conn.execute('PRAGMA cipher_compatibility = 4')
+        conn.execute('PRAGMA journal_mode=WAL')
+        conn.execute('PRAGMA synchronous=NORMAL')
+        conn.execute('PRAGMA wal_autocheckpoint=1000')
+    except _sqlcipher.DatabaseError as exc:
+        raise EncryptedDbUnavailable(
+            f'PRAGMA chain failed after PRAGMA key — the supplied key '
+            f'is likely wrong for this database, or the file is not a '
+            f'SQLCipher store ({exc}).'
+        ) from exc
+
+
+def _verify_key_works(conn: Any) -> None:
+    """Probe the key by issuing a cheap SELECT against sqlite_master.
+
+    A wrong-key open succeeds at the ``connect()`` boundary; the actual
+    cryptographic check happens on first page-read. Surface the failure
+    as :class:`EncryptedDbUnavailable` so callers see the same exception
+    type for both "missing driver" and "wrong key" paths.
+    """
+    try:
+        conn.execute('SELECT count(*) FROM sqlite_master').fetchone()
+    except _sqlcipher.DatabaseError as exc:
+        raise EncryptedDbUnavailable(
+            f'encrypted database open succeeded but key verification failed '
+            f'({exc}). The provided key is incorrect, or the file is corrupted '
+            f'or not a SQLCipher database.'
+        ) from exc
+
+
+def open_encrypted_db(path: Path, key: bytes) -> Any:
+    """Open (or create) a SQLCipher database at ``path`` with the given key.
+
+    Returns a ``sqlcipher3.Connection`` configured with the standard PRAGMA
+    chain and ``check_same_thread=False`` so the daemon can reuse the
+    connection across asyncio worker threads (matching the unencrypted
+    ``storage.open_db`` contract). ``row_factory`` is set to
+    ``sqlite3.Row`` for consistent column-name access.
+
+    Raises :class:`EncryptedDbUnavailable` when the driver is missing,
+    the parent directory is unwritable, the key has the wrong length, or
+    the supplied key cannot decrypt an existing database file.
+    """
+    _ensure_driver_loaded()
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        conn = _sqlcipher.connect(str(path), check_same_thread=False)
+    except _sqlcipher.OperationalError as exc:
+        raise EncryptedDbUnavailable(
+            f'cannot open encrypted database at {path}: {exc}'
+        ) from exc
+    # sqlcipher3 ships its own Row class; sqlite3.Row is not compatible
+    # with sqlcipher3.dbapi2 cursors and raises TypeError on coercion.
+    conn.row_factory = _sqlcipher.Row
+    try:
+        _apply_pragma_chain(conn, key)
+        _verify_key_works(conn)
+    except Exception:
+        conn.close()
+        raise
+    return conn
+
+
+def verify_page_integrity(conn: Any) -> bool:
+    """Run ``PRAGMA cipher_integrity_check`` against an open connection.
+
+    Returns True when every page passes the per-page HMAC check, False
+    on any reported mismatch. Raises :class:`EncryptedDbUnavailable` on
+    driver-level failure (e.g., connection closed mid-check).
+
+    SQLCipher's integrity check returns one row per failing page; the
+    sentinel row ``('database file is undefined',)`` appears for
+    in-memory databases (no on-disk pages). Treat that sentinel as a
+    pass-through "not applicable" rather than a failure — only file-
+    backed databases produce meaningful integrity verdicts.
+    """
+    _ensure_driver_loaded()
+    try:
+        rows = conn.execute('PRAGMA cipher_integrity_check').fetchall()
+    except _sqlcipher.DatabaseError as exc:
+        raise EncryptedDbUnavailable(
+            f'cipher_integrity_check failed: {exc}'
+        ) from exc
+    # An empty result OR the in-memory sentinel both count as "no failure".
+    for row in rows:
+        # row is a sqlite3.Row OR tuple; coerce to text uniformly.
+        value = row[0] if hasattr(row, '__getitem__') else str(row)
+        if isinstance(value, str) and value.strip().lower().startswith(
+            'database file is undefined'
+        ):
+            continue
+        return False
+    return True
+
+
+def rekey(conn: Any, old_key: bytes, new_key: bytes) -> None:
+    """Rotate the SQLCipher key on an open encrypted connection.
+
+    ``old_key`` is verified by issuing a SELECT before the rekey runs so
+    a caller that supplies the wrong current key receives
+    :class:`EncryptedDbUnavailable` instead of corrupting the database.
+
+    Master-key rotation is out of scope for the current release — this
+    primitive ships so the future ``daecore master rotate-key`` verb
+    can compose it.
+    """
+    _ensure_driver_loaded()
+    # Sanity: callers must already have opened with old_key. Re-verify so
+    # an accidental rekey() on a wrong-keyed connection cannot mutate
+    # database pages with an unrelated cipher state.
+    _verify_key_works(conn)
+    _ = _format_key_pragma(old_key)  # type/length validation only
+    new_pragma = _format_key_pragma(new_key)
+    try:
+        conn.execute(f'PRAGMA rekey = "{new_pragma}"')
+    except _sqlcipher.DatabaseError as exc:
+        raise EncryptedDbUnavailable(
+            f'PRAGMA rekey failed: {exc}'
+        ) from exc
+
+
+__all__ = [
+    'EncryptedDbUnavailable',
+    'open_encrypted_db',
+    'rekey',
+    'verify_page_integrity',
+]

@@ -9,7 +9,7 @@ This page is the operational spec — schema, trust chain, recipes.
 
 ## Why a manifest
 
-The bundle directory by itself is just bytes on disk; nothing inside it
+The bundle directory by itself is only bytes on disk; nothing inside it
 proves *who* trained it, *what* it was trained on, *what improvement* it
 delivered, or *whether the bytes have been tampered with* since
 publishing. The manifest answers all four:

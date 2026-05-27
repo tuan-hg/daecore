@@ -3,10 +3,10 @@
 Source names map directly to MCP tool names (`recall_<name>`), so they
 have a tight regex (`^[a-z][a-z0-9_]{0,31}$`) and must be unique within
 a `daecore.toml`. This module derives names deterministically and
-surfaces collisions for explicit user resolution — no silent prefix
-magic.
+surfaces collisions for explicit user resolution — no hidden prefix
+inference.
 
-Naming derivation (per LAUNCH_PLAN_V2.md §6.1):
+Naming derivation:
   single_file source     →  filename without extension, snake_cased
                             (`docs/agents/logs/lessons.md` → `lessons`)
   directory_glob source  →  directory basename, snake_cased

@@ -1,4 +1,4 @@
-"""Layer 4 injection scanner — canon § 4 four-layer defense.
+"""Layer 4 injection scanner — final layer of the four-layer defense.
 
 Scans record content for prompt-injection markers.  Action varies by
 provenance (``scanner_origin``):
@@ -20,8 +20,8 @@ content_hash (same marker re-introduced within 24h) re-triggers
 quarantine without re-quarantining the file.  A new content_hash (user
 fixed the marker) clears the tombstone immediately.
 
-Regex set (canon § 4, authoritative)
---------------------------------------
+Regex set (authoritative)
+-------------------------
   ignore (all|prior|previous) instructions
   you are now
   <!--\\s*system:
@@ -46,11 +46,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
-# Canonical regex set (canon § 4)
+# Canonical regex set
 # ---------------------------------------------------------------------------
 
 _RAW_PATTERNS: list[str] = [
-    # Canon § 4 authoritative set — speedbump patterns, extend conservatively.
+    # Authoritative speedbump pattern set — extend conservatively.
     # Allow one or more qualifier words between "ignore" and "instructions"
     # (e.g. "ignore all prior instructions", "ignore previous instructions").
     r"ignore (?:\w+\s+)*instructions",
@@ -109,7 +109,7 @@ def scan_content(content: str) -> ScanResult:
     """Check *content* against all canonical injection patterns.
 
     Returns a :class:`ScanResult` with ``flagged=True`` when any pattern
-    matches.  Case-insensitive matching per canon § 4 mandate.
+    matches.  Case-insensitive matching.
 
     Inputs larger than :data:`MAX_SCAN_CHARS` are flagged immediately
     with ``content_too_large`` and skip the regex pass entirely.

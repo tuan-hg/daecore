@@ -1,6 +1,6 @@
 """Regression tests for the Console graph cache invalidation.
 
-Codex finding F2: `build_graph()` previously keyed `~/.daecore/graph.json`
+`build_graph()` previously keyed `~/.daecore/graph.json`
 off `config.index_signature()` (config-shape hash) instead of live
 rebuild metadata. A normal `daecore refresh` swapping chunks under the
 same config left the cache valid forever, so /api/graph kept serving
@@ -142,7 +142,7 @@ class LiveSignatureTests(unittest.TestCase):
         `ui/server.py::_index_signature`. /api/graph and /api/index/status
         MUST agree on what 'this index' means, otherwise the graph
         cache decouples from the API the frontend uses to validate
-        console.json — exactly the bug Codex F2 flagged.
+        console.json.
 
         This test fails the moment a future PR adds a field to one
         helper and not the other.

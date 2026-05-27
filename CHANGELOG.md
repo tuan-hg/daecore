@@ -6,36 +6,236 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+### Encrypted storage reliability hardening (2026-05-27)
+
+Follow-up review hardened the encrypted-storage operator contract, daemon replacement path, and diagnostic payloads. Final source-tree sweep: **2353 passed, 10 skipped, 5 warnings, 26 subtests passed**; `ruff check src tests` clean; `daecore doctor` exits 0 on a synthetic encrypted home with all six F-encstore-* signals OK.
+
+#### Added
+
+- **`DoctorFinding` frozen dataclass + `EncStoreFailure` structured payload** (`src/daecore/doctor/signals.py`). Replaces the historical `tuple[str, str, str]` return form across all 41 `_check_*` functions. The optional `payload` field carries structured data (`failure_mode`, `project_id`, `detail`, `affected_projects`) so automation can consume drift signals without parsing English messages. 22 test files migrated to attribute access; new `tests/doctor/test_finding_shape.py` pins the contract (immutability, tuple-iteration rejection, `dataclasses.asdict` round-trip, JSON-serializable `report()` output, payload omission when None).
+- **`MemoryEventType.MIGRATION_TO_ENCRYPTED_SUCCEEDED` / `MIGRATION_TO_ENCRYPTED_FAILED`** enum members in `src/daecore/memory/schema.py`. First-class typed members for migration outcomes so diagnostics can match on `event_type` without inspecting `metadata['migration_kind']`. The legacy `migration_kind` metadata key is preserved as backward compatibility for any on-disk events written by the original 2026-05-27 build.
+- **`SqlcipherBackend.append_archon_per_project` + `read_archon_per_project`** methods wire the previously orphaned `archon_per_project` table DDL. The table is reserved for future per-project audit supplements; v1 has no other writer.
+- **Portable import sovereignty gate.** `daecore import --format portable` now requires a TTY plus a confirmation sentence ("I understand this import will overwrite local memory and re-encrypt foreign content under my master key") OR an explicit `--non-interactive --confirm-decrypt-import` flag pair. Mirrors the export-side gate; closes a sovereignty hole where CI could silently re-encrypt foreign archive content under the local master key.
+
+#### Changed
+
+- **Multi-project auto-route now raises** instead of alphabetically picking the first `<home>/projects/<id>/store.enc`. `_resolve_project_dir_for_auto_route` resolves an explicit project id via `config.project_id` → `DAECORE_PROJECT_ID` env → exactly-one auto-detect; ambiguous routes raise `EcsRequiredButUnavailableError` with a clear remediation hint. This prevents encrypted-memory writes from binding silently to the wrong project.
+- **Backup contract reframed as semantic equivalence, not byte identity.** `backup_encrypted_store` keeps the `wal_checkpoint(TRUNCATE)` + `shutil.copy2` flow but the docstring + tests now assert decrypt-equivalent row sets across `records`, `events`, `edges`, `bindings`, `conversations`. The race window between checkpoint and copy is documented: a concurrent writer can leave the encrypted byte sequences divergent while both stores still decrypt to valid SQLCipher contents. `_assert_decrypted_equivalent` test helper added; `test_backup_produces_encrypted_copy` renamed `test_backup_produces_decrypt_equivalent_copy`.
+- **Doctor F-encstore-* check naming aligned with the failure-mode catalog.** `_check_project_key_corrupt` → `_check_project_key_decrypt_fail`; remediation registry key updated; tests updated. APT catalog-matching by name now resolves.
+- **`daecore doctor --json` output may include an optional `payload` dict** on findings (e.g. `EncStoreFailure` on F-encstore-* checks); the key is omitted when `None`. Additive change — existing JSON consumers see the same fields they did before plus an optional new key. Schema-strict consumers should accept the unknown key.
+- **`_check_setup_schema_version` is ECS-aware.** When `<home>/.daecore_ecs_enabled` is present, the check probes `encrypted_schema_version` from every project's `daecore_meta` table via keystore-resolved keys; drift surfaces as WARN with structured `EncStoreFailure(failure_mode='ecs_schema_version_drift', affected_projects=...)` payload. SKIP on weaker-tier keystore verdict preserves the healthy-silent invariant.
+- **`_check_setup_schema_version`'s JSONL branch still fires on mixed-state homes** where ECS markers and `records.jsonl` both exist.
+- **Migration events stamp `metadata['project_id']`** directly so doctor's `_check_migration_verify_fail` derives the real project from the event payload, not from filesystem path inference (the prior code reported `"memory"` for every plaintext-events-jsonl failure regardless of which project failed).
+
+#### Fixed
+
+- **`_check_page_checksum_mismatch` no longer false-BREACHes on transient keystore weakness.** A Touch ID lockout or libsecret hiccup previously fell through to MACHINE_DERIVED → wrong-tier project key → `open_encrypted_db` raise → FAIL "BREACH". The check now returns SKIP on weaker-tier verdicts and distinguishes `page_checksum_probe_failed_transient` (database locked, file moved out from under the daemon, generic SQLite error) from `page_checksum_mismatch` (HMAC / cipher_integrity_check / file-is-not-a-database) via message-text classification on the wrapped `EncryptedDbUnavailable` exception. Automated remediation no longer triggers on a healthy store after a benign keychain hiccup.
+- **SQLCipher SELECT overhead test methodology** (`tests/storage/test_sqlcipher_overhead.py`). Root cause was small-sample p95 instability on sub-millisecond Windows timings; the same workload swings 0.78x-1.62x run-to-run due to OS scheduler quantum (~0.5-1 ms). Median-of-3 paired runs (mirrors the existing INSERT test methodology) stabilizes the measurement; bound stays at 1.15x.
+- **`_check_project_key_decrypt_fail` accepts optional `config`** so the check resolves `home_root` from `config.memory_root.parent` when available, matching the abstraction `_load_ecs_marker_and_resolve_key` uses in `store.py`. Test fixtures pass synthetic `SimpleNamespace(memory_root=...)` configs without touching the operator's live `~/.daecore`.
+- **`_safe_extract` lexically rejects backslash + `..` traversal in tar member names** before `Path.resolve()`. Substring scan on raw `member.name` (cross-platform — backslash is a literal filename character on POSIX, so a `Path.parts`-only check would miss the vector on Linux/macOS).
+- **`_recent_events` honors `max_bytes` parity arg in the SQLCipher backend.** Previous code silently ignored the intake-pressure heuristic that JsonlBackend honors. It now walks rows newest-first, accumulates `LENGTH(payload)`, stops at threshold, and falls back to row-count limit when `max_bytes=None`.
+- **`encrypted_schema.py` writes the schema-version stamp via `INSERT OR IGNORE`** instead of `ON CONFLICT DO UPDATE`. The previous form silently downgraded an existing higher-version stamp when an older runtime opened the store. Forward-compat detection now preserved.
+- **WAL-scan failure in `recall_memory` logs at DEBUG** instead of bare `except Exception: pass`. Failures now surface in `mcp_events.jsonl` for operator audit review. The audit-log silent-swallow in `recall.py:213` is unchanged by design: audit emission must never break recall.
+
+#### Tests
+
+- **+37 net tests across 7 test files**, plus 22 doctor test files migrated to attribute access. 41 `_check_*` functions migrated; 163 tuple returns rewritten. Final sweep: **2353 passed / 0 failed / 10 skipped / 26 subtests passed in 197.80s**.
+
+### Changed
+
+- **SQLCipher driver promoted to a base runtime dependency.** The
+  `[sqlcipher]` extra is retired; `sqlcipher3>=0.6.2` now ships with
+  every default install so the migrate verb, backup, and portable
+  export/import paths are always reachable without an extras dance.
+  README's at-rest-encryption section was tightened to match shipped
+  reality: encryption is bundled in the default install and fresh loaded
+  configs default to encrypted storage; existing plaintext homes migrate
+  explicitly via `daecore migrate-to-encrypted`.
+
+### Fixed
+
+- **`doctor --fix` now replaces stale daemon listeners instead of masking
+  them with a host-align marker.** `daemon-health` remains WARN while a
+  live daemon's `/health.runtime_fingerprint` differs from the current
+  runtime, even when a fresh host-align marker exists. The auto
+  remediation now resolves the owning localhost port PID, terminates the
+  stale listener, then refreshes host alignment state so the next MCP
+  attach starts against the current install. If the listener cannot be
+  mapped to a PID, remediation returns `prompt-required` instead of
+  reporting a false fix.
+- **`doctor` memory-store counts now support SQLCipher-backed stores.**
+  After `migrate-to-encrypted`, doctor reads records, events, and edges
+  through the active `MemoryStore` backend instead of counting absent
+  JSONL compatibility stubs, so encrypted homes no longer report
+  `0 records, 0 events, 0 edges`.
+- **Migration rollback restores moved plaintext on a late failure.**
+  When `_encrypt_archon` or `_emit_migration_event` raised AFTER the
+  verify-pass branch had already moved plaintext into
+  `.migrated_plaintext/`, the previous code unlinked `store.enc`
+  without restoring the moved files or writing the marker — the next
+  bare `MemoryStore(config)` opened an empty JSONL backend and the
+  operator saw their memory as lost. The `except` branch now invokes
+  `_restore_plaintext_after_failure(memory_dir, home)`, which moves
+  every entry in `.migrated_plaintext/` back into `memory_dir`,
+  restores `archon.jsonl` from the rollback subdir if
+  `_encrypt_archon` reached the move step, unlinks `archon.jsonl.enc`
+  if it was written, and tears down the rollback subdir when empty.
+  Surfaces the rollback scope in the error message so operators know
+  which files were restored. If the rollback itself fails, both errors
+  are surfaced together with a pointer to `.migrated_plaintext/` for
+  manual restoration.
+
+### Tests
+
+- **Sovereignty and rollback contract regression tests added.** Four
+  new tests in `tests/cli/test_migrate_export_roundtrip.py` pin the
+  invariants the fixes above restore: migrate rollback on a fallible
+  step, import marker write, export discriminator on marker presence,
+  and `_safe_extract` link rejection.
+
+### Security
+
+- **Portable import now writes the ECS marker.** `_cmd_import_encrypted`
+  invokes `_write_marker(daecore_home)` after `_restore_projects`
+  succeeds. Without this step the imported `store.enc` files existed
+  but were invisible to subsequent bare `MemoryStore(config)` calls —
+  auto-routing only consults the marker, so new writes would land in
+  plaintext `records.jsonl` beside an orphaned encrypted store
+  (split-state).
+- **Export and import discriminate on home state, not just the config
+  flag.** `cmd_export` and `cmd_import` now branch through
+  `_ecs_active(daecore_home, config)`, which returns True when the
+  marker is present, when any `<home>/projects/<id>/store.enc` exists,
+  or when `encryption_enabled(config)` reports explicit opt-in.
+  Previously a migrated home with the default config (the migrate verb
+  writes the marker but never flips the config flag) took the plaintext
+  export branch, which then called `MemoryStore(config)` and
+  auto-routed to SQLCipher under the marker — the sovereignty gate
+  (TTY check, keychain re-auth, confirmation sentence) was bypassed
+  and decrypted records were written into the archive.
+- **`_safe_extract` rejects link, device, and fifo tar members in
+  addition to path traversal.** A symlink whose name was inside the
+  staging directory could still point at an absolute path outside it;
+  a subsequent member could then be extracted through the link before
+  checksum validation. Two defense layers: (1) the pre-walk now refuses
+  `member.islnk() / issym() / isdev() / ischr() / isblk() / isfifo()`
+  with a clear `PortableImportError`; (2) `tar.extraction_filter` is
+  set to `tarfile.data_filter` (Python 3.12+) so the tar library
+  itself rejects the same surface.
+
 ### Added
 
+- **Encrypted Canonical Storage — shipped (2026-05-27).**
+  Per-project SQLCipher `store.enc` becomes the at-rest default for memory
+  content; plaintext-JSONL stops being the canonical substrate. Master key
+  resolves via OS keychain (Windows DPAPI shipped; Linux TPM2 + macOS
+  Secure Enclave scaffolds present, real hardware backends deferred until
+  demand surfaces); per-project keys derived deterministically via
+  HKDF-SHA256 with `info='daecore-ecs-project-key-v1'`; cached in process
+  memory only, never written to disk. New surfaces:
+  `storage/encrypted.py` (`open_encrypted_db`, `verify_page_integrity`,
+  `rekey`, `EncryptedDbUnavailable`); `storage/encrypted_schema.py`
+  (canonical table DDL); `memory/sqlcipher_backend.py` (peer to the
+  existing JSONL backend with identical public API); master-key bootstrap
+  at daemon start; `forget.py` manifest reports backend-of-origin so
+  recovery tooling can route correctly.
+  Operator-facing verbs: `daecore migrate-to-encrypted` runs dry-run by
+  default; `--no-dry-run` mutates and preserves plaintext under
+  `.migrated_plaintext/` for seven days; `--confirm-cleanup` is a
+  separate invocation that refuses inside the preservation window;
+  `--force-virtualized-fs` overrides the virtualized-filesystem refusal.
+  Successful migration writes a `.daecore_ecs_enabled` marker; the marker
+  is what tells `MemoryStore.__init__` to auto-route subsequent
+  constructions through the SQLCipher backend without modifying any of
+  the 25+ existing bare `MemoryStore(config)` call sites.
+  `daecore export --format portable <path>` produces a decrypted
+  inspectable archive (tar.gz with per-project JSONL + manifest +
+  CHECKSUMS.sha256); requires a TTY or the
+  `--non-interactive --confirm-decrypt-export` flag-pair; always
+  re-authenticates via a fresh keychain `resolve_key` call instead of
+  reusing the daemon's in-memory key; prompts for an explicit confirmation
+  sentence; `--exclude-conversations` omits conversational records;
+  sanitization audit vault and recovery snapshots never appear in the
+  archive. `daecore import --format portable <path>` validates the
+  manifest and checksums, refuses non-empty destinations without
+  `--force`, and re-encrypts every record under the destination home's
+  master key.
+  `backup_encrypted_store` and `restore_encrypted_store` produce
+  binary-equivalent same-host encrypted copies via `shutil.copy2` after
+  `PRAGMA wal_checkpoint(TRUNCATE)`. (The intended SQLCipher
+  `sqlcipher_export()` API rotates the page-1 initialization vector on
+  every backup, so byte-for-byte equivalence is impossible through that
+  path; file copy after WAL checkpoint preserves the encrypted bytes and
+  WAL safety.) Atomic via `.partial` → `os.replace`; post-copy
+  integrity probed with `verify_page_integrity`.
+  Six new doctor signals surface encrypted-storage health:
+  `keychain-unreachable-at-startup`, `project-key-corrupt`,
+  `page-checksum-mismatch`, `tpm-unavailable-after-opt-in`,
+  `machine-derived-tier-refused`, `migration-verify-fail`. The failure
+  mode catalog gains nine `F-encstore-*` entries covering the surfaces
+  above plus operator-error refusals (export without TTY, import into
+  non-empty without force, backup during active write).
+  **Cross-component integration patches.** Review of the encrypted-storage
+  contracts surfaced three integration gaps that narrower tests had not
+  exercised; all three are patched and re-verified:
+  the HKDF salt convention for per-project key derivation converges on
+  the bare project directory name across every call site (migration verb,
+  auto-route gate, export, import, doctor) — previously some sites used
+  the absolute memory directory path and others the project id, so an
+  end-to-end migrate-then-export failed with a SQLCipher HMAC check
+  error; the auto-route helper in `memory/store.py` now raises a
+  dedicated `EcsRequiredButUnavailableError` when the per-home marker
+  is present but the keychain is unreachable (instead of silently
+  falling back to the plaintext JSONL backend, which would have split
+  writes across encrypted and plaintext stores); the archon-log Fernet
+  derivation in the migrate verb now uses the same HKDF-based scheme as
+  the export-side decrypt (`salt='daecore-archon-fernet-salt-v1'`,
+  `info='daecore-archon-fernet-key-v1'`), restoring cross-side
+  symmetry. Migration also moves the encrypted store layout to
+  `<home>/projects/<id>/store.enc` (multi-project canonical) from the
+  prior `<home>/memory/store.enc` single-store form. Five new
+  integration tests at `tests/cli/test_migrate_export_roundtrip.py`
+  exercise the CLI migrate → export → import round-trip end-to-end,
+  cross-key re-encryption (K_A export → K_B import → only K_B opens),
+  archon encrypt/decrypt symmetry, and the auto-route fail-closed
+  branches.
+  The auto-route helper now requires an explicit `project_id` when more
+  than one encrypted project store exists under `<home>/projects/`, avoiding
+  accidental writes to the wrong store.
+  **Early prerelease installs at `<home>/memory/store.enc` are no longer
+  auto-surfaced** by the export-enumeration helper; operators with such
+  homes rerun `daecore migrate-to-encrypted` to land their store at the
+  multi-project layout. This one-way break is limited to prerelease
+  encrypted-store layouts.
+
 - **Stabilization closeout (2026-05-26).**
-  Adversarial review after the initial stabilization implementation surfaced gaps
-  across all six clusters; this pass closes them. Cluster B: real
-  `daecore relocate-home` verb now executes daemon-stop, backup, env-hint
-  output, and daemon-restart (previously was a CLI skeleton);
-  `hosts align` gained a daemon-restart probe; daemon-health auto-clear
-  remediation tier wired; `tests/doctor/test_split_scope.py` added for
-  dispatcher-resolution refinement. Cluster C: Windows DPAPI TPM wire-up
-  fully implemented; Linux/macOS TPM backends ship as stable-contract
-  scaffolds with OS-keychain real-bytes round-trip tests via
-  `fake-keyring` fixture (underlying kernel calls — macOS Secure Enclave,
-  Linux `tpm2-pytss` — deferred until operator demand surfaces on
-  non-Windows hardware; contract stable); `keyring>=24.0` added to
-  required dependencies; C4 retrofit decision: Option B —
-  operator-controlled migration via `daecore migrate-to-encrypted` at
-  the encrypted-storage milestone, with no retrofit of existing plaintext store. Cluster D:
-  `AdaptiveTopKPolicy` wired end-to-end into `searcher.py`; spreading
-  activation 1-hop cap enforced via original_sources frozenset; `daecore
-  demo` substantive 30-record exercise across 7 subsystems. Cluster E:
-  counterfactual randomization fixed (arm-assignment flip, not
-  label-swap); paired-bootstrap CI hook wired; `methodology.md` expanded
-  with Pearl/do-calculus heritage note. Cluster F: `archon` and
-  `adoption_ledger` LogSchemas declare `correlation_id` and
-  `causality_parent_event_id`; persistent-MCP-session note moved to
-  `plan-phase-5.5 § Risks`; refuted-no-silent-emission test now exercises
-  the actual loader path. Phase ordering: +ECS Phase ordering pin retired;
-  +ECS ships between the stabilization close and Archon entry;
-  +PM planning moves after Archon entry accordingly.
+  Post-implementation review after the initial stabilization pass surfaced
+  gaps across six themed remediation areas; this pass closes them.
+  Operational verbs: the real `daecore relocate-home` verb now executes
+  daemon-stop, backup, env-hint output, and daemon-restart (previously
+  was a CLI skeleton); `hosts align` gained a daemon-restart probe;
+  daemon-health auto-clear remediation tier wired; `tests/doctor/test_split_scope.py`
+  added for dispatcher-resolution refinement.
+  Crypto pre-requisites: Windows DPAPI TPM wire-up fully implemented;
+  Linux/macOS TPM backends ship as stable-contract scaffolds with
+  OS-keychain real-bytes round-trip tests via `fake-keyring` fixture
+  (underlying kernel calls — macOS Secure Enclave, Linux `tpm2-pytss`
+  — deferred until operator demand surfaces on non-Windows hardware;
+  contract stable); `keyring>=24.0` added to required dependencies;
+  encrypted-storage retrofit decided as operator-controlled migration
+  via `daecore migrate-to-encrypted`, with no automatic retrofit of
+  existing plaintext stores.
+  Adaptive retrieval: `AdaptiveTopKPolicy` wired end-to-end into
+  `searcher.py`; spreading-activation 1-hop cap enforced via
+  `original_sources` frozenset; `daecore demo` runs a substantive
+  30-record exercise across 7 subsystems.
+  Methodology: counterfactual randomization fixed (arm-assignment flip,
+  not label-swap); paired-bootstrap CI hook wired; `methodology.md`
+  expanded with Pearl/do-calculus heritage note.
+  Observability: `archon` and `adoption_ledger` LogSchemas declare
+  `correlation_id` and `causality_parent_event_id`; persistent-MCP-session
+  limitation noted in the shadow-replay planning notes;
+  refuted-no-silent-emission test now exercises the actual loader path.
 
 - **Operational debt-clearance foundations (2026-05-26).**
   Added launcher overall spawn budgets, MCP host alignment checks,
@@ -49,7 +249,7 @@ Notable changes to Daecore are recorded here. The format follows
   enabled unless `DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK=1` is set for local
   development.
 
-- **Security crypto closeout (pre-reqs for +ECS).**
+- **Security crypto closeout (encrypted-storage pre-requisites).**
   Windows DPAPI-backed sealed-storage backend (`tpm_windows.py`) now
   resolves a 32-byte sealed master key via `CryptProtectData` /
   `CryptUnprotectData`, persisted to
@@ -57,8 +257,8 @@ Notable changes to Daecore are recorded here. The format follows
   and 0600 mode bits. `KeystoreBackend.TPM` is operational on Windows
   hosts where `pywin32` is present. Linux TPM2 (`tpm2-pytss`) and
   macOS Secure Enclave (`Security.framework`) backends remain stable-
-  contract scaffolds; real impl deferred to +ECS entry per
-  DEC-14.15. Keychain + sqlcipher_keystore exception narrowing replaces
+  contract scaffolds; real impl deferred to the encrypted-canonical-storage
+  release. Keychain + sqlcipher_keystore exception narrowing replaces
   bare `except Exception:` with `(ImportError, OSError, ValueError,
   RuntimeError)` and emits WARN-level logs on each fall-through so
   operators can see which keystore tier was skipped. Test surface
@@ -67,16 +267,12 @@ Notable changes to Daecore are recorded here. The format follows
   redirected under `tmp_path`.
 
 - **Encrypted-storage retrofit decision recorded.**
-  +ECS ships its own `daecore migrate-to-encrypted` flow for
-  pre-encryption multi-axis-schema plaintext records; no retrofit is
-  performed. Operators retain agency over when the migration happens;
-  pre-encryption records persist as readable plaintext until the operator
-  invokes the +ECS migration verb. The +ECS migration flow is
-  well-scoped (`rfcs/encrypted-canonical-storage.md § 6`) and
-  consolidates schema-upgrade + encryption-enable into one operator
-  surface. (This is the substance of the plan's Task C4 Option A;
-  the task instruction labeled the same substance "Option B" — the
-  CHANGELOG cites the substance to remain unambiguous.)
+  Encrypted canonical storage ships its own `daecore migrate-to-encrypted`
+  flow for pre-encryption multi-axis-schema plaintext records; no automatic
+  retrofit is performed. Operators retain agency over when the migration
+  happens; pre-encryption records persist as readable plaintext until the
+  operator invokes the migration verb. The migration flow consolidates
+  schema-upgrade + encryption-enable into one operator surface.
 
 - **Event semantic conventions (2026-05-26).**
   Daecore now has a central event-name registry and lightweight payload
@@ -285,7 +481,7 @@ Notable changes to Daecore are recorded here. The format follows
   record, metadata, linked records, coactivation edges, and lifecycle
   events, with `--format json` for machine-readable output. The shortcut
   `daecore inspect <memory_id>` is accepted. Every inspection appends an
-  `inspect_invoked` audit event to `~/.daecore/archon.jsonl`; the command
+  `inspect_invoked` audit event under the Daecore home; the command
   remains CLI-only and is not exposed through MCP.
 
 - **Recoverable generated-memory forget (2026-05-22).**
@@ -298,10 +494,7 @@ Notable changes to Daecore are recorded here. The format follows
   Executed forgets journal an `executing` state before deletion, create
   snapshots under `~/.daecore/quarantine/`, remove selected records and
   related graph edges, resume interrupted executions idempotently, and
-  write `forget_*` audit events to `~/.daecore/archon.jsonl`. This is the
-  pre-Archon operator CLI surface; keychain re-authentication, SQLCipher
-  snapshot encryption, doctor surfacing, and autonomous Archon execution
-  remain future work.
+  write `forget_*` audit events under the Daecore home.
 
 - **Incremental CLI refresh (2026-05-22).**
   `daecore refresh --incremental` now applies source-file deltas against
@@ -734,16 +927,15 @@ Notable changes to Daecore are recorded here. The format follows
   `(session_id, ts, total_tool_calls, edits, recall_calls,
   daecore_remember_calls, prepare_context_calls)`. The session-start
   banner reads the last 5 entries and shows a rolling adoption rate
-  at the top of every session, replacing abstract exhortation with
-  empirical pressure. The Stop FINDING line is rewritten with
+  at the top of every session. The Stop FINDING line is rewritten with
   explicit counts and references the ledger so the framing is
-  evidence-based, not nag-based. MCP `instructions=` block now
+  evidence-based. MCP `instructions=` block now
   leads with a WRITE CONTRACT section that treats `daecore_remember`
   as a peer of `Edit`/`Write`, not an optional extra.
 
 ### Fixed
 
-- **Five `daecore setup` defects from a 2026-05-12 adversarial review.**
+- **Five `daecore setup` defects from a 2026-05-12 post-implementation review.**
   (1) User-scope install no longer writes Claude settings.json with
   ${CLAUDE_PROJECT_DIR} paths pointing at nonexistent project hook
   files; a new {{claude_hooks_root}} render placeholder resolves to
@@ -1433,16 +1625,15 @@ Notable changes to Daecore are recorded here. The format follows
   - **Runtime hot-path cut: drop `transformers` from the runtime
     tokenizer path (2026-05-09).**
     The previous `embed_init.lora.imports` instrumentation pinned the
-    actual 20m+ recall hang to a SINGLE line: `from transformers import
+    actual 20m+ recall hang to one import: `from transformers import
     AutoTokenizer` inside `LoraOnnxEmbedder.__init__` — captured at
     1281578.0ms (21m 22s) on cold disk, 73,621ms (74s) even on warm
-    cache. Root cause: the venv lives at
-    a OneDrive-synced project checkout
-    (OneDrive-synced); `transformers` is 4454 files / 102 MB, and every
-    file read goes through OneDrive's filter driver (`cldflt.sys`) AND
-    Defender real-time scan AND the Python import machinery. Compounds
-    to minutes. **`onnxruntime` import was 326 ms warm — fast** —
-    isolating `transformers` as the sole expensive dep. Swap:
+    cache. Root cause: the environment was on virtualized storage;
+    `transformers` is 4454 files / 102 MB, and every file read went
+    through the sync provider's filter driver, Defender real-time scan,
+    and the Python import machinery. The combined path inflated import
+    latency to minutes. `onnxruntime` import was 326 ms warm, isolating
+    `transformers` as the expensive dependency. Swap:
     `lora_embedder.py` and `lora_reranker.py` now use
     `tokenizers.Tokenizer.from_file(<bundle>/tokenizer.json)` with
     padding/truncation read from the bundle's own JSON metadata
@@ -1463,7 +1654,7 @@ Notable changes to Daecore are recorded here. The format follows
     no longer applies (1 file `tokenizer.json` instead of 4454).**
     `transformers` stays in `training/lora.py` for offline LoRA training
     only — never on the runtime hot path. Sweep: 542 passed / 1 skipped
-    (was 538/1 → +4 new tests). Handoff updated; the durable file sink
+    (was 538/1 → +4 new tests). The durable file sink
     at `~/.daecore/profile.log` is what made this diagnosis tractable —
     without per-stage trace, the hang would have stayed mis-attributed
     to "ONNX cold-start" or "DirectML JIT" forever.
@@ -1749,16 +1940,16 @@ Notable changes to Daecore are recorded here. The format follows
 - `docs/lora-bundles.md` — manifest schema (`schema_version=1`), trust
   chain, pull + publish recipes, lift-gate semantics, reproducibility
   field-by-field.
-- `docs/agents-workflow-template.md` — the philosophy behind the
+- `docs/ai-workflow-template.md` — the philosophy behind the
   `engineering-kb` template. Covers the four logical shapes a
   maintained AI knowledge corpus contains (live notes / resolved
   errors / decisions / operational rules), parser-to-shape mapping,
   per-shape failure modes, the archive-rotation threshold (~500
   entries / ~50 KB), and the golden-set bootstrap recipe. The
-  *what* (the `[[sources]]` wiring) ships in `daecore init — template
+  *what* (the `[[sources]]` wiring) ships in `daecore init --template
   engineering-kb`; this doc is the *why*.
 - README "Validated on a real corpus" block — surfaces the
-  recall@10 = 0.95 number from the private working corpus and
+  recall@10 = 0.95 number from the non-distributed engineering corpus and
   links the workflow-template doc as the structural reference.
 - README badges for PyPI, CI, supported Python versions, and
   Apache-2.0 license. The GPU install path is now collapsed behind a
@@ -1776,8 +1967,8 @@ Notable changes to Daecore are recorded here. The format follows
   remains out of scope until FastEmbed supports it or Daecore grows a
   separate backend; `jinaai/jina-reranker-v2-base-multilingual` remains
   opt-in because it is CC-BY-NC-4.0.
-- **Live-reindex adversarial-review patches** — five issues surfaced by
-  Codex adversarial review on the live-reindex diff:
+- **Live-reindex post-implementation patches** — five issues surfaced by
+  a post-implementation review of the live-reindex diff:
   - **Empty-rebuild swap guard** (`server.py:_background_rebuild_and_swap`):
     the background rebuild path was `os.replace`ing the temp DB over
     the live DB unconditionally. `build_index_into` skips the
@@ -1826,7 +2017,7 @@ Notable changes to Daecore are recorded here. The format follows
   - **`.daecore/` in `.gitignore`**: per-repo index DB
     (`<repo_root>/.daecore/index.db`) and its sibling generated
     artifacts are now gitignored. Working trees no longer surface
-    untracked private corpus content.
+    untracked corpus artifacts.
 - **MCP startup timeout** (`server.py:run_stdio`): eager warmup now runs
   in a daemon thread so the stdio `initialize` handshake answers in
   <1s instead of waiting on embedder + reranker ONNX load + (worst
@@ -2044,7 +2235,7 @@ publicly. The public history starts here, but the project does not.
 - MCP input clamps: query length 4000 chars, threshold `[0, 1]` rejecting NaN/Inf, max_results `[1, 100]`.
 - FTS5 sanitizer split-on-non-word (so `IDR-007` → `IDR OR 007` survives the unicode61 tokenizer).
 - Reranker retry-with-backoff (60 s) — single transient blip no longer permanently disables.
-- `setting-up-daecore` Claude Code skill at `.agent/skills/setting-up-daecore/SKILL.md`.
+- `setting-up-daecore` Claude Code skill bundled in the repo for guided host wiring.
 
 ### Documentation
 
@@ -2065,7 +2256,7 @@ publicly. The public history starts here, but the project does not.
 - `daecore maintain` for report-only memory health checks, with `--apply-safe` limited to generated artifacts.
 - MCP workflow prompts for maintenance, branch review, debugging, feature planning, and release checks.
 
-### Performance envelope (Tier 1, ~2,500 chunks)
+### Performance envelope (~2,500 chunks)
 
 | | CPU | DML / CUDA |
 |---|---|---|

@@ -1,10 +1,9 @@
 """SQLCipher keystore contract tests.
 
-Covers the keystore contract surface only.  The actual SQLCipher storage
-integration and TPM/OS-keychain backends are gated behind compatibility work;
-until then the tests guard:
+Covers the keystore contract surface only.  Loaded configs default encryption
+on; these tests guard the lower-level keystore helper semantics:
 
-  - encryption_enabled defaults to False (compat-spike gate)
+  - encryption_enabled defaults to False when called without a config
   - env var DAECORE_ENCRYPT_AT_REST flips the default
   - resolve_key falls back to machine-derived when TPM/keychain unavailable
   - machine-derived key is deterministic across calls

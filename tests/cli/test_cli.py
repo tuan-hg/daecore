@@ -230,18 +230,22 @@ class SafeRunCheckTests(unittest.TestCase):
     """
 
     def test_passing_check_returns_unchanged(self):
+        from daecore.doctor.signals import DoctorFinding
+
+        expected = DoctorFinding('python', 'OK', '3.12.0')
+
         def _ok():
-            return ('python', 'OK', '3.12.0')
-        self.assertEqual(_safe_run_check(_ok), ('python', 'OK', '3.12.0'))
+            return expected
+        self.assertEqual(_safe_run_check(_ok), expected)
 
     def test_check_that_raises_returns_fail(self):
         def _doctor_check_explosive():
             raise RuntimeError('boom')
-        name, status, msg = _safe_run_check(_doctor_check_explosive)
-        self.assertEqual(name, 'explosive')  # `_doctor_check_` prefix stripped
-        self.assertEqual(status, 'FAIL')
-        self.assertIn('RuntimeError', msg)
-        self.assertIn('boom', msg)
+        finding = _safe_run_check(_doctor_check_explosive)
+        self.assertEqual(finding.name, 'explosive')  # `_doctor_check_` prefix stripped
+        self.assertEqual(finding.status, 'FAIL')
+        self.assertIn('RuntimeError', finding.message)
+        self.assertIn('boom', finding.message)
 
     def test_import_error_in_check_does_not_propagate(self):
         # The actual production failure mode: a missing transitive
@@ -250,14 +254,16 @@ class SafeRunCheckTests(unittest.TestCase):
         def _doctor_check_schema(_cfg):
             raise ImportError('No module named sqlite_vec')
         result = _safe_run_check(_doctor_check_schema, object())
-        self.assertEqual(result[1], 'FAIL')
-        self.assertIn('sqlite_vec', result[2])
+        self.assertEqual(result.status, 'FAIL')
+        self.assertIn('sqlite_vec', result.message)
 
     def test_check_args_are_forwarded(self):
+        from daecore.doctor.signals import DoctorFinding
+
         def _doctor_check_with_args(a, b):
-            return ('args', 'OK', f'{a}+{b}')
+            return DoctorFinding('args', 'OK', f'{a}+{b}')
         result = _safe_run_check(_doctor_check_with_args, 1, 2)
-        self.assertEqual(result, ('args', 'OK', '1+2'))
+        self.assertEqual(result, DoctorFinding('args', 'OK', '1+2'))
 
 
 class QueryVariantPairsTests(unittest.TestCase):

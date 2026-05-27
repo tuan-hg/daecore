@@ -10,6 +10,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from daecore.doctor import checks  # noqa: E402
+from daecore.doctor.signals import DoctorFinding  # noqa: E402
 from daecore.setup.fs_probe import FsVirtualizationFinding  # noqa: E402
 
 
@@ -17,7 +18,7 @@ def test_fs_virtualization_ok_when_home_is_local_and_no_ack(monkeypatch):
     monkeypatch.setattr(checks, 'probe_daecore_home', lambda: None)
     monkeypatch.setattr(checks, 'read_virtualization_ack', lambda: None)
 
-    assert checks._check_fs_virtualization() == (
+    assert checks._check_fs_virtualization() == DoctorFinding(
         'fs-virtualization',
         'OK',
         'Daecore home is not under a known virtualized filesystem.',
@@ -34,8 +35,8 @@ def test_fs_virtualization_fails_when_home_is_virtualized_without_ack(monkeypatc
     monkeypatch.setattr(checks, 'probe_daecore_home', lambda: finding)
     monkeypatch.setattr(checks, 'read_virtualization_ack', lambda: None)
 
-    name, status, message = checks._check_fs_virtualization()
-
+    _finding_1 = checks._check_fs_virtualization()
+    name, status, message = _finding_1.name, _finding_1.status, _finding_1.message
     assert name == 'fs-virtualization'
     assert status == 'FAIL'
     assert 'virtualized filesystem' in message
@@ -52,8 +53,8 @@ def test_fs_virtualization_ack_warns_forever(monkeypatch, tmp_path):
     monkeypatch.setattr(checks, 'probe_daecore_home', lambda: None)
     monkeypatch.setattr(checks, 'read_virtualization_ack', lambda: ack)
 
-    name, status, message = checks._check_fs_virtualization()
-
+    _finding_2 = checks._check_fs_virtualization()
+    name, status, message = _finding_2.name, _finding_2.status, _finding_2.message
     assert name == 'fs-virtualization'
     assert status == 'WARN'
     assert 'fs_virtualization_acknowledged' in message

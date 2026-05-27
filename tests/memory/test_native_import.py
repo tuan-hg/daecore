@@ -106,7 +106,7 @@ def test_claude_discovery_with_project_root_uses_exact_project_scope(
     tmp_path, monkeypatch,
 ):
     fake_home = _wire_home(monkeypatch, tmp_path)
-    project = tmp_path / 'Tuan Hoang' / 'sample-app'
+    project = tmp_path / 'Test User' / 'sample-app'
     project.mkdir(parents=True)
     matching_memory = (
         fake_home / '.claude' / 'projects' / _claude_project_dir_name(project) / 'memory'
@@ -160,7 +160,7 @@ def test_import_repairs_prior_claude_records_with_lossy_decoded_scope(
     tmp_path, monkeypatch,
 ):
     fake_home = _wire_home(monkeypatch, tmp_path)
-    project = tmp_path / 'Tuan Hoang' / 'sample-app'
+    project = tmp_path / 'Test User' / 'sample-app'
     project.mkdir(parents=True)
     claude_memory = (
         fake_home / '.claude' / 'projects' / _claude_project_dir_name(project) / 'memory'

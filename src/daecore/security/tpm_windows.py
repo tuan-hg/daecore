@@ -23,10 +23,10 @@ Backend flow:
     corrupt file) returns ``None`` so the keystore chain falls through
     to the OS keychain tier.
 
-See: DEC-14.15 — Windows DPAPI wire-up ships as the
-operator's primary platform; Linux TPM2 (``tpm2-pytss``) and macOS
-Secure Enclave (``Security.framework``) backends remain stable-contract
-scaffolds, with real implementations deferred to +ECS entry.
+Windows DPAPI wire-up ships as the operator's primary platform;
+Linux TPM2 (``tpm2-pytss``) and macOS Secure Enclave
+(``Security.framework``) backends remain stable-contract scaffolds,
+with real implementations deferred to a later release.
 """
 from __future__ import annotations
 
@@ -151,7 +151,7 @@ def resolve_key() -> bytes | None:
             os.fsync(fh.fileno())
         # 0600 — owner-only read/write. Symbolic on Windows (NTFS ACLs
         # are not directly POSIX-modeled), but kept for cross-platform
-        # parity per DEC-14 design.
+        # parity.
         os.chmod(tmp_path, stat.S_IRUSR | stat.S_IWUSR)
         os.replace(tmp_path, sealed_path)
     except OSError:

@@ -98,7 +98,7 @@ applies. Deprecated entries are kept until a future release and emit a
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `DAECORE_ENCRYPT_AT_REST` | str | `''` | Enable SQLCipher encryption (requires keystore). Truthy values: 1/true/yes/on. |
+| `DAECORE_ENCRYPT_AT_REST` | str | `''` | Override SQLCipher encryption for the active process (loaded configs default on for fresh homes). Truthy values: 1/true/yes/on; falsey values force plaintext/legacy mode. |
 | `DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK` | bool | `False` | Explicitly allow machine-derived encryption key fallback for development only. |
 
 ## server

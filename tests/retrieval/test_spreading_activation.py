@@ -45,7 +45,7 @@ def test_spreading_activation_respects_zone_fence(tmp_path, monkeypatch):
 
 
 def test_spreading_activation_no_multi_hop(tmp_path, monkeypatch):
-    """DEC-14.7: spread is strictly 1-hop. A→B→C should surface only B.
+    """Spread is strictly 1-hop. A→B→C should surface only B.
 
     The pre-fix bug at line 30 used `source_id not in by_id` as the
     seed-membership test. Because `by_id` accumulated newly-surfaced
@@ -77,7 +77,7 @@ def test_spreading_activation_no_multi_hop(tmp_path, monkeypatch):
     assert a.id in ids
     assert b.id in ids, "Hop-1 neighbor must be surfaced"
     assert c.id not in ids, (
-        "Hop-2 neighbor must NOT be surfaced — spreading is 1-hop per DEC-14.7"
+        "Hop-2 neighbor must not be surfaced; spreading is 1-hop"
     )
 
 

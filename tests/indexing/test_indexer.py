@@ -486,7 +486,7 @@ class LoraTokenizerSwapTests(unittest.TestCase):
     """Regression guard for the `transformers.AutoTokenizer` →
     `tokenizers.Tokenizer` swap.
 
-    Cold-start measurement on the OneDrive-synced production venv showed
+    Cold-start measurement on a synced-folder Windows venv showed
     `from transformers import AutoTokenizer` taking 21+ minutes (4454
     files / 102 MB through OneDrive's filter driver), vs. ~70 ms for
     `tokenizers.Tokenizer.from_file`. Swap is correctness-preserving
@@ -501,7 +501,7 @@ class LoraTokenizerSwapTests(unittest.TestCase):
     def test_lora_embedder_does_not_import_transformers(self):
         """Source-level guard: the runtime hot path must not pull
         transformers. Heavy import (~74s warm / ~21min cold on this
-        OneDrive venv) blocks every concurrent recall on `_singleton_lock`.
+        synced-folder venv) blocks every concurrent recall on `_singleton_lock`.
         """
         from daecore.inference import lora_embedder
         src = Path(lora_embedder.__file__).read_text(encoding='utf-8')

@@ -19,6 +19,8 @@ unsentinel'd file at a Daecore-owned path is never touched.
 """
 from __future__ import annotations
 
+import os
+import signal
 import subprocess
 import sys
 import time
@@ -80,6 +82,10 @@ class RemediationEntry:
     tier: SafetyTier
     fn: RemediationFn | None = None
     description: str = ''
+
+
+class StaleDaemonPidUnavailable(RuntimeError):
+    """A stale daemon is listening, but doctor could not map it to a PID."""
 
 
 # Built-in remediation functions.
@@ -219,11 +225,11 @@ def _remediate_warm_reranker(ctx: RemediationContext) -> RemediationOutcome:
         from daecore.doctor.checks import _check_reranker_cache
         from daecore.inference.warm import warm_models
         warm_models(ctx.config)
-        _name, status, message = _check_reranker_cache(ctx.config)
-        if status != 'OK':
+        finding = _check_reranker_cache(ctx.config)
+        if finding.status != 'OK':
             return RemediationOutcome(
                 status='error',
-                detail=f'warm completed but reranker check is still {status}: {message}',
+                detail=f'warm completed but reranker check is still {finding.status}: {finding.message}',
             )
         return RemediationOutcome(status='fixed', detail='reranker bundle refreshed')
     except ImportError:
@@ -383,27 +389,149 @@ def _remediate_repair_runtime_current(ctx: RemediationContext) -> RemediationOut
     )
 
 
+def _daemon_port() -> int:
+    try:
+        from daecore.envconf import get as envconf_get
+        return int(envconf_get('DAECORE_DAEMON_PORT'))
+    except Exception:
+        return 7424
+
+
+def _daemon_port_bound(host: str, port: int) -> bool:
+    import socket
+
+    try:
+        with socket.create_connection((host, port), timeout=1.0):
+            return True
+    except OSError:
+        return False
+
+
+def _daemon_health_payload(host: str, port: int) -> dict | None:
+    import json
+    from urllib.error import HTTPError, URLError
+    from urllib.request import Request, urlopen
+
+    if not _daemon_port_bound(host, port):
+        return None
+
+    request = Request(f'http://{host}:{port}/health', method='GET')
+    try:
+        with urlopen(request, timeout=2.0) as response:  # noqa: S310 - localhost daemon
+            payload = json.loads(response.read(65536).decode('utf-8'))
+    except (HTTPError, OSError, TimeoutError, URLError, ValueError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _current_stale_daemon_pid() -> int | None:
+    """Return the PID for a listening stale daemon, or None when current/absent."""
+    from daecore.daemon.identity import runtime_fingerprint
+
+    host = '127.0.0.1'
+    port = _daemon_port()
+    if not _daemon_port_bound(host, port):
+        return None
+    payload = _daemon_health_payload(host, port)
+    if not (
+        isinstance(payload, dict)
+        and isinstance(payload.get('version'), str)
+        and isinstance(payload.get('drain'), dict)
+    ):
+        raise StaleDaemonPidUnavailable(
+            f'daemon is listening on {host}:{port}, but /health did not return '
+            'a Daecore health payload; refusing marker-only remediation',
+        )
+    current_fingerprint = runtime_fingerprint()
+    daemon_fingerprint = payload.get('runtime_fingerprint')
+    if daemon_fingerprint == current_fingerprint:
+        return None
+    pid = _find_pid_owning_port(host, port)
+    if pid is None:
+        raise StaleDaemonPidUnavailable(
+            f'stale daemon is listening on {host}:{port} '
+            f'(daemon fingerprint={daemon_fingerprint!r}, '
+            f'current fingerprint={current_fingerprint!r}) but no owning PID '
+            'could be determined',
+        )
+    return pid
+
+
+def _pid_exists(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if sys.platform == 'win32':
+        try:
+            out = subprocess.run(
+                ['tasklist', '/FI', f'PID eq {pid}', '/NH'],
+                capture_output=True,
+                text=True,
+                timeout=5.0,
+                check=False,
+            )
+        except (subprocess.SubprocessError, OSError):
+            return True
+        return str(pid) in out.stdout
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _terminate_pid(pid: int, timeout: float = 5.0) -> None:
+    """Terminate an observed stale daemon process and wait for it to exit."""
+    if pid == os.getpid():
+        raise RuntimeError('refusing to terminate the current doctor process')
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _pid_exists(pid):
+            return
+        time.sleep(0.1)
+
+    if sys.platform == 'win32':
+        subprocess.run(
+            ['taskkill', '/PID', str(pid), '/T', '/F'],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            check=False,
+        )
+    else:
+        try:
+            os.kill(pid, getattr(signal, 'SIGKILL', signal.SIGTERM))
+        except ProcessLookupError:
+            return
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _pid_exists(pid):
+            return
+        time.sleep(0.1)
+    raise RuntimeError(f'PID {pid} did not exit after termination request')
+
+
 def _remediate_daemon_health_stale_fp(ctx: RemediationContext) -> RemediationOutcome:
-    """Clear the ``daemon-health`` stale-fingerprint WARN via host alignment.
-
-    The check is auto-clearable in two cases:
-
-    1.  A recent ``daecore hosts align --apply`` already dropped a state
-        marker pinned to the current fingerprint — the launcher will
-        restamp on the next MCP host reconnect. The check itself
-        short-circuits to OK; this fn becomes a no-op pass-through.
-    2.  No fresh marker on disk. Run ``align_hosts(apply=True)`` against
-        the default host config paths so the marker (and an explicit
-        daemon-restart probe) lands now.
-    """
+    """Clear ``daemon-health`` by replacing the live stale daemon, not a marker."""
     if ctx.dry_run:
         return RemediationOutcome(
             status='fixed',
-            detail='dry-run: would run `daecore hosts align --apply` and drop a fresh marker',
+            detail=(
+                'dry-run: would stop any stale daemon listener, run '
+                '`daecore hosts align --apply`, and refresh the fingerprint marker'
+            ),
         )
     try:
         from daecore.daemon.identity import runtime_fingerprint
         from daecore.operations.host_align import (
+            _write_align_marker,
             align_hosts,
             default_host_config_paths,
             read_align_marker,
@@ -414,8 +542,31 @@ def _remediate_daemon_health_stale_fp(ctx: RemediationContext) -> RemediationOut
             detail=f'host_align import failed: {type(exc).__name__}: {exc}',
         )
     current_fp = runtime_fingerprint()
+    stopped_pid: int | None = None
+    try:
+        stale_pid = _current_stale_daemon_pid()
+    except StaleDaemonPidUnavailable as exc:
+        return RemediationOutcome(
+            status='prompt-required',
+            detail=str(exc),
+        )
+    except Exception as exc:  # noqa: BLE001
+        return RemediationOutcome(
+            status='error',
+            detail=f'stale daemon probe failed: {type(exc).__name__}: {exc}',
+        )
+    if stale_pid is not None:
+        try:
+            _terminate_pid(stale_pid)
+        except Exception as exc:  # noqa: BLE001
+            return RemediationOutcome(
+                status='error',
+                detail=f'failed to stop stale daemon PID {stale_pid}: {type(exc).__name__}: {exc}',
+            )
+        stopped_pid = stale_pid
+
     marker = read_align_marker()
-    if isinstance(marker, dict) and marker.get('fingerprint') == current_fp:
+    if stopped_pid is None and isinstance(marker, dict) and marker.get('fingerprint') == current_fp:
         return RemediationOutcome(
             status='noop',
             detail='host-align marker already pinned to current fingerprint',
@@ -430,16 +581,20 @@ def _remediate_daemon_health_stale_fp(ctx: RemediationContext) -> RemediationOut
         )
     if report.changed == 0:
         # Drop the marker manually so subsequent doctor passes converge.
-        from daecore.operations.host_align import _write_align_marker
-
         _write_align_marker(0, current_fp)
+        detail = 'no host config changes were needed; marker refreshed for fingerprint pin'
+        if stopped_pid is not None:
+            detail = f'stopped stale daemon PID {stopped_pid}; {detail}'
         return RemediationOutcome(
             status='fixed',
-            detail='no host config changes were needed; marker refreshed for fingerprint pin',
+            detail=detail,
         )
+    detail = f'aligned {report.changed} host config(s); fingerprint marker refreshed'
+    if stopped_pid is not None:
+        detail = f'stopped stale daemon PID {stopped_pid}; {detail}'
     return RemediationOutcome(
         status='fixed',
-        detail=f'aligned {report.changed} host config(s); fingerprint marker refreshed',
+        detail=detail,
     )
 
 
@@ -815,6 +970,40 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
         description='Scope mode is operator-configured via [scope] in daecore.toml.',
+    ),
+    # Encrypted Canonical Storage — operator-action remediations for the
+    # F-encstore-* doctor signals. All UNFIXABLE because the failures
+    # require operator intervention against keystore / TPM / store
+    # integrity surfaces; --fix has no safe automated path.
+    'keychain-unreachable-at-startup': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Run `daecore keychain status` for backend diagnosis; install or repair the OS keychain / TPM backend, then restart the daemon.',
+    ),
+    'project-key-decrypt-fail': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Inspect each affected project_key.enc; restore from `daecore backup` or re-derive via `daecore master rotate-key` when the rotate verb ships.',
+    ),
+    'page-checksum-mismatch': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='BREACH signal — stop writes to the affected project; restore from `daecore backup` or re-import a `daecore export` archive; review the host for media failure before re-enabling.',
+    ),
+    'tpm-unavailable-after-opt-in': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Run the escrow recovery flow per `project-isolation.md § 5a`; the TPM-bound master key cannot be recovered after a hardware change without escrow.',
+    ),
+    'machine-derived-tier-refused': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Install or configure a TPM or OS keychain backend so `resolve_key` returns a strong verdict, or set `DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK=1` for local development only.',
+    ),
+    'migration-verify-fail': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Inspect the migration_to_encrypted_failed event payload; plaintext source is preserved at `<home>/projects/<id>/.migrated_plaintext/` — investigate the root cause before retrying `daecore migrate-to-encrypted`.',
     ),
     # Internal smoke entry — exercises the INTERACTIVE dispatch path so
     # the tier remains covered even when no real INTERACTIVE check is

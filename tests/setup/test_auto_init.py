@@ -574,7 +574,8 @@ class DoctorSourceQualityTests(unittest.TestCase):
             'errors': [150, 250, 350, 450],
         })
         try:
-            name, status, msg = _doctor_check_source_quality(cfg)
+            _finding_1 = _doctor_check_source_quality(cfg)
+            _name, status, msg = _finding_1.name, _finding_1.status, _finding_1.message
             self.assertEqual(status, 'OK', f'expected OK, got {status} ({msg})')
         finally:
             db.unlink()
@@ -585,7 +586,8 @@ class DoctorSourceQualityTests(unittest.TestCase):
             'silent_source': [],  # zero chunks — parser misfire
         })
         try:
-            name, status, msg = _doctor_check_source_quality(cfg)
+            _finding_2 = _doctor_check_source_quality(cfg)
+            _name, status, msg = _finding_2.name, _finding_2.status, _finding_2.message
             self.assertEqual(status, 'FAIL')
             self.assertIn('silent_source', msg)
         finally:
@@ -596,7 +598,8 @@ class DoctorSourceQualityTests(unittest.TestCase):
             'fragmented': [10, 20, 30, 15, 25, 12, 18, 22, 14, 28],  # all <50
         })
         try:
-            name, status, msg = _doctor_check_source_quality(cfg)
+            _finding_3 = _doctor_check_source_quality(cfg)
+            _name, status, msg = _finding_3.name, _finding_3.status, _finding_3.message
             self.assertEqual(status, 'WARN')
             self.assertIn('fragmented', msg)
             self.assertIn('short', msg)
@@ -608,7 +611,8 @@ class DoctorSourceQualityTests(unittest.TestCase):
             'collapsed': [200],  # only one chunk — likely shape mismatch
         })
         try:
-            name, status, msg = _doctor_check_source_quality(cfg)
+            _finding_4 = _doctor_check_source_quality(cfg)
+            _name, status, msg = _finding_4.name, _finding_4.status, _finding_4.message
             self.assertEqual(status, 'WARN')
             self.assertIn('collapsed', msg)
         finally:
@@ -621,7 +625,8 @@ class DoctorSourceQualityTests(unittest.TestCase):
         cfg = _Stub()
         cfg.index_path = '/nonexistent/path/to/index.db'
         cfg.sources = []
-        name, status, msg = _doctor_check_source_quality(cfg)
+        _finding_5 = _doctor_check_source_quality(cfg)
+        _name, status, _msg = _finding_5.name, _finding_5.status, _finding_5.message
         self.assertEqual(status, 'SKIP')
 
 

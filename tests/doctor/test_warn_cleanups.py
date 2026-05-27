@@ -10,8 +10,8 @@ def test_live_reindex_missing_watchdog_is_info(monkeypatch):
     monkeypatch.setattr(checks, "_WATCHDOG_AVAILABLE", False, raising=False)
     config = type("Cfg", (), {"live_reindex": type("Live", (), {"enabled": True})()})()
 
-    name, status, message = checks._check_live_reindex(config)
-
+    _finding_1 = checks._check_live_reindex(config)
+    name, status, message = _finding_1.name, _finding_1.status, _finding_1.message
     assert name == "live-reindex"
     assert status == "INFO"
     assert "pip install daecore[live]" in message
@@ -46,8 +46,8 @@ def test_mcp_rate_limit_message_has_action_hint(tmp_path, monkeypatch):
     (tmp_path / "mcp_events.jsonl").write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
     monkeypatch.setattr(checks, "home", lambda: tmp_path)
 
-    name, status, message = checks._check_mcp_rate_limit_anomaly(n_lines=20)
-
+    _finding_2 = checks._check_mcp_rate_limit_anomaly(n_lines=20)
+    name, status, message = _finding_2.name, _finding_2.status, _finding_2.message
     assert name == "mcp-rate-limit"
     assert status == "WARN"
     assert "runaway agent loop" in message

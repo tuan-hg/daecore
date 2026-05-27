@@ -3,7 +3,7 @@
 Defines the seed corpus (30 high-quality records spanning the 10 content_types)
 and the 7-step substrate flow surface used by ``cli.demo_commands``.
 
-Pinned design (DEC-14.5):
+Pinned design:
 - Sandboxed under a temp ``DAECORE_HOME``; never touches the operator's real
   ``~/.daecore``.
 - 30 records pre-loaded, 3 per content_type, with non-trivial contents so a
@@ -62,7 +62,7 @@ _SEED_TEMPLATES: dict[str, tuple[str, ...]] = {
         "Pattern: stage demo writes through a sandboxed DAECORE_HOME before touching the user's home.",
     ),
     "decision": (
-        "Decision: daecore demo always sandboxes under tempfile.gettempdir() per DEC-14.5.",
+        "Decision: daecore demo always sandboxes under tempfile.gettempdir() so it never touches the operator's real home.",
         "Decision: MemoryStore constructor accepts either a Path repo_root or a config with memory_root.",
         "Decision: supersede semantics flow through update_many, not a dedicated public method.",
     ),

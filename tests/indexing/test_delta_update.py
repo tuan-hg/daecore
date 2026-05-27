@@ -205,8 +205,7 @@ class VocabInvalidationTests(unittest.TestCase):
 
 
 class GraphReferencesAfterDeltaTests(unittest.TestCase):
-    """Codex finding #5: live reindex must repopulate graph references
-    so chunks added via delta participate in graph-expansion queries."""
+    """Live reindex must repopulate graph references for delta-added chunks."""
 
     def test_inserted_chunk_gets_graph_references(self) -> None:
         """Graph registry keys off filename stems (e.g. `idr-001-target`).

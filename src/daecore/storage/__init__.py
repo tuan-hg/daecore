@@ -179,7 +179,11 @@ def chunk_id(content: str, source_path: str, section_path: str | None = None) ->
     return hashlib.sha256(raw.encode('utf-8')).hexdigest()[:32]
 
 
-def open_db(db_path: str | Path) -> sqlite3.Connection:
+def open_db(
+    db_path: str | Path,
+    *,
+    encryption_key: bytes | None = None,
+) -> sqlite3.Connection:
     """Open a connection with sqlite-vec loaded. Caller owns lifecycle.
 
     `check_same_thread=False`: the MCP server holds a singleton searcher
@@ -187,11 +191,27 @@ def open_db(db_path: str | Path) -> sqlite3.Connection:
     serialized through `_rebuild_lock` upstream; reads are concurrent
     under the GIL. Default `True` raises ProgrammingError on cross-thread
     access — surfaced to clients as "thread-isolation error".
+
+    ``encryption_key`` (32 bytes when set) routes through
+    :func:`daecore.storage.encrypted.open_encrypted_db` so the index can
+    optionally share the SQLCipher substrate the memory store uses. When
+    ``None`` (default), the connection is plain sqlite3 — the at-rest
+    encryption flip is opt-in until the index.db migration cluster lands.
+
+    Note: sqlite-vec loads the same way against both sqlite3 and
+    sqlcipher3 connections (the latter is a CPython-level fork of the
+    former that supports the same extension surface).
     """
     db_path = Path(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_path), check_same_thread=False)
-    conn.row_factory = sqlite3.Row
+    if encryption_key is not None:
+        # Lazy import to avoid forcing every storage consumer to load
+        # sqlcipher3 — encryption is still opt-in for the index layer.
+        from daecore.storage.encrypted import open_encrypted_db
+        conn = open_encrypted_db(db_path, encryption_key)
+    else:
+        conn = sqlite3.connect(str(db_path), check_same_thread=False)
+        conn.row_factory = sqlite3.Row
     conn.enable_load_extension(True)
     sqlite_vec.load(conn)
     conn.enable_load_extension(False)

@@ -917,9 +917,9 @@ class SemanticSearcher:
 
         Returns a `SearchResults` (a `list[dict]` subclass) so adaptive
         top-k can attach `expansion_metadata` when the
-        `AdaptiveTopKPolicy` fires (DEC-14.4). One-shot cap: recursive
-        re-runs pass `_already_expanded=True` to prevent unbounded
-        ladder climbing within a single call.
+        `AdaptiveTopKPolicy` fires. One-shot cap: recursive re-runs pass
+        `_already_expanded=True` to prevent unbounded ladder climbing
+        within a single call.
         """
         if self.chunk_count == 0:
             return SearchResults()
@@ -1241,7 +1241,7 @@ class SemanticSearcher:
         return result
 
     # ------------------------------------------------------------------
-    # Adaptive top-k (Fibonacci ladder, DEC-14.4)
+    # Adaptive top-k (Fibonacci ladder)
     # ------------------------------------------------------------------
 
     def _known_zones(self) -> frozenset[str]:
@@ -1294,10 +1294,10 @@ class SemanticSearcher:
     ) -> 'SearchResults':
         """Evaluate `AdaptiveTopKPolicy` and re-run with an expanded top_k.
 
-        Implements DEC-14.4. Single-hop only: if the policy fires, the
-        underlying search is re-invoked exactly once with the next
-        Fibonacci-ladder value; the recursive call sets
-        `_already_expanded=True` so a second hop is impossible.
+        Single-hop only: if the policy fires, the underlying search is
+        re-invoked exactly once with the next Fibonacci-ladder value;
+        the recursive call sets `_already_expanded=True` so a second
+        hop is impossible.
 
         Results from the expanded call replace the original; the
         returned `SearchResults` carries `expansion_metadata` describing

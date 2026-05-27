@@ -40,7 +40,7 @@ def test_archon_schema_declares_correlation_fields():
     """F2: archon LogSchema must declare both correlation fields in base_optional.
 
     These fields are optional in v1 and become required when Archon
-    ships LayerEvent per DEC-14.11.  The schema-membership
+    ships LayerEvent records. The schema-membership
     assertion is the load-bearing check; validate_event_record alone cannot
     distinguish "field accepted as unknown extra" from "field declared optional".
     """
@@ -48,10 +48,10 @@ def test_archon_schema_declares_correlation_fields():
 
     archon_optional = LOG_SCHEMAS["archon"].base_optional
     assert "correlation_id" in archon_optional, (
-        "archon LogSchema missing 'correlation_id' in base_optional (F2 / DEC-14.11)"
+        "archon LogSchema missing 'correlation_id' in base_optional"
     )
     assert "causality_parent_event_id" in archon_optional, (
-        "archon LogSchema missing 'causality_parent_event_id' in base_optional (F2 / DEC-14.11)"
+        "archon LogSchema missing 'causality_parent_event_id' in base_optional"
     )
 
 
@@ -66,10 +66,10 @@ def test_adoption_ledger_schema_declares_correlation_fields():
 
     al_optional = LOG_SCHEMAS["adoption_ledger"].base_optional
     assert "correlation_id" in al_optional, (
-        "adoption_ledger LogSchema missing 'correlation_id' in base_optional (F2 / DEC-14.11)"
+        "adoption_ledger LogSchema missing 'correlation_id' in base_optional"
     )
     assert "causality_parent_event_id" in al_optional, (
-        "adoption_ledger LogSchema missing 'causality_parent_event_id' in base_optional (F2 / DEC-14.11)"
+        "adoption_ledger LogSchema missing 'causality_parent_event_id' in base_optional"
     )
 
 

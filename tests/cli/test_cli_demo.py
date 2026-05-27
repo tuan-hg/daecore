@@ -1,4 +1,4 @@
-"""Tests for `daecore demo` — DEC-14.5 substantive demonstration."""
+"""Tests for the `daecore demo` command."""
 from __future__ import annotations
 
 import argparse

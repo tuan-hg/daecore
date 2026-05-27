@@ -1,9 +1,9 @@
 """TOML emitter for `daecore init --auto`.
 
 Renders the discovered sources into a `daecore.toml` file with self-
-documenting inline comments — the Tier 1 #2 supplement from
-LAUNCH_PLAN_V2.md §6.2. Every block carries the inference rationale so
-a user editing the file later understands what source shape was detected.
+documenting inline comments. Every block carries the inference
+rationale so a user editing the file later understands what source
+shape was detected.
 
 Output contract:
   - Must parse cleanly via `daecore.config.load_config()`

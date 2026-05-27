@@ -102,7 +102,7 @@ def _run_auto_flow(target_dir: Path, args) -> int:
             force=bool(getattr(args, 'force', False)),
         )
 
-    # Always print the discovery report — the spec is "no silent magic."
+    # Always print the discovery report; inferred changes must be visible.
     print(result.report_text)
 
     if preview:

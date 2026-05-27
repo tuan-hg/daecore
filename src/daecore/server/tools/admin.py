@@ -53,7 +53,13 @@ def health(ctx: Context | None = None) -> str:
             f"call refresh_archive() to build it"
         )
         elapsed_ms = (time.perf_counter() - t0) * 1000
-        return _s._wrap_with_banner('health', body, 0, elapsed_ms)
+        return _s._wrap_with_banner(
+            'health',
+            body,
+            0,
+            elapsed_ms,
+            count_label=('chunk', 'chunks'),
+        )
     conn = storage.open_db(str(config.index_path))
     try:
         chunk_count = storage.get_chunk_count(conn)
@@ -99,7 +105,13 @@ def health(ctx: Context | None = None) -> str:
         f"  per source:\n{per_source}"
     )
     elapsed_ms = (time.perf_counter() - t0) * 1000
-    return _s._wrap_with_banner('health', body, chunk_count, elapsed_ms)
+    return _s._wrap_with_banner(
+        'health',
+        body,
+        chunk_count,
+        elapsed_ms,
+        count_label=('chunk', 'chunks'),
+    )
 
 
 @mcp.tool()
@@ -192,7 +204,13 @@ def flag_conflict(
         f"  flagged_by: {agent_runtime}\n"
         f"  note: {note[:120] + ('…' if len(note) > 120 else '')}"
     )
-    return _s._wrap_with_banner('flag_conflict', body, hits=1, ms=None)
+    return _s._wrap_with_banner(
+        'flag_conflict',
+        body,
+        hits=1,
+        ms=None,
+        count_label=('conflict', 'conflicts'),
+    )
 
 
 @mcp.tool()
@@ -302,7 +320,13 @@ def resolve_conflict(
         f"  resolved_by: {agent_runtime}\n"
         f"  note: {note[:120] + ('…' if len(note) > 120 else '')}"
     )
-    return _s._wrap_with_banner('resolve_conflict', body, hits=1, ms=None)
+    return _s._wrap_with_banner(
+        'resolve_conflict',
+        body,
+        hits=1,
+        ms=None,
+        count_label=('resolution', 'resolutions'),
+    )
 
 
 @mcp.tool()
@@ -361,4 +385,10 @@ def refresh_archive(ctx: Context | None = None) -> str:
         count = result.get('chunk_count', 0)
         body = f"Refreshed {count} chunks. Index at {_state._config.index_path}"
     elapsed_ms = (time.perf_counter() - t0) * 1000
-    return _s._wrap_with_banner('refresh_archive', body, count, elapsed_ms)
+    return _s._wrap_with_banner(
+        'refresh_archive',
+        body,
+        count,
+        elapsed_ms,
+        count_label=('chunk', 'chunks'),
+    )

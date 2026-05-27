@@ -1,0 +1,998 @@
+"""Portable encrypted export/import tests.
+
+Tests drive the sovereignty-gated decrypt-to-tar.gz path in
+``daecore.cli.portable_commands``: TTY refusal, fresh keychain re-auth,
+confirmation sentence, archive layout, private-surface exclusions, conversation
+default-include behavior, import refusal
+on non-empty destination, re-encryption under destination keys, and full
+round-trip completeness.
+
+Every test creates its own DAECORE_HOME via ``tempfile.mkdtemp(
+prefix='daecore-ecs-test-')`` so the operator's live ``~/.daecore`` is
+never touched.
+"""
+from __future__ import annotations
+
+import io
+import os
+import shutil
+import sys
+import tarfile
+import tempfile
+import unittest
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parents[2]
+SRC = ROOT / 'src'
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+
+# ---------------------------------------------------------------------------
+# Test fixtures
+# ---------------------------------------------------------------------------
+
+
+def _make_record(idx: int, *, project_scope: str = 'unit-test'):
+    from daecore.memory.schema import MemoryRecord, MemoryState, MemoryTier
+    created = datetime(2026, 5, 26, 12, 0, 0, tzinfo=UTC) + timedelta(minutes=idx)
+    return MemoryRecord(
+        id=f'mem_test_{idx:04d}',
+        content=f'portable export test content {idx}',
+        tier=MemoryTier.LONG,
+        state=MemoryState.ACTIVE,
+        source='test',
+        types=['trap'],
+        confidence=0.9,
+        scope=project_scope,
+        created_at=created,
+        updated_at=created,
+        observed_at=created,
+        content_type='trap',
+        epistemic_class='agent_authored',
+        lifecycle_state='active',
+        validation_status='unverified',
+        action_vector='inform',
+        memory_kind='semantic',
+        zone='unanchored',
+    )
+
+
+def _make_event(record_id: str, idx: int):
+    from daecore.memory.schema import MemoryEvent, MemoryEventType
+    return MemoryEvent(
+        record_id=record_id,
+        event_type=MemoryEventType.RECALLED,
+        created_at=datetime(2026, 5, 26, 13, 0, 0, tzinfo=UTC) + timedelta(seconds=idx),
+        reason=f'portable-{idx}',
+        delta_strength=0.05 * idx,
+        half_life_multiplier=1.0,
+        coactivated_ids=[],
+        metadata={'idx': idx},
+    )
+
+
+def _make_edge(src: str, tgt: str):
+    from daecore.memory.schema import (
+        MemoryEdge,
+        MemoryEdgeType,
+        memory_edge_id,
+    )
+    return MemoryEdge(
+        id=memory_edge_id(src, tgt, MemoryEdgeType.COACTIVATED),
+        source_id=src,
+        target_id=tgt,
+        edge_type=MemoryEdgeType.COACTIVATED,
+        weight=1.0,
+        activation_count=1,
+        created_at=datetime(2026, 5, 26, 14, 0, 0, tzinfo=UTC),
+        updated_at=datetime(2026, 5, 26, 14, 0, 0, tzinfo=UTC),
+        metadata={},
+    )
+
+
+def _seed_project_store(
+    project_dir: Path, master_key: bytes, project_id: str,
+    *, n_records: int = 3, n_conversations: int = 2,
+) -> dict:
+    """Seed a synthetic encrypted project store. Returns counts/IDs."""
+    from daecore.cli.daemon_commands import derive_project_key
+    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+
+    project_key = derive_project_key(master_key, project_id)
+    project_dir.mkdir(parents=True, exist_ok=True)
+    backend = SqlcipherBackend(project_dir, project_key)
+    try:
+        records = {
+            f'mem_test_{i:04d}': _make_record(i, project_scope=project_id)
+            for i in range(n_records)
+        }
+        backend.write_records(records)
+        events = [_make_event(f'mem_test_{i:04d}', i) for i in range(n_records)]
+        for ev in events:
+            backend._append_event_unlocked(ev)
+        edges = {}
+        if n_records >= 2:
+            edge = _make_edge('mem_test_0000', 'mem_test_0001')
+            edges = {edge.id: edge}
+            backend.write_edges(edges)
+        bindings = [
+            {
+                'binding_id': f'b{i}',
+                'record_id': f'mem_test_{i:04d}',
+                'source_path': f'/tmp/source_{i}.md',
+                'provider': 'test',
+                'created_at': '2026-05-26T15:00:00+00:00',
+                'updated_at': '2026-05-26T15:00:00+00:00',
+                'schema_version': 1,
+            }
+            for i in range(n_records)
+        ]
+        backend.write_bindings(bindings)
+        conversations = [
+            {
+                'conversation_id': f'conv_{i}',
+                'created_at': '2026-05-26T16:00:00+00:00',
+                'updated_at': '2026-05-26T16:00:00+00:00',
+                'schema_version': 1,
+                'turns': [{'role': 'user', 'text': f'turn {i}'}],
+            }
+            for i in range(n_conversations)
+        ]
+        backend.write_conversations(conversations)
+    finally:
+        backend.close()
+    return {
+        'records': n_records,
+        'events': n_records,
+        'edges': len(edges),
+        'bindings': n_records,
+        'conversations': n_conversations,
+    }
+
+
+def _config_for(home: Path):
+    """Build the SimpleNamespace config the encrypted-path expects."""
+    return SimpleNamespace(
+        memory_root=home / 'memory',
+        repo_root=home,
+        security=SimpleNamespace(encrypt_at_rest=True),
+    )
+
+
+def _fake_resolve_key(master_key: bytes, *, call_log: list[dict] | None = None):
+    """Return a factory matching ``resolve_key`` signature.
+
+    Records each call into ``call_log`` so tests can assert keychain
+    re-auth ran for THIS invocation, not via daemon-RSS cache.
+    """
+    from daecore.security.sqlcipher_keystore import (
+        KeystoreBackend,
+        KeystoreVerdict,
+    )
+
+    def _impl(**kwargs):
+        if call_log is not None:
+            call_log.append(kwargs)
+        return KeystoreVerdict(
+            backend=KeystoreBackend.OS_KEYCHAIN, key=master_key,
+        )
+
+    return _impl
+
+
+@contextmanager
+def _patched_stdio(
+    *,
+    stdin_text: str = '',
+    stdout_isatty: bool = True,
+    stdin_isatty: bool = True,
+):
+    """Patch sys.stdin + TTY predicates for one test block."""
+    from daecore.cli import portable_commands
+
+    saved_stdin = sys.stdin
+    saved_stdout_isatty = portable_commands._stdout_is_tty
+    saved_stdin_isatty = portable_commands._stdin_is_tty
+    saved_readline = portable_commands._read_confirmation_line
+    sys.stdin = io.StringIO(stdin_text)
+    portable_commands._stdout_is_tty = lambda: stdout_isatty
+    portable_commands._stdin_is_tty = lambda: stdin_isatty
+    portable_commands._read_confirmation_line = (
+        lambda: stdin_text.splitlines()[0] + '\n' if stdin_text else ''
+    )
+    try:
+        yield
+    finally:
+        sys.stdin = saved_stdin
+        portable_commands._stdout_is_tty = saved_stdout_isatty
+        portable_commands._stdin_is_tty = saved_stdin_isatty
+        portable_commands._read_confirmation_line = saved_readline
+
+
+@contextmanager
+def _patched_resolve(master_key: bytes, *, call_log: list[dict] | None = None):
+    """Monkeypatch the module-level resolve_key inside portable_commands."""
+    from daecore.cli import portable_commands
+
+    original = portable_commands.resolve_key
+    portable_commands.resolve_key = _fake_resolve_key(
+        master_key, call_log=call_log,
+    )
+    try:
+        yield
+    finally:
+        portable_commands.resolve_key = original
+
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+
+
+class PortableEncryptedExportTests(unittest.TestCase):
+    """11 tests covering sovereignty gates, layout, exclusions, round-trip."""
+
+    MASTER_KEY = bytes(range(32))
+
+    def setUp(self) -> None:
+        self._tmp = Path(tempfile.mkdtemp(prefix='daecore-ecs-test-'))
+        self.addCleanup(self._cleanup)
+        self._home = self._tmp / 'home'
+        self._home.mkdir(parents=True, exist_ok=True)
+        self._config = _config_for(self._home)
+        self._project_id = 'proj_gamma_test'
+        self._project_dir = self._home / 'projects' / self._project_id
+        self._counts = _seed_project_store(
+            self._project_dir, self.MASTER_KEY, self._project_id,
+        )
+
+    def _cleanup(self) -> None:
+        shutil.rmtree(self._tmp, ignore_errors=True)
+
+    def _archive_path(self) -> Path:
+        return self._tmp / 'export.tar.gz'
+
+    def _build_args(self, **overrides):
+        defaults = dict(
+            format='portable',
+            archive=str(self._archive_path()),
+            exclude_conversations=False,
+            non_interactive=False,
+            confirm_decrypt_export=False,
+            force=False,
+            config=None,
+        )
+        defaults.update(overrides)
+        return SimpleNamespace(**defaults)
+
+    def _run_export(self, args, stdin_text=None):
+        from daecore.cli import portable_commands
+        # _load_config short-circuits so tests don't need to write a real
+        # config file on disk.
+        original_load = portable_commands._load_config
+        portable_commands._load_config = lambda _args: self._config
+        try:
+            confirm = stdin_text or (
+                portable_commands.EXPORT_CONFIRMATION_SENTENCE + '\n'
+            )
+            with _patched_stdio(stdin_text=confirm, stdout_isatty=True):
+                return portable_commands.cmd_export(args)
+        finally:
+            portable_commands._load_config = original_load
+
+    # ---- Sovereignty gates -------------------------------------------------
+
+    def test_export_refuses_non_tty_without_flag(self) -> None:
+        """isatty()=False + no --non-interactive flag → refuse + F-encstore-."""
+        from daecore.cli import portable_commands
+        args = self._build_args()
+        original_load = portable_commands._load_config
+        portable_commands._load_config = lambda _args: self._config
+        try:
+            with _patched_resolve(self.MASTER_KEY):
+                with _patched_stdio(stdout_isatty=False, stdin_text=''):
+                    rc = portable_commands.cmd_export(args)
+        finally:
+            portable_commands._load_config = original_load
+        self.assertEqual(rc, 1)
+        self.assertFalse(
+            self._archive_path().exists(),
+            'archive must not be written when TTY gate refuses',
+        )
+
+    def test_export_refuses_piped_stdin_without_non_interactive_flags(self) -> None:
+        """Piped stdin must not satisfy the interactive decrypt confirmation."""
+        from daecore.cli import portable_commands
+
+        args = self._build_args()
+        original_load = portable_commands._load_config
+        original_stdout_is_tty = portable_commands._stdout_is_tty
+        original_stdin = sys.stdin
+        portable_commands._load_config = lambda _args: self._config
+        portable_commands._stdout_is_tty = lambda: True
+        sys.stdin = io.StringIO(
+            portable_commands.EXPORT_CONFIRMATION_SENTENCE + '\n'
+        )
+        try:
+            with _patched_resolve(self.MASTER_KEY):
+                with _patched_stdio(
+                    stdin_text=portable_commands.EXPORT_CONFIRMATION_SENTENCE
+                    + '\n',
+                    stdout_isatty=True,
+                    stdin_isatty=False,
+                ):
+                    rc = portable_commands.cmd_export(args)
+        finally:
+            portable_commands._load_config = original_load
+            portable_commands._stdout_is_tty = original_stdout_is_tty
+            sys.stdin = original_stdin
+
+        self.assertEqual(rc, 1)
+        self.assertFalse(
+            self._archive_path().exists(),
+            'archive must not be written when confirmation came from a pipe',
+        )
+
+    def test_export_keychain_reauth_required(self) -> None:
+        """Export calls resolve_key freshly each invocation.
+
+        Simulates a stale "daemon RSS cache" sentinel via env var; the
+        verb path must not consult that and instead calls resolve_key
+        (the only legitimate operator-explicit signal).
+        """
+        from daecore.cli import portable_commands
+        call_log: list[dict] = []
+        os.environ['_DAECORE_TEST_DAEMON_RSS_SENTINEL'] = 'should-not-be-used'
+        try:
+            args = self._build_args()
+            original_load = portable_commands._load_config
+            portable_commands._load_config = lambda _args: self._config
+            try:
+                with _patched_resolve(self.MASTER_KEY, call_log=call_log):
+                    with _patched_stdio(
+                        stdout_isatty=True,
+                        stdin_text=portable_commands.EXPORT_CONFIRMATION_SENTENCE + '\n',
+                    ):
+                        rc = portable_commands.cmd_export(args)
+            finally:
+                portable_commands._load_config = original_load
+        finally:
+            os.environ.pop('_DAECORE_TEST_DAEMON_RSS_SENTINEL', None)
+        self.assertEqual(rc, 0)
+        self.assertGreaterEqual(
+            len(call_log), 1,
+            'resolve_key must be called freshly during export — daemon '
+            'RSS cache must not short-circuit the keychain re-auth.',
+        )
+        # Verify the call was made with encryption_required True so
+        # the machine-derived fallback is refused by the encrypted-store gate.
+        self.assertTrue(
+            any(kw.get('encryption_required') is True for kw in call_log),
+            'resolve_key must be called with encryption_required=True so '
+            'F-encstore-machine-derived-tier-refused applies.',
+        )
+
+    def test_export_confirmation_sentence_required(self) -> None:
+        """Wrong sentence → refuse + no archive."""
+        from daecore.cli import portable_commands
+        args = self._build_args()
+        original_load = portable_commands._load_config
+        portable_commands._load_config = lambda _args: self._config
+        try:
+            with _patched_resolve(self.MASTER_KEY):
+                with _patched_stdio(
+                    stdout_isatty=True,
+                    stdin_text='wrong sentence\n',
+                ):
+                    rc = portable_commands.cmd_export(args)
+        finally:
+            portable_commands._load_config = original_load
+        self.assertEqual(rc, 1)
+        self.assertFalse(self._archive_path().exists())
+
+    # ---- Archive layout + content -----------------------------------------
+
+    def test_export_archive_layout(self) -> None:
+        """Happy-path archive has expected layout + CHECKSUMS.sha256."""
+        args = self._build_args()
+        with _patched_resolve(self.MASTER_KEY):
+            rc = self._run_export(args)
+        self.assertEqual(rc, 0)
+        self.assertTrue(self._archive_path().exists())
+        with tarfile.open(self._archive_path(), 'r:gz') as tar:
+            names = set(tar.getnames())
+        # Required entries per RFC § 5.
+        self.assertIn('manifest.json', names)
+        self.assertIn('archon.jsonl', names)
+        self.assertIn('CHECKSUMS.sha256', names)
+        self.assertIn(
+            f'projects/{self._project_id}/records.jsonl', names,
+        )
+        self.assertIn(
+            f'projects/{self._project_id}/events.jsonl', names,
+        )
+        self.assertIn(
+            f'projects/{self._project_id}/edges.jsonl', names,
+        )
+        self.assertIn(
+            f'projects/{self._project_id}/bindings.jsonl', names,
+        )
+        self.assertIn(
+            f'projects/{self._project_id}/project_manifest.json', names,
+        )
+        # CHECKSUMS.sha256 must reference at least the records.jsonl;
+        # verify content shape.
+        with tarfile.open(self._archive_path(), 'r:gz') as tar:
+            data = tar.extractfile('CHECKSUMS.sha256').read().decode('utf-8')
+        self.assertIn(
+            f'projects/{self._project_id}/records.jsonl', data,
+        )
+
+    def test_export_merges_encrypted_archon_history_with_plaintext_tail(self) -> None:
+        """Export preserves audit events appended after archon encryption."""
+        from daecore.cli.migrate_commands import _encrypt_archon
+
+        old_event = b'{"kind":"migrated_event","created_at":"2026-05-26T00:00:00Z"}\n'
+        new_event = b'{"kind":"post_migration_event","created_at":"2026-05-27T00:00:00Z"}\n'
+        (self._home / 'archon.jsonl').write_bytes(old_event)
+        self.assertTrue(_encrypt_archon(self._home, self.MASTER_KEY))
+        (self._home / 'archon.jsonl').write_bytes(new_event)
+
+        args = self._build_args()
+        with _patched_resolve(self.MASTER_KEY):
+            rc = self._run_export(args)
+        self.assertEqual(rc, 0)
+
+        with tarfile.open(self._archive_path(), 'r:gz') as tar:
+            archon_data = tar.extractfile('archon.jsonl').read()
+        self.assertEqual(archon_data, old_event + new_event)
+
+    def test_export_includes_conversations_by_default(self) -> None:
+        """Conversations are included in portable exports by default."""
+        args = self._build_args()
+        with _patched_resolve(self.MASTER_KEY):
+            rc = self._run_export(args)
+        self.assertEqual(rc, 0)
+        with tarfile.open(self._archive_path(), 'r:gz') as tar:
+            names = tar.getnames()
+            self.assertIn(
+                f'projects/{self._project_id}/conversations.jsonl', names,
+                'conversations.jsonl must be included in the archive by default.',
+            )
+            convo_data = tar.extractfile(
+                f'projects/{self._project_id}/conversations.jsonl'
+            ).read().decode('utf-8')
+        lines = [line for line in convo_data.splitlines() if line.strip()]
+        self.assertEqual(
+            len(lines), self._counts['conversations'],
+            'every seeded conversation must be in the archive',
+        )
+
+    def test_export_exclude_conversations_opt_out(self) -> None:
+        """--exclude-conversations omits the conversations.jsonl file."""
+        args = self._build_args(exclude_conversations=True)
+        with _patched_resolve(self.MASTER_KEY):
+            rc = self._run_export(args)
+        self.assertEqual(rc, 0)
+        with tarfile.open(self._archive_path(), 'r:gz') as tar:
+            names = tar.getnames()
+        self.assertNotIn(
+            f'projects/{self._project_id}/conversations.jsonl', names,
+            '--exclude-conversations must omit conversations.jsonl entirely.',
+        )
+
+    # ---- Private-surface exclusions ----------------------------------------
+
+    def test_export_excludes_audit_vault(self) -> None:
+        """sanitization_audit.db.enc is never exported."""
+        # Plant a synthetic audit vault under the home directory.
+        audit_path = self._home / 'sanitization_audit.db.enc'
+        audit_path.write_bytes(b'synthetic-audit-vault-bytes')
+        args = self._build_args()
+        with _patched_resolve(self.MASTER_KEY):
+            rc = self._run_export(args)
+        self.assertEqual(rc, 0)
+        with tarfile.open(self._archive_path(), 'r:gz') as tar:
+            names = tar.getnames()
+        for name in names:
+            self.assertNotIn(
+                'sanitization_audit.db.enc', name,
+                'privacy vault must never appear in any archive path',
+            )
+
+    def test_export_excludes_recovery_snapshots(self) -> None:
+        """quarantine/pre-forget-*/ snapshots are never exported."""
+        snapshot_dir = (
+            self._home / 'quarantine' / 'pre-forget-2026-05-26T12-00-00'
+        )
+        snapshot_dir.mkdir(parents=True, exist_ok=True)
+        (snapshot_dir / 'records.jsonl').write_text(
+            '{"recovered": true}\n', encoding='utf-8',
+        )
+        args = self._build_args()
+        with _patched_resolve(self.MASTER_KEY):
+            rc = self._run_export(args)
+        self.assertEqual(rc, 0)
+        with tarfile.open(self._archive_path(), 'r:gz') as tar:
+            names = tar.getnames()
+        for name in names:
+            self.assertNotIn(
+                'quarantine', name,
+                'recovery snapshots must never appear in any archive path',
+            )
+
+    # ---- Import path -------------------------------------------------------
+
+    def test_import_refuses_non_empty_without_force(self) -> None:
+        """Destination with existing project store.enc → refuse; with force → proceed."""
+        from daecore.cli import portable_commands
+        # First, build a valid archive from the source home.
+        args = self._build_args()
+        with _patched_resolve(self.MASTER_KEY):
+            rc = self._run_export(args)
+        self.assertEqual(rc, 0)
+
+        # Set up a destination home that already has data.
+        dest_home = self._tmp / 'dest_home'
+        dest_config = _config_for(dest_home)
+        dest_project_dir = dest_home / 'projects' / 'existing_proj'
+        _seed_project_store(dest_project_dir, self.MASTER_KEY, 'existing_proj')
+
+        import_args = SimpleNamespace(
+            config=None,
+            archive=str(self._archive_path()),
+            force=False,
+            non_interactive=True,
+            confirm_decrypt_import=True,
+        )
+        original_load = portable_commands._load_config
+        portable_commands._load_config = lambda _args: dest_config
+        try:
+            with _patched_resolve(self.MASTER_KEY):
+                rc_refuse = portable_commands.cmd_import(import_args)
+            self.assertEqual(rc_refuse, 1)
+            # Now with --force the import proceeds.
+            import_args.force = True
+            # cmd_refresh is invoked by the import path; stub it out so
+            # the test doesn't require a real indexer.
+            original_refresh = portable_commands.cmd_refresh
+            portable_commands.cmd_refresh = lambda _a: 0
+            try:
+                with _patched_resolve(self.MASTER_KEY):
+                    rc_ok = portable_commands.cmd_import(import_args)
+            finally:
+                portable_commands.cmd_refresh = original_refresh
+            self.assertEqual(rc_ok, 0)
+        finally:
+            portable_commands._load_config = original_load
+
+    def test_import_force_replaces_stale_projects_absent_from_archive(self) -> None:
+        """--force means replacement, not merge with stale project stores."""
+        from daecore.cli import portable_commands
+
+        args = self._build_args()
+        with _patched_resolve(self.MASTER_KEY):
+            rc = self._run_export(args)
+        self.assertEqual(rc, 0)
+
+        dest_home = self._tmp / 'dest_force_home'
+        dest_config = _config_for(dest_home)
+        stale_project = dest_home / 'projects' / 'stale_project'
+        _seed_project_store(stale_project, self.MASTER_KEY, 'stale_project')
+        self.assertTrue((stale_project / 'store.enc').exists())
+
+        import_args = SimpleNamespace(
+            config=None,
+            archive=str(self._archive_path()),
+            force=True,
+            non_interactive=True,
+            confirm_decrypt_import=True,
+        )
+        original_load = portable_commands._load_config
+        original_refresh = portable_commands.cmd_refresh
+        portable_commands._load_config = lambda _args: dest_config
+        portable_commands.cmd_refresh = lambda _a: 0
+        try:
+            with _patched_resolve(self.MASTER_KEY):
+                rc_imp = portable_commands.cmd_import(import_args)
+        finally:
+            portable_commands._load_config = original_load
+            portable_commands.cmd_refresh = original_refresh
+
+        self.assertEqual(rc_imp, 0)
+        self.assertFalse(
+            (stale_project / 'store.enc').exists(),
+            'forced import must remove encrypted projects absent from archive',
+        )
+        self.assertTrue(
+            (
+                dest_home / 'projects' / self._project_id / 'store.enc'
+            ).exists(),
+        )
+
+    def test_import_reencrypts_under_destination_keys(self) -> None:
+        """Export from K_A → import to home B keyed K_B → store readable only under K_B."""
+        from daecore.cli import portable_commands
+        from daecore.cli.daemon_commands import derive_project_key
+        from daecore.memory.sqlcipher_backend import SqlcipherBackend
+        from daecore.storage.encrypted import EncryptedDbUnavailable
+
+        # Export under MASTER_KEY (= K_A).
+        args = self._build_args()
+        with _patched_resolve(self.MASTER_KEY):
+            rc = self._run_export(args)
+        self.assertEqual(rc, 0)
+
+        # Import into a fresh home with K_B.
+        dest_home = self._tmp / 'dest_home'
+        dest_config = _config_for(dest_home)
+        master_key_b = bytes(reversed(range(32)))
+        self.assertNotEqual(master_key_b, self.MASTER_KEY)
+        import_args = SimpleNamespace(
+            config=None,
+            archive=str(self._archive_path()),
+            force=False,
+            non_interactive=True,
+            confirm_decrypt_import=True,
+        )
+        original_load = portable_commands._load_config
+        original_refresh = portable_commands.cmd_refresh
+        portable_commands._load_config = lambda _args: dest_config
+        portable_commands.cmd_refresh = lambda _a: 0
+        try:
+            with _patched_resolve(master_key_b):
+                rc_imp = portable_commands.cmd_import(import_args)
+        finally:
+            portable_commands._load_config = original_load
+            portable_commands.cmd_refresh = original_refresh
+        self.assertEqual(rc_imp, 0)
+
+        # Verify the imported store opens under K_B-derived project key.
+        dest_project_dir = dest_home / 'projects' / self._project_id
+        self.assertTrue((dest_project_dir / 'store.enc').is_file())
+        key_b_proj = derive_project_key(master_key_b, self._project_id)
+        backend_b = SqlcipherBackend(dest_project_dir, key_b_proj)
+        try:
+            recs_under_b = backend_b.read_records()
+        finally:
+            backend_b.close()
+        self.assertEqual(len(recs_under_b), self._counts['records'])
+
+        # Verify K_A-derived key CANNOT open the imported store.
+        key_a_proj = derive_project_key(self.MASTER_KEY, self._project_id)
+        with self.assertRaises(EncryptedDbUnavailable):
+            backend_a = SqlcipherBackend(dest_project_dir, key_a_proj)
+            try:
+                backend_a.read_records()
+            finally:
+                backend_a.close()
+
+    def test_export_import_round_trip_completeness(self) -> None:
+        """Every record/event/edge/binding/conversation survives a full cycle."""
+        from daecore.cli import portable_commands
+        from daecore.cli.daemon_commands import derive_project_key
+        from daecore.memory.sqlcipher_backend import SqlcipherBackend
+
+        # Source state captured BEFORE export.
+        src_key_proj = derive_project_key(self.MASTER_KEY, self._project_id)
+        backend_src = SqlcipherBackend(self._project_dir, src_key_proj)
+        try:
+            src_records = backend_src.read_records()
+            src_events = backend_src.list_events()
+            src_edges = backend_src.read_edges()
+            src_bindings = backend_src.read_bindings()
+            src_conversations = backend_src.read_conversations()
+        finally:
+            backend_src.close()
+
+        # Export.
+        args = self._build_args()
+        with _patched_resolve(self.MASTER_KEY):
+            rc = self._run_export(args)
+        self.assertEqual(rc, 0)
+
+        # Import to a fresh home — same master_key on both sides for
+        # easy round-trip comparison (separate test exercises K_A ≠ K_B).
+        dest_home = self._tmp / 'roundtrip_home'
+        dest_config = _config_for(dest_home)
+        import_args = SimpleNamespace(
+            config=None,
+            archive=str(self._archive_path()),
+            force=False,
+            non_interactive=True,
+            confirm_decrypt_import=True,
+        )
+        original_load = portable_commands._load_config
+        original_refresh = portable_commands.cmd_refresh
+        portable_commands._load_config = lambda _args: dest_config
+        portable_commands.cmd_refresh = lambda _a: 0
+        try:
+            with _patched_resolve(self.MASTER_KEY):
+                rc_imp = portable_commands.cmd_import(import_args)
+        finally:
+            portable_commands._load_config = original_load
+            portable_commands.cmd_refresh = original_refresh
+        self.assertEqual(rc_imp, 0)
+
+        # Read back from destination.
+        dest_proj_dir = dest_home / 'projects' / self._project_id
+        backend_dest = SqlcipherBackend(dest_proj_dir, src_key_proj)
+        try:
+            dest_records = backend_dest.read_records()
+            dest_events = backend_dest.list_events()
+            dest_edges = backend_dest.read_edges()
+            dest_bindings = backend_dest.read_bindings()
+            dest_conversations = backend_dest.read_conversations()
+        finally:
+            backend_dest.close()
+
+        self.assertEqual(set(dest_records.keys()), set(src_records.keys()))
+        for rid, src_rec in src_records.items():
+            self.assertEqual(dest_records[rid].content, src_rec.content)
+            self.assertEqual(dest_records[rid].confidence, src_rec.confidence)
+            self.assertEqual(dest_records[rid].tier, src_rec.tier)
+            self.assertEqual(dest_records[rid].observed_at, src_rec.observed_at)
+        self.assertEqual(len(dest_events), len(src_events))
+        for src_ev, dest_ev in zip(src_events, dest_events, strict=False):
+            self.assertEqual(dest_ev.record_id, src_ev.record_id)
+            self.assertEqual(dest_ev.event_type, src_ev.event_type)
+            self.assertEqual(dest_ev.created_at, src_ev.created_at)
+        self.assertEqual(set(dest_edges.keys()), set(src_edges.keys()))
+        for eid, src_edge in src_edges.items():
+            self.assertEqual(dest_edges[eid].source_id, src_edge.source_id)
+            self.assertEqual(dest_edges[eid].target_id, src_edge.target_id)
+            self.assertEqual(dest_edges[eid].weight, src_edge.weight)
+        self.assertEqual(len(dest_bindings), len(src_bindings))
+        # Bindings carry stable IDs — compare by binding_id.
+        src_by_id = {b['binding_id']: b for b in src_bindings}
+        dest_by_id = {b['binding_id']: b for b in dest_bindings}
+        self.assertEqual(set(src_by_id.keys()), set(dest_by_id.keys()))
+        for bid, src_b in src_by_id.items():
+            self.assertEqual(dest_by_id[bid]['record_id'], src_b['record_id'])
+            self.assertEqual(
+                dest_by_id[bid]['source_path'], src_b['source_path'],
+            )
+        self.assertEqual(len(dest_conversations), len(src_conversations))
+        src_conv_by_id = {c['conversation_id']: c for c in src_conversations}
+        dest_conv_by_id = {c['conversation_id']: c for c in dest_conversations}
+        self.assertEqual(set(src_conv_by_id.keys()), set(dest_conv_by_id.keys()))
+
+
+class PortableEncryptedImportSovereigntyTests(unittest.TestCase):
+    """Import-side sovereignty gate regression tests.
+
+    Each test uses its own DAECORE_HOME via ``tempfile.mkdtemp(
+    prefix='daecore-ecs-test-')``.
+    """
+
+    MASTER_KEY = bytes(range(32))
+
+    def setUp(self) -> None:
+        self._tmp = Path(tempfile.mkdtemp(prefix='daecore-ecs-test-'))
+        self.addCleanup(self._cleanup)
+        # Source home: export archive
+        self._src_home = self._tmp / 'src_home'
+        self._src_home.mkdir(parents=True, exist_ok=True)
+        self._src_config = _config_for(self._src_home)
+        self._project_id = 'proj_gamma_import_test'
+        self._project_dir = self._src_home / 'projects' / self._project_id
+        _seed_project_store(
+            self._project_dir, self.MASTER_KEY, self._project_id,
+        )
+        # Build the archive once; each test uses a fresh dest home.
+        self._archive = self._tmp / 'import_test.tar.gz'
+        self._build_archive()
+
+    def _cleanup(self) -> None:
+        shutil.rmtree(self._tmp, ignore_errors=True)
+
+    def _build_archive(self) -> None:
+        """Export from the source home so each import test has a valid archive."""
+        from daecore.cli import portable_commands
+        args = SimpleNamespace(
+            format='portable',
+            archive=str(self._archive),
+            exclude_conversations=False,
+            non_interactive=True,
+            confirm_decrypt_export=True,
+            force=False,
+            config=None,
+        )
+        orig_load = portable_commands._load_config
+        portable_commands._load_config = lambda _a: self._src_config
+        try:
+            with _patched_resolve(self.MASTER_KEY):
+                rc = portable_commands.cmd_export(args)
+        finally:
+            portable_commands._load_config = orig_load
+        assert rc == 0, f'setup: export failed with rc={rc}'
+
+    def _fresh_dest(self) -> tuple[Path, object]:
+        dest_home = self._tmp / f'dest_{id(self)}'
+        dest_home.mkdir(parents=True, exist_ok=True)
+        return dest_home, _config_for(dest_home)
+
+    def _import_args(self, dest_home: Path, **overrides):
+        defaults = dict(
+            config=None,
+            archive=str(self._archive),
+            force=False,
+            non_interactive=False,
+            confirm_decrypt_import=False,
+        )
+        defaults.update(overrides)
+        return SimpleNamespace(**defaults)
+
+    def _run_import(self, args, dest_config, *, stdin_text='', stdin_isatty=True):
+        from daecore.cli import portable_commands
+        orig_load = portable_commands._load_config
+        orig_refresh = portable_commands.cmd_refresh
+        portable_commands._load_config = lambda _a: dest_config
+        portable_commands.cmd_refresh = lambda _a: 0
+        try:
+            with _patched_resolve(self.MASTER_KEY):
+                with _patched_stdio(
+                    stdin_text=stdin_text,
+                    stdout_isatty=stdin_isatty,
+                    stdin_isatty=stdin_isatty,
+                ):
+                    return portable_commands.cmd_import(args)
+        finally:
+            portable_commands._load_config = orig_load
+            portable_commands.cmd_refresh = orig_refresh
+
+    # ---- Import sovereignty gate tests ------------------------------------
+
+    def test_import_refuses_non_tty_without_flag(self) -> None:
+        """isatty()=False + no --non-interactive flag → exits 1 with --confirm-decrypt-import hint."""
+        from daecore.cli import portable_commands
+
+        dest_home, dest_config = self._fresh_dest()
+        args = self._import_args(dest_home)
+
+        orig_load = portable_commands._load_config
+        orig_refresh = portable_commands.cmd_refresh
+        portable_commands._load_config = lambda _a: dest_config
+        portable_commands.cmd_refresh = lambda _a: 0
+        stderr_buf = io.StringIO()
+        try:
+            with _patched_resolve(self.MASTER_KEY):
+                with _patched_stdio(
+                    stdin_text='',
+                    stdout_isatty=False,
+                    stdin_isatty=False,
+                ):
+                    import contextlib
+                    with contextlib.redirect_stderr(stderr_buf):
+                        rc = portable_commands.cmd_import(args)
+        finally:
+            portable_commands._load_config = orig_load
+            portable_commands.cmd_refresh = orig_refresh
+
+        self.assertEqual(rc, 1)
+        self.assertIn('--confirm-decrypt-import', stderr_buf.getvalue())
+
+    def test_import_refuses_piped_stdin_without_non_interactive_flags(self) -> None:
+        """Piped stdin (isatty=False) without flag pair → refuse even with correct sentence."""
+        from daecore.cli import portable_commands
+        dest_home, dest_config = self._fresh_dest()
+        args = self._import_args(dest_home)
+        rc = self._run_import(
+            args,
+            dest_config,
+            stdin_text=portable_commands.IMPORT_CONFIRMATION_SENTENCE + '\n',
+            stdin_isatty=False,
+        )
+        self.assertEqual(rc, 1)
+
+    def test_import_confirmation_sentence_required(self) -> None:
+        """TTY available but wrong sentence typed → refuse."""
+        dest_home, dest_config = self._fresh_dest()
+        args = self._import_args(dest_home)
+        rc = self._run_import(
+            args,
+            dest_config,
+            stdin_text='wrong sentence entirely\n',
+            stdin_isatty=True,
+        )
+        self.assertEqual(rc, 1)
+
+    def test_import_correct_sentence_proceeds(self) -> None:
+        """TTY available and correct sentence typed → proceeds (rc=0)."""
+        from daecore.cli import portable_commands
+        dest_home, dest_config = self._fresh_dest()
+        args = self._import_args(dest_home)
+        rc = self._run_import(
+            args,
+            dest_config,
+            stdin_text=portable_commands.IMPORT_CONFIRMATION_SENTENCE + '\n',
+            stdin_isatty=True,
+        )
+        self.assertEqual(rc, 0)
+        # Destination store.enc must exist — import completed.
+        self.assertTrue(
+            (dest_home / 'projects' / self._project_id / 'store.enc').is_file(),
+            'import must have written store.enc under destination home',
+        )
+
+    def test_import_non_interactive_flags_bypass_sentence(self) -> None:
+        """Both --non-interactive + --confirm-decrypt-import → no prompt, proceeds."""
+        dest_home, dest_config = self._fresh_dest()
+        args = self._import_args(
+            dest_home,
+            non_interactive=True,
+            confirm_decrypt_import=True,
+        )
+        # stdin_text is empty — no sentence to type; non-interactive path.
+        rc = self._run_import(
+            args,
+            dest_config,
+            stdin_text='',
+            stdin_isatty=False,
+        )
+        self.assertEqual(rc, 0)
+        self.assertTrue(
+            (dest_home / 'projects' / self._project_id / 'store.enc').is_file(),
+            'non-interactive import must write store.enc without a sentence prompt',
+        )
+
+
+class SafeExtractSecurityTests(unittest.TestCase):
+    """Unit tests for _safe_extract path-traversal defences."""
+
+    def _make_tar_with_member(self, member_name: str) -> tarfile.TarFile:
+        """Return an in-memory TarFile containing a regular file at member_name."""
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode='w:gz') as tf:
+            content = b'evil payload'
+            info = tarfile.TarInfo(name=member_name)
+            info.size = len(content)
+            tf.addfile(info, io.BytesIO(content))
+        buf.seek(0)
+        return tarfile.open(fileobj=buf, mode='r:gz')
+
+    def test_safe_extract_rejects_backslash_member(self) -> None:
+        """Member names containing backslash are rejected before Path.resolve().
+
+        A tar archive carrying a member named ``..\\evil.txt`` is valid on
+        Windows but bypasses POSIX-style '..' detection until resolution.
+        _safe_extract must raise PortableImportError at the lexical check.
+        """
+        from daecore.cli.portable_commands import _safe_extract
+        from daecore.memory.portable import PortableImportError
+
+        tf = self._make_tar_with_member('..\\evil.txt')
+        dest = Path(tempfile.mkdtemp(prefix='daecore-safe-extract-test-'))
+        try:
+            with self.assertRaises(PortableImportError):
+                _safe_extract(tf, dest)
+        finally:
+            tf.close()
+            shutil.rmtree(dest, ignore_errors=True)
+
+    def test_safe_extract_rejects_backslash_without_dotdot(self) -> None:
+        """Backslash alone (no '..' segment) is also rejected.
+
+        A member name like ``subdir\\evil.txt`` has no '..' traversal but
+        still contains a backslash which can escape the staging dir on
+        Windows.  The lexical reject must fire regardless.
+        """
+        from daecore.cli.portable_commands import _safe_extract
+        from daecore.memory.portable import PortableImportError
+
+        tf = self._make_tar_with_member('subdir\\evil.txt')
+        dest = Path(tempfile.mkdtemp(prefix='daecore-safe-extract-test-'))
+        try:
+            with self.assertRaises(PortableImportError):
+                _safe_extract(tf, dest)
+        finally:
+            tf.close()
+            shutil.rmtree(dest, ignore_errors=True)
+
+
+if __name__ == '__main__':
+    unittest.main()

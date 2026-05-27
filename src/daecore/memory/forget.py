@@ -462,7 +462,21 @@ def _create_snapshot(
     events: list[MemoryEvent],
     edges: list[MemoryEdge],
     now: datetime,
+    main_store_backend: str = 'jsonl',
 ) -> Path:
+    """Materialize a recovery snapshot directory.
+
+    The snapshot dir itself stays as plaintext JSONL — recovery snapshots
+    are separately keyed via ``daecore.recovery`` and that keychain entry
+    is owned by a separate subsystem (out of scope here). The manifest
+    surfaces the **main store's backend kind** so a future
+    operator-restore flow can route the recovered records back into the
+    correct primitive (JSONL vs SQLCipher store.enc).
+
+    ``main_store_backend`` reflects ``MemoryStore.backend_kind`` at the
+    time the snapshot was created. Restore tooling reads this to decide
+    whether to repopulate ``records.jsonl`` or ``store.enc`` tables.
+    """
     path = _snapshot_path(config, operation, now=now)
     if path.exists():
         raise ForgetError(f'forget snapshot already exists: {path}')
@@ -471,6 +485,22 @@ def _create_snapshot(
     _write_records(memory_dir / 'records.jsonl', records)
     _write_events(memory_dir / 'events.jsonl', events)
     _write_edges(memory_dir / 'edges.jsonl', edges)
+    # Forensic-manifest accuracy: under the SqlcipherBackend the main
+    # store has no records.jsonl/events.jsonl/edges.jsonl files —
+    # records live in store.enc tables. Reflect that reality so the
+    # manifest is honest about where the records came from.
+    if main_store_backend == 'sqlcipher':
+        main_store_files: dict[str, str] = {
+            'records': 'store.enc:records',
+            'events': 'store.enc:events',
+            'edges': 'store.enc:edges',
+        }
+    else:
+        main_store_files = {
+            'records': 'records.jsonl',
+            'events': 'events.jsonl',
+            'edges': 'edges.jsonl',
+        }
     manifest = {
         'schema_version': FORGET_SCHEMA_VERSION,
         'kind': FORGET_SNAPSHOT_KIND,
@@ -480,11 +510,16 @@ def _create_snapshot(
         'selector': dict(operation.selector),
         'record_ids': [record.id for record in records],
         'record_count': len(records),
+        # Snapshot files — always JSONL inside the quarantine dir.
         'files': {
             'records': 'memory/records.jsonl',
             'events': 'memory/events.jsonl',
             'edges': 'memory/edges.jsonl',
         },
+        # Main store backend at snapshot time — restore tooling reads
+        # this to decide JSONL repopulation vs SQLCipher INSERT.
+        'main_store_backend': main_store_backend,
+        'main_store_files': main_store_files,
     }
     _atomic_write_text(
         path / 'manifest.json',
@@ -549,6 +584,7 @@ def execute_due_forgets(
                     events=selected_events,
                     edges=selected_edges,
                     now=at,
+                    main_store_backend=getattr(store, 'backend_kind', 'jsonl'),
                 )
                 operation.status = 'executing'
                 operation.snapshot_path = snapshot

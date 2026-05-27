@@ -17,13 +17,14 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from daecore.doctor.checks import run_fix as _doctor_run_fix  # noqa: E402
+from daecore.doctor.signals import DoctorFinding  # noqa: E402
 
 
 class DoctorFixOrchestratorTests:
     def test_all_ok_returns_zero(self, capsys, tmp_path):
         checks = [
-            ('python', 'OK', '3.12.5'),
-            ('schema', 'OK', 'v8 (4250 chunks)'),
+            DoctorFinding('python', 'OK', '3.12.5'),
+            DoctorFinding('schema', 'OK', 'v8 (4250 chunks)'),
         ]
         rc = _doctor_run_fix(
             checks=checks,
@@ -40,7 +41,7 @@ class DoctorFixOrchestratorTests:
 
     def test_warn_with_auto_tier_fix_succeeds_in_dry_run(self, capsys, tmp_path):
         checks = [
-            ('setup-split-scope', 'WARN', 'stale ref in stop-chain.js'),
+            DoctorFinding('setup-split-scope', 'WARN', 'stale ref in stop-chain.js'),
         ]
         rc = _doctor_run_fix(
             checks=checks,
@@ -59,7 +60,7 @@ class DoctorFixOrchestratorTests:
 
     def test_warn_with_prompt_tier_without_yes_marks_unresolved(self, capsys, tmp_path):
         checks = [
-            ('reranker', 'WARN', 'HF cache miss'),
+            DoctorFinding('reranker', 'WARN', 'HF cache miss'),
         ]
         rc = _doctor_run_fix(
             checks=checks,
@@ -77,7 +78,7 @@ class DoctorFixOrchestratorTests:
 
     def test_warn_with_unfixable_tier_marks_unresolved(self, capsys, tmp_path):
         checks = [
-            ('live-reindex', 'WARN', 'watchdog not installed'),
+            DoctorFinding('live-reindex', 'WARN', 'watchdog not installed'),
         ]
         rc = _doctor_run_fix(
             checks=checks,
@@ -94,8 +95,8 @@ class DoctorFixOrchestratorTests:
 
     def test_json_mode_emits_structured_report(self, capsys, tmp_path):
         checks = [
-            ('setup-split-scope', 'WARN', 'stale'),
-            ('python', 'OK', '3.12'),
+            DoctorFinding('setup-split-scope', 'WARN', 'stale'),
+            DoctorFinding('python', 'OK', '3.12'),
         ]
         rc = _doctor_run_fix(
             checks=checks,
@@ -120,8 +121,8 @@ class DoctorFixOrchestratorTests:
 
     def test_mixed_findings_returns_one_when_any_unresolved(self, capsys, tmp_path):
         checks = [
-            ('setup-split-scope', 'WARN', 'stale'),
-            ('reranker', 'WARN', 'HF cache miss'),
+            DoctorFinding('setup-split-scope', 'WARN', 'stale'),
+            DoctorFinding('reranker', 'WARN', 'HF cache miss'),
         ]
         rc = _doctor_run_fix(
             checks=checks,

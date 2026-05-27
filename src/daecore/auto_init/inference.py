@@ -4,7 +4,7 @@ For each candidate markdown file, decide which built-in parser
 (bullet_lessons, bullet_errors, markdown_h1_h2, markdown_section) is
 the best fit, with a confidence label that surfaces in the CLI report.
 
-Cascade (per LAUNCH_PLAN_V2.md §6.1):
+Cascade:
   1. bullet_lessons  — `^- LABEL (YYYY-MM-DD):` bullets, ≥30% line match
   2. bullet_errors   — `## YYYY-MM-DD - Title` headers + `- **Label:**` bullets,
                        ≥1 header AND ≥3 bullets-per-header avg

@@ -14,11 +14,26 @@ def test_rich_is_declared_as_base_runtime_dependency() -> None:
     assert any(dep.startswith('rich>=') for dep in deps)
 
 
-def test_sqlcipher_driver_is_declared_as_encryption_extra() -> None:
+def test_sqlcipher_driver_is_declared_as_base_runtime_dependency() -> None:
+    """SQLCipher is a base dep — the migrate verb, backup, and portable
+    paths import it unconditionally; a default install needs it
+    reachable without an extras dance.
+    """
     data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
 
-    deps = data['project']['optional-dependencies']['sqlcipher']
+    deps = data['project']['dependencies']
     assert any(dep.startswith('sqlcipher3>=') for dep in deps)
+
+
+def test_sqlcipher_extra_is_retired() -> None:
+    """The historical ``[sqlcipher]`` extra used to gate the driver
+    behind ``pip install daecore[sqlcipher]``; with the driver promoted
+    to a base dep the extra no longer exists.
+    """
+    data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
+
+    extras = data['project'].get('optional-dependencies', {})
+    assert 'sqlcipher' not in extras
 
 
 def test_canonical_source_paths_json_is_included_in_wheel_artifacts() -> None:

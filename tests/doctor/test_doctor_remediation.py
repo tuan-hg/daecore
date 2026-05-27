@@ -295,9 +295,10 @@ class WarmRerankerRemediationTests:
             calls.append(received_config)
 
         monkeypatch.setattr(warm, 'warm_models', fake_warm_models)
+        from daecore.doctor.signals import DoctorFinding
         monkeypatch.setattr(
             'daecore.doctor.checks._check_reranker_cache',
-            lambda _config: ('reranker', 'OK', 'cached'),
+            lambda _config: DoctorFinding('reranker', 'OK', 'cached'),
         )
 
         outcome = _remediate_warm_reranker(
@@ -312,9 +313,10 @@ class WarmRerankerRemediationTests:
         from daecore.inference import warm
 
         monkeypatch.setattr(warm, 'warm_models', lambda _config: None)
+        from daecore.doctor.signals import DoctorFinding
         monkeypatch.setattr(
             'daecore.doctor.checks._check_reranker_cache',
-            lambda _config: ('reranker', 'WARN', 'cache miss'),
+            lambda _config: DoctorFinding('reranker', 'WARN', 'cache miss'),
         )
 
         outcome = _remediate_warm_reranker(

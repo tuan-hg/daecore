@@ -34,6 +34,7 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'enable': VisibilityClass.OPERATOR,
     'status': VisibilityClass.OPERATOR,
     'doctor': VisibilityClass.OPERATOR,
+    'migrate-to-encrypted': VisibilityClass.OPERATOR,
     'verify-events': VisibilityClass.OPERATOR,
     'serve': VisibilityClass.DEV_ONLY,
     'ui': VisibilityClass.OPERATOR,
@@ -225,6 +226,24 @@ def main():
         help='Export format (default: portable)',
     )
     export_p.add_argument('archive', help='Output JSONL archive path')
+    export_p.add_argument(
+        '--exclude-conversations',
+        action='store_true',
+        help='Omit conversations.jsonl from the encrypted archive '
+             '(conversations are included by default)',
+    )
+    export_p.add_argument(
+        '--non-interactive',
+        action='store_true',
+        help='Skip TTY check + confirmation prompt; must be paired with '
+             '--confirm-decrypt-export for CI use',
+    )
+    export_p.add_argument(
+        '--confirm-decrypt-export',
+        action='store_true',
+        help='Acknowledge that the archive contains decrypted memory '
+             'content; must be paired with --non-interactive',
+    )
     import_p = sub.add_parser(
         'import',
         help='Import portable generated-memory JSONL records and refresh',
@@ -234,6 +253,19 @@ def main():
         '--force',
         action='store_true',
         help='Replace existing generated-memory records',
+    )
+    import_p.add_argument(
+        '--non-interactive',
+        action='store_true',
+        help='Skip TTY check + confirmation prompt; must be paired with '
+             '--confirm-decrypt-import for CI use',
+    )
+    import_p.add_argument(
+        '--confirm-decrypt-import',
+        action='store_true',
+        help='Acknowledge that the import will overwrite local memory and '
+             're-encrypt foreign content under the local master key; must '
+             'be paired with --non-interactive',
     )
     backup_p = sub.add_parser(
         'backup',
@@ -503,6 +535,55 @@ def main():
     doctor_p.add_argument(
         '--project-root',
         help='Project root for setup-layer remediations (defaults to CWD).',
+    )
+
+    migrate_enc_p = sub.add_parser(
+        'migrate-to-encrypted',
+        help=_help_for(
+            'migrate-to-encrypted',
+            (
+                'Migrate plaintext JSONL memory artifacts to the encrypted '
+                'canonical store (store.enc). Default dry-run; --no-dry-run '
+                'mutates. Plaintext preserved for 7d under .migrated_plaintext/.'
+            ),
+        ),
+    )
+    migrate_enc_p.add_argument(
+        '--project',
+        help=(
+            'Restrict migration to one project id. Reserved for the future '
+            'multi-project layout; in the current flat layout this is '
+            'ignored and the verb operates on the single per-home project.'
+        ),
+    )
+    migrate_enc_p.add_argument(
+        '--all', action='store_true',
+        help=(
+            'Migrate every project under the home. In the current flat '
+            'layout equivalent to no flag (one project per home).'
+        ),
+    )
+    migrate_enc_p.add_argument(
+        '--no-dry-run', action='store_true',
+        help=(
+            'Mutate. Without this flag the verb prints the plan + counts '
+            'and exits without touching disk; dry-run is the default.'
+        ),
+    )
+    migrate_enc_p.add_argument(
+        '--confirm-cleanup', action='store_true',
+        help=(
+            'Separate verb mode: remove .migrated_plaintext/ after the '
+            '7-day grace period elapses. Refuses earlier with a clear '
+            'message.'
+        ),
+    )
+    migrate_enc_p.add_argument(
+        '--force-virtualized-fs', action='store_true',
+        help=(
+            'Bypass the OneDrive/Dropbox/GDrive sync-FS guard. Use only '
+            'if you accept the at-rest atomic-replace + mmap risk.'
+        ),
     )
 
     verify_events_p = sub.add_parser(
@@ -1048,6 +1129,13 @@ def main():
     # `daecore.cli.__init__`, so parser binds by module reference here instead
     # of going through `_cli.cmd_migrate`. Mirrors the import-direct-into-
     # parser pattern used for the nested `migrate_func` dispatcher above.
+    # `migrate-to-encrypted` is the top-level verb that flips a home
+    # onto the SQLCipher backend by writing the per-home marker that
+    # MemoryStore.__init__ consults. Distinct from the nested
+    # `migrate schema-v2` verb (which handles record-level schema bumps).
+    from daecore.cli.migrate_commands import (
+        cmd_migrate_to_encrypted as _cmd_migrate_to_encrypted,
+    )
     from daecore.cli.migration_v2_commands import cmd_migrate as _cmd_migrate
 
     args = parser.parse_args()
@@ -1090,6 +1178,7 @@ def main():
         'pull': _cli.cmd_pull,
         'publish': _cli.cmd_publish,
         'migrate': _cmd_migrate,
+        'migrate-to-encrypted': _cmd_migrate_to_encrypted,
     }[args.cmd]
     sys.exit(handler(args))
 

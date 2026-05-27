@@ -28,9 +28,17 @@ from daecore.doctor.remediation import (
     classify,
     dispatch,
 )
+from daecore.doctor.signals import (
+    DoctorFinding,
+    DoctorStatus,
+    EncStoreFailure,
+)
 
 __all__ = [
     'CHECK_REGISTRY',
+    'DoctorFinding',
+    'DoctorStatus',
+    'EncStoreFailure',
     'find_check',
     'report',
     'run_all_checks',

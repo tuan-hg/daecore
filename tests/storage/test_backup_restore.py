@@ -19,6 +19,26 @@ def _config(root):
     )
 
 
+def _encrypted_config(root):
+    config = _config(root)
+    config.security = SimpleNamespace(encrypt_at_rest=True)
+    return config
+
+
+def _patch_encrypted_key(monkeypatch, key: bytes) -> None:
+    from daecore.security import sqlcipher_keystore as sk
+    from daecore.security.sqlcipher_keystore import KeystoreBackend, KeystoreVerdict
+
+    monkeypatch.setattr(
+        sk,
+        'resolve_key',
+        lambda **_kwargs: KeystoreVerdict(
+            backend=KeystoreBackend.OS_KEYCHAIN,
+            key=key,
+        ),
+    )
+
+
 def _open_live_wal_index(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path)
@@ -281,3 +301,49 @@ def test_restore_rolls_back_memory_when_index_copy_fails(monkeypatch, tmp_path):
     records = MemoryStore(dest).list_records(include_inactive=True)
     assert [record.id for record in records] == [existing.id]
     assert [record.content for record in records] == ['existing destination memory']
+
+
+def test_encrypted_full_backup_round_trips_project_store(monkeypatch, tmp_path):
+    key = b'\x45' * 32
+    _patch_encrypted_key(monkeypatch, key)
+    source = _encrypted_config(tmp_path / 'source')
+    dest = _encrypted_config(tmp_path / 'dest')
+
+    source_record = MemoryStore(source).remember('encrypted source memory')
+    backup = create_full_backup(source, tmp_path / 'encrypted-backup').path
+
+    manifest = json.loads((backup / 'manifest.json').read_text(encoding='utf-8'))
+    assert manifest['memory_store']['backend'] == 'sqlcipher'
+    assert manifest['memory_store']['projects'] == [
+        {'id': 'default', 'path': 'projects/default/store.enc'},
+    ]
+    assert (backup / 'memory' / 'projects' / 'default' / 'store.enc').is_file()
+    assert not (backup / 'memory' / 'records.jsonl').exists()
+
+    result = restore_full_backup(dest, backup)
+
+    assert result.memory_restored is True
+    assert (dest.memory_root.parent / '.daecore_ecs_enabled').is_file()
+    records = MemoryStore(dest).list_records(include_inactive=True)
+    assert [record.id for record in records] == [source_record.id]
+    assert [record.content for record in records] == ['encrypted source memory']
+
+
+def test_encrypted_restore_refuses_non_empty_project_without_force(
+    monkeypatch,
+    tmp_path,
+):
+    key = b'\x46' * 32
+    _patch_encrypted_key(monkeypatch, key)
+    source = _encrypted_config(tmp_path / 'source')
+    dest = _encrypted_config(tmp_path / 'dest')
+    MemoryStore(source).remember('encrypted source memory')
+    existing = MemoryStore(dest).remember('existing encrypted destination')
+    backup = create_full_backup(source, tmp_path / 'encrypted-backup').path
+
+    with pytest.raises(BackupRestoreError, match='non-empty'):
+        restore_full_backup(dest, backup)
+
+    records = MemoryStore(dest).list_records(include_inactive=True)
+    assert [record.id for record in records] == [existing.id]
+    assert [record.content for record in records] == ['existing encrypted destination']

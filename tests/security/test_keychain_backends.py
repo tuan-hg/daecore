@@ -112,9 +112,9 @@ class SqlcipherKeystoreOsKeychainTierTests:
         assert len(verdict.key) == sk.KEYSTORE_KEY_BYTES
 
     def test_resolve_key_lands_on_os_keychain_when_tpm_unavailable(self, fake_keyring, monkeypatch):
-        # Force TPM tier to fall through so the OS_KEYCHAIN tier wins.
-        # (Windows DPAPI is wired post-Slot-14, so without this patch
-        # Windows would land on TPM, not OS_KEYCHAIN.)
+        # Force the TPM tier to fall through so the OS_KEYCHAIN tier wins.
+        # Windows DPAPI has its own tier; without this patch Windows would
+        # land on TPM instead of OS_KEYCHAIN.
         monkeypatch.setattr(sk, "_try_tpm_backend", lambda: None)
         verdict = sk.resolve_key()
         assert verdict.backend is sk.KeystoreBackend.OS_KEYCHAIN

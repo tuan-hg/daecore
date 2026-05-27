@@ -101,8 +101,8 @@ def test_doctor_check_reports_skew_finding(tmp_path: Path) -> None:
     cfg = types.SimpleNamespace(memory_root=tmp_path)
 
     from daecore.doctor.checks import _check_bi_temporal_skew
-    name, status, msg = _check_bi_temporal_skew(cfg)
-
+    _finding_1 = _check_bi_temporal_skew(cfg)
+    name, status, msg = _finding_1.name, _finding_1.status, _finding_1.message
     assert name == 'bi_temporal_skew_detected'
     assert status == 'WARN'
     assert 'valid_at' in msg.lower() or 'observed_at' in msg.lower()
@@ -115,8 +115,8 @@ def test_doctor_check_no_finding_when_no_skew(tmp_path: Path) -> None:
     cfg = types.SimpleNamespace(memory_root=tmp_path)
 
     from daecore.doctor.checks import _check_bi_temporal_skew
-    name, status, _msg = _check_bi_temporal_skew(cfg)
-
+    _finding_2 = _check_bi_temporal_skew(cfg)
+    name, status, _msg = _finding_2.name, _finding_2.status, _finding_2.message
     assert name == 'bi_temporal_skew_detected'
     assert status == 'OK'
 
@@ -140,6 +140,6 @@ def test_doctor_sweep_surfaces_bi_temporal_skew(tmp_path: Path) -> None:
 
     fn = find_check('bi_temporal_skew_detected')
     assert fn is not None
-    name, status, _msg = fn(cfg)
-    assert name == 'bi_temporal_skew_detected'
-    assert status == 'WARN'
+    finding = fn(cfg)
+    assert finding.name == 'bi_temporal_skew_detected'
+    assert finding.status == 'WARN'

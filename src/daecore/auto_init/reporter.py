@@ -1,7 +1,7 @@
 """CLI report formatter for `daecore init --auto`.
 
 Produces the human-readable summary that prints BEFORE writing the
-generated `daecore.toml` (per the §6.1 "no silent magic" contract). The
+generated `daecore.toml` (per the explicit-discovery contract). The
 report includes:
 
   - candidate / excluded counts

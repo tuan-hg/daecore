@@ -78,6 +78,32 @@ class BannerTests(unittest.TestCase):
         self.assertIn(' · 1 hit · ', b)
         self.assertNotIn('1 hits', b)
 
+    def test_custom_count_label_pluralizes_in_banner(self):
+        b = self.server._format_banner(
+            'recall_memory',
+            2,
+            5.0,
+            count_label=('memory', 'memories'),
+        )
+        self.assertIn(' · 2 memories · ', b)
+        self.assertNotIn('2 hits', b)
+
+    def test_custom_banner_metrics_replace_generic_hit_count(self):
+        b = self.server._format_banner(
+            'prepare_agent_context',
+            2,
+            5.0,
+            metrics=[
+                '2 sources',
+                '3 results found',
+                '2 context items retrieved',
+            ],
+        )
+        self.assertIn(' · 2 sources · ', b)
+        self.assertIn(' · 3 results found · ', b)
+        self.assertIn(' · 2 context items retrieved · ', b)
+        self.assertNotIn('hits', b)
+
     def test_hits_none_skips_segment(self):
         # `refresh_archive` reports chunk count as hits, but a future
         # tool may not have a meaningful "hit" semantic — `hits=None`
@@ -243,3 +269,35 @@ class MetadataPropagationTests(unittest.TestCase):
         tool = server._make_recall_tool(src, (src, other))
         self.assertIn('**Use when:**', tool.__doc__)
         self.assertIn('Past failures and patterns', tool.__doc__)
+
+    def test_recall_tool_banner_shows_found_and_retrieved_counts(self):
+        from unittest.mock import patch
+
+        from daecore.config import SourceConfig
+
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        src = SourceConfig(
+            name='lessons',
+            parser='bullet_lessons',
+            path='x.md',
+            purpose='Past failures and patterns.',
+        )
+        tool = server._make_recall_tool(src, (src,))
+        result = {
+            'chunk_id': 'lessons-1',
+            'source': 'lessons',
+            'source_path': 'lessons.md',
+            'text': 'TRAP: retry storm',
+            'score': 0.9,
+        }
+
+        with patch.object(server, '_embed', return_value=[0.0] * 8), \
+             patch.object(server, '_search_source', return_value=[result]), \
+             patch.object(server.query_log, 'append_recall'):
+            body = tool('retry storm', max_results=1)
+
+        banner = body.splitlines()[0]
+        self.assertIn(' · 1 source · ', banner)
+        self.assertIn(' · 1 result found · ', banner)
+        self.assertIn(' · 1 result retrieved · ', banner)
+        self.assertNotIn('hits', banner)

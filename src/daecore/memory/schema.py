@@ -71,6 +71,14 @@ class MemoryEventType(str, Enum):
     ARCHIVED = 'archived'
     RESOLVED = 'resolved'
     BLOCKED = 'blocked'
+    # Migration-specific event types — emitted by the
+    # ``migrate-to-encrypted`` verb on verify-pass and verify-fail.
+    # These carry a first-class enum member so the Archon reconciler
+    # can match on ``event_type`` without inspecting ``metadata``.
+    # The synthetic ``record_id='__migration_to_encrypted__'`` is
+    # intentional — migration events are not tied to a memory record.
+    MIGRATION_TO_ENCRYPTED_SUCCEEDED = 'migration_to_encrypted_succeeded'
+    MIGRATION_TO_ENCRYPTED_FAILED = 'migration_to_encrypted_failed'
 
 
 class MemoryEdgeType(str, Enum):

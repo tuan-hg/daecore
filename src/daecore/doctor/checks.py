@@ -1,9 +1,12 @@
 """Doctor diagnostic checks.
 
 Each ``_check_*`` function inspects one slice of install + workspace state
-and returns a ``(name, status, message)`` tuple where ``status`` is one of
-``OK``, ``WARN``, ``FAIL``, ``SKIP``, or ``INFO``. Checks are pure
-read-only inspectors of disk + process state. Remediations live in
+and returns a :class:`DoctorFinding` carrying ``(name, status, message,
+payload)`` where ``status`` is one of ``OK``, ``WARN``, ``FAIL``, ``SKIP``,
+or ``INFO``. The optional ``payload`` field carries structured data for
+downstream reconciliation without regex-parsing the English message.
+Checks are pure read-only inspectors
+of disk + process state. Remediations live in
 :mod:`daecore.doctor.remediation` and are keyed by the same ``name`` so
 ``daecore doctor --fix`` can route findings to fixers.
 
@@ -16,7 +19,7 @@ Public surface:
   - :func:`status_summary`, :func:`report`, :func:`safe_run_check`,
     :func:`run_fix` — rendering + dispatch helpers used by ``cmd_doctor``.
 
-The 22 ``_check_*`` functions stay underscored: callers go through
+The 41 ``_check_*`` functions stay underscored: callers go through
 :func:`run_all_checks` or :data:`CHECK_REGISTRY` rather than naming the
 individual checks. Test files that need to exercise one check in
 isolation may import the underscored symbol directly; that is an
@@ -24,6 +27,7 @@ explicit test-only hook, not a public API.
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import tempfile
 import time
@@ -34,6 +38,7 @@ from pathlib import Path
 from daecore import envconf
 from daecore.daemon.identity import runtime_fingerprint
 from daecore.doctor.setup_drift import HOOK_TARGETS, collect_setup_sentinel_issues
+from daecore.doctor.signals import DoctorFinding, EncStoreFailure
 from daecore.inference.accelerator import (
     accelerator_notice,
     choose_runtime_install,
@@ -52,22 +57,22 @@ except ImportError:
     _WATCHDOG_AVAILABLE = False
 
 
-def _check_python() -> tuple[str, str, str]:
+def _check_python() -> DoctorFinding:
     import sys as _s
     v = _s.version_info
     if (v.major, v.minor) < (3, 12):
-        return ('python', 'FAIL', f'{v.major}.{v.minor} — daecore requires Python ≥ 3.12')
-    return ('python', 'OK', f'{v.major}.{v.minor}.{v.micro}')
+        return DoctorFinding('python', 'FAIL', f'{v.major}.{v.minor} — daecore requires Python ≥ 3.12')
+    return DoctorFinding('python', 'OK', f'{v.major}.{v.minor}.{v.micro}')
 
 
-def _check_runtime_install_isolation() -> tuple[str, str, str]:
+def _check_runtime_install_isolation() -> DoctorFinding:
     """Warn when the active runtime is editable/source-backed."""
     from daecore.setup.render import runtime_project_location
 
     source_backed = runtime_project_location()
     if source_backed is None:
-        return ('runtime-install', 'OK', 'non-editable Daecore package runtime')
-    return (
+        return DoctorFinding('runtime-install', 'OK', 'non-editable Daecore package runtime')
+    return DoctorFinding(
         'runtime-install',
         'WARN',
         f'active Daecore package is editable/source-backed at {source_backed}. MCP host configs '
@@ -77,7 +82,7 @@ def _check_runtime_install_isolation() -> tuple[str, str, str]:
     )
 
 
-def _check_fs_virtualization() -> tuple[str, str, str]:
+def _check_fs_virtualization() -> DoctorFinding:
     """Surface virtualized-filesystem risk and permanent acknowledgements."""
     acknowledgement = read_virtualization_ack()
     finding = probe_daecore_home()
@@ -88,14 +93,14 @@ def _check_fs_virtualization() -> tuple[str, str, str]:
             acknowledgement.get('action_hint')
             or 'Move DAECORE_HOME to a local-only path.'
         )
-        return (
+        return DoctorFinding(
             'fs-virtualization',
             'WARN',
             'fs_virtualization_acknowledged: install was forced under '
             f'{kind} at {path}. {action_hint}',
         )
     if finding is not None:
-        return (
+        return DoctorFinding(
             'fs-virtualization',
             'FAIL',
             'Daecore home is under a known virtualized filesystem. '
@@ -103,14 +108,14 @@ def _check_fs_virtualization() -> tuple[str, str, str]:
             'or pass --force-virtualized-fs to acknowledge data-integrity risk. '
             f'{finding.action_hint}',
         )
-    return (
+    return DoctorFinding(
         'fs-virtualization',
         'OK',
         'Daecore home is not under a known virtualized filesystem.',
     )
 
 
-def _check_runtime_current() -> tuple[str, str, str]:
+def _check_runtime_current() -> DoctorFinding:
     """Report on ``runtime/current`` health via :mod:`daecore.daemon.runtime`.
 
     Outcomes:
@@ -128,21 +133,21 @@ def _check_runtime_current() -> tuple[str, str, str]:
         msg = f'pointer → {h.current_target} (target missing)'
         if h.has_repair_target:
             msg += '; repair target available'
-        return ('runtime-current', 'FAIL', msg)
+        return DoctorFinding('runtime-current', 'FAIL', msg)
     if h.current_target is None:
-        return ('runtime-current', 'OK', 'no runtime pointer (auto-update not configured)')
-    return ('runtime-current', 'OK', f'pointer → {h.current_target}')
+        return DoctorFinding('runtime-current', 'OK', 'no runtime pointer (auto-update not configured)')
+    return DoctorFinding('runtime-current', 'OK', f'pointer → {h.current_target}')
 
 
-def _check_sqlite_vec() -> tuple[str, str, str]:
+def _check_sqlite_vec() -> DoctorFinding:
     try:
         import sqlite_vec  # noqa: F401
     except ImportError as e:
-        return ('sqlite-vec', 'FAIL', f'import failed ({e}); reinstall daecore')
-    return ('sqlite-vec', 'OK', 'importable')
+        return DoctorFinding('sqlite-vec', 'FAIL', f'import failed ({e}); reinstall daecore')
+    return DoctorFinding('sqlite-vec', 'OK', 'importable')
 
 
-def _check_embedder_cache(config) -> tuple[str, str, str]:
+def _check_embedder_cache(config) -> DoctorFinding:
     """Best-effort: check if the configured embedder is locally cached."""
     name = config.embedder_model
     # `daecore/...` is a local LoRA bundle — check the ONNX dir env or default.
@@ -153,35 +158,35 @@ def _check_embedder_cache(config) -> tuple[str, str, str]:
                 from daecore.inference.lora_embedder import DEFAULT_ONNX_DIR
                 bundle_dir = str(DEFAULT_ONNX_DIR)
             except Exception:
-                return ('embedder', 'WARN', f'{name} (LoRA path unresolvable; set DAECORE_LORA_ONNX_DIR)')
+                return DoctorFinding('embedder', 'WARN', f'{name} (LoRA path unresolvable; set DAECORE_LORA_ONNX_DIR)')
         bundle_path = Path(bundle_dir)
         if not bundle_path.exists():
-            return ('embedder', 'FAIL', f'{name} bundle missing at {bundle_path}')
-        return ('embedder', 'OK', f'{name} bundle at {bundle_path}')
+            return DoctorFinding('embedder', 'FAIL', f'{name} bundle missing at {bundle_path}')
+        return DoctorFinding('embedder', 'OK', f'{name} bundle at {bundle_path}')
     # Hugging Face / fastembed model — heuristic across both cache roots.
     candidates = _model_cache_candidates(name)
     for c in candidates:
         if c.exists():
-            return ('embedder', 'OK', f'{name} cached at {c}')
-    return (
+            return DoctorFinding('embedder', 'OK', f'{name} cached at {c}')
+    return DoctorFinding(
         'embedder', 'WARN',
         f'{name} not found in local model caches — run `daecore setup` to pre-download',
     )
 
 
-def _check_reranker_cache(config) -> tuple[str, str, str]:
+def _check_reranker_cache(config) -> DoctorFinding:
     name = config.reranker_model
     if name.startswith('daecore/'):
         bundle_dir = envconf.get('DAECORE_LORA_RERANKER_DIR')
         if not bundle_dir:
-            return ('reranker', 'WARN', f'{name} (set DAECORE_LORA_RERANKER_DIR)')
+            return DoctorFinding('reranker', 'WARN', f'{name} (set DAECORE_LORA_RERANKER_DIR)')
         if not Path(bundle_dir).exists():
-            return ('reranker', 'FAIL', f'{name} bundle missing at {bundle_dir}')
-        return ('reranker', 'OK', f'{name} at {bundle_dir}')
+            return DoctorFinding('reranker', 'FAIL', f'{name} bundle missing at {bundle_dir}')
+        return DoctorFinding('reranker', 'OK', f'{name} at {bundle_dir}')
     for candidate in _model_cache_candidates(name):
         if candidate.exists():
-            return ('reranker', 'OK', f'{name} cached at {candidate}')
-    return (
+            return DoctorFinding('reranker', 'OK', f'{name} cached at {candidate}')
+    return DoctorFinding(
         'reranker', 'WARN',
         f'{name} not found in local model caches — run `daecore setup`',
     )
@@ -210,62 +215,62 @@ def _model_cache_candidates(name: str) -> list[Path]:
     ]
 
 
-def _check_index(config) -> tuple[str, str, str]:
+def _check_index(config) -> DoctorFinding:
     p = Path(config.index_path)
     if not p.exists():
-        return ('index', 'WARN', f'{p} does not exist — run `daecore refresh` to build it')
+        return DoctorFinding('index', 'WARN', f'{p} does not exist — run `daecore refresh` to build it')
     try:
         size_mb = p.stat().st_size / (1024 * 1024)
     except OSError as e:
-        return ('index', 'FAIL', f'cannot stat {p}: {e}')
-    return ('index', 'OK', f'{p} ({size_mb:.1f} MB)')
+        return DoctorFinding('index', 'FAIL', f'cannot stat {p}: {e}')
+    return DoctorFinding('index', 'OK', f'{p} ({size_mb:.1f} MB)')
 
 
-def _check_schema(config) -> tuple[str, str, str]:
+def _check_schema(config) -> DoctorFinding:
     from daecore import storage
     p = Path(config.index_path)
     if not p.exists():
-        return ('schema', 'SKIP', 'no index yet')
+        return DoctorFinding('schema', 'SKIP', 'no index yet')
     try:
         conn = storage.open_db(str(p))
     except Exception as e:
-        return ('schema', 'FAIL', f'open_db failed: {e}')
+        return DoctorFinding('schema', 'FAIL', f'open_db failed: {e}')
     try:
         try:
             stored_version = storage.get_meta(conn, 'schema_version')
         except Exception as e:
-            return ('schema', 'FAIL', f'meta read failed: {e}')
+            return DoctorFinding('schema', 'FAIL', f'meta read failed: {e}')
         chunks = storage.get_chunk_count(conn)
         # Fail-closed: if daecore.storage stops exposing SCHEMA_VERSION as a
         # module-level constant the check has nothing to compare against.
         # Default-to-stored would silently always pass; surface the bug.
         if not hasattr(storage, 'SCHEMA_VERSION'):
-            return (
+            return DoctorFinding(
                 'schema', 'FAIL',
                 'daecore.storage missing SCHEMA_VERSION — package corruption?',
             )
         expected = str(storage.SCHEMA_VERSION)
         if stored_version is None:
-            return ('schema', 'FAIL', 'no schema_version recorded — corrupt index')
+            return DoctorFinding('schema', 'FAIL', 'no schema_version recorded — corrupt index')
         if stored_version != expected:
-            return (
+            return DoctorFinding(
                 'schema', 'FAIL',
                 f'index schema_version={stored_version}, package expects {expected} '
                 f'— run `daecore refresh` to rebuild',
             )
-        return ('schema', 'OK', f'v{stored_version} ({chunks} chunks)')
+        return DoctorFinding('schema', 'OK', f'v{stored_version} ({chunks} chunks)')
     finally:
         conn.close()
 
 
-def _check_config(config) -> tuple[str, str, str]:
+def _check_config(config) -> DoctorFinding:
     if config.config_path is None:
-        return ('config', 'WARN', 'no daecore.toml found — using package default')
+        return DoctorFinding('config', 'WARN', 'no daecore.toml found — using package default')
     n_sources = len(config.sources)
-    return ('config', 'OK', f'{config.config_path} ({n_sources} source[s])')
+    return DoctorFinding('config', 'OK', f'{config.config_path} ({n_sources} source[s])')
 
 
-def _check_env_shadow(config) -> tuple[str, str, str]:
+def _check_env_shadow(config) -> DoctorFinding:
     """Surface any env-var that's overriding the toml-declared model."""
     shadows = []
     env_embed = envconf.get('DAECORE_EMBED_MODEL')
@@ -275,20 +280,20 @@ def _check_env_shadow(config) -> tuple[str, str, str]:
     if env_rerank:
         shadows.append(f'DAECORE_RERANKER={env_rerank}')
     if not shadows:
-        return ('env-shadow', 'OK', 'no env-vars overriding toml')
-    return ('env-shadow', 'WARN', '; '.join(shadows) + ' (env overrides toml)')
+        return DoctorFinding('env-shadow', 'OK', 'no env-vars overriding toml')
+    return DoctorFinding('env-shadow', 'WARN', '; '.join(shadows) + ' (env overrides toml)')
 
 
-def _check_gpu() -> tuple[str, str, str]:
+def _check_gpu() -> DoctorFinding:
     """Heuristic GPU-provider detection — informational, never fails."""
     status = detect_accelerator_status()
     if status.import_error:
-        return ('gpu', 'WARN', f'onnxruntime not importable ({status.import_error})')
+        return DoctorFinding('gpu', 'WARN', f'onnxruntime not importable ({status.import_error})')
     if status.accelerated_providers:
-        return ('gpu', 'OK', f'available: {list(status.accelerated_providers)}')
+        return DoctorFinding('gpu', 'OK', f'available: {list(status.accelerated_providers)}')
     plan = choose_runtime_install(status)
     if plan is not None:
-        return (
+        return DoctorFinding(
             'gpu',
             'WARN',
             'GPU hardware detected but ONNX Runtime is CPU-only; '
@@ -296,8 +301,8 @@ def _check_gpu() -> tuple[str, str, str]:
         )
     notice = accelerator_notice(status)
     if notice:
-        return ('gpu', 'WARN', notice)
-    return (
+        return DoctorFinding('gpu', 'WARN', notice)
+    return DoctorFinding(
         'gpu',
         'WARN',
         'CPU-only ONNX Runtime. Install onnxruntime-directml or onnxruntime-gpu '
@@ -305,7 +310,7 @@ def _check_gpu() -> tuple[str, str, str]:
     )
 
 
-def _check_source_quality(config) -> tuple[str, str, str]:
+def _check_source_quality(config) -> DoctorFinding:
     """Per-source post-refresh quality audit.
 
     For every ``[[sources]]`` block in ``daecore.toml``, surface anomalies
@@ -321,15 +326,15 @@ def _check_source_quality(config) -> tuple[str, str, str]:
     """
     p = Path(config.index_path)
     if not p.exists():
-        return ('source-quality', 'SKIP', 'no index')
+        return DoctorFinding('source-quality', 'SKIP', 'no index')
     if not config.sources:
-        return ('source-quality', 'SKIP', 'no [[sources]] in config')
+        return DoctorFinding('source-quality', 'SKIP', 'no [[sources]] in config')
 
     from daecore import storage
     try:
         conn = storage.open_db(str(p))
     except Exception as e:
-        return ('source-quality', 'FAIL', f'open_db failed: {e}')
+        return DoctorFinding('source-quality', 'FAIL', f'open_db failed: {e}')
 
     try:
         cur = conn.cursor()
@@ -340,7 +345,7 @@ def _check_source_quality(config) -> tuple[str, str, str]:
                 "FROM chunks GROUP BY source"
             ).fetchall()
         except Exception as e:
-            return ('source-quality', 'FAIL', f'query failed: {e}')
+            return DoctorFinding('source-quality', 'FAIL', f'query failed: {e}')
         per_source = {row[0]: (row[1], row[2] or 0) for row in rows}
 
         zero_chunks: list[str] = []
@@ -366,10 +371,10 @@ def _check_source_quality(config) -> tuple[str, str, str]:
             problems.append(f"{len(short_dominant)} short-dominant: {', '.join(short_dominant)}")
 
         if zero_chunks:
-            return ('source-quality', 'FAIL', '; '.join(problems))
+            return DoctorFinding('source-quality', 'FAIL', '; '.join(problems))
         if problems:
-            return ('source-quality', 'WARN', '; '.join(problems))
-        return (
+            return DoctorFinding('source-quality', 'WARN', '; '.join(problems))
+        return DoctorFinding(
             'source-quality', 'OK',
             f'{len(config.sources)} source(s) producing chunks',
         )
@@ -377,7 +382,7 @@ def _check_source_quality(config) -> tuple[str, str, str]:
         conn.close()
 
 
-def _check_live_reindex(config) -> tuple[str, str, str]:
+def _check_live_reindex(config) -> DoctorFinding:
     """Live reindex needs ``watchdog``; warn loudly if enabled-but-missing.
 
     Without this, ``[live_reindex] enabled = true`` silently degrades to
@@ -386,9 +391,9 @@ def _check_live_reindex(config) -> tuple[str, str, str]:
     picked up.
     """
     if not config.live_reindex.enabled:
-        return ('live-reindex', 'OK', 'disabled in [live_reindex]')
+        return DoctorFinding('live-reindex', 'OK', 'disabled in [live_reindex]')
     if not _WATCHDOG_AVAILABLE:
-        return (
+        return DoctorFinding(
             'live-reindex',
             'INFO',
             '[live_reindex].enabled=true but `watchdog` not installed; '
@@ -396,10 +401,10 @@ def _check_live_reindex(config) -> tuple[str, str, str]:
             '`pip install daecore[live]`.',
         )
     debounce = getattr(config.live_reindex, 'debounce_ms', '?')
-    return ('live-reindex', 'OK', f'watchdog ready (debounce {debounce}ms)')
+    return DoctorFinding('live-reindex', 'OK', f'watchdog ready (debounce {debounce}ms)')
 
 
-def _check_overlapping_sources(config) -> tuple[str, str, str]:
+def _check_overlapping_sources(config) -> DoctorFinding:
     """Warn when two ``[[sources]]`` blocks resolve to overlapping files.
 
     Live-reindex uses first-match semantics on overlapping globs (the
@@ -441,19 +446,19 @@ def _check_overlapping_sources(config) -> tuple[str, str, str]:
                 overlaps.append(f'{name_a} ↔ {name_b} ({example.name})')
 
     if not overlaps:
-        return ('source-globs', 'OK', f'{len(file_sets)} source(s); no overlaps')
-    return (
+        return DoctorFinding('source-globs', 'OK', f'{len(file_sets)} source(s); no overlaps')
+    return DoctorFinding(
         'source-globs',
         'WARN',
         'overlapping sources (first-match on live-reindex): ' + '; '.join(overlaps[:3]),
     )
 
 
-def _check_sample_query(config) -> tuple[str, str, str]:
+def _check_sample_query(config) -> DoctorFinding:
     """Run one tiny query to confirm the searcher pipeline is wired."""
     p = Path(config.index_path)
     if not p.exists():
-        return ('sample-query', 'SKIP', 'no index')
+        return DoctorFinding('sample-query', 'SKIP', 'no index')
     from daecore import storage
     try:
         conn = storage.open_db(str(p))
@@ -462,13 +467,13 @@ def _check_sample_query(config) -> tuple[str, str, str]:
         finally:
             conn.close()
     except Exception as e:
-        return ('sample-query', 'FAIL', f'pre-query check failed: {e}')
+        return DoctorFinding('sample-query', 'FAIL', f'pre-query check failed: {e}')
     if chunks == 0:
-        return ('sample-query', 'SKIP', 'index empty')
+        return DoctorFinding('sample-query', 'SKIP', 'index empty')
     # Skip the actual embedding+search to keep doctor fast (<1s typical).
     # `doctor` only needs to confirm the wiring is plausible; full
     # search rehearsal lives in `daecore search`.
-    return ('sample-query', 'OK', f'{chunks} chunks ready')
+    return DoctorFinding('sample-query', 'OK', f'{chunks} chunks ready')
 
 
 # === Memory store helpers + checks ===
@@ -535,6 +540,9 @@ def _memory_stats(config) -> dict:
     stats['path'] = str(store.memory_dir)
     stats['exists'] = store.memory_dir.exists()
 
+    if getattr(store, 'backend_kind', None) == 'sqlcipher':
+        return _sqlcipher_memory_stats(store, stats)
+
     files = {
         'records': _jsonl_summary(store.records_path, ('state', 'tier')),
         'events': _jsonl_summary(store.events_path),
@@ -563,13 +571,65 @@ def _memory_stats(config) -> dict:
     return stats
 
 
+def _counter_field(values, attr: str) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for item in values:
+        value = getattr(item, attr, None)
+        key = str(getattr(value, 'value', value) or 'unknown')
+        counts[key] = counts.get(key, 0) + 1
+    return dict(sorted(counts.items()))
+
+
+def _virtual_table_summary(path: Path | None, rows: int) -> dict:
+    return {
+        'path': str(path) if path is not None else None,
+        'exists': bool(path and path.exists()),
+        'valid_lines': rows,
+        'invalid_lines': 0,
+        'read_error': None,
+        'field_counts': {},
+    }
+
+
+def _sqlcipher_memory_stats(store, stats: dict) -> dict:
+    """Populate doctor memory stats from SQLCipher rows instead of JSONL stubs."""
+    try:
+        records = store.list_records(include_inactive=True)
+        events = store.list_events()
+        edges = store.list_edges()
+    except Exception as exc:  # noqa: BLE001 — doctor should report, not crash.
+        stats['status'] = 'FAIL'
+        stats['issues'].append(
+            f'sqlcipher memory store read failed: {type(exc).__name__}: {exc}',
+        )
+        return stats
+
+    backend = store.backend
+    store_path = getattr(backend, 'store_path', None)
+    stats['backend'] = 'sqlcipher'
+    stats['store_file'] = str(store_path) if store_path is not None else None
+    stats['files'] = {
+        'store': _virtual_table_summary(store_path, 1 if store_path and store_path.exists() else 0),
+        'records': _virtual_table_summary(store_path, len(records)),
+        'events': _virtual_table_summary(store_path, len(events)),
+        'edges': _virtual_table_summary(store_path, len(edges)),
+    }
+    stats['records'] = len(records)
+    stats['events'] = len(events)
+    stats['edges'] = len(edges)
+    stats['states'] = _counter_field(records, 'state')
+    stats['tiers'] = _counter_field(records, 'tier')
+    stats['active_records'] = stats['states'].get('active', 0)
+    return stats
+
+
 def _format_count_map(counts: dict) -> str:
     if not counts:
         return 'none'
     return ', '.join(f'{key}={value}' for key, value in sorted(counts.items()))
 
 
-def _check_memory_store_from_stats(stats: dict) -> tuple[str, str, str]:
+def _check_memory_store_from_stats(stats: dict) -> DoctorFinding:
     path = stats.get('path') or 'unavailable'
     msg = (
         f"{path} ({stats['records']} records, {stats['active_records']} active; "
@@ -580,10 +640,10 @@ def _check_memory_store_from_stats(stats: dict) -> tuple[str, str, str]:
     issues = stats.get('issues') or []
     if issues:
         msg += '; ' + '; '.join(str(issue) for issue in issues)
-    return ('memory-store', str(stats['status']), msg)
+    return DoctorFinding('memory-store', str(stats['status']), msg)
 
 
-def _check_memory_store(config) -> tuple[str, str, str]:
+def _check_memory_store(config) -> DoctorFinding:
     return _check_memory_store_from_stats(_memory_stats(config))
 
 
@@ -591,9 +651,8 @@ def _check_memory_store(config) -> tuple[str, str, str]:
 #
 # These four checks surface drift between the canonical Daecore setup
 # templates and what is actually installed on the consumer's machine.
-# Each returns the standard ``(name, status, message)`` tuple consumed
-# by the orchestrator. Remediations are wired through
-# :mod:`daecore.doctor.remediation`.
+# Each returns a :class:`DoctorFinding` consumed by the orchestrator.
+# Remediations are wired through :mod:`daecore.doctor.remediation`.
 #
 # Status semantics:
 #   OK   — no drift
@@ -604,7 +663,7 @@ def _check_memory_store(config) -> tuple[str, str, str]:
 #   SKIP — check is not applicable (e.g., memory store absent)
 
 
-def _check_setup_split_scope(project_root: Path) -> tuple[str, str, str]:
+def _check_setup_split_scope(project_root: Path) -> DoctorFinding:
     """WARN when a chain dispatcher references daecore hooks that live user-scope.
 
     A project's ``.claude/hooks/chains/*`` dispatcher references hook
@@ -621,7 +680,7 @@ def _check_setup_split_scope(project_root: Path) -> tuple[str, str, str]:
     )
     project_chains_dir = project_root / '.claude' / 'hooks' / 'chains'
     if not (user_hooks_present and project_chains_dir.is_dir()):
-        return ('setup-split-scope', 'OK', 'no scope mismatch detected')
+        return DoctorFinding('setup-split-scope', 'OK', 'no scope mismatch detected')
 
     # Hook stems without `.js` so the search matches both `'../sub/name'`
     # and `'../sub/name.js'` dispatcher import patterns.  Map stem → sub so
@@ -653,7 +712,7 @@ def _check_setup_split_scope(project_root: Path) -> tuple[str, str, str]:
 
     if stale_targets:
         sample = ', '.join(stale_targets[:3])
-        return (
+        return DoctorFinding(
             'setup-split-scope', 'WARN',
             f'user-scope daecore hooks at {user_hooks_dir} but project chain '
             f'dispatcher still references project-scope paths ({sample}). '
@@ -661,10 +720,10 @@ def _check_setup_split_scope(project_root: Path) -> tuple[str, str, str]:
             f'or `daecore setup --scope project` to keep hooks project-scope '
             f'so the dispatcher reaches them.',
         )
-    return ('setup-split-scope', 'OK', 'no scope mismatch detected')
+    return DoctorFinding('setup-split-scope', 'OK', 'no scope mismatch detected')
 
 
-def _check_setup_sentinel_orphans(project_root: Path) -> tuple[str, str, str]:
+def _check_setup_sentinel_orphans(project_root: Path) -> DoctorFinding:
     """WARN per Daecore-owned target file that lacks the ``_daecore_owned`` sentinel.
 
     A sentinel-missing file at an install target path is a silent-fail
@@ -675,10 +734,10 @@ def _check_setup_sentinel_orphans(project_root: Path) -> tuple[str, str, str]:
     """
     issues = collect_setup_sentinel_issues(project_root)
     if not issues:
-        return ('setup-sentinel-orphans', 'OK', 'no orphan hook files')
+        return DoctorFinding('setup-sentinel-orphans', 'OK', 'no orphan hook files')
     rel = ', '.join(f'{issue.path}: {issue.detail}' for issue in issues[:3])
     suffix = f' (+{len(issues) - 3} more)' if len(issues) > 3 else ''
-    return (
+    return DoctorFinding(
         'setup-sentinel-orphans', 'WARN',
         f'{len(issues)} hook file(s) have invalid Daecore sentinel state: '
         f'{rel}{suffix}. Back up + delete or repair, then re-run `daecore setup` '
@@ -686,7 +745,7 @@ def _check_setup_sentinel_orphans(project_root: Path) -> tuple[str, str, str]:
     )
 
 
-def _check_setup_ledger_writer() -> tuple[str, str, str]:
+def _check_setup_ledger_writer() -> DoctorFinding:
     """Surface the adoption-ledger silent-fail class.
 
     States:
@@ -702,20 +761,20 @@ def _check_setup_ledger_writer() -> tuple[str, str, str]:
     if not stop_hook.exists():
         stop_hook = None  # type: ignore[assignment]
     if stop_hook is None:
-        return ('setup-ledger-writer', 'SKIP', 'no user-scope Stop hook installed')
+        return DoctorFinding('setup-ledger-writer', 'SKIP', 'no user-scope Stop hook installed')
     try:
         hook_src = stop_hook.read_text(encoding='utf-8')
     except OSError as exc:
-        return ('setup-ledger-writer', 'WARN', f'could not read {stop_hook}: {exc}')
+        return DoctorFinding('setup-ledger-writer', 'WARN', f'could not read {stop_hook}: {exc}')
     has_writer = 'appendLedger' in hook_src or 'adoption-ledger.jsonl' in hook_src
     if not has_writer:
-        return (
+        return DoctorFinding(
             'setup-ledger-writer', 'WARN',
             f'{stop_hook} lacks ledger-writing code. '
             f'Re-run `daecore setup --upgrade` to refresh.',
         )
     if not ledger.exists():
-        return (
+        return DoctorFinding(
             'setup-ledger-writer', 'WARN',
             f'Stop hook is current but {ledger} has not been created. '
             f'The hook fires on Stop boundaries — confirm the hook chain '
@@ -724,50 +783,196 @@ def _check_setup_ledger_writer() -> tuple[str, str, str]:
     try:
         line_count = sum(1 for _ in ledger.open(encoding='utf-8'))
     except OSError as exc:
-        return ('setup-ledger-writer', 'WARN', f'could not read {ledger}: {exc}')
+        return DoctorFinding('setup-ledger-writer', 'WARN', f'could not read {ledger}: {exc}')
     if line_count == 0:
-        return (
+        return DoctorFinding(
             'setup-ledger-writer', 'WARN',
             f'{ledger} exists but is empty.',
         )
-    return ('setup-ledger-writer', 'OK', f'{ledger} ({line_count} entries)')
+    return DoctorFinding('setup-ledger-writer', 'OK', f'{ledger} ({line_count} entries)')
 
 
-def _check_setup_schema_version(config) -> tuple[str, str, str]:
+def _ecs_schema_version_probe(home_root: Path) -> DoctorFinding | None:
+    """Probe ``encrypted_schema_version`` on every ``<home>/projects/*/store.enc``.
+
+    Returns:
+      - ``None`` when ECS is active but no encrypted stores exist yet
+        (the caller falls through to the JSONL probe).
+      - A ``SKIP`` finding when the keystore returns a weaker tier than
+        needed to derive per-project keys (conservative: never let an
+        unreachable keystore manifest as a drift WARN).
+      - A ``WARN`` finding when one or more stores carry a version that
+        differs from the runtime constant.
+      - An ``OK`` finding when every encrypted store matches.
+    """
+    projects_dir = home_root / 'projects'
+    if not projects_dir.exists():
+        return None
+    enc_stores = sorted(
+        p / 'store.enc'
+        for p in projects_dir.iterdir()
+        if p.is_dir() and (p / 'store.enc').exists()
+    )
+    if not enc_stores:
+        return None
+    try:
+        from daecore.cli.daemon_commands import derive_project_key
+        from daecore.security import sqlcipher_keystore as _keystore
+        from daecore.storage.encrypted import (
+            EncryptedDbUnavailable,
+            open_encrypted_db,
+        )
+        from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
+    except ImportError as exc:
+        return DoctorFinding(
+            'setup-schema-version', 'SKIP',
+            f'encrypted-store dependency unavailable: {exc}',
+        )
+    try:
+        verdict = _keystore.resolve_key(config=None, encryption_required=False)
+    except Exception as exc:  # noqa: BLE001 — doctor reports, never crashes
+        return DoctorFinding(
+            'setup-schema-version', 'SKIP',
+            f'cannot resolve master key for ECS schema probe: {exc}',
+        )
+    # Conservative: same rule as page-checksum-mismatch — weaker tier or
+    # missing key means we cannot derive the right per-project key, so
+    # the probe is skipped rather than spuriously WARN'd.
+    if (
+        verdict.key is None
+        or verdict.backend is _keystore.KeystoreBackend.MACHINE_DERIVED
+        or verdict.backend is _keystore.KeystoreBackend.UNAVAILABLE
+    ):
+        return DoctorFinding(
+            'setup-schema-version', 'SKIP',
+            'ECS schema-version probe skipped: keystore returned weaker '
+            'tier than required to derive per-project key',
+        )
+    master_key = verdict.key
+    drift: list[tuple[str, str]] = []  # (project_id, found_version)
+    probe_errors: list[str] = []
+    for store_path in enc_stores:
+        project_id = store_path.parent.name
+        try:
+            project_key = derive_project_key(master_key, project_id)
+            conn = open_encrypted_db(store_path, project_key)
+        except (EncryptedDbUnavailable, ValueError, TypeError) as exc:
+            probe_errors.append(f'{project_id} ({type(exc).__name__})')
+            continue
+        try:
+            row = conn.execute(
+                "SELECT value FROM daecore_meta WHERE key='encrypted_schema_version'",
+            ).fetchone()
+        except Exception as exc:  # noqa: BLE001 — table might be missing
+            probe_errors.append(f'{project_id} (meta read raised {type(exc).__name__})')
+            row = None
+        finally:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+        if row is None:
+            # Pre-meta-table store; treat as drift only when there is no
+            # row, since the runtime always stamps the row on open.
+            drift.append((project_id, 'missing'))
+            continue
+        # sqlcipher3 rows index either by name or by position; normalize.
+        found_raw = row[0] if not hasattr(row, 'keys') else row['value']
+        if str(found_raw) != str(ENCRYPTED_SCHEMA_VERSION):
+            drift.append((project_id, str(found_raw)))
+    if drift:
+        affected_ids = tuple(pid for pid, _v in drift)
+        first = '; '.join(f'{p}={v}' for p, v in drift[:3])
+        return DoctorFinding(
+            'setup-schema-version', 'WARN',
+            f'{len(drift)} encrypted store(s) report encrypted_schema_version '
+            f'!= {ENCRYPTED_SCHEMA_VERSION}: {first}'
+            f'{" (+more)" if len(drift) > 3 else ""}. Newer runtime may be '
+            f'needed, or the store may pre-date the current schema stamp.',
+            payload=EncStoreFailure(
+                failure_mode='ecs_schema_version_drift',
+                project_id=affected_ids[0] if len(affected_ids) == 1 else None,
+                affected_projects=affected_ids,
+                detail=(
+                    f'runtime ENCRYPTED_SCHEMA_VERSION={ENCRYPTED_SCHEMA_VERSION}; '
+                    f'drifting: {first}'
+                ),
+            ),
+        )
+    if probe_errors:
+        return DoctorFinding(
+            'setup-schema-version', 'WARN',
+            f'{len(probe_errors)} encrypted store(s) could not be probed for '
+            f'encrypted_schema_version: {", ".join(probe_errors[:5])}',
+        )
+    return DoctorFinding(
+        'setup-schema-version', 'OK',
+        f'{len(enc_stores)} encrypted store(s) at '
+        f'encrypted_schema_version={ENCRYPTED_SCHEMA_VERSION}',
+    )
+
+
+def _check_setup_schema_version(config) -> DoctorFinding:
     """FAIL if the memory store is from a newer Daecore than this runtime supports.
 
     Read-only counterpart to the install-time schema-version auto-detect.
     The actual refusal-to-install happens in ``daecore install``; this
     check surfaces the same drift in ``daecore doctor`` output so a user
     who notices the install error can confirm it via ``doctor``.
+
+    Encrypted-store awareness: when ``<home>/.daecore_ecs_enabled`` is
+    present the canonical store is ``<home>/projects/*/store.enc``
+    rather than ``records.jsonl``. Enumerate each encrypted store and
+    compare its ``daecore_meta.encrypted_schema_version`` row against the
+    runtime's ``ENCRYPTED_SCHEMA_VERSION`` constant. Drift is surfaced as
+    WARN (either direction — newer-than-runtime or stale-on-disk) with
+    the affected project ids in the payload so remediation can scope its
+    action. The JSONL check still runs after the encrypted-store pass so
+    mixed-state homes mid-migration do not silently degrade.
     """
     try:
         from daecore.memory.schema import MEMORY_SCHEMA_VERSION
     except ImportError as exc:
-        return (
+        return DoctorFinding(
             'setup-schema-version', 'FAIL',
             f'cannot import MEMORY_SCHEMA_VERSION: {exc}',
         )
-    records_path = home() / 'memory' / 'records.jsonl'
+    home_root = home()
+    # === ECS branch ===
+    # ECS-active homes route the schema-version probe through the
+    # encrypted stores. The JSONL branch below still runs afterwards in
+    # case the home is mid-migration and a stale records.jsonl is also
+    # present.
+    try:
+        from daecore.memory.store import ECS_MARKER_FILENAME
+    except ImportError:
+        ECS_MARKER_FILENAME = '.daecore_ecs_enabled'
+    ecs_marker = home_root / ECS_MARKER_FILENAME
+    if ecs_marker.exists():
+        ecs_finding = _ecs_schema_version_probe(home_root)
+        if ecs_finding is not None:
+            return ecs_finding
+        # ECS active but no encrypted stores yet; fall through to JSONL.
+    records_path = home_root / 'memory' / 'records.jsonl'
     if not records_path.exists():
-        return ('setup-schema-version', 'SKIP', 'no memory store on disk')
+        return DoctorFinding('setup-schema-version', 'SKIP', 'no memory store on disk')
     try:
         with records_path.open(encoding='utf-8') as fh:
             first_line = fh.readline().strip()
     except OSError as exc:
-        return ('setup-schema-version', 'WARN', f'could not read {records_path}: {exc}')
+        return DoctorFinding('setup-schema-version', 'WARN', f'could not read {records_path}: {exc}')
     if not first_line:
-        return ('setup-schema-version', 'SKIP', 'memory store empty')
+        return DoctorFinding('setup-schema-version', 'SKIP', 'memory store empty')
     try:
         record = json.loads(first_line)
     except json.JSONDecodeError as exc:
-        return (
+        return DoctorFinding(
             'setup-schema-version', 'WARN',
             f'first record at {records_path} is not valid JSON: {exc}',
         )
     found_version = record.get('schema_version')
     if found_version is None:
-        return (
+        return DoctorFinding(
             'setup-schema-version', 'WARN',
             f'no schema_version field in first record at {records_path} '
             f'(pre-versioned store; auto-migration will fill on next write)',
@@ -775,25 +980,25 @@ def _check_setup_schema_version(config) -> tuple[str, str, str]:
     try:
         found_int = int(found_version)
     except (TypeError, ValueError):
-        return (
+        return DoctorFinding(
             'setup-schema-version', 'WARN',
             f'schema_version {found_version!r} is not an integer',
         )
     if found_int > MEMORY_SCHEMA_VERSION:
-        return (
+        return DoctorFinding(
             'setup-schema-version', 'FAIL',
             f'memory store schema_version={found_int} is newer than this '
             f'runtime supports (max={MEMORY_SCHEMA_VERSION}). Upgrade '
             f'`daecore` to a version that supports this store, or remove '
             f'{records_path.parent} to reset.',
         )
-    return (
+    return DoctorFinding(
         'setup-schema-version', 'OK',
         f'schema_version={found_int} (max supported={MEMORY_SCHEMA_VERSION})',
     )
 
 
-def _check_bi_temporal_skew(config) -> tuple[str, str, str]:
+def _check_bi_temporal_skew(config) -> DoctorFinding:
     """Surface ``bi_temporal_skew_detected`` when a restored record predates observation.
 
     Engine.remember() flags the CREATED-event metadata with
@@ -816,7 +1021,7 @@ def _check_bi_temporal_skew(config) -> tuple[str, str, str]:
         from daecore.memory import MemoryStore
         store = MemoryStore(config)
     except Exception as exc:  # noqa: BLE001 — doctor reports, never crashes
-        return (
+        return DoctorFinding(
             'bi_temporal_skew_detected', 'SKIP',
             f'memory store unavailable: {type(exc).__name__}: {exc}',
         )
@@ -824,13 +1029,13 @@ def _check_bi_temporal_skew(config) -> tuple[str, str, str]:
     from daecore.doctor.remediation import has_bi_temporal_skew_detected
 
     if has_bi_temporal_skew_detected(store):
-        return (
+        return DoctorFinding(
             'bi_temporal_skew_detected', 'WARN',
             'Source-provided valid_at predates local observed_at on one or '
             'more records; cross-machine restore likely. Operator review '
             'recommended — verify the imported timestamps are correct.',
         )
-    return (
+    return DoctorFinding(
         'bi_temporal_skew_detected', 'OK',
         'no bi-temporal skew detected on restored records',
     )
@@ -906,7 +1111,7 @@ def _drop_stale_error_history(errors: list[dict]) -> list[dict]:
     return errors
 
 
-def _check_event_log_errors() -> tuple[str, str, str]:
+def _check_event_log_errors() -> DoctorFinding:
     """Healthy-silent event log error filter.
 
     Tails the three Daecore event logs.  When no error-level records
@@ -916,7 +1121,7 @@ def _check_event_log_errors() -> tuple[str, str, str]:
     """
     errors = _event_log_errors()
     if not errors:
-        return ('event-log-errors', 'OK', 'no errors in event logs')
+        return DoctorFinding('event-log-errors', 'OK', 'no errors in event logs')
     # Render a compact summary.
     lines = []
     for rec in errors[:10]:  # cap display at 10 to keep doctor readable
@@ -929,7 +1134,7 @@ def _check_event_log_errors() -> tuple[str, str, str]:
         lines.append(msg)
     total = len(errors)
     tail = f" (+{total - 10} more)" if total > 10 else ""
-    return (
+    return DoctorFinding(
         'event-log-errors',
         'WARN',
         f"{total} error event(s){tail}: {'; '.join(lines[:3])}",
@@ -959,7 +1164,7 @@ def _save_scope_state(state: dict) -> None:
         pass
 
 
-def _check_scope_default(config) -> tuple[str, str, str]:
+def _check_scope_default(config) -> DoctorFinding:
     """Surface ``scope_default_auto_flipped_to_strict`` on first strict transition.
 
     Fires INFO exactly once: when the current mode is strict + auto-detected
@@ -968,7 +1173,7 @@ def _check_scope_default(config) -> tuple[str, str, str]:
     """
     scope = getattr(config, 'scope', None)
     if scope is None:
-        return ('scope-default', 'SKIP', 'no scope config')
+        return DoctorFinding('scope-default', 'SKIP', 'no scope config')
     mode = getattr(scope, 'mode', 'relaxed')
     auto = getattr(scope, '_auto_detected', False)
 
@@ -980,17 +1185,17 @@ def _check_scope_default(config) -> tuple[str, str, str]:
 
     # Fire INFO only on the first relaxed → strict transition.
     if mode == 'strict' and auto and prior_mode == 'relaxed':
-        return (
+        return DoctorFinding(
             'scope-default',
             'INFO',
             'scope_default_auto_flipped_to_strict: ≥2 project scopes detected. '
             'recall_* now filters to current project only. '
             'Override with [scope] mode = "relaxed" or "all" in daecore.toml.',
         )
-    return ('scope-default', 'OK', f'scope.mode={mode} (auto_detected={auto})')
+    return DoctorFinding('scope-default', 'OK', f'scope.mode={mode} (auto_detected={auto})')
 
 
-def _check_read_audit_rate(n_lines: int = 1000) -> tuple[str, str, str]:
+def _check_read_audit_rate(n_lines: int = 1000) -> DoctorFinding:
     """Surface ``read_audit_rate_anomaly`` when any per-minute bucket exceeds 100 calls.
 
     Tails ``mcp_events.jsonl`` and counts ``read_audit`` events per minute over
@@ -1001,17 +1206,17 @@ def _check_read_audit_rate(n_lines: int = 1000) -> tuple[str, str, str]:
 
         from daecore.observability.event_log import _MCP_EVENTS, _daecore_home
     except ImportError:
-        return ('read-audit-rate', 'SKIP', 'observability module not available')
+        return DoctorFinding('read-audit-rate', 'SKIP', 'observability module not available')
 
     path = _daecore_home() / _MCP_EVENTS
     if not path.exists():
-        return ('read-audit-rate', 'OK', 'no mcp_events.jsonl')
+        return DoctorFinding('read-audit-rate', 'OK', 'no mcp_events.jsonl')
 
     buckets: dict[str, int] = {}
     try:
         lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
     except OSError as exc:
-        return ('read-audit-rate', 'SKIP', f'could not read mcp_events.jsonl: {exc}')
+        return DoctorFinding('read-audit-rate', 'SKIP', f'could not read mcp_events.jsonl: {exc}')
 
     for line in lines[-n_lines:]:
         line = line.strip()
@@ -1032,20 +1237,20 @@ def _check_read_audit_rate(n_lines: int = 1000) -> tuple[str, str, str]:
         buckets[minute_key] = buckets.get(minute_key, 0) + 1
 
     if not buckets:
-        return ('read-audit-rate', 'OK', 'no read_audit events in tail window')
+        return DoctorFinding('read-audit-rate', 'OK', 'no read_audit events in tail window')
 
     max_per_min = max(buckets.values())
     if max_per_min > 100:
-        return (
+        return DoctorFinding(
             'read-audit-rate',
             'INFO',
             f'read_audit_rate_anomaly: {max_per_min} read_audit calls in one minute '
             '(threshold=100). Possible agent loop or misconfigured recall.',
         )
-    return ('read-audit-rate', 'OK', f'max read_audit rate: {max_per_min}/min')
+    return DoctorFinding('read-audit-rate', 'OK', f'max read_audit rate: {max_per_min}/min')
 
 
-def _check_mcp_rate_limit_anomaly(n_lines: int = 1000) -> tuple[str, str, str]:
+def _check_mcp_rate_limit_anomaly(n_lines: int = 1000) -> DoctorFinding:
     """Warn when over-cap MCP events exceed 5% of recent audited calls."""
     try:
         from daecore.observability.event_log import _MCP_EVENTS
@@ -1054,12 +1259,12 @@ def _check_mcp_rate_limit_anomaly(n_lines: int = 1000) -> tuple[str, str, str]:
 
     path = home() / _MCP_EVENTS
     if not path.exists():
-        return ('mcp-rate-limit', 'OK', 'no mcp_events.jsonl')
+        return DoctorFinding('mcp-rate-limit', 'OK', 'no mcp_events.jsonl')
 
     try:
         lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
     except OSError as exc:
-        return ('mcp-rate-limit', 'SKIP', f'could not read mcp_events.jsonl: {exc}')
+        return DoctorFinding('mcp-rate-limit', 'SKIP', f'could not read mcp_events.jsonl: {exc}')
 
     total = 0
     rate_limited = 0
@@ -1079,11 +1284,11 @@ def _check_mcp_rate_limit_anomaly(n_lines: int = 1000) -> tuple[str, str, str]:
             rate_limited += 1
 
     if total == 0:
-        return ('mcp-rate-limit', 'OK', 'no MCP read/rate-limit events in tail window')
+        return DoctorFinding('mcp-rate-limit', 'OK', 'no MCP read/rate-limit events in tail window')
     ratio = rate_limited / total
     if ratio > 0.05:
         cap = envconf.get('DAECORE_MCP_RATE_LIMIT_PER_MIN')
-        return (
+        return DoctorFinding(
             'mcp-rate-limit',
             'WARN',
             f'mcp_rate_limit_rate_anomaly: {rate_limited}/{total} recent MCP '
@@ -1093,14 +1298,14 @@ def _check_mcp_rate_limit_anomaly(n_lines: int = 1000) -> tuple[str, str, str]:
             'mcp_events.jsonl, stop the retrying client, or tune '
             'DAECORE_MCP_RATE_LIMIT_PER_MIN.',
         )
-    return (
+    return DoctorFinding(
         'mcp-rate-limit',
         'OK',
         f'rate_limited events: {rate_limited}/{total} ({ratio:.1%})',
     )
 
 
-def _check_unknown_env_vars() -> tuple[str, str, str]:
+def _check_unknown_env_vars() -> DoctorFinding:
     """Warn on ``DAECORE_*`` env vars not in the envconf registry.
 
     A typo (``DAECORE_RERANK_MOD=cross-encoder``) would otherwise be
@@ -1114,23 +1319,23 @@ def _check_unknown_env_vars() -> tuple[str, str, str]:
     try:
         from daecore import envconf
     except ImportError:
-        return ('env-vars', 'SKIP', 'envconf module not importable')
+        return DoctorFinding('env-vars', 'SKIP', 'envconf module not importable')
 
     unknown = envconf.unknown_env_vars()
     deprecated = envconf.deprecated_in_use()
 
     if not unknown and not deprecated:
-        return ('env-vars', 'OK', 'all DAECORE_* env vars are registered')
+        return DoctorFinding('env-vars', 'OK', 'all DAECORE_* env vars are registered')
 
     parts: list[str] = []
     if unknown:
         parts.append(f'unknown: {", ".join(unknown)}')
     if deprecated:
         parts.append(f'deprecated-in-use: {", ".join(deprecated)}')
-    return ('env-vars', 'WARN', '; '.join(parts))
+    return DoctorFinding('env-vars', 'WARN', '; '.join(parts))
 
 
-def _check_scanner_flagged() -> tuple[str, str, str]:
+def _check_scanner_flagged() -> DoctorFinding:
     """Surface scanner state and per-source record counts.
 
     Three states:
@@ -1157,7 +1362,7 @@ def _check_scanner_flagged() -> tuple[str, str, str]:
         remembered_unavailable = 0
 
     if not scanner_available:
-        return (
+        return DoctorFinding(
             'scanner-flagged',
             'WARN',
             'Scanner module unavailable — current writes admit records UNSCANNED. '
@@ -1168,8 +1373,8 @@ def _check_scanner_flagged() -> tuple[str, str, str]:
 
     total = quarantine_count + remembered_flagged + remembered_unavailable
     if total == 0:
-        return ('scanner-flagged', 'OK', 'no quarantine tombstones, no flagged or unscanned records')
-    return (
+        return DoctorFinding('scanner-flagged', 'OK', 'no quarantine tombstones, no flagged or unscanned records')
+    return DoctorFinding(
         'scanner-flagged',
         'WARN',
         f'{quarantine_count} quarantine tombstone(s), '
@@ -1187,7 +1392,7 @@ def _check_scanner_flagged() -> tuple[str, str, str]:
 # signal.
 
 
-def _check_daemon_pidfile() -> tuple[str, str, str]:
+def _check_daemon_pidfile() -> DoctorFinding:
     """Surface a bound-but-no-pidfile gap before it breaks MCP launchers.
 
     The launcher relies on ``daemon.pid`` to verify process ownership
@@ -1215,10 +1420,10 @@ def _check_daemon_pidfile() -> tuple[str, str, str]:
     pidfile = home() / 'daemon.pid'
 
     if not tcp_alive:
-        return ('daemon-pidfile', 'OK', 'no daemon listening; pidfile state n/a')
+        return DoctorFinding('daemon-pidfile', 'OK', 'no daemon listening; pidfile state n/a')
 
     if not pidfile.exists():
-        return (
+        return DoctorFinding(
             'daemon-pidfile', 'WARN',
             f'daemon listening on {host}:{port} but {pidfile} is missing. '
             'MCP launchers cannot verify ownership and will refuse to proxy. '
@@ -1230,14 +1435,14 @@ def _check_daemon_pidfile() -> tuple[str, str, str]:
     try:
         raw = pidfile.read_text(encoding='utf-8').strip()
     except OSError as exc:
-        return (
+        return DoctorFinding(
             'daemon-pidfile', 'WARN',
             f'{pidfile} exists but cannot be read ({exc.__class__.__name__}: {exc}). '
             'Remove the file and restart the daemon.',
         )
 
     if not raw:
-        return (
+        return DoctorFinding(
             'daemon-pidfile', 'WARN',
             f'{pidfile} is empty. Remove the file and restart the daemon.',
         )
@@ -1254,13 +1459,13 @@ def _check_daemon_pidfile() -> tuple[str, str, str]:
             data = json.loads(raw)
             recorded_pid = int(data.get('pid', 0))
         except (json.JSONDecodeError, ValueError, TypeError) as exc:
-            return (
+            return DoctorFinding(
                 'daemon-pidfile', 'WARN',
                 f'{pidfile} exists but is unparseable ({exc.__class__.__name__}). '
                 'Remove the file and restart the daemon.',
             )
 
-    return ('daemon-pidfile', 'OK', f'daemon.pid present (pid={recorded_pid})')
+    return DoctorFinding('daemon-pidfile', 'OK', f'daemon.pid present (pid={recorded_pid})')
 
 
 _HOST_ALIGN_MARKER_TTL_SEC = 24 * 3600  # 24h — generous enough to survive
@@ -1292,7 +1497,7 @@ def _host_align_marker_fresh(current_fingerprint: str) -> bool:
     return 0 <= age <= _HOST_ALIGN_MARKER_TTL_SEC
 
 
-def _check_daemon_http_health() -> tuple[str, str, str]:
+def _check_daemon_http_health() -> DoctorFinding:
     """Probe the daemon's localhost /health endpoint, not just TCP/pidfile."""
     import socket
     from urllib.error import HTTPError, URLError
@@ -1309,14 +1514,14 @@ def _check_daemon_http_health() -> tuple[str, str, str]:
         with socket.create_connection((host, port), timeout=1.0):
             pass
     except OSError:
-        return ('daemon-health', 'OK', 'no daemon listening; /health n/a')
+        return DoctorFinding('daemon-health', 'OK', 'no daemon listening; /health n/a')
 
     request = Request(f'http://{host}:{port}/health', method='GET')
     try:
         with urlopen(request, timeout=2.0) as response:  # noqa: S310 - localhost daemon
             payload = json.loads(response.read(65536).decode('utf-8'))
     except (HTTPError, OSError, TimeoutError, URLError, ValueError) as exc:
-        return (
+        return DoctorFinding(
             'daemon-health',
             'WARN',
             f'daemon is listening on {host}:{port} but /health did not return '
@@ -1328,36 +1533,28 @@ def _check_daemon_http_health() -> tuple[str, str, str]:
         current_fingerprint = runtime_fingerprint()
         daemon_fingerprint = payload.get('runtime_fingerprint')
         if daemon_fingerprint != current_fingerprint:
-            # Auto-clear short-circuit: `daecore hosts align --apply`
-            # writes a state marker. If the marker is fresh and pinned
-            # to the current fingerprint, the operator has already
-            # signaled the launcher to restamp on next reconnect — keep
-            # the WARN out of the doctor surface so subsequent passes
-            # don't loop on the same finding.
+            marker_note = ''
             if _host_align_marker_fresh(current_fingerprint):
-                return (
-                    'daemon-health',
-                    'OK',
-                    'stale fingerprint suppressed by recent host alignment marker '
-                    '(daecore hosts align --apply); launcher will restamp on next '
-                    'MCP host reconnect.',
+                marker_note = (
+                    ' A current host-align marker is present, but the stale '
+                    'daemon is still listening and must be stopped.'
                 )
-            return (
+            return DoctorFinding(
                 'daemon-health',
                 'WARN',
                 'daemon /health responsive but stale runtime fingerprint detected. '
-                'Restart or reconnect the MCP host so the launcher can replace '
-                'the old daemon.',
+                'Run `daecore doctor --fix` or restart/reconnect the MCP host so '
+                f'the launcher can replace the old daemon.{marker_note}',
             )
-        return ('daemon-health', 'OK', f"/health responsive (version={payload.get('version')})")
-    return (
+        return DoctorFinding('daemon-health', 'OK', f"/health responsive (version={payload.get('version')})")
+    return DoctorFinding(
         'daemon-health',
         'WARN',
         f'daemon /health returned an unexpected payload shape: {type(payload).__name__}',
     )
 
 
-def _check_mcp_json_paths(project_root: Path) -> tuple[str, str, str]:
+def _check_mcp_json_paths(project_root: Path) -> DoctorFinding:
     """Verify ``.mcp.json`` command and script args resolve to files on disk.
 
     A stale ``.mcp.json`` (renamed launcher, moved venv) breaks MCP
@@ -1367,19 +1564,19 @@ def _check_mcp_json_paths(project_root: Path) -> tuple[str, str, str]:
     """
     mcp_json = project_root / '.mcp.json'
     if not mcp_json.exists():
-        return ('mcp-json-paths', 'OK', 'no .mcp.json at project root')
+        return DoctorFinding('mcp-json-paths', 'OK', 'no .mcp.json at project root')
 
     try:
         data = json.loads(mcp_json.read_text(encoding='utf-8'))
     except (OSError, json.JSONDecodeError) as exc:
-        return (
+        return DoctorFinding(
             'mcp-json-paths', 'FAIL',
             f'{mcp_json} unparseable: {exc.__class__.__name__}: {exc}',
         )
 
     servers = data.get('mcpServers', {})
     if not isinstance(servers, dict):
-        return ('mcp-json-paths', 'OK', f'no mcpServers object in {mcp_json.name}')
+        return DoctorFinding('mcp-json-paths', 'OK', f'no mcpServers object in {mcp_json.name}')
 
     missing: list[str] = []
     for server_name, spec in servers.items():
@@ -1395,15 +1592,15 @@ def _check_mcp_json_paths(project_root: Path) -> tuple[str, str, str]:
                     missing.append(f'{server_name}.args[{i}]: {arg!r}')
 
     if missing:
-        return (
+        return DoctorFinding(
             'mcp-json-paths', 'FAIL',
             f'{mcp_json} references missing files: {"; ".join(missing)}. '
             'Run `daecore setup --upgrade` to refresh the template.',
         )
-    return ('mcp-json-paths', 'OK', f'all paths in {mcp_json.name} resolve')
+    return DoctorFinding('mcp-json-paths', 'OK', f'all paths in {mcp_json.name} resolve')
 
 
-def _check_mcp_json_template_hash(project_root: Path) -> tuple[str, str, str]:
+def _check_mcp_json_template_hash(project_root: Path) -> DoctorFinding:
     """Detect template hash drift in ``.mcp.json``.
 
     When the daecore setup template changes (launcher renamed, env vars
@@ -1415,17 +1612,17 @@ def _check_mcp_json_template_hash(project_root: Path) -> tuple[str, str, str]:
     """
     mcp_json = project_root / '.mcp.json'
     if not mcp_json.exists():
-        return ('mcp-json-template-hash', 'OK', 'no .mcp.json at project root')
+        return DoctorFinding('mcp-json-template-hash', 'OK', 'no .mcp.json at project root')
 
     try:
         data = json.loads(mcp_json.read_text(encoding='utf-8'))
     except (OSError, json.JSONDecodeError):
         # Covered by mcp-json-paths; avoid double-reporting.
-        return ('mcp-json-template-hash', 'SKIP', '.mcp.json unparseable; see mcp-json-paths')
+        return DoctorFinding('mcp-json-template-hash', 'SKIP', '.mcp.json unparseable; see mcp-json-paths')
 
     recorded_template_hash = data.get('_daecore_setup_template_hash')
     if recorded_template_hash is None:
-        return (
+        return DoctorFinding(
             'mcp-json-template-hash', 'SKIP',
             'no setup hash recorded (legacy or non-daecore-managed .mcp.json)',
         )
@@ -1441,13 +1638,13 @@ def _check_mcp_json_template_hash(project_root: Path) -> tuple[str, str, str]:
             tmpl_path.read_text(encoding='utf-8')
         ))
     except Exception as exc:  # noqa: BLE001 — fail-soft; don't break doctor
-        return (
+        return DoctorFinding(
             'mcp-json-template-hash', 'SKIP',
             f'could not compute expected template hash: {exc.__class__.__name__}: {exc}',
         )
 
     if recorded_template_hash != expected_template_hash:
-        return (
+        return DoctorFinding(
             'mcp-json-template-hash', 'WARN',
             f'.mcp.json template hash drift '
             f'(recorded={recorded_template_hash}, expected={expected_template_hash}). '
@@ -1469,7 +1666,7 @@ def _check_mcp_json_template_hash(project_root: Path) -> tuple[str, str, str]:
             current_content_hash = None
 
         if current_content_hash is not None and recorded_content_hash != current_content_hash:
-            return (
+            return DoctorFinding(
                 'mcp-json-template-hash', 'WARN',
                 '.mcp.json daecore-owned section has been hand-edited since install '
                 '(content hash drift). Run `daecore setup --check` to review the diff, '
@@ -1477,13 +1674,13 @@ def _check_mcp_json_template_hash(project_root: Path) -> tuple[str, str, str]:
                 're-stamp the hash while keeping your edits.',
             )
 
-    return (
+    return DoctorFinding(
         'mcp-json-template-hash', 'OK',
         f'.mcp.json matches current daecore setup template (hash={recorded_template_hash})',
     )
 
 
-def _check_codex_cli_config_home(project_root: Path) -> tuple[str, str, str]:
+def _check_codex_cli_config_home(project_root: Path) -> DoctorFinding:
     """Detect the Codex CLI home mismatch that hides a good Daecore config.
 
     Daecore setup can write the correct ``[mcp_servers.daecore]`` block,
@@ -1504,10 +1701,10 @@ def _check_codex_cli_config_home(project_root: Path) -> tuple[str, str, str]:
         or _codex_config_mentions_daecore(project_config)
     )
     if not has_daecore_config:
-        return ('codex-cli-config-home', 'SKIP', 'no Daecore Codex config found')
+        return DoctorFinding('codex-cli-config-home', 'SKIP', 'no Daecore Codex config found')
 
     if codex_home_env:
-        return (
+        return DoctorFinding(
             'codex-cli-config-home',
             'OK',
             f'CODEX_HOME={codex_home}; Codex should read the Daecore config there',
@@ -1515,20 +1712,20 @@ def _check_codex_cli_config_home(project_root: Path) -> tuple[str, str, str]:
 
     rc, out, err = _run_codex_mcp_list()
     if rc is None:
-        return (
+        return DoctorFinding(
             'codex-cli-config-home',
             'WARN',
             f'Daecore Codex config exists at {codex_config}, but Codex CLI '
             f'could not be checked: {err}',
         )
     if rc == 0 and 'daecore' in out:
-        return ('codex-cli-config-home', 'OK', 'Codex CLI lists Daecore without CODEX_HOME')
+        return DoctorFinding('codex-cli-config-home', 'OK', 'Codex CLI lists Daecore without CODEX_HOME')
 
     override_env = dict(_os.environ)
     override_env['CODEX_HOME'] = str(codex_home)
     override_rc, override_out, override_err = _run_codex_mcp_list(env=override_env)
     if override_rc == 0 and 'daecore' in override_out:
-        return (
+        return DoctorFinding(
             'codex-cli-config-home',
             'WARN',
             f'Daecore config is present at {codex_config}, but current '
@@ -1540,7 +1737,7 @@ def _check_codex_cli_config_home(project_root: Path) -> tuple[str, str, str]:
     if override_err:
         detail = f'{detail}; with CODEX_HOME: {override_err}'.strip('; ')
     if 'EPERM' in detail and 'C:\\Users\\you' in detail:
-        return (
+        return DoctorFinding(
             'codex-cli-config-home',
             'WARN',
             f'Daecore Codex config exists at {codex_config}, but the `codex` '
@@ -1549,7 +1746,7 @@ def _check_codex_cli_config_home(project_root: Path) -> tuple[str, str, str]:
             f'the correct Codex shim earlier on PATH, set CODEX_HOME={codex_home} '
             f'in the environment that launches Codex, then restart Codex.',
         )
-    return (
+    return DoctorFinding(
         'codex-cli-config-home',
         'WARN',
         f'Daecore Codex config exists at {codex_config}, but Codex CLI did '
@@ -1592,7 +1789,7 @@ def _run_codex_mcp_list(env: dict[str, str] | None = None) -> tuple[int | None, 
     return (proc.returncode, proc.stdout, proc.stderr)
 
 
-def _check_daecore_on_path() -> tuple[str, str, str]:
+def _check_daecore_on_path() -> DoctorFinding:
     """Verify the `daecore` shim is invokable from a fresh shell.
 
     pipx installs the CLI shim at the apps-bin path (Windows
@@ -1614,7 +1811,7 @@ def _check_daecore_on_path() -> tuple[str, str, str]:
 
     found = shutil.which('daecore')
     if found:
-        return ('daecore-on-path', 'OK', f'daecore shim on PATH at {found}')
+        return DoctorFinding('daecore-on-path', 'OK', f'daecore shim on PATH at {found}')
 
     # Shim absent from session PATH. Where should it be?
     home = Path.home()
@@ -1628,7 +1825,7 @@ def _check_daecore_on_path() -> tuple[str, str, str]:
 
     on_disk = next((p for p in candidates if p.exists()), None)
     if on_disk is None:
-        return (
+        return DoctorFinding(
             'daecore-on-path',
             'SKIP',
             'daecore shim not found in any expected pipx bin location; '
@@ -1652,7 +1849,7 @@ def _check_daecore_on_path() -> tuple[str, str, str]:
             f'and reopen the shell).'
         )
 
-    return (
+    return DoctorFinding(
         'daecore-on-path',
         'WARN',
         f'daecore shim exists at {on_disk} but is not on PATH for the '
@@ -1662,19 +1859,559 @@ def _check_daecore_on_path() -> tuple[str, str, str]:
     )
 
 
+# === Encrypted Canonical Storage doctor signals ===
+#
+# Surface the F-encstore-* failure modes in the doctor report. All six
+# checks are read-only — they probe disk + keystore state without
+# attempting any recovery (remediation hints live in remediation.py per
+# the existing pattern). Tests live under
+# tests/doctor/test_encstore_signals.py and exercise each check with
+# synthetic failure injection via tempfile.mkdtemp DAECORE_HOME.
+
+
+def _check_keychain_unreachable_at_startup() -> DoctorFinding:
+    """WARN when the keystore chain cannot deliver a master key.
+
+    Probes :func:`daecore.security.sqlcipher_keystore.resolve_key` with
+    ``encryption_required=False`` so the chain returns its verdict instead
+    of raising :class:`KeystoreUnavailableError` on the MACHINE_DERIVED
+    branch (that branch is surfaced separately by
+    ``machine-derived-tier-refused``). An ``UNAVAILABLE`` verdict means no
+    backend in the chain returned a key — the daemon would refuse to start
+    in encrypt-at-rest mode (F-encstore-keychain-unreachable-at-startup).
+    """
+    try:
+        from daecore.security import sqlcipher_keystore as _keystore
+        verdict = _keystore.resolve_key(
+            config=None, encryption_required=False,
+        )
+    except Exception as exc:  # noqa: BLE001 — keystore probe never crashes doctor
+        return DoctorFinding(
+            'keychain-unreachable-at-startup', 'WARN',
+            f'keystore probe raised {type(exc).__name__}: {exc}. '
+            f'Daemon would refuse to start in encrypt-at-rest mode. Run '
+            f'`daecore keychain status` for backend diagnosis.',
+            payload=EncStoreFailure(
+                failure_mode='keychain_unreachable_at_startup',
+                detail=f'keystore probe raised {type(exc).__name__}: {exc}',
+            ),
+        )
+    if verdict.backend is _keystore.KeystoreBackend.UNAVAILABLE or verdict.key is None:
+        warning = verdict.warning or 'no backend in the chain returned a key'
+        return DoctorFinding(
+            'keychain-unreachable-at-startup', 'WARN',
+            f'keystore verdict: UNAVAILABLE ({warning}). Daemon would '
+            f'refuse to start in encrypt-at-rest mode. Run `daecore '
+            f'keychain status` for backend diagnosis.',
+            payload=EncStoreFailure(
+                failure_mode='keychain_unreachable_at_startup',
+                detail=str(warning),
+            ),
+        )
+    return DoctorFinding(
+        'keychain-unreachable-at-startup', 'OK',
+        f'keystore backend reachable ({verdict.backend.value})',
+    )
+
+
+def _check_project_key_decrypt_fail(config=None) -> DoctorFinding:
+    """WARN if any ``<home>/projects/*/project_key.enc`` cannot be decrypted.
+
+    Check name ``project-key-decrypt-fail`` matches the catalog entry
+    ``F-encstore-project-key-decrypt-fail`` in
+    ``docs/daecore/specs/failure-mode-catalog.md``. The current
+    implementation derives per-project keys via HKDF on the fly (no
+    ``project_key.enc`` is persisted in the happy path), so this check is
+    a no-op when none are present on disk. The check still has value when
+    a future operator workflow opts to persist them, or when a test
+    injects a synthetic corrupt file — operators are surfaced the
+    affected project ids so they can scope investigation.
+
+    Resolution: prefer ``config.memory_root.parent`` when a config is
+    supplied (parity with ``_load_ecs_marker_and_resolve_key`` in
+    ``memory/store.py``), else fall back to :func:`home`. The default
+    ``config=None`` keeps the no-arg call from the existing test suite
+    working unchanged.
+    """
+    home_root: Path | None = None
+    if config is not None:
+        memory_root = getattr(config, 'memory_root', None)
+        if memory_root is not None:
+            home_root = Path(memory_root).parent
+    if home_root is None:
+        home_root = home()
+    projects_dir = home_root / 'projects'
+    if not projects_dir.exists():
+        return DoctorFinding('project-key-decrypt-fail', 'OK', 'no projects directory yet')
+    failing: list[str] = []
+    affected_ids: list[str] = []
+    found = 0
+    for project_dir in sorted(projects_dir.iterdir()):
+        if not project_dir.is_dir():
+            continue
+        key_path = project_dir / 'project_key.enc'
+        if not key_path.exists():
+            continue
+        found += 1
+        try:
+            blob = key_path.read_bytes()
+        except OSError as exc:
+            failing.append(f'{project_dir.name} (read error: {exc})')
+            affected_ids.append(project_dir.name)
+            continue
+        if not blob or len(blob) < 32:
+            failing.append(project_dir.name)
+            affected_ids.append(project_dir.name)
+            continue
+        # Header-shape probe: a valid Fernet envelope always starts with
+        # version byte 0x80 (per cryptography.fernet token format). The
+        # actual master key is not available in the doctor context, so we
+        # cannot attempt a real decrypt — a well-formed-header probe is
+        # the operator-safe heuristic for "obviously-corrupt random bytes
+        # were dropped here". A future doctor pass that has the master
+        # key in RSS can upgrade this to a real decrypt attempt.
+        if not blob.startswith(b'\x80'):
+            failing.append(project_dir.name)
+            affected_ids.append(project_dir.name)
+    if failing:
+        return DoctorFinding(
+            'project-key-decrypt-fail', 'WARN',
+            f'{len(failing)} project_key.enc file(s) failed integrity probe: '
+            f'{", ".join(failing[:10])}. Inspect the affected projects; key '
+            f'corruption blocks per-project store access.',
+            payload=EncStoreFailure(
+                failure_mode='project_key_decrypt_fail',
+                project_id=affected_ids[0] if len(affected_ids) == 1 else None,
+                affected_projects=tuple(affected_ids),
+                detail=f'{len(failing)} project_key.enc file(s) failed integrity probe',
+            ),
+        )
+    if found == 0:
+        return DoctorFinding('project-key-decrypt-fail', 'OK', 'no persisted project_key.enc files (deterministic derivation)')
+    return DoctorFinding('project-key-decrypt-fail', 'OK', f'{found} project_key.enc file(s) probe OK')
+
+
+def _check_page_checksum_mismatch() -> DoctorFinding:
+    """BREACH-level FAIL when any ``store.enc`` reports cipher integrity errors.
+
+    Enumerates ``<home>/projects/*/store.enc`` and opens each via
+    :func:`daecore.storage.encrypted.open_encrypted_db`, then runs
+    ``PRAGMA cipher_integrity_check``. Any non-"ok" result is the breach
+    signal F-encstore-sqlcipher-page-checksum-mismatch.
+
+    The check requires the keystore to deliver a master key — without it
+    we cannot open the store. In that branch the check returns SKIP so
+    the keystore-unreachable check is the operator's primary alert.
+    """
+    projects_dir = home() / 'projects'
+    if not projects_dir.exists():
+        return DoctorFinding('page-checksum-mismatch', 'OK', 'no projects directory yet')
+    enc_stores = sorted(
+        p / 'store.enc'
+        for p in projects_dir.iterdir()
+        if p.is_dir() and (p / 'store.enc').exists()
+    )
+    if not enc_stores:
+        return DoctorFinding('page-checksum-mismatch', 'OK', 'no encrypted stores yet')
+    try:
+        from daecore.cli.daemon_commands import derive_project_key
+        from daecore.security import sqlcipher_keystore as _keystore
+        from daecore.storage.encrypted import (
+            EncryptedDbUnavailable,
+            open_encrypted_db,
+            verify_page_integrity,
+        )
+    except ImportError as exc:
+        return DoctorFinding(
+            'page-checksum-mismatch', 'SKIP',
+            f'encrypted-store dependency unavailable: {exc}',
+        )
+    try:
+        verdict = _keystore.resolve_key(
+            config=None, encryption_required=False,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return DoctorFinding(
+            'page-checksum-mismatch', 'SKIP',
+            f'cannot resolve master key for integrity probe: {exc}',
+        )
+    if verdict.key is None:
+        return DoctorFinding(
+            'page-checksum-mismatch', 'SKIP',
+            'master key unavailable — see keychain-unreachable-at-startup',
+        )
+    # If the keystore degraded to MACHINE_DERIVED or UNAVAILABLE, the
+    # derived per-project key will not match the key that encrypted the
+    # store and ``open_encrypted_db`` will raise. That is a transient
+    # keystore signal (for example, Touch ID lockout), not a page-checksum
+    # breach. Skip rather than fire a quarantine-worthy FAIL.
+    if (
+        verdict.backend is _keystore.KeystoreBackend.MACHINE_DERIVED
+        or verdict.backend is _keystore.KeystoreBackend.UNAVAILABLE
+    ):
+        return DoctorFinding(
+            'page-checksum-mismatch', 'SKIP',
+            'page-checksum probe skipped: keystore returned weaker tier '
+            'than required to derive project key',
+            payload=EncStoreFailure(
+                failure_mode='page_checksum_probe_skipped_keystore_weak',
+                detail=f'keystore backend tier: {verdict.backend.value}',
+            ),
+        )
+    master_key = verdict.key
+
+    # Substrings that mark a genuine cryptographic-integrity breach.
+    # Anything outside this set on the open path is treated as transient
+    # (file locked, file moved, generic sqlite hiccup).
+    _BREACH_MARKERS = (
+        'hmac',
+        'cipher_integrity_check',
+        'file is not a database',
+        'decryption failed',
+        'key verification failed',
+    )
+
+    def _classify_exception(exc: BaseException) -> str:
+        """Return 'breach' or 'transient' based on exception message text."""
+        msg = str(exc).lower()
+        for marker in _BREACH_MARKERS:
+            if marker in msg:
+                return 'breach'
+        return 'transient'
+
+    breach: list[str] = []
+    transient: list[str] = []
+    for store_path in enc_stores:
+        project_id = store_path.parent.name
+        # Open + integrity-check distinguishes two open-failure modes:
+        #   * breach: cipher-integrity / wrong-key markers in exception text
+        #   * transient: file locked / generic sqlite error / unknown
+        try:
+            project_key = derive_project_key(master_key, project_id)
+            conn = open_encrypted_db(store_path, project_key)
+        except EncryptedDbUnavailable as exc:
+            kind = _classify_exception(exc)
+            (breach if kind == 'breach' else transient).append(
+                f'{project_id} (open failed: {type(exc).__name__})',
+            )
+            continue
+        except (ValueError, TypeError) as exc:
+            # ValueError/TypeError on the key derivation/format path is
+            # a runtime contract bug, not a stored-data breach; classify
+            # as transient so a healthy store is not quarantined.
+            transient.append(
+                f'{project_id} (key shape error: {type(exc).__name__})',
+            )
+            continue
+        except Exception as exc:  # noqa: BLE001 — driver-class is unstable
+            kind = _classify_exception(exc)
+            (breach if kind == 'breach' else transient).append(
+                f'{project_id} (open raised {type(exc).__name__})',
+            )
+            continue
+        try:
+            if not verify_page_integrity(conn):
+                # Explicit cipher_integrity_check mismatch — the textbook
+                # F-encstore-sqlcipher-page-checksum-mismatch breach.
+                breach.append(project_id)
+        except EncryptedDbUnavailable as exc:
+            # The probe itself raised; only count it as breach when the
+            # message text matches a real integrity marker — driver-level
+            # transient failures should not fire BREACH.
+            kind = _classify_exception(exc)
+            (breach if kind == 'breach' else transient).append(
+                f'{project_id} (integrity probe raised: {exc})',
+            )
+        finally:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+    if breach:
+        affected_ids = tuple(entry.split(' (', 1)[0] for entry in breach)
+        return DoctorFinding(
+            'page-checksum-mismatch', 'FAIL',
+            f'BREACH: {len(breach)} encrypted store(s) failed page-integrity '
+            f'check: {", ".join(breach[:10])}. Stop using the affected '
+            f'project(s) and restore from `daecore backup` or `daecore '
+            f'export`. F-encstore-sqlcipher-page-checksum-mismatch.',
+            payload=EncStoreFailure(
+                failure_mode='page_checksum_mismatch',
+                project_id=affected_ids[0] if len(affected_ids) == 1 else None,
+                affected_projects=affected_ids,
+                detail=f'{len(breach)} encrypted store(s) failed page-integrity check',
+            ),
+        )
+    if transient:
+        affected_ids = tuple(entry.split(' (', 1)[0] for entry in transient)
+        return DoctorFinding(
+            'page-checksum-mismatch', 'WARN',
+            f'{len(transient)} encrypted store(s) could not be probed '
+            f'(transient): {", ".join(transient[:10])}. Re-run doctor once '
+            f'the keystore or file lock clears; this is NOT a breach signal.',
+            payload=EncStoreFailure(
+                failure_mode='page_checksum_probe_failed_transient',
+                project_id=affected_ids[0] if len(affected_ids) == 1 else None,
+                affected_projects=affected_ids,
+                detail=f'{len(transient)} encrypted store(s) failed transient probe',
+            ),
+        )
+    return DoctorFinding(
+        'page-checksum-mismatch', 'OK',
+        f'{len(enc_stores)} encrypted store(s) passed page-integrity check',
+    )
+
+
+def _check_tpm_unavailable_after_opt_in() -> DoctorFinding:
+    """WARN if the operator opted into TPM but the chain no longer resolves it.
+
+    Detection: ``<home>/.tpm_opted_in`` marker exists AND the current
+    ``resolve_key`` verdict's backend is not TPM. This catches hardware
+    rotation, TPM clearing, and TPM-SDK regressions —
+    F-encstore-tpm-unavailable-after-opt-in.
+    """
+    marker = home() / '.tpm_opted_in'
+    if not marker.exists():
+        return DoctorFinding('tpm-unavailable-after-opt-in', 'OK', 'TPM not opted in')
+    try:
+        from daecore.security import sqlcipher_keystore as _keystore
+        verdict = _keystore.resolve_key(
+            config=None, encryption_required=False,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return DoctorFinding(
+            'tpm-unavailable-after-opt-in', 'WARN',
+            f'TPM opt-in marker present but keystore probe raised '
+            f'{type(exc).__name__}: {exc}. Recover via escrow per '
+            f'project-isolation.md § 5a.',
+            payload=EncStoreFailure(
+                failure_mode='tpm_unavailable_after_opt_in',
+                detail=f'keystore probe raised {type(exc).__name__}: {exc}',
+            ),
+        )
+    if verdict.backend is _keystore.KeystoreBackend.TPM:
+        return DoctorFinding(
+            'tpm-unavailable-after-opt-in', 'OK',
+            'TPM backend still resolving',
+        )
+    return DoctorFinding(
+        'tpm-unavailable-after-opt-in', 'WARN',
+        f'TPM opt-in marker present but current backend is '
+        f'{verdict.backend.value}. Hardware change or TPM clear likely. '
+        f'Recover via escrow per project-isolation.md § 5a.',
+        payload=EncStoreFailure(
+            failure_mode='tpm_unavailable_after_opt_in',
+            detail=f'current backend tier: {verdict.backend.value}',
+        ),
+    )
+
+
+def _check_machine_derived_tier_refused() -> DoctorFinding:
+    """ERROR when encryption is on, only machine-derived is available, no override.
+
+    ``DAECORE_ENCRYPT_AT_REST=1`` AND the verdict tier is MACHINE_DERIVED
+    AND ``DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK`` is NOT set is the exact
+    branch that ``sqlcipher_keystore.resolve_key`` refuses by raising
+    :class:`KeystoreUnavailableError` (F-encstore-machine-derived-tier-
+    refused). Surface as FAIL because the daemon will not start.
+    """
+    import os as _os
+    env_truthy = {'1', 'true', 'yes', 'on'}
+    encrypt_at_rest = _os.environ.get('DAECORE_ENCRYPT_AT_REST', '').strip().lower()
+    if encrypt_at_rest not in env_truthy:
+        return DoctorFinding(
+            'machine-derived-tier-refused', 'OK',
+            'encrypt-at-rest not enabled via env',
+        )
+    allow_weak = _os.environ.get(
+        'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK', '',
+    ).strip().lower() in env_truthy
+    if allow_weak:
+        return DoctorFinding(
+            'machine-derived-tier-refused', 'OK',
+            'machine-derived tier explicitly allowed via _ALLOW_WEAK override',
+        )
+    try:
+        from daecore.security import sqlcipher_keystore as _keystore
+        verdict = _keystore.resolve_key(
+            config=None, encryption_required=False,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return DoctorFinding(
+            'machine-derived-tier-refused', 'WARN',
+            f'keystore probe raised {type(exc).__name__}: {exc}',
+            payload=EncStoreFailure(
+                failure_mode='machine_derived_tier_refused',
+                detail=f'keystore probe raised {type(exc).__name__}: {exc}',
+            ),
+        )
+    if verdict.backend is _keystore.KeystoreBackend.MACHINE_DERIVED:
+        return DoctorFinding(
+            'machine-derived-tier-refused', 'FAIL',
+            'DAECORE_ENCRYPT_AT_REST=1 but only the machine-derived '
+            'fallback key is available. Daemon refuses to start. '
+            'Install/configure a TPM or OS keychain backend, or set '
+            'DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK=1 for local dev only. '
+            'F-encstore-machine-derived-tier-refused.',
+            payload=EncStoreFailure(
+                failure_mode='machine_derived_tier_refused',
+                detail='current backend tier: MACHINE_DERIVED',
+            ),
+        )
+    return DoctorFinding(
+        'machine-derived-tier-refused', 'OK',
+        f'strong keystore backend resolving ({verdict.backend.value})',
+    )
+
+
+def _check_migration_verify_fail() -> DoctorFinding:
+    """WARN if any ``migration_to_encrypted_failed`` event landed in the last 7 days.
+
+    The migrate verb writes a ``migration_kind`` metadata tag of
+    ``migration_to_encrypted_failed`` into the project's events table on
+    verification failure (per migrate_commands._emit_migration_event).
+    During the migrate window the same event also lands in
+    ``<home>/events.jsonl`` plaintext form (pre-encryption) so doctor can
+    surface it without holding the master key. Scan both surfaces.
+
+    Within the last 7 days → WARN; older events are dropped as stale
+    history. F-encstore-migration-verify-fail.
+    """
+    now = datetime.now(UTC)
+    cutoff = now - timedelta(days=7)
+    candidates: list[Path] = []
+    root = home()
+    # Scan plaintext event surfaces. The migration-to-doctor contract
+    # (tests/cli/test_cli_migrate.py
+    # ::test_migrate_verify_fail_writes_failed_event_to_plaintext) pins the
+    # primary path as ``<home>/memory/events.jsonl`` (JsonlBackend default);
+    # ``<home>/events.jsonl`` and ``<home>/daemon_events.jsonl`` are scanned
+    # as defense-in-depth for hosts that have customised event-log locations.
+    candidates.append(root / 'memory' / 'events.jsonl')
+    candidates.append(root / 'events.jsonl')
+    candidates.append(root / 'daemon_events.jsonl')
+    projects_dir = root / 'projects'
+    if projects_dir.exists():
+        for project_dir in projects_dir.iterdir():
+            if not project_dir.is_dir():
+                continue
+            candidates.append(project_dir / 'events.jsonl')
+    failures: list[tuple[str, str]] = []  # (project_id, timestamp)
+    for path in candidates:
+        if not path.exists():
+            continue
+        try:
+            text = path.read_text(encoding='utf-8', errors='replace')
+        except OSError:
+            continue
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            metadata = row.get('metadata') if isinstance(row, dict) else None
+            if not isinstance(metadata, dict):
+                metadata = {}
+            # Primary detection: match the typed enum value stamped by the
+            # current _build_migration_event signature.
+            event_type = row.get('event_type') if isinstance(row, dict) else None
+            from daecore.memory.schema import MemoryEventType
+            is_failure_event = (
+                event_type == MemoryEventType.MIGRATION_TO_ENCRYPTED_FAILED.value
+            )
+            if not is_failure_event:
+                # Backward-compat: older on-disk events written before the
+                # typed enum existed carry metadata['migration_kind'] instead.
+                # Keep this branch so a legacy events.jsonl does not go silent.
+                # Can be removed in a future cleanup pass once all active homes
+                # have been migrated or their logs rotated.
+                mig_kind = metadata.get('migration_kind') or row.get('migration_kind')
+                if mig_kind != 'migration_to_encrypted_failed':
+                    continue
+            ts = _parse_event_datetime(
+                row.get('created_at') or row.get('timestamp'),
+            )
+            if ts is not None and ts < cutoff:
+                continue
+            # Primary source: metadata['project_id'] stamped by the new
+            # _build_migration_event. Fall back to path.parent.name for
+            # legacy events that predate the project_id stamp.
+            project_id = metadata.get('project_id')
+            if not project_id:
+                # Backward-compat fallback — path.parent.name yields
+                # the project directory name for per-project event logs, but
+                # produces "memory" for the plaintext fallback path
+                # <home>/memory/events.jsonl. The primary source above avoids
+                # this bug for new events; the fallback is retained for
+                # legacy on-disk logs only.
+                project_id = (
+                    path.parent.name
+                    if path.parent != root
+                    else (row.get('project_id') or 'unknown')
+                )
+            failures.append(
+                (project_id, row.get('created_at') or row.get('timestamp') or '?'),
+            )
+    if failures:
+        first = failures[:3]
+        affected_ids = tuple(p for p, _t in failures)
+        return DoctorFinding(
+            'migration-verify-fail', 'WARN',
+            f'{len(failures)} migrate-to-encrypted failure(s) in the last 7 days: '
+            f'{"; ".join(f"{p}@{t}" for p, t in first)}'
+            f'{" (+more)" if len(failures) > 3 else ""}. Investigate the '
+            f'failure log; F-encstore-migration-verify-fail.',
+            payload=EncStoreFailure(
+                failure_mode='migration_verify_fail',
+                project_id=affected_ids[0] if len(affected_ids) == 1 else None,
+                affected_projects=affected_ids,
+                detail=f'{len(failures)} failure(s) in the last 7 days; first timestamp {failures[0][1]}',
+            ),
+        )
+    return DoctorFinding(
+        'migration-verify-fail', 'OK',
+        'no migration_to_encrypted_failed events in the last 7 days',
+    )
+
+
 # === Reporting helpers ===
 
 
-def status_summary(checks: list[tuple[str, str, str]]) -> dict[str, int]:
+def status_summary(checks: list[DoctorFinding]) -> dict[str, int]:
     return {
-        'ok': sum(1 for c in checks if c[1] == 'OK'),
-        'warn': sum(1 for c in checks if c[1] == 'WARN'),
-        'fail': sum(1 for c in checks if c[1] == 'FAIL'),
-        'skip': sum(1 for c in checks if c[1] == 'SKIP'),
+        'ok': sum(1 for c in checks if c.status == 'OK'),
+        'warn': sum(1 for c in checks if c.status == 'WARN'),
+        'fail': sum(1 for c in checks if c.status == 'FAIL'),
+        'skip': sum(1 for c in checks if c.status == 'SKIP'),
     }
 
 
-def report(checks: list[tuple[str, str, str]], memory_stats: dict) -> dict:
+def _serialize_finding(finding: DoctorFinding) -> dict:
+    """Render a finding into the JSON-friendly dict shape used by ``report``.
+
+    ``payload=None`` is omitted entirely (no ``"payload": null`` clutter in
+    the doctor JSON output); a populated structured payload is serialized
+    via :func:`dataclasses.asdict` so nested dataclasses such as
+    :class:`EncStoreFailure` round-trip cleanly into JSON.
+    """
+    row: dict = {
+        'name': finding.name,
+        'status': finding.status,
+        'message': finding.message,
+    }
+    if finding.payload is None:
+        return row
+    if dataclasses.is_dataclass(finding.payload) and not isinstance(finding.payload, type):
+        row['payload'] = dataclasses.asdict(finding.payload)
+    else:
+        row['payload'] = finding.payload
+    return row
+
+
+def report(checks: list[DoctorFinding], memory_stats: dict) -> dict:
     summary = status_summary(checks)
     if summary['fail']:
         status = 'fail'
@@ -1685,15 +2422,12 @@ def report(checks: list[tuple[str, str, str]], memory_stats: dict) -> dict:
     return {
         'status': status,
         'summary': summary,
-        'checks': [
-            {'name': name, 'status': check_status, 'message': message}
-            for name, check_status, message in checks
-        ],
+        'checks': [_serialize_finding(finding) for finding in checks],
         'memory': memory_stats,
     }
 
 
-def safe_run_check(check_fn, *args) -> tuple[str, str, str]:
+def safe_run_check(check_fn, *args) -> DoctorFinding:
     """Run a doctor check, converting any unexpected exception into a FAIL.
 
     Without this wrapper a check that raises (typically a missing
@@ -1712,7 +2446,11 @@ def safe_run_check(check_fn, *args) -> tuple[str, str, str]:
     try:
         return check_fn(*args)
     except Exception as exc:  # noqa: BLE001 — broad by design
-        return (name, 'FAIL', f'check crashed: {type(exc).__name__}: {exc}')
+        return DoctorFinding(
+            name=name,
+            status='FAIL',
+            message=f'check crashed: {type(exc).__name__}: {exc}',
+        )
 
 
 # === Registry + orchestrator ===
@@ -1769,6 +2507,15 @@ CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
     ('scanner-flagged', _check_scanner_flagged, ARG_NONE),
     ('env-vars', _check_unknown_env_vars, ARG_NONE),
     ('mcp-rate-limit', _check_mcp_rate_limit_anomaly, ARG_NONE),
+    # Encrypted Canonical Storage — surface F-encstore-* failure modes.
+    # Slotted before read-audit-rate so the order pin in
+    # test_doctor_checks_registry.py keeps holding.
+    ('keychain-unreachable-at-startup', _check_keychain_unreachable_at_startup, ARG_NONE),
+    ('project-key-decrypt-fail', _check_project_key_decrypt_fail, ARG_CONFIG),
+    ('page-checksum-mismatch', _check_page_checksum_mismatch, ARG_NONE),
+    ('tpm-unavailable-after-opt-in', _check_tpm_unavailable_after_opt_in, ARG_NONE),
+    ('machine-derived-tier-refused', _check_machine_derived_tier_refused, ARG_NONE),
+    ('migration-verify-fail', _check_migration_verify_fail, ARG_NONE),
     ('read-audit-rate', _check_read_audit_rate, ARG_NONE),
 )
 
@@ -1786,7 +2533,7 @@ def find_check(name: str) -> Callable | None:
     return None
 
 
-def run_all_checks(config, project_root: Path) -> tuple[list[tuple[str, str, str]], dict]:
+def run_all_checks(config, project_root: Path) -> tuple[list[DoctorFinding], dict]:
     """Run every check in :data:`CHECK_REGISTRY` and gather memory stats.
 
     Returns ``(checks, memory_stats)``. ``memory_stats`` is computed once
@@ -1800,7 +2547,7 @@ def run_all_checks(config, project_root: Path) -> tuple[list[tuple[str, str, str
     """
     memory_stats = _memory_stats(config)
 
-    checks: list[tuple[str, str, str]] = []
+    checks: list[DoctorFinding] = []
     for name, fn, arg_kind in CHECK_REGISTRY:
         if arg_kind == ARG_NONE:
             checks.append(safe_run_check(fn))
@@ -1822,7 +2569,7 @@ def run_all_checks(config, project_root: Path) -> tuple[list[tuple[str, str, str
 
 def run_fix(
     *,
-    checks: list[tuple[str, str, str]],
+    checks: list[DoctorFinding],
     memory_stats: dict,
     config,
     project_root: Path,
@@ -1852,7 +2599,9 @@ def run_fix(
 
     fix_rows: list[dict] = []
     any_unresolved = False
-    for name, status, _msg in checks:
+    for finding in checks:
+        name = finding.name
+        status = finding.status
         if status == 'OK':
             fix_rows.append({
                 'name': name,

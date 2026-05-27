@@ -1,8 +1,41 @@
-"""Portable generated-memory export/import CLI commands."""
+"""Portable generated-memory export/import CLI commands.
+
+Two code paths share this entry point:
+
+  * Plaintext path (unchanged) — ``daecore export --format portable`` when
+    encryption-at-rest is disabled. Single ``records.jsonl`` archive
+    via :func:`daecore.memory.portable.export_portable_archive`. All
+    pre-existing tests continue to drive this branch.
+  * Encrypted path — when
+    :func:`daecore.security.sqlcipher_keystore.encryption_enabled`
+    returns True for the active config. Decrypts the per-project
+    ``store.enc`` databases, packs an inspectable tar.gz at the
+    requested archive path, with TTY + keychain re-auth +
+    confirmation-sentence sovereignty gating
+    (F-encstore-export-non-interactive-without-flag).
+
+The encrypted path is operator-explicit-only; the daemon's cached RSS
+master key is not used. Each invocation calls :func:`resolve_key`
+freshly so the keychain re-authentication is the only sanction for the
+decrypt.
+
+``conversations.jsonl`` is included by default in the encrypted archive.
+``--exclude-conversations`` is the opt-out flag. The
+``sanitization_audit.db.enc`` privacy vault and ``quarantine/``
+recovery-snapshot trees are never exported regardless of any flag.
+"""
 from __future__ import annotations
 
+import hashlib
+import json
+import shutil
 import sys
+import tarfile
+import tempfile
+from collections.abc import Iterable
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from daecore.cli.common import _load_config
 from daecore.cli.retrieval import cmd_refresh
@@ -11,13 +44,81 @@ from daecore.memory.portable import (
     export_portable_archive,
     import_portable_archive,
 )
+from daecore.paths import home
+from daecore.security.sqlcipher_keystore import (
+    KeystoreUnavailableError,
+    encryption_enabled,
+    resolve_key,
+)
+
+# Confirmation sentence the operator must type verbatim to authorize the
+# decrypt path. Compared after a strip so trailing newlines from
+# line-buffered stdin do not trip a false refuse.
+EXPORT_CONFIRMATION_SENTENCE = (
+    'I understand this archive contains decrypted memory content'
+)
+
+# Confirmation sentence the operator must type verbatim to authorize the
+# import path. Compared after a strip so trailing newlines from
+# line-buffered stdin do not trip a false refuse.
+IMPORT_CONFIRMATION_SENTENCE = (
+    'I understand this import will overwrite local memory and re-encrypt '
+    'foreign content under my master key'
+)
+
+ARCHIVE_SCHEMA_VERSION = 1
+"""Archive manifest schema version. Bump only on incompatible layout
+changes; consumers (import path) refuse unknown versions."""
+
+
+# ---------------------------------------------------------------------------
+# Top-level CLI entry points
+# ---------------------------------------------------------------------------
+
+
+def _ecs_active(daecore_home: Path, config) -> bool:
+    """Whether the home is on encrypted canonical storage.
+
+    Single source of truth so ``cmd_export`` / ``cmd_import`` never
+    bypass the sovereignty gate when the home is actually encrypted.
+    Mirrors :class:`MemoryStore`'s auto-routing predicate:
+
+      * marker file present (``daecore migrate-to-encrypted`` ran), OR
+      * any ``<home>/projects/<id>/store.enc`` exists (an import may
+        have landed before the marker; treat as active and fail closed
+        through the sovereignty path), OR
+      * ``encryption_enabled(config)`` reports explicit opt-in via env
+        or config.
+
+    A migrated home with an explicit plaintext/legacy config could
+    bypass the encrypted export branch before this check existed; the
+    plaintext branch's ``MemoryStore(config)`` would auto-route to
+    SQLCipher under the marker and decrypt records into the archive
+    without TTY / confirmation / keychain re-auth.
+    """
+    from daecore.memory.store import ECS_MARKER_FILENAME
+    if (daecore_home / ECS_MARKER_FILENAME).is_file():
+        return True
+    if _has_existing_projects(daecore_home):
+        return True
+    return encryption_enabled(config=config)
 
 
 def cmd_export(args) -> int:
     if args.format != 'portable':
-        print(f"ERROR: unsupported export format {args.format!r}", file=sys.stderr)
+        print(
+            f"ERROR: unsupported export format {args.format!r}",
+            file=sys.stderr,
+        )
         return 1
     config = _load_config(args)
+    daecore_home = _daecore_home_dir(config)
+    # Discriminate on home state, not on config flag alone. A migrated
+    # home with default config previously took the plaintext branch,
+    # which then auto-routed through the marker and dumped decrypted
+    # records without the sovereignty gate.
+    if _ecs_active(daecore_home, config):
+        return _cmd_export_encrypted(args, config)
     result = export_portable_archive(config, Path(args.archive))
     print(
         f"daecore export: wrote {result.records_exported} record(s) "
@@ -28,6 +129,9 @@ def cmd_export(args) -> int:
 
 def cmd_import(args) -> int:
     config = _load_config(args)
+    daecore_home = _daecore_home_dir(config)
+    if _ecs_active(daecore_home, config):
+        return _cmd_import_encrypted(args, config)
     try:
         result = import_portable_archive(
             config,
@@ -43,3 +147,847 @@ def cmd_import(args) -> int:
     )
     print("daecore import: refreshing index")
     return int(cmd_refresh(args))
+
+
+# ---------------------------------------------------------------------------
+# Encrypted export path — sovereignty-gated decrypt-to-tar.gz
+# ---------------------------------------------------------------------------
+
+
+def _cmd_export_encrypted(args, config) -> int:
+    """Decrypt per-project store.enc data into a portable tar.gz archive.
+
+    Sovereignty gate order (each step refuses on failure):
+      1. TTY presence / explicit ``--non-interactive --confirm-decrypt-export``
+         pairing — F-encstore-export-non-interactive-without-flag.
+      2. Fresh ``resolve_key(encryption_required=True)`` call; daemon
+         RSS-cached keys must not short-circuit this.
+      3. Confirmation-sentence prompt on stdin (skipped only in the
+         explicit non-interactive case after step 1 cleared).
+      4. Per-project decrypt → JSONL → tar.gz packaging with
+         CHECKSUMS.sha256.
+    """
+    archive_path = Path(args.archive)
+    non_interactive = bool(getattr(args, 'non_interactive', False))
+    confirm_decrypt = bool(getattr(args, 'confirm_decrypt_export', False))
+    exclude_conversations = bool(getattr(args, 'exclude_conversations', False))
+
+    if non_interactive ^ confirm_decrypt:
+        # Single-flag invocation is rejected: both must be present for
+        # CI / non-interactive use to keep the sovereignty gate honest.
+        print(
+            'ERROR: F-encstore-export-non-interactive-without-flag: '
+            '--non-interactive and --confirm-decrypt-export must be '
+            'supplied together for non-interactive export.',
+            file=sys.stderr,
+        )
+        return 1
+
+    # Gate 1: TTY presence. Both streams must be interactive; a piped
+    # stdin confirmation is automation and must use the explicit flag pair.
+    if not non_interactive and not (_stdout_is_tty() and _stdin_is_tty()):
+        print(
+            'ERROR: F-encstore-export-non-interactive-without-flag: '
+            'refusing to decrypt without an interactive stdin/stdout TTY. Pass '
+            '--non-interactive --confirm-decrypt-export together for CI use.',
+            file=sys.stderr,
+        )
+        return 1
+
+    # Gate 2: fresh resolve_key. The verdict ignores any prior cache
+    # (the function is imported at module top and called via the
+    # module-level name so tests can monkeypatch it cleanly).
+    try:
+        verdict = resolve_key(config=config, encryption_required=True)
+    except KeystoreUnavailableError as exc:
+        print(f'ERROR: {exc}', file=sys.stderr)
+        return 1
+    if verdict.key is None:
+        print(
+            'ERROR: F-encstore-export-non-interactive-without-flag: '
+            'keychain re-authentication produced no key. Refusing decrypt.',
+            file=sys.stderr,
+        )
+        return 1
+    master_key = bytes(verdict.key)
+
+    # Gate 3: confirmation sentence. Skipped only when the
+    # non-interactive flag-pair is active (already validated above).
+    if not non_interactive:
+        prompt = (
+            "Type '" + EXPORT_CONFIRMATION_SENTENCE + "' to proceed:\n"
+        )
+        sys.stdout.write(prompt)
+        sys.stdout.flush()
+        typed = _read_confirmation_line()
+        if typed.strip() != EXPORT_CONFIRMATION_SENTENCE:
+            print(
+                'ERROR: confirmation sentence did not match. Refusing '
+                'decrypt.',
+                file=sys.stderr,
+            )
+            return 1
+
+    # Gate cleared — assemble the archive.
+    daecore_home = _daecore_home_dir(config)
+    staging = Path(tempfile.mkdtemp(prefix='daecore-export-stage-'))
+    try:
+        project_count, record_count = _build_encrypted_archive(
+            daecore_home=daecore_home,
+            master_key=master_key,
+            staging=staging,
+            archive_path=archive_path,
+            exclude_conversations=exclude_conversations,
+        )
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+    print(
+        f'daecore export: wrote {record_count} record(s) across '
+        f'{project_count} project(s) to {archive_path}'
+    )
+    return 0
+
+
+def _build_encrypted_archive(
+    *,
+    daecore_home: Path,
+    master_key: bytes,
+    staging: Path,
+    archive_path: Path,
+    exclude_conversations: bool,
+) -> tuple[int, int]:
+    """Write the staging tree + tar.gz the result. Returns (projects, records).
+
+    The staging tree layout must match the documented archive layout:
+
+        <staging>/
+          manifest.json
+          archon.jsonl                       # decrypted from .enc if present
+          projects/<project_id>/
+            records.jsonl
+            events.jsonl
+            edges.jsonl
+            bindings.jsonl
+            conversations.jsonl              # unless --exclude-conversations
+            project_manifest.json
+          CHECKSUMS.sha256                   # sha256 of every file above
+    """
+    staging.mkdir(parents=True, exist_ok=True)
+    projects_dir = staging / 'projects'
+    projects_dir.mkdir(parents=True, exist_ok=True)
+    total_records = 0
+    project_ids: list[str] = []
+    for project_id, store_path in _enumerate_projects(daecore_home):
+        project_records = _write_project_jsonls(
+            project_id=project_id,
+            store_path=store_path,
+            master_key=master_key,
+            staging_project_dir=projects_dir / project_id,
+            include_conversations=not exclude_conversations,
+        )
+        total_records += project_records
+        project_ids.append(project_id)
+    _write_archon_log(daecore_home, master_key, staging / 'archon.jsonl')
+    _write_archive_manifest(
+        staging / 'manifest.json',
+        project_ids=project_ids,
+        include_conversations=not exclude_conversations,
+    )
+    _write_checksums_file(staging, staging / 'CHECKSUMS.sha256')
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(archive_path, 'w:gz') as tar:
+        for path in sorted(staging.rglob('*')):
+            if path.is_dir():
+                continue
+            tar.add(path, arcname=path.relative_to(staging).as_posix())
+    return len(project_ids), total_records
+
+
+def _write_project_jsonls(
+    *,
+    project_id: str,
+    store_path: Path,
+    master_key: bytes,
+    staging_project_dir: Path,
+    include_conversations: bool,
+) -> int:
+    """Decrypt one project's store.enc; emit JSONL files into staging.
+
+    Returns the record count so the caller can build the archive
+    manifest summary line.
+    """
+    from daecore.cli.daemon_commands import derive_project_key
+    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+
+    staging_project_dir.mkdir(parents=True, exist_ok=True)
+    project_key = derive_project_key(master_key, project_id)
+    # Backend constructed with a directory containing the store. The
+    # backend's STORE_FILENAME constant (store.enc) is concatenated by
+    # the SqlcipherBackend itself, so we hand it the parent directory.
+    backend = SqlcipherBackend(store_path.parent, project_key)
+    try:
+        records = backend.read_records()
+        events = backend.list_events()
+        edges = backend.read_edges()
+        bindings = backend.read_bindings()
+        conversations = (
+            backend.read_conversations() if include_conversations else []
+        )
+    finally:
+        backend.close()
+
+    _write_jsonl_records(
+        staging_project_dir / 'records.jsonl',
+        (r.to_dict() for r in sorted(
+            records.values(), key=lambda r: (r.created_at, r.id),
+        )),
+    )
+    _write_jsonl_records(
+        staging_project_dir / 'events.jsonl',
+        (e.to_dict() for e in events),
+    )
+    _write_jsonl_records(
+        staging_project_dir / 'edges.jsonl',
+        (e.to_dict() for e in sorted(
+            edges.values(), key=lambda e: (e.created_at, e.id),
+        )),
+    )
+    _write_jsonl_records(
+        staging_project_dir / 'bindings.jsonl',
+        iter(bindings),
+    )
+    if include_conversations:
+        _write_jsonl_records(
+            staging_project_dir / 'conversations.jsonl',
+            iter(conversations),
+        )
+    _write_project_manifest(
+        staging_project_dir / 'project_manifest.json',
+        project_id=project_id,
+        record_count=len(records),
+        event_count=len(events),
+        edge_count=len(edges),
+        binding_count=len(bindings),
+        conversation_count=len(conversations),
+    )
+    return len(records)
+
+
+def _write_archon_log(
+    daecore_home: Path, master_key: bytes, dest_path: Path,
+) -> None:
+    """Copy archon.jsonl into the archive, decrypting if Fernet-wrapped.
+
+    archon.jsonl.enc is Fernet whole-file-wrapped by the encrypted
+    migration path. Support both encrypted and plaintext forms so export
+    remains compatible with pre-migration and migrated homes. When both
+    exist, the encrypted history is written first and the plaintext tail
+    follows; this preserves audit events appended by commands that still
+    write ``archon.jsonl`` after migration.
+
+      * ``<home>/archon.jsonl.enc`` — decrypt with Fernet keyed off the
+        master via HKDF-derived archon-scoped key (info pinned below).
+      * ``<home>/archon.jsonl`` — copy plaintext verbatim.
+      * neither present — write an empty file so the archive layout is
+        deterministic.
+    """
+    enc_src = daecore_home / 'archon.jsonl.enc'
+    plain_src = daecore_home / 'archon.jsonl'
+    chunks: list[bytes] = []
+    if enc_src.is_file():
+        chunks.append(_fernet_decrypt_archon(enc_src.read_bytes(), master_key))
+    if plain_src.is_file():
+        chunks.append(plain_src.read_bytes())
+    if chunks:
+        with dest_path.open('wb') as fh:
+            last_wrote_newline = True
+            for chunk in chunks:
+                if not chunk:
+                    continue
+                if not last_wrote_newline:
+                    fh.write(b'\n')
+                fh.write(chunk)
+                last_wrote_newline = chunk.endswith(b'\n')
+        return
+    dest_path.write_bytes(b'')
+
+
+def _fernet_decrypt_archon(ciphertext: bytes, master_key: bytes) -> bytes:
+    """Decrypt the archon log under a deterministic Fernet key."""
+    import base64
+
+    from cryptography.fernet import Fernet
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+    hkdf = HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=b'daecore-archon-fernet-salt-v1',
+        info=b'daecore-archon-fernet-key-v1',
+    )
+    raw = hkdf.derive(bytes(master_key))
+    fernet = Fernet(base64.urlsafe_b64encode(raw))
+    return fernet.decrypt(ciphertext)
+
+
+def _enumerate_projects(daecore_home: Path) -> Iterable[tuple[str, Path]]:
+    """Yield (project_id, store_path) for every encrypted store under home.
+
+    The canonical layout is ``<home>/projects/<project_id>/store.enc``.
+    The bare project id
+    (directory name) is the HKDF salt :func:`derive_project_key` keys
+    every store under — migrate, doctor, and this export path all
+    converge on that convention.
+
+    The historical single-store fallback at ``<home>/memory/store.enc``
+    used to synthesise a ``'default'`` project id here, which masked
+    a salt-convention divergence in migrate: a store written under one
+    salt was advertised here as keyed by a different one, breaking
+    decrypt at export time. The fallback has been removed; migrate now
+    plants every store under ``<home>/projects/<id>/`` so this single
+    enumeration path is sufficient.
+
+    Private surfaces never appear here:
+      * ``<home>/sanitization_audit.db.enc`` (PSSF vault)
+      * ``<home>/quarantine/`` (recovery snapshots)
+
+    Both fall outside the projects/ subtree by construction; we never
+    enumerate them and explicit asserts in the tests cover the omission.
+    """
+    projects_root = daecore_home / 'projects'
+    if projects_root.is_dir():
+        for project_dir in sorted(projects_root.iterdir()):
+            if not project_dir.is_dir():
+                continue
+            store_path = project_dir / 'store.enc'
+            if store_path.is_file():
+                yield project_dir.name, store_path
+
+
+def _daecore_home_dir(config) -> Path:
+    """Resolve the DAECORE_HOME root for the encrypted store layout.
+
+    Mirrors the helper in ``memory/portable.py`` so the encrypted export
+    path tracks the same single source of truth.
+    """
+    memory_root = getattr(config, 'memory_root', None)
+    if memory_root is not None:
+        return Path(memory_root).parent
+    return home()
+
+
+def _write_jsonl_records(
+    dest: Path, items: Iterable[dict[str, Any]],
+) -> None:
+    """Write one JSON object per line; newline-terminated; UTF-8."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with dest.open('w', encoding='utf-8', newline='\n') as fh:
+        for item in items:
+            fh.write(json.dumps(item, sort_keys=True) + '\n')
+
+
+def _write_archive_manifest(
+    dest: Path,
+    *,
+    project_ids: list[str],
+    include_conversations: bool,
+) -> None:
+    payload = {
+        'schema_version': ARCHIVE_SCHEMA_VERSION,
+        'created_at': datetime.now(tz=UTC).isoformat(),
+        'projects': sorted(project_ids),
+        'includes_conversations': include_conversations,
+    }
+    dest.write_text(json.dumps(payload, sort_keys=True) + '\n', encoding='utf-8')
+
+
+def _write_project_manifest(
+    dest: Path,
+    *,
+    project_id: str,
+    record_count: int,
+    event_count: int,
+    edge_count: int,
+    binding_count: int,
+    conversation_count: int,
+) -> None:
+    payload = {
+        'project_id': project_id,
+        'record_count': record_count,
+        'event_count': event_count,
+        'edge_count': edge_count,
+        'binding_count': binding_count,
+        'conversation_count': conversation_count,
+    }
+    dest.write_text(json.dumps(payload, sort_keys=True) + '\n', encoding='utf-8')
+
+
+def _write_checksums_file(staging: Path, dest: Path) -> None:
+    """sha256sum-compatible output. Two-space separator; relpath POSIX.
+
+    Deterministic ordering — sort by relative POSIX path so two archive
+    builds from identical inputs produce byte-identical CHECKSUMS.sha256.
+    The checksums file itself is written last so it is not a checksum
+    target (otherwise we would chase a self-reference).
+    """
+    entries: list[str] = []
+    for path in sorted(staging.rglob('*')):
+        if path.is_dir():
+            continue
+        if path == dest:
+            continue
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        rel = path.relative_to(staging).as_posix()
+        entries.append(f'{digest}  {rel}')
+    dest.write_text('\n'.join(entries) + ('\n' if entries else ''), encoding='utf-8')
+
+
+def _stdout_is_tty() -> bool:
+    """Indirection so tests can mock the TTY check without touching sys.stdout.
+
+    sys.stdout under pytest is a captured pipe (isatty=False), so the
+    plaintext path also has to skip this check during tests; the
+    encrypted path enforces it for real CLI invocations.
+    """
+    try:
+        return bool(sys.stdout.isatty())
+    except (ValueError, AttributeError):
+        return False
+
+
+def _stdin_is_tty() -> bool:
+    """Indirection so tests can mock stdin TTY state without touching sys.stdin."""
+    try:
+        return bool(sys.stdin.isatty())
+    except (ValueError, AttributeError):
+        return False
+
+
+def _read_confirmation_line() -> str:
+    """Read one line from stdin. Indirection mirrors :func:`_stdout_is_tty`."""
+    try:
+        return sys.stdin.readline()
+    except (EOFError, OSError):
+        return ''
+
+
+# ---------------------------------------------------------------------------
+# Encrypted import path — re-encrypt under destination master key
+# ---------------------------------------------------------------------------
+
+
+def _cmd_import_encrypted(args, config) -> int:
+    """Import a portable encrypted archive into the destination home.
+
+    Sovereignty gate order (each step refuses on failure):
+      1. TTY presence / explicit ``--non-interactive --confirm-decrypt-import``
+         pairing — F-encstore-import-without-confirm.
+      2. Confirmation-sentence prompt on stdin (skipped only in the
+         explicit non-interactive case after step 1 cleared).
+      3. Non-empty destination check — refuses unless ``--force``.
+      4. Fresh ``resolve_key(encryption_required=True)`` call; daemon
+         RSS-cached keys must not short-circuit this.
+      5. Archive extraction, checksum verification, and re-encryption
+         under destination master key with rollback on failure.
+    """
+    archive_path = Path(args.archive)
+    force = bool(getattr(args, 'force', False))
+    non_interactive = bool(getattr(args, 'non_interactive', False))
+    confirm_decrypt = bool(getattr(args, 'confirm_decrypt_import', False))
+
+    if non_interactive ^ confirm_decrypt:
+        # Single-flag invocation is rejected: both must be present for
+        # CI / non-interactive use to keep the sovereignty gate honest.
+        print(
+            'ERROR: F-encstore-import-without-confirm: '
+            '--non-interactive and --confirm-decrypt-import must be '
+            'supplied together for non-interactive import.',
+            file=sys.stderr,
+        )
+        return 1
+
+    # Gate 1: TTY presence. Both streams must be interactive; a piped
+    # stdin confirmation is automation and must use the explicit flag pair.
+    if not non_interactive and not (_stdout_is_tty() and _stdin_is_tty()):
+        print(
+            'ERROR: F-encstore-import-without-confirm: '
+            'refusing to import without an interactive stdin/stdout TTY. Pass '
+            '--non-interactive --confirm-decrypt-import together for CI use.',
+            file=sys.stderr,
+        )
+        return 1
+
+    # Gate 2: confirmation sentence. Skipped only when the
+    # non-interactive flag-pair is active (already validated above).
+    if not non_interactive:
+        prompt = (
+            "Type '" + IMPORT_CONFIRMATION_SENTENCE + "' to proceed:\n"
+        )
+        sys.stdout.write(prompt)
+        sys.stdout.flush()
+        typed = _read_confirmation_line()
+        if typed.strip() != IMPORT_CONFIRMATION_SENTENCE:
+            print(
+                'ERROR: confirmation sentence did not match. Refusing '
+                'import.',
+                file=sys.stderr,
+            )
+            return 1
+
+    if not archive_path.is_file():
+        print(
+            f'ERROR: portable archive not found: {archive_path}',
+            file=sys.stderr,
+        )
+        return 1
+
+    daecore_home = _daecore_home_dir(config)
+    if _has_existing_projects(daecore_home) and not force:
+        print(
+            'ERROR: F-encstore-import-into-non-empty-without-force: '
+            'destination already has project data; pass --force to '
+            'replace.',
+            file=sys.stderr,
+        )
+        return 1
+
+    # Fresh keychain access for the destination home — same operator
+    # invariant as export: a daemon RSS cached key is never used as
+    # implicit operator consent.
+    try:
+        verdict = resolve_key(config=config, encryption_required=True)
+    except KeystoreUnavailableError as exc:
+        print(f'ERROR: {exc}', file=sys.stderr)
+        return 1
+    if verdict.key is None:
+        print(
+            'ERROR: keychain returned no key for destination home; '
+            'refusing import.',
+            file=sys.stderr,
+        )
+        return 1
+    dest_master = bytes(verdict.key)
+
+    staging = Path(tempfile.mkdtemp(prefix='daecore-import-stage-'))
+    snapshot = _snapshot_import_targets(daecore_home)
+    try:
+        with tarfile.open(archive_path, 'r:gz') as tar:
+            _safe_extract(tar, staging)
+        manifest = _read_archive_manifest(staging)
+        _verify_checksums(staging)
+        record_count = _restore_projects(
+            staging=staging,
+            daecore_home=daecore_home,
+            dest_master=dest_master,
+            manifest=manifest,
+            force=force,
+        )
+        # Commit the ECS marker so subsequent bare MemoryStore(config) calls
+        # auto-route to the SQLCipher backend we just populated. Without this
+        # the imported store.enc files exist but are invisible. Keep this
+        # inside the rollback-protected import transaction.
+        from daecore.cli.migrate_commands import _write_marker
+        _write_marker(daecore_home)
+    except PortableImportError as exc:
+        _restore_import_targets(daecore_home, snapshot)
+        print(f'ERROR: {exc}', file=sys.stderr)
+        return 1
+    except OSError as exc:
+        _restore_import_targets(daecore_home, snapshot)
+        print(f'ERROR: import commit marker failed: {exc}', file=sys.stderr)
+        return 1
+    except Exception as exc:
+        _restore_import_targets(daecore_home, snapshot)
+        print(f'ERROR: encrypted import failed: {exc}', file=sys.stderr)
+        return 1
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+        _cleanup_import_snapshot(snapshot)
+
+    print(
+        f'daecore import: imported {record_count} record(s) '
+        f'from {archive_path}'
+    )
+    print('daecore import: refreshing index')
+    return int(cmd_refresh(args))
+
+
+def _has_existing_projects(daecore_home: Path) -> bool:
+    """Detect whether any encrypted project store already lives under home.
+
+    Mirrors :func:`_enumerate_projects` — only the canonical
+    ``<home>/projects/<project_id>/store.enc`` layout is consulted; the
+    historical ``<home>/memory/store.enc`` single-store fallback was a
+    salt-convention masker and has been removed.
+    """
+    projects_root = daecore_home / 'projects'
+    if not projects_root.is_dir():
+        return False
+    for project_dir in projects_root.iterdir():
+        if (project_dir / 'store.enc').is_file():
+            return True
+    return False
+
+
+def _snapshot_import_targets(daecore_home: Path) -> dict[str, Any]:
+    """Snapshot project stores + ECS marker so failed imports can roll back."""
+    from daecore.memory.store import ECS_MARKER_FILENAME
+
+    snapshot_root = Path(tempfile.mkdtemp(prefix='daecore-import-rollback-'))
+    projects = daecore_home / 'projects'
+    if projects.exists():
+        shutil.copytree(projects, snapshot_root / 'projects')
+    marker = daecore_home / ECS_MARKER_FILENAME
+    marker_existed = marker.exists()
+    if marker_existed:
+        shutil.copy2(marker, snapshot_root / ECS_MARKER_FILENAME)
+    return {'root': snapshot_root, 'marker_existed': marker_existed}
+
+
+def _restore_import_targets(daecore_home: Path, snapshot: dict[str, Any]) -> None:
+    """Restore project stores + ECS marker from an import rollback snapshot."""
+    from daecore.memory.store import ECS_MARKER_FILENAME
+
+    snapshot_root = Path(snapshot['root'])
+    projects = daecore_home / 'projects'
+    if projects.exists():
+        shutil.rmtree(projects)
+    snapshot_projects = snapshot_root / 'projects'
+    if snapshot_projects.exists():
+        shutil.copytree(snapshot_projects, projects)
+
+    marker = daecore_home / ECS_MARKER_FILENAME
+    marker_snapshot = snapshot_root / ECS_MARKER_FILENAME
+    if snapshot.get('marker_existed') and marker_snapshot.exists():
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(marker_snapshot, marker)
+    else:
+        marker.unlink(missing_ok=True)
+
+
+def _cleanup_import_snapshot(snapshot: dict[str, Any]) -> None:
+    shutil.rmtree(Path(snapshot['root']), ignore_errors=True)
+
+
+def _safe_extract(tar: tarfile.TarFile, dest: Path) -> None:
+    """Extract members refusing absolute paths, traversal, AND link types.
+
+    Two layers of defense so a malicious archive cannot escape staging:
+
+    1. Pre-walk every member; reject symlinks, hardlinks, device nodes,
+       fifos, and anything that is not a regular file or directory. A
+       name-only check is insufficient — a symlink whose name lives
+       inside the staging dir can still point at an absolute path
+       outside it, and a subsequent member can be extracted *through*
+       the link.
+
+    2. Set ``tar.extraction_filter = tarfile.data_filter`` (Python 3.12+)
+       so the tar library itself rejects the same surface as defense in
+       depth. ``data_filter`` blocks absolute paths, ``..`` traversal,
+       links, devices, and setuid/setgid bits.
+
+    Both layers are needed: the pre-walk gives a clear
+    :class:`PortableImportError` for tests that mock ``extractall``;
+    the filter catches any member type we might have missed in the
+    pre-walk.
+    """
+    dest_abs = dest.resolve()
+    for member in tar.getmembers():
+        # Lexical reject before Path.resolve(): tar member names containing
+        # literal backslashes are valid on Windows archives but bypass
+        # POSIX-style '..' detection until resolution.  '..' path segments
+        # are also rejected here for defence-in-depth even though the
+        # resolve()-relative_to() check below would catch them on POSIX.
+        if '\\' in member.name or '..' in Path(member.name).parts:
+            raise PortableImportError(
+                f'archive contains path-traversal-suspicious member name '
+                f'{member.name!r} (backslash or ".." segment rejected)'
+            )
+        if (
+            member.islnk()
+            or member.issym()
+            or member.isdev()
+            or member.ischr()
+            or member.isblk()
+            or member.isfifo()
+        ):
+            raise PortableImportError(
+                f'archive contains disallowed member type for '
+                f'{member.name!r} (links/devices/fifos rejected)'
+            )
+        if not (member.isfile() or member.isdir()):
+            raise PortableImportError(
+                f'archive contains unsupported member type for '
+                f'{member.name!r}'
+            )
+        member_path = (dest / member.name).resolve()
+        try:
+            member_path.relative_to(dest_abs)
+        except ValueError as exc:
+            raise PortableImportError(
+                f'archive contains traversal-suspicious path '
+                f'{member.name!r}'
+            ) from exc
+    tar.extraction_filter = tarfile.data_filter
+    tar.extractall(dest)
+
+
+def _read_archive_manifest(staging: Path) -> dict[str, Any]:
+    manifest_path = staging / 'manifest.json'
+    if not manifest_path.is_file():
+        raise PortableImportError(
+            'archive missing manifest.json — not a portable encrypted '
+            'archive'
+        )
+    try:
+        payload = json.loads(manifest_path.read_text(encoding='utf-8'))
+    except json.JSONDecodeError as exc:
+        raise PortableImportError(
+            f'archive manifest.json is not valid JSON: {exc}'
+        ) from exc
+    if payload.get('schema_version') != ARCHIVE_SCHEMA_VERSION:
+        raise PortableImportError(
+            f'archive schema version '
+            f'{payload.get("schema_version")!r} is not supported by this '
+            f'build (expected {ARCHIVE_SCHEMA_VERSION})'
+        )
+    return payload
+
+
+def _verify_checksums(staging: Path) -> None:
+    """Validate every file under staging against CHECKSUMS.sha256."""
+    checksums_path = staging / 'CHECKSUMS.sha256'
+    if not checksums_path.is_file():
+        raise PortableImportError('archive missing CHECKSUMS.sha256')
+    expected: dict[str, str] = {}
+    for line in checksums_path.read_text(encoding='utf-8').splitlines():
+        if not line.strip():
+            continue
+        try:
+            digest, rel = line.split('  ', 1)
+        except ValueError as exc:
+            raise PortableImportError(
+                f'malformed CHECKSUMS.sha256 entry: {line!r}'
+            ) from exc
+        expected[rel] = digest
+    for rel, digest in expected.items():
+        path = staging / rel
+        if not path.is_file():
+            raise PortableImportError(
+                f'archive missing file referenced in CHECKSUMS.sha256: '
+                f'{rel}'
+            )
+        actual = hashlib.sha256(path.read_bytes()).hexdigest()
+        if actual != digest:
+            raise PortableImportError(
+                f'CHECKSUMS.sha256 mismatch for {rel}: expected '
+                f'{digest}, got {actual}'
+            )
+
+
+def _restore_projects(
+    *,
+    staging: Path,
+    daecore_home: Path,
+    dest_master: bytes,
+    manifest: dict[str, Any],
+    force: bool,
+) -> int:
+    """Re-encrypt every project's JSONL stream into a destination store.enc.
+
+    The destination's project keys are derived from the destination
+    master via the same HKDF the daemon uses at runtime — we never
+    reuse the source master.
+    """
+    from daecore.cli.daemon_commands import derive_project_key
+    from daecore.memory.schema import MemoryEdge, MemoryEvent, MemoryRecord
+    from daecore.memory.sqlcipher_backend import SqlcipherBackend
+
+    total_records = 0
+    projects_src = staging / 'projects'
+    if not projects_src.is_dir():
+        return 0
+    declared_projects = set(manifest.get('projects') or [])
+    if force:
+        _clear_existing_project_stores(daecore_home)
+    for project_dir in sorted(projects_src.iterdir()):
+        if not project_dir.is_dir():
+            continue
+        project_id = project_dir.name
+        if declared_projects and project_id not in declared_projects:
+            raise PortableImportError(
+                f'project {project_id!r} present on disk but missing '
+                f'from manifest.json projects list'
+            )
+        records_path = project_dir / 'records.jsonl'
+        events_path = project_dir / 'events.jsonl'
+        edges_path = project_dir / 'edges.jsonl'
+        bindings_path = project_dir / 'bindings.jsonl'
+        conversations_path = project_dir / 'conversations.jsonl'
+
+        records_map = {
+            r.id: r for r in _iter_jsonl(
+                records_path, MemoryRecord.from_dict,
+            )
+        }
+        events = list(_iter_jsonl(events_path, MemoryEvent.from_dict))
+        edges_map = {
+            e.id: e for e in _iter_jsonl(edges_path, MemoryEdge.from_dict)
+        }
+        bindings = list(_iter_jsonl(bindings_path, _identity))
+        conversations = list(_iter_jsonl(conversations_path, _identity))
+
+        dest_dir = daecore_home / 'projects' / project_id
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        project_key = derive_project_key(dest_master, project_id)
+        backend = SqlcipherBackend(dest_dir, project_key)
+        try:
+            backend.write_records(records_map)
+            backend.write_events(events)
+            backend.write_edges(edges_map)
+            backend.write_bindings(bindings)
+            backend.write_conversations(conversations)
+        finally:
+            backend.close()
+        total_records += len(records_map)
+    return total_records
+
+
+def _clear_existing_project_stores(daecore_home: Path) -> None:
+    """Remove destination encrypted project stores before a force import."""
+    projects_root = daecore_home / 'projects'
+    if not projects_root.is_dir():
+        return
+    for project_dir in projects_root.iterdir():
+        if project_dir.is_dir() and (project_dir / 'store.enc').is_file():
+            shutil.rmtree(project_dir)
+
+
+def _iter_jsonl(path: Path, build):
+    """Iterate one JSON record per line; missing file → empty iterator."""
+    if not path.is_file():
+        return
+    for line in path.read_text(encoding='utf-8').splitlines():
+        if not line.strip():
+            continue
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise PortableImportError(
+                f'invalid JSON in {path.name}: {exc}'
+            ) from exc
+        yield build(payload)
+
+
+def _identity(payload):
+    return payload
+
+
+__all__ = [
+    'EXPORT_CONFIRMATION_SENTENCE',
+    'IMPORT_CONFIRMATION_SENTENCE',
+    'cmd_export',
+    'cmd_import',
+]

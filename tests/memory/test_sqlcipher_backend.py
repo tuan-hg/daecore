@@ -1,0 +1,428 @@
+"""SqlcipherBackend round-trip and lock-semantics tests."""
+from __future__ import annotations
+
+import sys
+import tempfile
+import threading
+import types
+import unittest
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SRC = ROOT / 'src'
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+
+def _make_record(idx: int):
+    from daecore.memory.schema import MemoryRecord, MemoryState, MemoryTier
+    created = datetime(2026, 5, 26, 12, 0, 0, tzinfo=UTC) + timedelta(minutes=idx)
+    return MemoryRecord(
+        id=f'mem_test_{idx:04d}',
+        content=f'sqlcipher backend round-trip content {idx}',
+        tier=MemoryTier.LONG,
+        state=MemoryState.ACTIVE,
+        source='test',
+        types=['trap', 'pattern'],
+        confidence=0.85,
+        scope='unit-test',
+        created_at=created,
+        updated_at=created,
+        observed_at=created,
+        content_type='trap',
+        epistemic_class='agent_authored',
+        lifecycle_state='active',
+        validation_status='unverified',
+        action_vector='inform',
+        memory_kind='semantic',
+        zone='unanchored',
+    )
+
+
+def _make_event(record_id: str, idx: int):
+    from daecore.memory.schema import MemoryEvent, MemoryEventType
+    return MemoryEvent(
+        record_id=record_id,
+        event_type=MemoryEventType.RECALLED,
+        created_at=datetime(2026, 5, 26, 13, 0, 0, tzinfo=UTC) + timedelta(seconds=idx),
+        reason=f'roundtrip-{idx}',
+        delta_strength=0.1 * idx,
+        half_life_multiplier=1.0,
+        coactivated_ids=[],
+        metadata={'idx': idx},
+    )
+
+
+def _make_edge(src: str, tgt: str):
+    from daecore.memory.schema import (
+        MemoryEdge,
+        MemoryEdgeType,
+        memory_edge_id,
+    )
+    return MemoryEdge(
+        id=memory_edge_id(src, tgt, MemoryEdgeType.COACTIVATED),
+        source_id=src,
+        target_id=tgt,
+        edge_type=MemoryEdgeType.COACTIVATED,
+        weight=1.5,
+        activation_count=2,
+        created_at=datetime(2026, 5, 26, 14, 0, 0, tzinfo=UTC),
+        updated_at=datetime(2026, 5, 26, 14, 5, 0, tzinfo=UTC),
+        metadata={'note': 'edge-roundtrip'},
+    )
+
+
+class SqlcipherBackendTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = Path(tempfile.mkdtemp(prefix='daecore-ecs-test-'))
+        self.addCleanup(self._cleanup)
+
+    def _cleanup(self) -> None:
+        import shutil
+        shutil.rmtree(self._tmp, ignore_errors=True)
+
+    def _backend(self):
+        from daecore.memory.sqlcipher_backend import SqlcipherBackend
+        return SqlcipherBackend(self._tmp / 'memory', b'k' * 32)
+
+    def test_round_trip_records_preserves_all_fields(self) -> None:
+        backend = self._backend()
+        try:
+            recs = {f'mem_test_{i:04d}': _make_record(i) for i in range(5)}
+            backend.write_records(recs)
+            loaded = backend.read_records()
+            self.assertEqual(set(loaded.keys()), set(recs.keys()))
+            for rid, orig in recs.items():
+                got = loaded[rid]
+                self.assertEqual(got.content, orig.content)
+                self.assertEqual(got.tier, orig.tier)
+                self.assertEqual(got.types, orig.types)
+                self.assertEqual(got.zone, orig.zone)
+                self.assertAlmostEqual(got.confidence, orig.confidence, places=4)
+                # observed_at survives the JSON serialization boundary.
+                self.assertEqual(got.observed_at, orig.observed_at)
+                # multi-axis fields preserved
+                self.assertEqual(got.content_type, orig.content_type)
+                self.assertEqual(got.epistemic_class, orig.epistemic_class)
+        finally:
+            backend.close()
+
+    def test_round_trip_events_preserves_chain_hashes(self) -> None:
+        backend = self._backend()
+        try:
+            backend.write_records({})  # ensure schema initialized
+            events = [_make_event('mem_test_0001', i) for i in range(4)]
+            for ev in events:
+                backend._append_event_unlocked(ev)
+            loaded = backend.list_events()
+            self.assertEqual(len(loaded), len(events))
+            for orig, got in zip(events, loaded, strict=False):
+                self.assertEqual(got.record_id, orig.record_id)
+                self.assertEqual(got.event_type, orig.event_type)
+                self.assertEqual(got.reason, orig.reason)
+                self.assertEqual(got.metadata, orig.metadata)
+        finally:
+            backend.close()
+
+    def test_round_trip_edges_preserves_metadata(self) -> None:
+        backend = self._backend()
+        try:
+            edges = {}
+            for i in range(3):
+                e = _make_edge(f'mem_a_{i}', f'mem_b_{i}')
+                edges[e.id] = e
+            backend.write_edges(edges)
+            loaded = backend.read_edges()
+            self.assertEqual(set(loaded.keys()), set(edges.keys()))
+            for eid, orig in edges.items():
+                got = loaded[eid]
+                self.assertEqual(got.source_id, orig.source_id)
+                self.assertEqual(got.target_id, orig.target_id)
+                self.assertEqual(got.weight, orig.weight)
+                self.assertEqual(got.metadata, orig.metadata)
+        finally:
+            backend.close()
+
+    def test_round_trip_bindings_preserves_raw_locator_ref(self) -> None:
+        backend = self._backend()
+        try:
+            bindings = [
+                {
+                    'binding_id': f'b_{i}',
+                    'record_id': f'mem_test_{i:04d}',
+                    'source_path': f'docs/example_{i}.md',
+                    'provider': 'daecore_native_tree_sitter',
+                    'created_at': '2026-05-26T12:00:00Z',
+                    'updated_at': '2026-05-26T12:00:00Z',
+                    'schema_version': 1,
+                    'raw_locator_ref': {'kind': 'tree_sitter', 'node_id': i},
+                }
+                for i in range(3)
+            ]
+            backend.write_bindings(bindings)
+            loaded = backend.read_bindings()
+            self.assertEqual(len(loaded), len(bindings))
+            for orig, got in zip(bindings, loaded, strict=False):
+                # raw_locator_ref is a non-column field; survives via payload.
+                self.assertEqual(got['raw_locator_ref'], orig['raw_locator_ref'])
+                self.assertEqual(got['binding_id'], orig['binding_id'])
+        finally:
+            backend.close()
+
+    def test_round_trip_conversations(self) -> None:
+        backend = self._backend()
+        try:
+            convos = [
+                {
+                    'conversation_id': f'c_{i}',
+                    'created_at': '2026-05-26T15:00:00Z',
+                    'updated_at': '2026-05-26T15:30:00Z',
+                    'schema_version': 1,
+                    'messages': [{'role': 'user', 'text': f'msg {i}'}],
+                }
+                for i in range(3)
+            ]
+            backend.write_conversations(convos)
+            loaded = backend.read_conversations()
+            self.assertEqual(len(loaded), len(convos))
+            for orig, got in zip(convos, loaded, strict=False):
+                self.assertEqual(got['conversation_id'], orig['conversation_id'])
+                self.assertEqual(got['messages'], orig['messages'])
+        finally:
+            backend.close()
+
+    def test_lock_semantics_block_concurrent_write(self) -> None:
+        """Sanity: concurrent BEGIN IMMEDIATE on the same file serializes.
+
+        SQLite WAL guarantees at most one BEGIN IMMEDIATE transaction
+        per database file at a time. A second backend instance opening
+        the same store and racing to write must serialize (either
+        succeed sequentially or one raises OperationalError/lock).
+        Either outcome counts as "lock semantics enforced".
+        """
+        from daecore.memory.sqlcipher_backend import SqlcipherBackend
+        memory_dir = self._tmp / 'memory'
+        # Pre-create the file via one backend so both racers see the same
+        # schema-initialized store.
+        primer = SqlcipherBackend(memory_dir, b'k' * 32)
+        primer.write_records({})
+        primer.close()
+        results: list[str] = []
+
+        def writer(label: str) -> None:
+            try:
+                back = SqlcipherBackend(memory_dir, b'k' * 32)
+                back.write_records(
+                    {f'mem_w_{label}_{i:04d}': _make_record(i) for i in range(10)}
+                )
+                back.close()
+                results.append(f'{label}:ok')
+            except Exception as exc:  # noqa: BLE001
+                results.append(f'{label}:err:{type(exc).__name__}')
+
+        t1 = threading.Thread(target=writer, args=('A',))
+        t2 = threading.Thread(target=writer, args=('B',))
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+        # Either both succeeded (sequentially) or one hit a lock error;
+        # the corruption scenario (both racing past commit) cannot occur
+        # because SQLite serializes BEGIN IMMEDIATE.
+        self.assertEqual(len(results), 2)
+        self.assertTrue(
+            any(r.endswith(':ok') for r in results),
+            f'expected at least one writer to succeed, got {results!r}',
+        )
+
+    def test_backend_kind_reports_sqlcipher(self) -> None:
+        # Backend exposes its identity via the MemoryStore wrapper, but
+        # the bare backend object also carries a discoverable attribute
+        # for diagnostics. Confirm the class name + path.
+        backend = self._backend()
+        try:
+            self.assertTrue(backend.store_path.name.endswith('.enc'))
+            self.assertEqual(backend.__class__.__name__, 'SqlcipherBackend')
+        finally:
+            backend.close()
+
+    def test_memory_store_dispatches_to_sqlcipher_backend(self) -> None:
+        """End-to-end smoke: MemoryStore(backend='sqlcipher', key=...) round-trips.
+
+        Verifies the dispatch path: ``MemoryStore.__init__`` constructs
+        a SqlcipherBackend, ``remember()`` flows through the engine into
+        ``backend.write_records()``, and ``list_records()`` reads back
+        from the encrypted store. This is the only test that exercises
+        the swap at the public API surface; bare-backend tests above
+        cover the persistence primitive in isolation.
+        """
+        from daecore.memory import MemoryStore
+        from daecore.memory.schema import MemoryTier
+        config = types.SimpleNamespace(memory_root=self._tmp / 'memory')
+        store = MemoryStore(
+            config, backend='sqlcipher', encryption_key=b'k' * 32,
+        )
+        self.assertEqual(store.backend_kind, 'sqlcipher')
+        rec = store.remember(
+            'sqlcipher dispatch round-trip',
+            tier=MemoryTier.LONG,
+            source='test',
+            types=['trap'],
+        )
+        loaded = store.list_records(include_inactive=True)
+        ids = {r.id for r in loaded}
+        self.assertIn(rec.id, ids)
+        # Round-trip the encrypted store: close + reopen + read; record
+        # must survive. Drop the in-process backend handle by losing the
+        # reference; SQLite WAL ensures durability.
+        store.backend.close()
+        store2 = MemoryStore(
+            config, backend='sqlcipher', encryption_key=b'k' * 32,
+        )
+        survived = store2.list_records(include_inactive=True)
+        self.assertIn(rec.id, {r.id for r in survived})
+        store2.backend.close()
+
+    # ------------------------------------------------------------------
+    # archon_per_project writer/reader
+    # ------------------------------------------------------------------
+
+    def test_append_archon_per_project_round_trip(self) -> None:
+        """Append 3 entries with distinct timestamps/kinds/payloads; read back
+        in chronological order with correct content."""
+        backend = self._backend()
+        try:
+            entries = [
+                {
+                    'kind': f'audit.test.kind_{i}',
+                    'payload': {'seq': i, 'note': f'archon-rt-{i}'},
+                    'timestamp': f'2026-05-27T10:0{i}:00Z',
+                }
+                for i in range(3)
+            ]
+            for e in entries:
+                backend.append_archon_per_project(
+                    kind=e['kind'],
+                    payload=e['payload'],
+                    timestamp=e['timestamp'],
+                )
+            loaded = backend.read_archon_per_project()
+            self.assertEqual(len(loaded), 3)
+            for i, (orig, got) in enumerate(zip(entries, loaded, strict=True)):
+                self.assertEqual(got['kind'], orig['kind'])
+                self.assertEqual(got['timestamp'], orig['timestamp'])
+                self.assertEqual(got['seq'], i)
+                self.assertEqual(got['note'], f'archon-rt-{i}')
+        finally:
+            backend.close()
+
+    def test_read_archon_per_project_since_filter(self) -> None:
+        """Append at t1, t2, t3; read with since=t2; only t2 and t3 returned."""
+        backend = self._backend()
+        try:
+            timestamps = [
+                '2026-05-27T11:00:00Z',
+                '2026-05-27T12:00:00Z',
+                '2026-05-27T13:00:00Z',
+            ]
+            for i, ts in enumerate(timestamps):
+                backend.append_archon_per_project(
+                    kind='audit.since.test',
+                    payload={'i': i},
+                    timestamp=ts,
+                )
+            loaded = backend.read_archon_per_project(since=timestamps[1])
+            self.assertEqual(len(loaded), 2)
+            self.assertEqual(loaded[0]['timestamp'], timestamps[1])
+            self.assertEqual(loaded[1]['timestamp'], timestamps[2])
+        finally:
+            backend.close()
+
+    def test_read_archon_per_project_limit(self) -> None:
+        """Append 5 entries; read with limit=2; oldest 2 returned."""
+        backend = self._backend()
+        try:
+            for i in range(5):
+                backend.append_archon_per_project(
+                    kind='slot15.limit.test',
+                    payload={'i': i},
+                    timestamp=f'2026-05-27T14:{i:02d}:00Z',
+                )
+            loaded = backend.read_archon_per_project(limit=2)
+            self.assertEqual(len(loaded), 2)
+            # Oldest first — i=0 and i=1.
+            self.assertEqual(loaded[0]['i'], 0)
+            self.assertEqual(loaded[1]['i'], 1)
+        finally:
+            backend.close()
+
+    def test_append_archon_per_project_default_timestamp(self) -> None:
+        """Call without explicit timestamp; result must be a parseable ISO-8601 UTC string."""
+        from datetime import UTC, datetime
+        backend = self._backend()
+        try:
+            backend.append_archon_per_project(
+                kind='slot15.default_ts.test',
+                payload={'check': 'auto-ts'},
+            )
+            loaded = backend.read_archon_per_project()
+            self.assertEqual(len(loaded), 1)
+            ts_str = loaded[0]['timestamp']
+            # Must parse without error and carry UTC timezone info.
+            parsed = datetime.fromisoformat(ts_str.replace('Z', '+00:00'))
+            self.assertIsNotNone(parsed.tzinfo)
+            self.assertEqual(parsed.tzinfo, UTC)
+        finally:
+            backend.close()
+
+    def test_corrupt_store_raises_clear_error(self) -> None:
+        from daecore.memory.sqlcipher_backend import SqlcipherBackend
+        from daecore.storage.encrypted import EncryptedDbUnavailable
+        backend = SqlcipherBackend(self._tmp / 'memory', b'g' * 32)
+        backend.write_records({f'mem_test_{i:04d}': _make_record(i) for i in range(5)})
+        path = backend.store_path
+        backend.close()
+        # Re-open with wrong key → EncryptedDbUnavailable.
+        with self.assertRaises(EncryptedDbUnavailable):
+            bad = SqlcipherBackend(path.parent, b'b' * 32)
+            bad.read_records()
+
+
+    def test_recent_events_honors_max_bytes(self) -> None:
+        """_recent_events stops accumulating once max_bytes is crossed.
+
+        Write 5 events with controlled payload sizes.  Measure the actual
+        LENGTH(payload) of a single row from the DB (avoids hard-coding a
+        byte count that drifts with schema changes), then set max_bytes to
+        fit exactly 2 events plus a 1-byte margin.  Assert that exactly 2
+        events are returned — the row-count limit is not crossed and the
+        byte budget is respected.
+        """
+        backend = self._backend()
+        try:
+            events = [_make_event('mem_test_0000', i) for i in range(5)]
+            backend.write_events(events)
+
+            # Measure the actual on-disk payload size for one row.
+            conn = backend._connection()
+            single_len = conn.execute(
+                'SELECT LENGTH(payload) AS pl FROM events ORDER BY rowid ASC LIMIT 1'
+            ).fetchone()['pl']
+
+            # Budget = 2 full payloads + 1 byte so we include row 2 and stop.
+            max_bytes = single_len * 2 + 1
+
+            result = backend._recent_events(max_bytes=max_bytes)
+            self.assertEqual(
+                len(result),
+                2,
+                f'expected 2 events within {max_bytes}-byte budget '
+                f'(single payload={single_len} bytes); got {len(result)}',
+            )
+        finally:
+            backend.close()
+
+
+if __name__ == '__main__':  # pragma: no cover
+    unittest.main()

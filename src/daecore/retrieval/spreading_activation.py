@@ -1,10 +1,10 @@
 """Opt-in 1-hop generated-memory spreading activation.
 
-DEC-14.7: spreading activation is strictly 1-hop. Only the
-records passed in as the initial `results` set participate as edge
-sources. Newly-added neighbors never promote to sources in the same
-call — that was the multi-hop bug fixed during stabilization. CFGT zone-fence
-plus the 1.5× max_results cap remain unchanged.
+Spreading activation is strictly 1-hop. Only the records passed in as
+the initial `results` set participate as edge sources. Newly-added
+neighbors never promote to sources in the same call — that was the
+multi-hop bug fixed during stabilization. CFGT zone-fence plus the
+1.5× max_results cap remain unchanged.
 
 RFDP outcome (`grounded` / `ignored` / `corrected`) is left as
 `"unobserved"` at spread time; callers wire downstream consumption to
@@ -36,8 +36,8 @@ def spread_memory_results(
 
     `on_outcome` is an optional callable the caller may invoke later to
     record whether a spread-surfaced neighbor was grounded by downstream
-    consumption (RFDP signal capture per DEC-14.7). It is plumbed
-    through to the caller — `spread_memory_results` does NOT invoke it
+    consumption (RFDP signal capture). It is plumbed through to the
+    caller — `spread_memory_results` does NOT invoke it
     itself, because the "use" event has not happened at spread time.
     Callers receive a fresh copy of the callable on each spread item
     via the private `_rfdp_record_outcome` key so the wiring point is
@@ -47,12 +47,12 @@ def spread_memory_results(
     if not spreading_activation_enabled() or not results:
         return list(results)[:max_results]
     cap = max(max_results, int(max_results * 1.5))
-    # DEC-14.7: capture the original seed IDs at function entry. Only
-    # these IDs are valid spread sources; newly-added targets MUST NOT
-    # become sources of further edges within the same call. The earlier
-    # implementation re-used `by_id` for both seed-tracking and visited-
-    # marking, which let a hop-2 target turn into a hop-1 source the
-    # next time the edge loop saw an edge from it.
+    # Capture the original seed IDs at function entry. Only these IDs are
+    # valid spread sources; newly-added targets MUST NOT become sources
+    # of further edges within the same call. The earlier implementation
+    # re-used `by_id` for both seed-tracking and visited-marking, which
+    # let a hop-2 target turn into a hop-1 source the next time the edge
+    # loop saw an edge from it.
     original_sources: frozenset[str] = frozenset(
         str(item["memory_id"]) for item in results if item.get("memory_id")
     )

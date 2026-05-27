@@ -5,7 +5,7 @@ pipeline downstream infers parser shape per file and groups files into
 sources; the walker's only job is finding plausibly-indexable markdown
 without dragging in build artifacts, vendored deps, or rotation logs.
 
-Discovery rules (per LAUNCH_PLAN_V2.md §6.1):
+Discovery rules:
   - `docs/` if present (recursive)
   - root-level `*.md` files (README, CHANGELOG, CONTRIBUTING, etc.)
   - any directory containing ≥3 `.md` files within 2 levels of repo root

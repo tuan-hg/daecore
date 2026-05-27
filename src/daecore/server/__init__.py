@@ -53,7 +53,10 @@ from daecore.server._utils import (
 from daecore.server.banner import (
     _BANNER_STYLES,
     _banner_enabled,
+    _count_text,
     _format_banner,
+    _format_retrieval_metrics,
+    _format_retrieval_summary,
     _render_daecore_token,
     _wrap_with_banner,
 )

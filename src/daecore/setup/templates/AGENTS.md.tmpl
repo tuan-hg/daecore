@@ -92,7 +92,7 @@ excerpt fences.
 | Layer | Lifetime | Visibility | Recall path |
 |---|---|---|---|
 | Canonical docs (your repo's `lessons.md`, ADRs, runbooks) | Repo lifetime, version-controlled | Anyone reading the repo | `mcp__daecore__recall_lessons` / `recall_decisions` / etc. |
-| Daecore generated memory | Cross-session, cross-runtime, cross-IDE; portable via `~/.daecore/memory/` | Any MCP-aware client connected to Daecore | `mcp__daecore__recall_memory` |
+| Daecore generated memory | Cross-session, cross-runtime, cross-IDE; stored under the Daecore home | Any MCP-aware client connected to Daecore | `mcp__daecore__recall_memory` |
 
 Route by content nature, not by reflex. Authority levels are not
 duplicates: canonical (human-reviewed) and generated_memory

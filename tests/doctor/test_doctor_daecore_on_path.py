@@ -38,7 +38,8 @@ class DaecoreOnPathTests:
             shutil, 'which',
             lambda cmd: str(fake_shim) if cmd == 'daecore' else None,
         )
-        name, status, detail = _check_daecore_on_path()
+        _finding_1 = _check_daecore_on_path()
+        name, status, detail = _finding_1.name, _finding_1.status, _finding_1.message
         assert name == 'daecore-on-path'
         assert status == 'OK'
         assert str(fake_shim) in detail
@@ -54,7 +55,8 @@ class DaecoreOnPathTests:
         shim.parent.mkdir(parents=True)
         shim.touch()
 
-        name, status, detail = _check_daecore_on_path()
+        _finding = _check_daecore_on_path()
+        name, status, detail = _finding.name, _finding.status, _finding.message
         assert name == 'daecore-on-path'
         assert status == 'WARN'
         assert str(shim) in detail
@@ -79,7 +81,8 @@ class DaecoreOnPathTests:
         shim.parent.mkdir(parents=True)
         shim.touch()
 
-        name, status, detail = _check_daecore_on_path()
+        _finding = _check_daecore_on_path()
+        status, detail = _finding.status, _finding.message
         assert status == 'WARN'
         assert str(shim) in detail
 
@@ -88,7 +91,8 @@ class DaecoreOnPathTests:
     ):
         monkeypatch.setattr(shutil, 'which', lambda cmd: None)
         # No shim files created under fake_home.
-        name, status, detail = _check_daecore_on_path()
+        _finding = _check_daecore_on_path()
+        name, status, detail = _finding.name, _finding.status, _finding.message
         assert name == 'daecore-on-path'
         assert status == 'SKIP'
         assert 'not found' in detail.lower()

@@ -117,7 +117,8 @@ def test_doctor_surfaces_read_audit_rate_anomaly(tmp_path, monkeypatch):
 
     # Exercise the production doctor check (not manual file inspection).
     from daecore.doctor.checks import _check_read_audit_rate as _doctor_check_read_audit_rate
-    name, status, msg = _doctor_check_read_audit_rate()
+    _finding_1 = _doctor_check_read_audit_rate()
+    name, status, msg = _finding_1.name, _finding_1.status, _finding_1.message
     assert name == "read-audit-rate"
     assert status == "INFO", f"expected INFO for spike >100, got {status!r}: {msg}"
     assert "read_audit_rate_anomaly" in msg
@@ -138,7 +139,8 @@ def test_doctor_surfaces_mcp_rate_limit_anomaly(tmp_path, monkeypatch):
 
     from daecore.doctor.checks import _check_mcp_rate_limit_anomaly
 
-    name, status, msg = _check_mcp_rate_limit_anomaly()
+    _finding_2 = _check_mcp_rate_limit_anomaly()
+    name, status, msg = _finding_2.name, _finding_2.status, _finding_2.message
     assert name == "mcp-rate-limit"
     assert status == "WARN"
     assert "mcp_rate_limit_rate_anomaly" in msg

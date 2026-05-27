@@ -3,8 +3,8 @@
 This package implements `daecore setup` (and its CLI siblings:
 `--check`, `--upgrade`, `--refresh-config`, `--emit-plan`).
 
-Setup architecture is summarised here so the package does not depend on
-private roadmap files:
+Setup architecture is summarised here so the package has a self-contained
+map:
 
   - `daecore setup` is the third top-level verb alongside `daecore init`
     (corpus scaffolding) and `daecore serve` (HTTP daemon).

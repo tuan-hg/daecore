@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from daecore.memory.store import MemoryStore
+from daecore.memory.store import ECS_MARKER_FILENAME, MemoryStore
 from daecore.paths import home as default_home
 
 BACKUP_SCHEMA_VERSION = 1
@@ -167,8 +167,56 @@ def _copy_file_or_empty(source: Path, target: Path) -> None:
         target.write_text('', encoding='utf-8', newline='\n')
 
 
+def _encrypted_project_stores(root: Path) -> list[tuple[str, Path]]:
+    projects = root / 'projects'
+    if not projects.is_dir():
+        return []
+    return [
+        (project_dir.name, project_dir / 'store.enc')
+        for project_dir in sorted(projects.iterdir())
+        if project_dir.is_dir() and (project_dir / 'store.enc').is_file()
+    ]
+
+
+def _resolve_encrypted_master_key(config) -> bytes:
+    from daecore.security.sqlcipher_keystore import resolve_key
+
+    try:
+        verdict = resolve_key(config=config, encryption_required=True)
+    except Exception as exc:
+        raise BackupRestoreError(
+            f'could not resolve encrypted-store key for backup/restore: {exc}'
+        ) from exc
+    if verdict.key is None:
+        raise BackupRestoreError(
+            'keystore returned no encrypted-store key for backup/restore'
+        )
+    return bytes(verdict.key)
+
+
+def _snapshot_encrypted_memory_store(config, target: Path) -> bool:
+    from daecore.cli.daemon_commands import derive_project_key
+
+    daecore_home = _daecore_home(config)
+    projects = _encrypted_project_stores(daecore_home)
+    if not projects:
+        return False
+
+    master_key = _resolve_encrypted_master_key(config)
+    for project_id, store_path in projects:
+        project_key = derive_project_key(master_key, project_id)
+        backup_encrypted_store(
+            store_path,
+            target / 'projects' / project_id / 'store.enc',
+            project_key,
+        )
+    return True
+
+
 def _snapshot_memory_store(config, target: Path) -> bool:
     store = MemoryStore(config)
+    if getattr(store, 'backend_kind', None) == 'sqlcipher':
+        return _snapshot_encrypted_memory_store(config, target)
     with store._locked():
         _copy_file_or_empty(store.records_path, target / 'records.jsonl')
         _copy_file_or_empty(store.events_path, target / 'events.jsonl')
@@ -206,6 +254,10 @@ def _write_manifest(
     memory_included: bool,
     app_wal_included: bool,
 ) -> Path:
+    memory_store = _memory_store_manifest(
+        target / MEMORY_BACKUP_DIR,
+        included=memory_included,
+    )
     manifest = {
         'schema_version': BACKUP_SCHEMA_VERSION,
         'kind': BACKUP_KIND,
@@ -215,11 +267,7 @@ def _write_manifest(
             'included': index_included,
             'path': INDEX_BACKUP_NAME if index_included else None,
         },
-        'memory_store': {
-            'included': memory_included,
-            'path': MEMORY_BACKUP_DIR,
-            'files': ['records.jsonl', 'events.jsonl', 'edges.jsonl'],
-        },
+        'memory_store': memory_store,
         'app_wal': {
             'included': app_wal_included,
             'files': [APP_WAL_NAME, APP_WAL_TOMBSTONE_NAME],
@@ -232,6 +280,33 @@ def _write_manifest(
         newline='\n',
     )
     return manifest_path
+
+
+def _memory_store_manifest(memory_dir: Path, *, included: bool) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        'included': included,
+        'path': MEMORY_BACKUP_DIR,
+    }
+    projects_root = memory_dir / 'projects'
+    if projects_root.is_dir():
+        projects = [
+            {
+                'id': project_dir.name,
+                'path': f'projects/{project_dir.name}/store.enc',
+            }
+            for project_dir in sorted(projects_root.iterdir())
+            if project_dir.is_dir() and (project_dir / 'store.enc').is_file()
+        ]
+        return {
+            **base,
+            'backend': 'sqlcipher',
+            'projects': projects,
+        }
+    return {
+        **base,
+        'backend': 'jsonl',
+        'files': ['records.jsonl', 'events.jsonl', 'edges.jsonl'],
+    }
 
 
 def create_full_backup(
@@ -309,13 +384,33 @@ def _key_migration_required(manifest: dict[str, Any]) -> bool:
 def _preflight_restore_inputs(config, backup_dir: Path, manifest: dict[str, Any]) -> None:
     """Validate restore inputs before mutating any destination file."""
 
+    memory_info = manifest.get('memory_store') or {}
+    memory_backend = (
+        memory_info.get('backend') if isinstance(memory_info, dict) else None
+    ) or 'jsonl'
     memory_dir = backup_dir / MEMORY_BACKUP_DIR
     if not memory_dir.exists():
         raise BackupRestoreError(f'backup memory directory missing: {memory_dir}')
-    for filename in ('records.jsonl', 'events.jsonl', 'edges.jsonl'):
-        source = memory_dir / filename
-        if source.exists() and not source.is_file():
-            raise BackupRestoreError(f'backup memory path is not a file: {source}')
+    if memory_backend == 'sqlcipher':
+        projects = memory_info.get('projects') if isinstance(memory_info, dict) else None
+        if not isinstance(projects, list) or not projects:
+            raise BackupRestoreError('encrypted backup manifest has no project stores')
+        for item in projects:
+            if not isinstance(item, dict):
+                raise BackupRestoreError('encrypted backup project entry is invalid')
+            rel_path = item.get('path')
+            if not rel_path:
+                raise BackupRestoreError('encrypted backup project entry missing path')
+            source = memory_dir / str(rel_path)
+            if not source.is_file():
+                raise BackupRestoreError(f'encrypted backup store missing: {source}')
+    elif memory_backend == 'jsonl':
+        for filename in ('records.jsonl', 'events.jsonl', 'edges.jsonl'):
+            source = memory_dir / filename
+            if source.exists() and not source.is_file():
+                raise BackupRestoreError(f'backup memory path is not a file: {source}')
+    else:
+        raise BackupRestoreError(f'unsupported memory backup backend: {memory_backend!r}')
 
     sqlite_info = manifest.get('sqlite_index') or {}
     if isinstance(sqlite_info, dict) and sqlite_info.get('included'):
@@ -355,13 +450,10 @@ def _snapshot_restore_targets(config, rollback_dir: Path) -> Path:
                 'existed': existed,
             })
 
-    store = MemoryStore(config)
-    with store._locked():
-        for filename, source in (
-            ('records.jsonl', store.records_path),
-            ('events.jsonl', store.events_path),
-            ('edges.jsonl', store.edges_path),
-        ):
+    memory_root = _config_path(config, 'memory_root')
+    if memory_root is not None:
+        for filename in ('records.jsonl', 'events.jsonl', 'edges.jsonl'):
+            source = memory_root / filename
             existed = _copy_existing(source, rollback_dir / 'memory' / filename)
             manifest['memory'].append({
                 'name': filename,
@@ -370,6 +462,22 @@ def _snapshot_restore_targets(config, rollback_dir: Path) -> Path:
             })
 
     home = _daecore_home(config)
+    projects = home / 'projects'
+    projects_existed = projects.exists()
+    if projects_existed:
+        shutil.copytree(projects, rollback_dir / 'projects')
+    manifest['projects'] = {
+        'target': str(projects),
+        'existed': projects_existed,
+    }
+
+    marker = home / ECS_MARKER_FILENAME
+    marker_existed = _copy_existing(marker, rollback_dir / ECS_MARKER_FILENAME)
+    manifest['ecs_marker'] = {
+        'target': str(marker),
+        'existed': marker_existed,
+    }
+
     for filename in (APP_WAL_NAME, APP_WAL_TOMBSTONE_NAME):
         source = home / filename
         existed = _copy_existing(source, rollback_dir / 'app_wal' / filename)
@@ -400,16 +508,32 @@ def _restore_rollback(config, rollback_dir: Path) -> None:
         else:
             target.unlink(missing_ok=True)
 
-    store = MemoryStore(config)
-    with store._locked():
-        for item in manifest.get('memory', []):
-            target = Path(item['target'])
-            source = rollback_dir / 'memory' / item['name']
-            if item.get('existed'):
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source, target)
-            else:
-                target.unlink(missing_ok=True)
+    for item in manifest.get('memory', []):
+        target = Path(item['target'])
+        source = rollback_dir / 'memory' / item['name']
+        if item.get('existed'):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+        else:
+            target.unlink(missing_ok=True)
+
+    projects = manifest.get('projects') or {}
+    if isinstance(projects, dict):
+        target = Path(projects['target'])
+        if target.exists():
+            shutil.rmtree(target)
+        if projects.get('existed'):
+            shutil.copytree(rollback_dir / 'projects', target)
+
+    marker = manifest.get('ecs_marker') or {}
+    if isinstance(marker, dict):
+        target = Path(marker['target'])
+        source = rollback_dir / ECS_MARKER_FILENAME
+        if marker.get('existed'):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+        else:
+            target.unlink(missing_ok=True)
 
     for item in manifest.get('app_wal', []):
         target = Path(item['target'])
@@ -448,6 +572,22 @@ def _restore_sqlite_index(config, backup_dir: Path, manifest: dict[str, Any]) ->
 
 
 def _restore_memory_store(config, backup_dir: Path, *, force: bool) -> tuple[bool, bool]:
+    manifest_path, manifest = _load_manifest(backup_dir)
+    _ = manifest_path
+    memory_info = manifest.get('memory_store') or {}
+    memory_backend = (
+        memory_info.get('backend') if isinstance(memory_info, dict) else None
+    ) or 'jsonl'
+    if memory_backend == 'sqlcipher':
+        return _restore_encrypted_memory_store(
+            config,
+            backup_dir,
+            memory_info,
+            force=force,
+        )
+    if memory_backend != 'jsonl':
+        raise BackupRestoreError(f'unsupported memory backup backend: {memory_backend!r}')
+
     memory_dir = backup_dir / MEMORY_BACKUP_DIR
     if not memory_dir.exists():
         raise BackupRestoreError(f'backup memory directory missing: {memory_dir}')
@@ -469,6 +609,48 @@ def _restore_memory_store(config, backup_dir: Path, *, force: bool) -> tuple[boo
     return True, bool(existing)
 
 
+def _restore_encrypted_memory_store(
+    config,
+    backup_dir: Path,
+    memory_info: dict[str, Any],
+    *,
+    force: bool,
+) -> tuple[bool, bool]:
+    from daecore.cli.daemon_commands import derive_project_key
+    from daecore.cli.migrate_commands import _write_marker
+
+    daecore_home = _daecore_home(config)
+    existing = _encrypted_project_stores(daecore_home)
+    if existing and not force:
+        raise BackupRestoreError(
+            'memory store is non-empty; pass --force to replace it'
+        )
+
+    projects = memory_info.get('projects')
+    if not isinstance(projects, list) or not projects:
+        raise BackupRestoreError('encrypted backup manifest has no project stores')
+
+    if force and (daecore_home / 'projects').exists():
+        shutil.rmtree(daecore_home / 'projects')
+
+    master_key = _resolve_encrypted_master_key(config)
+    memory_dir = backup_dir / MEMORY_BACKUP_DIR
+    for item in projects:
+        if not isinstance(item, dict):
+            raise BackupRestoreError('encrypted backup project entry is invalid')
+        project_id = str(item.get('id') or '')
+        rel_path = str(item.get('path') or '')
+        if not project_id or not rel_path:
+            raise BackupRestoreError('encrypted backup project entry is incomplete')
+        source = memory_dir / rel_path
+        dest = daecore_home / 'projects' / project_id / 'store.enc'
+        project_key = derive_project_key(master_key, project_id)
+        restore_encrypted_store(source, dest, project_key)
+
+    _write_marker(daecore_home)
+    return True, bool(existing)
+
+
 def _restore_app_wal(config, backup_dir: Path) -> bool:
     dest_home = _daecore_home(config)
     dest_home.mkdir(parents=True, exist_ok=True)
@@ -482,6 +664,205 @@ def _restore_app_wal(config, backup_dir: Path) -> bool:
         else:
             dest.unlink(missing_ok=True)
     return restored
+
+
+def backup_encrypted_store(
+    source_path: Path,
+    dest_path: Path,
+    key: bytes,
+) -> Path:
+    """Produce a semantically-equivalent encrypted copy of ``source_path`` at ``dest_path``.
+
+    The key stays in the keychain; no decryption occurs during the copy.
+    Encryption is preserved because the copy is done at the raw-bytes level
+    after a WAL checkpoint flushes all committed frames into the main file.
+
+    Operator promise: the destination decrypts and yields the same committed
+    records, events, edges, bindings, and conversations as the source at the
+    moment the checkpoint completes.  Encrypted byte sequences of source and
+    destination are NOT guaranteed to be identical — see the race note below.
+
+    Why file-copy rather than ``Connection.backup()``?  SQLCipher's
+    ``Connection.backup()`` copies pages but writes a *new* random IV into page
+    1 of the destination, making the dest file byte-divergent from the source.
+    A raw OS-level copy after ``PRAGMA wal_checkpoint(TRUNCATE)`` avoids the
+    IV-rotation problem while keeping the copy path simple and auditable.
+    ``Connection.backup()`` is suitable for cross-database merges or cross-key
+    migrations but should not be used for same-host encrypted snapshots.
+
+    Race window — WAL sidecar divergence: ``wal_checkpoint(TRUNCATE)`` and
+    ``shutil.copy2`` are not atomic.  A concurrent writer may extend the WAL
+    sidecar between the moment the checkpoint completes and the moment the WAL
+    file is copied.  This means the encrypted byte sequences of source and
+    destination may differ after a concurrent write — the destination is still a
+    valid, consistent SQLCipher store (the post-backup integrity check on the
+    ``.partial`` confirms structural validity), but a byte-level comparison
+    against the source is not a meaningful correctness test.  Tests must verify
+    semantic equivalence (decrypted row sets) rather than byte identity.
+
+    WAL safety:  ``PRAGMA wal_checkpoint(TRUNCATE)`` runs on a *separate*
+    connection so the call succeeds even when another connection holds an active
+    write transaction.  If the checkpoint reports busy frames (a writer holds an
+    exclusive lock), the copy proceeds anyway -- SQLite guarantees that the main
+    DB file is always consistent without the WAL; any committed frames not yet
+    folded into the main file are captured in the WAL sidecar which is also
+    copied alongside the main file.
+
+    Atomicity:  the copy is staged to ``<dest_path>.partial`` and renamed into
+    place via ``os.replace`` so a crash between copy and rename leaves the
+    destination either fully present or absent.  Any ``<dest_path>.partial``
+    leftover on startup is a half-written artefact and safe to remove.
+
+    Raises :class:`BackupRestoreError` if the source does not exist, the
+    checkpoint or copy fails, or the destination fails post-backup integrity
+    verification.
+    """
+    from daecore.storage.encrypted import open_encrypted_db, verify_page_integrity
+
+    source_path = Path(source_path)
+    dest_path = Path(dest_path)
+
+    if not source_path.exists():
+        raise BackupRestoreError(f'encrypted store not found: {source_path}')
+
+    # Step 1: checkpoint the source WAL on a dedicated short-lived connection.
+    # TRUNCATE flushes all committed frames into the main file and zeroes the WAL.
+    # If a writer holds the lock the checkpoint is partial (busy > 0) but does not
+    # fail -- the main file is always a consistent snapshot.
+    try:
+        conn_chk = open_encrypted_db(source_path, key)
+        try:
+            conn_chk.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+        finally:
+            conn_chk.close()
+    except Exception as exc:
+        raise BackupRestoreError(
+            f'WAL checkpoint on {source_path} failed: {exc}'
+        ) from exc
+
+    # Step 2: atomic copy via .partial staging.
+    partial_path = dest_path.with_suffix(dest_path.suffix + '.partial')
+    partial_wal = Path(str(partial_path) + '-wal')
+    dest_wal = Path(str(dest_path) + '-wal')
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        shutil.copy2(str(source_path), str(partial_path))
+        # Copy WAL sidecar if it still exists after checkpoint (partial-busy case).
+        wal_src = Path(str(source_path) + '-wal')
+        if wal_src.exists():
+            shutil.copy2(str(wal_src), str(partial_wal))
+    except OSError as exc:
+        partial_path.unlink(missing_ok=True)
+        partial_wal.unlink(missing_ok=True)
+        raise BackupRestoreError(f'copy of {source_path} to {partial_path} failed: {exc}') from exc
+
+    # Step 3: verify the partial copy is intact before committing.
+    try:
+        conn_verify = open_encrypted_db(partial_path, key)
+        try:
+            if not verify_page_integrity(conn_verify):
+                raise BackupRestoreError(
+                    f'cipher_integrity_check failed on backup at {partial_path}'
+                )
+        finally:
+            conn_verify.close()
+    except BackupRestoreError:
+        partial_path.unlink(missing_ok=True)
+        partial_wal.unlink(missing_ok=True)
+        raise
+    except Exception as exc:
+        partial_path.unlink(missing_ok=True)
+        partial_wal.unlink(missing_ok=True)
+        raise BackupRestoreError(
+            f'post-backup integrity verification failed for {partial_path}: {exc}'
+        ) from exc
+
+    # Step 4: atomic rename into final position.
+    try:
+        os.replace(partial_path, dest_path)
+        if partial_wal.exists():
+            os.replace(partial_wal, dest_wal)
+        else:
+            dest_wal.unlink(missing_ok=True)
+    except OSError as exc:
+        partial_path.unlink(missing_ok=True)
+        partial_wal.unlink(missing_ok=True)
+        raise BackupRestoreError(
+            f'atomic rename of {partial_path} to {dest_path} failed: {exc}'
+        ) from exc
+
+    return dest_path
+
+
+def restore_encrypted_store(
+    backup_path: Path,
+    dest_path: Path,
+    key: bytes,
+) -> Path:
+    """Copy an encrypted backup back to ``dest_path`` and verify it opens.
+
+    Plain OS-level copy is the symmetric inverse of :func:`backup_encrypted_store`.
+    Raises :class:`BackupRestoreError` if the backup file does not exist or the
+    restored copy fails integrity verification.
+    """
+    from daecore.storage.encrypted import open_encrypted_db, verify_page_integrity
+
+    backup_path = Path(backup_path)
+    dest_path = Path(dest_path)
+
+    if not backup_path.exists():
+        raise BackupRestoreError(f'backup file not found: {backup_path}')
+
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    partial_path = dest_path.with_suffix(dest_path.suffix + '.partial')
+    partial_wal = Path(str(partial_path) + '-wal')
+    backup_wal = Path(str(backup_path) + '-wal')
+    dest_wal = Path(str(dest_path) + '-wal')
+    try:
+        shutil.copy2(str(backup_path), str(partial_path))
+        if backup_wal.exists():
+            shutil.copy2(str(backup_wal), str(partial_wal))
+    except OSError as exc:
+        partial_path.unlink(missing_ok=True)
+        partial_wal.unlink(missing_ok=True)
+        raise BackupRestoreError(
+            f'copy of backup {backup_path} to {partial_path} failed: {exc}'
+        ) from exc
+
+    try:
+        conn_verify = open_encrypted_db(partial_path, key)
+        try:
+            if not verify_page_integrity(conn_verify):
+                raise BackupRestoreError(
+                    f'cipher_integrity_check failed on restored copy at {partial_path}'
+                )
+        finally:
+            conn_verify.close()
+    except BackupRestoreError:
+        partial_path.unlink(missing_ok=True)
+        partial_wal.unlink(missing_ok=True)
+        raise
+    except Exception as exc:
+        partial_path.unlink(missing_ok=True)
+        partial_wal.unlink(missing_ok=True)
+        raise BackupRestoreError(
+            f'integrity verification failed for restored copy {partial_path}: {exc}'
+        ) from exc
+
+    try:
+        os.replace(partial_path, dest_path)
+        if partial_wal.exists():
+            os.replace(partial_wal, dest_wal)
+        else:
+            dest_wal.unlink(missing_ok=True)
+    except OSError as exc:
+        partial_path.unlink(missing_ok=True)
+        partial_wal.unlink(missing_ok=True)
+        raise BackupRestoreError(
+            f'atomic rename of {partial_path} to {dest_path} failed: {exc}'
+        ) from exc
+
+    return dest_path
 
 
 def restore_full_backup(

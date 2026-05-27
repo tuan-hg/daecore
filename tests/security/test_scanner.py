@@ -110,7 +110,8 @@ def test_doctor_surfaces_flagged_records(tmp_path, monkeypatch):
         matched_patterns=["forget everything"],
     )
 
-    name, status, msg = _doctor_check_scanner_flagged()
+    _finding_1 = _doctor_check_scanner_flagged()
+    name, status, msg = _finding_1.name, _finding_1.status, _finding_1.message
     assert name == "scanner-flagged"
     assert status == "WARN"
     assert "1" in msg

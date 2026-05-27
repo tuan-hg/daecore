@@ -60,6 +60,11 @@ class RecallMemoryTests(unittest.TestCase):
              patch('daecore.memory.MemoryStore', autospec=True) as fake_store:
             fake_store.return_value = object()
             body = server.recall_memory('regional payout fees')
+        banner = body.splitlines()[0]
+        self.assertIn(' · 1 memory store · ', banner)
+        self.assertIn(' · 1 memory found · ', banner)
+        self.assertIn(' · 1 memory retrieved · ', banner)
+        self.assertNotIn('hits', banner)
         self.assertIn('Generated Memory', body)
         self.assertIn('memory:m-abc', body)
         self.assertIn('long', body)
@@ -221,6 +226,47 @@ class PrepareAgentContextBudgetTests(unittest.TestCase):
         payload = json.loads(body)
         self.assertEqual(payload['query'], 'q')
         self.assertNotIn('Daecore:', body.splitlines()[0])
+
+    def test_markdown_banner_counts_context_items_not_hits(self):
+        from unittest.mock import patch
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        server._cache_clear()
+        corpus = [{
+            'chunk_id': 'corpus-1',
+            'source': 'lessons',
+            'source_path': 'lessons.md',
+            'text': 'corpus context',
+            'score': 0.9,
+        }]
+        memory = {
+            'items': [{
+                'memory_id': 'mem-1',
+                'tier': 'long',
+                'state': 'active',
+                'text': 'memory context',
+                'composite_score': 0.8,
+            }],
+            'filtered_total': 1,
+            'filtered_reasons': {'unvalidated_candidate': 1},
+        }
+        with patch.object(server, '_search_corpus', return_value=corpus), \
+             patch.object(server, '_embed', return_value=[0.0] * 8), \
+             patch('daecore.retrieval.context_composer.retrieve_memory_context',
+                   return_value=memory), \
+             patch('daecore.memory.MemoryStore', autospec=True):
+            body = server.prepare_agent_context('q')
+
+        banner = body.splitlines()[0]
+        self.assertIn(' · 2 sources · ', banner)
+        self.assertIn(' · 3 results found · ', banner)
+        self.assertIn(' · 2 context items retrieved · ', banner)
+        self.assertNotIn('hits', banner)
+        self.assertIn(
+            '**Retrieval:** 2 sources searched; 3 results found; '
+            '2 context items retrieved (1 canonical corpus, '
+            '1 generated memory; 1 memory filtered).',
+            body,
+        )
 
     def test_prepare_agent_context_retrieves_memory_on_repeated_calls(self):
         from unittest.mock import patch

@@ -31,7 +31,8 @@ class DoctorScannerImportErrorTests:
         import daecore.doctor.checks as checks_mod
         importlib.reload(checks_mod)
 
-        name, status, msg = checks_mod._check_scanner_flagged()
+        _finding_1 = checks_mod._check_scanner_flagged()
+        name, status, msg = _finding_1.name, _finding_1.status, _finding_1.message
         assert name == 'scanner-flagged'
         assert status == 'WARN', f'Expected WARN, got {status!r}'
         assert 'unavailable' in msg.lower() or 'unscanned' in msg.lower(), (
@@ -48,7 +49,8 @@ class DoctorScannerImportErrorTests:
         import daecore.doctor.checks as checks_mod
         importlib.reload(checks_mod)
 
-        _, status, _ = checks_mod._check_scanner_flagged()
+        _finding_2 = checks_mod._check_scanner_flagged()
+        _, status, _ = _finding_2.name, _finding_2.status, _finding_2.message
         assert status != 'SKIP', 'SKIP is no longer valid for scanner ImportError'
 
 
@@ -165,7 +167,8 @@ class DoctorScannerOkTests:
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
         from daecore.doctor.checks import _check_scanner_flagged as _doctor_check_scanner_flagged
-        name, status, msg = _doctor_check_scanner_flagged()
+        _finding_3 = _doctor_check_scanner_flagged()
+        name, status, msg = _finding_3.name, _finding_3.status, _finding_3.message
         assert name == 'scanner-flagged'
         assert status == 'OK', f'Expected OK when clean, got {status!r}: {msg}'
         assert 'flagged' in msg.lower() or 'unscanned' in msg.lower() or 'tombstone' in msg.lower()
@@ -189,7 +192,8 @@ class DoctorScannerWarnCombinedTests:
         )
 
         from daecore.doctor.checks import _check_scanner_flagged as _doctor_check_scanner_flagged
-        name, status, msg = _doctor_check_scanner_flagged()
+        _finding_4 = _doctor_check_scanner_flagged()
+        name, status, msg = _finding_4.name, _finding_4.status, _finding_4.message
         assert name == 'scanner-flagged'
         assert status == 'WARN'
         assert '1' in msg
@@ -205,7 +209,8 @@ class DoctorScannerWarnCombinedTests:
         )
 
         from daecore.doctor.checks import _check_scanner_flagged as _doctor_check_scanner_flagged
-        name, status, msg = _doctor_check_scanner_flagged()
+        _finding_5 = _doctor_check_scanner_flagged()
+        name, status, msg = _finding_5.name, _finding_5.status, _finding_5.message
         assert name == 'scanner-flagged'
         assert status == 'WARN'
         assert '1' in msg
@@ -222,7 +227,8 @@ class DoctorScannerWarnCombinedTests:
         )
 
         from daecore.doctor.checks import _check_scanner_flagged as _doctor_check_scanner_flagged
-        name, status, msg = _doctor_check_scanner_flagged()
+        _finding_6 = _doctor_check_scanner_flagged()
+        name, status, msg = _finding_6.name, _finding_6.status, _finding_6.message
         assert name == 'scanner-flagged'
         assert status == 'WARN'
         # Both counts must appear in the message.

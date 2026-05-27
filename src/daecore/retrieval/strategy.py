@@ -3,7 +3,7 @@ Daecore — index strategy selector.
 
 Single source of truth for "what build/maintain strategy fits the current
 corpus size + chosen embedder?". Designed to grow into Tiers 2-4 only when
-the simple Tier-1 path actually breaks under empirical pressure.
+measured workloads show the simple Tier-1 path is no longer sufficient.
 
 ## Tier 1 (current, shipped)
 

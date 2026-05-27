@@ -616,7 +616,7 @@ def _build_config(
         encrypt_at_rest=(
             raw_encrypt_at_rest
             if raw_encrypt_at_rest is not None
-            else None
+            else True
         ),
     )
 
