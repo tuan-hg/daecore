@@ -1918,8 +1918,7 @@ def _check_project_key_decrypt_fail(config=None) -> DoctorFinding:
     """WARN if any ``<home>/projects/*/project_key.enc`` cannot be decrypted.
 
     Check name ``project-key-decrypt-fail`` matches the catalog entry
-    ``F-encstore-project-key-decrypt-fail`` in
-    ``docs/daecore/specs/failure-mode-catalog.md``. The current
+    ``F-encstore-project-key-decrypt-fail``. The current
     implementation derives per-project keys via HKDF on the fly (no
     ``project_key.enc`` is persisted in the happy path), so this check is
     a no-op when none are present on disk. The check still has value when
@@ -2079,6 +2078,22 @@ def _check_page_checksum_mismatch() -> DoctorFinding:
                 return 'breach'
         return 'transient'
 
+    # Route every detected breach through BreachWatcher so the doctor
+    # path and the daemon reconciler path agree on a single sentinel
+    # writer. Without that routing, an operator running ``daecore
+    # doctor`` could see BREACH-level FAIL on page-checksum-mismatch
+    # while the recall gate continues to serve the tampered project —
+    # the gate reads the sentinel that the doctor never wrote.
+    from daecore.archon.breach import BreachWatcher
+    watcher = BreachWatcher(home())
+
+    def _persist_page_checksum_breach(store_path: Path) -> None:
+        watcher.check_page_checksum(
+            None,
+            verifier=lambda _conn: False,
+            affected_path=str(store_path),
+        )
+
     breach: list[str] = []
     transient: list[str] = []
     for store_path in enc_stores:
@@ -2091,6 +2106,8 @@ def _check_page_checksum_mismatch() -> DoctorFinding:
             conn = open_encrypted_db(store_path, project_key)
         except EncryptedDbUnavailable as exc:
             kind = _classify_exception(exc)
+            if kind == 'breach':
+                _persist_page_checksum_breach(store_path)
             (breach if kind == 'breach' else transient).append(
                 f'{project_id} (open failed: {type(exc).__name__})',
             )
@@ -2105,22 +2122,33 @@ def _check_page_checksum_mismatch() -> DoctorFinding:
             continue
         except Exception as exc:  # noqa: BLE001 — driver-class is unstable
             kind = _classify_exception(exc)
+            if kind == 'breach':
+                _persist_page_checksum_breach(store_path)
             (breach if kind == 'breach' else transient).append(
                 f'{project_id} (open raised {type(exc).__name__})',
             )
             continue
         try:
-            if not verify_page_integrity(conn):
-                # Explicit cipher_integrity_check mismatch — the textbook
-                # F-encstore-sqlcipher-page-checksum-mismatch breach.
+            ok = verify_page_integrity(conn)
+            if not ok:
+                _persist_page_checksum_breach(store_path)
                 breach.append(project_id)
         except EncryptedDbUnavailable as exc:
             # The probe itself raised; only count it as breach when the
             # message text matches a real integrity marker — driver-level
             # transient failures should not fire BREACH.
             kind = _classify_exception(exc)
+            if kind == 'breach':
+                _persist_page_checksum_breach(store_path)
             (breach if kind == 'breach' else transient).append(
                 f'{project_id} (integrity probe raised: {exc})',
+            )
+        except Exception as exc:  # noqa: BLE001 — driver-class is unstable
+            kind = _classify_exception(exc)
+            if kind == 'breach':
+                _persist_page_checksum_breach(store_path)
+            (breach if kind == 'breach' else transient).append(
+                f'{project_id} (integrity probe raised {type(exc).__name__}: {exc})',
             )
         finally:
             try:

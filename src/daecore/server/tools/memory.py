@@ -66,7 +66,7 @@ def daecore_session_token_budget(
 
 
 @mcp.tool()
-@mcp_tool_guard('recall_session_continuation')
+@mcp_tool_guard('recall_session_continuation', breach_check=True)
 def recall_session_continuation(
     project_id: str,
     since: str | None = None,
@@ -89,7 +89,7 @@ def recall_session_continuation(
 
 
 @mcp.tool()
-@mcp_tool_guard('prepare_context')
+@mcp_tool_guard('prepare_context', breach_check=True)
 def prepare_context(
     file_path: str,
     max_results: int = 25,
@@ -209,7 +209,7 @@ def prepare_context(
 
 
 @mcp.tool()
-@mcp_tool_guard('recall_memory')
+@mcp_tool_guard('recall_memory', breach_check=True)
 def recall_memory(
     query: str,
     max_results: int = 20,
@@ -559,7 +559,7 @@ def remember(
 
 
 @mcp.tool()
-@mcp_tool_guard('prepare_brief')
+@mcp_tool_guard('prepare_brief', breach_check=True)
 def prepare_brief(query: str, max_per_source: int = 5, ctx: Context | None = None) -> str:
     """Opt-in cross-source search — runs `query` against every source in parallel.
 
@@ -677,7 +677,7 @@ def prepare_brief(query: str, max_per_source: int = 5, ctx: Context | None = Non
 
 
 @mcp.tool()
-@mcp_tool_guard('prepare_agent_context')
+@mcp_tool_guard('prepare_agent_context', breach_check=True)
 def prepare_agent_context(
     query: str,
     *,

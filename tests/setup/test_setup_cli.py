@@ -41,6 +41,12 @@ def scaffolded(tmp_path, monkeypatch):
     monkeypatch.setenv('HOME', str(fake_home))
     monkeypatch.setenv('USERPROFILE', str(fake_home))
     monkeypatch.chdir(tmp_path)
+    from daecore.setup import render as render_mod
+    monkeypatch.setattr(
+        render_mod,
+        '_console_script',
+        lambda name: f'C:/bin/{name}.exe',
+    )
     return tmp_path
 
 
@@ -56,6 +62,12 @@ def fresh_scaffolded(tmp_path, monkeypatch):
     monkeypatch.setenv('HOME', str(fake_home))
     monkeypatch.setenv('USERPROFILE', str(fake_home))
     monkeypatch.chdir(tmp_path)
+    from daecore.setup import render as render_mod
+    monkeypatch.setattr(
+        render_mod,
+        '_console_script',
+        lambda name: f'C:/bin/{name}.exe',
+    )
     return tmp_path
 
 
@@ -253,12 +265,14 @@ class CliTests:
 
         user_doc = json.loads(user_mcp.read_text(encoding='utf-8'))
         assert user_doc['mcpServers']['puppeteer']['command'] == 'node'
-        assert user_doc['mcpServers']['daecore']['args'] == ['-m', 'daecore.scripts.mcp_launcher']
+        assert user_doc['mcpServers']['daecore']['command'] == 'C:/bin/daecore-mcp.exe'
+        assert user_doc['mcpServers']['daecore']['args'] == []
         assert user_doc['mcpServers']['daecore']['_daecore_owned'] == 'cursor.mcp.daecore@1'
 
         project_doc = json.loads(project_mcp.read_text(encoding='utf-8'))
         assert project_doc['mcpServers']['brave-search']['command'] == 'cmd'
-        assert project_doc['mcpServers']['daecore']['args'] == ['-m', 'daecore.scripts.mcp_launcher']
+        assert project_doc['mcpServers']['daecore']['command'] == 'C:/bin/daecore-mcp.exe'
+        assert project_doc['mcpServers']['daecore']['args'] == []
         project_text = project_mcp.read_text(encoding='utf-8')
         assert 'daecore_mcp_launcher.py' not in project_text
         assert 'old-model' not in project_text
@@ -288,11 +302,8 @@ class CliTests:
         assert cursor_mcp.exists()
         cursor_mcp_doc = json.loads(cursor_mcp.read_text(encoding='utf-8'))
         command = cursor_mcp_doc['mcpServers']['daecore']['command']
-        if sys.platform == 'win32':
-            assert command.endswith('pythonw.exe')
-        else:
-            assert command.endswith('python')
-        assert cursor_mcp_doc['mcpServers']['daecore']['args'] == ['-m', 'daecore.scripts.mcp_launcher']
+        assert command == 'C:/bin/daecore-mcp.exe'
+        assert cursor_mcp_doc['mcpServers']['daecore']['args'] == []
         assert cursor_mcp_doc['mcpServers']['daecore']['_daecore_owned'] == 'cursor.mcp.daecore@1'
         # Project still owns AGENTS.md, copilot, and the risk-domains JSON.
         assert (scaffolded / 'AGENTS.md').exists()
@@ -307,11 +318,8 @@ class CliTests:
         assert mcp_path.exists()
         mcp_doc = _json.loads(mcp_path.read_text(encoding='utf-8'))
         mcp_command = mcp_doc['mcpServers']['daecore']['command']
-        if sys.platform == 'win32':
-            assert mcp_command.endswith('pythonw.exe')
-        else:
-            assert mcp_command.endswith('python')
-        assert mcp_doc['mcpServers']['daecore']['args'] == ['-m', 'daecore.scripts.mcp_launcher']
+        assert mcp_command == 'C:/bin/daecore-mcp.exe'
+        assert mcp_doc['mcpServers']['daecore']['args'] == []
         assert mcp_doc['mcpServers']['daecore']['env']['DAECORE_CONFIG'].endswith('daecore.toml')
         assert mcp_doc['mcpServers']['daecore']['env']['DAECORE_DAEMON_PORT'] == '7424'
         assert 'DAECORE_EMBED_MODEL' not in mcp_doc['mcpServers']['daecore']['env']

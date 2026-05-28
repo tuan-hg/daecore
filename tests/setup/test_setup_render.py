@@ -36,8 +36,14 @@ def _load_session_daemon_template() -> str:
     return template_path.read_text(encoding="utf-8")
 
 
-def test_claude_mcp_command_uses_python_module_not_source_script():
+def test_claude_mcp_command_uses_installed_console_script(monkeypatch, tmp_path):
     """Rendered Claude Code MCP config must not bake a source-checkout launcher path."""
+    mcp_script = (tmp_path / 'daecore-mcp.exe').as_posix()
+    monkeypatch.setattr(
+        render_mod,
+        '_console_script',
+        lambda name: mcp_script if name == 'daecore-mcp' else (tmp_path / f'{name}.exe').as_posix(),
+    )
     config_path = ROOT / "daecore.toml"
     params = build_render_params(
         daecore_version="0.0.0-test",
@@ -56,17 +62,10 @@ def test_claude_mcp_command_uses_python_module_not_source_script():
     args = value.get("args", [])
     env = value.get("env", {})
 
-    # command must be an absolute Python executable path, NOT the bare console-script name.
-    assert command != "daecore-mcp", (
-        "command must not be the bare console-script 'daecore-mcp'; "
-        "GUI-launched Claude on Windows does not inherit PATH"
-    )
-    # Normalise to OS-native separators for is_absolute() check
-    assert Path(command.replace("/", "\\") if sys.platform == "win32" else command).is_absolute(), (
-        f"command must be an absolute path (got {command!r})"
-    )
+    assert command == mcp_script
+    assert Path(command.replace("/", "\\") if sys.platform == "win32" else command).is_absolute()
 
-    assert args == ["-m", "daecore.scripts.mcp_launcher"]
+    assert args == []
     assert env["DAECORE_CONFIG"] == str(config_path).replace("\\", "/")
     assert env["DAECORE_DAEMON_PORT"] == "7424"
     assert env["DAECORE_SPAWN_TIMEOUT"] == "60", (
@@ -74,6 +73,7 @@ def test_claude_mcp_command_uses_python_module_not_source_script():
         "so users inherit the 60s default rather than hitting the 15s registry "
         "default that predates this fix"
     )
+    assert env["DAECORE_MCP_RATE_LIMIT_PER_MIN"] == "180"
     assert "DAECORE_EMBED_MODEL" not in env, (
         "MCP host env must not shadow daecore.toml's [embedder].model; "
         "env wins over toml and would rebuild shared indexes under the wrong model"
@@ -155,7 +155,7 @@ def test_build_render_params_prefers_pythonw_for_windows_mcp(monkeypatch, tmp_pa
     assert params.python_executable == str(pythonw)
 
 
-def test_session_daemon_template_renders_pythonw_on_windows(monkeypatch, tmp_path):
+def test_session_daemon_template_renders_installed_cli(monkeypatch, tmp_path):
     scripts = tmp_path / 'Scripts'
     scripts.mkdir()
     python = scripts / 'python.exe'
@@ -165,12 +165,19 @@ def test_session_daemon_template_renders_pythonw_on_windows(monkeypatch, tmp_pat
 
     monkeypatch.setattr(render_mod.sys, 'platform', 'win32')
     monkeypatch.setattr(render_mod.sys, 'executable', str(python))
+    monkeypatch.setattr(
+        render_mod,
+        '_console_script',
+        lambda name: 'C:/bin/daecore.exe' if name == 'daecore' else None,
+    )
 
     params = build_render_params(daecore_version='0.0.0-test')
     rendered = render(_load_session_daemon_template(), params)
 
-    assert f"const RENDERED_PYTHON = '{str(pythonw).replace(chr(92), '/')}';" in rendered
-    assert 'function pythonwSibling' in rendered
+    assert "const RENDERED_DAECORE = 'C:/bin/daecore.exe';" in rendered
+    assert 'function cliCandidates' in rendered
+    assert 'function pythonwSibling' not in rendered
+    assert "DAECORE_MCP_RATE_LIMIT_PER_MIN: process.env.DAECORE_MCP_RATE_LIMIT_PER_MIN || MCP_RATE_LIMIT_PER_MIN" in rendered
 
 
 def test_build_render_params_keeps_python_when_pythonw_missing(monkeypatch, tmp_path):

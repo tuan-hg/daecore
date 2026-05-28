@@ -94,7 +94,7 @@ def test_stamped_source_propagates_to_memory_store(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Scanner integration — Finding 1
+# Scanner integration
 # ---------------------------------------------------------------------------
 
 def test_remember_sets_scanner_flag_on_hit(tmp_path):

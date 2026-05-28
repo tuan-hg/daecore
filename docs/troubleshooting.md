@@ -221,23 +221,20 @@ which daecore-mcp
 ```
 
 If not, `pip install daecore` likely installed into a venv your host
-isn't using. Either activate the right venv before launching the host,
-or use a full path in `.mcp.json`:
+isn't using. Either run `daecore setup --upgrade` from the installed
+runtime or use a full path to the installed console script in
+`.mcp.json`:
 
 ```json
 {
   "mcpServers": {
     "daecore": {
-      "command": "/full/path/to/python",
-      "args": ["-m", "daecore.scripts.mcp_launcher"]
+      "command": "/full/path/to/daecore-mcp",
+      "args": []
     }
   }
 }
 ```
-
-On Windows, prefer the venv's `pythonw.exe` for GUI-launched hosts
-so the long-lived MCP stdio bridge does not open a visible console
-window.
 
 ### Tools still behave like the old install after reinstalling Daecore
 

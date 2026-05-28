@@ -220,10 +220,9 @@ Customisation detection compares an on-disk content hash against the
 hash recorded at install. If you edited a Daecore-owned section, the
 upgrade prompt surfaces the conflict so changes aren't clobbered.
 
-MCP host configs use `python -m daecore.scripts.mcp_launcher` rather
-than a checked-out `scripts/mcp_launcher.py` path. On Windows, setup
-renders `pythonw.exe` when available so the long-lived stdio MCP bridge
-does not open a visible console window. Upgrading the installed Daecore
+MCP host configs prefer the installed `daecore-mcp` console script from
+the active runtime, not a checked-out `scripts/mcp_launcher.py` path and
+not an arbitrary Python executable. Upgrading the installed Daecore
 package is therefore the boundary between development work in the OSS
 checkout and the runtime used by Codex, Claude Code, or Cursor. A source
 checkout should not affect those hosts until you install or upgrade that

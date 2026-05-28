@@ -235,3 +235,44 @@ def test_host_alignment_scopes_codex_toml_to_daecore_section(tmp_path):
     assert report.changed == 1
     assert "node_repl.exe" in text
     assert "command = 'daecore-mcp'" in text
+
+
+def test_default_host_config_paths_include_project_codex_shadow(tmp_path, monkeypatch):
+    from daecore.operations.host_align import default_host_config_paths
+
+    fake_home = tmp_path / "home"
+    monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
+
+    assert default_host_config_paths(tmp_path) == [
+        tmp_path / ".mcp.json",
+        tmp_path / ".codex" / "config.toml",
+        fake_home / ".codex" / "config.toml",
+    ]
+
+
+def test_host_alignment_default_command_uses_active_runtime_script(tmp_path, monkeypatch):
+    from daecore.operations import host_align
+    from daecore.operations.host_align import align_hosts
+
+    scripts = tmp_path / "Scripts"
+    scripts.mkdir()
+    python = scripts / "python.exe"
+    mcp = scripts / "daecore-mcp.exe"
+    python.write_text("", encoding="utf-8")
+    mcp.write_text("", encoding="utf-8")
+    monkeypatch.setattr(host_align.sys, "platform", "win32")
+    monkeypatch.setattr(host_align.sys, "executable", str(python))
+    monkeypatch.setattr(host_align.shutil, "which", lambda name: "C:/bin/daecore-mcp.exe")
+
+    mcp_json = tmp_path / ".mcp.json"
+    mcp_json.write_text(
+        json.dumps({"mcpServers": {"daecore": {"command": "old-python", "args": []}}}),
+        encoding="utf-8",
+    )
+
+    report = align_hosts([mcp_json], apply=True)
+    data = json.loads(mcp_json.read_text(encoding="utf-8"))
+
+    assert report.changed == 1
+    assert data["mcpServers"]["daecore"]["command"] == str(mcp).replace("\\", "/")
+    assert data["mcpServers"]["daecore"]["args"] == []

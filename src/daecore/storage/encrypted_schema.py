@@ -164,6 +164,15 @@ INDEX_DDL = [
     'CREATE INDEX IF NOT EXISTS idx_bindings_record_id ON memory_source_bindings(record_id)',
     'CREATE INDEX IF NOT EXISTS idx_bindings_source_path ON memory_source_bindings(source_path)',
     'CREATE INDEX IF NOT EXISTS idx_archon_per_project_timestamp ON archon_per_project(timestamp)',
+    # Partial UNIQUE expression index on the JSON-extracted decision_id
+    # enforces per-project audit idempotency at the storage layer —
+    # matches the archon_global.decision_id UNIQUE column. Partial form
+    # (WHERE decision_id IS NOT NULL) lets legacy rows without an
+    # `_archon_meta.decision_id` field still write; new rows that DO
+    # carry one cannot duplicate.
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_archon_per_project_decision_id '
+    "ON archon_per_project(json_extract(payload, '$._archon_meta.decision_id')) "
+    "WHERE json_extract(payload, '$._archon_meta.decision_id') IS NOT NULL",
 ]
 
 

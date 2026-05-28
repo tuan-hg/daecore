@@ -23,11 +23,11 @@ Optional shadow repair:
 <workspace>/.codex/config.toml    # only touched when it already contains a Daecore block
 ```
 
-Codex uses the installed auto-spawn launcher module
-(`python -m daecore.scripts.mcp_launcher`) so a single shared daemon
-serves every Codex subagent rather than each subagent spawning its own
-MCP server. On Windows, setup renders `pythonw.exe` when available so
-the long-lived stdio bridge does not open a visible console window.
+Codex uses the installed `daecore-mcp` console script from the active
+runtime so a single shared daemon serves every Codex subagent rather
+than each subagent spawning its own MCP server. A source checkout does
+not affect Codex until that checkout is installed or upgraded into the
+local Daecore runtime.
 
 ## Block shape (after `daecore setup`)
 
@@ -36,8 +36,8 @@ the long-lived stdio bridge does not open a visible console window.
 
 # _daecore_owned: codex.mcp_servers.daecore@1
 [mcp_servers.daecore]
-command = 'C:\Users\You\.venvs\daecore\Scripts\pythonw.exe'
-args = ['-m', 'daecore.scripts.mcp_launcher']
+command = 'C:\Users\You\.local\bin\daecore-mcp.exe'
+args = []
 startup_timeout_sec = 60
 tool_timeout_sec = 30
 
@@ -95,11 +95,11 @@ It does not rename or remove unrelated MCP servers.
 - **Daecore appears in `codex mcp list` but tools are absent in the
   current chat** — MCP tools are loaded when Codex starts. Re-run
   `daecore setup --host codex --upgrade`, confirm `codex mcp list`
-  shows the Daecore module launcher, then restart Codex. On
+  shows the installed Daecore MCP launcher, then restart Codex. On
   Windows, current launchers tolerate `OpenProcess` access denial from
   sandboxed clients as long as the daemon pidfile's interpreter and
   config still match. After reinstalling Daecore, reconnect Codex so a
-  fresh launcher can compare the daemon runtime fingerprint and replace
+  a fresh launcher can compare the daemon runtime fingerprint and replace
   an older running daemon when needed.
 - **`daecore setup` refuses an editable runtime** — this is intentional
   for Codex, Claude Code, and Cursor MCP wiring. A global MCP config

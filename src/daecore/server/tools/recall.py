@@ -94,7 +94,7 @@ def _make_recall_tool(source, all_sources):
     tool_name = f'recall_{source.name}'
     routing_nudge = _routing_nudge(source.name, all_sources)
 
-    @mcp_tool_guard(tool_name)
+    @mcp_tool_guard(tool_name, breach_check=True)
     def _tool(query: str, threshold: float = 0.20, max_results: int = 20,
               ctx: Context | None = None) -> str:
         import daecore.server as _s

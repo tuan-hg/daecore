@@ -36,6 +36,13 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'doctor': VisibilityClass.OPERATOR,
     'migrate-to-encrypted': VisibilityClass.OPERATOR,
     'verify-events': VisibilityClass.OPERATOR,
+    'verify-chain': VisibilityClass.OPERATOR,
+    'verify-inclusion': VisibilityClass.OPERATOR,
+    'verify-checkpoint': VisibilityClass.OPERATOR,
+    'anchor': VisibilityClass.OPERATOR,
+    'archon': VisibilityClass.OPERATOR,
+    'breach': VisibilityClass.OPERATOR,
+    'feedback': VisibilityClass.OPERATOR,
     'serve': VisibilityClass.DEV_ONLY,
     'ui': VisibilityClass.OPERATOR,
     'bootstrap-golden-set': VisibilityClass.DEV_ONLY,
@@ -298,7 +305,11 @@ def main():
     )
     inspect_p.add_argument(
         'inspect_target',
-        help='Inspection target: "record" or a memory id shortcut',
+        help=(
+            'Inspection target: "record" (record <memory_id>), '
+            '"reconcilers" (show live reconciler state from the daemon '
+            'snapshot file), or a memory id shortcut'
+        ),
     )
     inspect_p.add_argument(
         'memory_id',
@@ -310,6 +321,11 @@ def main():
         choices=['markdown', 'json'],
         default='markdown',
         help='Output format (default: markdown)',
+    )
+    inspect_p.add_argument(
+        '--home',
+        default=None,
+        help='Daecore home directory (default: from config / ~/.daecore)',
     )
     forget_p = sub.add_parser(
         'forget',
@@ -536,6 +552,16 @@ def main():
         '--project-root',
         help='Project root for setup-layer remediations (defaults to CWD).',
     )
+    doctor_p.add_argument(
+        '--three-state',
+        action='store_true',
+        help=(
+            'Force the Archon three-state surface (BREACH SIGNAL / '
+            'INTERNAL Archon handling / ESCALATION upstream-patch / '
+            'ESCALATION operator-hardware) even when Archon is not '
+            'detected via meta.enc. Auto-enabled when meta.enc exists.'
+        ),
+    )
 
     migrate_enc_p = sub.add_parser(
         'migrate-to-encrypted',
@@ -598,6 +624,140 @@ def main():
         '--format',
         choices=['markdown', 'json'],
         default='markdown',
+        help='Output format (default: markdown)',
+    )
+
+    verify_chain_p = sub.add_parser(
+        'verify-chain',
+        help='Walk the Archon SHA chain; report breaks',
+    )
+    verify_chain_p.add_argument('--home', help='Daecore home directory (default: DAECORE_HOME or ~/.daecore)')
+    verify_chain_p.add_argument(
+        '--format', choices=['markdown', 'json'], default='markdown',
+        help='Output format (default: markdown)',
+    )
+
+    verify_inclusion_p = sub.add_parser(
+        'verify-inclusion',
+        help='Build + verify a Merkle inclusion proof for one decision_id',
+    )
+    verify_inclusion_p.add_argument('--decision-id', required=True, help='Decision id (AD-<uuid>)')
+    verify_inclusion_p.add_argument('--home', help='Daecore home directory')
+    verify_inclusion_p.add_argument(
+        '--segment',
+        help='Segment id whose anchored Merkle root the proof must match (default: archon_global.seg-001)',
+    )
+    verify_inclusion_p.add_argument(
+        '--against',
+        help='Path to an exported offline anchor JSON to cross-verify the proof root against',
+    )
+    verify_inclusion_p.add_argument(
+        '--format', choices=['markdown', 'json'], default='markdown',
+        help='Output format (default: markdown)',
+    )
+
+    verify_checkpoint_p = sub.add_parser(
+        'verify-checkpoint',
+        help='Verify persisted checkpoint signatures (and optionally an offline anchor)',
+    )
+    verify_checkpoint_p.add_argument('--home', help='Daecore home directory')
+    verify_checkpoint_p.add_argument(
+        '--against', help='Path to an exported offline anchor JSON to verify against',
+    )
+    verify_checkpoint_p.add_argument(
+        '--format', choices=['markdown', 'json'], default='markdown',
+        help='Output format (default: markdown)',
+    )
+
+    anchor_p = sub.add_parser(
+        'anchor',
+        help='Operator-controlled offline anchor management for the transparency log',
+    )
+    anchor_sub = anchor_p.add_subparsers(dest='anchor_cmd', required=True)
+    anchor_export_p = anchor_sub.add_parser(
+        'export',
+        help='Export the latest checkpoint to an offline anchor file',
+    )
+    anchor_export_p.add_argument(
+        '--to', choices=['file', 'usb', 'gpg'], default='file',
+        help='Export medium (default: file)',
+    )
+    anchor_export_p.add_argument('--output', required=True, help='Destination path for the anchor bundle')
+    anchor_export_p.add_argument('--home', help='Daecore home directory')
+    anchor_export_p.add_argument(
+        '--format', choices=['markdown', 'json'], default='markdown',
+        help='Output format (default: markdown)',
+    )
+
+    archon_p = sub.add_parser('archon', help='Browse the Archon decision log')
+    archon_sub = archon_p.add_subparsers(dest='archon_cmd', required=True)
+    archon_log_p = archon_sub.add_parser('log', help='Browse the cross-project Archon decision log')
+    archon_log_p.add_argument('--home', help='Daecore home directory')
+    archon_log_p.add_argument('--kind', help='Filter by decision kind')
+    archon_log_p.add_argument('--since', help='Filter to entries with timestamp >= since (ISO-8601)')
+    archon_log_p.add_argument('--limit', type=int, help='Cap rows returned')
+    archon_log_p.add_argument(
+        '--format', choices=['markdown', 'json'], default='markdown',
+        help='Output format (default: markdown)',
+    )
+
+    breach_p = sub.add_parser('breach', help='Inspect or acknowledge breach state')
+    breach_sub = breach_p.add_subparsers(dest='breach_cmd', required=True)
+    breach_status_p = breach_sub.add_parser('status', help='Show current breach state')
+    breach_status_p.add_argument('--home', help='Daecore home directory')
+    breach_status_p.add_argument(
+        '--format', choices=['markdown', 'json'], default='markdown',
+        help='Output format (default: markdown)',
+    )
+    breach_ack_p = breach_sub.add_parser(
+        'acknowledge',
+        help='Acknowledge an active breach (TTY + sentence + flag pair gated)',
+    )
+    breach_ack_p.add_argument('--home', help='Daecore home directory')
+    breach_ack_p.add_argument('--reason', required=True, help='Operator-supplied reason (non-empty)')
+    breach_ack_p.add_argument(
+        '--acknowledge-breach', dest='acknowledge_breach', action='store_true',
+        help='Mandatory flag confirming intent to acknowledge breach',
+    )
+    breach_ack_p.add_argument(
+        '--non-interactive', dest='non_interactive', action='store_true',
+        help='Skip TTY check; --confirm-sentence MUST match the locked sentence',
+    )
+    breach_ack_p.add_argument(
+        '--confirm-sentence', dest='confirm_sentence',
+        help='Confirmation sentence (required when --non-interactive is set)',
+    )
+    breach_ack_p.add_argument(
+        '--format', choices=['markdown', 'json'], default='markdown',
+        help='Output format (default: markdown)',
+    )
+
+    feedback_p = sub.add_parser('feedback', help='Submit or list Archon feedback')
+    feedback_sub = feedback_p.add_subparsers(dest='feedback_cmd', required=True)
+    feedback_submit_p = feedback_sub.add_parser('submit', help='Submit feedback through the intake')
+    feedback_submit_p.add_argument('--home', help='Daecore home directory')
+    feedback_submit_p.add_argument('--kind', required=True, help='Feedback kind')
+    feedback_submit_p.add_argument('--source', required=True, help='Submitter id (operator or agent)')
+    feedback_submit_p.add_argument('--content', required=True, help='Feedback content (free text)')
+    feedback_submit_p.add_argument('--target-memory-id', dest='target_memory_id', help='Memory id the feedback targets')
+    feedback_submit_p.add_argument('--project-id', dest='project_id', help='Project scope (optional)')
+    feedback_submit_p.add_argument(
+        '--format', choices=['markdown', 'json'], default='markdown',
+        help='Output format (default: markdown)',
+    )
+    feedback_list_p = feedback_sub.add_parser('list', help='List recent feedback rows')
+    feedback_list_p.add_argument('--home', help='Daecore home directory')
+    feedback_list_p.add_argument('--limit', type=int, default=50, help='Cap rows returned (default 50)')
+    feedback_list_p.add_argument(
+        '--project-id', dest='project_id',
+        help='Also list feedback rows from the named project store',
+    )
+    feedback_list_p.add_argument(
+        '--all-projects', dest='all_projects', action='store_true',
+        help='Also list feedback from every discovered per-project store',
+    )
+    feedback_list_p.add_argument(
+        '--format', choices=['markdown', 'json'], default='markdown',
         help='Output format (default: markdown)',
     )
 
@@ -1138,6 +1298,30 @@ def main():
     )
     from daecore.cli.migration_v2_commands import cmd_migrate as _cmd_migrate
 
+    def _cmd_anchor(args) -> int:
+        if args.anchor_cmd == 'export':
+            return _cli.cmd_anchor_export(args)
+        raise SystemExit(f'unknown anchor subcommand: {args.anchor_cmd}')
+
+    def _cmd_archon(args) -> int:
+        if args.archon_cmd == 'log':
+            return _cli.cmd_archon_log(args)
+        raise SystemExit(f'unknown archon subcommand: {args.archon_cmd}')
+
+    def _cmd_breach(args) -> int:
+        if args.breach_cmd == 'status':
+            return _cli.cmd_breach_status(args)
+        if args.breach_cmd == 'acknowledge':
+            return _cli.cmd_breach_acknowledge(args)
+        raise SystemExit(f'unknown breach subcommand: {args.breach_cmd}')
+
+    def _cmd_feedback(args) -> int:
+        if args.feedback_cmd == 'submit':
+            return _cli.cmd_feedback_submit(args)
+        if args.feedback_cmd == 'list':
+            return _cli.cmd_feedback_list(args)
+        raise SystemExit(f'unknown feedback subcommand: {args.feedback_cmd}')
+
     args = parser.parse_args()
     handler = {
         'init': _cli.cmd_init,
@@ -1165,6 +1349,13 @@ def main():
         'status': _cli.cmd_status,
         'doctor': _cli.cmd_doctor,
         'verify-events': _cli.cmd_verify_events,
+        'verify-chain': _cli.cmd_verify_chain,
+        'verify-inclusion': _cli.cmd_verify_inclusion,
+        'verify-checkpoint': _cli.cmd_verify_checkpoint,
+        'anchor': _cmd_anchor,
+        'archon': _cmd_archon,
+        'breach': _cmd_breach,
+        'feedback': _cmd_feedback,
         'serve': _cli.cmd_serve,
         'ui': _cli.cmd_ui,
         'bootstrap-golden-set': _cli.cmd_bootstrap_golden_set,

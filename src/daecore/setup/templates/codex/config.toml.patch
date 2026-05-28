@@ -8,8 +8,8 @@
 # _daecore_owned: codex.mcp_servers.daecore@1
 # Paths are TOML literal strings ('...') so Windows backslashes pass through
 # without `\U` / `\\` ambiguity. Do not switch to basic-strings ("...") here.
-# Setup prefers the shipped `daecore-mcp` console script when it is visible
-# on PATH. If PATH does not expose it, setup falls back to the absolute
+# Setup prefers the installed `daecore-mcp` console script from the active
+# runtime. If that script is unavailable, setup falls back to the absolute
 # Python module invocation.
 [mcp_servers.daecore]
 command = '{{codex_command}}'
@@ -21,6 +21,7 @@ tool_timeout_sec = 30
 [mcp_servers.daecore.env]
 DAECORE_CONFIG = '{{config_path}}'
 DAECORE_DAEMON_PORT = '{{daemon_port}}'
+DAECORE_MCP_RATE_LIMIT_PER_MIN = '180'
 
 # Daecore tools default to interactive approval. Adopters who trust the
 # Daecore tool surface can flip these to "auto" — recall_* tools are

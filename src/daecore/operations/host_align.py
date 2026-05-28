@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -61,7 +62,7 @@ class HostAlignReport:
 def align_hosts(
     config_paths: list[Path],
     *,
-    canonical_command: str = "daecore-mcp",
+    canonical_command: str | None = None,
     canonical_args: list[str] | None = None,
     apply: bool = False,
     restart_daemon_fn: Callable[[], bool] | None = None,
@@ -80,15 +81,16 @@ def align_hosts(
     Both behaviors are best-effort. Failures degrade silently.
     """
     results: list[HostConfigResult] = []
+    expected_command = canonical_command or _default_canonical_command()
     expected_args = list(canonical_args or [])
     for path in config_paths:
         if not path.exists():
             results.append(HostConfigResult(str(path), False, False, False, "missing"))
             continue
         if path.name == ".mcp.json":
-            results.append(_align_mcp_json(path, canonical_command, expected_args, apply=apply))
+            results.append(_align_mcp_json(path, expected_command, expected_args, apply=apply))
         elif path.name == "config.toml":
-            results.append(_align_codex_toml(path, canonical_command, expected_args, apply=apply))
+            results.append(_align_codex_toml(path, expected_command, expected_args, apply=apply))
         else:
             results.append(HostConfigResult(str(path), True, False, False, "unsupported host config"))
     report = HostAlignReport(results)
@@ -112,8 +114,20 @@ def default_host_config_paths(project_root: Path) -> list[Path]:
     home = Path.home()
     return [
         project_root / ".mcp.json",
+        project_root / ".codex" / "config.toml",
         home / ".codex" / "config.toml",
     ]
+
+
+def _default_canonical_command() -> str:
+    suffixes = [".exe", ".cmd", ".bat", ""] if sys.platform == "win32" else [""]
+    scripts_dir = Path(sys.executable).resolve().parent
+    for suffix in suffixes:
+        candidate = scripts_dir / f"daecore-mcp{suffix}"
+        if candidate.is_file():
+            return str(candidate).replace("\\", "/")
+    command = shutil.which("daecore-mcp") or "daecore-mcp"
+    return command.replace("\\", "/")
 
 
 _ALIGN_MARKER_FILENAME = "last-host-align.json"
@@ -193,7 +207,7 @@ def _probe_daemon_restart() -> bool:
     host = "127.0.0.1"
     if not _tcp_alive(host, port):
         return False
-    cmd = [sys.executable, "-m", "daecore.scripts.mcp_launcher"]
+    cmd = [_default_canonical_command()]
     kwargs: dict = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,

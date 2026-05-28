@@ -430,26 +430,61 @@ class SqlcipherBackend:
         kind: str,
         payload: dict[str, Any],
         timestamp: str | None = None,
+        decision_id: str | None = None,
+        severity: str | None = None,
+        correlation_id: str | None = None,
+        causality_parent_event_id: str | None = None,
+        trigger_event_ids: list[str] | None = None,
+        prev_hash: str | None = None,
+        row_hash: str | None = None,
     ) -> None:
         """Append an entry to the per-project archon log.
 
-        Reserved for future per-project audit supplements: events that
-        are scoped to one encrypted project store rather than the
-        cross-project audit log.
+        Per-project supplement to the cross-project ``meta.enc.archon_global``:
+        records that span one project (project-scoped layer events,
+        project-key rotation, project-local breach acknowledgment) land
+        here so a project's audit trail travels with the project store.
+
+        Chain-and-correlation fields (``decision_id``, ``severity``,
+        ``correlation_id``, ``causality_parent_event_id``,
+        ``trigger_event_ids``, ``prev_hash``, ``row_hash``) are stamped
+        inside the payload under the ``_archon_meta`` namespace so they
+        round-trip through :meth:`read_archon_per_project` without a
+        schema migration. The chain walker in ``archon/chain.py`` reads
+        them off the payload spread.
 
         Parameters
         ----------
         kind:
-            Event kind discriminator. Free-form for v1; a future
-            semantic-convention pass can tighten the vocabulary.
+            Event kind discriminator. SemConv vocabulary; current
+            valid names live in :mod:`daecore.observability.semconv`.
         payload:
-            JSON-serializable event payload.
+            JSON-serializable event payload. The caller's payload is
+            preserved verbatim; ``_archon_meta`` is added alongside.
         timestamp:
             ISO-8601 UTC. Defaults to current UTC.
         """
         conn = self._connection()
         ts = timestamp if timestamp is not None else format_time(utc_now())
-        payload_json = json.dumps(payload, sort_keys=True)
+        meta: dict[str, Any] = {}
+        if decision_id is not None:
+            meta['decision_id'] = decision_id
+        if severity is not None:
+            meta['severity'] = severity
+        if correlation_id is not None:
+            meta['correlation_id'] = correlation_id
+        if causality_parent_event_id is not None:
+            meta['causality_parent_event_id'] = causality_parent_event_id
+        if trigger_event_ids is not None:
+            meta['trigger_event_ids'] = list(trigger_event_ids)
+        if prev_hash is not None:
+            meta['prev_hash'] = prev_hash
+        if row_hash is not None:
+            meta['row_hash'] = row_hash
+        stored_payload = dict(payload)
+        if meta:
+            stored_payload['_archon_meta'] = meta
+        payload_json = json.dumps(stored_payload, sort_keys=True)
         try:
             conn.execute(
                 'INSERT INTO archon_per_project (timestamp, kind, payload)'

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 from daecore import envconf
 from daecore.cli.common import _load_config
@@ -482,6 +483,29 @@ def cmd_serve(args):
                     file=sys.stderr,
                 )
 
+            # Reconciler loop — dispatches every registered reconciler
+            # at the cadence resolved from env or default. The chain
+            # integrity reconciler routes through BreachWatcher so any
+            # detected break persists the recall-refuse sentinel; the
+            # recall path reads the sentinel on every request, so the
+            # writer side must run in production for the breach gate to
+            # carry meaning. Startup failure must not block serve.
+            try:
+                from daecore.paths import home as _resolve_daecore_home
+                _reconciler_home = (
+                    _resolve_doctor_home(_load_config(args))
+                    or _resolve_daecore_home()
+                )
+                _start_reconciler_loop(
+                    home=_reconciler_home,
+                    master_key=_master_key,
+                )
+            except Exception as exc:  # noqa: BLE001 — background tasks must not block serve
+                print(
+                    f"daecore daemon: reconciler loop startup skipped ({exc})",
+                    file=sys.stderr,
+                )
+
             # Pidfile is written inside a startup thread that polls until the port is
             # actually bound. This ensures the launcher never reads a pidfile pointing
             # at a daemon that hasn't finished booting — the ownership check in
@@ -492,6 +516,7 @@ def cmd_serve(args):
             # below is belt-and-suspenders for any future Path-typed fields, but
             # explicit conversion here keeps the pidfile schema stable.
             _config_path = envconf.get('DAECORE_CONFIG')
+            _runtime_python = _os.environ.get('__PYVENV_LAUNCHER__') or sys.executable
             pidfile_data = {
                 'pid': _os.getpid(),
                 'host': host,
@@ -500,9 +525,11 @@ def cmd_serve(args):
                 'idle_timeout_sec': idle_timeout,
                 'version': _daecore_version(),
                 'runtime_fingerprint': runtime_fingerprint(),
-                'python_executable': sys.executable,
+                'python_executable': _runtime_python,
                 'config': str(_config_path) if _config_path is not None else None,
             }
+            if _runtime_python != sys.executable:
+                pidfile_data['process_executable'] = sys.executable
 
             def _write_pidfile_after_bind():
                 import socket as _sock
@@ -761,6 +788,326 @@ def _daecore_version():
         return 'unknown'
 
 
+RECONCILER_LOOP_DEFAULT_CADENCE_SEC: float = 60.0
+"""How often the reconciler loop runs ``evaluate_all()``.
+
+Sixty seconds is the contract: every reconciler evaluates at least
+once per minute under steady state. Tests override via the
+``cadence_sec`` parameter; operators override via the
+``DAECORE_RECONCILER_CADENCE_SEC`` env var.
+"""
+
+RECONCILER_STATE_SNAPSHOT_FILENAME: str = 'reconciler_state.json'
+"""Per-iteration snapshot file written under ``<home>/.archon/``.
+
+``daecore inspect reconcilers`` reads this file to surface the live
+state of every registered reconciler without crossing a process
+boundary. The file is rewritten atomically each iteration.
+"""
+
+
+def _write_reconciler_snapshot(home, registry):
+    """Write the latest state of every registered reconciler to a JSON file.
+
+    Best-effort: write failures are logged once but do not interrupt the
+    loop. The file is the operator-facing read surface for ``daecore
+    inspect reconcilers``; staleness of the file (mtime gap) is itself
+    operator-observable.
+    """
+    from datetime import UTC, datetime
+    archon_dir = Path(home) / '.archon'
+    try:
+        archon_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return
+    snapshot = {
+        'snapshot_at': datetime.now(UTC).isoformat().replace('+00:00', 'Z'),
+        'reconcilers': {},
+    }
+    # The registry tracks evaluations in append-order; pick the latest
+    # per reconciler_id so the snapshot reflects current state, not
+    # history.
+    latest_by_id: dict[str, Any] = {}
+    for evaluation in registry.recent_evaluations():
+        latest_by_id[evaluation.reconciler_id] = evaluation
+    # Include all registered reconcilers so the snapshot lists known
+    # reconcilers with no evaluation yet as ``state: PENDING``.
+    for reconciler in registry.all():
+        rid = reconciler.reconciler_id
+        evaluation = latest_by_id.get(rid)
+        if evaluation is None:
+            snapshot['reconcilers'][rid] = {
+                'state': 'PENDING',
+                'catalog_categories': list(reconciler.catalog_categories),
+                'cadence': str(reconciler.cadence.value),
+                'evaluated_at': None,
+                'correlation_id': None,
+                'detail': 'no evaluation yet',
+                'drift_evidence': None,
+            }
+            continue
+        snapshot['reconcilers'][rid] = {
+            'state': evaluation.state.value,
+            'catalog_categories': list(evaluation.catalog_categories),
+            'cadence': str(reconciler.cadence.value),
+            'evaluated_at': evaluation.timestamp.isoformat().replace('+00:00', 'Z'),
+            'correlation_id': evaluation.correlation_id,
+            'detail': evaluation.detail,
+            'drift_evidence': evaluation.drift_evidence,
+        }
+    target = archon_dir / RECONCILER_STATE_SNAPSHOT_FILENAME
+    tmp = target.with_suffix('.tmp')
+    try:
+        tmp.write_text(json.dumps(snapshot, indent=2, sort_keys=True), encoding='utf-8')
+        tmp.replace(target)
+    except OSError:
+        pass
+
+
+def _start_reconciler_loop(
+    *,
+    home,
+    master_key,
+    cadence_sec: float | None = None,
+    stop_event=None,
+    snapshot_each_iteration: bool = True,
+):
+    """Spawn the periodic reconciler-evaluation thread.
+
+    Builds the default registry and dispatches ``evaluate_all()`` every
+    ``cadence_sec``. When ``master_key`` is supplied, attaches the
+    ``BreachWatcher`` + ``meta_store`` + every per-project backend to
+    :class:`ChainIntegrityReconciler` so chain breaks detected by the
+    loop persist the breach sentinel (the recall gate reads it).
+
+    Returns the registry on success, ``None`` if startup failed. The
+    returned registry is also stashed on the daemon-side server module
+    (``daecore.server._reconciler_registry``) so in-process inspection
+    works for tests; out-of-process operators read the snapshot file
+    written each iteration.
+
+    Failure modes:
+      - encryption opted out (master_key is None): registry runs but
+        chain integrity reconciler operates without storage attachments
+        (still surfaces process-level signals like crash-mid-evaluation).
+      - meta.enc / project store open fails: attach is best-effort; the
+        loop runs without storage, retries opportunistically on next
+        iteration.
+      - evaluate_all() raises: caught per-iteration; loop continues.
+    """
+    import threading as _threading
+    import time as _time
+
+    from daecore.archon.breach import BreachWatcher
+    from daecore.archon.bus import ArchonBus
+    from daecore.archon.reconcilers import (
+        ChainIntegrityReconciler,
+        build_default_registry,
+        subscribe_reconciler_audit,
+    )
+
+    home = Path(home)
+    cadence = float(cadence_sec) if cadence_sec is not None else _resolve_reconciler_cadence()
+
+    # Bus drives reconciler-state event flow + decision-audit
+    # subscription. Without the Bus the reconcilers run but no
+    # subscriber sees their evaluations and no decision audit is
+    # wired — the audit promises in the design canon become dead code.
+    bus = ArchonBus()
+
+    registry = build_default_registry(bus=bus)
+
+    # Attach storage + breach watcher to ChainIntegrityReconciler when
+    # encryption-at-rest is enabled. Without these attachments the
+    # reconciler runs but cannot detect chain breaks — the loop still
+    # exercises the framework, but its breach-detection contract is
+    # only fulfilled when storage is reachable.
+    chain_reconciler = None
+    for reconciler in registry.all():
+        if isinstance(reconciler, ChainIntegrityReconciler):
+            chain_reconciler = reconciler
+            break
+    meta_store_ref = None
+    decision_audit_subscribed = False
+
+    def _subscribe_decision_audit_once(meta_store) -> None:
+        nonlocal decision_audit_subscribed
+        if decision_audit_subscribed or meta_store is None:
+            return
+        try:
+            from daecore.archon.decisions import DecisionLog, subscribe_decision_audit
+            decision_log = DecisionLog(meta_store)
+            subscribe_decision_audit(bus, decision_log)
+            decision_audit_subscribed = True
+        except Exception:
+            # Bus stays attached even if audit-log construction fails;
+            # later storage-retry iterations can try again.
+            pass
+
+    if chain_reconciler is not None:
+        chain_reconciler.attach_breach_watcher(BreachWatcher(home))
+        if master_key is not None:
+            meta_store_ref = _attach_chain_storage(
+                chain_reconciler, home=home, master_key=master_key
+            )
+
+    # Wire the decision-audit subscriber when the meta-store is
+    # reachable. Subscribed before the drain thread starts so events
+    # published during startup land in the audit log.
+    recent_reconciler_evaluations: list = []
+    _subscribe_decision_audit_once(meta_store_ref)
+
+    # In-process reconciler-state sink. Bounded to recent N for
+    # `daecore status --live` and tests; durable audit of state
+    # transitions lives in the DecisionLog above when transitions
+    # publish DECISION events.
+    _MAX_RECENT_EVALUATIONS = 256
+
+    def _record_recent(evaluation):
+        recent_reconciler_evaluations.append(evaluation)
+        # Bound the buffer so a long-running daemon doesn't grow it
+        # without bound; oldest first.
+        while len(recent_reconciler_evaluations) > _MAX_RECENT_EVALUATIONS:
+            recent_reconciler_evaluations.pop(0)
+
+    subscribe_reconciler_audit(bus, _record_recent)
+
+    # Stash the registry + bus + recent-evaluations buffer where the
+    # in-process inspect helpers can read them. Cross-process operators
+    # get the snapshot file written by the loop.
+    try:
+        from daecore import server as _server
+        _server._reconciler_registry = registry
+        _server._archon_bus = bus
+        _server._recent_reconciler_evaluations = recent_reconciler_evaluations
+    except Exception:
+        pass
+
+    def _loop():
+        nonlocal meta_store_ref
+        while True:
+            if stop_event is not None and stop_event.is_set():
+                return
+            try:
+                if chain_reconciler is not None and master_key is not None:
+                    refreshed_meta = _attach_chain_storage(
+                        chain_reconciler, home=home, master_key=master_key,
+                    )
+                    if refreshed_meta is not None and meta_store_ref is None:
+                        meta_store_ref = refreshed_meta
+                    _subscribe_decision_audit_once(meta_store_ref)
+                registry.evaluate_all()
+            except Exception:
+                # Per-iteration exception never kills the loop.
+                # Individual reconciler crashes are already caught by
+                # ReconcilerRegistry.evaluate_one() and surfaced as
+                # REPAIR_STARTED state; this guard only catches
+                # registry-level corruption (e.g., concurrent dict
+                # mutation during iteration).
+                pass
+            if snapshot_each_iteration:
+                try:
+                    _write_reconciler_snapshot(home, registry)
+                except Exception:
+                    pass
+            for _ in range(max(1, int(cadence * 10))):
+                if stop_event is not None and stop_event.is_set():
+                    return
+                _time.sleep(0.1)
+
+    def _drain_loop():
+        """Drive Bus drain so subscribers receive published events.
+
+        Without a drain thread the routine deque grows to maxlen and
+        the uncapped critical lane grows unbounded — a slow memory
+        leak proportional to reconciler-cycle BREACH_SIGNAL emissions.
+        Drain cadence is shorter than the reconciler cadence so events
+        flow within ~1s of publish on a healthy daemon.
+        """
+        drain_interval = 1.0
+        while True:
+            if stop_event is not None and stop_event.is_set():
+                return
+            try:
+                bus.drain()
+            except Exception:
+                # Subscriber crashes are absorbed inside drain itself
+                # (per ArchonBus.drain contract); a thrown exception
+                # here would only come from Bus-internal corruption.
+                pass
+            _time.sleep(drain_interval)
+
+    t = _threading.Thread(target=_loop, name='daecore-reconcilers', daemon=True)
+    t.start()
+    drain_t = _threading.Thread(target=_drain_loop, name='daecore-bus-drain', daemon=True)
+    drain_t.start()
+    return registry
+
+
+def _resolve_reconciler_cadence() -> float:
+    """Read ``DAECORE_RECONCILER_CADENCE_SEC`` env override or default."""
+    import os as _os
+    raw = _os.environ.get('DAECORE_RECONCILER_CADENCE_SEC')
+    if not raw:
+        return RECONCILER_LOOP_DEFAULT_CADENCE_SEC
+    try:
+        return max(1.0, float(raw))
+    except (TypeError, ValueError):
+        return RECONCILER_LOOP_DEFAULT_CADENCE_SEC
+
+
+def _attach_chain_storage(chain_reconciler, *, home: Path, master_key: bytes):
+    """Best-effort attach meta_store + per-project backends.
+
+    Per-store failures are isolated: one corrupt project store does not
+    prevent the others from attaching, and a missing ``meta.enc`` simply
+    skips the global attachment. The reconciler is robust to None
+    attachments (treats them as "nothing to validate").
+
+    Returns the opened meta-store handle (or ``None`` when meta.enc is
+    not reachable). The daemon uses this handle to wire the
+    ``subscribe_decision_audit`` subscriber so DECISION events on the
+    Bus land in the audit log.
+    """
+    meta = None
+    try:
+        from daecore.storage.meta_store import open_meta_store
+        meta = getattr(chain_reconciler, '_meta', None)
+        if meta is None and (home / 'meta.enc').exists():
+            meta = open_meta_store(home, master_key)
+            chain_reconciler.attach_meta(meta)
+    except Exception:
+        # meta.enc unreachable — chain reconciler runs with no global
+        # attachment; next iteration retries.
+        return None
+    try:
+        from daecore.memory.sqlcipher_backend import SqlcipherBackend
+        projects_root = home / 'projects'
+        if not projects_root.is_dir():
+            return meta
+        for project_dir in sorted(projects_root.iterdir()):
+            if not project_dir.is_dir():
+                continue
+            store_enc = project_dir / 'store.enc'
+            if not store_enc.is_file():
+                continue
+            project_id = project_dir.name
+            try:
+                if project_id in getattr(chain_reconciler, '_projects', {}):
+                    continue
+                project_key = derive_project_key(master_key, project_id)
+                backend = SqlcipherBackend(project_dir, project_key)
+                chain_reconciler.attach_project_backend(project_id, backend)
+            except Exception:
+                # Per-project attach failure does not block other
+                # projects from attaching.
+                continue
+    except Exception:
+        # Projects-root traversal failure: skip per-project attaches.
+        return meta
+    return meta
+
+
 def _start_idle_watcher(idle_timeout_sec, pidfile):
     """Spawn the daemon idle-shutdown watcher thread.
 
@@ -854,6 +1201,50 @@ def cmd_doctor(args):
         print(json.dumps(doctor_report(checks, memory_stats), indent=2))
         return 1 if fails else 0
 
+    # Three-state rendering activates when --three-state OR when
+    # meta.enc exists (Archon is operational). Falls back to the flat
+    # output for legacy/pre-Archon homes so the operator-facing shape
+    # stays consistent with what install-time scripts expect.
+    three_state_requested = bool(getattr(args, 'three_state', False))
+    home_path = _resolve_doctor_home(config)
+    archon_active = home_path is not None and (home_path / 'meta.enc').exists()
+    if three_state_requested or archon_active:
+        from daecore.doctor.three_state import (
+            HANDOFF_TEMPLATES_FILENAME,
+            load_templates,
+            partition_findings,
+            render_three_state,
+        )
+        templates = None
+        if home_path is not None:
+            templates_path = home_path / HANDOFF_TEMPLATES_FILENAME
+            if templates_path.exists():
+                try:
+                    templates = load_templates(templates_path)
+                except Exception:
+                    templates = None
+        # Fall back to package-data templates when the operator hasn't
+        # placed a customized copy under ~/.daecore/.
+        if templates is None:
+            try:
+                from pathlib import Path as _PPath
+                pkg_templates = (
+                    _PPath(__file__).resolve().parent.parent
+                    / 'setup' / 'templates' / HANDOFF_TEMPLATES_FILENAME
+                )
+                if pkg_templates.exists():
+                    templates = load_templates(pkg_templates)
+            except Exception:
+                templates = None
+        view = partition_findings(checks)
+        print(render_three_state(view, templates=templates))
+        # Healthy-silent invariant: exit 0 when no problems.
+        if view.is_silent:
+            return 0
+        if view.breach_signals or view.upstream_patch_required or view.operator_hardware_action:
+            return 1
+        return 0
+
     print("daecore doctor")
     for finding in checks:
         print(f"  [{finding.status:4s}] {finding.name:14s} {finding.message}")
@@ -866,3 +1257,15 @@ def cmd_doctor(args):
     else:
         print("summary: all checks passed")
     return 0
+
+
+def _resolve_doctor_home(config) -> Path | None:
+    """Resolve the Daecore home directory from the loaded config."""
+    memory_root = getattr(config, 'memory_root', None)
+    if memory_root is not None:
+        return Path(memory_root).parent
+    try:
+        from daecore.paths import home as _home
+        return _home()
+    except Exception:
+        return None

@@ -338,6 +338,52 @@ class PageChecksumWeakKeystoreTests(_EncstoreSignalsBase):
             finding.payload.failure_mode,
             'page_checksum_probe_failed_transient',
         )
+        from daecore.archon.breach import BREACH_SENTINEL_FILENAME
+        self.assertFalse(
+            (self._home / BREACH_SENTINEL_FILENAME).exists(),
+            'transient page-checksum probe failures must not trip the breach gate',
+        )
+
+    def test_page_checksum_probe_exception_does_not_write_breach_sentinel(self) -> None:
+        """verify_page_integrity raising a lock-style error stays transient."""
+        from daecore.cli.daemon_commands import derive_project_key
+        from daecore.memory.schema import MemoryRecord
+        from daecore.memory.sqlcipher_backend import SqlcipherBackend
+
+        project_id = 'proj-transient-probe'
+        project_dir = self._home / 'projects' / project_id
+        project_dir.mkdir(parents=True, exist_ok=True)
+        project_key = derive_project_key(self._sentinel_master, project_id)
+        backend = SqlcipherBackend(project_dir, project_key)
+        try:
+            backend.write_records({
+                f'mem_probe_{i:04d}': MemoryRecord.from_dict(_make_record_dict(i))
+                for i in range(2)
+            })
+        finally:
+            backend.close()
+
+        from daecore.storage import encrypted as _encrypted_mod
+
+        def raise_locked(_conn):
+            raise _encrypted_mod.EncryptedDbUnavailable(
+                'cannot run page integrity probe: database is locked',
+            )
+
+        orig_verify = _encrypted_mod.verify_page_integrity
+        _encrypted_mod.verify_page_integrity = raise_locked
+        try:
+            from daecore.doctor.checks import _check_page_checksum_mismatch
+            finding = _check_page_checksum_mismatch()
+        finally:
+            _encrypted_mod.verify_page_integrity = orig_verify
+        self.assertEqual(finding.name, 'page-checksum-mismatch')
+        self.assertEqual(finding.status, 'WARN')
+        from daecore.archon.breach import BREACH_SENTINEL_FILENAME
+        self.assertFalse(
+            (self._home / BREACH_SENTINEL_FILENAME).exists(),
+            'transient page-checksum probe exceptions must not trip the breach gate',
+        )
 
 
 class SetupSchemaVersionECSTests(_EncstoreSignalsBase):

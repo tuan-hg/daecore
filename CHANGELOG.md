@@ -6,6 +6,229 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+### Archon hardening — integrity, recall-gate, and partition routing (2026-05-28)
+
+Independent review of the live Archon implementation surfaced seven
+composition / atomicity / fail-mode defects: a doctor partition routing
+mismatch that silently misrouted every breach signal, a Bus that was
+allocated but never drained in production, a non-atomic sentinel write,
+a recall-gate that failed open on unexpected exceptions, a daemon home
+resolution that bypassed `DAECORE_HOME`, an `acknowledge` flow that
+wedged on mid-sequence crash, and a fault-injection corpus that exercised
+unit primitives without ever composing them end-to-end. All patched.
+Final source-tree sweep: **2585 passed, 10 skipped, 5 warnings, 26
+subtests passed** (one Windows sub-ms perf-bound test isolated to
+small-sample scheduler jitter; passes in isolation; not a regression);
+`ruff check src tests` clean.
+
+#### Fixed
+
+- **[critical] Three-state doctor partition now routes production breach signals
+  to the BREACH SIGNAL bucket** (`src/daecore/doctor/three_state.py`). The
+  partition sets stored signal names in snake_case (`page_checksum_mismatch`,
+  `fs_virtualization_detected`) while production checks emit them in kebab-case
+  (`page-checksum-mismatch`, `fs-virtualization`). The result: every real
+  breach signal landed in the catch-all "upstream patch required" bucket with
+  the wrong operator-action prompt. The fix normalizes signal names to a
+  canonical kebab-case routing key via a new `_canonical_signal_name` helper
+  before partition lookup; the partition sets now store the production-emitted
+  kebab forms; the YAML template lookup tolerates both delimiter styles. New
+  contract test enumerates every `CHECK_REGISTRY` name and asserts each lands
+  in exactly one partition bucket — the mutation test that would have caught
+  the original divergence.
+- **[critical] Archon Bus is allocated, attached to the registry, and drained
+  by a daemon thread** (`src/daecore/cli/daemon_commands.py`). The reconciler
+  loop was built via `build_default_registry()` with no bus, so
+  reconciler-state events were never published in production;
+  `subscribe_decision_audit` and `subscribe_reconciler_audit` had zero call
+  sites under `src/`. The new wiring allocates an `ArchonBus`, passes it to
+  `build_default_registry(bus=bus)`, subscribes the decision audit when the
+  meta-store is reachable, attaches an in-process reconciler-state sink for
+  live status, and spawns a `daecore-bus-drain` thread that calls
+  `bus.drain()` every 1s. Subscribers now receive events; the uncapped
+  critical lane no longer accumulates BREACH_SIGNAL / LAYER_CRASH events
+  unboundedly.
+- **[high] Breach sentinel write is atomic via temp + os.replace**
+  (`src/daecore/archon/breach.py`). The previous `write_text` direct-write had
+  a Windows concurrent-read window during which a half-written sentinel was
+  treated as `kind=SCHEMA_VALIDATION` (per the unreadable-sentinel fallback
+  in `current_state`), masking the real breach kind for the operator. The
+  writer now goes through `tmp.write_text` + `os.replace(tmp, sentinel)`. The
+  clear path tolerates Windows `PermissionError` on `unlink` (another reader
+  holding the file open) by leaving the sentinel in place — the next
+  `acknowledge` retry is idempotent (see below) and clears it.
+- **[high] Recall-breach gate fails CLOSED on every exception path**
+  (`src/daecore/server/tool_runtime.py`). Previously `ImportError` and
+  `FileNotFoundError` returned silently (fail-open) and unknown exceptions
+  bubbled as raw Python exceptions instead of structured `McpError`s. A
+  corrupt venv or partial install would silently bypass the gate. The gate
+  now raises `McpError` with `breach_gate_undecidable=True` on every
+  exception path other than `BreachRefusedError`; the agent always sees a
+  structured fail-closed signal when the gate cannot be evaluated.
+- **[high] Reconciler-loop home resolution respects `DAECORE_HOME`**
+  (`src/daecore/cli/daemon_commands.py`). The fallback at `cmd_serve` was a
+  literal `Path.home() / '.daecore'` that bypassed the canonical
+  `daecore.paths.home()` helper — meaning a test with `DAECORE_HOME=tmpdir`
+  and a broken config could still write reconciler-state and the breach
+  sentinel into the operator's real home. Fixed to fall back through
+  `paths.home()` so the env-var override discipline holds for every code path
+  in the daemon.
+- **[medium] Breach `acknowledge` is idempotent across mid-sequence crash**
+  (`src/daecore/archon/breach.py`). Previously `acknowledge()` wrote a fresh
+  `uuid4()` decision_id and anchor_id per call; if `append_chain_anchor`
+  raised after `decision_log.record` succeeded (e.g., disk full mid-step),
+  re-running `acknowledge` would create a duplicate breach_acknowledge row
+  and leave the chain in a wedged state. The fix derives `decision_id` and
+  `anchor_id` deterministically (uuid5 over a namespace + the breach state +
+  reason), passes `allow_idempotent=True` on the decision write, and swallows
+  the sqlite `IntegrityError` on duplicate anchor_id — so re-running with the
+  same reason converges to the cleared state.
+- **[medium] Fault-injection corpus has an end-to-end recall-gate trace**
+  (`src/daecore/eval/archon_corpus.py`, `tests/eval/corpus/archon_fault_injection/traces.jsonl`).
+  The previous corpus exercised primitives in isolation — no trace walked the
+  daemon-side composition that matters operationally (writer → sentinel →
+  `mcp_tool_guard(breach_check=True)` → `McpError`). A new `recall_gate_e2e`
+  category + trace asserts the composed path holds; the corpus replay rate
+  remains 100% with the new trace included.
+
+#### Changed
+
+- **`_attach_chain_storage` now returns the opened meta-store** so the daemon
+  can wire `subscribe_decision_audit(bus, DecisionLog(meta))` after the
+  per-project attachments complete. Callers that previously ignored the
+  return value are unaffected.
+- **`partition_findings` looks up via canonical kebab-case routing keys** —
+  `finding.name` is preserved unchanged in the rendered output; only the
+  partition lookup key normalizes. Tests fabricating snake_case names continue
+  to work; production kebab-case names now route correctly.
+
+#### Tests
+
+- 6 new tests across 3 files: `tests/doctor/test_three_state.py` (+2 —
+  partition contract for production names + every-registered-name-classified),
+  `tests/server/test_breach_gate.py` (+1 — fail-closed on unexpected
+  exception), `tests/cli/test_daemon_reconciler_loop.py` (+3 — bus attached to
+  registry, drain delivers events, audit sink fires).
+- New trace + replayer for the `recall_gate_e2e` corpus category.
+
+### Archon hardening — verify-inclusion trust rule, feedback list, packaged source comments (2026-05-27)
+
+A follow-up review surfaced four residual issues: a tautological trust-rule
+bug in `verify-inclusion`, a usability gap in `feedback list` (project-scoped
+rows invisible), packaged-source-comment references to design docs that do
+not ship with this package, and a misleading wheel-support claim in the
+test-only fault-injection corpus loader. All patched. Final sweep:
+**2554 passed, 10 skipped** in 148.38s (one intermittent perf-bound test
+isolated to small-sample p95 noise on Windows sub-ms timings; passes
+cleanly in isolation; not a regression from these changes).
+`ruff check src tests` clean.
+
+#### Fixed
+
+- **[high] `verify-inclusion` trust rule now requires an INDEPENDENT anchor match** (`src/daecore/cli/verify_commands.py`). The previous trust formula returned `ok=True` for proof self-consistency alone (tautological — the verifier built the tree from the rows it then verified against) AND had an `and`/`or` precedence bug that flipped to `ok=False` when only `--against` was provided. New rule: `ok=True` requires `proof_self_consistent AND (anchored_match OR against_match)`. Both-anchors-absent → `ok=False` with reason `no_anchor_available`. Either-anchor-mismatch → `ok=False` with reason `anchor_mismatch`. New `ok_reason` field surfaces the verdict reason structurally.
+- **[high] `feedback list` enumerates per-project audit rows** (`src/daecore/cli/archon_commands.py` + `src/daecore/cli/parser.py`). The command previously read only `archon_global`; project-scoped feedback wrote to per-project stores and was invisible. Added `--project-id <id>` and `--all-projects` flags; default still global-only (preserves existing CLI behavior). Output shape changed to `{global: [...], projects: {<pid>: [...]}}`. CLI no longer short-circuits when `meta.enc` is absent if per-project stores exist.
+- **[medium] Source-comment references to non-shipped design docs removed** (`transparency.py`, `reconcilers/_base.py`, `reconcilers/__init__.py`, `three_state.py`, `doctor/checks.py`, `encrypted_meta_schema.py`, `meta_store.py`, `sqlcipher_backend.py`, `cli/verify_commands.py`). Comments referenced design documents that are not part of the published package — dead pointers for readers of the installed source tree. References replaced with inline behavior descriptions. Source-tree grep confirms zero remaining references.
+- **[medium] `archon_corpus` loader is now honest about test-only scope** (`src/daecore/eval/archon_corpus.py`). The previous docstring claimed installed-wheel support but `pyproject.toml` excludes `tests/**` from distributions, so the default load path doesn't resolve post-install. Docstring rewritten to state TEST-ONLY scope. Loader now raises `FileNotFoundError` with a clear hint when the corpus is missing.
+
+#### Tests
+
+- 4 new tests across 2 files: `tests/cli/test_verify_commands.py` (+2 — no-anchor warning state, against-anchor-alone path), `tests/cli/test_archon_commands.py` (+3 — default global-only, `--project-id`, `--all-projects`).
+
+### Archon hardening — recall gate, three-state surface, per-project audit (2026-05-27)
+
+A second review surfaced eight composition / integration bugs (one of them
+concealing a chain-hash mismatch). All patched. The breach gate now fires
+on the recall hot path; `cmd_doctor` renders the three-state surface when
+Archon is operational; per-project audit + transparency-log + forget-restart
++ feedback-audit composition gaps are closed.
+
+#### Fixed
+
+- **[critical] Breach gate enforced on the recall hot path** (`src/daecore/server/tool_runtime.py`). `BreachWatcher.assert_recall_allowed()` existed but was never called from `recall_*`, `recall_memory`, `prepare_agent_context`, or any other MCP recall tool. An active `~/.daecore/.breach_active` sentinel did NOT actually stop recall. `mcp_tool_guard` gained a `breach_check=True` flag; the six recall-class tools (recall_<source> family, recall_memory, recall_session_continuation, prepare_context, prepare_brief, prepare_agent_context) opt in. The gate now raises a structured `McpError` BEFORE any cache/search work. Non-recall tools (admin, session-token-budget, remember, flag_conflict) bypass the gate to keep operator surfaces usable during a breach.
+- **[critical] `cmd_doctor` now renders the three-state Archon surface** (`src/daecore/cli/daemon_commands.py`). The pre-fix command always used the flat `run_all_checks + doctor_report` path even when Archon was operational. Three-state rendering now auto-enables when `meta.enc` is present; operator can also force it via `--three-state`. Operator-editable handoff templates loaded from `~/.daecore/handoff_templates.yaml` with a package-data fallback. Legacy/pre-Archon homes still see the flat output.
+- **[high] Per-project DecisionLog idempotency enforced at storage layer** (`src/daecore/storage/encrypted_schema.py`). The per-project table previously had no UNIQUE constraint on `decision_id` (which lives inside the `_archon_meta` JSON payload), so duplicates wrote silently — diverging from the archon_global UNIQUE-column behavior. Added a partial UNIQUE expression index `idx_archon_per_project_decision_id` on `json_extract(payload, '$._archon_meta.decision_id')` with a `WHERE … IS NOT NULL` clause that preserves legacy rows.
+- **[high] Forget audit routes to archon_global; project-scoped forgets survive restart** (`src/daecore/archon/forget.py`). `_record()` previously wrote with `project_id=req.project_id`, which routed project-scoped forgets to per-project storage where `rebuild_from_audit_log` (reads only `_global`) couldn't see them. Forget decisions now ALWAYS land in archon_global; `req.project_id` rides in the `target` dict for traceability. `rebuild_from_audit_log` reconstructs `req.project_id` from there on restart. New test covers project-scoped forget survival.
+- **[high] Feedback CLI wires per-project factory; audit-write failures surface** (`src/daecore/cli/archon_commands.py` + `src/daecore/archon/feedback.py`). `cmd_feedback_submit` previously constructed `DecisionLog(meta)` with no project-backend factory; submitting feedback with a `project_id` raised internally but was swallowed by FeedbackIntake's broad except — the operator saw success while the audit row was lost. Two-part fix: (a) FeedbackIntake re-raises after the structured log line so failures propagate; (b) cmd_feedback_submit constructs a real per-project factory mirroring the one in `cmd_verify_chain`.
+- **[high] Breach acknowledge refuses when `meta.enc` is absent** (`src/daecore/cli/archon_commands.py`). The CLI previously passed `None` for both `meta_store` and `decision_log` when `meta.enc` didn't exist, silently bypassing the durable-audit requirement. The CLI now refuses with a clear error so a tamper incident cannot be unlocked without a durable record.
+- **[high] verify-inclusion compares against the anchored Merkle root + segment_id stable across checkpoints** (`src/daecore/cli/verify_commands.py` + `src/daecore/archon/transparency.py`). Two distinct bugs in the same surface:
+  - The verifier built its own Merkle tree from live rows and verified the proof against its own generated root — uniform leaf tampering would pass. Now reads the anchored root from `meta.enc.merkle_roots` (configurable via `--segment`) and reports `anchored_match`; optional `--against <anchor.json>` cross-verifies against an offline anchor.
+  - `merkle_roots.segment_id` has UNIQUE constraint and `write_checkpoint_over_streams` reused the same segment_id each checkpoint — second checkpoint hit UNIQUE constraint failure. New `_upsert_merkle_root` helper UPDATEs the existing row in place, preserving segment_id stability between anchor resets.
+- **[medium] CHANGELOG no longer references design docs that ship outside this package**. Earlier entries pointed at design specs by relative path; those docs are not part of the published `daecore` distribution and the references dangled for readers of the installed source tree. The pointers have been replaced with inline behavior descriptions.
+
+#### Changed
+
+- **`mcp_tool_guard` signature gained `breach_check: bool = False`** (`src/daecore/server/tool_runtime.py`). Default-false preserves backward compatibility for admin/non-recall tools.
+
+#### Tests
+
+- 12 new tests across 6 test files: `tests/server/test_breach_gate.py` (+3), `tests/cli/test_doctor_three_state.py` (+3), `tests/memory/test_sqlcipher_backend.py` (+2 per-project decision_id), `tests/archon/test_forget.py` (+1 project-scoped restart), `tests/archon/test_feedback.py` (+1 audit-write surface), `tests/cli/test_archon_commands.py` (+1 meta.enc-absent refusal), `tests/cli/test_verify_commands.py` (+3 anchored-root / uniform-tamper / segment-id stability).
+
+### Archon hardening — chain auto-stamping, breach persistence, restart-replay (2026-05-27)
+
+An independent review of the initial Archon ship surfaced six
+tamper-evidence / fail-closed / durability blockers. All patched. Final
+source-tree sweep: **2537 passed, 10 skipped, 5 warnings in 139.17s**;
+`ruff check src tests` clean.
+
+#### Fixed
+
+- **[critical] DecisionLog now auto-chains every audit row** (`src/daecore/archon/decisions.py`). The previous implementation forwarded `decision.prev_hash` and `decision.row_hash` from the dataclass defaults (both `None`); storage wrote empty strings; `validate_chain` treated all-empty streams as pre-chain. Every Archon decision written through the public API was effectively non-tamper-evident. `DecisionLog.record()` now computes `prev_hash` from the latest row in the target stream and `row_hash` from `compute_row_hash(prev_hash, payload)` BEFORE the append; callers cannot opt out. New tamper-detection test (`test_tamper_through_public_api_detected_by_validate_chain`) records via the public API, mutates a payload via SQL, and asserts `validate_chain` raises `ChainBreakError`.
+- **[critical] ChainIntegrityReconciler now persists breach state** (`src/daecore/archon/reconcilers/chain_integrity.py`). The reconciler caught `ChainBreakError` and returned `BREACH_SIGNAL` evaluations but never wrote the `BreachWatcher` sentinel; `assert_recall_allowed()` reads the sentinel, so the recall gate stayed open while the reconciler claimed a breach. The reconciler now routes through `BreachWatcher.check_global_chain` / `check_project_chain` whenever a watcher is attached; both methods persist the sentinel via `_persist_state`. Test (`test_chain_break_persists_breach_and_refuses_recall`) confirms the post-evaluation `assert_recall_allowed()` raises `BreachRefusedError` and the sentinel survives a fresh `BreachWatcher` instantiation (simulated restart).
+- **[high] Breach acknowledge now writes a durable audit trail** (`src/daecore/archon/breach.py` + `src/daecore/cli/archon_commands.py`). `BreachWatcher.acknowledge()` accepts optional `meta_store=` + `decision_log=` kwargs; when supplied it writes a `breach_acknowledge` decision row (carrying the operator's reason) plus a `chain_anchor_reset` record BEFORE clearing the sentinel. The CLI verb passes both; the durable records are now part of the immutable Archon chain (and the breach_acknowledge decision composes with Fix 1, so its chain hash validates). Two new tests pin the contract.
+- **[high] verify-checkpoint --against now performs deep verification** (`src/daecore/cli/verify_commands.py` + `src/daecore/archon/transparency.py`). The previous implementation only checked that the anchor's `checkpoint_id` matched a live row, then verified the anchor against the live signing seed — a forged anchor under a different master key could pass. Verify now (a) uses the anchor's exported `public_key_hex` (added `verify_checkpoint_signature_with_public_key`), (b) compares canonical-checkpoint-body digests between anchor and live via `canonical_checkpoint_digest`, (c) verifies every segment hash declared in the anchor exists with the same value in the live row. Two new tests cover segment-hash tampering under a stable id and a forged anchor signed under a different master.
+- **[high] verify-chain now walks per-project audit streams** (`src/daecore/cli/verify_commands.py`). The command previously only opened `meta.enc` and validated `archon_global`; tampering inside any project's `store.enc.archon_per_project` was invisible to the operator-facing verification command. The verb now enumerates `<home>/projects/<id>/store.enc`, derives each project key, and validates the project chain. Output shape changed from per-stream-top-level to a `streams[]` array with `streams_checked` total. New test seeds a global stream + two project chains, tampers proj-a, and asserts the verb reports proj-a failed while proj-b passed.
+- **[high] ForgetScheduler now rebuilds state from the audit log on restart** (`src/daecore/archon/forget.py`). `ForgetScheduler.__init__` started with an empty in-memory `_requests` dict; the audit log retained every `forget_scheduled` / `forget_cancelled` / `forget_executed` decision, but `tick` / `cancel` / `list_pending` only operated on `_requests`. After daemon restart, pending forgets were neither executable nor cancellable. New `ForgetScheduler.rebuild_from_audit_log()` replays the chronologically-ordered decision log to reconstruct request shapes + status transitions; idempotent across multiple calls. Four new tests cover pending / cancelled / executed survival across simulated restart + replay idempotence.
+
+#### Changed
+
+- **`read_project_chain` strips both `_archon_meta` and `kind`** from the read-side payload before reconstructing the canonical chain row (`src/daecore/archon/chain.py`). The per-project storage spread adds a `kind` column to the row dict that the original `decision.to_payload()` never contained; without stripping it, recomputed hashes diverge from stored ones. Documented in `_PROJECT_ROW_NON_PAYLOAD_KEYS` so future schema changes stay aligned.
+
+#### Tests
+
+- 13 new tests across 5 test files: `tests/archon/test_decisions.py` (+3 chain-hashing through public API), `tests/archon/test_reconcilers.py` (+1 chain-break-persists-breach), `tests/archon/test_breach.py` (+2 durable-anchor + chain validation post-ack), `tests/cli/test_verify_commands.py` (+3 segment tampering / forged-anchor / per-project enumeration), `tests/archon/test_forget.py` (+4 restart-replay coverage).
+
+### Archon Layer — Central Nervous System (2026-05-27)
+
+Initial Archon Layer implementation. Ships the integrated bundle: Archon
+Bus, decision-log audit chain, layer crash repair, breach detection,
+reconciler pattern with 9 reconcilers, feedback intake, forget
+orchestration, autogenous performance tuning with six F-perf-*
+remediations, three-state doctor, transparency-log Merkle proofs, and a
+50-trace fault-injection corpus. Final source-tree sweep:
+**2524 passed, 10 skipped, 5 warnings in 154.63s**; `ruff check src tests`
+clean; `archon_repair_success_rate` corpus gate at 100% (≥ 95% required).
+
+#### Added
+
+- **Archon Bus** (`src/daecore/archon/bus.py`) — In-process event substrate. `LayerEvent` schema with `LayerId` + `EventType` + `Severity` enums; fire-and-forget `publish`; bounded routine deque with overflow counter + uncapped critical lane that NEVER drops `BREACH_SIGNAL` / `LAYER_CRASH` / severity=CRITICAL. Subscribe filters by layer / event_type / severity / reconciler_id; `snapshot()` for `daecore status --live`.
+- **Decision audit log** (`src/daecore/archon/decisions.py`) — `ArchonDecision` dataclass + `DecisionLog` writer routing per-project events to `store.enc.archon_per_project` and cross-project events to new `meta.enc.archon_global`. Idempotent replay via UNIQUE `decision_id`; `subscribe_decision_audit(bus, log)` wires Bus DECISION events into the audit chain.
+- **Daemon-global meta-store** (`src/daecore/storage/meta_store.py` + `encrypted_meta_schema.py`) — New SQLCipher meta-store at `~/.daecore/meta.enc`, master-key wrapped via HKDF (salt `meta-store`, info `daecore-archon-meta-key-v1`). Four tables: `archon_global`, `chain_anchors` (segment reset records that legitimize post-acknowledge chain anchors), `checkpoints` (signed transparency-log roots), `merkle_roots` (per-segment Merkle anchors).
+- **SHA hash chain** (`src/daecore/archon/chain.py`) — Per-stream chain protocol: `compute_row_hash(prev_hash, payload)` sha256 over canonical JSON; `validate_chain(rows)` raises `ChainBreakError` on divergence; `chain_anchor_walk(rows, anchors)` partitions into legitimate post-reset segments. Per-stream chains for global + each project.
+- **Breach detection + acknowledgement** (`src/daecore/archon/breach.py`) — `BreachWatcher` with four detectors (chain validation, mtime drift, page-checksum mismatch, schema validation); plaintext `~/.daecore/.breach_active` sentinel survives encrypted-store unreadability; `assert_recall_allowed()` refuses recall when active; `acknowledge(reason="...")` clears state. CLI gate (`daecore breach acknowledge`) requires TTY + confirmation sentence + `--acknowledge-breach --reason "..."` flag pair.
+- **Transparency log** (`src/daecore/archon/transparency.py`) — Per-segment Merkle trees (RFC 6962-style odd-leaf duplication) with O(log N) inclusion proofs; ed25519 checkpoint signing using a derived signing seed (HKDF salt `checkpoint-signing-key`, info `daecore-checkpoint-ed25519-v1`); offline-anchor export to file / USB / GPG via `daecore anchor export`.
+- **Layer crash repair** (`src/daecore/archon/repair.py`) — `RepairOrchestrator` with per-layer silence thresholds, exponential backoff (initial 1s → max 1h), no-retry-limit discipline, archon-blocked classification at 24h threshold. Heartbeat-staleness probe (`is_daemon_stale`, `revival_gap_seconds`) for launcher-spawn revival.
+- **Reconciler framework + 9 reconcilers** (`src/daecore/archon/reconcilers/`):
+  - Fully populated: `DoctorSignalReconciler` (meta-reconciler), `ChainIntegrityReconciler`.
+  - Wrapper retrofits over pre-existing mechanisms: `EncryptionReconciler` (over encrypted-canonical-storage doctor signals), `EventSchemaReconciler` (over the SemConv event vocabulary).
+  - Formalized from an earlier stub: `BiTemporalSkewReconciler` (returns REPAIR_BLOCKED_EXTERNAL; remediation deferred to multi-machine sync).
+  - Stubs awaiting their owning subsystem: `PWIReconciler`, `AnchorFreshnessReconciler`, `FeedbackConsumptionReconciler`, `ProceduralFireReconciler`.
+  - `ReconcilerRegistry` cadence dispatch; six-state contract; reconciler-evaluation events publish to Bus; only `BREACH_SIGNAL` + `REPAIR_BLOCKED_EXTERNAL` surface in doctor.
+- **Feedback intake** (`src/daecore/archon/feedback.py`) — `FeedbackIntake.submit(...)` with class-based routing (`contradiction` → contradiction_detector, `high_confidence`/`low_confidence`/`guessing` → meta_learner, `refutation` → refutation_manager, etc.). Per-source rate limit (default 10 / 5-minute window); audit-log integration.
+- **Forget orchestration** (`src/daecore/archon/forget.py`) — `ForgetScheduler` layering orchestration over the underlying forget primitive: 24h delay scheduler (`tick(now)`); 30d recovery window with aging-snapshot detection; keychain re-auth gate for `--all` scope; `enqueue_autonomous(...)` for Archon-triggered forgets (cross-project leak detection).
+- **Autogenous Performance Tuning** (`src/daecore/archon/tuning.py`) — `APTAnalyzer` with six initial F-perf-* remediations: `latency_p95_drift` / `recall_at_k_drift` / `storage_growth_drift` / `tier_transition_thrash` / `rfdp_signal_drop` / `cfgt_potential_deficit`. Per-axis bounded-adjustment caps (fence: 30%, hysteresis: 100%, threshold: 50%); 14 hard invariants enforced; cross-category cascading capped at ≤2 per cycle; `CfgtPotentialAccount` per-project balance accounting (amortized CFGT).
+- **Three-state doctor surface** (`src/daecore/doctor/three_state.py`) — `partition_findings → ThreeStateView` partitions into BREACH SIGNAL / INTERNAL Archon handling / ESCALATION upstream-patch / ESCALATION operator-hardware; `render_three_state` honors healthy-silent invariant; operator-editable handoff-prompt templates at `setup/templates/handoff_templates.yaml`.
+- **Verify CLI verbs** (`src/daecore/cli/verify_commands.py`) — `daecore verify-chain`, `daecore verify-inclusion --decision-id <id>`, `daecore verify-checkpoint [--against <anchor>]`, `daecore anchor export --to file|usb|gpg --output <path>`.
+- **Archon CLI verbs** (`src/daecore/cli/archon_commands.py`) — `daecore archon log`, `daecore breach status`, `daecore breach acknowledge` (gated), `daecore feedback submit`, `daecore feedback list`.
+- **Archon-fault-injection corpus** (`tests/eval/corpus/archon_fault_injection/traces.jsonl` + `src/daecore/eval/archon_corpus.py`) — 50 operator-labeled traces across 9 categories with a replay harness that walks each trace through the production primitives and asserts the terminal state.
+
+#### Changed
+
+- **`SqlcipherBackend.append_archon_per_project`** extended to accept chain-correlation kwargs (`decision_id`, `severity`, `correlation_id`, `causality_parent_event_id`, `trigger_event_ids`, `prev_hash`, `row_hash`); the new fields stamp under the `_archon_meta` namespace inside the payload — no schema migration required.
+
+#### Tests
+
+- 171 new tests across 14 test files: `tests/storage/test_meta_store.py` (9), `tests/archon/test_bus.py` (11), `tests/archon/test_decisions.py` (10), `tests/archon/test_chain.py` (10), `tests/archon/test_breach.py` (12), `tests/archon/test_transparency.py` (14), `tests/archon/test_repair.py` (17), `tests/archon/test_reconcilers.py` (25), `tests/archon/test_feedback.py` (8), `tests/archon/test_forget.py` (16), `tests/archon/test_tuning.py` (8), `tests/cli/test_verify_commands.py` (8), `tests/cli/test_archon_commands.py` (7), `tests/doctor/test_three_state.py` (9), `tests/eval/test_archon_fault_injection.py` (5); `tests/memory/test_sqlcipher_backend.py` (+1 for `_archon_meta` stamping).
+
 ### Encrypted storage reliability hardening (2026-05-27)
 
 Follow-up review hardened the encrypted-storage operator contract, daemon replacement path, and diagnostic payloads. Final source-tree sweep: **2353 passed, 10 skipped, 5 warnings, 26 subtests passed**; `ruff check src tests` clean; `daecore doctor` exits 0 on a synthetic encrypted home with all six F-encstore-* signals OK.

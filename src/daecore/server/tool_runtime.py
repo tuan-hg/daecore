@@ -45,18 +45,83 @@ _ACTIVE_TIMED_WORKERS = 0
 _PROCESS_SESSION_ID = str(uuid.uuid4())
 
 
-def mcp_tool_guard(tool_name: str) -> Callable[[Callable[..., _T]], Callable[..., _T]]:
-    """Wrap a synchronous MCP tool with a Daecore-owned execution timeout."""
+def mcp_tool_guard(
+    tool_name: str,
+    *,
+    breach_check: bool = False,
+) -> Callable[[Callable[..., _T]], Callable[..., _T]]:
+    """Wrap a synchronous MCP tool with a Daecore-owned execution timeout.
+
+    Recall-class tools pass ``breach_check=True`` so an active
+    ``~/.daecore/.breach_active`` sentinel refuses the call BEFORE any
+    cache / search work runs. Without this gate the chain-break
+    breach state is detected by ChainIntegrityReconciler but the
+    actual recall hot path still serves stale (potentially tampered)
+    rows.
+    """
 
     def _decorate(fn: Callable[..., _T]) -> Callable[..., _T]:
         @functools.wraps(fn)
         def _wrapped(*args: Any, **kwargs: Any) -> _T:
             ctx = _extract_ctx(args, kwargs)
+            if breach_check:
+                _assert_recall_breach_gate(tool_name)
             return run_mcp_tool(tool_name, ctx, lambda: fn(*args, **kwargs))
 
         return _wrapped
 
     return _decorate
+
+
+def _assert_recall_breach_gate(tool_name: str) -> None:
+    """Refuse recall when the daemon-global breach sentinel is active.
+
+    Reads the sentinel directly so this gate works even if the daemon
+    has not yet wired a BreachWatcher into its main loop. The sentinel
+    file (``~/.daecore/.breach_active``) is plaintext by design so it
+    survives encrypted-store unreadability.
+
+    Fail-CLOSED on every exception path. If the breach module cannot be
+    imported, the home path cannot be resolved, or the watcher raises
+    an unexpected error, recall is refused via a structured
+    :class:`McpError` rather than bypassed. Bypassing the gate when its
+    state is undecidable would let a corrupt-venv or partial-install
+    state silently serve recall past tamper detection — the exact
+    failure mode the gate exists to prevent.
+    """
+    try:
+        from daecore.archon.breach import BreachRefusedError, BreachWatcher
+        from daecore.paths import home as _home
+        watcher = BreachWatcher(_home())
+        watcher.assert_recall_allowed()
+    except BreachRefusedError as exc:
+        raise McpError(ErrorData(
+            code=MCP_TOOL_CONFIG_ERROR_CODE,
+            message=(
+                f'{tool_name}: recall refused — Archon breach active. '
+                f'Operator must run `daecore breach acknowledge` to clear. '
+                f'Detail: {exc.state.detail!r}'
+            ),
+            data={
+                'breach_active': True,
+                'kind': exc.state.kind,
+                'stream': exc.state.stream,
+                'detected_at': exc.state.detected_at,
+            },
+        )) from exc
+    except Exception as exc:  # noqa: BLE001 — fail-closed on undecidable gate
+        raise McpError(ErrorData(
+            code=MCP_TOOL_CONFIG_ERROR_CODE,
+            message=(
+                f'{tool_name}: recall refused — breach gate could not be '
+                f'evaluated ({type(exc).__name__}: {exc!s}). Refusing to '
+                f'serve recall while the gate is undecidable.'
+            ),
+            data={
+                'breach_gate_undecidable': True,
+                'reason': type(exc).__name__,
+            },
+        )) from exc
 
 
 def run_mcp_tool(tool_name: str, ctx: Any | None, fn: Callable[[], _T]) -> _T:

@@ -37,7 +37,7 @@ def test_generic_event_logs_reject_non_string_correlation_fields():
 
 
 def test_archon_schema_declares_correlation_fields():
-    """F2: archon LogSchema must declare both correlation fields in base_optional.
+    """archon LogSchema must declare both correlation fields in base_optional.
 
     These fields are optional in v1 and become required when Archon
     ships LayerEvent records. The schema-membership
@@ -56,7 +56,7 @@ def test_archon_schema_declares_correlation_fields():
 
 
 def test_adoption_ledger_schema_declares_correlation_fields():
-    """F2: adoption_ledger LogSchema must declare both correlation fields in base_optional.
+    """adoption_ledger LogSchema must declare both correlation fields in base_optional.
 
     Mirrors the archon assertion; both schemas were missing the wiring that the
     other four log surfaces (mcp_events, daemon_events, reindex_events, queries)
@@ -74,7 +74,7 @@ def test_adoption_ledger_schema_declares_correlation_fields():
 
 
 def test_archon_accepts_correlation_fields_at_runtime():
-    """F2: runtime validation accepts optional correlation fields on archon records."""
+    """runtime validation accepts optional correlation fields on archon records."""
     from daecore.observability.semconv import validate_event_record
 
     issues = validate_event_record(
@@ -96,7 +96,7 @@ def test_archon_accepts_correlation_fields_at_runtime():
 
 
 def test_adoption_ledger_accepts_correlation_fields_at_runtime():
-    """F2: runtime validation accepts optional correlation fields on adoption_ledger records."""
+    """runtime validation accepts optional correlation fields on adoption_ledger records."""
     from daecore.observability.semconv import validate_event_record
 
     issues = validate_event_record(

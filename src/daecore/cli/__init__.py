@@ -18,6 +18,14 @@ except (AttributeError, OSError):
 
 from daecore.cli import daemon_commands as daemon_commands
 from daecore.cli.align_commands import cmd_hosts
+from daecore.cli.archon_commands import (
+    BREACH_ACKNOWLEDGE_SENTENCE,
+    cmd_archon_log,
+    cmd_breach_acknowledge,
+    cmd_breach_status,
+    cmd_feedback_list,
+    cmd_feedback_submit,
+)
 from daecore.cli.backup_commands import cmd_backup, cmd_restore
 from daecore.cli.common import _load_config
 from daecore.cli.daemon_commands import (
@@ -107,6 +115,12 @@ from daecore.cli.ui_commands import (
     _spawn_vite_dev_server,
     _wait_for_port,
     cmd_ui,
+)
+from daecore.cli.verify_commands import (
+    cmd_anchor_export,
+    cmd_verify_chain,
+    cmd_verify_checkpoint,
+    cmd_verify_inclusion,
 )
 
 __all__ = [

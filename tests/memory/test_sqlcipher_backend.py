@@ -376,6 +376,83 @@ class SqlcipherBackendTests(unittest.TestCase):
         finally:
             backend.close()
 
+    def test_append_archon_per_project_rejects_duplicate_decision_id(self) -> None:
+        """The partial UNIQUE expression index on _archon_meta.decision_id
+        must reject duplicate writes so idempotent replay matches the
+        archon_global.decision_id UNIQUE-constraint behavior.
+        """
+        backend = self._backend()
+        try:
+            backend.append_archon_per_project(
+                kind='archon.repair.started',
+                payload={'layer': 'curator'},
+                decision_id='AD-pp-dup-001',
+            )
+            with self.assertRaises(Exception) as ctx:
+                backend.append_archon_per_project(
+                    kind='archon.repair.started',
+                    payload={'layer': 'curator'},
+                    decision_id='AD-pp-dup-001',
+                )
+            self.assertIn('UNIQUE', str(ctx.exception).upper())
+        finally:
+            backend.close()
+
+    def test_append_archon_per_project_allows_null_decision_id(self) -> None:
+        """Partial-index WHERE clause must allow legacy rows without
+        an `_archon_meta.decision_id` to still write."""
+        backend = self._backend()
+        try:
+            for i in range(3):
+                backend.append_archon_per_project(
+                    kind='legacy.no.decision_id',
+                    payload={'i': i},
+                )
+            rows = backend.read_archon_per_project()
+            self.assertEqual(len(rows), 3)
+        finally:
+            backend.close()
+
+    def test_append_archon_per_project_stamps_archon_meta(self) -> None:
+        """Chain/correlation fields ride inside payload._archon_meta on read.
+
+        Archon-layer extension: ``append_archon_per_project`` accepts the new
+        chain fields (decision_id, severity, correlation_id, etc.) and
+        stamps them under ``_archon_meta`` inside the payload so the
+        chain walker in ``archon/chain.py`` can read them off the
+        existing payload-spread without a schema migration.
+        """
+        backend = self._backend()
+        try:
+            backend.append_archon_per_project(
+                kind='archon.repair.started',
+                payload={'layer': 'curator', 'attempt': 1},
+                decision_id='AD-pp-0001',
+                severity='warn',
+                correlation_id='corr-pp-001',
+                causality_parent_event_id='evt-trigger-001',
+                trigger_event_ids=['evt-a', 'evt-b'],
+                prev_hash='ff' * 32,
+                row_hash='aa' * 32,
+            )
+            loaded = backend.read_archon_per_project()
+            self.assertEqual(len(loaded), 1)
+            row = loaded[0]
+            # Original payload fields preserved verbatim.
+            self.assertEqual(row['layer'], 'curator')
+            self.assertEqual(row['attempt'], 1)
+            # _archon_meta carries the chain/correlation fields.
+            meta = row['_archon_meta']
+            self.assertEqual(meta['decision_id'], 'AD-pp-0001')
+            self.assertEqual(meta['severity'], 'warn')
+            self.assertEqual(meta['correlation_id'], 'corr-pp-001')
+            self.assertEqual(meta['causality_parent_event_id'], 'evt-trigger-001')
+            self.assertEqual(meta['trigger_event_ids'], ['evt-a', 'evt-b'])
+            self.assertEqual(meta['prev_hash'], 'ff' * 32)
+            self.assertEqual(meta['row_hash'], 'aa' * 32)
+        finally:
+            backend.close()
+
     def test_corrupt_store_raises_clear_error(self) -> None:
         from daecore.memory.sqlcipher_backend import SqlcipherBackend
         from daecore.storage.encrypted import EncryptedDbUnavailable

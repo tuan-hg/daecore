@@ -3,9 +3,12 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 
 from daecore.cli.common import _load_config
 from daecore.memory.inspection import MemoryInspectionError, inspect_memory_record
+
+RECONCILER_SNAPSHOT_RELATIVE = '.archon/reconciler_state.json'
 
 
 def _record_memory_id(args) -> str:
@@ -80,7 +83,93 @@ def _render_record_markdown(payload: dict) -> str:
     return '\n'.join(lines) + '\n'
 
 
+def _resolve_inspect_home(args) -> Path:
+    """Resolve the Daecore home for inspect commands.
+
+    Precedence: ``--home`` arg → memory_root parent from config →
+    ``DAECORE_HOME`` env → ``~/.daecore``.
+    """
+    if getattr(args, 'home', None):
+        return Path(args.home).expanduser()
+    try:
+        config = _load_config(args)
+        memory_root = getattr(config, 'memory_root', None)
+        if memory_root is not None:
+            return Path(memory_root).parent
+    except Exception:
+        pass
+    from daecore.paths import home as _home
+    return _home()
+
+
+def _load_reconciler_snapshot(home: Path) -> dict | None:
+    path = home / RECONCILER_SNAPSHOT_RELATIVE
+    if not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+
+
+def _render_reconciler_markdown(snapshot: dict) -> str:
+    lines = [
+        '# Reconciler state',
+        '',
+        f"- snapshot_at: `{snapshot.get('snapshot_at', '?')}`",
+        f"- reconcilers: `{len(snapshot.get('reconcilers') or {})}`",
+        '',
+        '| reconciler | state | evaluated_at | detail |',
+        '|---|---|---|---|',
+    ]
+    reconcilers = snapshot.get('reconcilers') or {}
+    for rid in sorted(reconcilers):
+        rec = reconcilers[rid]
+        detail = (rec.get('detail') or '').replace('|', '\\|').replace('\n', ' ')
+        lines.append(
+            f"| `{rid}` | `{rec.get('state', '?')}` | "
+            f"`{rec.get('evaluated_at') or '—'}` | {detail} |"
+        )
+    return '\n'.join(lines) + '\n'
+
+
+def _cmd_inspect_reconcilers(args) -> int:
+    """Show the live state of every registered reconciler.
+
+    Reads ``<home>/.archon/reconciler_state.json``, written by the
+    daemon reconciler loop after each iteration. Operators get the
+    current per-reconciler state without crossing a process boundary
+    (the daemon-side registry is in-process; the snapshot file is the
+    cross-process read surface).
+
+    When the snapshot file is missing or stale, the command surfaces
+    that explicitly — operators can spot a missing reconciler loop
+    instead of seeing silent emptiness.
+    """
+    home = _resolve_inspect_home(args)
+    snapshot = _load_reconciler_snapshot(home)
+    if snapshot is None:
+        msg = (
+            f'no reconciler snapshot at {home / RECONCILER_SNAPSHOT_RELATIVE}; '
+            f'either the daemon is not running, the reconciler loop has not '
+            f'completed its first iteration yet, or the snapshot file is '
+            f'unreadable.'
+        )
+        if getattr(args, 'format', None) == 'json':
+            print(json.dumps({'ok': False, 'error': msg}, indent=2, sort_keys=True))
+        else:
+            print(f'ERROR: {msg}', file=sys.stderr)
+        return 1
+    if getattr(args, 'format', None) == 'json':
+        print(json.dumps(snapshot, indent=2, sort_keys=True))
+    else:
+        print(_render_reconciler_markdown(snapshot), end='')
+    return 0
+
+
 def cmd_inspect(args) -> int:
+    if args.inspect_target == 'reconcilers':
+        return _cmd_inspect_reconcilers(args)
     try:
         memory_id = _record_memory_id(args)
         payload = inspect_memory_record(_load_config(args), memory_id)

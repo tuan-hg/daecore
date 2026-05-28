@@ -28,9 +28,15 @@ from pathlib import Path
 class PidfileDataSerializationTests(unittest.TestCase):
     """The pidfile dict must json.dumps cleanly with realistic Path-typed fields."""
 
-    def _make_pidfile_data_like_production(self, config_value):
+    def _make_pidfile_data_like_production(
+        self,
+        config_value,
+        *,
+        runtime_python='C:\\Users\\test\\python.exe',
+        process_python=None,
+    ):
         """Mirror the production dict shape; substitute the config value under test."""
-        return {
+        data = {
             'pid': 12345,
             'host': '127.0.0.1',
             'port': 7424,
@@ -38,9 +44,12 @@ class PidfileDataSerializationTests(unittest.TestCase):
             'idle_timeout_sec': 28800,
             'version': '0.1.0',
             'runtime_fingerprint': 'abcdef1234567890',
-            'python_executable': 'C:\\Users\\test\\python.exe',
+            'python_executable': runtime_python,
             'config': str(config_value) if config_value is not None else None,
         }
+        if process_python and process_python != runtime_python:
+            data['process_executable'] = process_python
+        return data
 
     def test_dumps_with_str_config_succeeds(self):
         data = self._make_pidfile_data_like_production(
@@ -75,6 +84,22 @@ class PidfileDataSerializationTests(unittest.TestCase):
         out = json.dumps(data, indent=2, default=str)
         parsed = json.loads(out)
         self.assertIn('something/else', parsed['extra_path'].replace('\\', '/'))
+
+    def test_pyvenv_launcher_identity_is_recorded_as_runtime_python(self):
+        """Windows base-python launches still claim the venv runtime in the pidfile."""
+        data = self._make_pidfile_data_like_production(
+            'C:/x/y.toml',
+            runtime_python='C:\\Users\\test\\pipx\\venvs\\daecore\\Scripts\\pythonw.exe',
+            process_python='C:\\Python312\\python.exe',
+        )
+        out = json.dumps(data, indent=2, default=str)
+        parsed = json.loads(out)
+
+        self.assertEqual(
+            parsed['python_executable'],
+            'C:\\Users\\test\\pipx\\venvs\\daecore\\Scripts\\pythonw.exe',
+        )
+        self.assertEqual(parsed['process_executable'], 'C:\\Python312\\python.exe')
 
 
 class PidfileWriterEnvconfPathTests(unittest.TestCase):

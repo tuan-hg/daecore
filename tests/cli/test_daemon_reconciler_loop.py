@@ -1,0 +1,432 @@
+"""Tests for the daemon reconciler loop + snapshot writer.
+
+Covers the daemon main-task wiring that dispatches every registered
+reconciler periodically AND the snapshot mechanism that makes
+``daecore inspect reconcilers`` work from operator-shell context
+without crossing a process boundary into the daemon.
+The functions under test:
+
+  * ``_start_reconciler_loop`` — spawns the periodic evaluate_all thread,
+    builds the registry, attaches storage when master_key present.
+  * ``_write_reconciler_snapshot`` — writes ``<home>/.archon/reconciler_state.json``
+    atomically each iteration with every reconciler's latest state.
+  * ``_resolve_reconciler_cadence`` — env-var override of the default
+    60s cadence.
+  * ``_attach_chain_storage`` — best-effort attach helper that handles
+    missing meta.enc and missing project stores.
+"""
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+SRC = ROOT / 'src'
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+
+class StartReconcilerLoopTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = Path(tempfile.mkdtemp(prefix='daecore-reconciler-loop-test-'))
+        # Track the loop thread so we can stop it cleanly in tearDown.
+        self._stop_event = threading.Event()
+
+    def tearDown(self) -> None:
+        self._stop_event.set()
+        # Give the loop thread a beat to exit before cleanup.
+        time.sleep(0.1)
+        # Best-effort temp cleanup; Windows occasionally holds locks.
+        try:
+            import shutil
+            shutil.rmtree(self._tmp, ignore_errors=True)
+        except Exception:
+            pass
+
+    def test_loop_builds_default_registry_with_nine_reconcilers(self) -> None:
+        from daecore.archon.reconcilers import build_default_registry
+        from daecore.cli.daemon_commands import _start_reconciler_loop
+        registry = _start_reconciler_loop(
+            home=self._tmp,
+            master_key=None,
+            cadence_sec=0.05,
+            stop_event=self._stop_event,
+            snapshot_each_iteration=False,
+        )
+        self.assertIsNotNone(registry)
+        ids = sorted(registry.reconciler_ids())
+        expected = sorted(r.reconciler_id for r in build_default_registry().all())
+        self.assertEqual(ids, expected, 'every default reconciler must register')
+        self.assertEqual(len(ids), 9)
+
+    def test_loop_attaches_breach_watcher_to_chain_integrity(self) -> None:
+        from daecore.archon.reconcilers import ChainIntegrityReconciler
+        from daecore.cli.daemon_commands import _start_reconciler_loop
+        registry = _start_reconciler_loop(
+            home=self._tmp,
+            master_key=None,
+            cadence_sec=0.05,
+            stop_event=self._stop_event,
+            snapshot_each_iteration=False,
+        )
+        chain = next(
+            r for r in registry.all()
+            if isinstance(r, ChainIntegrityReconciler)
+        )
+        # Breach watcher must be attached even when master_key is None;
+        # the watcher is the read surface for the sentinel, independent
+        # of storage attachment.
+        self.assertIsNotNone(chain._breach)
+
+    def test_loop_retries_chain_storage_attachment_each_iteration(self) -> None:
+        from daecore.cli import daemon_commands
+        calls = {'count': 0}
+
+        def fake_attach(chain_reconciler, *, home, master_key):  # noqa: ARG001
+            calls['count'] += 1
+            return None
+
+        with patch.object(daemon_commands, '_attach_chain_storage', side_effect=fake_attach):
+            daemon_commands._start_reconciler_loop(
+                home=self._tmp,
+                master_key=b'\x11' * 32,
+                cadence_sec=0.02,
+                stop_event=self._stop_event,
+                snapshot_each_iteration=False,
+            )
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline and calls['count'] < 2:
+                time.sleep(0.05)
+        self._stop_event.set()
+        self.assertGreaterEqual(
+            calls['count'], 2,
+            'storage attach must retry after startup so transient locks recover',
+        )
+
+    def test_loop_runs_evaluate_all_at_cadence(self) -> None:
+        from daecore.cli.daemon_commands import _start_reconciler_loop
+        registry = _start_reconciler_loop(
+            home=self._tmp,
+            master_key=None,
+            cadence_sec=0.02,
+            stop_event=self._stop_event,
+            snapshot_each_iteration=False,
+        )
+        # Wait long enough for at least 3 iterations.
+        time.sleep(0.2)
+        self._stop_event.set()
+        # Every registered reconciler must have at least one evaluation
+        # in recent_evaluations after the loop has cycled.
+        recent = registry.recent_evaluations()
+        evaluated_ids = {ev.reconciler_id for ev in recent}
+        expected_ids = set(registry.reconciler_ids())
+        self.assertEqual(evaluated_ids, expected_ids)
+
+    def test_loop_honors_stop_event(self) -> None:
+        from daecore.cli.daemon_commands import _start_reconciler_loop
+        registry = _start_reconciler_loop(
+            home=self._tmp,
+            master_key=None,
+            cadence_sec=0.02,
+            stop_event=self._stop_event,
+            snapshot_each_iteration=False,
+        )
+        time.sleep(0.1)
+        self._stop_event.set()
+        baseline = len(registry.recent_evaluations())
+        # Give the thread plenty of time to notice the stop signal.
+        time.sleep(0.3)
+        # No further evaluations should accumulate after stop.
+        final = len(registry.recent_evaluations())
+        # Allow exactly one extra evaluate_all cycle in flight when stop
+        # was raised (cadence-bounded grace). Anything beyond that means
+        # the loop is ignoring the stop event.
+        self.assertLessEqual(
+            final, baseline + len(registry.reconciler_ids()),
+            'loop must stop within one cycle of stop_event being set',
+        )
+
+    def test_loop_writes_snapshot_each_iteration(self) -> None:
+        from daecore.cli.daemon_commands import (
+            RECONCILER_STATE_SNAPSHOT_FILENAME,
+            _start_reconciler_loop,
+        )
+        _start_reconciler_loop(
+            home=self._tmp,
+            master_key=None,
+            cadence_sec=0.02,
+            stop_event=self._stop_event,
+            snapshot_each_iteration=True,
+        )
+        # Wait for at least one snapshot to land.
+        snapshot_path = self._tmp / '.archon' / RECONCILER_STATE_SNAPSHOT_FILENAME
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if snapshot_path.exists():
+                break
+            time.sleep(0.05)
+        self._stop_event.set()
+        self.assertTrue(snapshot_path.exists(), 'snapshot file must be written')
+        payload = json.loads(snapshot_path.read_text(encoding='utf-8'))
+        self.assertIn('snapshot_at', payload)
+        self.assertIn('reconcilers', payload)
+        # Snapshot must include every registered reconciler.
+        self.assertEqual(
+            len(payload['reconcilers']), 9,
+            'snapshot must include all 9 reconcilers',
+        )
+
+    def test_loop_continues_after_per_iteration_exception(self) -> None:
+        """If one evaluate_all raises, the loop must keep cycling."""
+        from daecore.cli.daemon_commands import _start_reconciler_loop
+        registry = _start_reconciler_loop(
+            home=self._tmp,
+            master_key=None,
+            cadence_sec=0.02,
+            stop_event=self._stop_event,
+            snapshot_each_iteration=False,
+        )
+        # Force the registry's evaluate_all to raise once then succeed.
+        call_count = {'n': 0}
+        original_evaluate_all = registry.evaluate_all
+
+        def _flaky_evaluate_all():
+            call_count['n'] += 1
+            if call_count['n'] == 1:
+                raise RuntimeError('simulated transient failure')
+            return original_evaluate_all()
+
+        registry.evaluate_all = _flaky_evaluate_all
+        time.sleep(0.3)
+        self._stop_event.set()
+        # Loop should have called evaluate_all multiple times despite
+        # the first raising.
+        self.assertGreaterEqual(call_count['n'], 2)
+
+    def test_loop_attaches_bus_to_registry(self) -> None:
+        """Bus is allocated, attached to registry, and stashed on the server module."""
+        from daecore.archon.bus import ArchonBus
+        from daecore.cli.daemon_commands import _start_reconciler_loop
+        registry = _start_reconciler_loop(
+            home=self._tmp,
+            master_key=None,
+            cadence_sec=0.05,
+            stop_event=self._stop_event,
+            snapshot_each_iteration=False,
+        )
+        # Registry must have a bus attached — without it
+        # reconciler.evaluate() publishes are swallowed.
+        self.assertIsNotNone(registry._bus, 'registry must hold a Bus')
+        self.assertIsInstance(registry._bus, ArchonBus)
+        # Bus stashed on server module for in-process inspection.
+        from daecore import server as _server
+        self.assertIs(_server._archon_bus, registry._bus)
+
+    def test_loop_drains_bus_so_subscribers_receive_events(self) -> None:
+        """Reconciler-state events flow through the Bus to subscribers."""
+        from daecore.archon.bus import EventType
+        from daecore.cli.daemon_commands import _start_reconciler_loop
+        registry = _start_reconciler_loop(
+            home=self._tmp,
+            master_key=None,
+            cadence_sec=0.05,
+            stop_event=self._stop_event,
+            snapshot_each_iteration=False,
+        )
+        # Attach a counting subscriber AFTER startup but before the
+        # drain thread first ticks; the drain thread should deliver
+        # any newly-published events to it.
+        received: list = []
+        registry._bus.subscribe(
+            lambda evt: received.append(evt),
+            event_type=EventType.RECONCILER_STATE,
+        )
+        # Wait long enough for several reconciler cycles + drain ticks.
+        time.sleep(2.0)
+        self._stop_event.set()
+        # Every reconciler publishes a RECONCILER_STATE event on each
+        # cycle. At minimum we should see one event per reconciler.
+        self.assertGreaterEqual(
+            len(received), len(registry.reconciler_ids()),
+            f'Bus must deliver reconciler-state events; got {received!r}',
+        )
+
+    def test_loop_records_recent_evaluations_via_audit_subscriber(self) -> None:
+        """subscribe_reconciler_audit sink fires for every reconciler-state event."""
+        from daecore.cli.daemon_commands import _start_reconciler_loop
+        _start_reconciler_loop(
+            home=self._tmp,
+            master_key=None,
+            cadence_sec=0.05,
+            stop_event=self._stop_event,
+            snapshot_each_iteration=False,
+        )
+        time.sleep(2.0)
+        self._stop_event.set()
+        from daecore import server as _server
+        self.assertTrue(
+            len(_server._recent_reconciler_evaluations) >= 1,
+            'audit subscriber must record at least one evaluation',
+        )
+
+
+class WriteReconcilerSnapshotTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = Path(tempfile.mkdtemp(prefix='daecore-snapshot-test-'))
+
+    def tearDown(self) -> None:
+        import shutil
+        shutil.rmtree(self._tmp, ignore_errors=True)
+
+    def test_snapshot_includes_all_registered_reconcilers(self) -> None:
+        from daecore.archon.reconcilers import build_default_registry
+        from daecore.cli.daemon_commands import (
+            RECONCILER_STATE_SNAPSHOT_FILENAME,
+            _write_reconciler_snapshot,
+        )
+        registry = build_default_registry()
+        registry.evaluate_all()
+        _write_reconciler_snapshot(self._tmp, registry)
+        path = self._tmp / '.archon' / RECONCILER_STATE_SNAPSHOT_FILENAME
+        payload = json.loads(path.read_text(encoding='utf-8'))
+        self.assertEqual(len(payload['reconcilers']), 9)
+        for rid in registry.reconciler_ids():
+            self.assertIn(rid, payload['reconcilers'])
+
+    def test_snapshot_marks_pending_when_no_evaluation_yet(self) -> None:
+        from daecore.archon.reconcilers import build_default_registry
+        from daecore.cli.daemon_commands import (
+            RECONCILER_STATE_SNAPSHOT_FILENAME,
+            _write_reconciler_snapshot,
+        )
+        registry = build_default_registry()
+        # NOTE: no evaluate_all() — so reconcilers have no evaluation.
+        _write_reconciler_snapshot(self._tmp, registry)
+        path = self._tmp / '.archon' / RECONCILER_STATE_SNAPSHOT_FILENAME
+        payload = json.loads(path.read_text(encoding='utf-8'))
+        for rid, rec_state in payload['reconcilers'].items():
+            self.assertEqual(
+                rec_state['state'], 'PENDING',
+                f'{rid} must surface PENDING before first evaluation',
+            )
+            self.assertIsNone(rec_state['evaluated_at'])
+            self.assertEqual(rec_state['detail'], 'no evaluation yet')
+
+    def test_snapshot_write_is_atomic_via_rename(self) -> None:
+        """Snapshot must use a .tmp + rename so partial files don't leak."""
+        from daecore.archon.reconcilers import build_default_registry
+        from daecore.cli.daemon_commands import (
+            RECONCILER_STATE_SNAPSHOT_FILENAME,
+            _write_reconciler_snapshot,
+        )
+        registry = build_default_registry()
+        registry.evaluate_all()
+        _write_reconciler_snapshot(self._tmp, registry)
+        target = self._tmp / '.archon' / RECONCILER_STATE_SNAPSHOT_FILENAME
+        tmp_artifact = target.with_suffix('.tmp')
+        # The .tmp must not linger after a successful write.
+        self.assertTrue(target.exists())
+        self.assertFalse(
+            tmp_artifact.exists(),
+            '.tmp must be renamed away atomically; lingering means write was non-atomic',
+        )
+
+    def test_snapshot_overwrites_prior_iteration(self) -> None:
+        from daecore.archon.reconcilers import build_default_registry
+        from daecore.cli.daemon_commands import (
+            RECONCILER_STATE_SNAPSHOT_FILENAME,
+            _write_reconciler_snapshot,
+        )
+        registry = build_default_registry()
+        registry.evaluate_all()
+        _write_reconciler_snapshot(self._tmp, registry)
+        first = (self._tmp / '.archon' / RECONCILER_STATE_SNAPSHOT_FILENAME).read_text(encoding='utf-8')
+        first_payload = json.loads(first)
+        time.sleep(0.05)
+        registry.evaluate_all()
+        _write_reconciler_snapshot(self._tmp, registry)
+        second = (self._tmp / '.archon' / RECONCILER_STATE_SNAPSHOT_FILENAME).read_text(encoding='utf-8')
+        second_payload = json.loads(second)
+        # Snapshot timestamp must advance between iterations.
+        self.assertNotEqual(
+            first_payload['snapshot_at'], second_payload['snapshot_at'],
+            'snapshot_at must advance between iterations',
+        )
+
+
+class ResolveReconcilerCadenceTests(unittest.TestCase):
+    def test_default_when_env_unset(self) -> None:
+        import os
+
+        from daecore.cli.daemon_commands import (
+            RECONCILER_LOOP_DEFAULT_CADENCE_SEC,
+            _resolve_reconciler_cadence,
+        )
+        original = os.environ.pop('DAECORE_RECONCILER_CADENCE_SEC', None)
+        try:
+            self.assertEqual(
+                _resolve_reconciler_cadence(),
+                RECONCILER_LOOP_DEFAULT_CADENCE_SEC,
+            )
+        finally:
+            if original is not None:
+                os.environ['DAECORE_RECONCILER_CADENCE_SEC'] = original
+
+    def test_env_override_applied(self) -> None:
+        import os
+
+        from daecore.cli.daemon_commands import _resolve_reconciler_cadence
+        original = os.environ.get('DAECORE_RECONCILER_CADENCE_SEC')
+        os.environ['DAECORE_RECONCILER_CADENCE_SEC'] = '5.0'
+        try:
+            self.assertEqual(_resolve_reconciler_cadence(), 5.0)
+        finally:
+            if original is None:
+                os.environ.pop('DAECORE_RECONCILER_CADENCE_SEC', None)
+            else:
+                os.environ['DAECORE_RECONCILER_CADENCE_SEC'] = original
+
+    def test_env_override_min_floor(self) -> None:
+        """Cadence < 1s is clamped to 1s to prevent runaway CPU loops."""
+        import os
+
+        from daecore.cli.daemon_commands import _resolve_reconciler_cadence
+        original = os.environ.get('DAECORE_RECONCILER_CADENCE_SEC')
+        os.environ['DAECORE_RECONCILER_CADENCE_SEC'] = '0.001'
+        try:
+            self.assertGreaterEqual(_resolve_reconciler_cadence(), 1.0)
+        finally:
+            if original is None:
+                os.environ.pop('DAECORE_RECONCILER_CADENCE_SEC', None)
+            else:
+                os.environ['DAECORE_RECONCILER_CADENCE_SEC'] = original
+
+    def test_env_override_malformed_falls_back_to_default(self) -> None:
+        import os
+
+        from daecore.cli.daemon_commands import (
+            RECONCILER_LOOP_DEFAULT_CADENCE_SEC,
+            _resolve_reconciler_cadence,
+        )
+        original = os.environ.get('DAECORE_RECONCILER_CADENCE_SEC')
+        os.environ['DAECORE_RECONCILER_CADENCE_SEC'] = 'not-a-number'
+        try:
+            self.assertEqual(
+                _resolve_reconciler_cadence(),
+                RECONCILER_LOOP_DEFAULT_CADENCE_SEC,
+            )
+        finally:
+            if original is None:
+                os.environ.pop('DAECORE_RECONCILER_CADENCE_SEC', None)
+            else:
+                os.environ['DAECORE_RECONCILER_CADENCE_SEC'] = original
+
+
+if __name__ == '__main__':
+    unittest.main()

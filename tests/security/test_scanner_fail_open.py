@@ -1,13 +1,13 @@
-"""A2.1 / SEC-001 — Scanner ImportError raises ScannerUnavailableError.
+"""Scanner ImportError raises ScannerUnavailableError.
 
-Contract pinned by this file (post-Wave-2-update):
+Contract pinned by this file:
   When ``daecore.security.scanner`` cannot be imported,
   ``_scan_and_filter_auto_chunks`` raises ``ScannerUnavailableError`` so
   that the failure is loud at every call site rather than silently
   producing a partial or empty index.
 
-Prior behaviour (Wave 1 / A1.11): fail-open (admitted chunks).
-Wave 2 (A2.1): fail-closed returning [] — silent empty index risk.
+Earlier behaviour: fail-open (admitted chunks).
+Intermediate behaviour: fail-closed returning [] — silent empty index risk.
 Current contract: raise ScannerUnavailableError — loud, typed, catchable.
 """
 from __future__ import annotations

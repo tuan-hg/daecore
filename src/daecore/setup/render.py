@@ -39,6 +39,9 @@ class RenderParams:
     lora_reranker_dir: str
     codex_command: str
     codex_args: str
+    mcp_command: str
+    mcp_json_args: str
+    daecore_command: str
     daecore_root: str = ''
 
     def as_mapping(self) -> dict[str, str]:
@@ -65,6 +68,9 @@ class RenderParams:
             'lora_reranker_dir': _fwd(self.lora_reranker_dir),
             'codex_command': _fwd(self.codex_command),
             'codex_args': self.codex_args,
+            'mcp_command': _fwd(self.mcp_command),
+            'mcp_json_args': self.mcp_json_args,
+            'daecore_command': _fwd(self.daecore_command),
             'daecore_root': _fwd(self.daecore_root),
         }
 
@@ -84,7 +90,9 @@ def build_render_params(
     """Resolve render-time parameters from runtime + caller-provided values."""
     python = _mcp_python_executable(sys.executable)
     launcher = _resolve_launcher_path()
-    codex_command, codex_args = _codex_mcp_invocation(python)
+    mcp_command, mcp_args = _mcp_invocation(python)
+    codex_args = _args_literal(mcp_args)
+    mcp_json_args = _args_literal(mcp_args)
     return RenderParams(
         python_executable=python,
         launcher_path=launcher,
@@ -96,8 +104,11 @@ def build_render_params(
         reranker_model=reranker_model,
         lora_onnx_dir=lora_onnx_dir,
         lora_reranker_dir=lora_reranker_dir,
-        codex_command=codex_command,
+        codex_command=mcp_command,
         codex_args=codex_args,
+        mcp_command=mcp_command,
+        mcp_json_args=mcp_json_args,
+        daecore_command=_daecore_cli_command(),
         daecore_root=daecore_root,
     )
 
@@ -124,11 +135,46 @@ def _mcp_python_executable(executable: str) -> str:
     return executable
 
 
+def _mcp_invocation(python_executable: str) -> tuple[str, list[str]]:
+    """Return the MCP launcher command/args rendered into host configs.
+
+    The normal runtime path is the installed ``daecore-mcp`` console script
+    from the active runtime. The Python module fallback exists only for
+    uncommon installs that did not expose console scripts; setup validation
+    still prevents editable/source runtimes from writing host configs by
+    default.
+    """
+    command = _console_script('daecore-mcp')
+    if command:
+        return command, []
+    return python_executable, ['-m', 'daecore.scripts.mcp_launcher']
+
+
 def _codex_mcp_invocation(python_executable: str) -> tuple[str, str]:
     """Return command/args rendered into Codex config.toml."""
-    if shutil.which('daecore-mcp'):
-        return 'daecore-mcp', '[]'
-    return python_executable, "['-m', 'daecore.scripts.mcp_launcher']"
+    command, args = _mcp_invocation(python_executable)
+    return command, _args_literal(args)
+
+
+def _daecore_cli_command() -> str:
+    """Return the installed Daecore CLI command rendered into daemon hooks."""
+    return _console_script('daecore') or 'daecore'
+
+
+def _console_script(name: str) -> str | None:
+    """Resolve an installed console script, preferring the active runtime."""
+    suffixes = ['.exe', '.cmd', '.bat', ''] if sys.platform == 'win32' else ['']
+    scripts_dir = Path(sys.executable).resolve().parent
+    for suffix in suffixes:
+        candidate = scripts_dir / f'{name}{suffix}'
+        if candidate.is_file():
+            return str(candidate)
+    return shutil.which(name)
+
+
+def _args_literal(args: list[str]) -> str:
+    """Render an argument list as JSON, which is also valid TOML syntax."""
+    return json.dumps(args)
 
 
 def _resolve_launcher_path() -> str:

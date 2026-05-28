@@ -151,13 +151,13 @@ configured source.
 
 ### Shared daemon for parallel-subagent fanout (optional)
 
-The setup-generated launcher (`python -m daecore.scripts.mcp_launcher`)
-runs in auto mode. It uses one shared daemon when possible and exits
-non-zero if the daemon path cannot be made safe. For parallel subagent
-fanout (Codex, GSD orchestrators), this avoids every spawned subagent
-paying a fresh ONNX model load and index hydration. On Windows, setup
-uses `pythonw.exe` for the MCP stdio bridge when available so GUI
-hosts do not leave a visible console window open for the session.
+The setup-generated launcher (`daecore-mcp`) runs in auto mode. It uses
+one shared daemon when possible and exits non-zero if the daemon path
+cannot be made safe. For parallel subagent fanout (Codex, GSD
+orchestrators), this avoids every spawned subagent paying a fresh ONNX
+model load and index hydration. Setup renders the installed console
+script from the active runtime so source checkout edits do not leak into
+MCP hosts until you install or upgrade Daecore.
 
 To share one warm process across every MCP client on the host:
 

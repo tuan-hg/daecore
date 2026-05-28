@@ -8,12 +8,13 @@ const fs = require('node:fs');
 const childProcess = require('node:child_process');
 const os = require('node:os');
 
-const RENDERED_PYTHON = '{{python_executable}}';
+const RENDERED_DAECORE = '{{daecore_command}}';
 // User-scope setup renders this empty; project-scope setup may bake an explicit config path.
 const RENDERED_CONFIG = '{{config_path}}';
 const RENDERED_HOST = '{{daemon_bind_host}}';
 const RENDERED_PORT = '{{daemon_port}}';
 const IDLE_TIMEOUT_SEC = '3600';
+const MCP_RATE_LIMIT_PER_MIN = '180';
 
 function renderedValue(value) {
   if (!value || /^\{\{.*\}\}$/.test(value)) return '';
@@ -86,26 +87,13 @@ function daemonAlive() {
   return pidAlive(info.pid);
 }
 
-function pythonCandidates() {
-  const rendered = renderedValue(RENDERED_PYTHON);
-  const renderedPythonw = pythonwSibling(rendered);
-  const home = os.homedir();
+function cliCandidates() {
+  const rendered = renderedValue(RENDERED_DAECORE);
   return dedupe([
-    process.env.DAECORE_PYTHON,
-    renderedPythonw,
+    process.env.DAECORE_CLI,
     rendered,
-    path.join(home, 'pipx', 'venvs', 'daecore', 'Scripts', 'pythonw.exe'),
-    path.join(home, 'pipx', 'venvs', 'daecore', 'Scripts', 'python.exe'),
-    path.join(home, '.local', 'share', 'pipx', 'venvs', 'daecore', 'bin', 'python'),
-    'python',
-    'python3',
+    'daecore',
   ].filter(Boolean));
-}
-
-function pythonwSibling(pyExe) {
-  if (!pyExe || process.platform !== 'win32') return '';
-  if (path.basename(pyExe).toLowerCase() !== 'python.exe') return '';
-  return path.join(path.dirname(pyExe), 'pythonw.exe');
 }
 
 function dedupe(values) {
@@ -119,20 +107,20 @@ function dedupe(values) {
   return out;
 }
 
-function resolvePython(env) {
+function resolveDaecoreCli(env) {
   const checked = [];
-  for (const pyExe of pythonCandidates()) {
-    checked.push(pyExe);
-    const check = childProcess.spawnSync(pyExe, ['-c', 'import daecore'], {
+  for (const command of cliCandidates()) {
+    checked.push(command);
+    const check = childProcess.spawnSync(command, ['version'], {
       env,
       stdio: 'ignore',
       windowsHide: true,
       timeout: 5000,
     });
-    if (check.status === 0) return { pyExe };
+    if (check.status === 0) return { command };
     if (check.error && check.error.code === 'ENOENT') continue;
   }
-  return { error: `no Daecore-capable Python found; checked ${checked.join(', ')}` };
+  return { error: `no Daecore CLI found; checked ${checked.join(', ')}` };
 }
 
 function daemonEnv(root = projectDir()) {
@@ -141,17 +129,17 @@ function daemonEnv(root = projectDir()) {
     DAECORE_CONFIG: configPath(root),
     DAECORE_DAEMON_HOST: daemonHost(),
     DAECORE_DAEMON_PORT: String(daemonPort()),
+    DAECORE_MCP_RATE_LIMIT_PER_MIN: process.env.DAECORE_MCP_RATE_LIMIT_PER_MIN || MCP_RATE_LIMIT_PER_MIN,
   };
 }
 
 function spawnDaemon() {
   const root = projectDir();
   const env = daemonEnv(root);
-  const resolved = resolvePython(env);
-  if (!resolved.pyExe) return { spawned: false, error: resolved.error };
+  const resolved = resolveDaecoreCli(env);
+  if (!resolved.command) return { spawned: false, error: resolved.error };
 
   const args = [
-    '-m', 'daecore',
     'serve',
     '--host', daemonHost(),
     '--port', String(daemonPort()),
@@ -159,7 +147,7 @@ function spawnDaemon() {
   ];
 
   try {
-    const child = childProcess.spawn(resolved.pyExe, args, {
+    const child = childProcess.spawn(resolved.command, args, {
       env,
       detached: true,
       stdio: 'ignore',
@@ -176,7 +164,6 @@ function spawnDaemon() {
 function run() {
   if (process.env.DAECORE_DAEMON_AUTOSTART === '0') return null;
   if (disabled()) return null;
-  if (daemonAlive()) return null;
   const res = spawnDaemon();
   if (res.spawned) {
     return {
@@ -192,9 +179,9 @@ module.exports = {
   daemonHost,
   daemonPort,
   disabled,
+  cliCandidates,
   pidAlive,
-  pythonCandidates,
-  resolvePython,
+  resolveDaecoreCli,
   run,
   spawnDaemon,
 };
