@@ -1,0 +1,396 @@
+"""Higher-tier contract and property tests for the memory module.
+
+Defect classes covered:
+  1. ENUM CONTRACT  — MemoryState and MemoryTier: every value survives
+     to_dict/from_dict and is handled by all consumer dicts in schema.py.
+  2. FORGET STATE-MACHINE  — determinism / monotonicity of pure helper
+     functions (_delay_hours, _recovery_days, _selector_to_dict) and the
+     cancel-after-executed guard (the state-machine "stays executed"
+     invariant not covered by existing tests).
+  3. SCHEMA VERSION  — MEMORY_SCHEMA_VERSION is stamped on Record, Edge,
+     and Event; future-version rejection fires on all three. (The
+     MemoryEvent guard and the forget first-class-field resolution were
+     added after this pass surfaced them — see test_regression_memory_bugs.)
+"""
+from __future__ import annotations
+
+import shutil
+import sys
+import tempfile
+import unittest
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+import hypothesis.strategies as st
+import pytest
+from hypothesis import given, settings
+
+ROOT = Path(__file__).resolve().parents[2]
+SRC = ROOT / 'src'
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+_PROFILE = settings(max_examples=40, deadline=2000)
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _config(root: Path) -> SimpleNamespace:
+    """Minimal MemoryStore-compatible config using a short-rooted tmp dir."""
+    return SimpleNamespace(
+        repo_root=root / 'project',
+        memory_root=root / 'home' / 'memory',
+    )
+
+
+def _minimal_record_dict(
+    *,
+    tier: str = 'short',
+    state: str = 'active',
+    record_id: str = 'mem_aabbccddeeff00112233',
+) -> dict:
+    """Build the minimum valid v2 record dict for round-trip tests."""
+    return {
+        'schema_version': 2,
+        'id': record_id,
+        'content': 'test content for round-trip',
+        'tier': tier,
+        'state': state,
+        'source': 'agent',
+        'source_origin': 'unknown',
+        'types': ['observation'],
+        'scope': None,
+        'confidence': 0.70,
+        'strength': 0.55,
+        'base_half_life_hours': 336.0,
+        'recall_count': 0,
+        'successful_use_count': 0,
+        'validated_use_count': 0,
+        'conflict_count': 0,
+        'activation_count': 0,
+        'linked_memory_ids': [],
+        'distinct_recall_queries': [],
+        'tags': [],
+        'evidence': {},
+        'superseded_by': None,
+        'metadata': {},
+        'content_type': 'observation',
+        'epistemic_class': 'imported',
+        'lifecycle_state': 'active',
+        'validation_status': 'unverified',
+        'action_vector': 'inform',
+        'memory_kind': 'episodic',
+        'zone': 'unanchored',
+        'code_anchors': [],
+        'valid_at': None,
+        'invalid_at': None,
+        'observed_at': None,
+        'superseded_at': None,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Defect class 1: ENUM CONTRACT — MemoryState and MemoryTier
+# ---------------------------------------------------------------------------
+
+@pytest.mark.contract
+class MemoryTierContractTests(unittest.TestCase):
+    """Every MemoryTier value is handled by all consumer dicts in schema.py."""
+
+    def test_every_tier_has_default_strength(self) -> None:
+        from daecore.memory.schema import TIER_DEFAULT_STRENGTH, MemoryTier
+        for tier in MemoryTier:
+            self.assertIn(
+                tier, TIER_DEFAULT_STRENGTH,
+                f'MemoryTier.{tier.name} is missing from TIER_DEFAULT_STRENGTH',
+            )
+
+    def test_every_tier_has_default_half_life(self) -> None:
+        from daecore.memory.schema import TIER_DEFAULT_HALF_LIFE_HOURS, MemoryTier
+        for tier in MemoryTier:
+            self.assertIn(
+                tier, TIER_DEFAULT_HALF_LIFE_HOURS,
+                f'MemoryTier.{tier.name} is missing from TIER_DEFAULT_HALF_LIFE_HOURS',
+            )
+
+    def test_every_tier_has_content_byte_limit(self) -> None:
+        from daecore.memory.schema import TIER_CONTENT_BYTE_LIMITS, MemoryTier
+        for tier in MemoryTier:
+            self.assertIn(
+                tier, TIER_CONTENT_BYTE_LIMITS,
+                f'MemoryTier.{tier.name} is missing from TIER_CONTENT_BYTE_LIMITS',
+            )
+
+    def test_every_tier_has_rank(self) -> None:
+        from daecore.memory.schema import _TIER_RANK, MemoryTier
+        for tier in MemoryTier:
+            self.assertIn(
+                tier, _TIER_RANK,
+                f'MemoryTier.{tier.name} is missing from _TIER_RANK',
+            )
+
+    def test_tier_default_strengths_are_in_unit_interval(self) -> None:
+        from daecore.memory.schema import TIER_DEFAULT_STRENGTH
+        for tier, strength in TIER_DEFAULT_STRENGTH.items():
+            self.assertGreaterEqual(strength, 0.0, f'{tier}: strength below 0')
+            self.assertLessEqual(strength, 1.0, f'{tier}: strength above 1')
+
+    def test_tier_default_half_lives_are_positive(self) -> None:
+        from daecore.memory.schema import TIER_DEFAULT_HALF_LIFE_HOURS
+        for tier, hours in TIER_DEFAULT_HALF_LIFE_HOURS.items():
+            self.assertGreater(hours, 0.0, f'{tier}: half-life not positive')
+
+    def test_tier_ranks_are_strictly_ordered_working_short_long(self) -> None:
+        from daecore.memory.schema import _TIER_RANK, MemoryTier
+        self.assertLess(_TIER_RANK[MemoryTier.WORKING], _TIER_RANK[MemoryTier.SHORT])
+        self.assertLess(_TIER_RANK[MemoryTier.SHORT], _TIER_RANK[MemoryTier.LONG])
+
+    def test_tier_round_trips_through_record_to_dict_from_dict(self) -> None:
+        """Every MemoryTier value survives to_dict -> from_dict unchanged."""
+        from daecore.memory.schema import MemoryRecord, MemoryTier
+        for tier in MemoryTier:
+            d = _minimal_record_dict(tier=tier.value)
+            rec = MemoryRecord.from_dict(d)
+            self.assertEqual(rec.tier, tier)
+            restored = MemoryRecord.from_dict(rec.to_dict())
+            self.assertEqual(restored.tier, tier)
+
+
+@pytest.mark.contract
+class MemoryStateContractTests(unittest.TestCase):
+    """Every MemoryState value survives the to_dict/from_dict round-trip."""
+
+    def test_every_state_round_trips(self) -> None:
+        from daecore.memory.schema import MemoryRecord, MemoryState
+        for state in MemoryState:
+            d = _minimal_record_dict(state=state.value)
+            rec = MemoryRecord.from_dict(d)
+            self.assertEqual(rec.state, state, f'state {state.name!r} did not survive from_dict')
+            restored = MemoryRecord.from_dict(rec.to_dict())
+            self.assertEqual(restored.state, state, f'state {state.name!r} did not survive to_dict->from_dict')
+
+    def test_state_values_are_strings(self) -> None:
+        """MemoryState is a str-Enum so .value must be a plain string."""
+        from daecore.memory.schema import MemoryState
+        for state in MemoryState:
+            self.assertIsInstance(state.value, str)
+            # The enum value is used in JSONL; verify it is non-empty.
+            self.assertTrue(state.value, f'MemoryState.{state.name} has empty .value')
+
+
+# ---------------------------------------------------------------------------
+# Defect class 2: FORGET STATE-MACHINE / pure-helper determinism
+# ---------------------------------------------------------------------------
+
+@pytest.mark.contract
+class ForgetSelectorContractTests(unittest.TestCase):
+    """_selector_to_dict enforces exactly-one invariant and rejects bad 'by'."""
+
+    def test_scope_selector_produces_correct_type(self) -> None:
+        from daecore.memory.forget import ForgetSelector, _selector_to_dict
+        d = _selector_to_dict(ForgetSelector(scope='my-project'))
+        self.assertEqual(d['type'], 'scope')
+        self.assertEqual(d['scope'], 'my-project')
+
+    def test_before_selector_produces_correct_type(self) -> None:
+        from daecore.memory.forget import ForgetSelector, _selector_to_dict
+        d = _selector_to_dict(
+            ForgetSelector(before='2026-01-01T00:00:00Z', by='created_at')
+        )
+        self.assertEqual(d['type'], 'before')
+        self.assertEqual(d['by'], 'created_at')
+
+    def test_all_selector_produces_all_type(self) -> None:
+        from daecore.memory.forget import ForgetSelector, _selector_to_dict
+        d = _selector_to_dict(ForgetSelector(all_records=True))
+        self.assertEqual(d['type'], 'all')
+
+    def test_unsupported_by_field_raises(self) -> None:
+        from daecore.memory.forget import ForgetError, ForgetSelector, _selector_to_dict
+        with self.assertRaises(ForgetError):
+            _selector_to_dict(ForgetSelector(before='2026-01-01T00:00:00Z', by='updated_at'))
+
+    def test_zero_active_selectors_raises(self) -> None:
+        from daecore.memory.forget import ForgetError, ForgetSelector, _selector_to_dict
+        with self.assertRaises(ForgetError):
+            _selector_to_dict(ForgetSelector())  # all fields at default (None/False)
+
+    def test_two_active_selectors_raises(self) -> None:
+        from daecore.memory.forget import ForgetError, ForgetSelector, _selector_to_dict
+        with self.assertRaises(ForgetError):
+            _selector_to_dict(ForgetSelector(scope='x', all_records=True))
+
+
+@pytest.mark.property
+class ForgetDelayClampTests(unittest.TestCase):
+    """_delay_hours and _recovery_days enforce minimum floors deterministically."""
+
+    @_PROFILE
+    @given(hours=st.floats(min_value=0.0, max_value=1000.0, allow_nan=False))
+    def test_delay_hours_never_below_minimum(self, hours: float) -> None:
+        from daecore.memory.forget import FORGET_DELAY_MIN_HOURS, _delay_hours
+        self.assertGreaterEqual(_delay_hours(hours), FORGET_DELAY_MIN_HOURS)
+
+    @_PROFILE
+    @given(hours=st.floats(min_value=0.0, max_value=1000.0, allow_nan=False))
+    def test_delay_hours_is_deterministic(self, hours: float) -> None:
+        from daecore.memory.forget import _delay_hours
+        self.assertEqual(_delay_hours(hours), _delay_hours(hours))
+
+    @_PROFILE
+    @given(days=st.integers(min_value=0, max_value=365))
+    def test_recovery_days_never_below_minimum(self, days: int) -> None:
+        from daecore.memory.forget import FORGET_RECOVERY_MIN_DAYS, _recovery_days
+        self.assertGreaterEqual(_recovery_days(days), FORGET_RECOVERY_MIN_DAYS)
+
+    @_PROFILE
+    @given(days=st.integers(min_value=0, max_value=365))
+    def test_recovery_days_is_deterministic(self, days: int) -> None:
+        from daecore.memory.forget import _recovery_days
+        self.assertEqual(_recovery_days(days), _recovery_days(days))
+
+
+@pytest.mark.contract
+class ForgetCancelAfterExecutedTests(unittest.TestCase):
+    """cancel_forget raises when operation is already executed (state-machine monotonicity).
+
+    Existing tests cover cancel-of-pending and resume-of-interrupted. This
+    test covers the 'executed -> cancel raises' branch (ForgetError path),
+    which is the forget state-machine's "executed stays executed" invariant.
+    """
+
+    def test_cancel_after_executed_raises_forget_error(self) -> None:
+        from datetime import timedelta
+
+        from daecore.memory import MemoryStore
+        from daecore.memory.forget import (
+            ForgetError,
+            ForgetSelector,
+            cancel_forget,
+            execute_due_forgets,
+            required_confirmation_phrase,
+            schedule_forget,
+        )
+
+        root = Path(tempfile.mkdtemp(prefix='dc-fg-cancel-'))
+        try:
+            config = _config(root)
+            store = MemoryStore(config)
+            now = datetime(2026, 5, 1, tzinfo=UTC)
+            store.remember('some content', types=['observation'], scope='test', now=now)
+
+            plan_confirmation = required_confirmation_phrase(1)
+            result = schedule_forget(
+                config,
+                ForgetSelector(scope='test'),
+                confirmation=plan_confirmation,
+                now=now,
+                delay_hours=1.0,
+            )
+            forget_id = result.forget_id
+
+            # Advance past execute_after so execute_due_forgets picks it up.
+            execute_time = now + timedelta(hours=2)
+            executed = execute_due_forgets(config, now=execute_time)
+            self.assertEqual(len(executed), 1)
+
+            # Now attempt cancel — must raise because status is 'executed'.
+            with self.assertRaises(ForgetError):
+                cancel_forget(config, forget_id, now=execute_time)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Defect class 3: SCHEMA VERSION — stamped on all three serializable types
+# ---------------------------------------------------------------------------
+
+@pytest.mark.contract
+class SchemaVersionStampingTests(unittest.TestCase):
+    """MEMORY_SCHEMA_VERSION is stamped onto Record, Edge, and Event dicts."""
+
+    def test_record_to_dict_stamps_schema_version(self) -> None:
+        from daecore.memory.schema import MEMORY_SCHEMA_VERSION, MemoryRecord, MemoryTier
+        rec = MemoryRecord(
+            id='mem_aabbccddeeff00112233',
+            content='test',
+            tier=MemoryTier.SHORT,
+        )
+        d = rec.to_dict()
+        self.assertEqual(d['schema_version'], MEMORY_SCHEMA_VERSION)
+
+    def test_edge_to_dict_stamps_schema_version(self) -> None:
+        from daecore.memory.schema import MEMORY_SCHEMA_VERSION, MemoryEdge, MemoryEdgeType
+        edge = MemoryEdge(
+            id='edge_aabbccddeeff001122',
+            source_id='mem_src0000000000000001',
+            target_id='mem_tgt0000000000000002',
+            edge_type=MemoryEdgeType.COACTIVATED,
+        )
+        d = edge.to_dict()
+        self.assertEqual(d['schema_version'], MEMORY_SCHEMA_VERSION)
+
+    def test_event_to_dict_stamps_schema_version(self) -> None:
+        from daecore.memory.schema import MEMORY_SCHEMA_VERSION, MemoryEvent, MemoryEventType
+        event = MemoryEvent(
+            record_id='mem_aabbccddeeff00112233',
+            event_type=MemoryEventType.CREATED,
+        )
+        d = event.to_dict()
+        self.assertEqual(d['schema_version'], MEMORY_SCHEMA_VERSION)
+
+    def test_record_from_dict_round_trips_schema_version(self) -> None:
+        from daecore.memory.schema import MEMORY_SCHEMA_VERSION, MemoryRecord
+        d = _minimal_record_dict()
+        rec = MemoryRecord.from_dict(d)
+        self.assertEqual(rec.schema_version, MEMORY_SCHEMA_VERSION)
+
+    def test_edge_from_dict_round_trips_schema_version(self) -> None:
+        from daecore.memory.schema import MEMORY_SCHEMA_VERSION, MemoryEdge
+        d = {
+            'schema_version': MEMORY_SCHEMA_VERSION,
+            'id': 'edge_aabbccddeeff001122',
+            'source_id': 'mem_src0000000000000001',
+            'target_id': 'mem_tgt0000000000000002',
+            'edge_type': 'coactivated',
+            'weight': 1.0,
+            'activation_count': 1,
+        }
+        edge = MemoryEdge.from_dict(d)
+        self.assertEqual(edge.schema_version, MEMORY_SCHEMA_VERSION)
+
+    def test_event_from_dict_round_trips_schema_version(self) -> None:
+        from daecore.memory.schema import MEMORY_SCHEMA_VERSION, MemoryEvent, MemoryEventType
+        d = {
+            'schema_version': MEMORY_SCHEMA_VERSION,
+            'record_id': 'mem_aabbccddeeff00112233',
+            'event_type': MemoryEventType.CREATED.value,
+        }
+        event = MemoryEvent.from_dict(d)
+        self.assertEqual(event.schema_version, MEMORY_SCHEMA_VERSION)
+
+    def test_record_from_dict_rejects_future_schema_version(self) -> None:
+        from daecore.memory.schema import MEMORY_SCHEMA_VERSION, MemoryRecord
+        d = _minimal_record_dict()
+        d['schema_version'] = MEMORY_SCHEMA_VERSION + 1
+        with self.assertRaises(ValueError):
+            MemoryRecord.from_dict(d)
+
+    def test_edge_from_dict_rejects_future_schema_version(self) -> None:
+        from daecore.memory.schema import MEMORY_SCHEMA_VERSION, MemoryEdge
+        d = {
+            'schema_version': MEMORY_SCHEMA_VERSION + 1,
+            'id': 'edge_aabbccddeeff001122',
+            'source_id': 'mem_src0000000000000001',
+            'target_id': 'mem_tgt0000000000000002',
+            'edge_type': 'coactivated',
+        }
+        with self.assertRaises(ValueError):
+            MemoryEdge.from_dict(d)
+
+
+if __name__ == '__main__':  # pragma: no cover
+    unittest.main()

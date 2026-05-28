@@ -51,6 +51,16 @@ TARGET_PACKAGE_PREFIXES = (
     'src/daecore/security',
     'src/daecore/storage',
     'src/daecore/daemon',
+    'src/daecore/memory',
+    'src/daecore/retrieval',
+    'src/daecore/server',
+    'src/daecore/cli',
+    'src/daecore/setup',
+    'src/daecore/doctor',
+    # NOTE: daecore.eval is intentionally NOT gated. tests/eval imports
+    # numpy/scipy C-extensions that trip coverage.py's "cannot load module
+    # more than once per process" under instrumentation, so tests/eval is
+    # excluded from the --cov capture (it still runs in the full suite).
 )
 """Coverage metric scope — the packages under the four-tier discipline.
 

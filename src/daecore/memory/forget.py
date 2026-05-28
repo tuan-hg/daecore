@@ -193,9 +193,16 @@ def _scope_matches(record: MemoryRecord, scope: str) -> bool:
 def _record_time(record: MemoryRecord, field: str) -> datetime | None:
     if field == 'created_at':
         return record.created_at
-    value = (record.metadata or {}).get(field)
+    # valid_at / observed_at are first-class record fields; prefer them over
+    # metadata, which never carries these keys. Metadata stays a fallback for
+    # any other custom field name.
+    value = getattr(record, field, None)
+    if value is None:
+        value = (record.metadata or {}).get(field)
     if value is None:
         return None
+    if isinstance(value, datetime):
+        return value
     try:
         return parse_time(value)
     except (TypeError, ValueError):

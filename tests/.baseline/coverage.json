@@ -1,8 +1,8 @@
 {
-  "branch_rate": 0.7473309608540926,
-  "covered_branches": 840,
-  "covered_lines": 4020,
-  "line_rate": 0.8613670452110563,
-  "total_branches": 1124,
-  "total_lines": 4667
+  "branch_rate": 0.6402623612512613,
+  "covered_branches": 3807,
+  "covered_lines": 15458,
+  "line_rate": 0.7553752931978108,
+  "total_branches": 5946,
+  "total_lines": 20464
 }

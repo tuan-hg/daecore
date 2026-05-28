@@ -93,32 +93,49 @@ clear the coverage floor recorded in `tests/.baseline/coverage.json`.
 
 The floor is one cumulative line/branch rate across every package under
 the discipline (`archon`, `sentinel`, `store`, `agentic`, `config`, `mcp`,
-`security`, `storage`, `daemon` — see `TARGET_PACKAGE_PREFIXES` in
-`tools/test/check_baseline.py`). A consolidation that drops an edge case
-in one module fails the gate even if another module gained coverage in
-the same batch.
+`security`, `storage`, `daemon`, `memory`, `retrieval`, `server`, `cli`,
+`setup`, `doctor` — see `TARGET_PACKAGE_PREFIXES` in
+`tools/test/check_baseline.py`). A consolidation that drops an edge case in
+one module fails the gate even if another module gained coverage in the
+same batch.
+
+`daecore.eval` is intentionally NOT gated: `tests/eval` imports numpy/scipy
+C-extensions that trip coverage.py's "cannot load module more than once per
+process" under `--cov`, so `tests/eval` is excluded from the capture (its
+tests still run in the full suite). New test files in non-package test dirs
+(eval, setup, doctor, security, storage, daemon, memory, retrieval, cli)
+must use a globally-unique basename — those dirs have no `__init__.py`, so
+two files named e.g. `test_property_invariants.py` collide at collection.
 
 ```bash
 # Re-run the suite with coverage instrumentation across the disciplined set.
-# Three deselects keep the capture deterministic (none contribute unique
+# Five deselects keep the capture deterministic (none contribute unique
 # coverage of the target packages — verified by an identical line/branch
 # rate with and without them):
 #   - test_sqlcipher_insert_overhead: timing-bound perf gate, flaky on a
 #     loaded machine (not a coverage test).
 #   - ModelAllowListTests (2): a PRE-EXISTING cross-dir test-isolation
-#     fragility — they pass in isolation and in the full `tests/` run, but
-#     a pre-existing dir among {archon,cli,server,doctor,e2e} leaves state
-#     that breaks them when tests/storage is collected after it in this
-#     partial set. Flagged for a separate isolation fix; not a coverage gap.
+#     fragility — pass in isolation and in the full `tests/` run, but a
+#     pre-existing dir among {archon,cli,server,doctor,e2e} leaves state
+#     that breaks them when tests/storage is collected after it here.
+#   - test_native_import (2): PRE-EXISTING Windows MAX_PATH (260) failures —
+#     the test encodes a deep tmp path into a .claude/projects/<encoded> dir.
+# All four pre-existing failures are flagged for separate fixes, not gaps.
+# tests/eval is omitted here (numpy/scipy x coverage clash; see above).
 python -m pytest tests/archon tests/cli tests/server tests/doctor tests/e2e \
     tests/sentinel tests/store tests/agentic tests/config tests/mcp \
-    tests/security tests/storage tests/daemon \
+    tests/security tests/storage tests/daemon tests/memory tests/retrieval \
+    tests/setup \
     --deselect "tests/storage/test_sqlcipher_overhead.py::SqlcipherOverheadTests::test_sqlcipher_insert_overhead_under_25pct" \
     --deselect "tests/storage/test_storage.py::ModelAllowListTests::test_allowed_remote_rerankers_are_fastembed_supported" \
     --deselect "tests/storage/test_storage.py::ModelAllowListTests::test_allowed_remote_rerankers_have_default_safe_licenses" \
+    --deselect "tests/memory/test_native_import.py::test_claude_discovery_with_project_root_uses_exact_project_scope" \
+    --deselect "tests/memory/test_native_import.py::test_import_repairs_prior_claude_records_with_lossy_decoded_scope" \
     --cov=daecore.archon --cov=daecore.sentinel --cov=daecore.store \
     --cov=daecore.agentic --cov=daecore.config --cov=daecore.mcp \
     --cov=daecore.security --cov=daecore.storage --cov=daecore.daemon \
+    --cov=daecore.memory --cov=daecore.retrieval --cov=daecore.server \
+    --cov=daecore.cli --cov=daecore.setup --cov=daecore.doctor \
     --cov-branch --cov-report=xml:tests/.baseline/coverage.xml
 
 # Verify the floor still holds:

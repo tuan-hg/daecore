@@ -6,6 +6,78 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+### Test-tier rebalancing — doctor, setup, eval higher tiers (2026-05-28)
+
+Adds higher tiers to three of the four largest modules. `cli`'s handlers
+and helpers are already well-covered across its test suite; its one
+genuine gap (parser→handler dispatch parity) needs a small testability
+refactor of the entry point and is deferred.
+
+- **`doctor`** — a partition-routing contract test pins every
+  `CHECK_REGISTRY` name to a hand-declared `EXPECTED_BUCKET`, exercised
+  through `partition_findings`, plus a breach/hardware → `UNFIXABLE`
+  remediation invariant. This replaces an existing classification test
+  that was tautological (the FAIL catch-all guaranteed exactly-one-bucket
+  regardless of routing correctness).
+- **`setup`** — property tests pin merge-engine idempotency for the
+  toml-block and json-patch engines (a second merge of the same owned
+  block is a `NOOP`, never a duplicate or clobber), that the first merge
+  actually changes the base (guards against an identity-function merge),
+  sentinel-key round-trip closure, user-content preservation, and that a
+  changed template hash yields a STALE plan rather than a NOOP.
+- **`eval`** — property tests pin `compute_metrics` determinism, [0,1]
+  bounds, rank-monotonicity, and all-correct→1.0 / all-miss→0.0, plus the
+  shadow-replay scorers' return-shape and internal consistency
+  (`memory_tool_calls <= tool_calls`).
+
+#### Changed
+
+- The coverage safety net adds `cli`, `setup`, `doctor`. `eval` is
+  intentionally excluded from the `--cov` capture: `tests/eval` imports
+  numpy/scipy C-extensions that trip coverage.py's "cannot load module
+  more than once per process" under instrumentation; its tests still run
+  in the full suite.
+
+#### Notes
+
+- Flagged (not a live bug): `eval.compute_metrics` does not dedupe
+  `retrieved_ids`, so duplicate ids could push `recall@k` above 1.0.
+  Production searchers return distinct rowids, so this never fires; a
+  boundary `assert` would harden it.
+
+### Test-tier rebalancing — memory + retrieval, and two bugs they caught (2026-05-28)
+
+Adds higher tiers to the large `memory` and `retrieval` modules; `server`
+was found already balanced (its tool-registration contract and a real
+FastMCP composition smoke test already exist) and gained no redundant
+tests. The memory property/contract pass surfaced two genuine production
+defects, now fixed with regression tests.
+
+- **`memory`** — contract tests enumerate `MemoryState` / `MemoryTier` and
+  assert each round-trips through validate/serialize; property tests pin
+  forget-delay clamps as deterministic and floored, and the forget state
+  machine's "executed stays executed" monotonicity; schema-version
+  stamping on records, edges, and events.
+- **`retrieval`** — property tests pin fusion determinism, closure (the
+  fused output is exactly the union of input ids — nothing invented or
+  dropped), single-list identity, and rank/co-occurrence ordering for both
+  `_rrf_fuse` and `_tm2c2_fuse`, plus the BM25 sign and `_to_result` row
+  shape. Retrieval test count 90 → 112.
+
+#### Fixed
+
+- **`MemoryEvent.from_dict` rejects a future `schema_version`**
+  (`src/daecore/memory/schema.py`). It silently accepted any version while
+  its `MemoryRecord` / `MemoryEdge` siblings raised — a newer-format event
+  read by an older runtime was accepted instead of refused. Now guarded
+  symmetrically.
+- **`forget --before --by valid_at|observed_at` now matches records**
+  (`src/daecore/memory/forget.py`). `_record_time` read `record.metadata`
+  for these selectors, but `valid_at` / `observed_at` are first-class
+  record fields never present in metadata, so those two of the three
+  documented `FORGET_BY_FIELDS` silently matched nothing. It now reads the
+  first-class field first, keeping metadata as a fallback for custom names.
+
 ### Test-tier rebalancing — foundation modules + a fail-loud lifecycle fix (2026-05-28)
 
 Extends the four-tier discipline to the foundation layer (`security`,

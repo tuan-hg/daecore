@@ -547,6 +547,12 @@ class MemoryEvent:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> MemoryEvent:
+        schema_version = int(data.get('schema_version', MEMORY_SCHEMA_VERSION))
+        if schema_version > MEMORY_SCHEMA_VERSION:
+            raise ValueError(
+                f"Unsupported memory event schema_version {schema_version}; "
+                f"this runtime supports <= {MEMORY_SCHEMA_VERSION}"
+            )
         return cls(
             record_id=data['record_id'],
             event_type=MemoryEventType(data['event_type']),
@@ -556,5 +562,5 @@ class MemoryEvent:
             half_life_multiplier=float(data.get('half_life_multiplier', 1.0)),
             coactivated_ids=list(data.get('coactivated_ids') or []),
             metadata=dict(data.get('metadata') or {}),
-            schema_version=int(data.get('schema_version', MEMORY_SCHEMA_VERSION)),
+            schema_version=schema_version,
         )
