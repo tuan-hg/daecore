@@ -6,6 +6,15 @@ reconciliation consumers: page-checksum mismatches name the affected
 project, migration-verify-fail names the failed project and timestamp,
 and keychain-unreachable names the backend tier observed. Structured
 payloads keep downstream automation from regex-parsing English messages.
+
+``SignalName`` is a ``Literal[...]`` union over every name registered in
+:data:`daecore.doctor.checks.CHECK_REGISTRY`. The field annotation
+``SignalName | str`` widens at the type level so test fabrication can
+construct synthetic / unclassified names — production call sites pass
+typed ``SignalName`` values and tooling autocompletes them. The runtime
+enforcement that the Literal stays in sync with the registry lives in
+``tests/archon/test_contract_discriminators.py::SignalNameContractTests``
+(asserts ``set(get_args(SignalName)) == set(CHECK_REGISTRY names)``).
 """
 from __future__ import annotations
 
@@ -14,10 +23,64 @@ from typing import Literal
 
 DoctorStatus = Literal['OK', 'WARN', 'FAIL', 'SKIP', 'INFO']
 
+# Canonical names for every check registered in
+# :data:`daecore.doctor.checks.CHECK_REGISTRY`. New checks MUST be added
+# here before they can be emitted as a DoctorFinding — the type system
+# refuses any name not in this set so a future emitter can't drift away
+# from the partition-routing table in :mod:`daecore.doctor.three_state`.
+SignalName = Literal[
+    'python',
+    'runtime-install',
+    'sqlite-vec',
+    'runtime-current',
+    'fs-virtualization',
+    'daemon-pidfile',
+    'daemon-health',
+    'mcp-json-paths',
+    'mcp-json-template-hash',
+    'codex-cli-config-home',
+    'config',
+    'env-shadow',
+    'embedder',
+    'reranker',
+    'gpu',
+    'index',
+    'schema',
+    'source-quality',
+    'live-reindex',
+    'source-globs',
+    'sample-query',
+    'memory-store',
+    'setup-split-scope',
+    'setup-sentinel-orphans',
+    'setup-ledger-writer',
+    'setup-schema-version',
+    'bi_temporal_skew_detected',
+    'daecore-on-path',
+    'event-log-errors',
+    'scope-default',
+    'scanner-flagged',
+    'env-vars',
+    'mcp-rate-limit',
+    'keychain-unreachable-at-startup',
+    'project-key-decrypt-fail',
+    'page-checksum-mismatch',
+    'tpm-unavailable-after-opt-in',
+    'machine-derived-tier-refused',
+    'migration-verify-fail',
+    'read-audit-rate',
+]
+
 
 @dataclass(frozen=True, slots=True)
 class DoctorFinding:
-    name: str
+    # Production call sites pass typed ``SignalName`` values (autocompleted
+    # in IDEs that consume the Literal). The ``| str`` widening accommodates
+    # tests that fabricate synthetic / unclassified names to exercise the
+    # partition-routing default branch; the runtime parity guarantee that
+    # SignalName covers every CHECK_REGISTRY entry lives in the contract
+    # test ``test_contract_discriminators.SignalNameContractTests``.
+    name: SignalName | str
     status: DoctorStatus
     message: str
     payload: object | None = None  # Reconciler-consumed structured data
@@ -36,4 +99,5 @@ __all__ = [
     'DoctorFinding',
     'DoctorStatus',
     'EncStoreFailure',
+    'SignalName',
 ]

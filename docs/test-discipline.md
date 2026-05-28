@@ -1,0 +1,148 @@
+# Test discipline
+
+Daecore's test suite is structured in four tiers. Each tier catches a
+distinct class of defect; running them all is what gives the
+slot-completion gate its teeth. Adding tests to only one tier — the
+shape this codebase had historically — leaves composition bugs to
+adversarial review rather than catching them at write time.
+
+## The four tiers
+
+### 1. Unit tests — `tests/<module>/test_*.py`
+
+What they catch: primitive correctness. Single function or class in
+isolation with dependencies mocked or injected directly.
+
+When to add: every new public function or method gets at least one.
+Existing tests stay in place even when broader tiers also exercise
+the path — unit tests verify edge cases (null, empty, error branches)
+that integration-level tests skip.
+
+### 2. Contract tests — `tests/archon/test_contract_discriminators.py`
+
+What they catch: cross-module name / enum / discriminator drift. The
+failure mode where module A emits a value that module B routes on,
+and a future rename / delimiter change silently misroutes.
+
+When to add: every time a new enum is introduced or a new name
+registry is added to the codebase, write a contract test that
+enumerates the producer values and asserts the consumer handles each.
+
+Pattern:
+
+```python
+@pytest.mark.contract
+class FooDiscriminatorTests(unittest.TestCase):
+    def test_every_value_is_handled(self) -> None:
+        for value in MyEnum:
+            self.assertIn(value, CONSUMER_ROUTING_TABLE)
+```
+
+### 3. Property tests — `tests/archon/test_property_invariants.py`
+
+What they catch: invariants that must hold under arbitrary inputs.
+Hypothesis generates random examples; a counter-example surfaces
+edge cases no example-based test would think of.
+
+When to add: for every Tier-1 invariant (chain integrity, sentinel
+atomicity, idempotency, deterministic id derivation). Pin the
+invariant with a `@given` strategy.
+
+Pattern:
+
+```python
+@pytest.mark.property
+class FooInvariantTests(unittest.TestCase):
+    @given(payload=st.dictionaries(...))
+    def test_invariant_holds_under_random_input(self, payload) -> None:
+        result = production_fn(payload)
+        self.assertTrue(invariant(result))
+```
+
+### 4. E2E tests — `tests/e2e/`
+
+What they catch: composition / wiring bugs. The failure mode where
+each unit works in isolation but the daemon-side composition silently
+skips a step.
+
+When to add: every production wiring path (daemon spawn, MCP recall
+path, breach acknowledgement, audit-log subscription) gets at least
+one e2e test that exercises the composed flow.
+
+The harness `tests/_helpers/e2e_daemon.py` spawns an in-process
+reconciler loop + Bus drain thread in a tempdir; tests interact with
+it via methods like `seed_breach`, `wait_for_cycle`, `meta_store`.
+
+Pattern:
+
+```python
+@pytest.mark.e2e
+class FooWiringTests(unittest.TestCase):
+    def test_composed_path_holds(self) -> None:
+        with spawn_daemon(master_key=os.urandom(32)) as daemon:
+            daemon.seed_breach()
+            # Exercise the production wiring.
+            ...
+```
+
+## Safety net for consolidation
+
+When a unit test becomes truly subsumed by a contract / property /
+e2e test, it can be deleted — but every consolidation batch must
+clear the coverage floor recorded in `tests/.baseline/coverage.json`.
+
+```bash
+# Re-run the suite with coverage instrumentation:
+python -m pytest tests/archon tests/cli tests/server tests/doctor tests/e2e \
+    --cov=daecore.archon --cov-branch \
+    --cov-report=xml:tests/.baseline/coverage.xml
+
+# Verify the floor still holds:
+python tools/test/check_baseline.py check-coverage
+```
+
+If `check-coverage` returns exit 1, the deletion lost coverage that
+the broader-scope replacement did not pick up — restore the unit test
+or write a new test that covers the missing path.
+
+## Slot-completion checklist
+
+After implementing a Tier-1 slot, run:
+
+```bash
+# Unit + contract + e2e + property (the 947-test sweep):
+python -m pytest tests/
+
+# Mutation testing on the slot's primary module (slot-completion only,
+# not per-commit — ~5–10 min):
+python -m mutmut run
+
+# Lint:
+ruff check src tests
+
+# Strict type check on the affected module:
+pyright --strict src/daecore/<module>
+```
+
+Before declaring a slot shipped, confirm:
+
+- [ ] Every new public function has at least one unit test
+- [ ] Every new enum / name registry has a contract test
+- [ ] Every new production wiring path has at least one e2e test
+- [ ] Every new Tier-1 invariant has a Hypothesis property test
+- [ ] `mutmut` kill rate on the new code ≥ 80%
+- [ ] `tools/test/check_baseline.py check-coverage` passes
+- [ ] `ruff check src tests` clean
+
+## Why this matters
+
+The historical defect pattern was: unit tests pass, broader composition
+fails silently. Adversarial review caught these one by one over
+multiple passes per slot. The four-tier discipline shifts that work
+from review-pass labor (catches one defect at a time) to tooling
+labor (catches the whole defect class at write time).
+
+Adversarial review still runs — its job changes from "find easy
+mechanical wiring bugs" to "find novel concurrency / timing /
+composition surprises." That is the higher-leverage use of reviewer
+attention.

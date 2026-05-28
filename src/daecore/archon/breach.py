@@ -431,8 +431,17 @@ class BreachWatcher:
                 # Treat duplicate anchor_id as idempotent (operator
                 # retried after a partial-failure crash). Any other
                 # sqlite error propagates so the operator sees it.
-                import sqlite3 as _sqlite3
-                if isinstance(exc, _sqlite3.IntegrityError) and 'anchor_id' in str(exc):
+                #
+                # Production uses sqlcipher3 whose ``IntegrityError`` is
+                # a distinct class from ``sqlite3.IntegrityError`` — a
+                # plain isinstance check against ``sqlite3`` would miss
+                # the duplicate-anchor case and re-raise. Match by class
+                # name + the anchor_id substring so the catch covers
+                # both drivers.
+                is_integrity_error = (
+                    type(exc).__name__ == 'IntegrityError'
+                )
+                if is_integrity_error and 'anchor_id' in str(exc):
                     pass
                 else:
                     raise

@@ -9,6 +9,19 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 
+# Coverage + mutation testing artifacts. Locked baselines under
+# `tests/.baseline/coverage.json` and `tests/.baseline/mutation.json`
+# stay tracked — they are the safety-net floor the consolidation pass
+# must clear. Everything else is per-run output that regenerates.
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+.mutmut-cache/
+mutants.json
+tests/.baseline/coverage.xml
+tests/.baseline/coverage-pytest.json
+
 # pytest --basetemp artifacts. Stale snapshots from past --basetemp runs;
 # pytest doesn't reuse old contents across runs. Should NOT live inside
 # OneDrive (cldflt.sys ~8.5x slowdown on heavy-import Python); redirect

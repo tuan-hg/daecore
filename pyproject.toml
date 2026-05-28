@@ -166,6 +166,18 @@ dev = [
     # rule release. Bump the upper bound when intentionally adopting a
     # new rule set; rerun `ruff check` first to confirm clean.
     "ruff>=0.6,<0.10",
+    # Test-tier rebalancing toolchain — coverage tracks per-line / per-branch
+    # exercise rate; mutmut runs mutation testing as a slot-completion gate;
+    # hypothesis drives property tests over Tier-1 invariants. All three are
+    # post-implementation sweep tools, not per-edit; CLAUDE.md documents the
+    # cadence under Slot-completion checklist.
+    "coverage[toml]>=7.6",
+    "pytest-cov>=7.0",
+    "mutmut>=3.0",
+    "hypothesis>=6.110",
+    # XXE-safe XML parser used by tools/test/check_baseline.py to parse
+    # the coverage.py Cobertura report.
+    "defusedxml>=0.7",
 ]
 
 [project.urls]
@@ -262,9 +274,55 @@ python_classes = ["*Tests", "Test*"]
 markers = [
     "smoke: operational smoke gate (real CLI + lock + import); run with pytest -m smoke",
     "perf: timing-sensitive performance baseline tests; run single-threaded with -p no:xdist",
+    "e2e: end-to-end tests that spawn a real daemon; slower than unit, mandatory for production wiring paths",
+    "contract: contract tests pinning cross-module discriminators (enums, name registries, action vocabularies)",
+    "property: hypothesis-driven property tests over Tier-1 invariants",
 ]
 # Suppress DeprecationWarning noise from third-party deps (sentence-
 # transformers, optimum, transformers); those warnings are upstream-owned.
 filterwarnings = [
     "ignore::DeprecationWarning",
 ]
+
+# Coverage configuration — used by the test-tier rebalancing safety net
+# (tools/test/check-baseline.py) to assert that consolidating unit tests
+# into broader-scope tests does not lose line coverage on the archon
+# module. Branch coverage is on so the consolidation pass also catches
+# partial-path-only replacements.
+[tool.coverage.run]
+branch = true
+source = ["src/daecore"]
+omit = [
+    "*/tests/*",
+    "*/ui/*",
+    "src/daecore/_version.py",
+]
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
+]
+show_missing = false
+skip_covered = false
+
+[tool.coverage.xml]
+output = "tests/.baseline/coverage.xml"
+
+# Mutation testing configuration — runs as part of the slot-completion
+# sweep, not per-commit. Mutates only ``src/daecore/archon/`` for the
+# initial rebalancing scope; expand `paths_to_mutate` after the archon
+# pattern proves out.
+#
+# Runner uses ``python -m pytest`` (no interpreter path) so the active
+# venv on the invoker's machine wins. Operator runs ``mutmut run`` from
+# the daecore-venv shell. Pinning a specific user's interpreter path
+# here would break the slot-completion gate for every other operator
+# and every CI runner.
+[tool.mutmut]
+paths_to_mutate = "src/daecore/archon/"
+backup = false
+runner = "python -m pytest -x -q tests/archon -p no:cacheprovider"
+tests_dir = "tests/archon"
