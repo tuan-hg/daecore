@@ -109,6 +109,21 @@ def _resolve_scopes(scope: ScopeOrAll) -> list[Scope]:
     raise ValueError(f"invalid scope: {scope!r}")
 
 
+def _require_project_root(scopes: list[Scope], project_root: Path | None) -> None:
+    """Fail loud when a project-scoped operation has no project_root.
+
+    Mirrors :func:`sentinel_path`, which raises for project scope without a
+    root. The CLI always supplies ``cwd()`` as the root; this guards the
+    programmatic API, where omitting it would otherwise silently drop the
+    project leg (a `user`-only result for ``scope='all'``) and contradict
+    the documented contract.
+    """
+    if 'project' in scopes and project_root is None:
+        raise ValueError(
+            "project_root is required when scope includes 'project' or 'all'"
+        )
+
+
 def _sentinel_body(reason: str | None) -> str:
     payload = {
         'disabled_at': datetime.now(UTC).isoformat(timespec='seconds'),
@@ -128,17 +143,16 @@ def disable(
     """Create the disable sentinel for the requested scope(s).
 
     Idempotent: a second disable on the same scope is a `noop`.
-    project_root is required when scope includes `project` or `all`.
+
+    Raises ``ValueError`` when ``scope`` includes ``project`` or ``all``
+    but ``project_root`` is None — the project leg cannot be located, so
+    the call fails loud rather than silently disabling only user scope.
     """
     results: list[SentinelResult] = []
     scopes = _resolve_scopes(scope)
+    _require_project_root(scopes, project_root)
 
     for sc in scopes:
-        if sc == 'project' and project_root is None:
-            # Skip silently when scope='all' but the caller had no
-            # project context to offer. `daecore disable --scope user`
-            # is the normal path for non-repo invocations.
-            continue
         target = sentinel_path(sc, project_root)
         if target.exists():
             results.append(
@@ -194,13 +208,15 @@ def enable(
     """Remove the disable sentinel for the requested scope(s).
 
     Idempotent: enabling an already-enabled scope is a `noop`.
+
+    Raises ``ValueError`` when ``scope`` includes ``project`` or ``all``
+    but ``project_root`` is None, symmetric with :func:`disable`.
     """
     results: list[SentinelResult] = []
     scopes = _resolve_scopes(scope)
+    _require_project_root(scopes, project_root)
 
     for sc in scopes:
-        if sc == 'project' and project_root is None:
-            continue
         target = sentinel_path(sc, project_root)
         if not target.exists():
             results.append(

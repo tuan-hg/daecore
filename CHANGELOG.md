@@ -6,6 +6,91 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+### Test-tier rebalancing — foundation modules + a fail-loud lifecycle fix (2026-05-28)
+
+Extends the four-tier discipline to the foundation layer (`security`,
+`storage`, `daemon`), which already had unit coverage but lacked the
+higher tiers. Tiers chosen per defect class:
+
+- **`security`** — property tests pin machine-key derivation determinism +
+  sensitivity (a constant-key regression that passes the existing
+  two-call test fails the arbitrary-host-id sensitivity test); contract
+  tests pin the fail-closed `KeystoreUnavailableError` path (raises when
+  no key is available unless `DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK` opts
+  into the machine-derived fallback) and OS-keychain backend dispatch /
+  interface parity. (The derivation is `HMAC-SHA256(pepper, host_id)`.)
+- **`storage`** — property tests pin SQLCipher encryption round-trip
+  (text + binary) and that a wrong key raises `EncryptedDbUnavailable` at
+  open rather than silently returning empty; contract tests pin idempotent
+  open/migrate, the `SCHEMA_VERSION`-vs-migration-sequence invariant, and
+  meta-store row-shape parity.
+- **`daemon`** — a property test pins the scheduler fire/skip boundary
+  (`replay_overdue` fires iff `now - last_run >= interval`, never
+  double-fires at a fixed `now`) over arbitrary timings; lock parse and
+  concurrency were already example-covered, so those tiers were skipped.
+
+59 new tests across the three modules; the full suite stays green.
+
+#### Fixed
+
+- **Sentinel lifecycle `disable`/`enable` fail loud on a missing project
+  root** (`src/daecore/sentinel/lifecycle.py`). `disable(scope='all')` (or
+  `scope='project'`) with no `project_root` silently dropped the project
+  leg — contradicting the function's own docstring and diverging from
+  `sentinel_path()`, which raises. Both now raise `ValueError` via a shared
+  `_require_project_root` guard. The CLI is unaffected (it always resolves
+  `project_root` to the cwd); the change only hardens the programmatic API.
+
+#### Changed
+
+- The coverage safety net (`tools/test/check_baseline.py`) tracks the
+  foundation packages too; its `--cov` capture instruction is now derived
+  from `TARGET_PACKAGE_PREFIXES` so the operator-facing command can never
+  drift from the aggregation scope.
+
+### Test-tier rebalancing — contract, property, and integration coverage for unit-only modules (2026-05-28)
+
+The four-tier test discipline (unit / contract / property / e2e) previously
+covered only the `archon` package. Five modules that carried zero or
+unit-only tests now gain the higher tiers, with each tier chosen for the
+module's actual defect class rather than applied as a uniform checklist:
+
+- **`sentinel`** (was zero tests; 17 importers) — unit + real-filesystem
+  integration for disable/enable/status scope composition and idempotency,
+  plus property tests for hash determinism, ownership/marker/owned-block
+  round-trips, and lifecycle idempotency. Verification covers all seven
+  breach-classification branches.
+- **`store/write_queue`** — unit + property for crash-safe WAL replay
+  (tombstone skip, corrupt-line tolerance), MemTable entry/byte caps
+  including the dedup byte-delta path, and idempotent replay.
+- **`agentic`** — unit for the evidence-contract and markdown-render
+  helpers, a contract test pinning evidence producer/consumer key parity,
+  and direct coverage of the eval-candidate hygiene file transform.
+- **`config`** — unit for the `ConfigError` validation branches, a contract
+  test proving every `VALID_FUSION_MODES` / `VALID_GRAPH_REF_TYPES` /
+  `VALID_SCOPE_MODES` value parses, and property tests for env > toml >
+  default override precedence and index-signature determinism/sensitivity.
+- **`mcp/rate_limit`** — a property test asserting no sliding 60-second
+  window ever exceeds the configured cap under arbitrary arrival schedules,
+  with a unit floor for the boundary cases.
+
+111 new tests (30 sub-cases) added across the five modules; the full suite
+stays green.
+
+#### Added
+
+- Test-isolation conftests that redirect `DAECORE_HOME` to a per-test temp
+  directory at the directory boundary and assert the redirect held, so a
+  test can never touch the live install.
+
+#### Changed
+
+- The coverage safety net (`tools/test/check_baseline.py`) now locks one
+  cumulative line/branch floor across every package under the four-tier
+  discipline (`archon`, `sentinel`, `store`, `agentic`, `config`, `mcp`)
+  instead of `archon` alone, so a future consolidation pass that drops an
+  edge-case test anywhere in the set fails the gate.
+
 ### Archon hardening — integrity, recall-gate, and partition routing (2026-05-28)
 
 Independent review of the live Archon implementation surfaced seven

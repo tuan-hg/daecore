@@ -136,16 +136,16 @@ def test_scope_all_with_project_root_disables_both(fake_daecore_home, tmp_path):
     assert is_disabled_any(project_root=project)
 
 
-def test_scope_all_skips_project_when_no_root(fake_daecore_home):
-    """`scope='all'` with no project_root silently skips project scope.
+def test_scope_all_without_root_raises(fake_daecore_home):
+    """`scope='all'` with no project_root fails loud rather than silently
+    disabling only user scope.
 
-    The CLI defaults project_root to CWD, so this path only fires
-    when a programmatic caller omits it. Behavior should be benign —
-    apply what is possible and surface nothing about blocked paths.
+    The CLI always defaults project_root to CWD, so this guards the
+    programmatic API — consistent with sentinel_path() and disable()'s
+    documented contract.
     """
-    results = disable(scope='all', project_root=None)
-    assert [r.scope for r in results] == ['user']
-    assert results[0].status == 'created'
+    with pytest.raises(ValueError):
+        disable(scope='all', project_root=None)
 
 
 def test_status_reports_both_scopes(fake_daecore_home, tmp_path):

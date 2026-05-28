@@ -91,11 +91,35 @@ When a unit test becomes truly subsumed by a contract / property /
 e2e test, it can be deleted — but every consolidation batch must
 clear the coverage floor recorded in `tests/.baseline/coverage.json`.
 
+The floor is one cumulative line/branch rate across every package under
+the discipline (`archon`, `sentinel`, `store`, `agentic`, `config`, `mcp`,
+`security`, `storage`, `daemon` — see `TARGET_PACKAGE_PREFIXES` in
+`tools/test/check_baseline.py`). A consolidation that drops an edge case
+in one module fails the gate even if another module gained coverage in
+the same batch.
+
 ```bash
-# Re-run the suite with coverage instrumentation:
+# Re-run the suite with coverage instrumentation across the disciplined set.
+# Three deselects keep the capture deterministic (none contribute unique
+# coverage of the target packages — verified by an identical line/branch
+# rate with and without them):
+#   - test_sqlcipher_insert_overhead: timing-bound perf gate, flaky on a
+#     loaded machine (not a coverage test).
+#   - ModelAllowListTests (2): a PRE-EXISTING cross-dir test-isolation
+#     fragility — they pass in isolation and in the full `tests/` run, but
+#     a pre-existing dir among {archon,cli,server,doctor,e2e} leaves state
+#     that breaks them when tests/storage is collected after it in this
+#     partial set. Flagged for a separate isolation fix; not a coverage gap.
 python -m pytest tests/archon tests/cli tests/server tests/doctor tests/e2e \
-    --cov=daecore.archon --cov-branch \
-    --cov-report=xml:tests/.baseline/coverage.xml
+    tests/sentinel tests/store tests/agentic tests/config tests/mcp \
+    tests/security tests/storage tests/daemon \
+    --deselect "tests/storage/test_sqlcipher_overhead.py::SqlcipherOverheadTests::test_sqlcipher_insert_overhead_under_25pct" \
+    --deselect "tests/storage/test_storage.py::ModelAllowListTests::test_allowed_remote_rerankers_are_fastembed_supported" \
+    --deselect "tests/storage/test_storage.py::ModelAllowListTests::test_allowed_remote_rerankers_have_default_safe_licenses" \
+    --cov=daecore.archon --cov=daecore.sentinel --cov=daecore.store \
+    --cov=daecore.agentic --cov=daecore.config --cov=daecore.mcp \
+    --cov=daecore.security --cov=daecore.storage --cov=daecore.daemon \
+    --cov-branch --cov-report=xml:tests/.baseline/coverage.xml
 
 # Verify the floor still holds:
 python tools/test/check_baseline.py check-coverage

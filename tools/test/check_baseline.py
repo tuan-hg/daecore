@@ -1,7 +1,8 @@
 """Test-tier rebalancing safety net.
 
 Enforces ``coverage_lines >= baseline AND mutation_kill_rate >= baseline``
-on ``src/daecore/archon/`` so the consolidation pass cannot silently drop
+across every package under the four-tier discipline (see
+``TARGET_PACKAGE_PREFIXES``) so the consolidation pass cannot silently drop
 edge-case coverage when a unit test is deleted in favor of a broader-scope
 test.
 
@@ -40,10 +41,31 @@ COVERAGE_JSON = BASELINE_DIR / 'coverage.json'
 COVERAGE_XML = BASELINE_DIR / 'coverage.xml'
 MUTATION_JSON = BASELINE_DIR / 'mutation.json'
 
-TARGET_PACKAGE_PREFIX = 'src/daecore/archon'
-"""Coverage metric scope. Lines outside this prefix are tracked by the
-pytest run but excluded from the rebalancing safety net so unrelated
-modules don't influence the gate."""
+TARGET_PACKAGE_PREFIXES = (
+    'src/daecore/archon',
+    'src/daecore/sentinel',
+    'src/daecore/store',
+    'src/daecore/agentic',
+    'src/daecore/config',
+    'src/daecore/mcp',
+    'src/daecore/security',
+    'src/daecore/storage',
+    'src/daecore/daemon',
+)
+"""Coverage metric scope — the packages under the four-tier discipline.
+
+Lines outside these prefixes are tracked by the pytest run but excluded
+from the rebalancing safety net so unrelated modules don't influence the
+gate. The baseline locks ONE cumulative line/branch rate across the whole
+set: a consolidation batch that drops an edge-case test anywhere in the
+set fails the gate even if other modules gained coverage in the same pass."""
+
+# `--cov` flags matching the tracked prefixes, derived so the operator-facing
+# capture instruction can never drift from the aggregation scope above.
+_COV_FLAGS = ' '.join(
+    f'--cov={prefix.removeprefix("src/").replace("/", ".")}'
+    for prefix in TARGET_PACKAGE_PREFIXES
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,12 +128,13 @@ class MutationMetrics:
 
 
 def _parse_coverage_xml(path: Path) -> CoverageMetrics:
-    """Parse coverage.py's Cobertura XML; filter to the archon prefix.
+    """Parse coverage.py's Cobertura XML; filter to the tracked prefixes.
 
     Cobertura's per-package rates are computed by coverage.py over the
-    full source tree. The rebalancing gate must scope to archon only, so
-    this helper re-aggregates the line/branch counts by walking the
-    ``<class>`` elements whose ``filename`` matches the target prefix.
+    full source tree. The rebalancing gate must scope to the disciplined
+    packages only, so this helper re-aggregates the line/branch counts by
+    walking the ``<class>`` elements whose ``filename`` matches any target
+    prefix.
     """
     tree = ET.parse(path)
     root = tree.getroot()
@@ -121,7 +144,7 @@ def _parse_coverage_xml(path: Path) -> CoverageMetrics:
     total_branches = 0
     for cls in root.iter('class'):
         filename = (cls.get('filename') or '').replace('\\', '/')
-        if TARGET_PACKAGE_PREFIX not in filename:
+        if not any(prefix in filename for prefix in TARGET_PACKAGE_PREFIXES):
             continue
         for line in cls.iter('line'):
             total_lines += 1
@@ -210,7 +233,8 @@ def cmd_capture_coverage(_args) -> int:
     if not COVERAGE_XML.exists():
         print(
             f'ERROR: {COVERAGE_XML} missing. Run pytest with '
-            f'--cov=daecore.archon --cov-report=xml:tests/.baseline/coverage.xml first.',
+            f'{_COV_FLAGS} --cov-branch '
+            f'--cov-report=xml:tests/.baseline/coverage.xml first.',
             file=sys.stderr,
         )
         return 2
@@ -232,6 +256,7 @@ def cmd_check_coverage(_args) -> int:
     if not COVERAGE_XML.exists():
         print(
             f'ERROR: {COVERAGE_XML} missing. Run pytest with '
+            f'{_COV_FLAGS} --cov-branch '
             f'--cov-report=xml:tests/.baseline/coverage.xml first.',
             file=sys.stderr,
         )
