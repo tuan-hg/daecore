@@ -6,6 +6,7 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const childProcess = require('node:child_process');
+const http = require('node:http');
 const os = require('node:os');
 
 const RENDERED_DAECORE = '{{daecore_command}}';
@@ -70,21 +71,33 @@ function pidAlive(pid) {
 }
 
 function daemonAlive() {
+  // The daemon writes daemon.pid as a bare integer string (serving) or
+  // {"state":"draining","pid":N} while draining — see daemon/runtime.py. It
+  // never writes a port, so the old {pid,port} JSON check matched neither form
+  // and always returned false (silently breaking autostart-skip + the outbox
+  // flush at prompt-lessons-injector.js). Parse both real forms; a draining
+  // daemon is not serving.
   let raw;
   try {
-    raw = fs.readFileSync(pidFile(), 'utf8');
+    raw = fs.readFileSync(pidFile(), 'utf8').trim();
   } catch {
     return false;
   }
-  let info;
-  try {
-    info = JSON.parse(raw);
-  } catch {
-    return false;
+  let pid;
+  if (/^\d+$/.test(raw)) {
+    pid = Number(raw);
+  } else {
+    let info;
+    try {
+      info = JSON.parse(raw);
+    } catch {
+      return false;
+    }
+    if (!info || typeof info.pid !== 'number') return false;
+    if (info.state === 'draining') return false;
+    pid = info.pid;
   }
-  if (!info || typeof info.pid !== 'number') return false;
-  if (info.port !== daemonPort()) return false;
-  return pidAlive(info.pid);
+  return Number.isInteger(pid) && pid > 0 && pidAlive(pid);
 }
 
 function cliCandidates() {
@@ -161,9 +174,47 @@ function spawnDaemon() {
   }
 }
 
-function run() {
+function daemonServing(timeoutMs = 800) {
+  // Prove the *configured* endpoint actually serves Daecore before suppressing a
+  // spawn. A live pid alone (daemonAlive) can be a reused pid from a stale
+  // pidfile, or a daemon left on a since-changed DAECORE_DAEMON_PORT — either
+  // would wrongly skip the spawn the current endpoint needs. pid-liveness stays
+  // good enough for the cheaper prompt-hook gating, but not for spawn decisions.
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    let req;
+    try {
+      req = http.get(
+        { host: daemonHost(), port: daemonPort(), path: '/health', timeout: timeoutMs },
+        (res) => {
+          res.resume();
+          finish(res.statusCode === 200);
+        },
+      );
+    } catch {
+      finish(false);
+      return;
+    }
+    req.on('error', () => finish(false));
+    req.on('timeout', () => {
+      req.destroy();
+      finish(false);
+    });
+  });
+}
+
+async function run() {
   if (process.env.DAECORE_DAEMON_AUTOSTART === '0') return null;
   if (disabled()) return null;
+  // Skip the spawn only when the configured endpoint is actually serving — see
+  // daemonServing(). A reused pid or a daemon on a since-changed port must NOT
+  // suppress the spawn the current endpoint needs.
+  if (await daemonServing()) return null;
   const res = spawnDaemon();
   if (res.spawned) {
     return {
@@ -178,6 +229,7 @@ module.exports = {
   daemonEnv,
   daemonHost,
   daemonPort,
+  daemonServing,
   disabled,
   cliCandidates,
   pidAlive,
@@ -187,7 +239,10 @@ module.exports = {
 };
 
 if (require.main === module) {
-  const res = run();
-  if (res && res.stderr) process.stderr.write(res.stderr);
-  process.exit(0);
+  run()
+    .then((res) => {
+      if (res && res.stderr) process.stderr.write(res.stderr);
+      process.exit(0);
+    })
+    .catch(() => process.exit(0));
 }

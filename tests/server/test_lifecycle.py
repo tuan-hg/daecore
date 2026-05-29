@@ -342,6 +342,64 @@ def test_session_hook_daecore_banner_env_suppresses_output(
 
 
 @pytest.mark.skipif(_resolve_node() is None, reason='node not on PATH')
+def test_daemon_autostart_hook_gates_on_health_not_pid(
+    fake_daecore_home, tmp_path,
+):
+    """SessionStart spawn-suppression verifies the endpoint serves, not the pid.
+
+    A live pid (reused from a stale pidfile, or a daemon on a since-changed port)
+    must not skip the spawn the configured endpoint needs. ``run()`` gates on a
+    GET /health probe; ``daemonAlive()`` stays pid-based for the prompt hooks.
+    """
+    project = tmp_path / 'project'
+    project.mkdir()
+    script = (
+        "const assert = require('node:assert/strict');"
+        "const fs = require('node:fs');"
+        "const path = require('node:path');"
+        "const http = require('node:http');"
+        f"const hook = require({json.dumps(str(DAEMON_AUTOSTART_HOOK))});"
+        f"process.env.DAECORE_HOME = {json.dumps(str(fake_daecore_home))};"
+        f"process.env.CLAUDE_PROJECT_DIR = {json.dumps(str(project))};"
+        "process.env.DAECORE_DAEMON_HOST = '127.0.0.1';"
+        "process.env.DAECORE_CLI = 'definitely-not-a-daecore-cli';"
+        # Live pid in the pidfile: daemonAlive() (pid-based) stays true, but
+        # run() must gate on /health, not the pid.
+        "fs.writeFileSync("
+        "  path.join(process.env.DAECORE_HOME, 'daemon.pid'),"
+        "  String(process.pid),"
+        "  'utf8'"
+        ");"
+        "assert.equal(hook.daemonAlive(), true);"
+        "const server = http.createServer((req, res) => {"
+        "  if (req.url === '/health') { res.writeHead(200); res.end('ok'); }"
+        "  else { res.writeHead(404); res.end(); }"
+        "});"
+        "async function main() {"
+        "  await new Promise((r) => server.listen(0, '127.0.0.1', r));"
+        "  process.env.DAECORE_DAEMON_PORT = String(server.address().port);"
+        # Endpoint serving -> skip the spawn.
+        "  assert.equal(await hook.run(), null);"
+        "  await new Promise((r) => server.close(r));"
+        # Endpoint down (pid still alive) -> must NOT skip; attempts a spawn that
+        # fails fast here (bogus CLI + empty PATH).
+        "  process.env.PATH = '';"
+        "  const res = await hook.run();"
+        "  assert.notEqual(res, null);"
+        "  assert.match(res.stderr, /auto-spawn skipped|spawned/);"
+        "}"
+        "main().catch((err) => { console.error(err.stack || err); process.exit(1); });"
+    )
+    proc = subprocess.run(
+        [_resolve_node(), '-e', script],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.skipif(_resolve_node() is None, reason='node not on PATH')
 def test_daecore_client_render_chunks_suppresses_zero_hit_banner():
     """Zero filtered chunks must not render a noisy reflex banner."""
     client_hook = HOOK_TEMPLATES / 'lib' / 'daecore-client.js'
@@ -424,14 +482,23 @@ def test_prompt_reflex_suppresses_single_domain_research_prompt(tmp_path):
 
 @pytest.mark.skipif(_resolve_node() is None, reason='node not on PATH')
 def test_prompt_reflex_keeps_actionable_and_corroborated_planning_prompts(tmp_path):
-    """Noise gate must not suppress actionable or multi-domain planning prompts."""
+    """Noise gate must not suppress actionable or multi-domain planning prompts.
+
+    A live daemon.pid makes daemonAlive() true so the reflex-disabled legacy hint
+    is not separately suppressed by the liveness gate — isolating the noise gate
+    (intent classification) from daemon-reachability suppression.
+    """
     script = (
         "const assert = require('node:assert/strict');"
+        "const fs = require('node:fs');"
+        "const path = require('node:path');"
         f"const hook = require({json.dumps(str(PROMPT_REFLEX_HOOK))});"
         f"process.env.DAECORE_HOME = {json.dumps(str(tmp_path / 'home'))};"
         f"process.env.DAECORE_HOOK_DATA_DIR = {json.dumps(str(tmp_path / 'hook-data'))};"
         "process.env.DAECORE_REFLEX = '0';"
         "process.env.DAECORE_OUTBOX = '0';"
+        "fs.mkdirSync(process.env.DAECORE_HOME, { recursive: true });"
+        "fs.writeFileSync(path.join(process.env.DAECORE_HOME, 'daemon.pid'), String(process.pid), 'utf8');"
         "async function main() {"
         "  const actionable = await hook.run({"
         "    prompt: 'Fix the auth session guard regression.',"
@@ -457,19 +524,29 @@ def test_prompt_reflex_keeps_actionable_and_corroborated_planning_prompts(tmp_pa
 
 
 @pytest.mark.skipif(_resolve_node() is None, reason='node not on PATH')
-def test_prompt_reflex_transport_failure_preserves_actionable_hint():
-    """Daemon failures should degrade to the useful recall hint."""
+def test_prompt_reflex_suppresses_hint_when_daemon_unreachable():
+    """Daemon-unreachable reflex failures suppress the hint (no dead-tool pointer).
+
+    A recall_* pointer at an unreachable daemon is confident noise that trains
+    avoidance, so transport failures (daemon_down/timeout/transport_error) return
+    null. parse_error means the daemon DID respond, so the hint stays useful.
+    """
     script = (
         "const assert = require('node:assert/strict');"
         f"const hook = require({json.dumps(str(PROMPT_REFLEX_HOOK))});"
-        "  const text = hook.buildReflexFallback({"
-        "    intent: 'actionable',"
-        "    list: 'webhook',"
-        "    reflexResult: { ok: false, reason: 'daemon_down' },"
+        "for (const reason of ['daemon_down', 'timeout', 'transport_error']) {"
+        "  const suppressed = hook.buildReflexFallback({"
+        "    intent: 'actionable', list: 'webhook',"
+        "    reflexResult: { ok: false, reason },"
         "  });"
-        "  assert.match(text, /^\\[DAECORE HINT\\]/);"
-        "  assert.match(text, /recall_lessons/);"
-        "  assert.doesNotMatch(text, /unavailable \\(daemon_down\\)/);"
+        "  assert.equal(suppressed, null);"
+        "}"
+        "const kept = hook.buildReflexFallback({"
+        "  intent: 'actionable', list: 'webhook',"
+        "  reflexResult: { ok: false, reason: 'parse_error' },"
+        "});"
+        "assert.match(kept, /^\\[DAECORE HINT\\]/);"
+        "assert.match(kept, /recall_lessons/);"
     )
     proc = subprocess.run(
         [_resolve_node(), '-e', script],

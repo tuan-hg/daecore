@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 
@@ -104,13 +105,11 @@ def test_doctor_surfaces_read_audit_rate_anomaly(tmp_path, monkeypatch):
     """doctor surfaces read_audit_rate_anomaly signal on spike (>100 calls/min)."""
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
 
-    import datetime
-
     from daecore.observability.event_log import append_event
 
     path = tmp_path / "mcp_events.jsonl"
     # Write 101 read_audit events all within one minute.
-    ts = datetime.datetime(2026, 5, 19, 12, 0, 0, tzinfo=datetime.UTC)
+    ts = datetime.now(UTC).replace(second=0, microsecond=0)
     for i in range(101):
         append_event(path, "read_audit", "info", seq=i,
                      timestamp=(ts.isoformat(timespec="seconds")))
@@ -123,6 +122,26 @@ def test_doctor_surfaces_read_audit_rate_anomaly(tmp_path, monkeypatch):
     assert status == "INFO", f"expected INFO for spike >100, got {status!r}: {msg}"
     assert "read_audit_rate_anomaly" in msg
     assert "101" in msg
+
+
+def test_doctor_ignores_stale_read_audit_rate_anomaly(tmp_path, monkeypatch):
+    """Historical read_audit spikes do not produce default doctor INFO noise."""
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+
+    from daecore.observability.event_log import append_event
+
+    path = tmp_path / "mcp_events.jsonl"
+    old = (datetime.now(UTC) - timedelta(hours=2)).replace(second=0, microsecond=0)
+    for i in range(101):
+        append_event(path, "read_audit", "info", seq=i,
+                     timestamp=old.isoformat(timespec="seconds"))
+
+    from daecore.doctor.checks import _check_read_audit_rate as _doctor_check_read_audit_rate
+    _finding = _doctor_check_read_audit_rate()
+    name, status, msg = _finding.name, _finding.status, _finding.message
+    assert name == "read-audit-rate"
+    assert status == "OK"
+    assert "no current read_audit" in msg
 
 
 def test_doctor_surfaces_mcp_rate_limit_anomaly(tmp_path, monkeypatch):
@@ -144,3 +163,25 @@ def test_doctor_surfaces_mcp_rate_limit_anomaly(tmp_path, monkeypatch):
     assert name == "mcp-rate-limit"
     assert status == "WARN"
     assert "mcp_rate_limit_rate_anomaly" in msg
+
+
+def test_doctor_ignores_stale_mcp_rate_limit_anomaly(tmp_path, monkeypatch):
+    """Historical rate-limit bursts do not keep default doctor warning."""
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+
+    from daecore.observability.event_log import append_event
+
+    path = tmp_path / "mcp_events.jsonl"
+    old = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
+    for i in range(90):
+        append_event(path, "read_audit", "info", seq=i, timestamp=old)
+    for i in range(10):
+        append_event(path, "rate_limited", "warn", seq=i, timestamp=old)
+
+    from daecore.doctor.checks import _check_mcp_rate_limit_anomaly
+
+    _finding = _check_mcp_rate_limit_anomaly()
+    name, status, msg = _finding.name, _finding.status, _finding.message
+    assert name == "mcp-rate-limit"
+    assert status == "OK"
+    assert "no current MCP" in msg

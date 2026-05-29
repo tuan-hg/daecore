@@ -690,3 +690,7 @@ class MemoryStore:
         self._engine.update_many(
             records_to_update, event_type=event_type, reason=reason,
         )
+
+    def patch_matching_under_lock(self, **kwargs) -> dict:
+        """Delegate to the engine's atomic predicate-patch (see engine)."""
+        return self._engine.patch_matching_under_lock(**kwargs)

@@ -132,6 +132,16 @@ def test_v1_explicit_refuted_epistemic_field_migrates_to_lifecycle_refuted() -> 
     assert rec.epistemic_class == EpistemicClass.IMPORTED.value
 
 
+def test_unknown_provenance_falls_back_to_lowest_trust_class() -> None:
+    # Fail-closed: a record with no explicit epistemic_class and an
+    # unrecognized provenance string gets the lowest-trust class, so an
+    # unknown origin never inherits unearned trust.
+    rec = MemoryRecord.from_dict(_v1_payload(
+        {'metadata': {'_daecore_provenance': 'totally-unrecognized-origin'}}
+    ))
+    assert rec.epistemic_class == EpistemicClass.DERIVED_SYNTHESIS.value
+
+
 def test_v2_emit_after_v1_read_is_complete() -> None:
     # Reading v1 then re-emitting must produce v2 payload with all new fields.
     rec = MemoryRecord.from_dict(_v1_payload())

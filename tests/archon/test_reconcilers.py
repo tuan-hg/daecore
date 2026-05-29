@@ -52,12 +52,12 @@ class StubReconcilerTests(unittest.TestCase):
         from daecore.archon.reconcilers import (
             AnchorFreshnessReconciler,
             FeedbackConsumptionReconciler,
-            ProceduralFireReconciler,
             PWIReconciler,
             ReconcilerState,
+            SalienceReconciler,
         )
         for cls in (PWIReconciler, AnchorFreshnessReconciler,
-                    FeedbackConsumptionReconciler, ProceduralFireReconciler):
+                    FeedbackConsumptionReconciler, SalienceReconciler):
             r = cls()
             ev = r.evaluate()
             self.assertEqual(ev.state, ReconcilerState.IN_SYNC)
@@ -390,7 +390,7 @@ class CompletenessAndAuditTests(unittest.TestCase):
             'EncryptionReconciler', 'EventSchemaReconciler',
             'BiTemporalSkewReconciler', 'PWIReconciler',
             'AnchorFreshnessReconciler', 'FeedbackConsumptionReconciler',
-            'ProceduralFireReconciler',
+            'SalienceReconciler',
         }
         self.assertEqual(ids, expected_ids)
 

@@ -250,6 +250,12 @@ _REINDEX_EVENTS = {
         'chunk_count': INT,
         'error': STR,
     }),
+    'watcher_started': _schema(optional={
+        'inserted': INT,
+        'deleted': INT,
+        'unchanged': INT,
+        'chunk_count': INT,
+    }),
 }
 
 _ARCHON_EVENTS = {

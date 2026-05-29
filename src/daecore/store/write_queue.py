@@ -464,6 +464,7 @@ class WriteQueue:
                 confidence=float(record.get('confidence', 0.70)),
                 state=MemoryState.CANDIDATE,
                 _stamped_source=stamped_source,
+                epistemic_class=record.get('epistemic_class'),
                 scanner_flagged=scanner_flagged,
                 scanner_unavailable=scanner_unavailable,
             )
@@ -477,6 +478,7 @@ class WriteQueue:
                 confidence=float(record.get('confidence', 0.70)),
                 state=MemoryState.CANDIDATE,
                 source=record.get('source', 'agent'),
+                epistemic_class=record.get('epistemic_class'),
                 scanner_flagged=scanner_flagged,
                 scanner_unavailable=scanner_unavailable,
             )

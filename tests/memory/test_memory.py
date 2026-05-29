@@ -74,7 +74,7 @@ class MemoryStoreTests(unittest.TestCase):
 
             self.assertEqual(overloaded.state, MemoryState.CANDIDATE)
             self.assertLess(overloaded.strength, 0.55)
-            self.assertLess(overloaded.base_half_life_hours, 336.0)
+            self.assertLess(overloaded.base_half_life_hours, 1080.0)
             self.assertGreater(overloaded.metadata["overload"]["pressure"], 0)
 
     def test_content_budget_compacts_oversized_memory_into_candidate(self):
@@ -117,14 +117,14 @@ class MemoryStoreTests(unittest.TestCase):
 
 
 class AdaptiveDecayTests(unittest.TestCase):
-    def test_short_memory_expires_but_validated_activation_resists_forgetting(self):
+    def test_short_memory_decays_but_validated_activation_resists_forgetting(self):
         now = datetime(2026, 5, 7, tzinfo=UTC)
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(_config(Path(td)))
             weak = store.remember(
                 "Temporary import-order failure.",
                 tier=MemoryTier.SHORT,
-                now=now - timedelta(days=30),
+                now=now - timedelta(days=150),
             )
             strong = store.remember(
                 "Mirror parity check is required after Daecore changes.",
@@ -143,8 +143,8 @@ class AdaptiveDecayTests(unittest.TestCase):
             weak_after = store.get(weak.id)
             strong_after = store.get(strong.id)
 
-            self.assertEqual(report["expired"], 1)
-            self.assertEqual(weak_after.state, MemoryState.EXPIRED)
+            self.assertEqual(report["expired"], 0)
+            self.assertEqual(weak_after.state, MemoryState.DECAYED)
             self.assertEqual(strong_after.state, MemoryState.ACTIVE)
             self.assertGreater(strong_after.strength, weak_after.strength)
             self.assertGreater(strong_after.base_half_life_hours, weak_after.base_half_life_hours)

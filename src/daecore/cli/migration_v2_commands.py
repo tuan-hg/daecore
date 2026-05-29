@@ -19,6 +19,25 @@ def cmd_migrate_schema_v2(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_migrate_epistemic_backfill(args: argparse.Namespace) -> int:
+    """Handler for `daecore migrate epistemic-backfill [--apply]`.
+
+    Dry run by default; pass --apply to write. Reversible via `daecore restore`.
+    """
+    from daecore.cli.common import _load_config
+    from daecore.memory import MemoryStore
+    from daecore.memory.epistemic_backfill import backfill_agent_authored
+
+    store = MemoryStore(_load_config(args))
+    result = backfill_agent_authored(store, apply=args.apply)
+    mode = 'applied' if result['applied'] else 'dry-run (use --apply to write)'
+    print(
+        f"epistemic-backfill {mode}: scanned={result['scanned']} "
+        f"rebackfilled={result['rebackfilled']}"
+    )
+    return 0
+
+
 def cmd_migrate(args: argparse.Namespace) -> int:
     """Top-level `daecore migrate ...` dispatch -- delegates to migrate_func.
 
@@ -29,4 +48,4 @@ def cmd_migrate(args: argparse.Namespace) -> int:
     return args.migrate_func(args)
 
 
-__all__ = ['cmd_migrate', 'cmd_migrate_schema_v2']
+__all__ = ['cmd_migrate', 'cmd_migrate_epistemic_backfill', 'cmd_migrate_schema_v2']

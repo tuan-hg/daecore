@@ -366,9 +366,9 @@ class Phase25MultiTypeAndAutoTierTests(unittest.TestCase):
 
     def test_tier_default_half_lives_match_retention_policy(self):
         from daecore.memory.schema import TIER_DEFAULT_HALF_LIFE_HOURS
-        self.assertEqual(TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.WORKING], 72.0)
-        self.assertEqual(TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.SHORT], 336.0)
-        self.assertEqual(TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.LONG], 3600.0)
+        self.assertEqual(TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.WORKING], 240.0)
+        self.assertEqual(TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.SHORT], 1080.0)
+        self.assertEqual(TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.LONG], 8760.0)
 
     def test_remember_accepts_multi_value_types(self):
         with tempfile.TemporaryDirectory() as td:

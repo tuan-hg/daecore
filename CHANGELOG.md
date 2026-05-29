@@ -6,6 +6,107 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+### Harden recovery-marker, daemon liveness, and epistemic backfill (adversarial review, 2026-05-29)
+
+Follow-up fixes from an adversarial review of the changes below:
+
+- **Latching doctor errors no longer scroll out of the tail window.** The
+  `event-log-errors` check tailed each log to the last 500 lines *before*
+  resolving latch state, so a `watcher_failed` / `upgrade.install_failed` buried
+  under newer rows with no recovery was silently dropped — a false OK while the
+  subsystem was still down. Latching faults are now resolved against the full log
+  (a substring pre-filter keeps the scan cheap); transient/unknown errors still
+  use the tail window.
+- **SessionStart spawn-suppression verifies the endpoint, not just a live pid.**
+  `daemonAlive()` (pid-only) could be a reused pid from a stale pidfile or a
+  daemon left on a since-changed `DAECORE_DAEMON_PORT`, wrongly skipping the
+  spawn the configured endpoint needs. `run()` now gates on a short-timeout
+  `GET /health` probe (`daemonServing()`); pid-liveness stays for the cheaper
+  prompt-hook gating.
+- **Epistemic backfill never downgrades an explicit high-trust class.** The
+  re-stamp predicate matched any stamped record that was not `agent_authored`,
+  keying on the post-deserialisation value — which cannot distinguish a legacy
+  null (read back as the fallback) from an explicitly-classified record. It now
+  matches only the fallback classes (`derived_synthesis`, `imported`), so a
+  stamped `user_confirmed` / `canonical` record keeps its pedigree. No live
+  record could trigger the old hazard (the `remember` tool has no class
+  parameter, so stamped writes are always `agent_authored` or legacy-null), so
+  no data was corrupted; this hardens the migration as a durable artifact.
+
+### Doctor event-log errors clear by recovery, not by age (2026-05-29)
+
+`daecore doctor` event diagnostics now match the suppression mechanism to each
+fault's emission pattern. `mcp-rate-limit` and `read-audit-rate`, plus transient
+`event-log-errors` (mcp tool timeout/config/busy, `mcp_connection_failed`,
+per-file reindex `error`), surface only fresh records — they re-fire while the
+condition persists, so recency captures live problems. Latching faults that fire
+once and never re-emit (`watcher_failed`, `upgrade.install_failed`) instead stay
+visible until a matching recovery event appears later in the same log
+(`watcher_started` — newly emitted on a successful watcher start — or the existing
+`upgrade.installed`); the prior age cutoff would have silently cleared a watcher
+that is still down. Recovery is matched by append order, so a re-failure after a
+recovery stays visible, and unrecognised error kinds always surface (fail toward
+over-surfacing). Raw JSONL logs retain full history for manual audit.
+
+### Liveness-gate the prompt hint when the daemon is unreachable (2026-05-29)
+
+The UserPromptSubmit hint hooks pointed the agent at `mcp__daecore__recall_*`
+even when the daemon was unreachable: `prompt-lessons-injector.js` fell back to
+the static `[DAECORE HINT] … call recall_lessons` string on `daemon_down` /
+`timeout` / `transport_error` (and re-emitted it ungated when the reflex was
+disabled), and the legacy `prompt-daecore-intent-hint.js` emitted it with no
+liveness check at all. Pointing the agent at a dead tool is confident noise that
+trains hint avoidance. Both hooks now suppress the hint when the daemon is
+unreachable — keyed on the reflex fetch's own transport result, or on
+`daemonAlive()` (cheap PID-file probe) for the no-fetch paths. `parse_error`
+still emits, since the daemon responded and the tools are live.
+
+### Claude SessionStart daemon hook skips already-live daemon (2026-05-29)
+
+The rendered Claude SessionStart daemon auto-spawn hook now reliably skips the
+spawn when a daemon is already serving. Two bugs compounded: `run()` ignored
+`daemonAlive()` (so every session start attempted a spawn), and `daemonAlive()`
+itself only recognised a long-obsolete `{pid, port}` pidfile shape — the daemon
+writes a bare integer string (serving) or `{"state":"draining","pid":N}` — so it
+returned false even for a healthy daemon. `run()` now gates on `daemonAlive()`,
+which parses both real pidfile forms (treating `draining` as not-serving). The
+port lock had prevented a second durable daemon, but the redundant spawns created
+avoidable launcher-process churn. `tests/server/test_lifecycle.py` pins the
+alive-pidfile skip path.
+
+### Stamp agent-authored epistemic class on `daecore_remember` writes + backfill (2026-05-29)
+
+The MCP write path never set `epistemic_class`, so every `daecore_remember` write
+persisted a null class and read back as `imported` (3rd-highest trust) via the
+provenance catch-all — mislabeling all agent memories. The wal_record now stamps
+`agent_authored` (`server/tools/memory.py`) and `WriteQueue.flush` forwards it on both
+branches to the store. A one-shot, idempotent `daecore migrate epistemic-backfill`
+(dry-run by default; `--apply` to write; `daecore restore`-reversible) re-stamps existing
+mislabeled records — discriminator `source_origin=='stamped'` + reads-`imported` + no
+`_daecore_provenance`, so genuine imports (`source_origin=='imported'` + provenance) are
+never touched. Each rewrite emits a `MemoryEventType.EPISTEMIC_RECLASSIFIED` audit event.
+The re-stamp runs under the store lock via `patch_matching_under_lock`, re-reading
+candidates inside the lock and mutating only `epistemic_class`/`updated_at`, so a
+concurrent daemon update to a candidate (activation, state, metadata) is never clobbered.
+Once the backfill has run, the provenance→class catch-all fail-closes to
+`derived_synthesis` (the lowest-trust class) so unknown-origin records never inherit
+unearned trust.
+
+### Indefinite memory retention — decay demotes, never deletes (2026-05-29)
+
+Adaptive decay no longer moves any record to the terminal `EXPIRED` state; every tier
+demotes to `DECAYED` (still retrievable + reactivatable) once strength falls below its
+floor, and only `forget` removes a record. Tier half-lives extended for gentler
+rank-decay (WORKING 72→240h, SHORT 336→1080h, LONG 3600→8760h); `EXPIRE_THRESHOLDS`
+renamed `DEMOTE_THRESHOLDS`. Raw native-import mirrors keep their separate privacy TTL.
+
+### Rename ProceduralFireReconciler → SalienceReconciler (2026-05-29)
+
+The Archon stub reconciler for procedural-memory signals is renamed to match the Salience
+engine that supersedes Procedural Memory (file / class / `reconciler_id` /
+`catalog_categories`→`salience` / registry / tests). Behavior unchanged — still emits
+`IN_SYNC` until the Salience engine ships.
+
 ### Coverage gate — enforce per-package floors instead of one aggregate (2026-05-28)
 
 The rebalancing safety net (`tools/test/check_baseline.py`) compared a single
@@ -466,7 +567,7 @@ clean; `archon_repair_success_rate` corpus gate at 100% (≥ 95% required).
   - Fully populated: `DoctorSignalReconciler` (meta-reconciler), `ChainIntegrityReconciler`.
   - Wrapper retrofits over pre-existing mechanisms: `EncryptionReconciler` (over encrypted-canonical-storage doctor signals), `EventSchemaReconciler` (over the SemConv event vocabulary).
   - Formalized from an earlier stub: `BiTemporalSkewReconciler` (returns REPAIR_BLOCKED_EXTERNAL; remediation deferred to multi-machine sync).
-  - Stubs awaiting their owning subsystem: `PWIReconciler`, `AnchorFreshnessReconciler`, `FeedbackConsumptionReconciler`, `ProceduralFireReconciler`.
+  - Stubs awaiting their owning subsystem: `PWIReconciler`, `AnchorFreshnessReconciler`, `FeedbackConsumptionReconciler`, `SalienceReconciler`.
   - `ReconcilerRegistry` cadence dispatch; six-state contract; reconciler-evaluation events publish to Bus; only `BREACH_SIGNAL` + `REPAIR_BLOCKED_EXTERNAL` surface in doctor.
 - **Feedback intake** (`src/daecore/archon/feedback.py`) — `FeedbackIntake.submit(...)` with class-based routing (`contradiction` → contradiction_detector, `high_confidence`/`low_confidence`/`guessing` → meta_learner, `refutation` → refutation_manager, etc.). Per-source rate limit (default 10 / 5-minute window); audit-log integration.
 - **Forget orchestration** (`src/daecore/archon/forget.py`) — `ForgetScheduler` layering orchestration over the underlying forget primitive: 24h delay scheduler (`tick(now)`); 30d recovery window with aging-snapshot detection; keychain re-auth gate for `--all` scope; `enqueue_autonomous(...)` for Archon-triggered forgets (cross-project leak detection).

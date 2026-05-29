@@ -63,6 +63,7 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
 }
 
 _MIGRATE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
+    'epistemic-backfill': VisibilityClass.OPERATOR,
     'schema-v2': VisibilityClass.OPERATOR,
 }
 
@@ -1086,6 +1087,9 @@ def build_parser() -> argparse.ArgumentParser:
     # `memory` group's set_defaults(memory_func=...) dispatch indirection
     # so cmd_migrate routes to the right verb by attribute lookup.
     from daecore.cli.migration_v2_commands import (
+        cmd_migrate_epistemic_backfill as _cmd_migrate_epistemic_backfill,
+    )
+    from daecore.cli.migration_v2_commands import (
         cmd_migrate_schema_v2 as _cmd_migrate_schema_v2,
     )
     migrate_p = sub.add_parser(
@@ -1103,6 +1107,16 @@ def build_parser() -> argparse.ArgumentParser:
         help='Daecore home directory (default: ~/.daecore).',
     )
     migrate_schema_v2_p.set_defaults(migrate_func=_cmd_migrate_schema_v2)
+    migrate_epistemic_p = migrate_sub.add_parser(
+        'epistemic-backfill',
+        help='Re-stamp mislabeled agent-authored records (idempotent; dry-run by default).',
+    )
+    migrate_epistemic_p.add_argument(
+        '--apply',
+        action='store_true',
+        help='Write changes (default: dry-run that only reports counts).',
+    )
+    migrate_epistemic_p.set_defaults(migrate_func=_cmd_migrate_epistemic_backfill)
     _finalize_help_surface(migrate_sub, show_dev, _MIGRATE_COMMAND_VISIBILITY)
 
     maintain_p = sub.add_parser(

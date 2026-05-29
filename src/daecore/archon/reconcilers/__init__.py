@@ -10,7 +10,7 @@ Nine reconcilers register on the framework:
   * Promotion of the bi-temporal stub: :class:`BiTemporalSkewReconciler`.
   * Stubs awaiting native implementations: :class:`PWIReconciler`,
     :class:`AnchorFreshnessReconciler`, :class:`FeedbackConsumptionReconciler`,
-    :class:`ProceduralFireReconciler`.
+    :class:`SalienceReconciler`.
 """
 from __future__ import annotations
 
@@ -35,8 +35,8 @@ from daecore.archon.reconcilers.doctor_signal import (
 from daecore.archon.reconcilers.encryption import EncryptionReconciler
 from daecore.archon.reconcilers.event_schema import EventSchemaReconciler
 from daecore.archon.reconcilers.feedback_consumption_stub import FeedbackConsumptionReconciler
-from daecore.archon.reconcilers.procedural_fire_stub import ProceduralFireReconciler
 from daecore.archon.reconcilers.pwi_stub import PWIReconciler
+from daecore.archon.reconcilers.salience_stub import SalienceReconciler
 
 
 def build_default_registry(bus=None) -> ReconcilerRegistry:
@@ -58,7 +58,7 @@ def build_default_registry(bus=None) -> ReconcilerRegistry:
     registry.register(PWIReconciler())
     registry.register(AnchorFreshnessReconciler())
     registry.register(FeedbackConsumptionReconciler())
-    registry.register(ProceduralFireReconciler())
+    registry.register(SalienceReconciler())
     return registry
 
 
@@ -73,13 +73,13 @@ __all__ = [
     'EventSchemaReconciler',
     'FeedbackConsumptionReconciler',
     'PWIReconciler',
-    'ProceduralFireReconciler',
     'Reconciler',
     'ReconcilerBase',
     'ReconcilerCadence',
     'ReconcilerEvaluation',
     'ReconcilerRegistry',
     'ReconcilerState',
+    'SalienceReconciler',
     'build_default_registry',
     'reconcile_bi_temporal_skew',
     'subscribe_reconciler_audit',

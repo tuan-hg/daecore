@@ -671,3 +671,39 @@ class Engine:
                         created_at=record.updated_at,
                         reason=reason,
                     ))
+
+    def patch_matching_under_lock(
+        self,
+        *,
+        match,
+        patch,
+        apply: bool,
+        event_type: MemoryEventType,
+        reason: str,
+        now,
+    ) -> dict:
+        """Atomically re-stamp records matching ``match`` under the store lock.
+
+        Re-reads every record INSIDE the lock and applies ``match`` to the fresh
+        copy; for matches, runs ``patch`` (mutating only the intended field) +
+        bumps ``updated_at`` + appends ``event_type``. Unlike ``update_many``
+        (which overwrites whole records with caller-supplied objects), this never
+        clobbers a concurrent writer's update to an unrelated field between the
+        scan and the write.
+        """
+        with self._store._locked():
+            records = self._b._read_records()
+            matched = [record for record in records.values() if match(record)]
+            if apply and matched:
+                for record in matched:
+                    patch(record)
+                    record.updated_at = now
+                self._b._write_records(records)
+                for record in matched:
+                    self._b._append_event_unlocked(MemoryEvent(
+                        record_id=record.id,
+                        event_type=event_type,
+                        created_at=now,
+                        reason=reason,
+                    ))
+        return {'scanned': len(records), 'matched': len(matched), 'applied': apply}

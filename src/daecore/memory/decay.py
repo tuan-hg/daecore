@@ -6,7 +6,9 @@ from datetime import datetime
 from daecore.memory.policy import TERMINAL_STATES
 from daecore.memory.schema import MemoryEventType, MemoryRecord, MemoryState, MemoryTier, utc_now
 
-EXPIRE_THRESHOLDS = {
+# Strength floor at which a record demotes to DECAYED (dormant but still
+# retrievable + reactivatable). Decay never deletes — only `forget` does.
+DEMOTE_THRESHOLDS = {
     MemoryTier.WORKING: 0.15,
     MemoryTier.SHORT: 0.18,
     MemoryTier.LONG: 0.05,
@@ -28,7 +30,6 @@ def apply_decay(store, *, now: datetime | None = None, apply: bool = False) -> d
     records = store.list_records(include_inactive=True)
     changed: list[MemoryRecord] = []
     decayed = 0
-    expired = 0
     for record in records:
         if record.state in TERMINAL_STATES:
             continue
@@ -38,11 +39,12 @@ def apply_decay(store, *, now: datetime | None = None, apply: bool = False) -> d
             record.strength = strength
             record.updated_at = now
             decayed += 1
-        threshold = EXPIRE_THRESHOLDS[record.tier]
-        if record.tier in {MemoryTier.WORKING, MemoryTier.SHORT} and strength < threshold:
-            record.state = MemoryState.EXPIRED
-            expired += 1
-        elif record.tier == MemoryTier.LONG and strength < threshold:
+        # Indefinite retention: every tier demotes to DECAYED (still
+        # retrievable + reactivatable) once strength falls below its floor.
+        # Decay never moves a record to a terminal/deleted state — only the
+        # `forget` command removes records. Raw native-import mirrors keep a
+        # separate privacy TTL (native-sync hard-prune), not this path.
+        if strength < DEMOTE_THRESHOLDS[record.tier]:
             record.state = MemoryState.DECAYED
         if record.state != previous_state:
             record.metadata['last_decay_transition'] = {
@@ -54,14 +56,9 @@ def apply_decay(store, *, now: datetime | None = None, apply: bool = False) -> d
         store.update_many(changed)
         for record in changed:
             transition = record.metadata.get('last_decay_transition') or {}
-            event_type = (
-                MemoryEventType.EXPIRED
-                if transition.get('to') == MemoryState.EXPIRED.value
-                else MemoryEventType.DECAYED
-            )
             store.append_event_type(
                 record.id,
-                event_type,
+                MemoryEventType.DECAYED,
                 created_at=record.updated_at,
                 reason='adaptive decay applied',
                 metadata={'transition': transition} if transition else {},
@@ -69,6 +66,6 @@ def apply_decay(store, *, now: datetime | None = None, apply: bool = False) -> d
     return {
         'checked': len(records),
         'decayed': decayed,
-        'expired': expired,
+        'expired': 0,  # decay no longer expires; retained for return-shape compat
         'applied': apply,
     }

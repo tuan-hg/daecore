@@ -79,6 +79,10 @@ class MemoryEventType(str, Enum):
     # intentional — migration events are not tied to a memory record.
     MIGRATION_TO_ENCRYPTED_SUCCEEDED = 'migration_to_encrypted_succeeded'
     MIGRATION_TO_ENCRYPTED_FAILED = 'migration_to_encrypted_failed'
+    # Emitted by the one-shot epistemic backfill (`daecore migrate
+    # epistemic-backfill`) when a mislabeled agent write is re-stamped
+    # imported -> agent_authored, so the trust-pedigree rewrite is audited.
+    EPISTEMIC_RECLASSIFIED = 'epistemic_reclassified'
 
 
 class MemoryEdgeType(str, Enum):
@@ -92,29 +96,30 @@ TIER_DEFAULT_STRENGTH = {
 }
 
 TIER_DEFAULT_HALF_LIFE_HOURS = {
-    # WORKING should survive a multi-day debug arc; SHORT should cover
-    # fortnightly follow-up; LONG should stay available across release
-    # cycles while still decaying unless reinforced.
-    MemoryTier.WORKING: 72.0,
-    MemoryTier.SHORT: 336.0,
-    MemoryTier.LONG: 3600.0,
+    # Gentle rank-decay favoring recency; decay never auto-deletes (records
+    # demote to DECAYED, still retrievable, and only `forget` removes them).
+    # WORKING covers a long debug arc, SHORT a multi-week follow-up, LONG
+    # stays high-ranked across release cycles. APT tunes within the ceiling.
+    MemoryTier.WORKING: 240.0,
+    MemoryTier.SHORT: 1080.0,
+    MemoryTier.LONG: 8760.0,
 }
 
 
 # Type → tier auto-routing default. Types not in this mapping fall back to
-# SHORT (14d half-life) so unknown / agent-coined types decay at the same
+# SHORT so unknown / agent-coined types decay at the same
 # rate as observations. Multi-type records take the max tier across mapped
 # types — durability is union-like (if any type warrants long-term storage,
 # the whole record does). Caller-passed `tier=` always wins. See ADR
 # `2026-05-08-daecore-memory-write-policy.md` Decision 2 + amendment log.
 TYPE_TO_TIER_DEFAULT: dict[str, MemoryTier] = {
-    'trap':        MemoryTier.LONG,     # 150d — failure modes are evergreen
-    'pattern':     MemoryTier.LONG,     # 150d — reusable approaches stay relevant
-    'decision':    MemoryTier.LONG,     # 150d — ADR-style rationale
-    'constraint':  MemoryTier.LONG,     # 150d — discovered invariants
-    'synthesis':   MemoryTier.LONG,     # 150d — coactivation-derived synthesis
-    'observation': MemoryTier.SHORT,    # 14d   — generic notes
-    'state':       MemoryTier.WORKING,  # 3d    — work-in-flight, ephemeral
+    'trap':        MemoryTier.LONG,     # failure modes are evergreen
+    'pattern':     MemoryTier.LONG,     # reusable approaches stay relevant
+    'decision':    MemoryTier.LONG,     # ADR-style rationale
+    'constraint':  MemoryTier.LONG,     # discovered invariants
+    'synthesis':   MemoryTier.LONG,     # coactivation-derived synthesis
+    'observation': MemoryTier.SHORT,    # generic notes
+    'state':       MemoryTier.WORKING,  # work-in-flight, ephemeral
 }
 
 # Tier ordering for max-tier resolution on multi-type records. Higher index
@@ -433,7 +438,10 @@ class MemoryRecord:
         elif provenance == 'advisory_synth':
             epistemic_default = EpistemicClass.ADVISORY_SYNTH.value
         else:
-            epistemic_default = EpistemicClass.IMPORTED.value
+            # Fail-closed: unrecognized provenance gets the lowest-trust class,
+            # so unknown-origin records never inherit unearned trust. Normal
+            # agent writes carry an explicit epistemic_class and skip this path.
+            epistemic_default = EpistemicClass.DERIVED_SYNTHESIS.value
 
         explicit_content_type = data.get('content_type')
         content_type_str = explicit_content_type or record_types[0]

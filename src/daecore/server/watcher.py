@@ -528,6 +528,11 @@ def _start_file_watcher() -> None:
 
         _state._watcher_observer = observer
         _state._watcher_started = True
+        # Recovery marker for doctor's event-log view: a successful start clears
+        # any prior watcher_failed. The watcher does not self-restart after the
+        # observer thread dies, so a failure latches until the daemon restarts
+        # and re-enters this path.
+        _append_reindex_event({'kind': 'watcher_started'})
         watch_summary = ', '.join(
             f"{p.name}{' (recursive)' if r else ''}" for p, r in specs
         )

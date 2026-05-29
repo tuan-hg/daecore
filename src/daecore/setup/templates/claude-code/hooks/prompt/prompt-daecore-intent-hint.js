@@ -39,6 +39,12 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
+// Liveness check (resilient import — present in the standard hook set).
+let daemonAlive = null;
+try {
+  ({ daemonAlive } = require('../session/session-start-daecore-daemon'));
+} catch { /* helper absent in a minimal install; liveness gate is skipped */ }
+
 // Durable lifecycle sentinel (`daecore disable` / `daecore enable`).
 (function () {
   const userHome = process.env.DAECORE_HOME || path.join(os.homedir(), '.daecore');
@@ -169,6 +175,10 @@ async function main() {
       '`mcp__daecore__prepare_agent_context("<your natural-language question>")` for the cross-source packet, ' +
       'or pick by intent: `recall_decisions` (ADR rationale), `recall_rules` (active invariants), `recall_errors` (prior failures on this topic).';
   }
+  // Liveness-gate: don't tell the agent to call recall_* when the daemon is
+  // unreachable — that confident-but-dead pointer trains hint avoidance. If
+  // liveness can't be determined (helper absent), fall through and emit.
+  if (typeof daemonAlive === 'function' && !daemonAlive()) process.exit(0);
   console.log(hint);
 }
 

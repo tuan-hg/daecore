@@ -13,6 +13,7 @@ from pathlib import Path
 
 from mcp.server.fastmcp import Context
 
+from daecore.memory.coordinates import EpistemicClass
 from daecore.server import mcp  # mcp is bound before tools is imported
 from daecore.server.tool_runtime import mcp_tool_guard
 
@@ -516,6 +517,7 @@ def remember(
         "tags": list(tags) if tags is not None else None,
         "confidence": float(confidence),
         "_stamped_source": agent_runtime,
+        "epistemic_class": EpistemicClass.AGENT_AUTHORED.value,
     }
 
     # Fail-open w.r.t. blocking WRITES; two provenance markers let

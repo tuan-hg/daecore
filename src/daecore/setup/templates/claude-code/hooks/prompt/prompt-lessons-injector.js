@@ -146,14 +146,22 @@ function legacyHint(intent, list) {
   );
 }
 
-function buildReflexFallback({ intent, list, reflexResult }) {
-  if (!reflexResult) return legacyHint(intent, list);
+function buildReflexFallback({ intent, list, reflexResult, daemonReachable = false }) {
+  // No fetch attempted (reflex disabled): only point at the tools when the
+  // daemon is actually reachable — never emit "call recall_*" at a dead tool
+  // (confident noise that trains the agent to avoid the hints).
+  if (!reflexResult) return daemonReachable ? legacyHint(intent, list) : null;
   if (reflexResult.reason === 'empty' || reflexResult.reason === 'already_loaded') return null;
 
-  const availabilityReasons = new Set(['daemon_down', 'timeout', 'transport_error', 'parse_error']);
-  if (availabilityReasons.has(reflexResult.reason)) {
-    return legacyHint(intent, list);
-  }
+  // The reflex's own fetch already probed the daemon. When it failed on
+  // transport, the daemon is unreachable this turn — a recall_* call would
+  // fail the same way, so suppress rather than emit a confident dead pointer.
+  const unreachableReasons = new Set(['daemon_down', 'timeout', 'transport_error']);
+  if (unreachableReasons.has(reflexResult.reason)) return null;
+
+  // parse_error: the daemon DID respond (tools are live); the reflex just
+  // couldn't parse the bundle. Pointing the agent at the tools is still useful.
+  if (reflexResult.reason === 'parse_error') return legacyHint(intent, list);
 
   return null;
 }
@@ -384,7 +392,8 @@ async function run(input) {
     intent,
     list,
     reflexResult,
-  }) || (!isReflexEnabled() ? legacyHint(intent, list) : '');
+    daemonReachable: daemonAlive(),
+  }) || '';
 }
 
 async function main() {

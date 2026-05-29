@@ -606,6 +606,21 @@ class Phase25McpRememberTests(unittest.TestCase):
             self.assertEqual(r.source, 'codex-cli')
             self.assertEqual(r.source_origin, 'stamped')
 
+    def test_remember_stamps_agent_authored_epistemic_class(self):
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = self._temp_store_config(td)
+            server._state._write_queue = None
+            ctx = self._ctx_with_client('claude-code')
+            server.remember(content="observation for epistemic stamping", ctx=ctx)
+            self._flush_queue(server, td)
+            from daecore.memory import MemoryStore
+            store = MemoryStore(self._temp_store_config(td))
+            r = list(store.list_records())[0]
+            # daecore_remember writes are agent-authored, not the imported
+            # catch-all default. Guards write-path -> flush -> store stamping.
+            self.assertEqual(r.epistemic_class, 'agent_authored')
+
     def test_remember_agent_scope_override(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:

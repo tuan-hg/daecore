@@ -1044,12 +1044,70 @@ def _check_bi_temporal_skew(config) -> DoctorFinding:
 # === Event-log + scope + audit-rate + scanner ===
 
 
-def _event_log_errors(n_lines: int = 500) -> list[dict]:
-    """Return error-level records from the three Daecore event logs.
+_EVENT_HISTORY_ACTIONABLE_WINDOW = timedelta(minutes=30)
 
-    Returns the union of ``mcp_events.jsonl``, ``daemon_events.jsonl``,
-    and ``reindex_events.jsonl`` filtered to ``level >= "error"``,
-    ordered by file then by position within the tail window.
+
+def _path_mtime_utc(path: Path) -> datetime | None:
+    try:
+        return datetime.fromtimestamp(path.stat().st_mtime, UTC)
+    except OSError:
+        return None
+
+
+# Error-event suppression policy for default ``daecore doctor`` output.
+#
+# Latching faults fire once and never re-emit on their own (the watcher thread
+# dies and stays dead; an auto-update install fails and the daemon stays on the
+# old version). An unresolved one therefore means "still broken" and must stay
+# visible until a matching recovery event proves it resolved — with no age
+# cutoff. Recovery is matched within the same log by append order: a recovery
+# counts only when it follows the error, so a re-failure after a recovery
+# (error -> recovery -> error) stays visible.
+#
+# Transient faults re-emit while the condition persists, so the most recent one
+# always lands inside the recency window when the problem is ongoing; an old
+# isolated one is genuinely past and ages out. Unrecognised error kinds stay
+# visible (fail toward over-surfacing) so a newly added latching fault is never
+# silently aged out before it is classified here.
+_LATCHING_RECOVERY: dict[str, frozenset[str]] = {
+    'watcher_failed': frozenset({'watcher_started'}),
+    'upgrade.install_failed': frozenset({'upgrade.installed'}),
+}
+_RECOVERY_KINDS: frozenset[str] = frozenset(
+    kind for kinds in _LATCHING_RECOVERY.values() for kind in kinds
+)
+# Substring pre-filter for the full-log latching scan: only JSON-parse lines
+# that could carry a latching error or its recovery, so scanning a high-volume
+# log in full stays cheap.
+_LATCHING_SCAN_TOKENS: tuple[str, ...] = tuple(set(_LATCHING_RECOVERY) | _RECOVERY_KINDS)
+_TRANSIENT_ERROR_KINDS: frozenset[str] = frozenset({
+    'mcp_tool_timed_out',
+    'mcp_tool_config_error',
+    'mcp_tool_busy',
+    'mcp_connection_failed',
+    'error',  # per-file reindex failure: re-fires on the next edit of the file
+})
+
+
+def _is_error_row(row: dict) -> bool:
+    """True for an event-log row representing an error.
+
+    Matches an explicit ``level == "error"`` or a bare ``error`` field — the
+    reindex/watcher events carry the message there without a ``level``.
+    """
+    return str(row.get('level', '')).lower() == 'error' or 'error' in row
+
+
+def _event_log_errors(n_lines: int = 500) -> list[dict]:
+    """Return currently-actionable error records from the three event logs.
+
+    Scans ``mcp_events.jsonl``, ``daemon_events.jsonl``, and
+    ``reindex_events.jsonl``. Latching faults are resolved against the FULL log
+    (they fire once and never re-emit, so an unresolved one must stay visible
+    even when it sits beyond the tail window). Transient and unrecognised errors
+    are taken from the last ``n_lines`` only — they re-fire while live, so recency
+    captures them and the tail keeps high-volume logs cheap. See the
+    suppression-policy note above. Raw logs retain full history for manual audit.
     """
     try:
         from daecore.observability.event_log import _DAEMON_EVENTS, _MCP_EVENTS, _REINDEX_EVENTS
@@ -1058,24 +1116,94 @@ def _event_log_errors(n_lines: int = 500) -> list[dict]:
         _DAEMON_EVENTS = 'daemon_events.jsonl'
         _REINDEX_EVENTS = 'reindex_events.jsonl'
     root = home()
+    now = datetime.now(UTC)
     results: list[dict] = []
     for fname in (_MCP_EVENTS, _DAEMON_EVENTS, _REINDEX_EVENTS):
         path = root / fname
         if not path.exists():
             continue
+        file_mtime = _path_mtime_utc(path)
         try:
             lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
         except OSError:
             continue
-        for line in lines[-n_lines:]:
-            try:
-                row = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if str(row.get('level', '')).lower() == 'error' or 'error' in row:
-                row['_file'] = fname
-                results.append(row)
-    return _drop_stale_error_history(results)
+        results.extend(_unresolved_latching(lines, fname, file_mtime))
+        results.extend(_unresolved_transient(lines[-n_lines:], fname, file_mtime, now=now))
+    return results
+
+
+def _unresolved_latching(lines: list[str], fname: str, file_mtime: datetime | None) -> list[dict]:
+    """Latching faults from the FULL log, kept until a later recovery clears them.
+
+    A latching fault (watcher death, failed auto-update install) fires once and
+    never re-emits, so its record can sit arbitrarily far back; truncating to the
+    tail before resolving latch state would drop a still-unresolved fault and
+    report a false OK. The substring pre-filter keeps the full scan from
+    JSON-parsing every line of a high-volume log. Recovery is matched by append
+    order, so a re-failure after a recovery stays visible. Only the latest error
+    per kind is surfaced — one signal per ongoing condition.
+    """
+    last_error: dict[str, tuple[int, dict]] = {}
+    last_recovery_index: dict[str, int] = {}
+    for index, raw in enumerate(lines):
+        if not any(token in raw for token in _LATCHING_SCAN_TOKENS):
+            continue
+        try:
+            row = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        kind = row.get('kind')
+        if not isinstance(kind, str):
+            continue
+        if kind in _LATCHING_RECOVERY:
+            row['_file'] = fname
+            if file_mtime is not None:
+                row['_file_mtime'] = file_mtime
+            last_error[kind] = (index, row)
+        elif kind in _RECOVERY_KINDS:
+            last_recovery_index[kind] = index
+    unresolved: list[dict] = []
+    for kind, (err_index, row) in last_error.items():
+        recovered = any(
+            last_recovery_index.get(recovery, -1) > err_index
+            for recovery in _LATCHING_RECOVERY[kind]
+        )
+        if not recovered:
+            unresolved.append(row)
+    return unresolved
+
+
+def _unresolved_transient(
+    lines: list[str], fname: str, file_mtime: datetime | None, *, now: datetime,
+) -> list[dict]:
+    """Transient + unrecognised error rows from the tail window.
+
+    Latching kinds are handled by :func:`_unresolved_latching` (full-log) and are
+    skipped here to avoid double-reporting. Transient kinds are kept only inside
+    the recency window; unrecognised error kinds always stay visible.
+    """
+    unresolved: list[dict] = []
+    for raw in lines:
+        try:
+            row = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(row, dict) or not _is_error_row(row):
+            continue
+        kind = row.get('kind') if isinstance(row.get('kind'), str) else None
+        if kind in _LATCHING_RECOVERY:
+            continue
+        row['_file'] = fname
+        if file_mtime is not None:
+            row['_file_mtime'] = file_mtime
+        if kind in _TRANSIENT_ERROR_KINDS:
+            if _is_current_actionable_event(row, now=now):
+                unresolved.append(row)
+        else:
+            unresolved.append(row)
+    return unresolved
 
 
 def _parse_event_datetime(value) -> datetime | None:
@@ -1088,45 +1216,50 @@ def _parse_event_datetime(value) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
-def _drop_stale_error_history(errors: list[dict]) -> list[dict]:
-    """Ignore old error history when there are no fresh failures."""
-    if not errors:
-        return []
-    if len(errors) < 10:
-        return errors
-    now = datetime.now(UTC)
-    fresh_cutoff = now - timedelta(hours=24)
-    retention_cutoff = now - timedelta(days=7)
-    fresh = [
-        row for row in errors
-        if (ts := _parse_event_datetime(row.get('timestamp'))) is not None
-        and ts >= fresh_cutoff
-    ]
-    if not fresh:
-        return [
-            row for row in errors
-            if (ts := _parse_event_datetime(row.get('timestamp'))) is None
-            or ts >= retention_cutoff
-        ]
-    return errors
+def _is_current_actionable_event(
+    row: dict,
+    *,
+    now: datetime | None = None,
+    window: timedelta = _EVENT_HISTORY_ACTIONABLE_WINDOW,
+) -> bool:
+    """Return True when an event-log row is fresh enough for default doctor.
+
+    Reindex events stamp ``ts`` rather than ``timestamp``; both are honored so a
+    record ages by its own event time instead of the log file's mtime (which
+    unrelated appends keep fresh). Missing or malformed timestamps fall back to
+    the source file mtime — they stay visible when doctor cannot prove they are
+    historical noise.
+    """
+    timestamp = _parse_event_datetime(row.get('timestamp') or row.get('ts'))
+    current = now or datetime.now(UTC)
+    if timestamp is None:
+        fallback = row.get('_file_mtime')
+        if isinstance(fallback, datetime):
+            return fallback >= current - window
+        fallback_timestamp = _parse_event_datetime(fallback)
+        if fallback_timestamp is not None:
+            return fallback_timestamp >= current - window
+        return True
+    return timestamp >= current - window
 
 
 def _check_event_log_errors() -> DoctorFinding:
-    """Healthy-silent event log error filter.
+    """Healthy-silent event-log error check.
 
-    Tails the three Daecore event logs.  When no error-level records
-    exist, returns OK with a minimal message (healthy = silent: no
-    error block printed).  When errors are found, surfaces each with
-    its ``action_hint`` (if present) so the operator knows what to do.
+    Tails the three Daecore event logs and surfaces only errors that are still
+    actionable: unresolved latching faults (kept until a recovery event) and
+    recent transient faults. When none remain, returns OK with a minimal
+    message (healthy = silent). Surfaced errors include their ``action_hint``
+    when present. See ``_event_log_errors`` for the suppression policy.
     """
     errors = _event_log_errors()
     if not errors:
-        return DoctorFinding('event-log-errors', 'OK', 'no errors in event logs')
+        return DoctorFinding('event-log-errors', 'OK', 'no errors currently in event logs')
     # Render a compact summary.
     lines = []
     for rec in errors[:10]:  # cap display at 10 to keep doctor readable
         kind = rec.get('kind', '?')
-        ts = rec.get('timestamp', '?')
+        ts = rec.get('timestamp') or rec.get('ts', '?')
         hint = rec.get('action_hint', '')
         msg = f"[{ts}] {kind}"
         if hint:
@@ -1199,11 +1332,10 @@ def _check_read_audit_rate(n_lines: int = 1000) -> DoctorFinding:
     """Surface ``read_audit_rate_anomaly`` when any per-minute bucket exceeds 100 calls.
 
     Tails ``mcp_events.jsonl`` and counts ``read_audit`` events per minute over
-    the trailing window.  Any bucket with more than 100 events triggers INFO.
+    the current-actionable window. Any bucket with more than 100 events
+    triggers INFO.
     """
     try:
-        from datetime import datetime
-
         from daecore.observability.event_log import _MCP_EVENTS, _daecore_home
     except ImportError:
         return DoctorFinding('read-audit-rate', 'SKIP', 'observability module not available')
@@ -1218,6 +1350,8 @@ def _check_read_audit_rate(n_lines: int = 1000) -> DoctorFinding:
     except OSError as exc:
         return DoctorFinding('read-audit-rate', 'SKIP', f'could not read mcp_events.jsonl: {exc}')
 
+    file_mtime = _path_mtime_utc(path)
+    now = datetime.now(UTC)
     for line in lines[-n_lines:]:
         line = line.strip()
         if not line:
@@ -1228,16 +1362,19 @@ def _check_read_audit_rate(n_lines: int = 1000) -> DoctorFinding:
             continue
         if obj.get('kind') != 'read_audit':
             continue
+        if file_mtime is not None:
+            obj['_file_mtime'] = file_mtime
+        if not _is_current_actionable_event(obj, now=now):
+            continue
         ts_str = obj.get('timestamp', '')
-        try:
-            dt = datetime.fromisoformat(ts_str)
+        if dt := _parse_event_datetime(ts_str):
             minute_key = dt.strftime('%Y-%m-%dT%H:%M')
-        except (ValueError, TypeError):
+        else:
             minute_key = 'unknown'
         buckets[minute_key] = buckets.get(minute_key, 0) + 1
 
     if not buckets:
-        return DoctorFinding('read-audit-rate', 'OK', 'no read_audit events in tail window')
+        return DoctorFinding('read-audit-rate', 'OK', 'no current read_audit events')
 
     max_per_min = max(buckets.values())
     if max_per_min > 100:
@@ -1251,7 +1388,7 @@ def _check_read_audit_rate(n_lines: int = 1000) -> DoctorFinding:
 
 
 def _check_mcp_rate_limit_anomaly(n_lines: int = 1000) -> DoctorFinding:
-    """Warn when over-cap MCP events exceed 5% of recent audited calls."""
+    """Warn when over-cap MCP events exceed 5% of current audited calls."""
     try:
         from daecore.observability.event_log import _MCP_EVENTS
     except ImportError:
@@ -1268,6 +1405,8 @@ def _check_mcp_rate_limit_anomaly(n_lines: int = 1000) -> DoctorFinding:
 
     total = 0
     rate_limited = 0
+    file_mtime = _path_mtime_utc(path)
+    now = datetime.now(UTC)
     for line in lines[-n_lines:]:
         line = line.strip()
         if not line:
@@ -1279,12 +1418,16 @@ def _check_mcp_rate_limit_anomaly(n_lines: int = 1000) -> DoctorFinding:
         kind = obj.get('kind')
         if kind not in {'read_audit', 'rate_limited'}:
             continue
+        if file_mtime is not None:
+            obj['_file_mtime'] = file_mtime
+        if not _is_current_actionable_event(obj, now=now):
+            continue
         total += 1
         if kind == 'rate_limited':
             rate_limited += 1
 
     if total == 0:
-        return DoctorFinding('mcp-rate-limit', 'OK', 'no MCP read/rate-limit events in tail window')
+        return DoctorFinding('mcp-rate-limit', 'OK', 'no current MCP read/rate-limit events')
     ratio = rate_limited / total
     if ratio > 0.05:
         cap = envconf.get('DAECORE_MCP_RATE_LIMIT_PER_MIN')
