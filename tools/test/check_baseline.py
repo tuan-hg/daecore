@@ -57,6 +57,17 @@ TARGET_PACKAGE_PREFIXES = (
     'src/daecore/cli',
     'src/daecore/setup',
     'src/daecore/doctor',
+    'src/daecore/graph',
+    'src/daecore/demo',
+    'src/daecore/launcher',
+    # NOTE: daecore.parsers and daecore.auto_init are intentionally NOT gated.
+    # Their coverage lives in tests/indexing, which carries pre-existing
+    # cross-dir-order-fragile delta-update integration tests (test_delta_update,
+    # test_indexer_delta) that pass in isolation and in the full `pytest tests/`
+    # run but fail when tests/indexing is collected inside this capture's
+    # specific dir subset (same class as the ModelAllowList fragility below).
+    # Both modules already have substantial dedicated coverage; gating them
+    # would require stabilizing the tests/indexing isolation first.
     # NOTE: daecore.eval is intentionally NOT gated. tests/eval imports
     # numpy/scipy C-extensions that trip coverage.py's "cannot load module
     # more than once per process" under instrumentation, so tests/eval is
@@ -66,9 +77,10 @@ TARGET_PACKAGE_PREFIXES = (
 
 Lines outside these prefixes are tracked by the pytest run but excluded
 from the rebalancing safety net so unrelated modules don't influence the
-gate. The baseline locks ONE cumulative line/branch rate across the whole
-set: a consolidation batch that drops an edge-case test anywhere in the
-set fails the gate even if other modules gained coverage in the same pass."""
+gate. The baseline locks a PER-PACKAGE line/branch floor: a consolidation
+batch that drops edge-case coverage in any single gated package fails the
+gate even when another package gains coverage in the same pass — an
+aggregate-only rate could silently absorb that offset."""
 
 # `--cov` flags matching the tracked prefixes, derived so the operator-facing
 # capture instruction can never drift from the aggregation scope above.
@@ -137,57 +149,91 @@ class MutationMetrics:
         )
 
 
-def _parse_coverage_xml(path: Path) -> CoverageMetrics:
-    """Parse coverage.py's Cobertura XML; filter to the tracked prefixes.
+def _package_for(filename: str) -> str | None:
+    """Attribute one coverage ``<class>`` file to exactly one gated package.
 
-    Cobertura's per-package rates are computed by coverage.py over the
-    full source tree. The rebalancing gate must scope to the disciplined
-    packages only, so this helper re-aggregates the line/branch counts by
-    walking the ``<class>`` elements whose ``filename`` matches any target
-    prefix.
+    Matches on a path boundary (``<prefix>/``) so ``store`` never absorbs a
+    ``storage`` file, and picks the longest matching prefix if a package dir
+    ever nests under another. Returns None for files outside the gated set.
+    """
+    norm = filename.replace('\\', '/')
+    matches = [prefix for prefix in TARGET_PACKAGE_PREFIXES if f'{prefix}/' in norm]
+    return max(matches, key=len) if matches else None
+
+
+def _metrics_from_counts(cl: int, tl: int, cb: int, tb: int) -> CoverageMetrics:
+    return CoverageMetrics(
+        line_rate=(cl / tl) if tl else 1.0,
+        branch_rate=(cb / tb) if tb else 1.0,
+        covered_lines=cl,
+        total_lines=tl,
+        covered_branches=cb,
+        total_branches=tb,
+    )
+
+
+def _aggregate(per_package: dict[str, CoverageMetrics]) -> CoverageMetrics:
+    """Sum per-package counts into one cumulative metric (display only)."""
+    return _metrics_from_counts(
+        sum(m.covered_lines for m in per_package.values()),
+        sum(m.total_lines for m in per_package.values()),
+        sum(m.covered_branches for m in per_package.values()),
+        sum(m.total_branches for m in per_package.values()),
+    )
+
+
+def _parse_coverage_xml(path: Path) -> dict[str, CoverageMetrics]:
+    """Per-package line/branch metrics from coverage.py's Cobertura XML.
+
+    Each ``<class>`` (source file) is attributed to exactly one gated package
+    via ``_package_for`` and its line/branch hits aggregated there, so the gate
+    can enforce a floor PER PACKAGE. An aggregate-only rate could let a
+    regression in one package hide behind a gain in another within the same
+    capture cycle; per-package floors close that gap.
     """
     tree = ET.parse(path)
     root = tree.getroot()
-    covered_lines = 0
-    total_lines = 0
-    covered_branches = 0
-    total_branches = 0
+    counts: dict[str, dict[str, int]] = {
+        prefix: {'cl': 0, 'tl': 0, 'cb': 0, 'tb': 0}
+        for prefix in TARGET_PACKAGE_PREFIXES
+    }
     for cls in root.iter('class'):
-        filename = (cls.get('filename') or '').replace('\\', '/')
-        if not any(prefix in filename for prefix in TARGET_PACKAGE_PREFIXES):
+        pkg = _package_for(cls.get('filename') or '')
+        if pkg is None:
             continue
+        c = counts[pkg]
         for line in cls.iter('line'):
-            total_lines += 1
+            c['tl'] += 1
             if int(line.get('hits') or 0) > 0:
-                covered_lines += 1
+                c['cl'] += 1
             condition_coverage = line.get('condition-coverage')
             if condition_coverage:
                 # Format: ``50% (1/2)``. Pull the numerator + denominator.
                 fragment = condition_coverage.split('(', 1)[1].rstrip(')')
                 num, denom = fragment.split('/')
-                total_branches += int(denom)
-                covered_branches += int(num)
-    line_rate = (covered_lines / total_lines) if total_lines else 1.0
-    branch_rate = (covered_branches / total_branches) if total_branches else 1.0
-    return CoverageMetrics(
-        line_rate=line_rate,
-        branch_rate=branch_rate,
-        covered_lines=covered_lines,
-        total_lines=total_lines,
-        covered_branches=covered_branches,
-        total_branches=total_branches,
-    )
+                c['tb'] += int(denom)
+                c['cb'] += int(num)
+    return {
+        prefix: _metrics_from_counts(c['cl'], c['tl'], c['cb'], c['tb'])
+        for prefix, c in counts.items()
+    }
 
 
-def _read_baseline_coverage() -> CoverageMetrics | None:
+def _read_baseline_coverage() -> dict[str, CoverageMetrics] | None:
     if not COVERAGE_JSON.exists():
         return None
-    return CoverageMetrics.from_dict(json.loads(COVERAGE_JSON.read_text(encoding='utf-8')))
+    data = json.loads(COVERAGE_JSON.read_text(encoding='utf-8'))
+    if not isinstance(data, dict) or 'line_rate' in data:
+        # Legacy single-aggregate baseline (predates per-package floors).
+        # Treat as absent so the operator recaptures in the new format.
+        return None
+    return {prefix: CoverageMetrics.from_dict(m) for prefix, m in data.items()}
 
 
-def _write_baseline_coverage(m: CoverageMetrics) -> None:
+def _write_baseline_coverage(per_package: dict[str, CoverageMetrics]) -> None:
     BASELINE_DIR.mkdir(parents=True, exist_ok=True)
-    COVERAGE_JSON.write_text(json.dumps(m.to_dict(), indent=2, sort_keys=True), encoding='utf-8')
+    payload = {prefix: m.to_dict() for prefix, m in per_package.items()}
+    COVERAGE_JSON.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding='utf-8')
 
 
 def _read_baseline_mutation() -> MutationMetrics | None:
@@ -248,9 +294,13 @@ def cmd_capture_coverage(_args) -> int:
             file=sys.stderr,
         )
         return 2
-    metrics = _parse_coverage_xml(COVERAGE_XML)
-    _write_baseline_coverage(metrics)
-    print(f'baseline coverage captured: {metrics.to_dict()}')
+    per_package = _parse_coverage_xml(COVERAGE_XML)
+    _write_baseline_coverage(per_package)
+    agg = _aggregate(per_package)
+    print(
+        f'baseline coverage captured: {len(per_package)} packages; '
+        f'aggregate line={agg.line_rate:.4f} branch={agg.branch_rate:.4f}'
+    )
     return 0
 
 
@@ -258,8 +308,8 @@ def cmd_check_coverage(_args) -> int:
     baseline = _read_baseline_coverage()
     if baseline is None:
         print(
-            f'ERROR: no coverage baseline at {COVERAGE_JSON}. '
-            f'Run capture-coverage first.',
+            f'ERROR: no per-package coverage baseline at {COVERAGE_JSON} '
+            f'(or a legacy aggregate baseline is present). Run capture-coverage first.',
             file=sys.stderr,
         )
         return 2
@@ -273,25 +323,31 @@ def cmd_check_coverage(_args) -> int:
         return 2
     current = _parse_coverage_xml(COVERAGE_XML)
     failures: list[str] = []
-    if current.line_rate < baseline.line_rate:
-        failures.append(
-            f'line coverage regressed: {current.line_rate:.4f} < {baseline.line_rate:.4f}'
-        )
-    if current.branch_rate < baseline.branch_rate:
-        failures.append(
-            f'branch coverage regressed: {current.branch_rate:.4f} < {baseline.branch_rate:.4f}'
-        )
+    for prefix, base_m in sorted(baseline.items()):
+        cur_m = current.get(prefix)
+        if cur_m is None:
+            failures.append(
+                f'{prefix}: absent from current coverage '
+                f'(baseline line={base_m.line_rate:.4f})'
+            )
+            continue
+        if cur_m.line_rate < base_m.line_rate:
+            failures.append(
+                f'{prefix}: line {cur_m.line_rate:.4f} < baseline {base_m.line_rate:.4f}'
+            )
+        if cur_m.branch_rate < base_m.branch_rate:
+            failures.append(
+                f'{prefix}: branch {cur_m.branch_rate:.4f} < baseline {base_m.branch_rate:.4f}'
+            )
     if failures:
-        print('COVERAGE REGRESSION', file=sys.stderr)
+        print('COVERAGE REGRESSION (per-package floor breached)', file=sys.stderr)
         for f in failures:
             print(f'  - {f}', file=sys.stderr)
-        print(f'  baseline: {baseline.to_dict()}', file=sys.stderr)
-        print(f'  current:  {current.to_dict()}', file=sys.stderr)
         return 1
+    agg = _aggregate(current)
     print(
-        f'coverage OK: line={current.line_rate:.4f} '
-        f'(>= {baseline.line_rate:.4f}), '
-        f'branch={current.branch_rate:.4f} (>= {baseline.branch_rate:.4f})'
+        f'coverage OK: per-package floors held across {len(baseline)} packages '
+        f'(aggregate line={agg.line_rate:.4f}, branch={agg.branch_rate:.4f})'
     )
     return 0
 
@@ -342,12 +398,15 @@ def cmd_status(_args) -> int:
     cov_baseline = _read_baseline_coverage()
     mut_baseline = _read_baseline_mutation()
     print(f'coverage baseline:  {"present" if cov_baseline else "missing"}')
-    if cov_baseline is not None:
+    if cov_baseline:
+        agg = _aggregate(cov_baseline)
         print(
-            f'  line={cov_baseline.line_rate:.4f}  '
-            f'branch={cov_baseline.branch_rate:.4f}  '
-            f'covered={cov_baseline.covered_lines}/{cov_baseline.total_lines}'
+            f'  aggregate  line={agg.line_rate:.4f}  branch={agg.branch_rate:.4f}  '
+            f'covered={agg.covered_lines}/{agg.total_lines}  ({len(cov_baseline)} packages)'
         )
+        for prefix, m in sorted(cov_baseline.items()):
+            name = prefix.removeprefix('src/daecore/')
+            print(f'    {name:12s} line={m.line_rate:.4f}  branch={m.branch_rate:.4f}')
     print(f'mutation baseline:  {"present" if mut_baseline else "missing"}')
     if mut_baseline is not None:
         print(

@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from enum import Enum
 
 
@@ -137,18 +137,16 @@ def _finalize_help_surface(
     ]
 
 
-def main():
+def build_parser() -> argparse.ArgumentParser:
+    """Construct the top-level CLI parser with every subcommand wired.
+
+    Imports daecore.cli lazily, same as main(): the memory subparsers bind
+    cmd_memory_* callables via set_defaults during construction, and
+    cli/__init__.py imports this module while still initializing, so a
+    module-level import would read a partially-populated package. Safe here
+    because build_parser() runs at call time, never at import time.
+    """
     from daecore import cli as _cli
-    # `setup` and `install` own their own argparse surface (in
-    # `daecore.setup.cli` and `daecore.setup.install`). Short-circuit before the
-    # top-level parser so their flags can't be eaten as unknown args.
-    delegated = _cli._delegated_subcommand_from_argv(sys.argv[1:])
-    if delegated is not None:
-        command, config_path = delegated
-        delegated_args = argparse.Namespace(config=config_path)
-        if command == 'setup':
-            return _cli.cmd_setup(delegated_args)
-        return _cli.cmd_install(delegated_args)
     parser = argparse.ArgumentParser(prog='daecore')
     # `--version` reads through the same path as `daecore.__version__`
     # (importlib.metadata when installed, _version.py fallback otherwise),
@@ -1284,46 +1282,60 @@ def main():
     )
 
     _finalize_help_surface(sub, show_dev, _TOP_LEVEL_VISIBILITY)
+    return parser
 
-    # Direct import for the `migrate` handler -- not yet re-exported via
-    # `daecore.cli.__init__`, so parser binds by module reference here instead
-    # of going through `_cli.cmd_migrate`. Mirrors the import-direct-into-
-    # parser pattern used for the nested `migrate_func` dispatcher above.
-    # `migrate-to-encrypted` is the top-level verb that flips a home
-    # onto the SQLCipher backend by writing the per-home marker that
-    # MemoryStore.__init__ consults. Distinct from the nested
-    # `migrate schema-v2` verb (which handles record-level schema bumps).
+
+def _cmd_anchor(args) -> int:
+    from daecore import cli as _cli
+    if args.anchor_cmd == 'export':
+        return _cli.cmd_anchor_export(args)
+    raise SystemExit(f'unknown anchor subcommand: {args.anchor_cmd}')
+
+
+def _cmd_archon(args) -> int:
+    from daecore import cli as _cli
+    if args.archon_cmd == 'log':
+        return _cli.cmd_archon_log(args)
+    raise SystemExit(f'unknown archon subcommand: {args.archon_cmd}')
+
+
+def _cmd_breach(args) -> int:
+    from daecore import cli as _cli
+    if args.breach_cmd == 'status':
+        return _cli.cmd_breach_status(args)
+    if args.breach_cmd == 'acknowledge':
+        return _cli.cmd_breach_acknowledge(args)
+    raise SystemExit(f'unknown breach subcommand: {args.breach_cmd}')
+
+
+def _cmd_feedback(args) -> int:
+    from daecore import cli as _cli
+    if args.feedback_cmd == 'submit':
+        return _cli.cmd_feedback_submit(args)
+    if args.feedback_cmd == 'list':
+        return _cli.cmd_feedback_list(args)
+    raise SystemExit(f'unknown feedback subcommand: {args.feedback_cmd}')
+
+
+def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
+    """Map every top-level CLI command name to its handler callable.
+
+    Built on call, not as a module-level dict literal: the values resolve
+    daecore.cli attributes, and cli/__init__.py imports this module while it
+    is still initializing, so resolving them at import time would read a
+    partially-populated package.
+    """
+    from daecore import cli as _cli
+
+    # `migrate`/`migrate-to-encrypted` bind by direct module reference (not
+    # re-exported via daecore.cli). `migrate-to-encrypted` flips a home onto the
+    # SQLCipher backend by writing the per-home marker MemoryStore consults;
+    # distinct from the nested `migrate schema-v2` record-level bump.
     from daecore.cli.migrate_commands import (
         cmd_migrate_to_encrypted as _cmd_migrate_to_encrypted,
     )
     from daecore.cli.migration_v2_commands import cmd_migrate as _cmd_migrate
-
-    def _cmd_anchor(args) -> int:
-        if args.anchor_cmd == 'export':
-            return _cli.cmd_anchor_export(args)
-        raise SystemExit(f'unknown anchor subcommand: {args.anchor_cmd}')
-
-    def _cmd_archon(args) -> int:
-        if args.archon_cmd == 'log':
-            return _cli.cmd_archon_log(args)
-        raise SystemExit(f'unknown archon subcommand: {args.archon_cmd}')
-
-    def _cmd_breach(args) -> int:
-        if args.breach_cmd == 'status':
-            return _cli.cmd_breach_status(args)
-        if args.breach_cmd == 'acknowledge':
-            return _cli.cmd_breach_acknowledge(args)
-        raise SystemExit(f'unknown breach subcommand: {args.breach_cmd}')
-
-    def _cmd_feedback(args) -> int:
-        if args.feedback_cmd == 'submit':
-            return _cli.cmd_feedback_submit(args)
-        if args.feedback_cmd == 'list':
-            return _cli.cmd_feedback_list(args)
-        raise SystemExit(f'unknown feedback subcommand: {args.feedback_cmd}')
-
-    args = parser.parse_args()
-    handler = {
+    return {
         'init': _cli.cmd_init,
         'refresh': _cli.cmd_refresh,
         'search': _cli.cmd_search,
@@ -1370,6 +1382,23 @@ def main():
         'publish': _cli.cmd_publish,
         'migrate': _cmd_migrate,
         'migrate-to-encrypted': _cmd_migrate_to_encrypted,
-    }[args.cmd]
+    }
+
+
+def main():
+    from daecore import cli as _cli
+    # `setup` and `install` own their own argparse surface (in
+    # `daecore.setup.cli` and `daecore.setup.install`). Short-circuit before the
+    # top-level parser so their flags can't be eaten as unknown args.
+    delegated = _cli._delegated_subcommand_from_argv(sys.argv[1:])
+    if delegated is not None:
+        command, config_path = delegated
+        delegated_args = argparse.Namespace(config=config_path)
+        if command == 'setup':
+            return _cli.cmd_setup(delegated_args)
+        return _cli.cmd_install(delegated_args)
+    parser = build_parser()
+    args = parser.parse_args()
+    handler = _build_command_handlers()[args.cmd]
     sys.exit(handler(args))
 

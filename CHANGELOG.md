@@ -6,6 +6,104 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+### Coverage gate — enforce per-package floors instead of one aggregate (2026-05-28)
+
+The rebalancing safety net (`tools/test/check_baseline.py`) compared a single
+cumulative line/branch rate across all gated packages, so a regression in one
+package could clear the gate if another package gained coverage in the same
+capture cycle. `check-coverage` now enforces a floor PER gated package — each
+must stay at or above its prior line AND branch rate, and a breach names the
+offending package. `coverage.json` stores per-package metrics (a legacy
+single-aggregate baseline is detected and recaptured). File→package attribution
+matches on a path boundary, so `store` no longer absorbs `storage` files.
+Verified: a deliberately raised per-package floor is caught and named (exit 1);
+`tests/tools/test_check_baseline.py` pins the boundary attribution and the
+metric math.
+
+### Simplify graph reference extraction — drop vestigial double-pass loop (2026-05-28)
+
+`extract_references` wrapped its candidate-matching block in a `for _ in (False, True)`
+loop whose iteration variable was never used, so the second pass only ever repeated the
+first (a no-op once the first pass matched or exhausted the candidates). Removed the
+wrapper and the now-redundant `break`; the candidate loop runs once, and its `for…else`
+skips to the next match when nothing resolves. Behavior is unchanged — the graph
+extraction property tests (closure, dedup, determinism, zero-pad and case-insensitive
+lookup) and the indexer graph-reference delta tests all pass.
+
+### Test consolidation — remove the subsumed doctor partition-contract class (2026-05-28)
+
+Removes `tests/doctor/test_three_state.py::PartitionContractTests` (both methods). It is
+fully superseded by `tests/doctor/test_partition_routing_contract.py`, whose exhaustive
+routing test enumerates every `CHECK_REGISTRY` name, routes each through
+`partition_findings`, and asserts the exact destination bucket plus emptiness of every
+other bucket — strictly stronger than the removed class's tautological "lands in exactly
+one bucket" check (which the upstream-patch catch-all satisfied regardless of routing
+correctness) and its hand-picked 8-name subset. The cumulative coverage floor is
+unchanged (line 0.7571, branch 0.6419), confirming the deletion drops no unique coverage.
+
+### Test-tier rebalancing — defect-driven tiers for demo/launcher/graph + parser & naming contracts (2026-05-28)
+
+Adds defect-driven higher tiers to the five remaining modules that carried a
+real gap, each sized by its defect class rather than a uniform checklist:
+
+- **`launcher`** (was untested) — property tests pin `SpawnBudget` arithmetic:
+  `remaining`/`elapsed`/`cap_timeout` stay non-negative and clamped and
+  `exceeded` agrees with `remaining() <= 0`, with the monotonic clock pinned so
+  the invariants are exact rather than racing wall time.
+- **`graph`** (extraction was untested) — property + unit tests pin
+  reference-extraction closure (no destination outside the registry),
+  deduplication, determinism, and the case-insensitive + zero-padded-numeric
+  lookup contract; registry keys are lowercased and values are repo-relative
+  POSIX paths.
+- **`demo`** (was untested) — contract tests pin the scripted plan: exactly 30
+  seed records (3 per content_type across all 10 types), unique well-formed
+  ids, the fixed 7-step order, and plan-time purity (building a plan never
+  creates the home directory).
+- **`parsers`** — a cross-parser contract test asserts the universal chunk
+  contract (source, repo-relative POSIX source_path, non-empty content) holds
+  for every built-in parser at once, and fails if a new built-in is registered
+  without a representative input.
+- **`auto_init`** — a contract test pins that `assign_names` never silently
+  drops or collapses a source on a name collision: one named source per input
+  in order, globally unique final names, and every collision surfaced in the
+  resolution map.
+
+#### Changed
+
+- The coverage safety net adds `graph`, `demo`, `launcher`. `parsers` and
+  `auto_init` are intentionally not gated: their coverage lives in
+  `tests/indexing`, which carries pre-existing cross-dir-order-fragile
+  delta-update tests (they pass in isolation and in the full suite but fail
+  inside the capture's specific dir subset), and both modules already have
+  substantial dedicated coverage.
+
+### CLI entry-point split + dispatch contract (2026-05-28)
+
+Closes the `cli` parser→handler dispatch-parity gap that the test-tier pass
+below deferred. `daecore.cli.parser.main()` is split into `build_parser()`
+(the full argparse construction, returned for inspection) and a lazy
+`_build_command_handlers()` factory; the four nested command dispatchers
+(`anchor`, `archon`, `breach`, `feedback`) move from closures to module-level
+functions. `main()` is now only the delegated `setup`/`install` short-circuit,
+`build_parser()`, `parse_args()`, and a handler lookup. Behavior is unchanged —
+the construction body is byte-identical and the short-circuit still runs before
+`parse_args()`.
+
+- A contract test (`tests/cli/test_cli_dispatch_contract.py`) pins the parser's
+  registered subcommand choices to the handler map in both directions: a
+  subcommand with no handler (a `KeyError` at dispatch) and a handler with no
+  subcommand (dead code) each fail. It also pins that the choice set is
+  invariant to `DAECORE_SHOW_DEV` (which gates help visibility, not
+  registration) and that the nested dispatchers fail closed on an unknown
+  sub-subcommand.
+
+The handler map is built on call rather than as a module-level dict literal:
+`cli/__init__.py` imports `parser` while the package is still initializing, so
+resolving `daecore.cli` attributes at import time would read a partial module.
+For the same reason `build_parser()` and every dispatcher import `daecore.cli`
+lazily — the construction binds `cmd_memory_*` via `set_defaults`, and the
+dispatchers resolve their targets, only at call time.
+
 ### Test-tier rebalancing — doctor, setup, eval higher tiers (2026-05-28)
 
 Adds higher tiers to three of the four largest modules. `cli`'s handlers

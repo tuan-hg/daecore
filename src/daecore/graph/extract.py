@@ -118,29 +118,28 @@ def extract_references(
                 if len(groups) == 2 and groups[1] and groups[1].isdigit():
                     candidates.append(f'{groups[0].lower()}-{int(groups[1]):03d}')
 
-            for _ref_type_path_form in (False, True):
-                for c in candidates:
-                    if ref_type == 'path':
-                        # Path-style match: try as-is, then with the directory
-                        # prefix stripped (e.g. "decisions/foo.md" → "foo.md").
-                        if c in registry:
-                            path = registry[c]
-                            break
-                        if '/' in c:
-                            tail = c.rsplit('/', 1)[-1]
-                            if tail in registry:
-                                path = registry[tail]
-                                break
-                    else:
-                        if c in registry:
-                            path = registry[c]
+            for c in candidates:
+                if ref_type == 'path':
+                    # Path-style match: try as-is, then with the directory
+                    # prefix stripped (e.g. "decisions/foo.md" → "foo.md").
+                    if c in registry:
+                        path = registry[c]
+                        break
+                    if '/' in c:
+                        tail = c.rsplit('/', 1)[-1]
+                        if tail in registry:
+                            path = registry[tail]
                             break
                 else:
-                    continue
-                key = (path, ref_type)
-                if key not in seen:
-                    out.append((path, ref_type, 1.0))
-                    seen.add(key)
-                break
+                    if c in registry:
+                        path = registry[c]
+                        break
+            else:
+                # No candidate resolved in the registry — skip to the next match.
+                continue
+            key = (path, ref_type)
+            if key not in seen:
+                out.append((path, ref_type, 1.0))
+                seen.add(key)
 
     return out
