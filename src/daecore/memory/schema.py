@@ -318,6 +318,13 @@ class MemoryRecord:
     invalid_at: datetime | None = None
     observed_at: datetime | None = None
     superseded_at: datetime | None = None
+    # Explicit firing condition for procedural rules (memory_kind='procedural').
+    # When present, the salience engine fires this record deterministically
+    # whenever the situation matches, rather than relying solely on retrieval.
+    # None means no explicit trigger — the record is eligible for inferred
+    # firing only. The payload round-trips via to_dict/from_dict so the
+    # encrypted-store hybrid design picks it up through the payload column.
+    trigger_condition: dict[str, Any] | None = None
     schema_version: int = MEMORY_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
@@ -389,6 +396,7 @@ class MemoryRecord:
             'invalid_at': format_time(self.invalid_at) if self.invalid_at else None,
             'observed_at': format_time(self.observed_at) if self.observed_at else None,
             'superseded_at': format_time(self.superseded_at) if self.superseded_at else None,
+            'trigger_condition': self.trigger_condition,
         }
 
     @classmethod
@@ -522,6 +530,7 @@ class MemoryRecord:
             invalid_at=parse_time(data.get('invalid_at')) if data.get('invalid_at') else None,
             observed_at=parse_time(data.get('observed_at')) if data.get('observed_at') else parse_time(data.get('created_at')),
             superseded_at=parse_time(data.get('superseded_at')) if data.get('superseded_at') else None,
+            trigger_condition=data.get('trigger_condition') if isinstance(data.get('trigger_condition'), dict) else None,
         )
         from daecore.memory.validation import validate_record
         validate_record(record)

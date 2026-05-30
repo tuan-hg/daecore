@@ -75,6 +75,24 @@ class FusionConfig:
 
 
 @dataclass(frozen=True)
+class SpatialBiasConfig:
+    """`[retrieval.spatial_bias]` — OCI coordinate-ranking coefficients.
+
+    Conservative canon baseline. The search layer already produces the base
+    relevance (alpha*cosine + beta*bm25); the coordinate-bias scorer normalizes
+    that base to [0,1] and adds the spatial/anchor/temporal/causal terms on top.
+    alpha/beta are retained for provenance/documentation only — the scorer
+    consumes gamma/delta/epsilon/zeta.
+    """
+    alpha: float = 1.0
+    beta: float = 0.5
+    gamma: float = 0.2
+    delta: float = 0.2
+    epsilon: float = 0.1
+    zeta: float = 0.1
+
+
+@dataclass(frozen=True)
 class LiveReindexConfig:
     """`[live_reindex]` table — file-watcher-driven incremental updates.
 
@@ -228,6 +246,7 @@ class Config:
     mcp: McpConfig = field(default_factory=McpConfig)
     security: SecurityConfig = field(default_factory=SecurityConfig)
     scope: ScopeConfig = field(default_factory=ScopeConfig)
+    spatial_bias: SpatialBiasConfig = field(default_factory=SpatialBiasConfig)
     # Per ADR `2026-05-08-daecore-memory-write-policy.md` Decision 6 the
     # generated-memory store moves from `<repo_root>/.daecore/memory/` to a
     # user-home location so memories are portable across workspaces. None

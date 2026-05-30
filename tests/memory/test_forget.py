@@ -128,6 +128,108 @@ def test_schedule_forget_requires_matching_confirmation_and_writes_audit(tmp_pat
     assert kinds == ['forget_requested', 'forget_confirmed']
 
 
+def test_forget_retry_redeletes_rule_stats_after_records_committed(tmp_path, monkeypatch):
+    """Regression: if the procedural-stats cascade fails AFTER the record
+    deletion commits, the retry must still delete stats for the operation's
+    record_ids — not recompute an empty set from the already-gone records and
+    orphan the procedural_rule_stats row past a completed privacy forget.
+
+    The JSONL backend has no stats cascade, so a recording delete_rule_stats is
+    patched onto it to exercise the forget retry logic directly.
+    """
+    config = _config(tmp_path)
+    store = MemoryStore(config)
+    now = datetime(2026, 5, 22, tzinfo=UTC)
+    rule = store.remember(
+        'fire when editing the ledger',
+        types=['rule'],
+        scope='repo',
+        now=now,
+        memory_kind='procedural',
+        trigger_condition={'zone_match': ['ledger']},
+    )
+    schedule_forget(
+        config,
+        ForgetSelector(scope='repo'),
+        confirmation=required_confirmation_phrase(1),
+        now=now,
+        delay_hours=0,
+    )
+
+    calls: list[set] = []
+    state = {'fail_next': True}
+
+    def _fake_delete_rule_stats(self, ids):
+        calls.append(set(ids))
+        if state['fail_next']:
+            state['fail_next'] = False
+            raise RuntimeError('injected stats-delete failure')
+
+    monkeypatch.setattr(
+        type(store._backend), 'delete_rule_stats', _fake_delete_rule_stats, raising=False,
+    )
+
+    due = now + timedelta(hours=1, seconds=1)
+    # First attempt: records commit, then the stats delete fails → op retryable.
+    with pytest.raises(RuntimeError, match='injected stats-delete failure'):
+        execute_due_forgets(config, now=due)
+    assert MemoryStore(config).get(rule.id) is None  # records already committed-gone
+
+    # Retry: the stats cascade must re-target the operation's record_ids even
+    # though the records are gone (old code recomputed an empty set and skipped).
+    execute_due_forgets(config, now=due + timedelta(seconds=1))
+    assert len(calls) == 2, 'retry did not re-attempt stats deletion'
+    assert rule.id in calls[1], 'retry deleted stats for an empty / wrong id set'
+
+
+def test_forget_batch_retry_redeletes_all_ops_stats_not_just_the_last(tmp_path, monkeypatch):
+    """Multi-op regression: with two due forget operations, a later op's
+    whole-list operations flush must not persist an earlier op's 'executed' to
+    disk before the batch record + stats writes commit. If it does, a stats
+    failure excludes the earlier op from retry (its status is already 'executed')
+    and orphans its stats permanently. The executed flip is deferred until
+    records + stats are durable, so on a failure BOTH ops stay re-runnable and
+    the retry re-deletes BOTH ops' stats — not just the last op's.
+    """
+    config = _config(tmp_path)
+    store = MemoryStore(config)
+    now = datetime(2026, 5, 22, tzinfo=UTC)
+    rule_a = store.remember('rule a', types=['rule'], scope='scopeA', now=now,
+                            memory_kind='procedural', trigger_condition={'zone_match': ['ledger']})
+    rule_b = store.remember('rule b', types=['rule'], scope='scopeB', now=now,
+                            memory_kind='procedural', trigger_condition={'zone_match': ['auth']})
+    schedule_forget(config, ForgetSelector(scope='scopeA'),
+                    confirmation=required_confirmation_phrase(1), now=now, delay_hours=0)
+    schedule_forget(config, ForgetSelector(scope='scopeB'),
+                    confirmation=required_confirmation_phrase(1), now=now, delay_hours=0)
+
+    calls: list[set] = []
+    state = {'fail_next': True}
+
+    def _fake_delete_rule_stats(self, ids):
+        calls.append(set(ids))
+        if state['fail_next']:
+            state['fail_next'] = False
+            raise RuntimeError('injected stats-delete failure')
+
+    monkeypatch.setattr(
+        type(store._backend), 'delete_rule_stats', _fake_delete_rule_stats, raising=False,
+    )
+
+    due = now + timedelta(hours=1, seconds=1)
+    with pytest.raises(RuntimeError, match='injected stats-delete failure'):
+        execute_due_forgets(config, now=due)
+
+    # Retry: the stats cascade must re-target BOTH ops' record ids. On the old
+    # in-loop-flip code the earlier op leaked to 'executed' and was dropped from
+    # retry, so calls[1] would contain only the last op's id.
+    execute_due_forgets(config, now=due + timedelta(seconds=1))
+    assert len(calls) == 2, 'retry did not re-attempt the stats cascade'
+    assert {rule_a.id, rule_b.id} <= calls[1], f'retry missed an op: {calls[1]}'
+    assert MemoryStore(config).get(rule_a.id) is None
+    assert MemoryStore(config).get(rule_b.id) is None
+
+
 def test_cancel_forget_marks_pending_operation_canceled(tmp_path):
     config = _config(tmp_path)
     store = MemoryStore(config)

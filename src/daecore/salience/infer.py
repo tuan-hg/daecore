@@ -1,0 +1,143 @@
+"""Stage 2 — Infer: proactive retrieval over both durable-memory surfaces.
+
+Retrieves candidate memories from canonical corpus and generated-memory
+records, normalizes them into SalienceCandidates, and ranks them with the OCI
+coordinate-bias scorer against the situation. The pedigree floor and the other
+attention gates run later (gate.py); infer only retrieves + ranks. The firing
+hot path never invokes the mini-model.
+
+Retrieval is reached through a RetrievalBackend port so the engine can wire the
+real in-process daemon paths while tests inject fakes.
+"""
+from __future__ import annotations
+
+from typing import Protocol
+
+from daecore.config.schema import SpatialBiasConfig
+from daecore.memory.schema import MemoryRecord, utc_now
+from daecore.retrieval.coordinate_bias import QueryContext, apply_coordinate_bias
+from daecore.salience.candidate import SalienceCandidate
+from daecore.salience.situation import SituationVector
+
+
+class RetrievalBackend(Protocol):
+    """The retrieval surface infer needs, injected by the engine."""
+
+    def memory_items(self, query: str, *, limit: int) -> list[dict]:
+        """Lifecycle-gated generated-memory items (retrieve_memory_context shape)."""
+        ...
+
+    def load_record(self, memory_id: str) -> MemoryRecord | None:
+        """Full record for a memory_id (carries the coordinate fields the items omit)."""
+        ...
+
+    def corpus_hits(self, query: str, *, limit: int) -> list[dict]:
+        """Canonical-corpus search hits (the structured form, not the MCP string)."""
+        ...
+
+
+def _query_context(situation: SituationVector) -> QueryContext:
+    return QueryContext(
+        zone=situation.zone,
+        code_anchors=tuple(situation.code_anchors),
+        now=utc_now(),
+        causal_anchor_ids=tuple(situation.recent_recall_ids),
+    )
+
+
+def infer_candidates(
+    situation: SituationVector,
+    backend: RetrievalBackend,
+    *,
+    coeffs: SpatialBiasConfig | None = None,
+    mem_limit: int = 10,
+    corpus_limit: int = 10,
+) -> list[SalienceCandidate]:
+    """Retrieve + normalize both surfaces, then OCI-rank against the situation.
+
+    Returns candidates ordered by the OCI coordinate-bias rank, descending.
+    Each candidate keeps its **raw** relevance ``score`` (the retrieval score),
+    not the min-max-normalized ranking value — the normalization is a
+    within-set ordering device and would otherwise inflate a lone or
+    equal-score hit to 1.0, corrupting the gate's relevance threshold. Ordering
+    and relevance are thus kept separate. An empty prompt or no results yields
+    an empty list. Floor/threshold/cooldown/budget gating is the gate's job.
+    """
+    query = (situation.prompt or '').strip()
+    if not query:
+        return []
+
+    candidates: list[SalienceCandidate] = []
+
+    # Generated-memory surface (lifecycle-gated). Items omit code_anchors/valid_at,
+    # so hydrate the full record for the OCI coordinate axes.
+    for item in backend.memory_items(query, limit=mem_limit):
+        memory_id = item.get('memory_id')
+        if not memory_id:
+            continue
+        record = backend.load_record(memory_id)
+        if record is None:
+            continue
+        base = item.get('composite_score')
+        if base is None:
+            base = item.get('score') or 0.0
+        candidates.append(SalienceCandidate.from_record(record, score=float(base)))
+
+    # Canonical-corpus surface (reflex-faithful).
+    for hit in backend.corpus_hits(query, limit=corpus_limit):
+        candidates.append(SalienceCandidate.from_corpus_hit(hit))
+
+    if not candidates:
+        return []
+
+    # OCI bias drives the ORDER; each candidate retains its raw relevance score
+    # so downstream gating thresholds see calibrated relevance, not the min-max
+    # ranking artifact (a lone/equal-score hit would otherwise normalize to 1.0).
+    ranked = apply_coordinate_bias(
+        [(candidate, candidate.score) for candidate in candidates],
+        _query_context(situation),
+        coeffs,
+    )
+    return [candidate for candidate, _rank_score in ranked]
+
+
+class DaemonRetrievalBackend:
+    """Wires the in-process daemon retrieval (corpus + generated memory).
+
+    Imports are deferred to call time so importing this module does not pull the
+    server package (keeping the firing modules import-light and testable).
+    """
+
+    def __init__(self, config, *, scope: str | None = None, dense_threshold: float = 0.20):
+        self._config = config
+        self._scope = scope
+        self._dense_threshold = dense_threshold
+        self._store = None
+
+    def _get_store(self):
+        if self._store is None:
+            from daecore.memory import MemoryStore
+            self._store = MemoryStore(self._config)
+        return self._store
+
+    def memory_items(self, query: str, *, limit: int) -> list[dict]:
+        from daecore.retrieval.context_composer import retrieve_memory_context
+        result = retrieve_memory_context(self._get_store(), query, limit=limit, scope=self._scope)
+        return result.get('items', [])
+
+    def load_record(self, memory_id: str) -> MemoryRecord | None:
+        return self._get_store().get(memory_id)
+
+    def corpus_hits(self, query: str, *, limit: int) -> list[dict]:
+        import daecore.server as _s
+        embedding = _s._embed(query)
+        return _s._search_corpus(
+            query,
+            embedding,
+            top_k=limit,
+            top_n=max(limit * 4, 20),
+            dense_threshold=self._dense_threshold,
+        )
+
+
+__all__ = ['DaemonRetrievalBackend', 'RetrievalBackend', 'infer_candidates']

@@ -454,6 +454,17 @@ class WriteQueue:
         # --check-records` and doctor can't surface flagged or unscanned records.
         scanner_flagged = bool(record.get('_daecore_scanner_flagged'))
         scanner_unavailable = bool(record.get('_daecore_scanner_unavailable'))
+        # epistemic_class (trust pedigree), memory_kind (procedural -> rule
+        # loading), trigger_condition (the fire condition), and action_vector
+        # (the rule's MUST/Caution/Consider authority) must survive the drain.
+        # Dropping memory_kind silently demotes a procedural rule to a plain
+        # observation; dropping trigger_condition leaves it procedural but
+        # un-fireable — either way SalienceRule.from_record returns None (the
+        # registry needs memory_kind == 'procedural' AND a non-empty trigger).
+        # No agent-facing surface emits a procedural WAL record yet (the MCP
+        # remember tool omits these fields); the seed path is the pending
+        # producer, so this is forward-compat plumbing kept in lockstep with the
+        # salience rule contract.
         if stamped_source is not None:
             self._memory_store.remember(
                 content=record.get('content', ''),
@@ -465,6 +476,9 @@ class WriteQueue:
                 state=MemoryState.CANDIDATE,
                 _stamped_source=stamped_source,
                 epistemic_class=record.get('epistemic_class'),
+                memory_kind=record.get('memory_kind'),
+                trigger_condition=record.get('trigger_condition'),
+                action_vector=record.get('action_vector'),
                 scanner_flagged=scanner_flagged,
                 scanner_unavailable=scanner_unavailable,
             )
@@ -479,6 +493,9 @@ class WriteQueue:
                 state=MemoryState.CANDIDATE,
                 source=record.get('source', 'agent'),
                 epistemic_class=record.get('epistemic_class'),
+                memory_kind=record.get('memory_kind'),
+                trigger_condition=record.get('trigger_condition'),
+                action_vector=record.get('action_vector'),
                 scanner_flagged=scanner_flagged,
                 scanner_unavailable=scanner_unavailable,
             )

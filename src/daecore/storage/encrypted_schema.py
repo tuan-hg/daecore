@@ -26,11 +26,16 @@ from __future__ import annotations
 
 from typing import Any
 
-ENCRYPTED_SCHEMA_VERSION = 1
+ENCRYPTED_SCHEMA_VERSION = 2
 """Schema-version stamp written to ``daecore_meta`` on first init.
 
 Bump when columns are added or removed. Future clusters use this to
 gate destructive migrations vs no-op opens.
+
+Version history:
+  1 — initial multi-axis schema (records, events, edges, bindings,
+      conversations, archon_per_project).
+  2 — adds procedural_rule_stats for salience firing counters.
 """
 
 # Records table — mirrors MemoryRecord (schema_version 2 multi-axis).
@@ -143,6 +148,32 @@ CREATE TABLE IF NOT EXISTS archon_per_project (
 )
 """
 
+# Per-rule firing statistics — daemon-internal bookkeeping for the salience
+# efferent path. Written exclusively through the exempt-append channel on
+# SqlcipherBackend; never mutated by MCP tools or MemoryStore.
+#
+# Columns intentionally version-scoped by project_id so a future store
+# cutover can partition reads without drifting on stale cross-project rows.
+# The learning-loop columns (grounded_count, ignored_count, corrected_count)
+# exist structurally in v1 but stay 0 until the Periodic Feedback slot
+# supplies RFDP signal. Per-session firing state (fires-this-session, cooldown,
+# token budget) is intentionally NOT persisted here: the daemon is a singleton
+# serving concurrent sessions, so a shared per-rule column would clobber across
+# them. Session-scoped counters live in-memory in the salience engine keyed by
+# session_id; this table holds only the cross-session learning signal.
+PROCEDURAL_RULE_STATS_DDL = """
+CREATE TABLE IF NOT EXISTS procedural_rule_stats (
+    rule_id              TEXT PRIMARY KEY,
+    project_id           TEXT,
+    fire_count_lifetime  INTEGER NOT NULL DEFAULT 0,
+    grounded_count       INTEGER NOT NULL DEFAULT 0,
+    ignored_count        INTEGER NOT NULL DEFAULT 0,
+    corrected_count      INTEGER NOT NULL DEFAULT 0,
+    last_fired_at        TEXT,
+    last_grounded_at     TEXT
+)
+"""
+
 META_DDL = """
 CREATE TABLE IF NOT EXISTS daecore_meta (
     key   TEXT PRIMARY KEY,
@@ -190,16 +221,30 @@ def init_encrypted_schema(conn: Any) -> None:
     cur.execute(BINDINGS_DDL)
     cur.execute(CONVERSATIONS_DDL)
     cur.execute(ARCHON_PER_PROJECT_DDL)
+    cur.execute(PROCEDURAL_RULE_STATS_DDL)
     cur.execute(META_DDL)
     for stmt in INDEX_DDL:
         cur.execute(stmt)
-    # Schema version stamp — INSERT OR IGNORE preserves the on-disk value
-    # when the store was written by a newer runtime. Forward-compat
-    # detection: if the stored version is higher than ENCRYPTED_SCHEMA_VERSION,
-    # the caller can read the row and warn; this writer must never silently
-    # downgrade it.
+    # Schema version stamp — advance to the current version on upgrade (the
+    # tables self-heal to the current shape on every open, so the stamp must
+    # follow), but never downgrade a store written by a newer runtime. The
+    # conditional UPDATE keeps forward-compat detection intact: a stored
+    # version higher than ENCRYPTED_SCHEMA_VERSION is preserved so the caller
+    # can read the row and warn. A plain INSERT OR IGNORE would strand a
+    # pre-existing store at its old stamp after a self-heal, surfacing as a
+    # permanent, unclearable doctor drift WARN.
+    #
+    # Caveat: advancing the stamp on open is correct only for ADDITIVE changes
+    # (a new table, which CREATE TABLE IF NOT EXISTS self-heals). A future
+    # version that alters an EXISTING table's columns needs a real migration —
+    # CREATE IF NOT EXISTS is a no-op on shape, so the stamp would advance
+    # without the data actually migrating.
     cur.execute(
-        'INSERT OR IGNORE INTO daecore_meta(key, value) VALUES (?, ?)',
+        '''
+        INSERT INTO daecore_meta(key, value) VALUES (?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            WHERE CAST(excluded.value AS INTEGER) > CAST(daecore_meta.value AS INTEGER)
+        ''',
         ('encrypted_schema_version', str(ENCRYPTED_SCHEMA_VERSION)),
     )
     conn.commit()
@@ -214,6 +259,7 @@ __all__ = [
     'EVENTS_DDL',
     'INDEX_DDL',
     'META_DDL',
+    'PROCEDURAL_RULE_STATS_DDL',
     'RECORDS_DDL',
     'init_encrypted_schema',
 ]

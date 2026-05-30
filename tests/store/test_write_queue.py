@@ -161,6 +161,72 @@ class DrainTests(WriteQueueTestBase):
         q._drain_once()
         self.assertEqual(len(store.calls), 1)
 
+    def test_drain_forwards_memory_kind(self) -> None:
+        # A procedural rule written through the WAL queue must keep memory_kind on
+        # drain — else it lands as a plain observation and never loads as a
+        # SalienceRule (the registry gates on memory_kind == 'procedural').
+        store = _FakeMemoryStore()
+        q = self._queue(memory_store=store)
+        rec = _record('rule-x', 'fire when editing payments')
+        rec['memory_kind'] = 'procedural'
+        q.write(rec)
+        q._drain_once()
+        self.assertEqual(store.calls[0]['memory_kind'], 'procedural')
+
+    def test_drain_forwards_trigger_condition(self) -> None:
+        # The trigger must survive the drain too — a procedural rule that loses
+        # its trigger loads as procedural-but-un-fireable (SalienceRule.from_record
+        # returns None without a non-empty trigger).
+        store = _FakeMemoryStore()
+        q = self._queue(memory_store=store)
+        rec = _record('rule-y', 'fire when editing the ledger')
+        rec['memory_kind'] = 'procedural'
+        rec['trigger_condition'] = {'zone_match': ['ledger']}
+        q.write(rec)
+        q._drain_once()
+        self.assertEqual(store.calls[0]['memory_kind'], 'procedural')
+        self.assertEqual(store.calls[0]['trigger_condition'], {'zone_match': ['ledger']})
+
+
+class ProceduralRulePersistenceTests(WriteQueueTestBase):
+    """The WAL→store→rule chain for procedural rules. test_drain_forwards_*
+    (above) prove the WAL drain forwards memory_kind + trigger_condition into
+    store.remember; this proves store.remember persists them onto a MemoryRecord
+    that reloads from disk as a fireable SalienceRule — closing the path a rule
+    needs to be created and actually fire."""
+
+    def test_persisted_procedural_rule_reloads_as_a_fireable_rule(self) -> None:
+        from types import SimpleNamespace
+
+        from daecore.memory import MemoryStore
+        from daecore.salience.matcher import match
+        from daecore.salience.rules import SalienceRule
+        from daecore.salience.situation import SituationVector
+
+        config = SimpleNamespace(
+            repo_root=self._dir / 'project',
+            memory_root=self._dir / 'home' / 'memory',
+        )
+        store = MemoryStore(config)
+        rec = store.remember(
+            'verify Decimal precision on ledger postings',
+            types=['rule'],
+            scope='proj',
+            memory_kind='procedural',
+            trigger_condition={'zone_match': ['ledger']},
+        )
+
+        reloaded = MemoryStore(config).get(rec.id)
+        self.assertEqual(reloaded.memory_kind, 'procedural')
+        self.assertEqual(reloaded.trigger_condition, {'zone_match': ['ledger']})
+
+        rule = SalienceRule.from_record(reloaded)
+        self.assertIsNotNone(rule, 'persisted procedural rule did not build a SalienceRule')
+        self.assertEqual(rule.trigger.zone_match, ('ledger',))
+        # And it fires on a matching situation.
+        fired = match(SituationVector(zone='ledger', prompt='x', session_id='s'), [rule])
+        self.assertEqual([r.rule_id for r in fired], [rec.id])
+
 
 class HealthTests(WriteQueueTestBase):
     def test_not_stalled_without_drainer(self) -> None:

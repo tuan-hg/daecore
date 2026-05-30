@@ -559,6 +559,7 @@ def execute_due_forgets(
         return []
     store = MemoryStore(config)
     results: list[ForgetExecutionResult] = []
+    stats_delete_ids: set[str] = set()
     with store._locked():
         records = store._backend._read_records()
         edges = store._backend._read_edges()
@@ -570,6 +571,14 @@ def execute_due_forgets(
                 record_id for record_id in operation.record_ids
                 if record_id in records
             }
+            # Cascade-delete stats by the FULL operation.record_ids, not only
+            # records still present. If a prior attempt committed the record
+            # deletion but failed before deleting stats, the retry re-reads
+            # records (now gone) so a present-only set would be empty — orphaning
+            # the procedural_rule_stats row past a completed forget.
+            # delete_rule_stats tolerates ids with no stats row, so the wider set
+            # is safe.
+            stats_delete_ids |= set(operation.record_ids)
             if operation.status == 'pending':
                 selected_records = [
                     records[record_id]
@@ -615,9 +624,6 @@ def execute_due_forgets(
                 edge_id: edge for edge_id, edge in edges.items()
                 if edge.source_id not in delete_ids and edge.target_id not in delete_ids
             }
-            operation.status = 'executed'
-            operation.executed_at = at
-            operation.snapshot_path = snapshot
             results.append(ForgetExecutionResult(
                 forget_id=operation.forget_id,
                 record_count=result_count,
@@ -625,6 +631,23 @@ def execute_due_forgets(
             ))
         store._backend._write_records(records)
         store._backend._write_edges(edges)
+        # Cascade-delete procedural-rule firing stats for forgotten rules so a
+        # deleted rule leaves no durable metadata tying it to a project or its
+        # firing history. Stats are regenerable operational counters, so they
+        # are not snapshotted — recovery restores the rule with counters reset.
+        _delete_rule_stats = getattr(store._backend, 'delete_rule_stats', None)
+        if callable(_delete_rule_stats) and stats_delete_ids:
+            _delete_rule_stats(stats_delete_ids)
+        # Mark the operations executed ONLY after their records + stats are
+        # durably gone. Flipping status inside the per-op loop (before the batch
+        # writes above) let a later pending op's whole-list _write_operations
+        # flush leak an earlier op's premature 'executed' to disk — excluding it
+        # from retry if a later commit failed (orphaned stats) or, in a crash
+        # window, leaving its records live behind a forget marked complete.
+        # Deferring keeps every due op 'executing' (re-runnable) until durable.
+        for operation in due:
+            operation.status = 'executed'
+            operation.executed_at = at
     _write_operations(config, operations)
     for result in results:
         _append_archon_event(

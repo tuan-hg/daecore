@@ -532,6 +532,117 @@ class SqlcipherBackend:
         ]
 
     # ------------------------------------------------------------------
+    # Daemon-only exempt-append: procedural rule firing stats.
+    #
+    # These three methods are the ONLY write path for procedural_rule_stats.
+    # They are intentionally NOT exposed on MemoryStore and NOT referenced
+    # from any server/tools module. The structural fence (absence of any
+    # pass-through on MemoryStore and any import in server/tools) is the
+    # sole enforcement mechanism in v1; tests in
+    # tests/storage/test_procedural_rule_stats.py assert the fence holds.
+    #
+    # Writer identity is always "daemon" by construction: only daemon-internal
+    # code (e.g., salience/stats.py) calls these methods; the MCP tool path
+    # cannot reach them. No writer column is stored — the structural isolation
+    # is the record of identity, consistent with how append_archon_per_project
+    # handles daemon-internal writes.
+    #
+    # Reads are scoped by rule_id (and optionally project_id through
+    # read_all_rule_stats filtering by the caller) so a future store cutover
+    # can partition by project_id without cross-project drift.
+    # ------------------------------------------------------------------
+
+    def increment_rule_fire_stats(self, rule_id: str, project_id: str) -> None:
+        """Atomically increment the cross-session lifetime fire counter.
+
+        On the first call for a given rule_id the row is created; subsequent
+        calls increment fire_count_lifetime and update last_fired_at. This is
+        an UPSERT — safe to call concurrently from within the daemon; SQLite WAL
+        handles serialization. Per-session fire counts are NOT tracked here (the
+        daemon is a singleton serving concurrent sessions); the engine holds
+        session-scoped counts in-memory keyed by session_id.
+        """
+        conn = self._connection()
+        ts = format_time(utc_now())
+        try:
+            conn.execute(
+                """
+                INSERT INTO procedural_rule_stats
+                    (rule_id, project_id, fire_count_lifetime,
+                     grounded_count, ignored_count, corrected_count,
+                     last_fired_at, last_grounded_at)
+                VALUES (?, ?, 1, 0, 0, 0, ?, NULL)
+                ON CONFLICT(rule_id) DO UPDATE SET
+                    fire_count_lifetime = fire_count_lifetime + 1,
+                    last_fired_at       = excluded.last_fired_at
+                """,
+                (rule_id, project_id, ts),
+            )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+    def read_rule_stats(self, rule_id: str) -> dict[str, Any] | None:
+        """Return the stats row for a single rule, or None if not found.
+
+        Returns a plain dict with keys matching the procedural_rule_stats
+        columns. The caller should not assume stable ordering of columns
+        beyond what is documented in the DDL.
+        """
+        conn = self._connection()
+        row = conn.execute(
+            'SELECT rule_id, project_id, fire_count_lifetime, '
+            'grounded_count, ignored_count, corrected_count, '
+            'last_fired_at, last_grounded_at '
+            'FROM procedural_rule_stats WHERE rule_id = ?',
+            (rule_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return dict(row)
+
+    def read_all_rule_stats(self) -> list[dict[str, Any]]:
+        """Return all rows from procedural_rule_stats ordered by rule_id.
+
+        Returns a list of plain dicts. An empty store returns an empty list.
+        Callers that need project-scoped reads should filter the returned
+        list by project_id to avoid cross-project drift on future cutovers.
+        """
+        conn = self._connection()
+        rows = conn.execute(
+            'SELECT rule_id, project_id, fire_count_lifetime, '
+            'grounded_count, ignored_count, corrected_count, '
+            'last_fired_at, last_grounded_at '
+            'FROM procedural_rule_stats ORDER BY rule_id ASC',
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_rule_stats(self, rule_ids) -> int:
+        """Delete firing-stats rows for the given rule ids (forget cascade).
+
+        Daemon-internal — the same exempt channel as the increment path, not
+        MCP-reachable. Returns the number of rows removed. Used by the forget
+        protocol so a deleted procedural rule leaves no durable firing metadata
+        (counts, last-fired time, project association) behind.
+        """
+        ids = [rid for rid in rule_ids if rid]
+        if not ids:
+            return 0
+        conn = self._connection()
+        placeholders = ','.join('?' for _ in ids)
+        try:
+            cur = conn.execute(
+                f'DELETE FROM procedural_rule_stats WHERE rule_id IN ({placeholders})',
+                ids,
+            )
+            conn.commit()
+            return cur.rowcount
+        except Exception:
+            conn.rollback()
+            raise
+
+    # ------------------------------------------------------------------
     # Compatibility shims — match JsonlBackend's underscore API so
     # forget.py / engine code that hits ``_read_records`` /
     # ``_write_records`` continues to work without rewrite.
@@ -638,3 +749,6 @@ __all__ = [
     'MemoryStoreWriteError',
     'SqlcipherBackend',
 ]
+# NOTE: increment_rule_fire_stats, read_rule_stats, read_all_rule_stats are
+# intentionally NOT in __all__ — they are daemon-internal only and must not
+# appear in wildcard imports or be discoverable through the public surface.

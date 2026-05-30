@@ -76,6 +76,7 @@ from daecore.config.schema import (
     McpConfig,
     SecurityConfig,
     SourceConfig,
+    SpatialBiasConfig,
     UpdateConfig,
 )
 from daecore.config.scope import _build_scope_config
@@ -211,6 +212,20 @@ def _parse_fusion(d: dict) -> FusionConfig:
         mode=mode,
         alpha=float(d.get("alpha", DEFAULT_FUSION_ALPHA)),
         rrf_k=int(d.get("rrf_k", DEFAULT_RRF_K)),
+    )
+
+
+def _parse_spatial_bias(d: dict) -> SpatialBiasConfig:
+    """Parse `[retrieval.spatial_bias]`; missing keys fall back to canon defaults."""
+    if not d:
+        return SpatialBiasConfig()
+    return SpatialBiasConfig(
+        alpha=float(d.get("alpha", SpatialBiasConfig.alpha)),
+        beta=float(d.get("beta", SpatialBiasConfig.beta)),
+        gamma=float(d.get("gamma", SpatialBiasConfig.gamma)),
+        delta=float(d.get("delta", SpatialBiasConfig.delta)),
+        epsilon=float(d.get("epsilon", SpatialBiasConfig.epsilon)),
+        zeta=float(d.get("zeta", SpatialBiasConfig.zeta)),
     )
 
 
@@ -478,6 +493,9 @@ def _build_config(
         )
 
     fusion = _parse_fusion(data.get("fusion") or {})
+    spatial_bias = _parse_spatial_bias(
+        (data.get("retrieval") or {}).get("spatial_bias") or {}
+    )
 
     raw_sources = data.get("sources") or []
     if not raw_sources:
@@ -646,5 +664,6 @@ def _build_config(
         mcp=mcp_cfg,
         security=security_cfg,
         scope=scope_cfg,
+        spatial_bias=spatial_bias,
         memory_root=memory_root,
     )
