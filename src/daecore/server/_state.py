@@ -21,6 +21,14 @@ _model = None
 _searcher: SemanticSearcher | None = None
 _stale_check_done: bool = False
 
+# Salience firing engine singleton; built lazily by
+# _get_salience_engine() and shared by the /salience route + the reconciler.
+_salience_engine = None
+
+# Single-start guard so a `daemon_cold` skip starts at most one background
+# warmup thread per process.
+_salience_warm_start_started: bool = False
+
 # RLock: allows the same thread to reacquire (needed when _get_config is called
 # from within a block that already holds _singleton_lock).
 _singleton_lock: threading.RLock = threading.RLock()

@@ -277,7 +277,7 @@ def cmd_verify_inclusion(args) -> int:
         else:
             # Locate the segment whose row range contains the target
             # decision. chain_anchor_walk emits rows in chain order, so
-            # we can walk segments in order and pick the first one
+            # segments can be walked in order and the first one selected
             # whose final row index >= target_global_idx. Default to
             # the prefixed form for merkle_roots lookup compatibility.
             cumulative = 0

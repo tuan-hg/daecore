@@ -129,8 +129,8 @@ class BreachWatcher:
             payload = json.loads(self.sentinel_path.read_text(encoding='utf-8'))
         except (OSError, ValueError):
             # Sentinel exists but is unreadable — TREAT AS active breach.
-            # The whole point of the sentinel is to fail visible; we
-            # don't risk silently unblocking recall when the operator
+            # The sentinel must fail visibly; do not silently unblock recall
+            # when the operator
             # may have been tampering with the sentinel itself.
             return BreachState(
                 active=True,

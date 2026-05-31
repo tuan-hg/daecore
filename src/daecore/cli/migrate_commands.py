@@ -257,8 +257,8 @@ def _restore_plaintext_after_failure(memory_dir: Path, home: Path) -> list[str]:
     if archon_enc.is_file():
         archon_enc.unlink(missing_ok=True)
     # Best-effort metadata removal so a subsequent dry-run sees a clean
-    # home. We do NOT remove ``.migration_metadata.json`` until the
-    # rollback completed without error above so a future operator can
+    # home. ``.migration_metadata.json`` is removed only after rollback
+    # completes without error above so a future operator can
     # inspect the manifest if the rollback itself was partial.
     metadata_path = migrated_dir / METADATA_FILENAME
     if metadata_path.is_file():
@@ -399,14 +399,14 @@ def _emit_migration_failure_to_plaintext(
     ``store.enc`` is unlinked, so writing the failure event there would
     be a dead-write. Plaintext ``events.jsonl`` is still intact at
     this point (the move-to-.migrated_plaintext step only runs on
-    verify-pass), so we append into the live JSONL event log. Doctor
+    verify-pass), so this appends into the live JSONL event log. Doctor
     (cluster ε) reads memory events from this file when the home is
     still on the JSONL backend, which is exactly the state a failed
     migration leaves behind.
 
     Best-effort — any failure here is swallowed because the caller is
-    already on the failure path and we do not want to mask the
-    primary verification error.
+    already on the failure path; the primary verification error must not be
+    masked.
     """
     try:
         from daecore.memory.jsonl_backend import JsonlBackend
@@ -499,7 +499,7 @@ def cmd_migrate_to_encrypted(args) -> int:
     now = datetime.now(UTC)
 
     # --confirm-cleanup is a separate verb mode; branch before the
-    # migrate state machine so we never accidentally run both.
+    # migrate state machine so both modes cannot run accidentally.
     if getattr(args, 'confirm_cleanup', False):
         return _confirm_cleanup(memory_dir, now=now)
 
@@ -612,7 +612,7 @@ def cmd_migrate_to_encrypted(args) -> int:
     project_dir.mkdir(parents=True, exist_ok=True)
     sqlcipher_path = project_dir / 'store.enc'
     # Defensive: a partial run from a previous attempt could leave a
-    # half-built store.enc behind. Remove it before we open a fresh
+    # half-built store.enc behind. Remove it before opening a fresh
     # connection so the schema bootstrap runs on a clean file.
     if sqlcipher_path.exists():
         sqlcipher_path.unlink()
@@ -672,7 +672,7 @@ def cmd_migrate_to_encrypted(args) -> int:
             joined = '; '.join(verify_problems)
             # Route the failure event to plaintext events.jsonl BEFORE
             # tearing down the encrypted store — writing into store.enc
-            # would be a dead-write because we unlink it on the next
+            # would be a dead-write because it is unlinked on the next
             # line. The plaintext file is still in place at this point
             # because move-to-.migrated_plaintext only runs on the
             # verify-pass branch. Doctor (cluster ε) reads
@@ -704,7 +704,7 @@ def cmd_migrate_to_encrypted(args) -> int:
         _write_marker(home)
     except Exception as exc:
         # Failure window spans every step between the verify-pass branch
-        # and the marker write. We may have already moved plaintext out
+        # and the marker write. Plaintext may have already moved out
         # of ``memory_dir`` (records/events/edges/bindings/conversations)
         # and possibly encrypted+moved archon. Rollback restores those
         # files so the next ``MemoryStore(config)`` reopens the home on

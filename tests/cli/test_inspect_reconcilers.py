@@ -211,7 +211,7 @@ class CmdInspectDispatchTests(unittest.TestCase):
         memory-record inspector — that would try to look up a record with
         id 'reconcilers' and confuse the operator."""
         from daecore.cli.inspect_commands import cmd_inspect
-        # Snapshot present so we get rc=0 not rc=1.
+        # Snapshot present so the handler returns rc=0, not rc=1.
         (self._archon / 'reconciler_state.json').write_text(
             json.dumps(_sample_snapshot()), encoding='utf-8',
         )
@@ -226,7 +226,7 @@ class CmdInspectDispatchTests(unittest.TestCase):
             rc = cmd_inspect(args)
         self.assertEqual(rc, 0)
         out = json.loads(buf.getvalue())
-        # If dispatch had fallen through to memory inspection, we'd see
+        # If dispatch had fallen through to memory inspection, the output would show
         # a record-shaped payload (with 'record', 'events', 'edges').
         # The reconciler handler emits the snapshot shape (with 'reconcilers').
         self.assertIn('reconcilers', out)

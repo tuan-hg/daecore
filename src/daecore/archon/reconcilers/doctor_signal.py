@@ -113,7 +113,7 @@ class DoctorSignalReconciler(ReconcilerBase):
         for rid, recon_state in self._recent_reconciler_states.items():
             if recon_state is not ReconcilerState.IN_SYNC:
                 continue
-            # Best-effort: we don't have the full catalog-category map here;
+            # Best-effort: the full catalog-category map is not available here;
             # the test surface passes findings whose category is the same
             # string as the reconciler's id-suffix. Production wires this
             # via the ReconcilerRegistry catalog map.

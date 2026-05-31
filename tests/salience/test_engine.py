@@ -1,7 +1,7 @@
-"""SalienceEngine — end-to-end firing pipeline (stage 5).
+"""SalienceEngine - end-to-end firing pipeline.
 
 Composition tests over the runtime order operators see: situation → infer +
-explicit-match → gate → compose → commit. Exercises the seams P3a–P3d build:
+explicit-match → gate → compose → commit. Exercises the runtime seams:
 the fail-closed floor end-to-end, explicit-rule firing, cross-project refusal,
 cooldown/dedup across calls, context-pressure skip, the gate-decides /
 engine-commits split, and commit-only-what-renders under compose truncation.
@@ -313,3 +313,71 @@ class EngineCommitTests:
         assert first.fired
         session = eng._sessions.get_or_create('s1')
         assert session.was_shown(_content_hash('  spaced   guidance  '))
+
+
+class EngineApiTests:
+    """The public surface the daemon + reconciler wire against."""
+
+    def test_set_on_fire_rewires_callback(self) -> None:
+        rule = _rec('rule-1', 'guard the ledger', memory_kind='procedural',
+                    trigger={'zone_match': ['ledger']}, scope='proj', **_PROMOTED)
+        eng = _engine(_FakeBackend(), rules=[rule])  # on_fire defaults to None
+        fired = []
+        eng.set_on_fire(lambda result, situation: fired.append(result))
+        res = eng.evaluate(_situation())
+        assert res.fired and len(fired) == 1 and fired[0] is res
+
+    def test_set_on_fire_none_silences(self) -> None:
+        rule = _rec('rule-1', 'guard the ledger', memory_kind='procedural',
+                    trigger={'zone_match': ['ledger']}, scope='proj', **_PROMOTED)
+        seen = []
+        eng = _engine(_FakeBackend(), rules=[rule], on_fire=lambda r, s: seen.append(r))
+        eng.set_on_fire(None)
+        assert eng.evaluate(_situation()).fired
+        assert seen == []  # rewired to None → no callback fires
+
+    def test_rule_inventory_shape(self) -> None:
+        rule = _rec('R1', 'guard the ledger', memory_kind='procedural',
+                    trigger={'zone_match': ['ledger']}, scope='proj', **_PROMOTED)
+        inv = _engine(_FakeBackend(), scope='proj', rules=[rule]).rule_inventory()
+        assert len(inv) == 1
+        assert inv[0]['rule_id'] == 'R1' and inv[0]['project_id'] == 'proj'
+        assert 'observed_at' in inv[0]
+
+    def test_scope_and_rule_stats_properties(self) -> None:
+        stats = _RecordingStats()
+        eng = _engine(_FakeBackend(), scope='proj-A', rule_stats=stats)
+        assert eng.scope == 'proj-A'
+        assert eng.rule_stats is stats
+
+
+class EngineConcurrencyTests:
+    def test_concurrent_same_session_fires_only_once(self) -> None:
+        # The daemon serves evaluate off a thread pool. With max_fires_per_session=1
+        # and the per-session lock, exactly ONE of N concurrent same-session
+        # evaluations commits the fire; the rest observe the committed count and
+        # drop. Without the lock this read-gate-commit could double-spend.
+        import threading
+
+        rule = _rec('rule-1', 'guard the ledger', memory_kind='procedural',
+                    trigger={'zone_match': ['ledger'], 'max_fires_per_session': 1},
+                    scope='proj', **_PROMOTED)
+        eng = _engine(_FakeBackend(), rules=[rule])
+        results: list = []
+        results_lock = threading.Lock()
+        barrier = threading.Barrier(8)
+
+        def _fire() -> None:
+            barrier.wait()  # release all threads together to maximize overlap
+            res = eng.evaluate(_situation(session_id='shared'))
+            with results_lock:
+                results.append(res)
+
+        threads = [threading.Thread(target=_fire) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        assert sum(1 for r in results if r.fired) == 1
+        assert eng._sessions.get_or_create('shared').fire_count('rule-1') == 1

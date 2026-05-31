@@ -37,7 +37,7 @@ class StoreAutoRoutingTests(unittest.TestCase):
     def setUp(self) -> None:
         # Every test mkdtemps its own DAECORE_HOME and never touches the
         # operator's live ~/.daecore. The marker lookup anchors to <home>
-        # derived from config.memory_root.parent, so we shape the config
+        # derived from config.memory_root.parent, so the config is shaped
         # with memory_root=<tmp>/memory.
         self._home = Path(tempfile.mkdtemp(prefix='daecore-ecs-test-'))
         self._memory_dir = self._home / 'memory'

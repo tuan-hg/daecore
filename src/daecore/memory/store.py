@@ -215,8 +215,8 @@ def _load_ecs_marker_and_resolve_key(
     ``records.jsonl`` while the encrypted ``store.enc`` still exists.
     That violates the no-plaintext-canonical-residue invariant. The
     operator promise the marker encodes is that every subsequent
-    ``MemoryStore(config)`` is on encrypted storage — when we cannot
-    honor that promise, we must raise, not paper over it.
+    ``MemoryStore(config)`` is on encrypted storage; when that promise cannot
+    be honored, the store must raise instead of papering over it.
 
     Project-key derivation uses the BARE PROJECT DIRECTORY NAME as the
     HKDF salt (``project_key = HKDF(master, salt, info)``). The

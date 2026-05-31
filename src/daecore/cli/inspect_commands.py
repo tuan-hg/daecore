@@ -170,6 +170,9 @@ def _cmd_inspect_reconcilers(args) -> int:
 def cmd_inspect(args) -> int:
     if args.inspect_target == 'reconcilers':
         return _cmd_inspect_reconcilers(args)
+    if args.inspect_target == 'salience':
+        from daecore.cli.salience_commands import cmd_inspect_salience
+        return cmd_inspect_salience(args)
     try:
         memory_id = _record_memory_id(args)
         payload = inspect_memory_record(_load_config(args), memory_id)

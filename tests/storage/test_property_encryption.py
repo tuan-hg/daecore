@@ -150,7 +150,7 @@ class WrongKeyNeverSilentTests(unittest.TestCase):
             wrong_key = key[:-1] + bytes([key[-1] ^ 0xFF])
             # The last byte flip may by chance produce the same byte if the
             # original was 0xFF ^ 0xFF == 0.  In that case, flip the first byte
-            # instead so we are guaranteed a different key.
+            # instead so the key is guaranteed to differ.
             if wrong_key == key:
                 wrong_key = bytes([key[0] ^ 0x01]) + key[1:]
 

@@ -353,8 +353,8 @@ def relocate_home(
     # in ``source`` when the directory moves.
     daemon_stopped = bool(stop_daemon_fn(plan.source))
 
-    # Step 2: backup source. shutil.copytree is the default-safe choice
-    # per the design canon — disk peak doubles, but the operator gets a
+    # Step 2: backup source. shutil.copytree is the default-safe choice:
+    # disk peak doubles, but the operator gets a
     # rollback artefact for free. Skipped when source has no payload.
     backup: Path | None = None
     if plan.source.exists() and any(plan.source.iterdir()):

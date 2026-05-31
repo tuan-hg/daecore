@@ -2,9 +2,9 @@
 
 Daecore's test suite is structured in four tiers. Each tier catches a
 distinct class of defect; running them all is what gives the
-slot-completion gate its teeth. Adding tests to only one tier — the
-shape this codebase had historically — leaves composition bugs to
-adversarial review rather than catching them at write time.
+completion gate its enforcement value. Adding tests to only one tier
+leaves composition bugs for late manual review instead of catching them
+at write time.
 
 ## The four tiers
 
@@ -159,15 +159,15 @@ If `check-coverage` returns exit 1, the deletion lost coverage that
 the broader-scope replacement did not pick up — restore the unit test
 or write a new test that covers the missing path.
 
-## Slot-completion checklist
+## Completion checklist
 
-After implementing a Tier-1 slot, run:
+After implementing a high-risk change, run:
 
 ```bash
 # Unit + contract + e2e + property (the 947-test sweep):
 python -m pytest tests/
 
-# Mutation testing on the slot's primary module (slot-completion only,
+# Mutation testing on the change's primary module (completion-gate only,
 # not per-commit — ~5–10 min):
 python -m mutmut run
 
@@ -178,7 +178,7 @@ ruff check src tests
 pyright --strict src/daecore/<module>
 ```
 
-Before declaring a slot shipped, confirm:
+Before declaring a change shipped, confirm:
 
 - [ ] Every new public function has at least one unit test
 - [ ] Every new enum / name registry has a contract test
@@ -191,12 +191,11 @@ Before declaring a slot shipped, confirm:
 ## Why this matters
 
 The historical defect pattern was: unit tests pass, broader composition
-fails silently. Adversarial review caught these one by one over
-multiple passes per slot. The four-tier discipline shifts that work
-from review-pass labor (catches one defect at a time) to tooling
-labor (catches the whole defect class at write time).
+fails silently. Late review caught these one by one over multiple
+passes. The four-tier discipline shifts that work from review-pass
+labor (catches one defect at a time) to tooling labor (catches the whole
+defect class at write time).
 
-Adversarial review still runs — its job changes from "find easy
-mechanical wiring bugs" to "find novel concurrency / timing /
-composition surprises." That is the higher-leverage use of reviewer
-attention.
+Manual review still runs. Its job changes from "find easy mechanical
+wiring bugs" to "find novel concurrency / timing / composition
+surprises." That is the higher-leverage use of reviewer attention.

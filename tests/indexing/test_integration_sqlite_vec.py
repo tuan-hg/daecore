@@ -210,9 +210,9 @@ class SqliteVecIntegrationTests(unittest.TestCase):
 
     def test_serialize_format_matches_sqlite_vec(self):
         """Sanity: `sqlite_vec.serialize_float32` matches local struct.pack."""
-        ours = _serialize_f32([0.1, 0.2, 0.3])
-        theirs = sqlite_vec.serialize_float32([0.1, 0.2, 0.3])
-        self.assertEqual(ours, theirs)
+        local = _serialize_f32([0.1, 0.2, 0.3])
+        upstream = sqlite_vec.serialize_float32([0.1, 0.2, 0.3])
+        self.assertEqual(local, upstream)
 
 
 if __name__ == "__main__":

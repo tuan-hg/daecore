@@ -324,7 +324,7 @@ def _write_project_jsonls(
     project_key = derive_project_key(master_key, project_id)
     # Backend constructed with a directory containing the store. The
     # backend's STORE_FILENAME constant (store.enc) is concatenated by
-    # the SqlcipherBackend itself, so we hand it the parent directory.
+    # the SqlcipherBackend itself, so pass the parent directory.
     backend = SqlcipherBackend(store_path.parent, project_key)
     try:
         records = backend.read_records()
@@ -453,8 +453,8 @@ def _enumerate_projects(daecore_home: Path) -> Iterable[tuple[str, Path]]:
       * ``<home>/sanitization_audit.db.enc`` (PSSF vault)
       * ``<home>/quarantine/`` (recovery snapshots)
 
-    Both fall outside the projects/ subtree by construction; we never
-    enumerate them and explicit asserts in the tests cover the omission.
+    Both fall outside the projects/ subtree by construction; they are never
+    enumerated, and explicit asserts in the tests cover the omission.
     """
     projects_root = daecore_home / 'projects'
     if projects_root.is_dir():
@@ -530,7 +530,7 @@ def _write_checksums_file(staging: Path, dest: Path) -> None:
     Deterministic ordering — sort by relative POSIX path so two archive
     builds from identical inputs produce byte-identical CHECKSUMS.sha256.
     The checksums file itself is written last so it is not a checksum
-    target (otherwise we would chase a self-reference).
+    target (otherwise the checksum writer would chase a self-reference).
     """
     entries: list[str] = []
     for path in sorted(staging.rglob('*')):
@@ -685,7 +685,7 @@ def _cmd_import_encrypted(args, config) -> int:
             force=force,
         )
         # Commit the ECS marker so subsequent bare MemoryStore(config) calls
-        # auto-route to the SQLCipher backend we just populated. Without this
+        # auto-route to the SQLCipher backend just populated. Without this
         # the imported store.enc files exist but are invisible. Keep this
         # inside the rollback-protected import transaction.
         from daecore.cli.migrate_commands import _write_marker
@@ -790,7 +790,7 @@ def _safe_extract(tar: tarfile.TarFile, dest: Path) -> None:
 
     Both layers are needed: the pre-walk gives a clear
     :class:`PortableImportError` for tests that mock ``extractall``;
-    the filter catches any member type we might have missed in the
+    the filter catches any member type not covered by the
     pre-walk.
     """
     dest_abs = dest.resolve()
@@ -898,8 +898,8 @@ def _restore_projects(
     """Re-encrypt every project's JSONL stream into a destination store.enc.
 
     The destination's project keys are derived from the destination
-    master via the same HKDF the daemon uses at runtime — we never
-    reuse the source master.
+    master via the same HKDF the daemon uses at runtime; the source master is
+    never reused.
     """
     from daecore.cli.daemon_commands import derive_project_key
     from daecore.memory.schema import MemoryEdge, MemoryEvent, MemoryRecord

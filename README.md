@@ -78,7 +78,7 @@ None of those rows alone is novel. The combination — local, structure-aware, p
 
 ```bash
 pipx install daecore
-daecore install --yes  # one-shot: config + warm + setup + refresh + doctor
+daecore install --yes  # config + warm + setup + refresh + doctor
 ```
 
 Language note: v1 defaults are English-focused (`BAAI/bge-base-en-v1.5`

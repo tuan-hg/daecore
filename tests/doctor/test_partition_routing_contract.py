@@ -107,6 +107,8 @@ EXPECTED_BUCKET: dict[str, str] = {
     'migration-verify-fail':  'upstream_patch_required',
     # --- read-audit ---
     'read-audit-rate':        'upstream_patch_required',
+    # --- salience (operator config toggle) ---
+    'salience-fire-unverified': 'upstream_patch_required',
 }
 
 

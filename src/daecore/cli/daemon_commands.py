@@ -912,7 +912,7 @@ def _start_reconciler_loop(
     # Bus drives reconciler-state event flow + decision-audit
     # subscription. Without the Bus the reconcilers run but no
     # subscriber sees their evaluations and no decision audit is
-    # wired — the audit promises in the design canon become dead code.
+    # wired, the documented audit guarantees are not exercised.
     bus = ArchonBus()
 
     registry = build_default_registry(bus=bus)
@@ -950,6 +950,37 @@ def _start_reconciler_loop(
             meta_store_ref = _attach_chain_storage(
                 chain_reconciler, home=home, master_key=master_key
             )
+
+    # Wire the Salience engine into its reconciler and route every fire through
+    # the registry's event dispatch. The engine is the daemon-side singleton the
+    # /salience/evaluate route also uses, so setting on_fire here makes a fire
+    # on that route trigger the SalienceReconciler. Best-effort: a salience
+    # wiring failure must not abort the loop — the other reconcilers still run.
+    try:
+        from daecore.server import _get_salience_engine
+        salience_reconciler = next(
+            (r for r in registry.all() if r.reconciler_id == 'SalienceReconciler'),
+            None,
+        )
+        if salience_reconciler is not None:
+            salience_engine = _get_salience_engine()
+
+            def _dispatch_salience_fired(result, situation):
+                # Reconcile OFF the request thread: breach/under-fire monitoring
+                # must never add latency to the prompt-blocking fire path (or
+                # push it past the host relay's single-shot timeout). Fires are
+                # gated (cooldown + per-session cap), so this is not a thread
+                # storm; evaluate_one swallows reconciler errors internally.
+                _threading.Thread(
+                    target=lambda: registry.dispatch_event('salience.fired'),
+                    name='daecore-salience-reconcile',
+                    daemon=True,
+                ).start()
+
+            salience_engine.set_on_fire(_dispatch_salience_fired)
+            salience_reconciler.attach_engine(salience_engine)
+    except Exception as exc:  # noqa: BLE001 — salience wiring is best-effort
+        print(f"daecore daemon: salience reconciler wiring skipped ({exc})", file=sys.stderr)
 
     # Wire the decision-audit subscriber when the meta-store is
     # reachable. Subscribed before the drain thread starts so events

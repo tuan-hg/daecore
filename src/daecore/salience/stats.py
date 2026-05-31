@@ -15,6 +15,7 @@ the engine wires it.
 """
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -82,10 +83,27 @@ class SessionStateRegistry:
 
     def __init__(self) -> None:
         self._states: dict[str, SessionState] = {}
+        self._locks: dict[str, threading.Lock] = {}
+        self._locks_guard = threading.Lock()
 
     @staticmethod
     def _key(session_id: str | None) -> str:
         return session_id or '__default__'
+
+    def lock_for(self, session_id: str | None) -> threading.Lock:
+        """Per-session lock serializing one session's read-gate-commit + reset.
+
+        The daemon serves ``/salience/evaluate`` off a thread pool; without this,
+        two concurrent same-session evaluations could both read the same
+        remaining budget / cooldown / fire count and both commit (double-spend).
+        Distinct sessions get distinct locks (no cross-session contention)."""
+        key = self._key(session_id)
+        with self._locks_guard:
+            lock = self._locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._locks[key] = lock
+            return lock
 
     def get_or_create(self, session_id: str | None) -> SessionState:
         key = self._key(session_id)

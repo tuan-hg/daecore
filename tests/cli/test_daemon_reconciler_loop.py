@@ -35,7 +35,7 @@ if str(SRC) not in sys.path:
 class StartReconcilerLoopTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = Path(tempfile.mkdtemp(prefix='daecore-reconciler-loop-test-'))
-        # Track the loop thread so we can stop it cleanly in tearDown.
+        # Track the loop thread for a clean tearDown stop.
         self._stop_event = threading.Event()
 
     def tearDown(self) -> None:
@@ -251,7 +251,7 @@ class StartReconcilerLoopTests(unittest.TestCase):
         time.sleep(2.0)
         self._stop_event.set()
         # Every reconciler publishes a RECONCILER_STATE event on each
-        # cycle. At minimum we should see one event per reconciler.
+        # cycle. At minimum, one event should be delivered per reconciler.
         self.assertGreaterEqual(
             len(received), len(registry.reconciler_ids()),
             f'Bus must deliver reconciler-state events; got {received!r}',

@@ -81,6 +81,22 @@
           }
         ]
       }
+    },
+    {
+      "op": "upsert-by-sentinel",
+      "path": "/hooks/PreCompact",
+      "sentinel": "claude.hooks.salience-budget-reset@1",
+      "value": {
+        "_daecore_owned": "claude.hooks.salience-budget-reset@1",
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{claude_hooks_root}}/precompact/precompact-salience-budget-reset.js\"",
+            "timeout": 5
+          }
+        ]
+      }
     }
   ]
 }

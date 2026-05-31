@@ -24,8 +24,8 @@ Optional shadow repair:
 ```
 
 Codex uses the installed `daecore-mcp` console script from the active
-runtime so a single shared daemon serves every Codex subagent rather
-than each subagent spawning its own MCP server. A source checkout does
+runtime so a single shared daemon serves every subagent rather than each
+subagent launching its own MCP server. A source checkout does
 not affect Codex until that checkout is installed or upgraded into the
 local Daecore runtime.
 

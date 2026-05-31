@@ -176,7 +176,7 @@ async function main() {
       'or pick by intent: `recall_decisions` (ADR rationale), `recall_rules` (active invariants), `recall_errors` (prior failures on this topic).';
   }
   // Liveness-gate: don't tell the agent to call recall_* when the daemon is
-  // unreachable — that confident-but-dead pointer trains hint avoidance. If
+  // unreachable; unreachable-tool guidance trains hint avoidance. If
   // liveness can't be determined (helper absent), fall through and emit.
   if (typeof daemonAlive === 'function' && !daemonAlive()) process.exit(0);
   console.log(hint);

@@ -3,14 +3,13 @@
 Nine reconcilers register on the framework:
 
   * Fully populated: :class:`DoctorSignalReconciler`,
-    :class:`ChainIntegrityReconciler`.
+    :class:`ChainIntegrityReconciler`, :class:`SalienceReconciler`.
   * Wrapper retrofits over pre-existing mechanisms:
     :class:`EncryptionReconciler` (encrypted-store doctor checks),
     :class:`EventSchemaReconciler` (semantic conventions).
   * Promotion of the bi-temporal stub: :class:`BiTemporalSkewReconciler`.
   * Stubs awaiting native implementations: :class:`PWIReconciler`,
-    :class:`AnchorFreshnessReconciler`, :class:`FeedbackConsumptionReconciler`,
-    :class:`SalienceReconciler`.
+    :class:`AnchorFreshnessReconciler`, :class:`FeedbackConsumptionReconciler`.
 """
 from __future__ import annotations
 
@@ -36,7 +35,7 @@ from daecore.archon.reconcilers.encryption import EncryptionReconciler
 from daecore.archon.reconcilers.event_schema import EventSchemaReconciler
 from daecore.archon.reconcilers.feedback_consumption_stub import FeedbackConsumptionReconciler
 from daecore.archon.reconcilers.pwi_stub import PWIReconciler
-from daecore.archon.reconcilers.salience_stub import SalienceReconciler
+from daecore.archon.reconcilers.salience import SalienceReconciler
 
 
 def build_default_registry(bus=None) -> ReconcilerRegistry:
@@ -54,10 +53,12 @@ def build_default_registry(bus=None) -> ReconcilerRegistry:
     registry.register(EventSchemaReconciler())
     # Promotion from the bi-temporal stub.
     registry.register(BiTemporalSkewReconciler())
-    # Stubs awaiting native phase population.
+    # Stubs awaiting native implementations.
     registry.register(PWIReconciler())
     registry.register(AnchorFreshnessReconciler())
     registry.register(FeedbackConsumptionReconciler())
+    # Native hybrid reconciler: periodic under-fire + event-driven
+    # cross-project breach on salience.fired. Engine injected by the daemon.
     registry.register(SalienceReconciler())
     return registry
 

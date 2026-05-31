@@ -12,6 +12,7 @@ _KNOWN_KEYS: Mapping[str, str] = {
     'claude.hooks.user-prompt-intent-hint': '1',
     'claude.hooks.pre-agent-daecore-reminder': '1',
     'claude.hooks.stop-write-nudge': '1',
+    'claude.hooks.salience-budget-reset': '1',
     'claude.hooks.lib-daecore-client': '1',
     'claude.hooks.lib.risk-domains': '1',
     'claude.hooks.lib-daecore-write-outbox': '1',

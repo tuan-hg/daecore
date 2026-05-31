@@ -196,7 +196,7 @@ class DoctorFindingRoutesCorrectlyTests(unittest.TestCase):
         # page-checksum-mismatch is the canonical breach signal. Pull
         # its name from the live registry — any future rename to a form
         # the partition doesn't recognize would surface here, not
-        # weeks later in an adversarial-review pass.
+        # later in manual review.
         page_checksum_name = next(
             (name for name, _fn, _arg in CHECK_REGISTRY if 'page-checksum' in name),
             None,

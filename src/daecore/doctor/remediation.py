@@ -966,6 +966,12 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         fn=_remediate_unfixable,
         description='Inspect the agent loop that is producing the read-audit rate anomaly.',
     ),
+    'salience-fire-unverified': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Set [salience] fire_unverified=false in daecore.toml to restore '
+                    'the fail-closed pedigree floor.',
+    ),
     'scope-default': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,

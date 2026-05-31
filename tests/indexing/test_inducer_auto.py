@@ -1,4 +1,4 @@
-"""Tests for P4b — frequency-based auto-induction (parsers/inducer.py).
+"""Tests for frequency-based auto-induction (parsers/inducer.py).
 
 Universal parser inducer coverage.
 

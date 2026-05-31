@@ -110,6 +110,7 @@ _DAECORE_HOOK_FILES: tuple[tuple[str, str], ...] = (
     ('prompt', 'prompt-daecore-intent-hint.js'),
     ('stop', 'stop-daecore-write-nudge.js'),
     ('pre', 'pre-daecore-subagent-reminder.js'),
+    ('precompact', 'precompact-salience-budget-reset.js'),
 )
 
 
@@ -141,6 +142,7 @@ def _user_scope_targets() -> list[UninstallItem]:
         ('prompt', 'prompt-daecore-intent-hint.js', 'claude.hooks.user-prompt-intent-hint@1'),
         ('stop', 'stop-daecore-write-nudge.js', 'claude.hooks.stop-write-nudge@1'),
         ('pre', 'pre-daecore-subagent-reminder.js', 'claude.hooks.pre-agent-daecore-reminder@1'),
+        ('precompact', 'precompact-salience-budget-reset.js', 'claude.hooks.salience-budget-reset@1'),
         ('lib', 'daecore-client.js', 'claude.hooks.lib-daecore-client@1'),
         ('lib', 'daecore-write-outbox.js', 'claude.hooks.lib-daecore-write-outbox@1'),
         ('lib', 'daecore-dedup.js', 'claude.hooks.lib-daecore-dedup@1'),
@@ -165,12 +167,17 @@ def _user_scope_targets() -> list[UninstallItem]:
             'claude.hooks.user-prompt-intent-hint@1',
             'claude.hooks.pre-agent-daecore-reminder@1',
             'claude.hooks.stop-write-nudge@1',
+            'claude.hooks.salience-budget-reset@1',
         ],
+        # Positionally zipped with `sentinels` (one path per sentinel) — both
+        # SessionStart hooks map to /hooks/SessionStart, so this list repeats it.
         json_paths=[
-            '/hooks/SessionStart',
+            '/hooks/SessionStart',   # session-start-banner
+            '/hooks/SessionStart',   # session-daemon-autostart
             '/hooks/UserPromptSubmit',
             '/hooks/PreToolUse',
             '/hooks/Stop',
+            '/hooks/PreCompact',
         ],
         rationale='Daecore hook entries in Claude settings.json',
     ))
@@ -216,6 +223,7 @@ def _project_scope_targets(project_root: Path) -> list[UninstallItem]:
         ('prompt', 'prompt-daecore-intent-hint.js'),
         ('stop', 'stop-daecore-write-nudge.js'),
         ('pre', 'pre-daecore-subagent-reminder.js'),
+        ('precompact', 'precompact-salience-budget-reset.js'),
         ('lib', 'daecore-client.js'),
         ('lib', 'daecore-write-outbox.js'),
         ('lib', 'daecore-dedup.js'),
@@ -239,12 +247,17 @@ def _project_scope_targets(project_root: Path) -> list[UninstallItem]:
             'claude.hooks.user-prompt-intent-hint@1',
             'claude.hooks.pre-agent-daecore-reminder@1',
             'claude.hooks.stop-write-nudge@1',
+            'claude.hooks.salience-budget-reset@1',
         ],
+        # Positionally zipped with `sentinels` (one path per sentinel) — both
+        # SessionStart hooks map to /hooks/SessionStart, so this list repeats it.
         json_paths=[
-            '/hooks/SessionStart',
+            '/hooks/SessionStart',   # session-start-banner
+            '/hooks/SessionStart',   # session-daemon-autostart
             '/hooks/UserPromptSubmit',
             '/hooks/PreToolUse',
             '/hooks/Stop',
+            '/hooks/PreCompact',
         ],
         rationale='Daecore hook entries in project Claude settings.json',
     ))

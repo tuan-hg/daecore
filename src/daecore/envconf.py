@@ -48,6 +48,7 @@ class OwnerCategory(str, Enum):
     SERVER = 'server'
     SECURITY = 'security'
     SETUP = 'setup'
+    SALIENCE = 'salience'
 
 
 # === Coercion ===
@@ -415,6 +416,18 @@ _REGISTRY: dict[str, EnvVar] = {
     'DAECORE_AUTO_UPDATE': EnvVar(
         'DAECORE_AUTO_UPDATE', bool, False,
         'Opt in to auto-update polling', OwnerCategory.DAEMON,
+    ),
+
+    # === Salience ===
+    'DAECORE_SALIENCE_ENABLED': EnvVar(
+        'DAECORE_SALIENCE_ENABLED', bool, True,
+        'Enable the Salience efferent firing engine + /salience/evaluate route',
+        OwnerCategory.SALIENCE,
+    ),
+    'DAECORE_ADVISORY_TOKEN_BUDGET': EnvVar(
+        'DAECORE_ADVISORY_TOKEN_BUDGET', int, 1500,
+        'Per-session advisory token budget for pre-attentive Salience reminders',
+        OwnerCategory.SALIENCE,
     ),
 
     # === Security ===

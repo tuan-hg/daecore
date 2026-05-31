@@ -309,7 +309,7 @@ class AcknowledgeIdempotencyPropertyTests(unittest.TestCase):
                         decision_log=decision_log,
                     )
                 # Idempotency invariant: exactly one anchor + one ack
-                # row regardless of how many times we retried.
+                # row regardless of retry count.
                 self.assertFalse(watcher.current_state().active)
                 anchors = meta.read_chain_anchors()
                 self.assertEqual(

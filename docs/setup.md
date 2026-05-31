@@ -11,7 +11,7 @@ session handshake; that framing fades from the agent's working context
 after ~10-20 turns. `daecore setup` installs per-turn reinforcement
 (SessionStart banner, SessionStart daemon auto-spawn, daemon-backed
 UserPromptSubmit reflex injection with local telemetry and dedup, Stop-time
-write nudge, PreToolUse subagent reminder) plus a cross-host `AGENTS.md`
+write nudge, and PreToolUse subagent reminder) plus a cross-host `AGENTS.md`
 primer.
 
 ## Quick start

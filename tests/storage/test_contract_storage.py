@@ -111,8 +111,8 @@ class IdempotentOpenMigrateTests(unittest.TestCase):
             self.assertEqual(applied2, [], 'second run must apply nothing')
             self.assertEqual(get_user_version(conn), 1, 'version must not change')
 
-            # Schema is unchanged — no duplicate table, still exactly one row
-            # when we insert once.
+            # Schema is unchanged: no duplicate table, still exactly one row
+            # after one insert.
             conn.execute("INSERT INTO log VALUES ('check')")
             conn.commit()
             n = conn.execute('SELECT COUNT(*) FROM log').fetchone()[0]
@@ -335,7 +335,7 @@ class RowShapeParityTests(unittest.TestCase):
         self._master = b'\xbb' * 32
 
     def tearDown(self) -> None:
-        # Ensure we don't hold open handles before rmtree on Windows.
+        # Ensure no open handles remain before rmtree on Windows.
         shutil.rmtree(self._tmp, ignore_errors=True)
 
     # Expected key sets — derived from reading read_archon_global,

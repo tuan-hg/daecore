@@ -43,7 +43,7 @@ an existing home, run `daecore relocate-home --to <local-path>`.
 
 ```bash
 cd your-project/
-daecore install --yes   # one-shot: config + warm + setup + refresh + doctor
+daecore install --yes   # config + warm + setup + refresh + doctor
 ```
 
 That's it — `daecore install --yes` walks the full bootstrap. Re-run any time;
@@ -149,13 +149,12 @@ target. `prepare_context` is the exception: its `max_results=25`
 default is per source because the tool intentionally sweeps every
 configured source.
 
-### Shared daemon for parallel-subagent fanout (optional)
+### Shared daemon for parallel subagent fanout (optional)
 
 The setup-generated launcher (`daecore-mcp`) runs in auto mode. It uses
 one shared daemon when possible and exits non-zero if the daemon path
-cannot be made safe. For parallel subagent fanout (Codex, GSD
-orchestrators), this avoids every spawned subagent paying a fresh ONNX
-model load and index hydration. Setup renders the installed console
+cannot be made safe. For parallel subagent fanout, this avoids every spawned
+subagent paying a fresh ONNX model load and index hydration. Setup renders the installed console
 script from the active runtime so source checkout edits do not leak into
 MCP hosts until you install or upgrade Daecore.
 

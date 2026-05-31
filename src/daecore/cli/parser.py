@@ -23,6 +23,7 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'backup': VisibilityClass.OPERATOR,
     'restore': VisibilityClass.OPERATOR,
     'inspect': VisibilityClass.OPERATOR,
+    'salience': VisibilityClass.OPERATOR,
     'forget': VisibilityClass.OPERATOR,
     'recover': VisibilityClass.OPERATOR,
     'setup': VisibilityClass.OPERATOR,
@@ -324,6 +325,39 @@ def build_parser() -> argparse.ArgumentParser:
     inspect_p.add_argument(
         '--home',
         default=None,
+        help='Daecore home directory (default: from config / ~/.daecore)',
+    )
+    inspect_p.add_argument(
+        '--under-firing', action='store_true',
+        help='inspect salience: only rules that have never fired',
+    )
+    inspect_p.add_argument(
+        '--aging', action='store_true',
+        help='inspect salience: aging rules (empty in v1)',
+    )
+    inspect_p.add_argument(
+        '--proposed', action='store_true',
+        help='inspect salience: proposed rules (empty in v1)',
+    )
+    inspect_p.add_argument(
+        '--relay-skips', action='store_true',
+        help='inspect salience: host relay skips (empty in v1)',
+    )
+    salience_p = sub.add_parser(
+        'salience',
+        help='Manage the Salience firing engine (seed operator rules)',
+    )
+    salience_p.add_argument(
+        'salience_action',
+        choices=['seed'],
+        help='Salience action: "seed" ingests risk-domains into firing rules',
+    )
+    salience_p.add_argument(
+        '--risk-domains-file', default=None,
+        help='Override the risk-domains JSON path (default: project .claude hooks)',
+    )
+    salience_p.add_argument(
+        '--home', default=None,
         help='Daecore home directory (default: from config / ~/.daecore)',
     )
     forget_p = sub.add_parser(
@@ -1363,6 +1397,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'backup': _cli.cmd_backup,
         'restore': _cli.cmd_restore,
         'inspect': _cli.cmd_inspect,
+        'salience': _cli.cmd_salience,
         'forget': _cli.cmd_forget,
         'recover': _cli.cmd_recover,
         'setup': _cli.cmd_setup,

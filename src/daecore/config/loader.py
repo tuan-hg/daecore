@@ -74,6 +74,7 @@ from daecore.config.schema import (
     InduceConfig,
     LiveReindexConfig,
     McpConfig,
+    SalienceConfig,
     SecurityConfig,
     SourceConfig,
     SpatialBiasConfig,
@@ -226,6 +227,50 @@ def _parse_spatial_bias(d: dict) -> SpatialBiasConfig:
         delta=float(d.get("delta", SpatialBiasConfig.delta)),
         epsilon=float(d.get("epsilon", SpatialBiasConfig.epsilon)),
         zeta=float(d.get("zeta", SpatialBiasConfig.zeta)),
+    )
+
+
+def _parse_salience(d: dict) -> SalienceConfig:
+    """Parse `[salience]` with env override precedence: env > toml > default.
+
+    ``DAECORE_SALIENCE_ENABLED`` / ``DAECORE_ADVISORY_TOKEN_BUDGET`` have
+    non-None registry defaults, so the ``env or toml or default`` idiom used for
+    the embedder model does not apply — an unset var would read back as the
+    default and silently clobber a TOML value. Presence is checked against
+    ``os.environ`` first; only a non-empty env value overrides TOML.
+    """
+    default = SalienceConfig()
+
+    def _bool_field(key: str, fallback: bool) -> bool:
+        if key not in d:
+            return fallback
+        val = d[key]
+        # A quoted-string TOML value (e.g. `fire_unverified = "false"`) coerces
+        # truthy under bool(...) and would silently loosen the fail-closed
+        # pedigree floor — reject any non-boolean rather than guess.
+        if not isinstance(val, bool):
+            raise ConfigError(f"salience.{key} must be a boolean (got {val!r})")
+        return val
+
+    enabled = _bool_field("enabled", default.enabled)
+    fire_unverified = _bool_field("fire_unverified", default.fire_unverified)
+    budget = int(d.get("advisory_token_budget", default.advisory_token_budget))
+    if os.environ.get('DAECORE_SALIENCE_ENABLED', '').strip():
+        enabled = bool(envconf.get('DAECORE_SALIENCE_ENABLED'))  # typed by envconf
+    if os.environ.get('DAECORE_ADVISORY_TOKEN_BUDGET', '').strip():
+        budget = int(envconf.get('DAECORE_ADVISORY_TOKEN_BUDGET'))
+    if budget < 0:
+        raise ConfigError(f"salience.advisory_token_budget must be >= 0 (got {budget})")
+    threshold = float(d.get("relevance_threshold", default.relevance_threshold))
+    if not (0.0 <= threshold <= 1.0):
+        raise ConfigError(
+            f"salience.relevance_threshold must be in [0,1] (got {threshold})"
+        )
+    return SalienceConfig(
+        enabled=enabled,
+        fire_unverified=fire_unverified,
+        relevance_threshold=threshold,
+        advisory_token_budget=budget,
     )
 
 
@@ -496,6 +541,7 @@ def _build_config(
     spatial_bias = _parse_spatial_bias(
         (data.get("retrieval") or {}).get("spatial_bias") or {}
     )
+    salience = _parse_salience(data.get("salience") or {})
 
     raw_sources = data.get("sources") or []
     if not raw_sources:
@@ -665,5 +711,6 @@ def _build_config(
         security=security_cfg,
         scope=scope_cfg,
         spatial_bias=spatial_bias,
+        salience=salience,
         memory_root=memory_root,
     )

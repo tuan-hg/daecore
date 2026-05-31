@@ -284,6 +284,8 @@ def _plan_claude(
          'hooks/stop/stop-daecore-write-nudge.js'),
         ('hooks/pre/pre-daecore-subagent-reminder.js',
          'hooks/pre/pre-daecore-subagent-reminder.js'),
+        ('hooks/precompact/precompact-salience-budget-reset.js',
+         'hooks/precompact/precompact-salience-budget-reset.js'),
         ('hooks/lib/daecore-client.js',
          'hooks/lib/daecore-client.js'),
         ('hooks/lib/daecore-write-outbox.js',

@@ -395,8 +395,8 @@ def _parse_audit_timestamp(value: Any) -> datetime:
     """Parse an ISO-8601 UTC timestamp from an audit-log row.
 
     The audit log stores timestamps as RFC 3339 strings with a ``Z``
-    suffix; :func:`datetime.fromisoformat` accepts ``+00:00`` so we
-    swap. Falls back to :func:`utc_now` on parse failure so a corrupt
+    suffix; :func:`datetime.fromisoformat` accepts ``+00:00``, so the value is
+    swapped. Falls back to :func:`utc_now` on parse failure so a corrupt
     audit row does not crash the entire rebuild path.
     """
     if isinstance(value, datetime):

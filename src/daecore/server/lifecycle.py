@@ -286,12 +286,109 @@ def _embed(text: str):
 
 
 # ---------------------------------------------------------------------------
+# Salience firing engine - daemon-side singleton + warmth gate
+# ---------------------------------------------------------------------------
+
+
+def _recall_path_is_warm() -> bool:
+    """True when the recall hot path can serve without a cold model/index load.
+
+    Salience fires on every host event; an un-warmed daemon's first recall can
+    block for many seconds. Latency characterization measured warm
+    recall p99 < 250ms but a cold-start tail to minutes (cold ONNX load on
+    Windows + DirectML). The ``/salience/evaluate`` route reads this to skip
+    with ``daemon_cold`` rather than block a prompt. Both singletons are read
+    under the lock and neither is built here (a None check, never a load), so
+    the predicate itself can never trigger the cold path it guards against.
+
+    Residual: a searcher published before its internal dense embedder finished
+    loading could still cost one slowish (sub-second-to-low-seconds) recall —
+    bounded, and far from the multi-minute cold-disk model load this gates.
+    """
+    with _state._singleton_lock:
+        return _state._model is not None and _state._searcher is not None
+
+
+def _get_salience_engine():
+    """Lazily build the daemon's singleton ``SalienceEngine``.
+
+    Wires the live in-process retrieval (corpus + generated memory) through one
+    shared ``MemoryStore``, the project scope for fail-closed isolation, the
+    gate config mapped from ``[salience]``, the OCI coefficients, and the
+    daemon-only lifetime-stats channel. ``on_fire`` is left None here; the
+    reconciler loop injects the bus-publish hook so the firing modules stay
+    bus-free. Procedural rules are cached in the engine and reloaded on demand
+    (``refresh_rules``), so the per-event matcher never re-queries the store.
+    """
+    with _state._singleton_lock:
+        if _state._salience_engine is None:
+            from daecore.memory import MemoryStore
+            from daecore.memory.coordinates import MemoryKind
+            from daecore.salience.engine import SalienceEngine
+            from daecore.salience.gate import GateConfig
+            from daecore.salience.infer import DaemonRetrievalBackend
+            from daecore.salience.stats import RuleFireStats
+
+            config = _get_config()
+            scope = _detect_scope(config.repo_root)
+            sal = config.salience
+            store = MemoryStore(config)
+            backend = DaemonRetrievalBackend(config, scope=scope, store=store)
+            procedural = MemoryKind.PROCEDURAL.value
+
+            def _rules_provider():
+                return [r for r in store.list_records() if r.memory_kind == procedural]
+
+            _state._salience_engine = SalienceEngine(
+                backend,
+                scope=scope,
+                gate_config=GateConfig(
+                    relevance_threshold=sal.relevance_threshold,
+                    advisory_token_budget=sal.advisory_token_budget,
+                    fire_unverified=sal.fire_unverified,
+                ),
+                coeffs=config.spatial_bias,
+                rule_stats=RuleFireStats(store.backend),
+                rules_provider=_rules_provider,
+            )
+        return _state._salience_engine
+
+
+def _start_salience_warm() -> None:
+    """Best-effort background warmup of the recall path on a cold skip.
+
+    Salience replaces the host reflex and fires every prompt; without a
+    proactive warm an eager-load-off daemon would skip ``daemon_cold`` until
+    some unrelated recall warmed the singletons. Spawns at most one daemon
+    thread per process; errors are swallowed (warmth is best-effort, never
+    fatal to a host event)."""
+    with _state._singleton_lock:
+        if _state._salience_warm_start_started:
+            return
+        _state._salience_warm_start_started = True
+
+    def _warm():
+        try:
+            _get_searcher()
+            _get_model()
+        except Exception as exc:  # noqa: BLE001 — warmth is best-effort
+            # Reset the single-start guard so a later cold skip can retry — a
+            # transient warm failure must not strand salience in legacy-only
+            # mode for the rest of the process lifetime.
+            with _state._singleton_lock:
+                _state._salience_warm_start_started = False
+            print(f"daecore: salience warmup skipped ({exc})", file=sys.stderr)
+
+    threading.Thread(target=_warm, name='daecore-salience-warm', daemon=True).start()
+
+
+# ---------------------------------------------------------------------------
 # Warmup and background rebuild
 # ---------------------------------------------------------------------------
 
 
 def _maybe_migrate_per_repo_memory(config) -> None:
-    """Trigger the one-shot per-repo to user-home memory migration.
+    """Trigger the idempotent per-repo to user-home memory migration.
 
     Runs once per process start during warmup. Idempotent — the migration
     helper renames the source directory after a successful merge, so a
@@ -371,7 +468,7 @@ def _warmup() -> None:
         there is no prior snapshot to serve queries from.
       - Existing-index path: open the searcher against the existing (possibly
         stale) index immediately, warm embedder + reranker ONNX in parallel
-        (independent loads). If stale, kick off a background rebuild that
+        (independent loads). If stale, start a background rebuild that
         writes to a temp file and atomic-swaps when complete; tool calls during
         the rebuild are served from the existing snapshot, not blocked.
 

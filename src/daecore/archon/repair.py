@@ -224,7 +224,7 @@ class RepairOrchestrator:
         # triggers backoff reset.
         state.success_count = 0
         # archon-blocked classification — true when first_crash_at is
-        # older than threshold AND we haven't yet succeeded.
+        # older than threshold AND no success has occurred yet.
         elapsed_since_first = (now - state.first_crash_at).total_seconds()
         if elapsed_since_first >= self.archon_blocked_threshold_seconds:
             state.archon_blocked = True

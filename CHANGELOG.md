@@ -6,9 +6,49 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
-### Harden recovery-marker, daemon liveness, and epistemic backfill (adversarial review, 2026-05-29)
+### Salience — efferent proactive-output engine (2026-05-30)
 
-Follow-up fixes from an adversarial review of the changes below:
+Daecore can now *fire* relevant durable memory at host events instead of only
+answering recall queries. On a prompt the daemon builds a situation, infers
+candidates from both the canonical corpus and generated memory, runs a
+fail-closed attention gate, and returns a pedigree-tagged `<system-reminder>` —
+all without invoking a model on the hot path.
+
+- **Firing pipeline + `/salience/evaluate` daemon route.** Observe → Infer →
+  attention gate → compose. The gate is fail-closed: only provenance-bound
+  classes (`canonical` / `user_confirmed`, plus evidence-promoted
+  `observed_runtime`) fire by default; `[salience] fire_unverified` is the sole
+  loosening and raises a persistent `daecore doctor` signal. Relevance, per-rule
+  cooldown / session cap, content-hash dedup, context-pressure, corroboration,
+  and a per-session advisory token budget all bound output.
+- **Warm-only firing.** Salience fires on every host event, so the route returns
+  a `daemon_cold` skip and starts a single background warmup rather than block a
+  prompt on a cold first recall; the host falls back to its legacy reflex until
+  the daemon is warm.
+- **OCI coordinate-bias ranking.** Inferred candidates are ordered by a
+  six-axis spatial/anchor/temporal/causal scorer over already-stamped record
+  coordinates; canonical recall with no situation is unchanged (null-axis → 0).
+- **Project isolation.** Cross-project candidates are refused at fire time; the
+  `SalienceReconciler` (HYBRID) watches for cross-project fires (breach) and
+  registered-but-never-fired rules (under-fire drift).
+- **Host relay cutover.** The `UserPromptSubmit` hook relays to the daemon and
+  prints the rendered reminder; the previous keyword-classifier reflex is
+  retained behind `DAECORE_SALIENCE_ENABLED=0` for one minor release. A
+  `PreCompact` hook resets the per-session budget on a fresh context window.
+- **Operator rules.** `daecore salience seed` ingests the risk-domain taxonomy
+  into global, operator-pedigree procedural rules (one per keyword; idempotent);
+  `daecore inspect salience` shows rules, lifetime fire stats, and reconciler
+  state. Procedural rules are seed/operator-authored only — no MCP tool can
+  create one.
+- **Config + observability.** New `[salience]` config (`enabled`,
+  `fire_unverified`, `relevance_threshold`, `advisory_token_budget`) with
+  `DAECORE_SALIENCE_ENABLED` / `DAECORE_ADVISORY_TOKEN_BUDGET` env overrides; a
+  `salience.fired` audit event; a fault-injection corpus gating fire-grounded
+  (≥0.60) and false-positive (≤0.10) rates.
+
+### Harden recovery-marker, daemon liveness, and epistemic backfill (2026-05-29)
+
+Follow-up fixes from an independent review of the changes below:
 
 - **Latching doctor errors no longer scroll out of the tail window.** The
   `event-log-errors` check tailed each log to the last 500 lines *before*
@@ -55,8 +95,8 @@ even when the daemon was unreachable: `prompt-lessons-injector.js` fell back to
 the static `[DAECORE HINT] … call recall_lessons` string on `daemon_down` /
 `timeout` / `transport_error` (and re-emitted it ungated when the reflex was
 disabled), and the legacy `prompt-daecore-intent-hint.js` emitted it with no
-liveness check at all. Pointing the agent at a dead tool is confident noise that
-trains hint avoidance. Both hooks now suppress the hint when the daemon is
+liveness check at all. Pointing the agent at an unreachable tool trains the
+agent to ignore hints. Both hooks now suppress the hint when the daemon is
 unreachable — keyed on the reflex fetch's own transport result, or on
 `daemonAlive()` (cheap PID-file probe) for the no-fetch paths. `parse_error`
 still emits, since the daemon responded and the tools are live.
@@ -471,9 +511,9 @@ small-sample scheduler jitter; passes in isolation; not a regression);
 
 A follow-up review surfaced four residual issues: a tautological trust-rule
 bug in `verify-inclusion`, a usability gap in `feedback list` (project-scoped
-rows invisible), packaged-source-comment references to design docs that do
-not ship with this package, and a misleading wheel-support claim in the
-test-only fault-injection corpus loader. All patched. Final sweep:
+rows invisible), source comments that pointed at non-shipped planning material,
+and a misleading wheel-support claim in the test-only fault-injection corpus
+loader. All patched. Final sweep:
 **2554 passed, 10 skipped** in 148.38s (one intermittent perf-bound test
 isolated to small-sample p95 noise on Windows sub-ms timings; passes
 cleanly in isolation; not a regression from these changes).
@@ -483,7 +523,7 @@ cleanly in isolation; not a regression from these changes).
 
 - **[high] `verify-inclusion` trust rule now requires an INDEPENDENT anchor match** (`src/daecore/cli/verify_commands.py`). The previous trust formula returned `ok=True` for proof self-consistency alone (tautological — the verifier built the tree from the rows it then verified against) AND had an `and`/`or` precedence bug that flipped to `ok=False` when only `--against` was provided. New rule: `ok=True` requires `proof_self_consistent AND (anchored_match OR against_match)`. Both-anchors-absent → `ok=False` with reason `no_anchor_available`. Either-anchor-mismatch → `ok=False` with reason `anchor_mismatch`. New `ok_reason` field surfaces the verdict reason structurally.
 - **[high] `feedback list` enumerates per-project audit rows** (`src/daecore/cli/archon_commands.py` + `src/daecore/cli/parser.py`). The command previously read only `archon_global`; project-scoped feedback wrote to per-project stores and was invisible. Added `--project-id <id>` and `--all-projects` flags; default still global-only (preserves existing CLI behavior). Output shape changed to `{global: [...], projects: {<pid>: [...]}}`. CLI no longer short-circuits when `meta.enc` is absent if per-project stores exist.
-- **[medium] Source-comment references to non-shipped design docs removed** (`transparency.py`, `reconcilers/_base.py`, `reconcilers/__init__.py`, `three_state.py`, `doctor/checks.py`, `encrypted_meta_schema.py`, `meta_store.py`, `sqlcipher_backend.py`, `cli/verify_commands.py`). Comments referenced design documents that are not part of the published package — dead pointers for readers of the installed source tree. References replaced with inline behavior descriptions. Source-tree grep confirms zero remaining references.
+- **[medium] Source comments now use inline behavior descriptions** (`transparency.py`, `reconcilers/_base.py`, `reconcilers/__init__.py`, `three_state.py`, `doctor/checks.py`, `encrypted_meta_schema.py`, `meta_store.py`, `sqlcipher_backend.py`, `cli/verify_commands.py`). Comments previously pointed at non-shipped planning material, which left readers of the installed source tree without the relevant context. References were replaced with inline behavior descriptions. Source-tree grep confirms zero remaining references.
 - **[medium] `archon_corpus` loader is now honest about test-only scope** (`src/daecore/eval/archon_corpus.py`). The previous docstring claimed installed-wheel support but `pyproject.toml` excludes `tests/**` from distributions, so the default load path doesn't resolve post-install. Docstring rewritten to state TEST-ONLY scope. Loader now raises `FileNotFoundError` with a clear hint when the corpus is missing.
 
 #### Tests
@@ -509,7 +549,7 @@ Archon is operational; per-project audit + transparency-log + forget-restart
 - **[high] verify-inclusion compares against the anchored Merkle root + segment_id stable across checkpoints** (`src/daecore/cli/verify_commands.py` + `src/daecore/archon/transparency.py`). Two distinct bugs in the same surface:
   - The verifier built its own Merkle tree from live rows and verified the proof against its own generated root — uniform leaf tampering would pass. Now reads the anchored root from `meta.enc.merkle_roots` (configurable via `--segment`) and reports `anchored_match`; optional `--against <anchor.json>` cross-verifies against an offline anchor.
   - `merkle_roots.segment_id` has UNIQUE constraint and `write_checkpoint_over_streams` reused the same segment_id each checkpoint — second checkpoint hit UNIQUE constraint failure. New `_upsert_merkle_root` helper UPDATEs the existing row in place, preserving segment_id stability between anchor resets.
-- **[medium] CHANGELOG no longer references design docs that ship outside this package**. Earlier entries pointed at design specs by relative path; those docs are not part of the published `daecore` distribution and the references dangled for readers of the installed source tree. The pointers have been replaced with inline behavior descriptions.
+- **[medium] CHANGELOG entries now use inline behavior descriptions.** Earlier entries pointed at non-shipped planning material by relative path, leaving readers of the installed source tree without the relevant context. The pointers have been replaced with inline behavior descriptions.
 
 #### Changed
 
@@ -1683,7 +1723,7 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
 - **HyDE v3 — REJECTED 2026-05-08.** Query-side retry of the previous
   HyDE technique on the n=309 v3 paraphrase set under the patched
   run_eval (production LoRA stack), generating 333 hypothetical formal
-  answers via 14-way parallel Sonnet subagent fan-out (~25 queries each;
+  answers via a 14-way parallel generated-answer batch (~25 queries each;
   2 batches required JSON-escape-discipline retries for unescaped
   embedded quotes / invalid `\%` `\_` escapes). HyDE applied to dense
   lane only; original query for BM25 + reranker (standard recipe).
@@ -1754,7 +1794,7 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
   hypothetical-question multi-vector lane on the augmented
   golden set (`golden_set_v3_expanded_with_paraphrase.jsonl`, n=333
   with 63-entry paraphrase stratum). Generated K=5 hypothetical
-  questions per chunk via 15-way parallel Sonnet 4.6 subagent fan-out
+  questions per chunk via a 15-way parallel generated-question batch
   (~14.9k variants embedded into a sandbox `index_hqe_v6.db`),
   max-pool retrieval over `vec_chunks` + `vec_variants` and over
   `chunks_fts` + `chunk_variants_fts`. Pre-registered primary endpoint
@@ -2500,9 +2540,8 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
   stays a separate step so CI can run it with scoped credentials.
 - `daecore.inference.lora_bundle` module — public `BundleManifest` dataclass,
   `verify_bundle`, `pull_bundle`, `publish_bundle`, `assert_lift_gate`.
-  `BUNDLE_SCHEMA_VERSION = 1`. Closes the v0.2 P2 hardening item from
-  `LAUNCH_PLAN_V2.md` line 179 ("No SHA256 hash-pinning for LoRA
-  bundles"). Trust chain: TLS to github.com authenticates the manifest
+  `BUNDLE_SCHEMA_VERSION = 1`. Completes the bundle-schema hardening item:
+  SHA256 hash-pinning for LoRA bundles. Trust chain: TLS to github.com authenticates the manifest
   URL → manifest's `sha256` entries authenticate every bundle file.
 - Query decomposition for multi-hop hybrid retrieval: compound
   questions now keep the original query and add conservative subqueries

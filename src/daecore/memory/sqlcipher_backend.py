@@ -237,7 +237,7 @@ class SqlcipherBackend:
             ).fetchall()
         else:
             # Walk newest-first; accumulate payload byte sizes; stop once
-            # the byte budget is exhausted.  We include the row that first
+            # the byte budget is exhausted.  Include the row that first
             # crosses the threshold so the behaviour mirrors JSONL's seek
             # which may include a partially-scanned first line.
             rows = conn.execute(

@@ -95,6 +95,7 @@ from daecore.cli.retrieval import (
     cmd_stats,
     cmd_warm,
 )
+from daecore.cli.salience_commands import cmd_salience
 from daecore.cli.setup_commands import (
     _AI_CANDIDATE_DIRS,
     _AI_CANDIDATE_FILES,

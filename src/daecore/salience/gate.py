@@ -1,8 +1,8 @@
-"""Stage 3 — Attention gate: the fail-closed firing barrier.
+"""Attention gate: the fail-closed firing barrier.
 
 Relevance alone never earns a fire. A candidate clears, in order: the pedigree
 floor (fail-closed — provenance-bound trust, not content judgment, because the
-pre-attentive slot is the highest-authority surface and the prime indirect-
+pre-attentive surface is the highest-authority output and the prime indirect-
 injection target), a relevance bar (inferred candidates only), novelty (explicit
 rules use a per-rule cooldown + per-session fire cap; inferred candidates use
 content-hash dedup), a context-pressure skip, a corroboration check that
@@ -50,7 +50,7 @@ _PROMOTABLE_CLASS = EpistemicClass.OBSERVED_RUNTIME.value
 
 @dataclass(frozen=True)
 class GateConfig:
-    """Attention-gate thresholds. P4's ``SalienceConfig`` maps onto this.
+    """Attention-gate thresholds. ``SalienceConfig`` maps onto this.
 
     ``relevance_threshold`` is APT-tunable; per-surface calibration (corpus
     cosine vs generated composite score may differ in scale) is deferred to the

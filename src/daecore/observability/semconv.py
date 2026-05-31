@@ -303,6 +303,16 @@ _ARCHON_EVENTS = {
         'record_ids': LIST,
         'retention_days': INT,
     }),
+    # Salience efferent fire. One record per evaluation that
+    # surfaced a reminder; carries what fired so the audit log shows the
+    # proactive output. causality_parent_event_id (the host event) is an
+    # optional base field. Lists may be empty (inferred-only or explicit-only).
+    'salience.fired': _schema({
+        'host_event_context_hash': STR,
+        'fired_rule_ids': LIST,
+        'fired_record_ids': LIST,
+        'token_cost': INT,
+    }),
 }
 
 LOG_SCHEMAS: dict[str, LogSchema] = {

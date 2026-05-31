@@ -836,7 +836,7 @@ def _ecs_schema_version_probe(home_root: Path) -> DoctorFinding | None:
             f'cannot resolve master key for ECS schema probe: {exc}',
         )
     # Conservative: same rule as page-checksum-mismatch — weaker tier or
-    # missing key means we cannot derive the right per-project key, so
+    # missing key means the right per-project key cannot be derived, so
     # the probe is skipped rather than spuriously WARN'd.
     if (
         verdict.key is None
@@ -2107,8 +2107,8 @@ def _check_project_key_decrypt_fail(config=None) -> DoctorFinding:
             continue
         # Header-shape probe: a valid Fernet envelope always starts with
         # version byte 0x80 (per cryptography.fernet token format). The
-        # actual master key is not available in the doctor context, so we
-        # cannot attempt a real decrypt — a well-formed-header probe is
+        # actual master key is not available in the doctor context, so a
+        # real decrypt is unavailable; a well-formed-header probe is
         # the operator-safe heuristic for "obviously-corrupt random bytes
         # were dropped here". A future doctor pass that has the master
         # key in RSS can upgrade this to a real decrypt attempt.
@@ -2141,8 +2141,8 @@ def _check_page_checksum_mismatch() -> DoctorFinding:
     ``PRAGMA cipher_integrity_check``. Any non-"ok" result is the breach
     signal F-encstore-sqlcipher-page-checksum-mismatch.
 
-    The check requires the keystore to deliver a master key — without it
-    we cannot open the store. In that branch the check returns SKIP so
+    The check requires the keystore to deliver a master key; without it
+    the store cannot be opened. In that branch the check returns SKIP so
     the keystore-unreachable check is the operator's primary alert.
     """
     projects_dir = home() / 'projects'
@@ -2640,6 +2640,24 @@ _VALID_ARG_KINDS: frozenset[str] = frozenset({
 })
 
 
+def _check_salience_fire_unverified(config) -> DoctorFinding:
+    """Persistent signal when the Salience pedigree floor is loosened.
+
+    ``[salience] fire_unverified=true`` is the sole, operator opt-in loosening of
+    the fail-closed pre-attentive floor (the indirect-injection barrier). It is
+    fail-open by design, so surface it persistently until the floor is restored.
+    """
+    salience = getattr(config, 'salience', None)
+    if getattr(salience, 'fire_unverified', False):
+        return DoctorFinding(
+            'salience-fire-unverified', 'WARN',
+            'salience.fire_unverified=true — pre-attentive pedigree floor loosened; '
+            'un-curated memory can fire (operator opt-in, fail-open). Set '
+            '[salience] fire_unverified=false to restore the fail-closed floor.',
+        )
+    return DoctorFinding('salience-fire-unverified', 'OK', 'pedigree floor fail-closed')
+
+
 # Ordered registry. Each entry pairs (name, callable, arg_kind). The
 # arg_kind tells :func:`run_all_checks` how to invoke the callable; the
 # order is preserved in the rendered report so output stays stable across
@@ -2687,6 +2705,7 @@ CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
     ('tpm-unavailable-after-opt-in', _check_tpm_unavailable_after_opt_in, ARG_NONE),
     ('machine-derived-tier-refused', _check_machine_derived_tier_refused, ARG_NONE),
     ('migration-verify-fail', _check_migration_verify_fail, ARG_NONE),
+    ('salience-fire-unverified', _check_salience_fire_unverified, ARG_CONFIG),
     ('read-audit-rate', _check_read_audit_rate, ARG_NONE),
 )
 

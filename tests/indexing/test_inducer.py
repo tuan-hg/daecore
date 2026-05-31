@@ -1,4 +1,4 @@
-"""Tests for P4a — manual sidecar loader + application pipeline.
+"""Tests for the manual sidecar loader and application pipeline.
 
 Universal parser inducer coverage.
 
@@ -499,7 +499,7 @@ class SidecarCacheTests(_CacheClearingTestCase):
 
 
 class AutoIntegrationTests(_CacheClearingTestCase):
-    """parse_auto wired through inducer — exercises the full P4a dispatch."""
+    """parse_auto wired through the inducer exercises the full dispatch."""
 
     # _build_section_chunks drops bodies <30 chars; the markdown fixtures
     # below stay above that floor so the parity dispatch yields real chunks.

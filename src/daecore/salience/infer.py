@@ -108,11 +108,21 @@ class DaemonRetrievalBackend:
     server package (keeping the firing modules import-light and testable).
     """
 
-    def __init__(self, config, *, scope: str | None = None, dense_threshold: float = 0.20):
+    def __init__(
+        self,
+        config,
+        *,
+        scope: str | None = None,
+        dense_threshold: float = 0.20,
+        store=None,
+    ):
         self._config = config
         self._scope = scope
         self._dense_threshold = dense_threshold
-        self._store = None
+        # An injected store lets the daemon share ONE MemoryStore across the
+        # retrieval backend, the rule-stats channel, and the rules provider
+        # instead of opening a second connection to the same encrypted DB.
+        self._store = store
 
     def _get_store(self):
         if self._store is None:

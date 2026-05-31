@@ -2,39 +2,39 @@
 // daecore-setup-template: v{{daecore_version}} sha:{{template_hash}} content_hash:{{installed_hash}}
 // _daecore_owned: claude.hooks.user-prompt-intent-hint@1
 'use strict';
+/**
+ * UserPromptSubmit reflex — Salience relay.
+ *
+ * At each prompt this builds a situation and asks the daemon's
+ * `/salience/evaluate` to fire relevant durable memory; the daemon runs the
+ * whole Observe → Infer → fail-closed gate → compose pipeline and returns a
+ * pre-rendered `<system-reminder>`, which the hook prints to stdout for the
+ * harness to inject. The hook does no client-side intent classification or
+ * rendering — the gate owns relevance, dedup, budget, and pedigree.
+ *
+ * Salience-only: the former keyword-classifier reflex (classifyIntent /
+ * detectRiskDomains / fetchDaecoreContext) was removed — the risk-domain
+ * taxonomy now lives in operator-seeded procedural rules (`daecore salience
+ * seed`), so there are no firing rules until the operator seeds them.
+ *
+ * On a down/cold daemon the relay emits nothing (the daemon auto-spawns and
+ * warms; `daemon_cold` / transport failures yield an empty reflex this turn).
+ * The outbox flush (failed `remember()` retries) is independent of the reflex
+ * and runs every turn.
+ */
 
+const crypto = require('crypto');
 const fs = require('fs');
-const path = require('path');
 const os = require('os');
+const path = require('path');
 
-const {
-  fetchDaecoreContext,
-  callTool,
-  chunkStableId,
-  sourceProfileForIntent,
-} = require('../lib/daecore-client');
-const { loadCache, excludeSet, recordChunks } = require('../lib/daecore-dedup');
-const telemetry = require('../lib/daecore-telemetry');
+const { evaluateSalience, callTool } = require('../lib/daecore-client');
+const { excludeSet, loadCache, recordChunks } = require('../lib/daecore-dedup');
 const writeOutbox = require('../lib/daecore-write-outbox');
 const { daemonAlive, spawnDaemon } = require('../session/session-start-daecore-daemon');
 
-const DEFAULT_RISK_DOMAINS = {
-  money_movement: ['webhook', 'ledger', 'payout', 'refund', 'settlement', 'payment', 'invoice'],
-  auth_session: ['auth', 'session', 'jwt', 'cookie', 'csrf', 'guard', 'mfa', 'oauth'],
-  data_schema: ['migration', 'schema', 'rls', 'trigger', 'partition', 'index', 'constraint'],
-  external_apis: ['stripe', 'plaid', 'oauth', 'twilio', 'sendgrid', 'aws', 'gcp', 'github'],
-  state_machine: ['transaction', 'state machine', 'idempoten', 'circuit breaker', 'retry', 'queue'],
-  privacy_security: ['pii', 'secret', 'token', 'credential', 'encrypt', 'sanitize', 'redact'],
-};
-const DEFAULT_INJECTOR = { fire_on_planning: true, fire_on_actionable: true };
 const TRUTHY = new Set(['1', 'true', 'yes', 'on']);
 const FALSY = new Set(['0', 'false', 'no', 'off']);
-
-const CONVERSATIONAL_LEADERS = /^\s*(?:what|how|why|when|where|who|which|is|are|can|could|do|does|did|should|would|will|may|might|tell\s+me|explain|describe|summari[sz]e|compare|show\s+me)\b/i;
-const PLANNING_PHRASES = /\b(?:(?:let'?s|let\s+us)\s+(?:plan|discuss|think|brainstorm|consider|talk|explore)|(?:i'?m\s+thinking|thinking\s+about|considering|planning|brainstorming|exploring)|(?:should\s+(?:we|i)|what\s+(?:if|about)|any\s+(?:thoughts|ideas)|how\s+would\s+you|opinion\s+on|advice\s+on)|(?:walk\s+me\s+through|help\s+me\s+understand))\b/i;
-const ACTIONABLE_VERBS = /\b(?:implement|build|create|write|add|develop|set\s*up|configure|install|deploy|wire\s+up|fix|repair|resolve|patch|debug|hotfix|update|modify|change|refactor|rename|delete|remove|move|migrate|extract|split|restructure|run|execute|invoke|test|verify|check|validate|audit)\b/i;
-const ERROR_LANGUAGE = /\b(?:error|failing|failed|broken|crash|crashed|bug|issue|not\s+working|doesn'?t\s+work|panic|exception|throwing|hangs|hanging|timeout|deadlock|race\s+condition|regression|incorrect|wrong)\b/i;
-const FILE_PATH_HINT = /(?:\.(?:ts|tsx|js|jsx|py|sql|md|json|yml|yaml|sh|go|rs|java|rb)\b|(?:^|[\/\\])(?:src|app|lib|api|web|backend|frontend|migrations|scripts)\/)/i;
 
 function envEnabled(name, defaultValue = true) {
   const raw = process.env[name];
@@ -45,8 +45,8 @@ function envEnabled(name, defaultValue = true) {
   return defaultValue;
 }
 
-function isReflexEnabled() {
-  return envEnabled('DAECORE_REFLEX', true);
+function salienceEnabled() {
+  return envEnabled('DAECORE_SALIENCE_ENABLED', true);
 }
 
 function isOutboxEnabled() {
@@ -67,188 +67,24 @@ function disabled() {
   }
 }
 
-function resolveRiskDomainsPath() {
-  if (process.env.DAECORE_RISK_DOMAINS_FILE) return process.env.DAECORE_RISK_DOMAINS_FILE;
-  const projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
-  return path.join(projectDir, '.claude', 'hooks', 'lib', 'daecore-risk-domains.json');
-}
-
-function loadConfig() {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(resolveRiskDomainsPath(), 'utf8'));
-    const domains = parsed.domains && typeof parsed.domains === 'object'
-      ? parsed.domains
-      : DEFAULT_RISK_DOMAINS;
-    const injector = parsed.injector && typeof parsed.injector === 'object'
-      ? { ...DEFAULT_INJECTOR, ...parsed.injector }
-      : DEFAULT_INJECTOR;
-    return { domains, injector };
-  } catch {
-    return { domains: DEFAULT_RISK_DOMAINS, injector: DEFAULT_INJECTOR };
-  }
-}
-
-function classifyIntent(prompt) {
-  if (typeof prompt !== 'string' || prompt.length < 5) return 'unknown';
-  const trimmed = prompt.trim();
-  if (ERROR_LANGUAGE.test(trimmed)) return 'actionable';
-  if (ACTIONABLE_VERBS.test(trimmed)) return 'actionable';
-  if (FILE_PATH_HINT.test(trimmed)) return 'actionable';
-  if (PLANNING_PHRASES.test(trimmed)) return 'planning';
-  if (CONVERSATIONAL_LEADERS.test(trimmed)) return 'research';
-  return 'unknown';
-}
-
-function detectRiskDomains(prompt, domains = DEFAULT_RISK_DOMAINS) {
-  if (typeof prompt !== 'string') return [];
-  const lower = prompt.toLowerCase();
-  const matched = [];
-  for (const keywords of Object.values(domains)) {
-    if (!Array.isArray(keywords)) continue;
-    for (const kw of keywords) {
-      if (typeof kw !== 'string') continue;
-      const escaped = kw.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '[\\s-]');
-      const re = new RegExp('\\b' + escaped + '\\b', 'i');
-      if (re.test(lower)) {
-        matched.push(kw);
-        break;
-      }
-    }
-    if (matched.length >= 5) break;
-  }
-  return matched;
-}
-
-function hasBroadDomainCorroboration(riskDomains) {
-  if (!Array.isArray(riskDomains)) return false;
-  const uniqueDomains = new Set(
-    riskDomains
-      .filter((domain) => typeof domain === 'string' && domain.trim())
-      .map((domain) => domain.trim().toLowerCase()),
-  );
-  return uniqueDomains.size >= 2;
-}
-
-function legacyHint(intent, list) {
-  if (intent === 'actionable') {
-    return (
-      `[DAECORE HINT] Touches: ${list}. Before editing, call ` +
-      '`mcp__daecore__recall_lessons` for known TRAPs and ' +
-      '`mcp__daecore__recall_errors` for prior root-cause/fix pairs. ' +
-      'After the change, if a durable trap/pattern surfaced, ' +
-      'call `mcp__daecore__remember(content, types=[...])` so the next session inherits it.'
-    );
-  }
-  return (
-    `[DAECORE HINT] Touches: ${list}. Before answering, call ` +
-    '`mcp__daecore__prepare_agent_context("<your natural-language question>")` for the cross-source packet, ' +
-    'or pick by intent: `recall_decisions` (ADR rationale), `recall_rules` (active invariants), `recall_errors` (prior failures on this topic).'
-  );
-}
-
-function buildReflexFallback({ intent, list, reflexResult, daemonReachable = false }) {
-  // No fetch attempted (reflex disabled): only point at the tools when the
-  // daemon is actually reachable — never emit "call recall_*" at a dead tool
-  // (confident noise that trains the agent to avoid the hints).
-  if (!reflexResult) return daemonReachable ? legacyHint(intent, list) : null;
-  if (reflexResult.reason === 'empty' || reflexResult.reason === 'already_loaded') return null;
-
-  // The reflex's own fetch already probed the daemon. When it failed on
-  // transport, the daemon is unreachable this turn — a recall_* call would
-  // fail the same way, so suppress rather than emit a confident dead pointer.
-  const unreachableReasons = new Set(['daemon_down', 'timeout', 'transport_error']);
-  if (unreachableReasons.has(reflexResult.reason)) return null;
-
-  // parse_error: the daemon DID respond (tools are live); the reflex just
-  // couldn't parse the bundle. Pointing the agent at the tools is still useful.
-  if (reflexResult.reason === 'parse_error') return legacyHint(intent, list);
-
-  return null;
-}
-
-function transcriptBlocks(obj) {
-  const blocks = obj && obj.message && obj.message.content;
-  return Array.isArray(blocks) ? blocks : [];
-}
-
-function directDaecoreAlreadyLoaded(transcriptPath, riskDomains, {
-  now = Date.now(),
-  windowMs = 30 * 60 * 1000,
-} = {}) {
-  if (!transcriptPath || !Array.isArray(riskDomains) || riskDomains.length === 0) return false;
-  let raw;
-  try {
-    raw = fs.readFileSync(transcriptPath, 'utf8');
-  } catch {
-    return false;
-  }
-  const cutoff = now - windowMs;
-  const pending = new Map();
-  for (const line of raw.split('\n')) {
-    if (!line.trim()) continue;
-    let obj;
-    try {
-      obj = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    const t = Date.parse(obj.timestamp || '');
-    if (Number.isFinite(t) && t < cutoff) continue;
-    for (const block of transcriptBlocks(obj)) {
-      if (
-        block.type === 'tool_use' &&
-        /^mcp__daecore__(?:recall_|prepare_)/.test(block.name || '')
-      ) {
-        pending.set(block.id, block);
-      } else if (block.type === 'tool_result' && block.tool_use_id) {
-        const call = pending.get(block.tool_use_id);
-        if (!call || block.is_error) continue;
-        const content = typeof block.content === 'string'
-          ? block.content
-          : JSON.stringify(block.content || '');
-        if (/MCP error|Session terminated/i.test(content)) continue;
-        const inputText = JSON.stringify(call.input || {}).toLowerCase();
-        if (riskDomains.some((domain) => inputText.includes(String(domain).toLowerCase()))) {
-          return true;
-        }
-      }
-    }
-  }
-  return false;
-}
-
-function telemetryOutcome({ injected, reflexResult }) {
-  if (injected) return 'fired';
-  const reason = reflexResult && reflexResult.reason;
-  if (reason === 'empty') return 'empty_after_dedup';
-  if (reason === 'already_loaded') return 'suppressed_already_loaded';
-  if (typeof reason === 'string' && (
-    reason.startsWith('suppressed_') || reason === 'disabled_by_config'
-  )) {
-    return reason;
-  }
-  return 'fallback_hint';
-}
-
-function recordTelemetry({ input, prompt, intent, riskDomains, injected, reflexResult, respawned }) {
-  telemetry.append({
-    ts: Date.now(),
+function buildSituation(input) {
+  // UserPromptSubmit is a prompt-time event: no active file/tool and no
+  // context-window accounting, so the situation is prompt-anchored. The daemon
+  // defaults the rest; its gate treats an unanchored prompt as a research turn
+  // (inferred memory needs corroboration; explicit rules still fire).
+  return {
     session_id: input.session_id || null,
-    prompt_hash: telemetry.promptHash(prompt),
-    prompt_len: prompt.length,
-    intent,
-    risk_domains: riskDomains.slice(0, 5),
-    outcome: telemetryOutcome({ injected, reflexResult }),
-    reason: reflexResult ? (reflexResult.reason || null) : null,
-    chunk_ids: injected
-      ? reflexResult.chunks.map((c) => chunkStableId(c)).filter(Boolean)
-      : [],
-    bytes_injected: injected ? reflexResult.text.length : 0,
-    ms: reflexResult && typeof reflexResult.ms === 'number' ? reflexResult.ms : null,
-    reflex_disabled: !isReflexEnabled(),
-    outbox_disabled: !isOutboxEnabled(),
-    respawned,
-  });
+    cwd: input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd(),
+    prompt: input.user_prompt || input.prompt || '',
+    recent_recall_ids: [],
+    recent_edit_paths: [],
+    context_window_tokens: 0,
+    estimated_used_tokens: 0,
+  };
+}
+
+function reminderHash(text) {
+  return crypto.createHash('sha256').update(String(text)).digest('hex').slice(0, 32);
 }
 
 async function flushOutboxIfNeeded(transcriptPath, sessionId) {
@@ -260,140 +96,41 @@ async function flushOutboxIfNeeded(transcriptPath, sessionId) {
   }
 }
 
+async function runSalience(input) {
+  let res;
+  try {
+    res = await evaluateSalience(buildSituation(input));
+  } catch {
+    return '';
+  }
+  if (!res.ok) {
+    // Transport failure: respawn so the daemon is back for the next prompt; this
+    // turn yields no reflex (the legacy classifier no longer backs salience up).
+    if (res.reason === 'daemon_down' && !daemonAlive()) {
+      try { spawnDaemon(); } catch { /* best-effort */ }
+    }
+    return '';
+  }
+  const reminder = (res.result && res.result.system_reminder) || '';
+  if (!reminder) return '';
+  // Host-side double-fire dedup (rollback-window safety): a daemon restart loses
+  // its in-memory per-session dedup, so guard against re-injecting the identical
+  // reminder within the dedup TTL window.
+  const h = reminderHash(reminder);
+  if (excludeSet(loadCache(input.session_id)).has(h)) return '';
+  recordChunks(input.session_id, [h]);
+  return reminder;
+}
+
 async function run(input) {
-  if (disabled()) return '';
+  if (disabled() || !salienceEnabled()) return '';
   const prompt = input.user_prompt || input.prompt || '';
+  const transcriptPath = input.transcript_path || input.transcriptPath || null;
+  // Outbox flush is independent of the reflex — runs even when salience is quiet.
+  await flushOutboxIfNeeded(transcriptPath, input.session_id || null);
   if (!prompt || prompt.length < 10) return '';
   if (/^\s*\/(?:help|clear|compact|model|cost|status)/.test(prompt)) return '';
-
-  const transcriptPath = input.transcript_path || input.transcriptPath || null;
-  await flushOutboxIfNeeded(transcriptPath, input.session_id || null);
-
-  const intent = classifyIntent(prompt);
-  if (intent === 'unknown') {
-    recordTelemetry({
-      input,
-      prompt,
-      intent,
-      riskDomains: [],
-      injected: false,
-      reflexResult: { ok: false, reason: 'suppressed_unknown_intent' },
-      respawned: false,
-    });
-    return '';
-  }
-
-  const { domains, injector } = loadConfig();
-  const riskDomains = detectRiskDomains(prompt, domains);
-  if (riskDomains.length === 0) {
-    recordTelemetry({
-      input,
-      prompt,
-      intent,
-      riskDomains,
-      injected: false,
-      reflexResult: { ok: false, reason: 'suppressed_no_domain' },
-      respawned: false,
-    });
-    return '';
-  }
-  if (intent === 'actionable' && !injector.fire_on_actionable) {
-    recordTelemetry({
-      input,
-      prompt,
-      intent,
-      riskDomains,
-      injected: false,
-      reflexResult: { ok: false, reason: 'disabled_by_config' },
-      respawned: false,
-    });
-    return '';
-  }
-  if (intent === 'planning' && !injector.fire_on_planning) {
-    recordTelemetry({
-      input,
-      prompt,
-      intent,
-      riskDomains,
-      injected: false,
-      reflexResult: { ok: false, reason: 'disabled_by_config' },
-      respawned: false,
-    });
-    return '';
-  }
-  if (intent === 'research' && !hasBroadDomainCorroboration(riskDomains)) {
-    recordTelemetry({
-      input,
-      prompt,
-      intent,
-      riskDomains,
-      injected: false,
-      reflexResult: { ok: false, reason: 'suppressed_uncorroborated_research' },
-      respawned: false,
-    });
-    return '';
-  }
-  if (intent === 'research' && !injector.fire_on_planning) {
-    recordTelemetry({
-      input,
-      prompt,
-      intent,
-      riskDomains,
-      injected: false,
-      reflexResult: { ok: false, reason: 'disabled_by_config' },
-      respawned: false,
-    });
-    return '';
-  }
-
-  const list = riskDomains.slice(0, 5).join(', ');
-  const alreadyLoaded = directDaecoreAlreadyLoaded(transcriptPath, riskDomains);
-  let injected = false;
-  let reflexResult = null;
-  let respawned = false;
-
-  if (alreadyLoaded) {
-    reflexResult = { ok: false, reason: 'already_loaded' };
-  } else if (isReflexEnabled()) {
-    try {
-      const cache = loadCache(input.session_id);
-      reflexResult = await fetchDaecoreContext({
-        query: prompt,
-        recencyDays: 3,
-        excludeIds: excludeSet(cache),
-        maxCorpus: 8,
-        maxMemory: 4,
-        sourceProfile: sourceProfileForIntent(intent),
-      });
-      if (reflexResult.ok && reflexResult.text) {
-        injected = true;
-        recordChunks(
-          input.session_id,
-          reflexResult.chunks.map((c) => chunkStableId(c)).filter(Boolean),
-        );
-        recordTelemetry({ input, prompt, intent, riskDomains, injected, reflexResult, respawned });
-        return reflexResult.text;
-      }
-      if (reflexResult.reason === 'daemon_down' && !daemonAlive()) {
-        const spawn = spawnDaemon();
-        respawned = Boolean(spawn && spawn.spawned);
-      }
-    } catch (e) {
-      reflexResult = {
-        ok: false,
-        reason: 'transport_error',
-        detail: (e && e.message) || String(e),
-      };
-    }
-  }
-
-  recordTelemetry({ input, prompt, intent, riskDomains, injected, reflexResult, respawned });
-  return buildReflexFallback({
-    intent,
-    list,
-    reflexResult,
-    daemonReachable: daemonAlive(),
-  }) || '';
+  return await runSalience(input);
 }
 
 async function main() {
@@ -410,23 +147,15 @@ async function main() {
 }
 
 module.exports = {
-  DEFAULT_RISK_DOMAINS,
-  buildReflexFallback,
-  classifyIntent,
-  detectRiskDomains,
-  directDaecoreAlreadyLoaded,
+  buildSituation,
   disabled,
   envEnabled,
   flushOutboxIfNeeded,
-  hasBroadDomainCorroboration,
   isOutboxEnabled,
-  isReflexEnabled,
-  legacyHint,
-  loadConfig,
-  recordTelemetry,
-  resolveRiskDomainsPath,
+  reminderHash,
   run,
-  telemetryOutcome,
+  runSalience,
+  salienceEnabled,
 };
 
 if (require.main === module) {

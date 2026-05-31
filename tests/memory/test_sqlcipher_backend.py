@@ -487,7 +487,7 @@ class SqlcipherBackendTests(unittest.TestCase):
                 'SELECT LENGTH(payload) AS pl FROM events ORDER BY rowid ASC LIMIT 1'
             ).fetchone()['pl']
 
-            # Budget = 2 full payloads + 1 byte so we include row 2 and stop.
+            # Budget = 2 full payloads + 1 byte, including row 2 before stop.
             max_bytes = single_len * 2 + 1
 
             result = backend._recent_events(max_bytes=max_bytes)

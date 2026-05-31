@@ -229,7 +229,7 @@ class FeedbackIntake:
             pass
         except Exception:
             # Audit-write failure must NOT silently succeed: caller
-            # asked for durability and we couldn't deliver. Re-raise
+            # asked for durability and the write failed. Re-raise
             # so the CLI verb returns a non-zero exit code and the
             # operator sees the failure. The previous swallow-and-log
             # path made project-scoped feedback look successful while

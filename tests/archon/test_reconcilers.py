@@ -49,15 +49,17 @@ class ReconcilerStateContractTests(unittest.TestCase):
 
 class StubReconcilerTests(unittest.TestCase):
     def test_stubs_register_and_emit_in_sync(self) -> None:
+        # SalienceReconciler now has native coverage in
+        # tests/archon/test_salience_reconciler.py. The three below remain
+        # stubs awaiting native implementations.
         from daecore.archon.reconcilers import (
             AnchorFreshnessReconciler,
             FeedbackConsumptionReconciler,
             PWIReconciler,
             ReconcilerState,
-            SalienceReconciler,
         )
         for cls in (PWIReconciler, AnchorFreshnessReconciler,
-                    FeedbackConsumptionReconciler, SalienceReconciler):
+                    FeedbackConsumptionReconciler):
             r = cls()
             ev = r.evaluate()
             self.assertEqual(ev.state, ReconcilerState.IN_SYNC)

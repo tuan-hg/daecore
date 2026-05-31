@@ -21,7 +21,7 @@ def _strip_parser_trace(chunks: list) -> list:
     (and drop `metadata` entirely if it becomes empty).
 
     Lets parity assertions in either dispatch-test class compare structural
-    chunks against the direct extractor (which doesn't run the P4a inducer).
+    chunks against the direct extractor (which doesn't run the inducer).
     """
     out = []
     for c in chunks:
@@ -106,7 +106,7 @@ class ShapeDetectorTests(unittest.TestCase):
 class ParseAutoDispatchTests(unittest.TestCase):
     """parse_auto produces byte-identical chunks to the dispatched extractor.
 
-    Parity is asserted modulo `metadata['parser_trace']`, which is the P4a
+    Parity is asserted modulo `metadata['parser_trace']`, which is the induction
     provenance layer (added unconditionally by the inducer apply pass when
     no sidecar is present). Structural fields — content, source_path,
     section_path, title, date, type — must match the direct extractor exactly.

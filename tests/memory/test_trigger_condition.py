@@ -1,7 +1,7 @@
-"""Tests for trigger_condition field on MemoryRecord (Phase P1.1 + P1.2).
+"""Tests for the trigger_condition field on MemoryRecord.
 
-P1.1: round-trip preservation and absent-→-None default.
-P1.2: typed validation for memory_kind='procedural' records.
+This covers round-trip preservation, absent-to-None defaults, and typed
+validation for memory_kind='procedural' records.
 """
 from __future__ import annotations
 
@@ -62,7 +62,7 @@ def _non_procedural() -> MemoryRecord:
 
 
 # ---------------------------------------------------------------------------
-# P1.1 — Schema round-trip
+# Schema round-trip
 # ---------------------------------------------------------------------------
 
 class TriggerConditionRoundTripTests:
@@ -114,7 +114,7 @@ class TriggerConditionRoundTripTests:
 
 
 # ---------------------------------------------------------------------------
-# P1.2 — Typed validation for memory_kind='procedural'
+# Typed validation for memory_kind='procedural'
 # ---------------------------------------------------------------------------
 
 class TriggerConditionValidationTests:

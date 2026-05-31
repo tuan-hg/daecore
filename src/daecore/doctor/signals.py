@@ -69,6 +69,7 @@ SignalName = Literal[
     'machine-derived-tier-refused',
     'migration-verify-fail',
     'read-audit-rate',
+    'salience-fire-unverified',
 ]
 
 

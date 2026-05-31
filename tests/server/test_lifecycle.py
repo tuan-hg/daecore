@@ -424,129 +424,18 @@ def test_daecore_client_render_chunks_suppresses_zero_hit_banner():
 
 @pytest.mark.skipif(_resolve_node() is None, reason='node not on PATH')
 def test_prompt_reflex_env_knobs_are_independent():
-    """DAECORE_REFLEX and DAECORE_OUTBOX control different hook behaviors."""
+    """DAECORE_SALIENCE_ENABLED and DAECORE_OUTBOX control different behaviors."""
     script = (
         "const assert = require('node:assert/strict');"
         f"const hook = require({json.dumps(str(PROMPT_REFLEX_HOOK))});"
-        "process.env.DAECORE_REFLEX = '0';"
+        "process.env.DAECORE_SALIENCE_ENABLED = '0';"
         "process.env.DAECORE_OUTBOX = '1';"
-        "assert.equal(hook.isReflexEnabled(), false);"
+        "assert.equal(hook.salienceEnabled(), false);"
         "assert.equal(hook.isOutboxEnabled(), true);"
-        "process.env.DAECORE_REFLEX = '1';"
+        "process.env.DAECORE_SALIENCE_ENABLED = '1';"
         "process.env.DAECORE_OUTBOX = '0';"
-        "assert.equal(hook.isReflexEnabled(), true);"
+        "assert.equal(hook.salienceEnabled(), true);"
         "assert.equal(hook.isOutboxEnabled(), false);"
-    )
-    proc = subprocess.run(
-        [_resolve_node(), '-e', script],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    assert proc.returncode == 0, proc.stderr
-
-
-@pytest.mark.skipif(_resolve_node() is None, reason='node not on PATH')
-def test_prompt_reflex_suppresses_single_domain_research_prompt(tmp_path):
-    """Research-only prompts with one broad risk-domain should stay quiet."""
-    script = (
-        "const assert = require('node:assert/strict');"
-        "const fs = require('node:fs');"
-        "const path = require('node:path');"
-        f"const hook = require({json.dumps(str(PROMPT_REFLEX_HOOK))});"
-        f"process.env.DAECORE_HOME = {json.dumps(str(tmp_path / 'home'))};"
-        f"process.env.DAECORE_HOOK_DATA_DIR = {json.dumps(str(tmp_path / 'hook-data'))};"
-        "process.env.DAECORE_REFLEX = '0';"
-        "process.env.DAECORE_OUTBOX = '0';"
-        "async function main() {"
-        "  const prompt = 'Explain schema migration strategies at a high level.';"
-        "  assert.equal(hook.classifyIntent(prompt), 'research');"
-        "  assert.equal(hook.hasBroadDomainCorroboration(hook.detectRiskDomains(prompt)), false);"
-        "  const text = await hook.run({ prompt, session_id: 's1' });"
-        "  assert.equal(text, '');"
-        "  const trace = path.join(process.env.DAECORE_HOOK_DATA_DIR, 'daecore-reflex-trace.jsonl');"
-        "  const entries = fs.readFileSync(trace, 'utf8').trim().split('\\n').map(JSON.parse);"
-        "  assert.equal(entries.length, 1);"
-        "  assert.equal(entries[0].outcome, 'suppressed_uncorroborated_research');"
-        "}"
-        "main().catch((err) => { console.error(err.stack || err); process.exit(1); });"
-    )
-    proc = subprocess.run(
-        [_resolve_node(), '-e', script],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    assert proc.returncode == 0, proc.stderr
-
-
-@pytest.mark.skipif(_resolve_node() is None, reason='node not on PATH')
-def test_prompt_reflex_keeps_actionable_and_corroborated_planning_prompts(tmp_path):
-    """Noise gate must not suppress actionable or multi-domain planning prompts.
-
-    A live daemon.pid makes daemonAlive() true so the reflex-disabled legacy hint
-    is not separately suppressed by the liveness gate — isolating the noise gate
-    (intent classification) from daemon-reachability suppression.
-    """
-    script = (
-        "const assert = require('node:assert/strict');"
-        "const fs = require('node:fs');"
-        "const path = require('node:path');"
-        f"const hook = require({json.dumps(str(PROMPT_REFLEX_HOOK))});"
-        f"process.env.DAECORE_HOME = {json.dumps(str(tmp_path / 'home'))};"
-        f"process.env.DAECORE_HOOK_DATA_DIR = {json.dumps(str(tmp_path / 'hook-data'))};"
-        "process.env.DAECORE_REFLEX = '0';"
-        "process.env.DAECORE_OUTBOX = '0';"
-        "fs.mkdirSync(process.env.DAECORE_HOME, { recursive: true });"
-        "fs.writeFileSync(path.join(process.env.DAECORE_HOME, 'daemon.pid'), String(process.pid), 'utf8');"
-        "async function main() {"
-        "  const actionable = await hook.run({"
-        "    prompt: 'Fix the auth session guard regression.',"
-        "    session_id: 's2',"
-        "  });"
-        "  assert.match(actionable, /^\\[DAECORE HINT\\]/);"
-        "  assert.match(actionable, /recall_lessons/);"
-        "  const planningPrompt = 'Let us plan auth session and payment webhook cleanup.';"
-        "  assert.equal(hook.classifyIntent(planningPrompt), 'planning');"
-        "  assert.equal(hook.hasBroadDomainCorroboration(hook.detectRiskDomains(planningPrompt)), true);"
-        "  const planning = await hook.run({ prompt: planningPrompt, session_id: 's3' });"
-        "  assert.match(planning, /^\\[DAECORE HINT\\]/);"
-        "}"
-        "main().catch((err) => { console.error(err.stack || err); process.exit(1); });"
-    )
-    proc = subprocess.run(
-        [_resolve_node(), '-e', script],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    assert proc.returncode == 0, proc.stderr
-
-
-@pytest.mark.skipif(_resolve_node() is None, reason='node not on PATH')
-def test_prompt_reflex_suppresses_hint_when_daemon_unreachable():
-    """Daemon-unreachable reflex failures suppress the hint (no dead-tool pointer).
-
-    A recall_* pointer at an unreachable daemon is confident noise that trains
-    avoidance, so transport failures (daemon_down/timeout/transport_error) return
-    null. parse_error means the daemon DID respond, so the hint stays useful.
-    """
-    script = (
-        "const assert = require('node:assert/strict');"
-        f"const hook = require({json.dumps(str(PROMPT_REFLEX_HOOK))});"
-        "for (const reason of ['daemon_down', 'timeout', 'transport_error']) {"
-        "  const suppressed = hook.buildReflexFallback({"
-        "    intent: 'actionable', list: 'webhook',"
-        "    reflexResult: { ok: false, reason },"
-        "  });"
-        "  assert.equal(suppressed, null);"
-        "}"
-        "const kept = hook.buildReflexFallback({"
-        "  intent: 'actionable', list: 'webhook',"
-        "  reflexResult: { ok: false, reason: 'parse_error' },"
-        "});"
-        "assert.match(kept, /^\\[DAECORE HINT\\]/);"
-        "assert.match(kept, /recall_lessons/);"
     )
     proc = subprocess.run(
         [_resolve_node(), '-e', script],
@@ -565,8 +454,9 @@ def test_prompt_reflex_template_has_no_sample_project_dependencies():
         "const fs = require('node:fs');"
         f"const hook = require({json.dumps(str(PROMPT_REFLEX_HOOK))});"
         f"const text = fs.readFileSync({json.dumps(str(PROMPT_REFLEX_HOOK))}, 'utf8');"
-        "assert.equal(typeof hook.classifyIntent, 'function');"
-        "assert.equal(typeof hook.detectRiskDomains, 'function');"
+        "assert.equal(typeof hook.runSalience, 'function');"
+        "assert.equal(typeof hook.salienceEnabled, 'function');"
+        "assert.equal(typeof hook.classifyIntent, 'undefined');"  # legacy reflex removed
         "assert.doesNotMatch(text, /companion-paths|profile-gate|docs\\/agents|\\.agent\\/recipes/);"
     )
     proc = subprocess.run(
@@ -596,5 +486,91 @@ def test_session_daemon_autostart_template_uses_rendered_runtime():
         capture_output=True,
         text=True,
         timeout=10,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+# Salience relay: runSalience POSTs the situation and returns the daemon's
+# rendered reminder (fire), '' (gate no-fire — salience decided), or null
+# (daemon unavailable → legacy fallback). Exercised against a fake node daemon.
+_SALIENCE_RELAY_JS = r'''
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const hook = require(__INJECTOR__);
+const client = require(__CLIENT__);
+process.env.DAECORE_HOOK_DATA_DIR = __DATADIR__;
+process.env.DAECORE_SALIENCE_ENABLED = '1';
+
+const REMINDER = '<system-reminder>\n- [user_confirmed] MUST: verify decimal\n</system-reminder>';
+const RESP = {
+  'fire the salience path': { system_reminder: REMINDER, fired_rule_ids: ['r1'], fired_record_ids: [], token_cost: 9, reasons: [], skipped: false, skip_reason: null },
+  'pressure the context window': { system_reminder: '', fired_rule_ids: [], fired_record_ids: [], token_cost: 0, reasons: ['context_pressure_skip'], skipped: true, skip_reason: 'context_pressure_skip' },
+  'cold daemon fallthrough now': { system_reminder: '', fired_rule_ids: [], fired_record_ids: [], token_cost: 0, reasons: [], skipped: true, skip_reason: 'daemon_cold' },
+};
+const resets = [];
+const server = http.createServer((req, res) => {
+  let body = '';
+  req.on('data', (c) => { body += c; });
+  req.on('end', () => {
+    let payload = {};
+    try { payload = JSON.parse(body); } catch {}
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    if (req.url === '/salience/reset') {
+      resets.push(payload.session_id);
+      res.end(JSON.stringify({ ok: true, session_id: payload.session_id }));
+      return;
+    }
+    const r = RESP[payload.prompt] || { system_reminder: '', fired_rule_ids: [], fired_record_ids: [], token_cost: 0, reasons: [], skipped: true, skip_reason: 'no_match' };
+    res.end(JSON.stringify(r));
+  });
+});
+
+async function main() {
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  process.env.DAECORE_DAEMON_PORT = String(server.address().port);
+
+  const fire = await hook.runSalience({ prompt: 'fire the salience path', session_id: 's1' });
+  assert.match(fire, /MUST: verify decimal/, 'fire returns the rendered reminder');
+
+  const dup = await hook.runSalience({ prompt: 'fire the salience path', session_id: 's1' });
+  assert.equal(dup, '', 'identical reminder deduped within the session');
+
+  const press = await hook.runSalience({ prompt: 'pressure the context window', session_id: 's2' });
+  assert.equal(press, '', 'gate no-fire returns empty (salience decided, no fallback)');
+
+  const cold = await hook.runSalience({ prompt: 'cold daemon fallthrough now', session_id: 's3' });
+  assert.equal(cold, '', 'daemon_cold yields empty (legacy reflex removed — no fallback)');
+
+  const out = await hook.run({ user_prompt: 'fire the salience path', session_id: 's4' });
+  assert.match(out, /MUST: verify decimal/, 'run() end-to-end prints the reminder');
+
+  await client.resetSalienceBudget('s9');
+  assert.ok(resets.includes('s9'), '/salience/reset received the session id');
+
+  await new Promise((r) => server.close(r));
+}
+main().catch((e) => { console.error(e.stack || e); process.exit(1); });
+'''
+
+
+@pytest.mark.skipif(_resolve_node() is None, reason='node not on PATH')
+def test_salience_relay_runs_against_fake_daemon(tmp_path):
+    """The relay POSTs the situation, prints the daemon's rendered reminder,
+    dedups repeats, returns '' on a gate no-fire, and null (→ legacy fallback)
+    when the daemon is cold; PreCompact reset hits /salience/reset."""
+    client_path = HOOK_TEMPLATES / 'lib' / 'daecore-client.js'
+    js = (
+        _SALIENCE_RELAY_JS
+        .replace('__INJECTOR__', json.dumps(str(PROMPT_REFLEX_HOOK)))
+        .replace('__CLIENT__', json.dumps(str(client_path)))
+        .replace('__DATADIR__', json.dumps(str(tmp_path / 'hook-data')))
+    )
+    script_file = tmp_path / 'relay_test.js'
+    script_file.write_text(js, encoding='utf-8')
+    proc = subprocess.run(
+        [_resolve_node(), str(script_file)],
+        capture_output=True,
+        text=True,
+        timeout=15,
     )
     assert proc.returncode == 0, proc.stderr

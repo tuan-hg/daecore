@@ -1,4 +1,4 @@
-"""P5a — span classifier inference-layer tests (model-free).
+"""Span classifier inference-layer tests (model-free).
 
 Tests the BIO→span collapse helper and the cost-control skip-logic. The
 actual model load + forward pass is tested separately via an end-to-end

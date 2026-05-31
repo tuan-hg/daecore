@@ -205,7 +205,7 @@ class PageChecksumMismatchTests(_EncstoreSignalsBase):
 
         # Flip a single byte well past the first page header so the
         # cipher_integrity_check picks up the corruption. SQLCipher 4.x
-        # default page size is 4096 bytes; we land in page 2.
+        # default page size is 4096 bytes; this lands in page 2.
         store_path = project_dir / 'store.enc'
         raw = bytearray(store_path.read_bytes())
         self.assertGreater(
@@ -314,7 +314,7 @@ class PageChecksumWeakKeystoreTests(_EncstoreSignalsBase):
 
         # Monkeypatch open_encrypted_db at the import site used inside
         # the check. The check does a local import from
-        # ``daecore.storage.encrypted``, so we patch the module attr.
+        # ``daecore.storage.encrypted``, so patch the module attr.
         from daecore.storage import encrypted as _encrypted_mod
 
         def raise_locked(path, key):  # noqa: ARG001
@@ -486,7 +486,7 @@ class ProjectKeyDecryptFailConfigTests(_EncstoreSignalsBase):
         import tempfile
         import types as _types
 
-        # Independent root so we can prove the check did not look at
+        # Independent root proving the check did not look at
         # DAECORE_HOME — even when DAECORE_HOME points at a clean dir
         # the check must still report the synthetic corruption planted
         # under the config-provided root.

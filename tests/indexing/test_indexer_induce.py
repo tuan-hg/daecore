@@ -1,4 +1,4 @@
-"""Indexer hook for the P4b auto-inducer (P4c integration).
+"""Indexer hook for auto-induction integration.
 
 Verifies that `build_index` runs `inducer.run_induction_pass` when
 `[induce] enabled = true`, and that the freshly-emitted sidecar's rules
@@ -191,7 +191,7 @@ class IndexerInductionHookTests(unittest.TestCase):
 
 
 class IndexerClassifierHookTests(unittest.TestCase):
-    """`_maybe_run_classifier` is the P5a wiring point in build_index."""
+    """`_maybe_run_classifier` is the classifier wiring point in build_index."""
 
     def setUp(self) -> None:
         from daecore.parsers import span_classifier

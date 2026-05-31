@@ -109,6 +109,11 @@ class Reconciler(Protocol):
     reconciler_id: str
     catalog_categories: tuple[str, ...]
     cadence: ReconcilerCadence
+    # Bus events route by event_type/layer, not by free-form name, so the
+    # event-name → reconciler trigger lives on the registry (dispatch_event).
+    # An EVENT_DRIVEN/HYBRID reconciler names the event it reacts to here;
+    # PERIODIC reconcilers leave it None and fire only on the sweep.
+    subscribed_event: str | None
 
     def evaluate(self) -> ReconcilerEvaluation: ...
 
@@ -125,6 +130,7 @@ class ReconcilerBase:
     reconciler_id: str = ''
     catalog_categories: tuple[str, ...] = ()
     cadence: ReconcilerCadence = ReconcilerCadence.PERIODIC
+    subscribed_event: str | None = None
 
     def evaluate(self) -> ReconcilerEvaluation:  # pragma: no cover — abstract
         raise NotImplementedError
@@ -215,6 +221,20 @@ class ReconcilerRegistry:
         ReconcilerEvaluation list in registration order.
         """
         return [self.evaluate_one(rid) for rid in self.reconciler_ids()]
+
+    def dispatch_event(self, event_name: str) -> list[ReconcilerEvaluation]:
+        """Evaluate every reconciler subscribed to ``event_name`` (registration
+        order). The event-name dispatch path for EVENT_DRIVEN/HYBRID
+        reconcilers — the Bus filters by event_type/layer, not by free-form
+        name, so this registry method is where a named host/engine event
+        (e.g. ``salience.fired``) triggers the reconcilers that named it.
+        PERIODIC reconcilers (no ``subscribed_event``) are never touched here,
+        so an event can't double-evaluate the sweep-only set."""
+        return [
+            self.evaluate_one(rid)
+            for rid, reconciler in self._registry.items()
+            if getattr(reconciler, 'subscribed_event', None) == event_name
+        ]
 
     def recent_evaluations(self, *, limit: int | None = None) -> list[ReconcilerEvaluation]:
         if limit is None:

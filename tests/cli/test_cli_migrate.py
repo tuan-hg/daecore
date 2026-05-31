@@ -41,7 +41,7 @@ def _make_record_dict(idx: int) -> dict:
 
     The migrate verb reads via JsonlBackend's ``_read_records()`` which
     calls ``MemoryRecord.from_dict(json.loads(line))``, so the fixture
-    must be a valid serialized form. We round-trip through to_dict to
+    must be a valid serialized form. The fixture round-trips through to_dict to
     guarantee the line passes from_dict's validation.
     """
     from daecore.memory.schema import MemoryRecord, MemoryState, MemoryTier

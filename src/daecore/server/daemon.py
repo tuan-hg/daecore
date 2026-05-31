@@ -349,6 +349,35 @@ def _register_admin_routes_once() -> None:
         app.routes.append(
             Route('/health', _health, methods=['GET']),
         )
+
+        async def _salience_evaluate(request):
+            try:
+                payload = await request.json()
+            except Exception:  # noqa: BLE001
+                payload = {}
+            import asyncio as _asyncio
+            loop = _asyncio.get_running_loop()
+            # Recall is blocking I/O — run the evaluate off the event loop so
+            # concurrent requests and the drain controller are not stalled.
+            body = await loop.run_in_executor(
+                None, lambda: _salience_evaluate_sync(payload),
+            )
+            return JSONResponse(body)
+
+        async def _salience_reset(request):
+            try:
+                payload = await request.json()
+            except Exception:  # noqa: BLE001
+                payload = {}
+            session_id = payload.get('session_id') if isinstance(payload, dict) else None
+            return JSONResponse(_salience_reset_sync(session_id))
+
+        app.routes.append(
+            Route('/salience/evaluate', _salience_evaluate, methods=['POST']),
+        )
+        app.routes.append(
+            Route('/salience/reset', _salience_reset, methods=['POST']),
+        )
         return app
 
     mod.mcp.streamable_http_app = _wrapped_app_builder
@@ -447,6 +476,61 @@ def _read_last_index_duration_ms() -> float | None:
             conn.close()
     except Exception:  # noqa: BLE001 — /health must survive broken index/config state.
         return None
+
+
+# ---------------------------------------------------------------------------
+# Salience evaluate / reset — module-level decision logic (the testable
+# surface; the Starlette route closures are thin wrappers over these)
+# ---------------------------------------------------------------------------
+
+_SALIENCE_EMPTY = {
+    'system_reminder': '', 'fired_rule_ids': [], 'fired_record_ids': [],
+    'token_cost': 0, 'reasons': [], 'skipped': True,
+}
+
+
+def _salience_evaluate_sync(payload: dict) -> dict:
+    """Evaluate one ``/salience/evaluate`` request → JSON-serializable response.
+
+    Gate order: ``[salience] enabled`` (kill switch) → recall-path warmth (the
+    ``daemon_cold`` guard, which also starts a background warmup) →
+    build the situation → ``engine.evaluate``. The disabled and cold paths both
+    return a skip envelope (empty reminder + ``skip_reason``) so the host falls
+    back to the legacy reflex without needing to distinguish them.
+    """
+    mod = _server_mod()
+    config = mod._get_config()
+    if not config.salience.enabled:
+        return {**_SALIENCE_EMPTY, 'skip_reason': 'disabled'}
+    if not mod._recall_path_is_warm():
+        mod._start_salience_warm()
+        return {**_SALIENCE_EMPTY, 'skip_reason': 'daemon_cold'}
+    if not isinstance(payload, dict):
+        payload = {}
+    from daecore.salience.situation import build_situation
+    situation = build_situation(payload)
+    result = mod._get_salience_engine().evaluate(situation)
+    return {
+        'system_reminder': result.system_reminder,
+        'fired_rule_ids': list(result.fired_rule_ids),
+        'fired_record_ids': list(result.fired_record_ids),
+        'token_cost': result.token_cost,
+        'reasons': list(result.reasons),
+        'skipped': result.skipped,
+        'skip_reason': result.skip_reason,
+    }
+
+
+def _salience_reset_sync(session_id: str | None) -> dict:
+    """Clear one session's firing window (PreCompact budget reset).
+
+    Reads the engine singleton directly so a reset for a process that never
+    fired does not construct the store/backend just to clear nothing."""
+    from daecore.server import _state as _sal_state
+    engine = _sal_state._salience_engine
+    if engine is not None:
+        engine.reset_session(session_id)
+    return {'ok': True, 'session_id': session_id}
 
 
 # ---------------------------------------------------------------------------

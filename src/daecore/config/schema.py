@@ -175,9 +175,8 @@ class InduceClassifierConfig:
 class InduceConfig:
     """`[induce]` table — controls the auto-induction pass.
 
-    The five guardrails from the universal-parser plan become four
-    user-facing knobs here (the fifth, per-chunk provenance, is
-    structural and runs unconditionally on every chunk).
+    Auto-induction exposes four user-facing knobs here. Per-chunk provenance is
+    structural and runs unconditionally on every chunk.
 
       enabled               Master switch. False → no induction pass ever runs;
                             sidecar (if present) is still applied at read time.
@@ -229,6 +228,26 @@ class ScopeConfig:
 
 
 @dataclass(frozen=True)
+class SalienceConfig:
+    """`[salience]` table — efferent firing-engine knobs.
+
+    The operator surface for the firing pipeline. ``relevance_threshold`` /
+    ``advisory_token_budget`` / ``fire_unverified`` map onto the pure
+    ``GateConfig`` the attention gate consumes; ``enabled`` is the kill switch
+    read at the daemon ``/salience/evaluate`` route and the host relay. Per-rule
+    cooldown / fire-cap live on each rule's ``trigger_condition`` (not here), and
+    the budget is a single per-session global (no per-zone cap in v1).
+
+    ``fire_unverified`` is the sole loosening of the fail-closed pedigree floor;
+    leaving it on raises a persistent doctor signal (see doctor checks).
+    """
+    enabled: bool = True
+    fire_unverified: bool = False
+    relevance_threshold: float = 0.30
+    advisory_token_budget: int = 1500
+
+
+@dataclass(frozen=True)
 class Config:
     repo_root: Path
     config_path: Path | None
@@ -247,6 +266,7 @@ class Config:
     security: SecurityConfig = field(default_factory=SecurityConfig)
     scope: ScopeConfig = field(default_factory=ScopeConfig)
     spatial_bias: SpatialBiasConfig = field(default_factory=SpatialBiasConfig)
+    salience: SalienceConfig = field(default_factory=SalienceConfig)
     # Per ADR `2026-05-08-daecore-memory-write-policy.md` Decision 6 the
     # generated-memory store moves from `<repo_root>/.daecore/memory/` to a
     # user-home location so memories are portable across workspaces. None

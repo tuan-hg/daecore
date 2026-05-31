@@ -395,8 +395,94 @@ async function fetchDaecoreContext(opts) {
   return { ok: true, text, chunks, ms };
 }
 
+/**
+ * Resolve the daemon endpoint for the Salience routes. DAECORE_DAEMON_URL (a
+ * full URL) wins; else DAECORE_DAEMON_PORT overrides the port; else defaults.
+ * Mirrors envconf's daemon-endpoint knobs so an operator (or a test) can point
+ * the relay at a non-default daemon without editing the template.
+ */
+function daemonEndpoint() {
+  const url = process.env.DAECORE_DAEMON_URL;
+  if (url) {
+    try {
+      const u = new URL(url);
+      return {
+        host: u.hostname || DEFAULT_HOST,
+        port: Number(u.port) || DEFAULT_PORT,
+      };
+    } catch {
+      /* malformed URL → fall through to host/port defaults */
+    }
+  }
+  const port = Number(process.env.DAECORE_DAEMON_PORT) || DEFAULT_PORT;
+  return { host: DEFAULT_HOST, port };
+}
+
+/**
+ * Call POST /salience/evaluate with a situation payload. Unlike
+ * fetchDaecoreContext (which renders chunks client-side), the daemon does the
+ * whole Observe→Infer→Gate→Compose pipeline and returns a pre-rendered
+ * `system_reminder`; the host just prints it.
+ *
+ * Returns:
+ *   { ok: true,  result }   — result is the route's JSON
+ *       ({system_reminder, fired_rule_ids, fired_record_ids, token_cost,
+ *         reasons, skipped, skip_reason}).
+ *   { ok: false, reason }   — reason ∈ { daemon_down, timeout, transport_error,
+ *                                        bad_status }.
+ */
+async function evaluateSalience(situation, opts = {}) {
+  const ep = daemonEndpoint();
+  const {
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    host = ep.host,
+    port = ep.port,
+    urlPath = '/salience/evaluate',
+    sessionId = (situation && situation.session_id) || null,
+  } = opts;
+  let res;
+  try {
+    res = await postOnce({ host, port, urlPath, timeoutMs, sessionId, body: situation || {} });
+  } catch (e) {
+    const msg = (e && e.message) || String(e);
+    if (/ECONNREFUSED|ECONNRESET|EHOSTUNREACH/i.test(msg)) return { ok: false, reason: 'daemon_down' };
+    if (/timeout/i.test(msg)) return { ok: false, reason: 'timeout' };
+    return { ok: false, reason: 'transport_error', detail: msg };
+  }
+  if (res.status !== 200 || !res.json || typeof res.json !== 'object') {
+    return { ok: false, reason: 'bad_status', status: res.status };
+  }
+  return { ok: true, result: res.json };
+}
+
+/**
+ * Call POST /salience/reset to clear one session's firing budget (PreCompact).
+ * Best-effort: a down daemon is a no-op (the budget is in-memory and a fresh
+ * daemon starts empty anyway).
+ */
+async function resetSalienceBudget(sessionId, opts = {}) {
+  const ep = daemonEndpoint();
+  const {
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    host = ep.host,
+    port = ep.port,
+    urlPath = '/salience/reset',
+  } = opts;
+  try {
+    const res = await postOnce({
+      host, port, urlPath, timeoutMs, body: { session_id: sessionId || null },
+    });
+    return { ok: res.status === 200, result: res.json || null };
+  } catch (e) {
+    return { ok: false, reason: 'daemon_down', detail: (e && e.message) || String(e) };
+  }
+}
+
 module.exports = {
   fetchDaecoreContext,
+  evaluateSalience,
+  resetSalienceBudget,
+  daemonEndpoint,
   // Exported for unit tests:
   callTool,
   parseContextBundle,
