@@ -86,3 +86,35 @@ def test_install_hint_uses_current_interpreter_and_runtime_package():
     assert "python -m pip install onnxruntime" in hint
     assert "python -m pip install --force-reinstall --no-deps onnxruntime-directml" in hint
     assert "DAECORE_USE_GPU=dml" in hint
+
+
+def test_azure_stub_provider_is_not_counted_as_acceleration():
+    # ONNX Runtime >=1.20 ships AzureExecutionProvider in the default list; it
+    # is a cloud-endpoint stub, not local GPU compute. It must NOT register as
+    # acceleration, else the real DirectML install is silently skipped.
+    from daecore.inference.accelerator import AcceleratorStatus, choose_runtime_install
+
+    status = AcceleratorStatus(
+        providers=("AzureExecutionProvider", "CPUExecutionProvider"),
+        gpu_hardware_detected=True,
+        gpu_hardware_detail="NVIDIA GeForce RTX 3060 Ti",
+        platform="win32",
+    )
+
+    assert status.accelerated_providers == ()
+    assert status.cpu_only_runtime is True
+    plan = choose_runtime_install(status)
+    assert plan is not None and plan.package == "onnxruntime-directml"
+
+
+def test_real_accelerator_still_counts():
+    from daecore.inference.accelerator import AcceleratorStatus
+
+    status = AcceleratorStatus(
+        providers=("DmlExecutionProvider", "AzureExecutionProvider", "CPUExecutionProvider"),
+        gpu_hardware_detected=True,
+        gpu_hardware_detail="Radeon",
+        platform="win32",
+    )
+    assert status.accelerated_providers == ("DmlExecutionProvider",)
+    assert status.cpu_only_runtime is False

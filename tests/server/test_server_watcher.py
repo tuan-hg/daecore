@@ -515,7 +515,9 @@ class ApplyDeltaEventTests(unittest.TestCase):
         import shutil
         shutil.rmtree(self.tmpdir, ignore_errors=True)
 
-    def _make_delta_result(self, inserted=0, deleted=0, unchanged=0):
+    def _make_delta_result(
+        self, inserted=0, deleted=0, unchanged=0, facets_restamped=False,
+    ):
         return {
             'action': 'modified',
             'source_path': 'docs/lessons.md',
@@ -525,6 +527,7 @@ class ApplyDeltaEventTests(unittest.TestCase):
             'chunk_count': inserted + unchanged,
             'inserted_ids': [],
             'deleted_ids': [],
+            'facets_restamped': facets_restamped,
         }
 
     def _make_test_file(self, rel='docs/lessons.md') -> Path:
@@ -562,6 +565,38 @@ class ApplyDeltaEventTests(unittest.TestCase):
              patch('daecore.server.watcher._append_reindex_event'):
             self.server._apply_delta_event(test_file)
         mock_clear.assert_not_called()
+
+    def test_cache_cleared_on_facets_restamped_with_zero_inserts(self):
+        """A frontmatter facet flip (inserted=0, deleted=0, facets_restamped=True)
+        must still clear the cache — the facet-rowid cache would otherwise serve
+        a stale rowid set. inserted/deleted counts alone miss this."""
+        test_file = self._make_test_file()
+        with patch('daecore.retrieval.indexer.delta_update_for_file',
+                   return_value=self._make_delta_result(
+                       unchanged=2, facets_restamped=True)), \
+             patch.object(self.server, '_cache_clear') as mock_clear, \
+             patch('daecore.server.watcher._append_reindex_event'):
+            self.server._apply_delta_event(test_file)
+        mock_clear.assert_called_once()
+
+    def test_searcher_invalidate_called_on_facets_restamped(self):
+        """facets_restamped=True with a live searcher invalidates its caches
+        (the facet-rowid cache lives on the searcher instance)."""
+        test_file = self._make_test_file()
+        mock_searcher = MagicMock()
+        with self.server._singleton_lock:
+            self.server._state._searcher = mock_searcher
+        try:
+            with patch('daecore.retrieval.indexer.delta_update_for_file',
+                       return_value=self._make_delta_result(
+                           unchanged=2, facets_restamped=True)), \
+                 patch.object(self.server, '_cache_clear'), \
+                 patch('daecore.server.watcher._append_reindex_event'):
+                self.server._apply_delta_event(test_file)
+            mock_searcher.invalidate_caches.assert_called_once()
+        finally:
+            with self.server._singleton_lock:
+                self.server._state._searcher = None
 
     def test_searcher_invalidate_called_on_insert(self):
         """When inserted>0, _searcher.invalidate_caches() is called if searcher set."""

@@ -219,6 +219,7 @@ class SemanticSearcher:
         self._reranker_init_attempted = False
         self._reranker_failed_at: float | None = None
         self._rowids_cache: dict[str, set[int]] = {}
+        self._facet_rowids_cache: dict[tuple, set[int]] = {}
         self._load()
 
     def _effective_embedder_model(self) -> str:
@@ -280,6 +281,7 @@ class SemanticSearcher:
         """
         self._vocab_cache = None
         self._rowids_cache: dict[str, set[int]] = {}
+        self._facet_rowids_cache: dict[tuple, set[int]] = {}
         self._known_zones_cache = None
 
     def close(self):
@@ -292,6 +294,7 @@ class SemanticSearcher:
             self.conn = None
         self._vocab_cache = None
         self._rowids_cache: dict[str, set[int]] = {}
+        self._facet_rowids_cache: dict[tuple, set[int]] = {}
         self._known_zones_cache = None
 
     @property
@@ -370,7 +373,8 @@ class SemanticSearcher:
             return []
         rows = self.conn.execute(
             'SELECT rowid, id, source, source_path, section_path, content, '
-            'date, type, title FROM chunks ORDER BY rowid'
+            'date, type, title, content_type, lifecycle_state, authority, '
+            'facet_confidence, action_vector, corpus_date FROM chunks ORDER BY rowid'
         ).fetchall()
         return [
             {
@@ -385,6 +389,14 @@ class SemanticSearcher:
                 'date': r['date'],
                 'type': r['type'],
                 'title': r['title'],
+                # Facet columns (NULL until the classifier populates them).
+                'content_type': r['content_type'],
+                'lifecycle_state': r['lifecycle_state'],
+                'authority': r['authority'],
+                'facet_confidence': r['facet_confidence'],
+                'action_vector': r['action_vector'],
+                # Per-document temporal stamp (NULL until ingest resolves one).
+                'corpus_date': r['corpus_date'],
             }
             for r in rows
         ]
@@ -735,11 +747,24 @@ class SemanticSearcher:
         placeholders = ','.join('?' * len(rowids))
         rows = self.conn.execute(
             f'SELECT rowid, id, source, source_path, section_path, content, '
-            f'date, type, title FROM chunks WHERE rowid IN ({placeholders})',
+            f'date, type, title, content_type, lifecycle_state, authority, '
+            f'facet_confidence, action_vector, corpus_date '
+            f'FROM chunks WHERE rowid IN ({placeholders})',
             tuple(int(r) for r in rowids),
         ).fetchall()
         by_rowid = {int(r['rowid']): r for r in rows}
         return [by_rowid[int(r)] for r in rowids if int(r) in by_rowid]
+
+    @staticmethod
+    def _row_get(row, key):
+        """Read a nullable facet / temporal column. Present on full `_fetch_rows`
+        rows; absent on minimal synthetic rows (and pre-facet callers) → None
+        rather than raising, matching a NULL column. Handles sqlite3.Row
+        (IndexError) and dict (KeyError)."""
+        try:
+            return row[key]
+        except (KeyError, IndexError):
+            return None
 
     def _to_result(self, row, score=None):
         return {
@@ -753,6 +778,12 @@ class SemanticSearcher:
             'date': row['date'],
             'type': row['type'],
             'title': row['title'],
+            'content_type': self._row_get(row, 'content_type'),
+            'lifecycle_state': self._row_get(row, 'lifecycle_state'),
+            'authority': self._row_get(row, 'authority'),
+            'facet_confidence': self._row_get(row, 'facet_confidence'),
+            'action_vector': self._row_get(row, 'action_vector'),
+            'corpus_date': self._row_get(row, 'corpus_date'),
             'score': round(float(score), 4) if score is not None else None,
         }
 
@@ -896,7 +927,8 @@ class SemanticSearcher:
                       graph_expand_max=0,
                       query_variants=None,
                       expand_if_weak: bool = False,
-                      _already_expanded: bool = False):
+                      _already_expanded: bool = False,
+                      facet_rowids: set[int] | None = None):
         """BM25 + dense + (RRF or TM2C2) fusion + optional cross-encoder rerank.
 
         `fusion`: 'rrf' (rank-based, k=rrf_k) or 'tm2c2' (min-max normalized
@@ -931,6 +963,12 @@ class SemanticSearcher:
         # the full corpus, post-filter, then trim back to top_n. Mirrors
         # the same fix in `search()`.
         allowed_rowids = self._rowids_for_source(source_filter) if source_filter else None
+        if facet_rowids is not None:
+            allowed_rowids = facet_rowids if allowed_rowids is None else (allowed_rowids & facet_rowids)
+        # An empty allowed_rowids (not None, but empty set) means no chunks can
+        # match — return early rather than retrieving the full corpus for nothing.
+        if allowed_rowids is not None and len(allowed_rowids) == 0:
+            return SearchResults()
         retrieval_top_n = top_n if allowed_rowids is None else max(top_n, self.chunk_count)
 
         variants = _normalize_query_variant_pairs(
@@ -1005,6 +1043,7 @@ class SemanticSearcher:
                 original_top_k=top_k,
                 already_expanded=_already_expanded,
                 expand_if_weak=expand_if_weak,
+                facet_rowids=facet_rowids,
                 hybrid_kwargs={
                     'top_n': top_n,
                     'rrf_k': rrf_k,
@@ -1031,6 +1070,7 @@ class SemanticSearcher:
                 original_top_k=top_k,
                 already_expanded=_already_expanded,
                 expand_if_weak=expand_if_weak,
+                facet_rowids=facet_rowids,
                 hybrid_kwargs={
                     'top_n': top_n,
                     'rrf_k': rrf_k,
@@ -1064,6 +1104,7 @@ class SemanticSearcher:
                 original_top_k=top_k,
                 already_expanded=_already_expanded,
                 expand_if_weak=expand_if_weak,
+                facet_rowids=facet_rowids,
                 hybrid_kwargs={
                     'top_n': top_n,
                     'rrf_k': rrf_k,
@@ -1092,6 +1133,7 @@ class SemanticSearcher:
                 original_top_k=top_k,
                 already_expanded=_already_expanded,
                 expand_if_weak=expand_if_weak,
+                facet_rowids=facet_rowids,
                 hybrid_kwargs={
                     'top_n': top_n,
                     'rrf_k': rrf_k,
@@ -1120,6 +1162,7 @@ class SemanticSearcher:
             original_top_k=top_k,
             already_expanded=_already_expanded,
             expand_if_weak=expand_if_weak,
+            facet_rowids=facet_rowids,
             hybrid_kwargs={
                 'top_n': top_n,
                 'rrf_k': rrf_k,
@@ -1240,6 +1283,51 @@ class SemanticSearcher:
         self._rowids_cache[source] = result
         return result
 
+    def _rowids_for_facets(
+        self,
+        content_types,
+        lifecycle=None,
+        authority=None,
+    ) -> set[int]:
+        """Return rowids for chunks matching the given content_type(s).
+
+        Filters are combined with AND: content_type IN (?,..) is always
+        applied; lifecycle_state=? and authority=? are added only when
+        the corresponding argument is not None.
+
+        Results are cached per (content_types_tuple, lifecycle, authority)
+        key. Cache is invalidated alongside _rowids_cache in
+        invalidate_caches() and close().
+        """
+        cache_key = (tuple(content_types), lifecycle, authority)
+        cached = self._facet_rowids_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        if not content_types or self.conn is None:
+            self._facet_rowids_cache[cache_key] = set()
+            return set()
+        placeholders = ','.join('?' for _ in content_types)
+        sql = f'SELECT rowid FROM chunks WHERE content_type IN ({placeholders})'
+        params: list = list(content_types)
+        if lifecycle is not None:
+            sql += ' AND lifecycle_state = ?'
+            params.append(lifecycle)
+        if authority is not None:
+            if authority == 'canonical':
+                # An unstamped (NULL) chunk is treated as canonical by the
+                # epistemic bridge (memory.coordinates.epistemic_class_for_authority:
+                # None -> canonical), so the default no-roots corpus — where every
+                # authority is NULL — must still match a canonical filter.
+                sql += ' AND (authority = ? OR authority IS NULL)'
+                params.append(authority)
+            else:
+                sql += ' AND authority = ?'
+                params.append(authority)
+        rows = self.conn.execute(sql, params).fetchall()
+        result = {int(r['rowid']) for r in rows}
+        self._facet_rowids_cache[cache_key] = result
+        return result
+
     # ------------------------------------------------------------------
     # Adaptive top-k (Fibonacci ladder)
     # ------------------------------------------------------------------
@@ -1291,6 +1379,7 @@ class SemanticSearcher:
         expand_if_weak: bool,
         threshold: float | None = None,
         hybrid_kwargs: dict | None = None,
+        facet_rowids: set[int] | None = None,
     ) -> 'SearchResults':
         """Evaluate `AdaptiveTopKPolicy` and re-run with an expanded top_k.
 
@@ -1347,6 +1436,10 @@ class SemanticSearcher:
             )
         else:
             kwargs = dict(hybrid_kwargs or {})
+            # The facet restriction (content_type/lifecycle/authority) must
+            # survive the expansion exactly like the source filter does, or
+            # the wider re-run returns unfiltered and leaks non-facet chunks
+            # (e.g. NULL content_type) into a facet tool's results.
             expanded = self.hybrid_search(
                 query_text,
                 query_embedding,
@@ -1354,6 +1447,7 @@ class SemanticSearcher:
                 top_k=decision.top_k,
                 expand_if_weak=False,
                 _already_expanded=True,
+                facet_rowids=facet_rowids,
                 **kwargs,
             )
         if not isinstance(expanded, SearchResults):

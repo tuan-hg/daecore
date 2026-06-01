@@ -252,6 +252,319 @@ def _search_source(
     return attach_evidence(raw[:top_k], config, pipeline='hybrid_rerank')
 
 
+def _facet_routing_enabled() -> bool:
+    """Return True when DAECORE_FACET_ROUTING env var is set to a truthy value."""
+    from daecore import envconf
+    return bool(envconf.get('DAECORE_FACET_ROUTING'))
+
+
+def _has_resolution_evidence(content: str) -> bool:
+    """Return True when *content* contains resolution/fix markers.
+
+    Case-insensitive substring check for markers that indicate a chunk
+    describes a resolved incident rather than an open trap.
+    """
+    lowered = content.lower()
+    return any(
+        marker in lowered
+        for marker in (
+            'root cause',
+            '[fix]',
+            '[root cause]',
+            '## resolution',
+            '**fix:**',
+        )
+    )
+
+
+def _search_corpus_by_facets(
+    query_text: str,
+    query_embedding,
+    *,
+    content_types,
+    lifecycle=None,
+    authority=None,
+    top_k: int,
+    top_n: int,
+    dense_threshold: float,
+) -> list[dict]:
+    """Search the corpus filtered to chunks matching the given content_type facets.
+
+    Computes the allowed rowid set via _rowids_for_facets; returns [] when the
+    facet set is empty (no matching chunks). Otherwise delegates to hybrid_search
+    with facet_rowids and attaches evidence on the trimmed result. Does NOT
+    reconstitute (facet-routed tools address content by type, not by parser shape).
+
+    See: docs/daecore/rfcs/semantic-routing.md
+    """
+    import daecore.server as _s
+
+    config = _s._get_config()
+    facet_rowids = _s._get_searcher()._rowids_for_facets(
+        content_types, lifecycle=lifecycle, authority=authority,
+    )
+    if not facet_rowids:
+        return []
+    raw = _s._get_searcher().hybrid_search(
+        query_text,
+        query_embedding,
+        top_k=top_k,
+        top_n=max(top_n, top_k),
+        dense_threshold=dense_threshold,
+        fusion=config.fusion.mode,
+        alpha=config.fusion.alpha,
+        query_variants=_query_variant_pairs(query_text, query_embedding),
+        facet_rowids=facet_rowids,
+    )
+    return attach_evidence(raw[:top_k], config, pipeline='facet_rerank')
+
+
+def _order_timeline_hits(
+    results: list[dict],
+    *,
+    since: str | None,
+    until: str | None,
+    order: str,
+    max_results: int,
+) -> list[dict]:
+    """Keep dated hits, window by [since, until] inclusive, sort, cap.
+
+    Pure post-processing over corpus results: a hit with no resolved
+    `corpus_date` cannot be placed on a timeline and is dropped (until the
+    v10 refresh stamps dates, this legitimately empties against a live index).
+    `since`/`until` are ISO date strings compared lexically — valid because
+    YYYY-MM-DD sorts chronologically. `order='asc'` is oldest-first; anything
+    else (default `'desc'`) is newest-first.
+    """
+    dated = [r for r in results if r.get('corpus_date')]
+    if since is not None:
+        dated = [r for r in dated if r['corpus_date'] >= since]
+    if until is not None:
+        dated = [r for r in dated if r['corpus_date'] <= until]
+    dated.sort(key=lambda r: r['corpus_date'], reverse=(order != 'asc'))
+    return dated[:max_results]
+
+
+def _search_corpus_timeline(
+    query_text: str,
+    query_embedding,
+    *,
+    since: str | None = None,
+    until: str | None = None,
+    order: str = 'desc',
+    max_results: int,
+    dense_threshold: float,
+) -> list[dict]:
+    """Corpus hits for `query_text`, ordered by per-document `corpus_date`.
+
+    Runs the standard corpus search, then keeps only date-bearing hits,
+    windows by `since`/`until` (inclusive ISO dates), and sorts by
+    `corpus_date` (`order`). Over-fetches the inner search (date filtering
+    discards hits, so a tight top_k would starve the window) then caps to
+    `max_results`. Corpus-side only: memory records' bi-temporal chain is a
+    separate follow-up and is not merged here.
+    """
+    # Over-fetch so post-filtering by date still has enough candidates to fill
+    # max_results; the inner cap is bounded by the MCP max-results clamp.
+    inner_k = min(max(max_results * 5, 50), _MCP_MAX_RESULTS)
+    results = _search_corpus(
+        query_text,
+        query_embedding,
+        top_k=inner_k,
+        top_n=max(inner_k, 20),
+        dense_threshold=dense_threshold,
+    )
+    return _order_timeline_hits(
+        results,
+        since=since,
+        until=until,
+        order=order,
+        max_results=max_results,
+    )
+
+
+def _memory_timeline_date(record) -> str | None:
+    """Resolve a record's timeline date as a `YYYY-MM-DD` string, or None.
+
+    The bi-temporal axis is `valid_at` (when the fact became true), falling
+    back to `observed_at` then `created_at`. Returned as a date string — not a
+    datetime — because `_order_timeline_hits` compares it lexically against the
+    corpus `corpus_date` strings, and a datetime there would raise on compare.
+    `created_at` is always set, so a well-formed record is essentially always
+    dated.
+    """
+    dt = record.valid_at or record.observed_at or record.created_at
+    if dt is None:
+        return None
+    return dt.date().isoformat()
+
+
+def _memory_timeline_items(
+    query_text: str,
+    *,
+    since: str | None,
+    until: str | None,
+    max_results: int,
+    scope: str | None = None,
+) -> list[dict]:
+    """Memory records matching `query_text`, shaped as timeline hits.
+
+    Reads the store directly via `list_records(include_inactive=True)` — NOT
+    `search_memory`/`retrieve_memory_context`, for two reasons that both matter
+    on a timeline: those paths drop `SUPERSEDED` (a terminal state) and so would
+    hide the historical records a timeline must show, and `retrieve_memory_context`
+    activates every hit (recall_count++), which a non-mutating historical browse
+    must not do. A light token-overlap filter (the same `_tokens` recall_memory
+    scores on) keeps "matches topic" consistent across the two tools without
+    re-running lifecycle scoring.
+
+    Scope is applied BEFORE token matching, with the same policy as
+    generated-memory recall so a strict-scope workspace never leaks another
+    project's records onto its timeline. `scope=None` follows `config.scope.mode`:
+    strict restricts to the detected current scope; relaxed admits the current
+    scope OR records with no scope set (NOT every scope); `mode='all'` spans every
+    scope. An explicit `scope='all'` is the per-call all-scopes override that skips
+    filtering regardless of config; any other explicit `scope=` value filters to
+    that scope (matching primary OR migration-alternate scopes via `_scope_matches`).
+
+    Each item is stamped with a `corpus_date` string so the one shared
+    `_order_timeline_hits` windows and sorts corpus and memory items together,
+    and carries a `generated_memory` provenance marker + `memory_id` so the
+    merged stream stays distinguishable. WriteQueue (unflushed) writes are
+    intentionally excluded: they carry no bi-temporal dates, so they cannot be
+    placed on the axis.
+    """
+    import daecore.server as _s
+    from daecore.memory import MemoryStore
+    from daecore.memory.search import _scope_matches, _tokens
+
+    config = _s._get_config()
+    store = MemoryStore(config)
+
+    # Resolve the scope predicate. Modes mirror generated-memory recall:
+    #   - 'all' (explicit) or config mode 'all'  → no filtering (every scope).
+    #   - strict (explicit non-'all' scope, or strict config with no explicit
+    #     scope) → only records matching that scope.
+    #   - relaxed (config mode relaxed/unknown with no explicit scope) → the
+    #     CURRENT scope OR unscoped records. _scope_matches alone does NOT admit
+    #     an empty scope, so the "OR unscoped" allowance is explicit here. This
+    #     is what keeps relaxed from leaking foreign-scope records: unfiltered
+    #     behaviour is reserved for the 'all' opt-in.
+    scope_mode = getattr(getattr(config, 'scope', None), 'mode', 'all')
+    filter_scope: str | None = None  # the scope to match against (None = unset)
+    allow_unscoped = False           # admit records with no scope set
+    span_all = False                 # no scope filtering at all
+    if scope == 'all':
+        span_all = True
+    elif scope is not None:
+        # An explicit non-'all' scope wins over config mode (including 'all').
+        filter_scope = scope
+    elif scope_mode == 'all':
+        span_all = True
+    elif scope_mode == 'strict':
+        from pathlib import Path as _Path
+        filter_scope = _s._detect_scope(_Path(config.repo_root))
+    else:  # relaxed: current scope OR unscoped records
+        from pathlib import Path as _Path
+        filter_scope = _s._detect_scope(_Path(config.repo_root))
+        allow_unscoped = True
+
+    q_terms = _tokens(query_text)
+    items: list[dict] = []
+    for record in store.list_records(include_inactive=True):
+        if not span_all:
+            record_unscoped = not record.scope
+            scoped_match = filter_scope is not None and _scope_matches(record, filter_scope)
+            if not ((allow_unscoped and record_unscoped) or scoped_match):
+                continue
+        corpus_date = _memory_timeline_date(record)
+        if corpus_date is None:
+            continue
+        # Cheap pre-window before the (cheaper still) token filter: a record
+        # outside [since, until] never reaches the merged list, so skip it here
+        # too — `_order_timeline_hits` re-applies the same bound on the union.
+        if since is not None and corpus_date < since:
+            continue
+        if until is not None and corpus_date > until:
+            continue
+        r_terms = _tokens(
+            ' '.join([record.content, record.scope or '', ' '.join(record.tags)])
+        )
+        if q_terms and not (q_terms & r_terms):
+            continue
+        items.append({
+            'channel': 'generated_memory',
+            'authority': 'generated_memory',
+            'source': 'generated_memory',
+            'source_path': 'generated_memory',
+            'memory_id': record.id,
+            'title': f'memory:{record.id}',
+            'text': record.content,
+            'corpus_date': corpus_date,
+            'state': record.state.value,
+            'tier': record.tier.value,
+            'evidence': {
+                'retrieval_pipeline': 'generated_memory_timeline',
+                'memory_id': record.id,
+                'corpus_date': corpus_date,
+                'state': record.state.value,
+            },
+        })
+        # Bound the scan contribution; the merge re-sorts and caps anyway, but
+        # an unbounded home should not balloon the pre-merge list.
+        if len(items) >= max_results * 5:
+            break
+    return items
+
+
+def _search_timeline_merged(
+    query_text: str,
+    query_embedding,
+    *,
+    since: str | None = None,
+    until: str | None = None,
+    order: str = 'desc',
+    max_results: int,
+    dense_threshold: float,
+    scope: str | None = None,
+) -> list[dict]:
+    """Unified timeline: corpus `corpus_date` hits + memory bi-temporal records.
+
+    Over-fetches BOTH surfaces, concatenates, then runs `_order_timeline_hits`
+    ONCE over the union so corpus and memory items compete on equal footing at
+    the date-window boundary (capping the corpus side first via
+    `_search_corpus_timeline` would let it crowd out in-window memory records).
+    The two surfaces are disjoint — memory records live only in the store, never
+    as corpus chunks (the memory JSONL home is not a configured corpus source) —
+    so no dedup is needed. Honest degradation: the memory contribution is
+    best-effort (a missing/unbuildable store yields corpus-only), and corpus
+    dates stay empty until the v10 refresh stamps them, so the tool is useful
+    against memory today and fills in corpus dates post-refresh.
+    """
+    inner_k = min(max(max_results * 5, 50), _MCP_MAX_RESULTS)
+    corpus = _search_corpus(
+        query_text,
+        query_embedding,
+        top_k=inner_k,
+        top_n=max(inner_k, 20),
+        dense_threshold=dense_threshold,
+    )
+    try:
+        memory_items = _memory_timeline_items(
+            query_text, since=since, until=until, max_results=max_results,
+            scope=scope,
+        )
+    except Exception:  # noqa: BLE001 — memory is best-effort; degrade to corpus-only
+        memory_items = []
+    return _order_timeline_hits(
+        corpus + memory_items,
+        since=since,
+        until=until,
+        order=order,
+        max_results=max_results,
+    )
+
+
 def _search_corpus(
     query_text: str,
     query_embedding,

@@ -10,7 +10,7 @@ in that window) — with no ``_daecore_provenance`` key.
 
 Matching only the fallback classes (rather than "anything that is not
 ``agent_authored``") is deliberate: a stamped record carrying an *explicit*
-high-trust class (``canonical``, ``user_confirmed``, ``observed_runtime``, …)
+high-trust class (``canonical``, ``confirmed``, ``observed_runtime``, …)
 must never be downgraded to ``agent_authored``. No current write path produces
 such a record — the ``remember`` tool has no class parameter and always stamps
 ``agent_authored`` — but this migration mutates trust metadata, so it stays

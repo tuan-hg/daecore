@@ -167,10 +167,10 @@ dev = [
     # new rule set; rerun `ruff check` first to confirm clean.
     "ruff>=0.6,<0.10",
     # Test-tier rebalancing toolchain — coverage tracks per-line / per-branch
-    # exercise rate; mutmut runs mutation testing as a slot-completion gate;
+    # exercise rate; mutmut runs mutation testing as a release-quality gate;
     # hypothesis drives property tests over Tier-1 invariants. All three are
-    # post-implementation sweep tools, not per-edit; CLAUDE.md documents the
-    # cadence under Slot-completion checklist.
+    # post-implementation sweep tools, not per-edit; the release checklist
+    # documents the cadence.
     "coverage[toml]>=7.6",
     "pytest-cov>=7.0",
     "mutmut>=3.0",
@@ -311,7 +311,7 @@ skip_covered = false
 [tool.coverage.xml]
 output = "tests/.baseline/coverage.xml"
 
-# Mutation testing configuration — runs as part of the slot-completion
+# Mutation testing configuration — runs as part of the release-quality
 # sweep, not per-commit. Mutates only ``src/daecore/archon/`` for the
 # initial rebalancing scope; expand `paths_to_mutate` after the archon
 # pattern proves out.
@@ -319,7 +319,7 @@ output = "tests/.baseline/coverage.xml"
 # Runner uses ``python -m pytest`` (no interpreter path) so the active
 # venv on the invoker's machine wins. Operator runs ``mutmut run`` from
 # the daecore-venv shell. Pinning a specific user's interpreter path
-# here would break the slot-completion gate for every other operator
+# here would break the release-quality gate for every other operator
 # and every CI runner.
 [tool.mutmut]
 paths_to_mutate = "src/daecore/archon/"

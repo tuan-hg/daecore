@@ -57,7 +57,7 @@ def main() -> int:
     print(f"FAIL: {len(sites)} bare-call statement(s) detected.\n", file=sys.stderr)
     print(
         "Each line below evaluates the identifier as a no-op expression "
-        "but probably wants `()` for an actual function call:\n",
+        "but likely needs `()` for an actual function call:\n",
         file=sys.stderr,
     )
     for path, lineno, line in sites:

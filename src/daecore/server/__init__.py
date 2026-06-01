@@ -83,6 +83,7 @@ from daecore.server.lifecycle import (
     _recall_path_is_warm,
     _resolve_rerank_eager,
     _warmup,
+    index_build_in_progress,
 )
 from daecore.server.prompts import register_agentic_prompts
 from daecore.server.rate_limit import check_mcp_rate_limit as _check_mcp_rate_limit
@@ -97,11 +98,17 @@ from daecore.server.search import (
     _clamp_query,
     _clamp_threshold,
     _extract_agent_attribution,
+    _memory_timeline_date,
+    _memory_timeline_items,
+    _order_timeline_hits,
     _query_variant_pairs,
     _scope_filter_memtable_entries,
     _search_corpus,
+    _search_corpus_by_facets,
     _search_corpus_for_profile,
+    _search_corpus_timeline,
     _search_source,
+    _search_timeline_merged,
     _union_memtable,
 )
 

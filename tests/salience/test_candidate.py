@@ -11,7 +11,7 @@ def test_from_record_maps_all_fields():
     now = datetime.now(UTC)
     rec = MemoryRecord(
         id='m1', content='a lesson', tier=next(iter(MemoryTier)),
-        epistemic_class='user_confirmed', validation_status='empirically_validated',
+        epistemic_class='confirmed', validation_status='empirically_validated',
         action_vector='guard', zone='payments',
         code_anchors=[{'file_path_pattern': 'pay.py', 'symbol_name': 'charge'}],
         valid_at=now, linked_memory_ids=['m2'], evidence={'derived_from': 'm9'},
@@ -22,7 +22,7 @@ def test_from_record_maps_all_fields():
     assert c.content == 'a lesson'
     assert c.score == 0.7
     assert c.source == 'generated_memory'
-    assert c.epistemic_class == 'user_confirmed'
+    assert c.epistemic_class == 'confirmed'
     assert c.validation_status == 'empirically_validated'
     assert c.action_vector == 'guard'
     assert c.zone == 'payments'
@@ -42,8 +42,8 @@ def test_from_corpus_hit_injects_canonical_pedigree_and_null_coords():
     assert c.content == 'canonical doc'
     assert c.score == 0.55
     assert c.source == 'canonical_corpus'
-    assert c.epistemic_class == 'canonical'   # injected
-    assert c.validation_status == 'canonical'  # injected
+    assert c.epistemic_class == 'canonical'   # no authority → canonical default
+    assert c.validation_status == 'canonical'
     assert c.action_vector is None
     assert c.zone == 'unanchored'              # null OCI coords
     assert c.code_anchors == ()
@@ -57,3 +57,33 @@ def test_from_corpus_hit_id_fallback_and_empty_content():
     assert c.id == 'docs/x.md'   # falls back to source_path when no chunk_id
     assert c.content == ''
     assert c.score == 0.0
+
+
+def test_epistemic_class_for_authority_bridge():
+    from daecore.memory.coordinates import epistemic_class_for_authority
+    assert epistemic_class_for_authority('canonical') == 'canonical'
+    assert epistemic_class_for_authority('local') == 'imported'
+    assert epistemic_class_for_authority('imported') == 'imported'
+    assert epistemic_class_for_authority(None) == 'canonical'   # unstamped → pre-15.6 default
+    # Fail-closed: an unrecognized non-None authority stays OUT of the floor.
+    assert epistemic_class_for_authority('bogus') == 'imported'
+
+
+def test_from_corpus_hit_local_authority_bridges_to_imported():
+    c = SalienceCandidate.from_corpus_hit({
+        'chunk_id': 'rfc1', 'text': 'a local RFC draft', 'score': 0.4,
+        'authority': 'local', 'action_vector': 'recommend',
+    })
+    assert c.epistemic_class == 'imported'       # local-root → imported (not canonical)
+    assert c.validation_status == 'unverified'
+    assert c.action_vector == 'recommend'        # carried from the stamped facet
+
+
+def test_local_corpus_hit_is_outside_salience_floor():
+    # H1 regression: a local-root chunk must NOT fire pre-attentively, while a
+    # canonical one still does. The floor reads epistemic_class.
+    from daecore.salience.gate import _FLOOR_CLASSES
+    local = SalienceCandidate.from_corpus_hit({'chunk_id': 'r', 'text': 'x', 'authority': 'local'})
+    canon = SalienceCandidate.from_corpus_hit({'chunk_id': 'c', 'text': 'y', 'authority': 'canonical'})
+    assert local.epistemic_class not in _FLOOR_CLASSES   # never pushed
+    assert canon.epistemic_class in _FLOOR_CLASSES        # still floor-eligible

@@ -56,6 +56,34 @@ class SourceConfig:
 
 
 @dataclass(frozen=True)
+class OverrideConfig:
+    """Deterministic facet pin for sections whose source path matches `path_glob`.
+
+    The determinism hatch (RFC §4): an operator pins `content_type` / `authority`
+    / `lifecycle` on a critical path so its facets never depend on the embedding
+    classifier. A pinned facet wins over frontmatter and the classifier; any
+    facet left unset falls through to the next resolution tier. Values are
+    validated against the real enums at load time (`_parse_override`).
+    """
+    path_glob: str
+    content_type: str | None = None
+    authority: str | None = None
+    lifecycle: str | None = None
+
+
+@dataclass(frozen=True)
+class RootConfig:
+    """An ingestion root's authority label (RFC §5/§7). Stamps `authority` on
+    every chunk whose source path falls under `path` (longest match wins);
+    bridges to epistemic_class at fire/rank time. Parallel to `[[sources]]`
+    during cutover — `[[sources]]` still drives file discovery until P5 folds
+    the two. `authority ∈ {canonical, local, imported}`, validated at load.
+    """
+    path: str
+    authority: str = "canonical"
+
+
+@dataclass(frozen=True)
 class GraphPattern:
     type: str
     regex: str
@@ -267,6 +295,14 @@ class Config:
     scope: ScopeConfig = field(default_factory=ScopeConfig)
     spatial_bias: SpatialBiasConfig = field(default_factory=SpatialBiasConfig)
     salience: SalienceConfig = field(default_factory=SalienceConfig)
+    # Deterministic facet pins (RFC §4 hatch). Parsed from `[[overrides]]`;
+    # consumed by the ingest-time facet resolver. Hashed into
+    # `index_signature` because a pin change re-stamps chunk facets.
+    overrides: tuple[OverrideConfig, ...] = ()
+    # Ingestion-root authority labels (RFC §5). Parsed from `[[roots]]`; stamp
+    # the `authority` facet by longest-path match. Hashed into `index_signature`
+    # (an authority change re-stamps + re-bridges epistemic_class).
+    roots: tuple[RootConfig, ...] = ()
     # Per ADR `2026-05-08-daecore-memory-write-policy.md` Decision 6 the
     # generated-memory store moves from `<repo_root>/.daecore/memory/` to a
     # user-home location so memories are portable across workspaces. None
@@ -344,6 +380,18 @@ class Config:
                     'exclude_globs': list(s.exclude_globs),
                 }
                 for s in self.sources
+            ],
+            'overrides': [
+                {
+                    'path_glob': o.path_glob,
+                    'content_type': o.content_type,
+                    'authority': o.authority,
+                    'lifecycle': o.lifecycle,
+                }
+                for o in self.overrides
+            ],
+            'roots': [
+                {'path': r.path, 'authority': r.authority} for r in self.roots
             ],
             'graph': {
                 'enabled': self.graph.enabled,

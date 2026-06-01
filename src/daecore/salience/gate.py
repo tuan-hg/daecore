@@ -34,16 +34,16 @@ from daecore.salience.situation import SituationVector
 from daecore.salience.stats import SessionState
 
 # Fail-closed floor: only these provenance-bound classes push pre-attentively by
-# default. Operator `manual-source` seeds resolve to USER_CONFIRMED upstream, so
+# default. Operator `manual-source` seeds resolve to CONFIRMED upstream, so
 # they are covered. `observed_runtime` additionally requires evidence-promotion
 # (see `_is_evidence_promoted`). `expertise_canonical` is intentionally NOT here:
-# the locked floor enumerates only canonical / user_confirmed / promoted
+# the locked floor enumerates only canonical / confirmed / promoted
 # observed_runtime, and an ambiguous class defaults OUT of an injection barrier —
 # it stays fully recall-able, just not pushed. Widen only behind an
 # operator-write-channel check plus ratification.
 _FLOOR_CLASSES = frozenset({
     EpistemicClass.CANONICAL.value,
-    EpistemicClass.USER_CONFIRMED.value,
+    EpistemicClass.CONFIRMED.value,
 })
 _PROMOTABLE_CLASS = EpistemicClass.OBSERVED_RUNTIME.value
 

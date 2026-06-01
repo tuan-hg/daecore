@@ -74,6 +74,8 @@ from daecore.config.schema import (
     InduceConfig,
     LiveReindexConfig,
     McpConfig,
+    OverrideConfig,
+    RootConfig,
     SalienceConfig,
     SecurityConfig,
     SourceConfig,
@@ -182,6 +184,65 @@ def _parse_source(d: dict, idx: int) -> SourceConfig:
         purpose=raw_purpose,
         examples=tuple(raw_examples),
     )
+
+
+# Config-level authority labels (RFC §5). A distinct vocabulary from
+# EpistemicClass: `local` is config-only and bridges to the `imported`
+# epistemic value at ingest (P3.2). Validated here so a typo fails the
+# load, not silently mis-stamps every matched chunk.
+_VALID_AUTHORITIES = frozenset({"canonical", "local", "imported"})
+
+
+def _parse_override(d: dict, idx: int) -> OverrideConfig:
+    where = f"overrides[{idx}]"
+    # Local import: keep `daecore.config` importable without pulling the
+    # memory package (and its config back-reference) at module load.
+    from daecore.memory.coordinates import ContentType, LifecycleState
+
+    path_glob = _require(d, "path_glob", where)
+    if not isinstance(path_glob, str) or not path_glob.strip():
+        raise ConfigError(f"{where}.path_glob must be a non-empty string")
+
+    content_type = d.get("content_type")
+    if content_type is not None and content_type not in {c.value for c in ContentType}:
+        raise ConfigError(
+            f"{where}.content_type {content_type!r} must be one of "
+            f"{sorted(c.value for c in ContentType)}"
+        )
+    authority = d.get("authority")
+    if authority is not None and authority not in _VALID_AUTHORITIES:
+        raise ConfigError(
+            f"{where}.authority {authority!r} must be one of {sorted(_VALID_AUTHORITIES)}"
+        )
+    lifecycle = d.get("lifecycle")
+    if lifecycle is not None and lifecycle not in {s.value for s in LifecycleState}:
+        raise ConfigError(
+            f"{where}.lifecycle {lifecycle!r} must be one of "
+            f"{sorted(s.value for s in LifecycleState)}"
+        )
+    if content_type is None and authority is None and lifecycle is None:
+        raise ConfigError(
+            f"{where}: must pin at least one of content_type / authority / lifecycle"
+        )
+    return OverrideConfig(
+        path_glob=path_glob,
+        content_type=content_type,
+        authority=authority,
+        lifecycle=lifecycle,
+    )
+
+
+def _parse_root(d: dict, idx: int) -> RootConfig:
+    where = f"roots[{idx}]"
+    path = _require(d, "path", where)
+    if not isinstance(path, str) or not path.strip():
+        raise ConfigError(f"{where}.path must be a non-empty string")
+    authority = d.get("authority", "canonical")
+    if authority not in _VALID_AUTHORITIES:
+        raise ConfigError(
+            f"{where}.authority {authority!r} must be one of {sorted(_VALID_AUTHORITIES)}"
+        )
+    return RootConfig(path=path, authority=authority)
 
 
 def _parse_graph(d: dict) -> GraphConfig:
@@ -554,6 +615,16 @@ def _build_config(
             raise ConfigError(f"duplicate source name: {s.name!r}")
         seen_names.add(s.name)
 
+    raw_overrides = data.get("overrides") or []
+    if not isinstance(raw_overrides, list):
+        raise ConfigError("daecore.toml: [[overrides]] must be an array of tables")
+    overrides = tuple(_parse_override(o, i) for i, o in enumerate(raw_overrides))
+
+    raw_roots = data.get("roots") or []
+    if not isinstance(raw_roots, list):
+        raise ConfigError("daecore.toml: [[roots]] must be an array of tables")
+    roots = tuple(_parse_root(r, i) for i, r in enumerate(raw_roots))
+
     graph = _parse_graph(data.get("graph") or {})
 
     pc_section = data.get("prepare_context") or {}
@@ -701,6 +772,8 @@ def _build_config(
         reranker_model=reranker_model,
         fusion=fusion,
         sources=sources,
+        overrides=overrides,
+        roots=roots,
         graph=graph,
         prepare_context_patterns=prepare_context_patterns,
         live_reindex=live_reindex,

@@ -35,7 +35,13 @@ class AcceleratorStatus:
 
     @property
     def accelerated_providers(self) -> tuple[str, ...]:
-        return tuple(p for p in self.providers if p != _CPU_PROVIDER)
+        # Whitelist the providers that actually run local GPU/NPU compute.
+        # ONNX Runtime >=1.20 ships non-compute stubs (e.g.
+        # AzureExecutionProvider, a cloud endpoint client) in the default
+        # provider list; counting "anything != CPU" mislabels those as GPU
+        # acceleration, which both prints a false "GPU ready" notice AND makes
+        # `choose_runtime_install` skip the real DirectML/CUDA install.
+        return tuple(p for p in self.providers if p in _ACCEL_PROVIDER_LABELS)
 
     @property
     def cpu_only_runtime(self) -> bool:

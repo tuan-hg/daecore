@@ -52,12 +52,14 @@ def _make_stub_searcher(initial_results: list[dict[str, Any]],
                           rrf_k=60, dense_threshold=None,
                           fusion='rrf', alpha=0.6,
                           graph_expand_max=0, query_variants=None,
-                          expand_if_weak=False, _already_expanded=False):
+                          expand_if_weak=False, _already_expanded=False,
+                          facet_rowids=None):
         calls.append({
             'query_text': query_text,
             'top_k': top_k,
             'top_n': top_n,
             'source_filter': source_filter,
+            'facet_rowids': facet_rowids,
             'expand_if_weak': expand_if_weak,
             '_already_expanded': _already_expanded,
         })
@@ -321,3 +323,41 @@ def test_expansion_metadata_shape(monkeypatch):
     # the attribute as None.
     empty = SearchResults()
     assert empty.expansion_metadata is None
+
+
+def test_expansion_threads_source_filter_and_facet_rowids(monkeypatch):
+    """The expansion re-invocation must preserve BOTH restrictions.
+
+    `_maybe_adaptive_expand` widens top_k by re-running the underlying
+    search. If it drops `facet_rowids` (or `source_filter`), the wider
+    re-run runs unfiltered and leaks chunks outside the facet/source
+    restriction into the final results. This pins the kwargs threading
+    at the wiring level: revert either and the recursive call records
+    the value as missing.
+    """
+    from daecore.retrieval.searcher import SearchResults
+
+    monkeypatch.delenv("DAECORE_ADAPTIVE_TOPK", raising=False)
+    searcher, calls = _make_stub_searcher(
+        initial_results=[{"score": 0.42, "memory_id": "m1"}],
+    )
+
+    facet_set = {7, 11, 13}
+    initial = SearchResults([{"score": 0.42, "memory_id": "m1"}])
+    result = searcher._maybe_adaptive_expand(
+        initial,
+        kind="hybrid",
+        query_text="how does auth retry work",
+        query_embedding=[0.1] * 8,
+        source_filter="docs",
+        original_top_k=5,
+        already_expanded=False,
+        expand_if_weak=False,
+        facet_rowids=facet_set,
+        hybrid_kwargs={},
+    )
+    assert result.expansion_metadata is not None  # the ladder fired
+    assert len(calls) == 1
+    # Both restrictions must reach the expanded re-run unchanged.
+    assert calls[0]["source_filter"] == "docs"
+    assert calls[0]["facet_rowids"] == facet_set

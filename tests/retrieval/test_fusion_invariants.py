@@ -330,8 +330,28 @@ class ToResultContractTests(unittest.TestCase):
         expected_keys = {
             'chunk_id', 'text', 'content', 'source', 'source_path',
             'file', 'section_path', 'date', 'type', 'title', 'score',
+            # Facet columns — nullable, surfaced for facet routing.
+            'content_type', 'lifecycle_state', 'authority',
+            'facet_confidence', 'action_vector',
+            # Per-document temporal stamp — nullable, surfaced for timeline order.
+            'corpus_date',
         }
         self.assertEqual(set(result.keys()), expected_keys)
+
+    def test_facet_columns_default_none_and_pass_through(self) -> None:
+        s = self._searcher()
+        # A minimal row (no facet keys) → facets None, not a KeyError.
+        bare = s._to_result(self._row(), score=0.5)
+        self.assertIsNone(bare['content_type'])
+        self.assertIsNone(bare['action_vector'])
+        # When the row carries facets, they pass through.
+        full = s._to_result(
+            self._row(content_type='decision', authority='local', action_vector='inform'),
+            score=0.5,
+        )
+        self.assertEqual(full['content_type'], 'decision')
+        self.assertEqual(full['authority'], 'local')
+        self.assertEqual(full['action_vector'], 'inform')
 
     def test_text_aliases_content(self) -> None:
         s = self._searcher()

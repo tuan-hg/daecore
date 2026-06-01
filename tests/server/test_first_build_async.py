@@ -1,0 +1,121 @@
+"""Async first-index build: serve an empty placeholder while building in the
+background, surface a 'building' status, and never block queries on the cold
+embed. Hermetic — no model load, the background build is mocked out."""
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from daecore import storage
+from daecore.server import _state
+from daecore.server import lifecycle
+
+
+@pytest.fixture(autouse=True)
+def _reset_state():
+    before = (_state._first_build_in_progress, _state._stale_check_done, _state._searcher)
+    _state._first_build_in_progress = False
+    yield
+    (_state._first_build_in_progress, _state._stale_check_done, _state._searcher) = before
+
+
+def test_index_build_in_progress_reflects_flag():
+    _state._first_build_in_progress = False
+    assert lifecycle.index_build_in_progress() is False
+    _state._first_build_in_progress = True
+    assert lifecycle.index_build_in_progress() is True
+
+
+def test_start_background_first_build_creates_empty_index_and_sets_flags(monkeypatch, tmp_path):
+    index_path = tmp_path / "index.db"
+    cfg = SimpleNamespace(index_path=str(index_path), embedder_model="daecore/bge-base-lora")
+
+    # Keep it model-independent + don't actually spawn the background build.
+    monkeypatch.setattr(lifecycle.storage, "infer_embed_dim", lambda _m: 8)
+    spawned = {}
+
+    class _FakeThread:
+        def __init__(self, target=None, name=None, daemon=None):
+            spawned["target"] = target
+            spawned["name"] = name
+
+        def start(self):
+            spawned["started"] = True
+
+    monkeypatch.setattr(lifecycle.threading, "Thread", _FakeThread)
+
+    lifecycle._start_background_first_build(cfg)
+
+    # Empty placeholder index exists immediately and is a valid 0-chunk index.
+    assert index_path.exists()
+    conn = storage.open_db(str(index_path))
+    try:
+        storage.verify_schema(conn, embed_dim=8)  # must not raise
+        assert storage.get_chunk_count(conn) == 0
+    finally:
+        conn.close()
+
+    # Flags: building True, and the lazy stale-check suppressed so _get_searcher
+    # opens the placeholder instead of racing a synchronous rebuild.
+    assert _state._first_build_in_progress is True
+    assert _state._stale_check_done is True
+    # Background build was dispatched on a daemon-named thread.
+    assert spawned.get("started") is True
+    assert spawned["name"] == "daecore-first-build"
+    assert spawned["target"] is lifecycle._background_first_build
+
+
+def test_kick_off_first_build_is_idempotent(monkeypatch, tmp_path):
+    # A sibling caller (warmup vs a racing query) must not start a second build.
+    index_path = tmp_path / "index.db"
+    cfg = SimpleNamespace(index_path=str(index_path), embedder_model="daecore/bge-base-lora")
+    monkeypatch.setattr(lifecycle.storage, "infer_embed_dim", lambda _m: 8)
+    starts = []
+
+    class _FakeThread:
+        def __init__(self, target=None, name=None, daemon=None):
+            self._t = target
+
+        def start(self):
+            starts.append(self._t)
+
+    monkeypatch.setattr(lifecycle.threading, "Thread", _FakeThread)
+    _state._first_build_in_progress = True  # already running
+    lifecycle._kick_off_first_build_locked(cfg)
+    assert starts == []  # no second build spawned
+
+
+def test_background_first_build_success_clears_flag_keeps_stale_done(monkeypatch):
+    _state._first_build_in_progress = True
+    _state._stale_check_done = True
+    monkeypatch.setattr(lifecycle, "_background_rebuild_and_swap", lambda: True)
+    lifecycle._background_first_build()
+    assert _state._first_build_in_progress is False
+    assert _state._stale_check_done is True  # success: no retry needed
+
+
+def test_background_first_build_failed_swap_enables_retry(monkeypatch):
+    # _background_rebuild_and_swap swallows build errors and returns False.
+    _state._first_build_in_progress = True
+    _state._stale_check_done = True
+    monkeypatch.setattr(lifecycle, "_background_rebuild_and_swap", lambda: False)
+    lifecycle._background_first_build()
+    assert _state._first_build_in_progress is False
+    assert _state._stale_check_done is False  # reopened so the next query retries
+
+
+def test_background_first_build_clears_flag_even_on_exception(monkeypatch):
+    _state._first_build_in_progress = True
+    _state._stale_check_done = True
+
+    def _boom():
+        raise RuntimeError("build blew up")
+
+    monkeypatch.setattr(lifecycle, "_background_rebuild_and_swap", _boom)
+    with pytest.raises(RuntimeError, match="build blew up"):
+        lifecycle._background_first_build()
+    # Flag MUST clear in the finally so health() stops reporting 'building';
+    # stale-check reopens so a hard failure still gets a retry.
+    assert _state._first_build_in_progress is False
+    assert _state._stale_check_done is False

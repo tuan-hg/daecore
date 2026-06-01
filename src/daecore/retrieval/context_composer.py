@@ -12,8 +12,19 @@ from daecore.memory.search import MemorySearchHit, search_memory
 CONTEXT_SCHEMA_VERSION = 1
 GENERATED_MEMORY_AUTHORITY = 0.68
 CANONICAL_AUTHORITY = 1.0
+# Local/imported-root corpus ranks below canonical (RFC §5: a canonical ADR
+# outranks a local RFC at equal retrieval score) but above generated memory.
+LOCAL_AUTHORITY = 0.9
 GENERATED_MEMORY_COMPOSITE_CEILING = CANONICAL_AUTHORITY - 0.01
 GENERATED_MEMORY_RAW_MAX = 0.92 + 1.0 + 0.3
+
+
+def _corpus_authority_score(authority: str | None) -> float:
+    """Authority weight for corpus ranking. An unstamped chunk (None) stays
+    canonical — the pre-15.6 behavior where every corpus hit was canonical."""
+    if authority in ("local", "imported"):
+        return LOCAL_AUTHORITY
+    return CANONICAL_AUTHORITY
 
 
 def _memory_filter_reason(hit: MemorySearchHit, *, include_candidates: bool) -> str | None:
@@ -154,12 +165,18 @@ def retrieve_memory_context(
 def _corpus_item(result: dict[str, Any]) -> dict[str, Any]:
     raw_score = result.get('score')
     score = float(raw_score) if raw_score is not None else 0.0
+    authority = result.get('authority') or 'canonical'
+    authority_score = _corpus_authority_score(result.get('authority'))
     return {
         'channel': 'canonical_corpus',
-        'authority': 'canonical',
-        'authority_score': CANONICAL_AUTHORITY,
-        'composite_score': round(CANONICAL_AUTHORITY + max(0.0, min(score, 1.0)), 6),
+        'authority': authority,
+        'authority_score': authority_score,
+        'composite_score': round(authority_score + max(0.0, min(score, 1.0)), 6),
         'chunk_id': result.get('chunk_id'),
+        'content_type': result.get('content_type'),
+        'action_vector': result.get('action_vector'),
+        'lifecycle_state': result.get('lifecycle_state'),
+        'corpus_date': result.get('corpus_date'),
         'text': result.get('text') or result.get('content') or '',
         'source': result.get('source'),
         'source_path': result.get('source_path') or result.get('file'),

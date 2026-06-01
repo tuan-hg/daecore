@@ -9,7 +9,7 @@ Schema mirrors the JSONL artifacts the SqlcipherBackend replaces:
   - ``conversations``← ``conversations.jsonl``
   - ``archon_per_project`` ← ``archon-supplement.jsonl``
 
-Hybrid column design (per advisor 2026-05-26): explicit columns for the
+Hybrid column design: explicit columns for the
 multi-axis schema-v2 record fields so ``PRAGMA table_info`` matches the
 ``MemoryRecord`` dataclass coordinates, PLUS a ``payload`` JSON column
 that round-trips the entire ``to_dict()`` form. The explicit columns are
@@ -155,7 +155,7 @@ CREATE TABLE IF NOT EXISTS archon_per_project (
 # Columns intentionally version-scoped by project_id so a future store
 # cutover can partition reads without drifting on stale cross-project rows.
 # The learning-loop columns (grounded_count, ignored_count, corrected_count)
-# exist structurally in v1 but stay 0 until the Periodic Feedback slot
+# exist structurally in v1 but stay 0 until Periodic Feedback
 # supplies RFDP signal. Per-session firing state (fires-this-session, cooldown,
 # token budget) is intentionally NOT persisted here: the daemon is a singleton
 # serving concurrent sessions, so a shared per-rule column would clobber across

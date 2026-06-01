@@ -59,6 +59,31 @@ class ContextComposerTests(unittest.TestCase):
             )
             self.assertEqual(bundle["guardrails"]["canonical_precedence"], True)
 
+    def test_local_authority_corpus_ranks_below_canonical_at_equal_score(self):
+        from daecore.retrieval.context_composer import (
+            CANONICAL_AUTHORITY,
+            LOCAL_AUTHORITY,
+            _corpus_item,
+        )
+        canon = _corpus_item({"chunk_id": "c", "text": "x", "score": 0.8, "authority": "canonical"})
+        local = _corpus_item({"chunk_id": "l", "text": "y", "score": 0.8, "authority": "local"})
+        imported = _corpus_item({"chunk_id": "i", "text": "z", "score": 0.8, "authority": "imported"})
+        unstamped = _corpus_item({"chunk_id": "u", "text": "w", "score": 0.8})  # no facet
+        self.assertEqual(canon["authority_score"], CANONICAL_AUTHORITY)
+        self.assertEqual(local["authority_score"], LOCAL_AUTHORITY)
+        self.assertEqual(imported["authority_score"], LOCAL_AUTHORITY)
+        self.assertEqual(unstamped["authority_score"], CANONICAL_AUTHORITY)  # None → canonical
+        self.assertGreater(canon["composite_score"], local["composite_score"])
+        self.assertEqual(local["authority"], "local")
+
+    def test_local_corpus_still_outranks_generated_memory_ceiling(self):
+        from daecore.retrieval.context_composer import (
+            GENERATED_MEMORY_COMPOSITE_CEILING,
+            _corpus_item,
+        )
+        local = _corpus_item({"chunk_id": "l", "text": "y", "score": 0.5, "authority": "local"})
+        self.assertGreater(local["composite_score"], GENERATED_MEMORY_COMPOSITE_CEILING)
+
     def test_retrieve_memory_context_filters_unvalidated_candidates_and_overload(self):
         now = datetime(2026, 5, 7, tzinfo=UTC)
         with tempfile.TemporaryDirectory() as td:

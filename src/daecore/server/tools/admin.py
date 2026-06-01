@@ -47,10 +47,12 @@ def health(ctx: Context | None = None) -> str:
     _s._check_mcp_rate_limit('health', ctx)
     t0 = time.perf_counter()
     config = _s._get_config()
+    building = _s.index_build_in_progress()
     if not Path(config.index_path).exists():
         body = (
             f"index missing at {config.index_path}\n"
-            f"call refresh_archive() to build it"
+            + ("first build in progress — serving empty until ready\n" if building
+               else "call refresh_archive() to build it")
         )
         elapsed_ms = (time.perf_counter() - t0) * 1000
         return _s._wrap_with_banner(
@@ -95,6 +97,7 @@ def health(ctx: Context | None = None) -> str:
         f"  index_path:    {config.index_path}\n"
         f"  config:        {config.config_path or '(default)'}\n"
         f"  chunk_count:   {chunk_count}\n"
+        f"  index_status:  {'building (first index in progress)' if building else 'ready'}\n"
         f"  embedder:      {embedder_model} (dim={embedder_dim})\n"
         f"  reranker:      {config.reranker_model}\n"
         f"  schema_version: {schema_version}\n"

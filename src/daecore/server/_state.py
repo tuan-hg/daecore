@@ -21,6 +21,13 @@ _model = None
 _searcher: SemanticSearcher | None = None
 _stale_check_done: bool = False
 
+# True while the initial cold index build runs in the background (no prior
+# snapshot existed). An empty placeholder index is served meanwhile so queries
+# return empty + a 'building' status instead of blocking on the full embed.
+# Set by _start_background_first_build, cleared in _background_first_build's
+# finally. Guarded by _singleton_lock; surfaced by health().
+_first_build_in_progress: bool = False
+
 # Salience firing engine singleton; built lazily by
 # _get_salience_engine() and shared by the /salience route + the reconciler.
 _salience_engine = None

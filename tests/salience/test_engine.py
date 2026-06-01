@@ -102,7 +102,7 @@ def _engine(backend, *, scope='proj', rules=(), rule_stats=None, on_fire=None,
     )
 
 
-_PROMOTED = dict(epistemic_class='user_confirmed', validation_status='empirically_validated')
+_PROMOTED = dict(epistemic_class='confirmed', validation_status='empirically_validated')
 
 
 class EngineFiringTests:

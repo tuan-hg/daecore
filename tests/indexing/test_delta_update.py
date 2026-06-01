@@ -5,8 +5,8 @@ each insert path embeds via fastembed. The contract these tests lock:
 
   - Path round-trip: watchdog-reported absolute paths match DB-stored
     `source_path` after `normalize_source_path`. Mismatch silently
-    appears as "all chunks new" with no log line — the highest-bite
-    failure mode advisor flagged.
+    appears as "all chunks new" with no log line, which is the
+    highest-impact failure mode covered here.
   - Atomicity: DELETE + INSERT for one file commits as one transaction.
   - Action labels: created / modified / deleted / no_match / no_chunks
     are stable contract surface for the SSE consumer.
@@ -146,7 +146,7 @@ class DeltaUpdateTests(unittest.TestCase):
 class PathRoundTripTests(unittest.TestCase):
     """Watchdog reports OS-native absolute paths; the DB stores POSIX
     repo-relative form via `parsers.relpath`. Mismatch silently corrupts
-    the diff (advisor flagged this as the load-bearing failure mode).
+    the diff, so this locks the load-bearing round trip.
     Round-trip locked here so any normalize_source_path drift fails fast.
     """
 
@@ -345,6 +345,132 @@ class GraphReferencesAfterDeltaTests(unittest.TestCase):
             ).fetchone()[0]
         finally:
             conn.close()
+
+
+class FrontmatterOnlyEditRestampsUnchangedChunksTests(unittest.TestCase):
+    """A frontmatter-only edit (date:/authority:, identical body) changes no
+    chunk content, so the H2 section chunks survive as `unchanged` (no inserts).
+    The delta path must still re-stamp their facet + corpus_date columns from
+    the NEW frontmatter — otherwise the index is marked fresh while carrying
+    stale metadata and never auto-repairs until a full rebuild. This is the seam
+    the chunk-level delta tests above missed (they only asserted on inserts).
+    """
+
+    _BODY = (
+        "## Note\n\nThis section body is long enough to clear the chunking "
+        "threshold and stays byte-identical across the frontmatter edit.\n"
+    )
+
+    def _doc(self, date: str, authority: str) -> str:
+        return f"---\ndate: {date}\nauthority: {authority}\n---\n\n{self._BODY}"
+
+    def _h2_row(self, db_path: Path) -> sqlite3.Row:
+        conn = sqlite3.connect(str(db_path))
+        conn.row_factory = sqlite3.Row
+        try:
+            # The H2 'Note' section chunk — stable across the frontmatter edit.
+            return conn.execute(
+                "SELECT id, corpus_date, authority FROM chunks "
+                "WHERE section_path = '## Note'"
+            ).fetchone()
+        finally:
+            conn.close()
+
+    def test_frontmatter_only_edit_restamps_unchanged_chunk(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve()
+            (repo / "docs").mkdir()
+            f = repo / "docs" / "note.md"
+            f.write_text(self._doc("2024-01-01", "local"), encoding="utf-8")
+            cfg = _make_config(repo)
+            indexer.build_index(cfg)
+
+            before = self._h2_row(cfg.index_path)
+            self.assertEqual(before["corpus_date"], "2024-01-01")
+            self.assertEqual(before["authority"], "local")
+            h2_id = before["id"]
+
+            # Edit ONLY the frontmatter; the H2 body is byte-identical, so the
+            # H2 chunk id does not change -> it is an `unchanged` chunk.
+            f.write_text(self._doc("2026-05-31", "canonical"), encoding="utf-8")
+            result = indexer.delta_update_for_file(cfg, f)
+
+            # The H2 chunk was not re-inserted (its content is unchanged); the
+            # only inserts/deletes are the preamble chunk that carries the
+            # frontmatter text.
+            self.assertGreaterEqual(result["unchanged"], 1)
+
+            after = self._h2_row(cfg.index_path)
+            self.assertEqual(after["id"], h2_id, "H2 chunk id must be stable")
+            # The load-bearing assertions: the surviving chunk now carries the
+            # NEW frontmatter-derived corpus_date and authority, not the stale.
+            self.assertEqual(after["corpus_date"], "2026-05-31")
+            self.assertEqual(after["authority"], "canonical")
+
+    def test_authority_flip_signals_facets_restamped(self) -> None:
+        # A facet-FILTER column flip (authority local->canonical) on an
+        # otherwise-unchanged chunk must set `facets_restamped` so the watcher
+        # invalidates the searcher's facet-rowid cache. Use a sub-30-char
+        # frontmatter so it is not itself a chunk -> zero inserts/deletes.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve()
+            (repo / "docs").mkdir()
+            f = repo / "docs" / "note.md"
+            small = "---\nauthority: local\n---\n\n"
+            f.write_text(small + self._BODY, encoding="utf-8")
+            cfg = _make_config(repo)
+            indexer.build_index(cfg)
+
+            f.write_text(
+                "---\nauthority: canonical\n---\n\n" + self._BODY,
+                encoding="utf-8",
+            )
+            result = indexer.delta_update_for_file(cfg, f)
+            self.assertEqual(result["inserted"], 0)
+            self.assertEqual(result["deleted"], 0)
+            self.assertGreaterEqual(result["unchanged"], 1)
+            self.assertTrue(result["facets_restamped"])
+
+    def test_byte_identical_rewrite_does_not_signal_restamp(self) -> None:
+        # A no-op editor save (identical bytes) re-stamps the same values, so
+        # no facet-filter column moved -> facets_restamped stays False, sparing
+        # an unnecessary vocab-cache invalidation on every file touch.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve()
+            (repo / "docs").mkdir()
+            f = repo / "docs" / "note.md"
+            doc = "---\nauthority: local\n---\n\n" + self._BODY
+            f.write_text(doc, encoding="utf-8")
+            cfg = _make_config(repo)
+            indexer.build_index(cfg)
+
+            f.write_text(doc, encoding="utf-8")  # identical
+            result = indexer.delta_update_for_file(cfg, f)
+            self.assertEqual(result["inserted"], 0)
+            self.assertEqual(result["deleted"], 0)
+            self.assertFalse(result["facets_restamped"])
+
+    def test_index_not_marked_fresh_while_facets_stale(self) -> None:
+        # After the frontmatter edit + delta, an _index_is_stale check must not
+        # find the just-updated chunk carrying stale metadata. We assert the
+        # stamped value directly (the re-stamp ran inside the same transaction
+        # that bumped indexed_at), so a "fresh" index is also a correct one.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve()
+            (repo / "docs").mkdir()
+            f = repo / "docs" / "note.md"
+            f.write_text(self._doc("2024-01-01", "local"), encoding="utf-8")
+            cfg = _make_config(repo)
+            indexer.build_index(cfg)
+
+            f.write_text(self._doc("2026-05-31", "canonical"), encoding="utf-8")
+            indexer.delta_update_for_file(cfg, f)
+
+            # indexed_at moved (index considered fresh) AND the facet is current.
+            self.assertIsNotNone(_meta(cfg.index_path, "indexed_at"))
+            after = self._h2_row(cfg.index_path)
+            self.assertEqual(after["corpus_date"], "2026-05-31")
+            self.assertEqual(after["authority"], "canonical")
 
 
 class FreshnessWatermarkTests(unittest.TestCase):

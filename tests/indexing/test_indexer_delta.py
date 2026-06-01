@@ -132,6 +132,50 @@ def _meta(db_path: Path, key: str) -> str | None:
         conn.close()
 
 
+def _set_watermark(db_path: Path, epoch: float) -> None:
+    """Force the index freshness watermark to a fixed value.
+
+    Discovery (`files_modified_since_indexed`) keys off `indexed_at_micro`
+    first, then `indexed_at` (see `_indexed_at_threshold`). Both are set so
+    a test can place the watermark decades in the past, well below file
+    mtimes it also fixes — making mid-batch-failure re-discovery
+    deterministic regardless of the real wall clock.
+    """
+    conn = sqlite3.connect(str(db_path))
+    try:
+        storage.set_meta(conn, "indexed_at", str(int(epoch)))
+        storage.set_meta(conn, "indexed_at_micro", repr(float(epoch)))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _facet_snapshot(db_path: Path) -> dict[str, tuple]:
+    """{chunk_id: (content, all facet columns)} for delta-vs-full parity.
+
+    Compares the full chunk identity AND every facet column the searcher
+    consults — not just chunk counts — so a delta that lands the right rows
+    with the wrong facets still fails the parity assertion.
+    """
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(
+            "SELECT id, content, content_type, lifecycle_state, authority, "
+            "facet_confidence, action_vector, corpus_date FROM chunks"
+        ).fetchall()
+    finally:
+        conn.close()
+    return {
+        r["id"]: (
+            r["content"], r["content_type"], r["lifecycle_state"],
+            r["authority"], r["facet_confidence"], r["action_vector"],
+            r["corpus_date"],
+        )
+        for r in rows
+    }
+
+
 class _stub_embedder:
     """Context manager: patches make_embedder + _embedder_providers on indexer."""
 
@@ -482,6 +526,179 @@ class IncrementalRefreshTests(unittest.TestCase):
 
         self.assertEqual(result["mode"], "full")
         self.assertEqual(result["fallback_reason"], "config_hash_changed")
+
+
+class DeltaDurabilityTests(unittest.TestCase):
+    """Delta-path durability: a delta must converge on the same index a full
+    rebuild produces, even across a mid-batch failure or a duplicate chunk_id.
+    """
+
+    # Fixed timestamps decades in the past, separated so file mtimes sit just
+    # above the seeded watermark. A correct deferred bump leaves the watermark
+    # here on failure (mtimes stay above it → re-discovery works); a buggy
+    # per-file bump jumps the watermark to ~now (≈1.78e9), overshooting these
+    # mtimes so the unprocessed file is skipped on retry. Decade-wide gaps
+    # remove all sub-second clock flakiness.
+    _PAST_WATERMARK = 1_000_000_000.0  # ~2001-09-09
+    _PAST_MTIME = 1_000_000_500.0      # same era, just after the watermark
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self._tmp.name).resolve()
+        (self.repo / "docs").mkdir()
+        self.cfg = _make_config(self.repo)
+        # Two indexed files so an incremental batch spans more than one delta.
+        self.a = self.repo / "docs" / "a.md"
+        self.b = self.repo / "docs" / "b.md"
+        self.a.write_text(f"## Alpha\n\n{BODY_A}\n")
+        self.b.write_text(f"## Beta\n\n{BODY_B}\n")
+        with _stub_embedder():
+            indexer.build_index(self.cfg)
+        self.assertEqual(_chunk_count(self.cfg.index_path), 2)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _full_build_snapshot(self) -> dict[str, tuple]:
+        """Build the current on-disk corpus from scratch in a sibling index
+        and return its facet snapshot — the parity oracle.
+        """
+        sibling = self.repo / "full.db"
+        full_cfg = replace(self.cfg, index_path=sibling)
+        with _stub_embedder():
+            indexer.build_index(full_cfg)
+        snap = _facet_snapshot(sibling)
+        sibling.unlink()
+        return snap
+
+    # ------------------------------------------------------------------
+    # FIX 1 — mid-batch failure must NOT advance the freshness watermark
+    # ------------------------------------------------------------------
+
+    def test_failed_batch_leaves_watermark_and_retry_matches_full_build(self) -> None:
+        """A 2nd-file delta failure leaves `indexed_at` unchanged; a retry
+        processes both files and converges on a full-build-identical index.
+
+        Mutation (pre-fix, per-file watermark bump): the first file's delta
+        commits the watermark to "now", so on the retry the unprocessed second
+        file's mtime no longer exceeds the watermark and it is skipped — the
+        final-vs-full parity assertion then FAILS.
+        """
+        import os
+        # Seed the watermark decades in the past; set both changed files'
+        # mtimes just above it. Now a correct deferred bump leaves the
+        # watermark in the past on failure (both files stay discoverable),
+        # while a per-file bump would jump it past these mtimes.
+        _set_watermark(self.cfg.index_path, self._PAST_WATERMARK)
+        self.a.write_text(f"## Alpha\n\n{BODY_A}\n\n## Gamma\n\n{BODY_C}\n")
+        self.b.write_text(f"## Beta\n\n{BODY_B}\n\n## Delta\n\n{BODY_A} extra body here.\n")
+        os.utime(self.a, (self._PAST_MTIME, self._PAST_MTIME))
+        os.utime(self.b, (self._PAST_MTIME, self._PAST_MTIME))
+        before_watermark = _meta(self.cfg.index_path, "indexed_at")
+
+        # Fail the SECOND delta call. The real first call has already committed
+        # its chunk rows (watermark deferred); the batch-end bump must not fire.
+        real_delta = indexer.delta_update_for_file
+        calls = [0]
+
+        def _flaky_delta(config, abs_path, **kwargs):
+            calls[0] += 1
+            if calls[0] == 2:
+                raise RuntimeError("injected mid-batch delta failure")
+            return real_delta(config, abs_path, **kwargs)
+
+        with patch.object(indexer, "delta_update_for_file", side_effect=_flaky_delta):
+            with _stub_embedder():
+                with self.assertRaises(RuntimeError):
+                    indexer.build_index_incremental(self.cfg)
+
+        after_watermark = _meta(self.cfg.index_path, "indexed_at")
+        self.assertEqual(
+            after_watermark,
+            before_watermark,
+            "failed batch must leave the freshness watermark at its old value",
+        )
+
+        # Retry: no injected failure. The old watermark must still mark BOTH
+        # changed files as modified-since-indexed, so both get processed.
+        with _stub_embedder():
+            result = indexer.build_index_incremental(self.cfg)
+        self.assertEqual(result["mode"], "incremental")
+
+        delta_snap = _facet_snapshot(self.cfg.index_path)
+        full_snap = self._full_build_snapshot()
+        self.assertEqual(
+            delta_snap,
+            full_snap,
+            "after the failed batch + retry, the incremental index must equal "
+            "a full rebuild of the identical corpus (chunks + all facet columns)",
+        )
+
+    # ------------------------------------------------------------------
+    # FIX 1 — the single-file watcher path still advances the watermark
+    # ------------------------------------------------------------------
+
+    def test_single_file_delta_bumps_watermark_by_default(self) -> None:
+        """A direct `delta_update_for_file` (watcher path, default args) must
+        still advance the freshness watermark per file.
+
+        `rebuild_nonce` is a fresh uuid4 on every bump, so it differs whenever
+        the bump fired — robust to same-second `indexed_at` collisions.
+        """
+        before_nonce = _meta(self.cfg.index_path, "rebuild_nonce")
+        self.a.write_text(f"## Alpha\n\n{BODY_A}\n\n## Gamma\n\n{BODY_C}\n")
+        with _stub_embedder():
+            indexer.delta_update_for_file(self.cfg, self.a)
+        after_nonce = _meta(self.cfg.index_path, "rebuild_nonce")
+        self.assertNotEqual(
+            before_nonce,
+            after_nonce,
+            "single-file delta must bump the freshness watermark (rebuild_nonce)",
+        )
+
+    # ------------------------------------------------------------------
+    # FIX 2 — a duplicate chunk_id must dedupe like a full build, not roll back
+    # ------------------------------------------------------------------
+
+    def test_duplicate_chunk_id_dedupes_like_full_build(self) -> None:
+        """An edit whose parse yields a duplicate chunk_id (two identical H2
+        sections) must succeed and produce a full-build-identical index.
+
+        Mutation (no dedupe): both duplicate chunks reach `to_insert`; the
+        second `insert_chunk` hits the FTS5/vec0 rowid uniqueness constraint
+        and rolls the delta back — where a full build of the same corpus
+        collapses them and succeeds. The control assertion below proves the
+        corpus genuinely produces a colliding chunk_id.
+        """
+        dup_body = "Duplicate section body long enough to clear the chunking gate here."
+        # Control: confirm the corpus genuinely yields a colliding chunk_id, so
+        # this test is non-vacuous (a parser that disambiguated would void it).
+        from daecore.parsers import get as get_parser
+        self.a.write_text(f"## Dup\n\n{dup_body}\n\n## Dup\n\n{dup_body}\n")
+        parsed = list(get_parser("markdown_section")(self.a, "docs", {}, self.repo))
+        ids = [
+            storage.chunk_id(c["content"], c.get("source_path", ""), c.get("section_path"))
+            for c in parsed
+        ]
+        self.assertLess(
+            len(set(ids)), len(ids),
+            "test corpus must produce a duplicate chunk_id for this to be meaningful",
+        )
+
+        with _stub_embedder():
+            r = indexer.delta_update_for_file(self.cfg, self.a)
+        # Delta succeeded (no rollback). Only the deduped single chunk inserts.
+        self.assertEqual(r["action"], "modified")
+        self.assertEqual(_source_path_count(self.cfg.index_path, "docs/a.md"), 1)
+
+        delta_snap = _facet_snapshot(self.cfg.index_path)
+        full_snap = self._full_build_snapshot()
+        self.assertEqual(
+            delta_snap,
+            full_snap,
+            "delta with a duplicate chunk_id must equal a full rebuild of the "
+            "identical corpus (both dedupe first-write-wins)",
+        )
 
 
 if __name__ == "__main__":

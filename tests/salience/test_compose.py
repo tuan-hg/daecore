@@ -14,9 +14,9 @@ def _cand(cid, content, *, epistemic_class='canonical', action_vector=None) -> S
 
 
 def test_renders_pedigree_tag_and_require_authority():
-    out = compose([_cand('1', 'do x', epistemic_class='user_confirmed', action_vector='require')])
+    out = compose([_cand('1', 'do x', epistemic_class='confirmed', action_vector='require')])
     assert out.startswith('<system-reminder>') and out.endswith('</system-reminder>')
-    assert '[user_confirmed]' in out
+    assert '[confirmed]' in out
     assert 'MUST: do x' in out
 
 
@@ -54,11 +54,11 @@ def test_budget_overshoot_bounded_by_one_line_prefix():
     cpt = 4
     max_tokens = 12  # 48-char budget: above the wrapper, below a full long line
     cand = _cand('1', 'verify decimal precision on every ledger posting path always',
-                 epistemic_class='user_confirmed', action_vector='require')
+                 epistemic_class='confirmed', action_vector='require')
     out = render([cand], max_tokens=max_tokens, chars_per_token=cpt)
     assert out.rendered, 'a budget above the wrapper must render something'
     budget_chars = max_tokens * cpt
-    one_line_prefix = len('- [user_confirmed] MUST: ') + 2  # structural prefix + truncation marker + slack
+    one_line_prefix = len('- [confirmed] MUST: ') + 2  # structural prefix + truncation marker + slack
     assert len(out.text) <= budget_chars + one_line_prefix, (
         f'rendered {len(out.text)} chars exceeds budget {budget_chars} by more '
         f'than one line prefix ({one_line_prefix}) — wrapper reservation regressed?'

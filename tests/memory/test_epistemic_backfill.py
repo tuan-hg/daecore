@@ -58,20 +58,20 @@ def test_backfill_never_downgrades_explicit_high_trust_class(tmp_path) -> None:
 
     The predicate matches only fallback classes (derived_synthesis / imported),
     so an explicitly-classified high-trust stamped record keeps its pedigree —
-    the migration must not downgrade a real user_confirmed/canonical write to
+    the migration must not downgrade a real confirmed/canonical write to
     agent_authored.
     """
     store = MemoryStore(tmp_path)
     explicit = store.remember(
-        'stamped but explicitly user-confirmed',
+        'stamped but explicitly confirmed',
         _stamped_source='claude-code',
-        epistemic_class='user_confirmed',
+        epistemic_class='confirmed',
     )
-    assert store.get(explicit.id).epistemic_class == 'user_confirmed'
+    assert store.get(explicit.id).epistemic_class == 'confirmed'
 
     res = backfill_agent_authored(store, apply=True)
     assert res['rebackfilled'] == 0
-    assert store.get(explicit.id).epistemic_class == 'user_confirmed'
+    assert store.get(explicit.id).epistemic_class == 'confirmed'
 
 
 def test_backfill_restamps_baked_imported_fallback(tmp_path) -> None:

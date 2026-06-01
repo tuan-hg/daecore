@@ -4,7 +4,7 @@ Floor (fail-closed pedigree allowlist), relevance, the cooldown/dedup split,
 context-pressure skip, global token budget, and corroboration. Each gate is
 exercised in isolation (anchored situations keep the corroboration gate from
 interfering with floor/relevance/budget tests) plus the interaction cases the
-advisor flagged: dedup must not neuter explicit cooldown; intra-call dedup.
+gate must preserve: dedup must not neuter explicit cooldown; intra-call dedup.
 """
 from __future__ import annotations
 
@@ -76,7 +76,7 @@ def _anchored():
 def _promoted_user():
     """An explicit-rule candidate's pedigree fields (operator-curated, fires)."""
     return dict(
-        epistemic_class=EpistemicClass.USER_CONFIRMED.value,
+        epistemic_class=EpistemicClass.CONFIRMED.value,
         validation_status=ValidationStatus.EMPIRICALLY_VALIDATED.value,
     )
 
@@ -89,7 +89,7 @@ class PedigreeFloorTests:
                        _anchored(), SessionState(), self.cfg)
         assert len(r.survivors) == 1
 
-    def test_user_confirmed_fires(self) -> None:
+    def test_confirmed_fires(self) -> None:
         r = apply_gate([_cand(**_promoted_user())], _anchored(), SessionState(), self.cfg)
         assert len(r.survivors) == 1
 

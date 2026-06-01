@@ -2,7 +2,7 @@
 
 Closes the gap that test_ui_server.py left: the EventBroadcaster
 poll → broadcast → stream path actually delivering events on file
-changes was untested. The advisor flagged this as a regression hole.
+changes was previously untested.
 
 Uses `asyncio.run()` to drive the coroutines from synchronous
 unittest cases — avoids adding pytest-asyncio as a dep.
@@ -52,7 +52,7 @@ class FormatHelpersTests(unittest.TestCase):
 
 
 class WatcherPipelineTests(unittest.TestCase):
-    """The functional gap the advisor flagged: file-tail → broadcast.
+    """Regression coverage for file-tail → broadcast.
 
     Each test:
       1. Sets DAECORE_QUERY_LOG_PATH to a tmp file

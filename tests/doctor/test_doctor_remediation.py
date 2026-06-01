@@ -365,6 +365,29 @@ class GpuRuntimeRemediationTests:
         assert 'onnxruntime-directml' in outcome.detail
         assert 'DAECORE_USE_GPU=dml' in outcome.detail
 
+    def test_gpu_runtime_engages_despite_azure_stub_provider(self, monkeypatch, tmp_path):
+        # Regression: ONNX Runtime >=1.20 ships AzureExecutionProvider (a cloud
+        # stub) in the default provider list. It must NOT count as acceleration,
+        # else GPU remediation skips and CPU-only refresh stays slow forever.
+        from daecore.inference.accelerator import AcceleratorStatus
+
+        monkeypatch.setattr(
+            'daecore.doctor.remediation.detect_accelerator_status',
+            lambda: AcceleratorStatus(
+                providers=('AzureExecutionProvider', 'CPUExecutionProvider'),
+                gpu_hardware_detected=True,
+                gpu_hardware_detail='NVIDIA GeForce RTX 3060 Ti',
+                platform='win32',
+            ),
+        )
+
+        outcome = _remediate_gpu_runtime(
+            RemediationContext(project_root=tmp_path, dry_run=True, yes=True),
+        )
+
+        assert outcome.status == 'fixed'  # NOT 'skipped'
+        assert 'onnxruntime-directml' in outcome.detail
+
     def test_gpu_runtime_noops_when_provider_already_available(self, monkeypatch, tmp_path):
         from daecore.inference.accelerator import AcceleratorStatus
 

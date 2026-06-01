@@ -155,7 +155,7 @@ def _check_model_allowed(model_id: str, allowed: frozenset, kind: str) -> None:
 # index file can be detected and rebuilt rather than read at the wrong
 # shape. See docs/schema-versioning.md for how this coordinates with
 # MEMORY_SCHEMA_VERSION and the migrations runner.
-SCHEMA_VERSION = 8  # v8: rolled back v6/v7 experimental columns (breadcrumb, bm25_extra); chunks_fts is unconditionally (content, section_path)
+SCHEMA_VERSION = 10  # v10: + corpus_date (TEXT, nullable) — per-document temporal stamp for timeline ordering; chunks are rebuild-only, so the bump forces init_schema's cold rebuild like the v9 facet columns did
 
 # Backward-compat alias for `searcher._load()` which still passes this name
 # to `init_schema()`. Tracks `EMBED_DIM` so a model swap stays consistent.
@@ -430,17 +430,32 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
 
     cur.executescript("""
     CREATE TABLE IF NOT EXISTS chunks (
-        id            TEXT PRIMARY KEY,
-        source        TEXT NOT NULL,
-        source_path   TEXT,
-        section_path  TEXT,
-        content       TEXT NOT NULL,
-        date          TEXT,
-        type          TEXT,
-        title         TEXT,
-        metadata      TEXT,
-        created_at    INTEGER NOT NULL,
-        updated_at    INTEGER NOT NULL
+        id              TEXT PRIMARY KEY,
+        source          TEXT NOT NULL,
+        source_path     TEXT,
+        section_path    TEXT,
+        content         TEXT NOT NULL,
+        date            TEXT,
+        type            TEXT,
+        title           TEXT,
+        metadata        TEXT,
+        -- Facet-routing columns (nullable; populated by the content-type
+        -- classifier, NULL on unclassified chunks). content_type drives the
+        -- fixed semantic recall tools; authority + lifecycle_state feed
+        -- composite ranking; facet_confidence records the classifier margin;
+        -- action_vector mirrors the memory-record axis for corpus parity.
+        content_type    TEXT,
+        lifecycle_state TEXT,
+        authority       TEXT,
+        facet_confidence REAL,
+        action_vector   TEXT,
+        -- Per-document temporal stamp (ISO-8601 date or NULL), resolved at
+        -- ingest from frontmatter > in-body marker > git commit date. Orders
+        -- corpus hits in recall_timeline. NOT part of index_signature: a
+        -- git-derived date can legitimately change across rebuilds.
+        corpus_date     TEXT,
+        created_at      INTEGER NOT NULL,
+        updated_at      INTEGER NOT NULL
     );
 
     CREATE INDEX IF NOT EXISTS idx_chunks_source ON chunks(source);
@@ -541,8 +556,9 @@ def insert_chunk(
         INSERT INTO chunks (
             id, source, source_path, section_path,
             content, date, type, title, metadata,
-            created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            content_type, lifecycle_state, authority, facet_confidence, action_vector,
+            corpus_date, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             source=excluded.source,
             source_path=excluded.source_path,
@@ -552,6 +568,12 @@ def insert_chunk(
             type=excluded.type,
             title=excluded.title,
             metadata=excluded.metadata,
+            content_type=excluded.content_type,
+            lifecycle_state=excluded.lifecycle_state,
+            authority=excluded.authority,
+            facet_confidence=excluded.facet_confidence,
+            action_vector=excluded.action_vector,
+            corpus_date=excluded.corpus_date,
             updated_at=excluded.updated_at
         """,
         (
@@ -564,6 +586,12 @@ def insert_chunk(
             chunk.get('type'),
             chunk.get('title'),
             metadata_json,
+            chunk.get('content_type'),
+            chunk.get('lifecycle_state'),
+            chunk.get('authority'),
+            chunk.get('facet_confidence'),
+            chunk.get('action_vector'),
+            chunk.get('corpus_date'),
             now_epoch,
             now_epoch,
         ),
@@ -580,6 +608,51 @@ def insert_chunk(
         (rowid, sqlite_vec.serialize_float32(embedding)),
     )
     return rowid
+
+
+def update_chunk_facets(
+    conn: sqlite3.Connection,
+    chunk_id_val: str,
+    *,
+    content_type: str | None,
+    lifecycle_state: str | None,
+    authority: str | None,
+    facet_confidence: float | None,
+    action_vector: str | None,
+    corpus_date: str | None,
+    now_epoch: int,
+) -> None:
+    """Re-stamp the facet + corpus_date columns of an already-indexed chunk.
+
+    Touches neither `chunks_fts` nor `vec_chunks`: the chunk's content and
+    embedding are unchanged (a frontmatter-only edit changes no chunk id), so
+    only the derived metadata columns move. This lets the delta path propagate
+    a frontmatter transition (e.g. a new `date:` or `authority:`) onto rows
+    that were not re-inserted, without re-embedding them.
+    """
+    conn.execute(
+        """
+        UPDATE chunks SET
+            content_type = ?,
+            lifecycle_state = ?,
+            authority = ?,
+            facet_confidence = ?,
+            action_vector = ?,
+            corpus_date = ?,
+            updated_at = ?
+        WHERE id = ?
+        """,
+        (
+            content_type,
+            lifecycle_state,
+            authority,
+            facet_confidence,
+            action_vector,
+            corpus_date,
+            now_epoch,
+            chunk_id_val,
+        ),
+    )
 
 
 def get_chunk_count(conn: sqlite3.Connection) -> int:

@@ -426,8 +426,8 @@ def _validate_runtime_isolation(enabled: dict[str, bool], opts: CliOptions) -> N
     raise ValueError(
         'refusing to write MCP host config from an editable/source Daecore runtime. '
         f'This interpreter imports live source from {source_backed}; wiring Codex, '
-        'Claude, or Cursor to it means normal tool calls change when the OSS '
-        'checkout is edited. Reinstall Daecore as a non-editable wheel/pipx '
+        'Claude, or Cursor to it means normal tool calls change when this '
+        'source checkout is edited. Reinstall Daecore as a non-editable wheel/pipx '
         'runtime, or pass --allow-editable-runtime only for deliberate Daecore '
         'development.'
     )

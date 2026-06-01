@@ -501,7 +501,7 @@ const client = require(__CLIENT__);
 process.env.DAECORE_HOOK_DATA_DIR = __DATADIR__;
 process.env.DAECORE_SALIENCE_ENABLED = '1';
 
-const REMINDER = '<system-reminder>\n- [user_confirmed] MUST: verify decimal\n</system-reminder>';
+const REMINDER = '<system-reminder>\n- [confirmed] MUST: verify decimal\n</system-reminder>';
 const RESP = {
   'fire the salience path': { system_reminder: REMINDER, fired_rule_ids: ['r1'], fired_record_ids: [], token_cost: 9, reasons: [], skipped: false, skip_reason: null },
   'pressure the context window': { system_reminder: '', fired_rule_ids: [], fired_record_ids: [], token_cost: 0, reasons: ['context_pressure_skip'], skipped: true, skip_reason: 'context_pressure_skip' },

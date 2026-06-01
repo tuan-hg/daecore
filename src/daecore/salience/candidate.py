@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from daecore.memory.coordinates import epistemic_class_for_authority
 from daecore.memory.schema import MemoryRecord
 
 
@@ -72,17 +73,22 @@ class SalienceCandidate:
 
     @classmethod
     def from_corpus_hit(cls, hit: dict[str, Any], *, source: str = 'canonical_corpus') -> SalienceCandidate:
-        """Normalize a corpus search hit. Corpus chunks are curated canonical
-        source with no coordinate metadata, so pedigree is injected as canonical
-        and every OCI coordinate axis is null (contributes no spatial bias)."""
+        """Normalize a corpus search hit. Pedigree is bridged from the chunk's
+        stored `authority` facet (RFC §5), NOT hardcoded: a canonical-root chunk
+        stays floor-eligible `canonical`; a local/imported-root chunk becomes
+        `imported` (outside the floor — recall-able but never pushed
+        pre-attentively, resolving H1 for local roots). A hit with no authority
+        defaults to canonical (pre-15.6 behavior). `action_vector` is carried
+        from the stamped facet. OCI coordinate axes stay null (no spatial bias)."""
+        epistemic = epistemic_class_for_authority(hit.get('authority'))
         return cls(
             id=str(hit.get('chunk_id') or hit.get('source_path') or hit.get('source') or 'corpus'),
             content=str(hit.get('text') or hit.get('content') or ''),
             score=float(hit.get('score') or 0.0),
             source=source,
-            epistemic_class='canonical',
-            validation_status='canonical',
-            action_vector=None,
+            epistemic_class=epistemic,
+            validation_status='canonical' if epistemic == 'canonical' else 'unverified',
+            action_vector=hit.get('action_vector'),
             zone='unanchored',
             code_anchors=(),
             valid_at=None,

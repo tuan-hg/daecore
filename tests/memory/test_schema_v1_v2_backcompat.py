@@ -73,7 +73,7 @@ def test_v1_epistemic_class_derived_from_manual_source_provenance() -> None:
     rec = MemoryRecord.from_dict(_v1_payload(
         {'metadata': {'_daecore_provenance': 'manual-source'}}
     ))
-    assert rec.epistemic_class == EpistemicClass.USER_CONFIRMED.value
+    assert rec.epistemic_class == EpistemicClass.CONFIRMED.value
 
 
 def test_v1_epistemic_class_derived_from_agent_provenance() -> None:
@@ -101,11 +101,31 @@ def test_v1_epistemic_class_accepts_exact_observed_runtime_provenance() -> None:
 
 
 def test_v1_validation_status_from_canonical_class() -> None:
-    # canonical/user_confirmed/observed_runtime derive empirically_validated status.
+    # canonical/confirmed/observed_runtime derive empirically_validated status.
     rec = MemoryRecord.from_dict(_v1_payload(
         {'metadata': {'_daecore_provenance': 'manual-source'}}
     ))
     assert rec.validation_status == ValidationStatus.EMPIRICALLY_VALIDATED.value
+
+
+def test_legacy_user_confirmed_epistemic_class_remaps_to_confirmed() -> None:
+    # A record persisted with the pre-rename 'user_confirmed' literal must
+    # deserialize to the renamed 'confirmed' value WITHOUT raising in
+    # validate_record (which from_dict invokes), so stores written before the
+    # rename stay readable and floor-eligible.
+    rec = MemoryRecord.from_dict(_v1_payload({'epistemic_class': 'user_confirmed'}))
+    assert rec.epistemic_class == EpistemicClass.CONFIRMED.value
+    assert rec.validation_status == ValidationStatus.EMPIRICALLY_VALIDATED.value
+
+
+def test_legacy_user_confirmed_provenance_derives_confirmed() -> None:
+    # A record with NO explicit epistemic_class but provenance == 'user_confirmed'
+    # (the pre-rename literal) must DERIVE the renamed 'confirmed' class — not fall
+    # through to the fail-closed catch-all and silently drop out of the floor.
+    rec = MemoryRecord.from_dict(_v1_payload(
+        {'metadata': {'_daecore_provenance': 'user_confirmed'}}
+    ))
+    assert rec.epistemic_class == EpistemicClass.CONFIRMED.value
 
 
 def test_v1_validation_status_unverified_for_synth_class() -> None:

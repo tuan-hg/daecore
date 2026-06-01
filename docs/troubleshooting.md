@@ -133,7 +133,7 @@ download failure).
 ### Refresh hangs at "embedding chunks..."
 
 **Cause:** model download in progress. fastembed/HF lazy-fetch on first
-use. The hang isn't really a hang — it's downloading.
+use, so the process can look idle while the model downloads.
 
 **Fix:** wait. If you want determinism, run `daecore warm` first
 (it pre-downloads). For repeated indexing without re-download, `HF_HOME`
@@ -211,7 +211,7 @@ this error usually means you copied a config from a future-version repo.
 ### Tools don't appear after `.mcp.json` edit
 
 **Cause:** the MCP host caches server registrations. A fresh registration
-needs a host restart, not just a window reload.
+needs a full host restart; reloading the current window is not enough.
 
 **Fix:** quit Claude Code (or whatever host) entirely and reopen.
 Verify the `daecore-mcp` console-script is on `PATH`:

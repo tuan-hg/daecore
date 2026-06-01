@@ -22,7 +22,7 @@ All four must be true:
    sparse to learn from.
 3. **You have a CUDA or DirectML GPU available.** CPU training is
    technically possible but takes ~3-4 hours. Not recommended.
-4. **The off-the-shelf baseline is missing things you can name.**
+4. **The off-the-shelf baseline misses identifiable answers.**
    Run `daecore eval --golden-path <golden-set.jsonl>` when you have a
    golden set; otherwise spot-check with `daecore search` against ten
    queries you know the answer to. If recall@5 is already comfortable,

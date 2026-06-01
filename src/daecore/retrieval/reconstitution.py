@@ -39,6 +39,20 @@ def reconstitute_errors_entries(results: list[dict[str, Any]]) -> list[dict[str,
                 'source': result.get('source'),
                 'source_path': result.get('source_path'),
                 'section_path': base,
+                # Facets are per-section (same source_path+base → same root),
+                # so the first sibling's stamp applies to the merged entry.
+                # Dropping them here would fail-open: a reconstituted hit under
+                # a local/imported root would reach from_corpus_hit with no
+                # authority and fire as canonical (H1 bypass).
+                'content_type': result.get('content_type'),
+                'lifecycle_state': result.get('lifecycle_state'),
+                'authority': result.get('authority'),
+                'facet_confidence': result.get('facet_confidence'),
+                'action_vector': result.get('action_vector'),
+                # Per-section temporal stamp — carried so a reconstituted hit
+                # keeps its date for timeline ordering (same source_path+base
+                # → same document → same corpus_date).
+                'corpus_date': result.get('corpus_date'),
             }
         text = result.get('text') or ''
         title = result.get('title') or ''
@@ -70,6 +84,12 @@ def reconstitute_errors_entries(results: list[dict[str, Any]]) -> list[dict[str,
             'section_path': group['section_path'],
             'date': group['date'],
             'title': group['title'],
+            'content_type': group['content_type'],
+            'lifecycle_state': group['lifecycle_state'],
+            'authority': group['authority'],
+            'facet_confidence': group['facet_confidence'],
+            'action_vector': group['action_vector'],
+            'corpus_date': group['corpus_date'],
             'score': group['best_score'],
         }))
 

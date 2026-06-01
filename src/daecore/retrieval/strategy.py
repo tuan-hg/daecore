@@ -71,14 +71,11 @@ with its own RAM budget. Daecore indexer talks to it over localhost or LAN.
 
 ---
 
-## Design rationale (2026-04-26 advisor consult)
+## Design rationale
 
-> "Building dormant code for activation in 5-12 years is YAGNI in its
->  purest form. The 'future-proof architecture' story is the selector
->  function with stubs, not pre-implemented tiers."
-
-Selector + documented thresholds IS the adaptive architecture. Each tier
-gets implemented when its activation criteria fire — not before.
+The selector and documented thresholds are the adaptive architecture.
+Higher tiers are implemented when their activation criteria fire, not
+as dormant code.
 """
 
 # Tier 1 covers up to ~100K chunks at 768-dim brute-force vector scan.

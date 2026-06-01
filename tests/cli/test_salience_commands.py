@@ -1,6 +1,6 @@
 """`daecore salience seed` + `daecore inspect salience`.
 
-Seeded rules are GLOBAL, manual-source, user_confirmed procedural rules — the
+Seeded rules are GLOBAL, manual-source, confirmed procedural rules — the
 acceptance test proves one fires end-to-end through the real engine (floor +
 scope + trigger all correct). Also pins the subagent-write-refusal invariant:
 no MCP tool path can author a procedural rule.
@@ -38,7 +38,7 @@ def _procedural(store):
     return [r for r in store.list_records() if r.memory_kind == MemoryKind.PROCEDURAL.value]
 
 
-def test_seed_creates_global_user_confirmed_procedural_rules(tmp_path, monkeypatch):
+def test_seed_creates_global_confirmed_procedural_rules(tmp_path, monkeypatch):
     store = _store(tmp_path, monkeypatch)
     domains = {'money_movement': ['ledger', 'payout'], 'auth_session': ['jwt', 'oauth']}
     res = seed_salience_rules(store, domains)
@@ -46,7 +46,7 @@ def test_seed_creates_global_user_confirmed_procedural_rules(tmp_path, monkeypat
     rules = _procedural(store)
     assert len(rules) == 4
     for r in rules:
-        assert r.epistemic_class == EpistemicClass.USER_CONFIRMED.value  # clears the floor
+        assert r.epistemic_class == EpistemicClass.CONFIRMED.value  # clears the floor
         assert r.source == 'manual-source'
         assert r.scope is None  # global — applies in every project
         assert r.action_vector == 'recommend'

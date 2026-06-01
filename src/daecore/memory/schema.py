@@ -434,7 +434,13 @@ class MemoryRecord:
         elif provenance.startswith('imported:'):
             epistemic_default = EpistemicClass.IMPORTED.value
         elif provenance == 'manual-source':
-            epistemic_default = EpistemicClass.USER_CONFIRMED.value
+            epistemic_default = EpistemicClass.CONFIRMED.value
+        elif provenance == 'user_confirmed':
+            # Legacy provenance literal (the pre-rename epistemic value). A record
+            # that derived its class from provenance (no explicit epistemic_class
+            # field) must map to the renamed class, not fall through to the
+            # fail-closed catch-all and silently drop out of the Salience floor.
+            epistemic_default = EpistemicClass.CONFIRMED.value
         elif provenance == 'auto-detected':
             epistemic_default = EpistemicClass.OBSERVED_RUNTIME.value
         elif provenance.startswith('daecore_remember:'):
@@ -474,9 +480,15 @@ class MemoryRecord:
         epistemic_class = epistemic_default if legacy_refuted else (
             data.get('epistemic_class') or epistemic_default
         )
+        # Rename migration: the pre-rename 'user_confirmed' literal is no longer a
+        # valid EpistemicClass value. Remap on read so stores written before the
+        # rename stay readable (validate_record below would otherwise reject them);
+        # records re-persist as 'confirmed' on next write.
+        if epistemic_class == 'user_confirmed':
+            epistemic_class = EpistemicClass.CONFIRMED.value
         if epistemic_class in {
             EpistemicClass.CANONICAL.value,
-            EpistemicClass.USER_CONFIRMED.value,
+            EpistemicClass.CONFIRMED.value,
             EpistemicClass.OBSERVED_RUNTIME.value,
             EpistemicClass.EXPERTISE_CANONICAL.value,
         }:

@@ -130,7 +130,11 @@ def _apply_delta_event(abs_path: Path) -> None:
     # chunk set. After an insert with new terms, _query_definitely_misses
     # would report stale vocabulary. invalidate_caches() drops the per-instance
     # vocab without touching the SQLite handle.
-    if result['inserted'] or result['deleted']:
+    # `facets_restamped` covers a zero-insert/zero-delete edit (a frontmatter
+    # authority/type/status flip) that still moved an unchanged chunk's
+    # facet-filter columns — the live searcher's facet-rowid cache would
+    # otherwise serve a stale rowid set until the next insert/delete.
+    if result['inserted'] or result['deleted'] or result.get('facets_restamped'):
         # Lazy import to avoid circular dependency and to preserve monkeypatch
         # interception: callers patch _cache_clear on server.__init__, which
         # delegates here. Importing at call-time means the patch is visible.

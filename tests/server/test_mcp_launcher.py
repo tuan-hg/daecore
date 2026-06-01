@@ -763,3 +763,163 @@ def test_proxy_records_connection_failure(monkeypatch, tmp_path):
     assert closed[0][1]["reason"] == "proxy_failed"
     assert closed[0][1]["level"] == "error"
     assert "RuntimeError: boom" in closed[0][1]["error"]
+
+
+class _StopProbe(Exception):
+    """Sentinel to end an otherwise-infinite watchdog loop in tests."""
+
+
+def test_proxy_liveness_watchdog_fires_after_consecutive_failures(monkeypatch, tmp_path):
+    # A dead daemon refuses the TCP probe; max_failures consecutive misses must
+    # trip on_unreachable so the proxy tears down instead of hanging.
+    launcher = load_launcher(monkeypatch, tmp_path)
+    import anyio
+
+    seq = iter([False, False])
+    monkeypatch.setattr(launcher, "_tcp_alive", lambda h, p, timeout=2.0: next(seq))
+    calls = []
+    anyio.run(
+        launcher._proxy_daemon_liveness_watchdog,
+        "127.0.0.1", 7424, lambda: calls.append(1), 0.0, 2,
+    )
+    assert calls == [1]
+
+
+def test_proxy_liveness_watchdog_resets_on_intervening_alive(monkeypatch, tmp_path):
+    # One miss, then alive (counter resets), then two misses → trips ONCE at the
+    # end. A single transient blip must not trip the teardown.
+    launcher = load_launcher(monkeypatch, tmp_path)
+    import anyio
+
+    seq = iter([False, True, False, False])
+    monkeypatch.setattr(launcher, "_tcp_alive", lambda h, p, timeout=2.0: next(seq))
+    calls = []
+    anyio.run(
+        launcher._proxy_daemon_liveness_watchdog,
+        "127.0.0.1", 7424, lambda: calls.append(1), 0.0, 2,
+    )
+    assert calls == [1]
+
+
+def test_proxy_liveness_watchdog_never_fires_while_daemon_alive(monkeypatch, tmp_path):
+    # A slow-but-alive daemon keeps accepting the probe — the watchdog must never
+    # trip (only _StopProbe, raised artificially, ends the loop).
+    launcher = load_launcher(monkeypatch, tmp_path)
+    import anyio
+
+    state = {"n": 0}
+
+    def fake(h, p, timeout=2.0):
+        state["n"] += 1
+        if state["n"] > 4:
+            raise _StopProbe
+        return True
+
+    monkeypatch.setattr(launcher, "_tcp_alive", fake)
+    calls = []
+    with pytest.raises(_StopProbe):
+        anyio.run(
+            launcher._proxy_daemon_liveness_watchdog,
+            "127.0.0.1", 7424, lambda: calls.append(1), 0.0, 2,
+        )
+    assert calls == []
+
+
+def test_proxy_liveness_config_defaults(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    monkeypatch.delenv("DAECORE_PROXY_LIVENESS_INTERVAL_SEC", raising=False)
+    monkeypatch.delenv("DAECORE_PROXY_LIVENESS_MAX_FAILURES", raising=False)
+    assert launcher._proxy_liveness_config() == (5.0, 2)
+
+
+def test_proxy_liveness_config_env_override_and_disable(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    monkeypatch.setenv("DAECORE_PROXY_LIVENESS_INTERVAL_SEC", "0")
+    monkeypatch.setenv("DAECORE_PROXY_LIVENESS_MAX_FAILURES", "3")
+    interval, failures = launcher._proxy_liveness_config()
+    assert interval == 0.0  # interval <= 0 disables the watchdog in _run_proxy
+    assert failures == 3
+
+
+def test_run_proxy_tears_down_cleanly_when_daemon_dies_mid_connection(monkeypatch, tmp_path):
+    # End-to-end: the daemon goes unreachable while both pumps block on a
+    # half-open connection (the 2026-05-31 hang). The watchdog must fire,
+    # `_run_proxy` must return CLEANLY (not raise), and the close telemetry must
+    # read `daemon_unreachable` (NOT relabeled `proxy_failed`).
+    launcher = load_launcher(monkeypatch, tmp_path)
+
+    import sys
+    import types
+
+    import anyio
+
+    monkeypatch.setattr(launcher, "_tcp_alive", lambda h, p, timeout=2.0: False)
+    monkeypatch.setenv("DAECORE_PROXY_LIVENESS_INTERVAL_SEC", "0.01")
+    monkeypatch.setenv("DAECORE_PROXY_LIVENESS_MAX_FAILURES", "1")
+
+    closed = []
+    monkeypatch.setattr(launcher, "_record_proxy_connection_opened", lambda cid, url: None)
+    monkeypatch.setattr(
+        launcher, "_record_proxy_connection_closed",
+        lambda cid, **kw: closed.append(kw),
+    )
+
+    def fake_streamablehttp_client(url):
+        # up_read: daemon→proxy; never sent → `async for` blocks (half-open).
+        up_send, up_read = anyio.create_memory_object_stream(0)
+        up_write, _up_recv = anyio.create_memory_object_stream(8)  # send end (unused)
+
+        class _CM:
+            async def __aenter__(self):
+                return (up_read, up_write, lambda: "sid")
+
+            async def __aexit__(self, *exc):
+                up_send.close()
+                up_read.close()
+                return False
+
+        return _CM()
+
+    def fake_stdio_server():
+        # down_read: stdin; never sent → `async for` blocks.
+        _in_send, down_read = anyio.create_memory_object_stream(0)
+        down_write, _out_recv = anyio.create_memory_object_stream(8)
+
+        class _CM:
+            async def __aenter__(self):
+                return (down_read, down_write)
+
+            async def __aexit__(self, *exc):
+                down_read.close()
+                return False
+
+        return _CM()
+
+    mcp_mod = sys.modules.get("mcp") or types.ModuleType("mcp")
+    monkeypatch.setattr(mcp_mod, "__path__", [], raising=False)
+    client_mod = types.ModuleType("mcp.client")
+    client_mod.__path__ = []
+    streamable_http_mod = types.ModuleType("mcp.client.streamable_http")
+    streamable_http_mod.streamablehttp_client = fake_streamablehttp_client
+    server_mod = sys.modules.get("mcp.server") or types.ModuleType("mcp.server")
+    monkeypatch.setattr(server_mod, "__path__", [], raising=False)
+    stdio_mod = types.ModuleType("mcp.server.stdio")
+    stdio_mod.stdio_server = fake_stdio_server
+    monkeypatch.setitem(sys.modules, "mcp", mcp_mod)
+    monkeypatch.setitem(sys.modules, "mcp.client", client_mod)
+    monkeypatch.setitem(sys.modules, "mcp.client.streamable_http", streamable_http_mod)
+    monkeypatch.setitem(sys.modules, "mcp.server", server_mod)
+    monkeypatch.setitem(sys.modules, "mcp.server.stdio", stdio_mod)
+
+    # Must return cleanly (no exception escaping) under a watchdog teardown;
+    # move_on_after bounds the test so a broken watchdog fails fast, not hangs.
+    async def _drive():
+        with anyio.move_on_after(10) as scope:
+            await launcher._run_proxy("http://127.0.0.1:7424/mcp")
+        return scope.cancelled_caught
+
+    hung = anyio.run(_drive)
+    assert not hung, "_run_proxy hung — watchdog did not tear it down"
+    assert closed, "no close telemetry recorded"
+    assert closed[0]["reason"] == "daemon_unreachable"
+    assert closed[0]["level"] == "warn"

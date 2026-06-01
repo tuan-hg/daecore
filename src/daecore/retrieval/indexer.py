@@ -8,6 +8,7 @@ already produced an embedding under the current model are reused verbatim.
 from __future__ import annotations
 
 import logging
+import re
 import sys
 import time
 from pathlib import Path
@@ -26,6 +27,56 @@ from daecore.inference.providers import (
 from daecore.observability import profile_io as _profile_io
 from daecore.parsers import expand_paths
 from daecore.parsers.builtin import collect_for_source
+
+# Reverses `parsers.builtin._build_section_chunks`'s `(part N/M)` split so the
+# facet classifier can operate on a whole logical section instead of a fragment.
+_PART_SUFFIX_RE = re.compile(r'\s*\(part \d+/\d+\)\s*$')
+_BARE_PART_RE = re.compile(r'^part \d+/\d+$')
+
+
+def group_logical_sections(chunks: list[dict]) -> list[list[dict]]:
+    """Regroup `(part N/M)` chunk fragments of one section into a logical unit.
+
+    `_build_section_chunks` splits a section body longer than MAX_SECTION_CHARS
+    into `(part N/M)` fragment chunks that share one heading. The facet
+    classifier should see the whole section, not each fragment, so this
+    regroups the fragments; the caller classifies the concatenated group once
+    and propagates the facet to every fragment.
+
+    Each group's fragments are ordered by their `(part N/M)` number, NOT by
+    input order. A full rebuild feeds chunks in parser order (already part
+    order, so the sort is a no-op there), but `recompute_prototypes_from_index`
+    and the corpus-wide delta re-classify read chunks back `ORDER BY rowid` —
+    and rowid order diverges from part order after a partial-part delta
+    re-insert (the changed part gets a new, higher rowid while the unchanged
+    part keeps its old, lower one). Sorting here keeps reassembled section text
+    identical across all three callers regardless of how chunks were fed in.
+
+    ONLY genuine multi-part splits reassemble. A chunk with no `section_path`
+    (bullet entries, JSONL records, an unsplit preamble) is its own logical
+    unit, keyed uniquely so distinct bullets are never merged — `bullet_lessons`
+    emits no section_path, so empty-base grouping would otherwise collapse a
+    whole lessons.md into one unit. Returns groups in first-encounter order;
+    each group is a non-empty list.
+    """
+    groups: dict[object, list[dict]] = {}
+    order: list[object] = []
+    for i, chunk in enumerate(chunks):
+        sp = (chunk.get('section_path') or '').strip()
+        if not sp:
+            key: object = ('\x00solo', i)                       # no section → own unit
+        elif _BARE_PART_RE.match(sp):
+            key = (chunk.get('source_path'), '\x00preamble')    # no-heading split fragments
+        else:
+            key = (chunk.get('source_path'), _PART_SUFFIX_RE.sub('', sp))
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(chunk)
+    return [
+        sorted(groups[k], key=lambda c: _part_order_key(c.get('section_path')))
+        for k in order
+    ]
 
 
 def _emit_embed_init(stage: str, dt_ms: float | None = None) -> None:
@@ -430,6 +481,405 @@ def _enrich_chunks_after_parse(
     return raw
 
 
+def _doc_frontmatter(config: Config, source_path: str | None, cache: dict) -> tuple[dict, str]:
+    """Frontmatter facet keys + the raw file head for a source doc, cached per
+    path. Returns `(frontmatter_dict, head_text)`. Reads only the file head
+    (frontmatter and any supersession/update marker sit near the top) and never
+    raises — a missing/unreadable file yields `({}, '')` so both facet and
+    corpus_date resolution fall through. The head is returned (not just the
+    parsed dict) so the corpus_date body-marker tier can scan it without a
+    second disk read.
+    """
+    if not source_path:
+        return {}, ''
+    if source_path in cache:
+        return cache[source_path]
+    from daecore.retrieval import facet_classifier as _fc
+    fm: dict = {}
+    head = ''
+    try:
+        head = _source_path_to_abs(config, source_path).read_text(
+            encoding='utf-8', errors='replace',
+        )[:4096]
+        fm = _fc.parse_frontmatter(head)
+    except OSError:
+        fm, head = {}, ''
+    cache[source_path] = (fm, head)
+    return fm, head
+
+
+def _facet_section_vectors(groups: list[list[dict]], emb_by_id: dict, embedder_model: str):
+    """Per-section vector in the prototype representation. A single-chunk section
+    reuses its stored index vector (== embed(content), free); a multi-part
+    section is re-embedded from the reassembled text so it matches how the
+    prototypes were built (the probe joined the section's parts). Returns a list
+    aligned to `groups`.
+    """
+    import numpy as np
+
+    section_vecs: list = [None] * len(groups)
+    reembed_idx: list[int] = []
+    reembed_text: list[str] = []
+    for i, group in enumerate(groups):
+        if len(group) == 1:
+            c = group[0]
+            cid = storage.chunk_id(
+                c['content'], c.get('source_path', ''), c.get('section_path'),
+            )
+            v = emb_by_id.get(cid)
+            if v is not None:
+                section_vecs[i] = np.asarray(v, dtype=np.float64)
+                continue
+        # Multi-part section (or a single chunk whose vector wasn't supplied):
+        # re-embed the reassembled text to match the prototype representation.
+        reembed_idx.append(i)
+        reembed_text.append("\n\n".join((c.get('content') or '') for c in group))
+    if reembed_idx:
+        model = make_embedder(providers=_embedder_providers(), model_id=embedder_model)
+        try:
+            for i, emb in zip(
+                reembed_idx,
+                model.embed(reembed_text, batch_size=EMBED_BATCH_SIZE, parallel=1),
+                strict=False,
+            ):
+                section_vecs[i] = np.asarray(emb, dtype=np.float64)
+        finally:
+            del model
+    return section_vecs
+
+
+def _classify_and_stamp_facets(
+    config: Config,
+    chunks: list[dict],
+    emb_by_id: dict,
+    *,
+    build: bool,
+    prototypes=None,
+) -> "object | None":
+    """Stamp facet columns (content_type / lifecycle_state / authority /
+    facet_confidence / action_vector) on `chunks` in place — the ingest
+    classify pass. Returns the prototypes used (so the full-build caller can
+    persist them in the index DB meta, atomic with the corpus).
+
+    Deterministic facets (override > frontmatter > built-in path signal) always
+    apply. A full rebuild (`build=True`) builds per-corpus prototypes from the
+    deterministically-labeled routable sections (requires ≥2 routable classes —
+    nearest-centroid needs something to discriminate against); the delta path
+    passes pre-loaded `prototypes`. Sections with no deterministic signal are
+    embedding-classified against the prototypes, or abstain to NULL when none
+    match (or none exist) — abstaining keeps a chunk general-recall-only, never
+    mis-routed (RFC §11). `action_vector` is set only when `content_type` is
+    non-null (an abstained section is NULL/NULL).
+    """
+    if not chunks:
+        return prototypes
+    from daecore.memory.coordinates import ContentType, DEFAULT_ACTION_VECTOR
+    from daecore.retrieval import facet_classifier as _fc
+
+    groups = group_logical_sections(chunks)
+
+    from daecore.retrieval.corpus_date import resolve_corpus_date
+
+    fm_cache: dict = {}
+    date_cache: dict = {}
+    det = []
+    corpus_dates: list[str | None] = []
+    for group in groups:
+        first = group[0]
+        sp = first.get('source_path')
+        doc_fm, doc_head = _doc_frontmatter(config, sp, fm_cache)
+        det.append(_fc.resolve_deterministic_facets(
+            sp,
+            first.get('section_path'),
+            first.get('content') or '',
+            doc_fm,
+            config.overrides,
+            config.roots,
+        ))
+        # Resolve from the file HEAD (not the parsed section body) so the
+        # frontmatter + in-body marker tiers see real markers; the git tier is
+        # fail-soft. Cached per source_path because a document spans many
+        # sections: without the cache an undated multi-section doc would shell
+        # out to git (rev-parse + log) once per section instead of once.
+        # Stamped onto every chunk of the group below.
+        if sp in date_cache:
+            corpus_dates.append(date_cache[sp])
+        else:
+            resolved = resolve_corpus_date(
+                sp, doc_head, doc_fm, repo_root=config.repo_root,
+            )
+            date_cache[sp] = resolved
+            corpus_dates.append(resolved)
+
+    need_vectors = build or prototypes is not None
+    section_vecs = (
+        _facet_section_vectors(groups, emb_by_id, config.embedder_model)
+        if need_vectors
+        else [None] * len(groups)
+    )
+
+    if build:
+        labeled_vectors: dict[str, list] = {}
+        for d, v in zip(det, section_vecs):
+            if d.content_type in _fc.ROUTABLE_CLASSES and v is not None:
+                labeled_vectors.setdefault(d.content_type, []).append(v)
+        # ≥2 routable classes required: nearest-centroid is meaningless with a
+        # single centroid (everything is "nearest" to the only class), so fewer
+        # → no embedding classification, deterministic facets only. The caller
+        # persists the returned prototypes in the index DB meta (atomic with the
+        # corpus), so there is no separate sidecar file to drift out of sync.
+        prototypes = (
+            _fc.build_prototypes_from_vectors(
+                labeled_vectors, embedder_model=config.embedder_model,
+            )
+            if len(labeled_vectors) >= 2
+            else None
+        )
+
+    for group, d, v, corpus_date in zip(groups, det, section_vecs, corpus_dates):
+        content_type = d.content_type
+        facet_confidence = None
+        if content_type is None and prototypes is not None and v is not None:
+            res = _fc.classify_vector(v, prototypes)
+            if res.content_type is not None:
+                content_type = res.content_type
+                facet_confidence = res.confidence
+        action_vector = None
+        if content_type is not None:
+            try:
+                action_vector = DEFAULT_ACTION_VECTOR[ContentType(content_type)].value
+            except (ValueError, KeyError):
+                action_vector = None
+        for c in group:
+            c['content_type'] = content_type
+            c['lifecycle_state'] = d.lifecycle
+            c['authority'] = d.authority
+            c['facet_confidence'] = facet_confidence
+            c['action_vector'] = action_vector
+            c['corpus_date'] = corpus_date
+    return prototypes
+
+
+def _part_order_key(section_path: str | None) -> int:
+    """Sort key recovering a multi-part section's original part order from its
+    `(part N/M)` suffix (or a bare `part N/M`), so a re-embed reassembles parts
+    in parser-emission order regardless of DB row order. A single-part section
+    (no suffix) sorts to 0 — it is its own group anyway.
+    """
+    sp = section_path or ''
+    m = re.search(r'part (\d+)/\d+', sp)
+    return int(m.group(1)) if m else 0
+
+
+def recompute_prototypes_from_index(conn, config: Config):
+    """Rebuild the facet prototypes from the WHOLE current index, in the same
+    representation `build_index` uses. Returns a `FacetPrototypes` or None when
+    fewer than two routable classes have a deterministic exemplar.
+
+    Shared by the full rebuild and the delta path so both produce byte-identical
+    centroids. Exemplars are the DETERMINISTICALLY-labeled sections only
+    (`content_type IS NOT NULL AND facet_confidence IS NULL` — deterministic
+    facets carry NULL confidence; embedding-classified carry a cosine). Building
+    from embedding-classified sections would be circular (the classifier feeding
+    its own prototypes), so they are excluded.
+
+    Representation parity with `_facet_section_vectors`: a single-chunk labeled
+    section reuses its stored index vector (== embed(content)); a multi-part
+    section is re-embedded from the reassembled section text (the parts joined
+    in order). The embedder is loaded ONLY when a multi-part labeled section is
+    actually present, so the common single-chunk-only case pays no model cost.
+    """
+    import numpy as np
+    from daecore.retrieval import facet_classifier as _fc
+
+    effective_embedder = config.embedder_model
+    stored_vecs = _read_existing_embeddings(
+        conn,
+        embedder_model=effective_embedder,
+        embed_dim=storage.infer_embed_dim(effective_embedder),
+    )
+    rows = conn.execute(
+        "SELECT id, source_path, section_path, content, content_type "
+        "FROM chunks "
+        "WHERE content_type IS NOT NULL AND facet_confidence IS NULL "
+        "ORDER BY rowid"
+    ).fetchall()
+
+    # Group the deterministic-exemplar chunks into logical sections exactly as
+    # the ingest classify pass does, so a split section is one exemplar (its
+    # reassembled vector), never one per fragment.
+    chunk_dicts = [
+        {
+            'id': r['id'],
+            'source_path': r['source_path'],
+            'section_path': r['section_path'],
+            'content': r['content'],
+            'content_type': r['content_type'],
+        }
+        for r in rows
+        if r['content_type'] in _fc.ROUTABLE_CLASSES
+    ]
+    groups = group_logical_sections(chunk_dicts)
+
+    labeled_vectors: dict[str, list] = {}
+    reembed_groups: list[tuple[str, list[dict]]] = []
+    for group in groups:
+        cls = group[0]['content_type']
+        if len(group) == 1:
+            cid = group[0]['id']
+            v = stored_vecs.get(cid)
+            if v is not None:
+                labeled_vectors.setdefault(cls, []).append(
+                    np.asarray(v, dtype=np.float64)
+                )
+                continue
+        # Multi-part section (or a single chunk whose stored vector was missing):
+        # defer to a batched re-embed of the reassembled section text. The group
+        # is already in part order — `group_logical_sections` sorts fragments by
+        # part number, so this reassembles identically to the full-rebuild path
+        # even though these rows were read `ORDER BY rowid`.
+        reembed_groups.append((cls, group))
+
+    if reembed_groups:
+        model = make_embedder(
+            providers=_embedder_providers(), model_id=effective_embedder,
+        )
+        try:
+            texts = [
+                "\n\n".join((c.get('content') or '') for c in group)
+                for _cls, group in reembed_groups
+            ]
+            for (cls, _group), emb in zip(
+                reembed_groups,
+                model.embed(texts, batch_size=EMBED_BATCH_SIZE, parallel=1),
+                strict=False,
+            ):
+                labeled_vectors.setdefault(cls, []).append(
+                    np.asarray(emb, dtype=np.float64)
+                )
+        finally:
+            del model
+
+    # ≥2 routable classes required — a single centroid has no runner-up to
+    # discriminate against (matches the full-rebuild minimum). Below it, return
+    # None so the caller clears the meta rather than leaving stale centroids.
+    if len(labeled_vectors) < 2:
+        return None
+    return _fc.build_prototypes_from_vectors(
+        labeled_vectors, embedder_model=effective_embedder,
+    )
+
+
+def _reclassify_non_deterministic_against_prototypes(
+    conn, config: Config, prototypes,
+) -> bool:
+    """Re-stamp every classifier-derived chunk in the WHOLE index against a
+    freshly recomputed prototype set, so the corpus's facet columns end up
+    identical to a full rebuild of the same final corpus.
+
+    Called on the delta path only when the deterministic-exemplar set moved
+    (which recomputes the centroids). New centroids can flip a classified chunk
+    to a different class or to abstain, AND can make a previously-abstained
+    chunk newly classify — so the re-stamp set is everything that is NOT
+    deterministic: `content_type IS NULL OR facet_confidence IS NOT NULL`.
+    Deterministic chunks (`content_type IS NOT NULL AND facet_confidence IS
+    NULL`) are authoritative and never touched here. `prototypes=None` (the
+    final corpus dropped below the 2-class minimum) is a valid input: every
+    non-deterministic section then abstains to NULL, matching a full rebuild
+    that built no centroids.
+
+    Reuses the ingest classify pass (`_classify_and_stamp_facets`, build=False)
+    over the reconstructed sections rather than hand-rolling the classify loop,
+    so the delta and the full rebuild route through identical logic. Single-
+    chunk sections reuse their stored index vector; only a multi-part non-
+    deterministic section pays a re-embed (the embedder loads lazily inside
+    `_facet_section_vectors`, and only when such a section is present).
+
+    Returns True if any chunk's facet-FILTER columns (content_type /
+    lifecycle_state / authority) moved — the caller folds this into the
+    `facets_restamped` cache-invalidation signal so the live searcher's
+    facet-rowid cache is dropped for EVERY re-classified row, not just the
+    edited file's. Must run inside the delta transaction, before the freshness
+    watermark bumps, so the index is never marked fresh while stale.
+    """
+    rows = conn.execute(
+        "SELECT id, source_path, section_path, content, "
+        "content_type, lifecycle_state, authority, facet_confidence, "
+        "action_vector, corpus_date "
+        "FROM chunks "
+        "WHERE content_type IS NULL OR facet_confidence IS NOT NULL "
+        "ORDER BY rowid"
+    ).fetchall()
+    if not rows:
+        return False
+
+    # Snapshot the old columns BEFORE classify mutates the chunk dicts in place,
+    # so the change comparison below is against the pre-reclassify state.
+    old_by_id = {
+        r['id']: (
+            r['content_type'], r['lifecycle_state'], r['authority'],
+            r['facet_confidence'], r['action_vector'], r['corpus_date'],
+        )
+        for r in rows
+    }
+    chunk_dicts = [
+        {
+            'id': r['id'],
+            'source_path': r['source_path'],
+            'section_path': r['section_path'],
+            'content': r['content'],
+        }
+        for r in rows
+    ]
+
+    # Supply stored single-chunk vectors so the classify pass only re-embeds a
+    # genuine multi-part section (matches the full-rebuild representation while
+    # paying the embedder cost solely for split sections). emb_by_id is keyed by
+    # chunk_id exactly as `_classify_and_stamp_facets` / `_facet_section_vectors`
+    # expect; a missing key (multi-part) falls through to the re-embed branch.
+    emb_by_id: dict[str, list[float]] = {}
+    if prototypes is not None:
+        stored_vecs = _read_existing_embeddings(
+            conn,
+            embedder_model=config.embedder_model,
+            embed_dim=storage.infer_embed_dim(config.embedder_model),
+        )
+        for c in chunk_dicts:
+            v = stored_vecs.get(c['id'])
+            if v is not None:
+                emb_by_id[c['id']] = v
+
+    _classify_and_stamp_facets(
+        config, chunk_dicts, emb_by_id, build=False, prototypes=prototypes,
+    )
+
+    now_epoch = int(time.time())
+    filter_moved = False
+    for c in chunk_dicts:
+        cid = c['id']
+        new_cols = (
+            c.get('content_type'), c.get('lifecycle_state'), c.get('authority'),
+            c.get('facet_confidence'), c.get('action_vector'), c.get('corpus_date'),
+        )
+        if new_cols == old_by_id[cid]:
+            continue
+        storage.update_chunk_facets(
+            conn,
+            cid,
+            content_type=c.get('content_type'),
+            lifecycle_state=c.get('lifecycle_state'),
+            authority=c.get('authority'),
+            facet_confidence=c.get('facet_confidence'),
+            action_vector=c.get('action_vector'),
+            corpus_date=c.get('corpus_date'),
+            now_epoch=now_epoch,
+        )
+        old_filters = old_by_id[cid][:3]
+        if new_cols[:3] != old_filters:
+            filter_moved = True
+    return filter_moved
+
+
 def files_modified_since_indexed(config: Config) -> list[Path]:
     """Source files whose mtime is newer than the index's `indexed_at`.
 
@@ -618,7 +1068,9 @@ def build_index_incremental(config: Config) -> dict:
     chunk_count = _chunk_count_for_index(config)
 
     for source_path in sorted(changed):
-        result = delta_update_for_file(config, changed[source_path])
+        result = delta_update_for_file(
+            config, changed[source_path], bump_watermark=False,
+        )
         actions.append(result)
         if result.get('action') == 'no_index':
             full = build_index(config)
@@ -635,7 +1087,9 @@ def build_index_incremental(config: Config) -> dict:
         chunk_count = int(result.get('chunk_count', chunk_count) or chunk_count)
 
     for source_path in deleted:
-        result = delta_update_for_file(config, _source_path_to_abs(config, source_path))
+        result = delta_update_for_file(
+            config, _source_path_to_abs(config, source_path), bump_watermark=False,
+        )
         actions.append(result)
         if result.get('action') == 'deleted':
             deleted_files += 1
@@ -645,6 +1099,16 @@ def build_index_incremental(config: Config) -> dict:
 
     if not changed and not deleted:
         chunk_count = _chunk_count_for_index(config)
+    else:
+        # All per-file deltas committed with the watermark deferred. Advance
+        # it once now, after BOTH the changed and deleted loops succeeded —
+        # any mid-batch raise propagates out of this function before reaching
+        # here, leaving the old watermark so the retry re-discovers every
+        # still-modified file. A touched-but-unchanged file took the
+        # `no_chunks` path (no chunk writes) yet still counts as processed
+        # here, so its mtime is covered by this bump and it is not
+        # re-discovered on every subsequent refresh.
+        _bump_index_watermark(config)
 
     duration_ms = (time.perf_counter() - started) * 1000
     _record_last_index_duration(str(config.index_path), duration_ms)
@@ -717,6 +1181,8 @@ def _matching_source(
 def delta_update_for_file(
     config: Config,
     abs_path: Path,
+    *,
+    bump_watermark: bool = True,
 ) -> dict:
     """Apply a chunk-level diff for a single source file.
 
@@ -730,6 +1196,14 @@ def delta_update_for_file(
 
     Atomicity: all DELETE/INSERT/meta updates run in a single SQLite
     transaction. On error, rollback leaves the index unchanged.
+
+    `bump_watermark` (default True): advance the index-wide freshness
+    meta (`indexed_at`/`indexed_at_micro`/`rebuild_nonce`) in this file's
+    own transaction. The single-file watcher path needs per-file freshness,
+    so it keeps the default. A batch planner sets it False and bumps once at
+    the end so a mid-batch failure leaves the OLD watermark, letting a retry
+    re-discover every still-modified file (the chunk/facet/prototype writes
+    still commit per file regardless — only the watermark is deferred).
 
     Caller responsibility:
       - Hold `_rebuild_lock` to serialize against full rebuilds.
@@ -771,6 +1245,29 @@ def delta_update_for_file(
             config, parsed_chunks, full_corpus=False,
         )
 
+    # Dedupe by chunk_id, first-write-wins, exactly as the full rebuild does
+    # before insert (see the dedup block in `_build_index_core`). A parser
+    # that emits two chunks with identical content+source_path+section_path
+    # would otherwise carry both into `to_insert`, and the second
+    # `insert_chunk` would hit the FTS5/vec0 rowid uniqueness constraint and
+    # roll the whole delta back — where a full build of the same corpus
+    # collapses them and succeeds. Done at the TOP so every downstream step
+    # (facet stamping, exemplar-set detection, embedding, insert planning)
+    # sees the same deduped set the full build inserts. No-op on the
+    # file-deleted path where `parsed_chunks` is empty.
+    if parsed_chunks:
+        _seen_ids: set[str] = set()
+        _deduped: list[dict] = []
+        for _c in parsed_chunks:
+            _cid = storage.chunk_id(
+                _c['content'], _c.get('source_path', ''), _c.get('section_path'),
+            )
+            if _cid in _seen_ids:
+                continue
+            _seen_ids.add(_cid)
+            _deduped.append(_c)
+        parsed_chunks = _deduped
+
     new_ids = [
         storage.chunk_id(
             c['content'], c.get('source_path', ''), c.get('section_path'),
@@ -795,11 +1292,37 @@ def delta_update_for_file(
     conn = storage.open_db(db_path)
     try:
         rows = conn.execute(
-            "SELECT id, rowid FROM chunks WHERE source_path = ?",
+            "SELECT id, rowid, content_type, lifecycle_state, authority, "
+            "facet_confidence "
+            "FROM chunks WHERE source_path = ?",
             (source_path_str,),
         ).fetchall()
         existing_ids = {r['id']: r['rowid'] for r in rows}
         existing_id_set = set(existing_ids)
+        # Old facet-filter columns, keyed by chunk id. Only these three drive
+        # `_rowids_for_facets`, so only a change to them can stale the live
+        # searcher's facet-rowid cache (corpus_date is served via the
+        # mtime-keyed result cache, facet_confidence is a float and not a
+        # filter). Used below to decide whether a re-stamp of an unchanged
+        # chunk warrants a cache invalidation signal to the watcher.
+        old_facets = {
+            r['id']: (r['content_type'], r['lifecycle_state'], r['authority'])
+            for r in rows
+        }
+        # Old DETERMINISTIC content_type per chunk (a routable content_type with
+        # NULL facet_confidence). These chunks were facet-prototype exemplars;
+        # tracking them lets the delta detect when its diff changes the
+        # corpus-wide exemplar set and so must recompute the prototype centroids
+        # (see the prototype-recompute trigger below).
+        from daecore.retrieval.facet_classifier import (
+            ROUTABLE_CLASSES as _ROUTABLE_CLASSES,
+        )
+        old_exemplar_type = {
+            r['id']: r['content_type']
+            for r in rows
+            if r['content_type'] in _ROUTABLE_CLASSES
+            and r['facet_confidence'] is None
+        }
 
         to_delete = existing_id_set - new_id_set
         to_insert = [
@@ -825,6 +1348,87 @@ def delta_update_for_file(
             for cid, emb in zip(insert_ids, model.embed(texts, batch_size=EMBED_BATCH_SIZE, parallel=1), strict=False):
                 new_embeddings[cid] = emb.tolist()
             del model
+
+        # Facet + corpus_date stamping covers the FULL set of the document's
+        # current chunks, not just the inserts. A frontmatter-only edit
+        # (`date:`/`authority:`/`type:`/`status:`) changes no chunk content, so
+        # it yields zero inserts — yet the deterministic facets and corpus_date
+        # of every still-present chunk may have moved. Classifying over
+        # unchanged + inserted together also keeps a logical section grouped
+        # correctly (group_logical_sections runs once over the whole doc).
+        #
+        # Deterministic facets always apply; embedding routing reuses the
+        # per-corpus prototypes stored in THIS index's meta, so they are always
+        # consistent with the live corpus (no separate sidecar that could
+        # describe a non-live build). An index predating the facet build has no
+        # prototypes -> routed facets stay NULL until the next full rebuild
+        # reconciles them (graceful).
+        #
+        # Unchanged chunks reuse their stored vectors (read from the index, NOT
+        # re-embedded): a frontmatter edit must never pay the embedding cost.
+        # Supplying them keeps the prototype branch of _facet_section_vectors
+        # off the re-embed path. emb_by_id is keyed by chunk_id, matching how
+        # both new_embeddings and the stored-vector cache key their entries.
+        unchanged_facet_ids: set[str] = set()
+        facets_restamped = False
+        if file_exists and parsed_chunks:
+            from daecore.retrieval import facet_classifier as _facet
+            _delta_protos = None
+            try:
+                _proto_json = storage.get_meta(conn, 'facet_prototypes')
+                if _proto_json:
+                    _delta_protos = _facet.loads_prototypes(_proto_json)
+            except (ValueError, KeyError):
+                _delta_protos = None
+
+            emb_by_id: dict[str, list[float]] = dict(new_embeddings)
+            if unchanged and _delta_protos is not None:
+                stored_vecs = _read_existing_embeddings(
+                    conn,
+                    embedder_model=effective_embedder,
+                    embed_dim=storage.infer_embed_dim(effective_embedder),
+                )
+                for cid in unchanged:
+                    if cid in stored_vecs:
+                        emb_by_id[cid] = stored_vecs[cid]
+
+            _classify_and_stamp_facets(
+                config, parsed_chunks, emb_by_id,
+                build=False, prototypes=_delta_protos,
+            )
+            unchanged_facet_ids = unchanged
+
+        # Decide whether this delta changes the corpus-wide DETERMINISTIC
+        # exemplar set — the only thing the facet prototypes are built from.
+        # The full rebuild reconciles prototypes, but a delta marks the index
+        # fresh and so suppresses that rebuild; without recomputing here, an
+        # insert/delete of a deterministically-typed section (or a frontmatter
+        # `type:` transition on an unchanged one) would leave the stored
+        # centroids describing the OLD corpus -> unbounded drift.
+        #
+        # A chunk is a deterministic exemplar iff its content_type is routable
+        # AND facet_confidence is NULL (embedding-classified chunks carry a
+        # cosine and must never feed their own prototypes — that is circular).
+        # `parsed_chunks` were just stamped in place above, so their freshly
+        # resolved facets are read here.
+        new_exemplar_type: dict[str, str] = {}
+        for c, cid in zip(parsed_chunks, new_ids, strict=True):
+            if (
+                c.get('content_type') in _ROUTABLE_CLASSES
+                and c.get('facet_confidence') is None
+            ):
+                new_exemplar_type[cid] = c['content_type']
+        deleted_exemplar = bool(to_delete & old_exemplar_type.keys())
+        inserted_exemplar = any(cid in new_exemplar_type for cid in new_id_set - existing_id_set)
+        # An unchanged chunk whose deterministic content_type appeared,
+        # disappeared, or moved (e.g. frontmatter `type:` flip) shifts the set.
+        unchanged_exemplar_moved = any(
+            old_exemplar_type.get(cid) != new_exemplar_type.get(cid)
+            for cid in unchanged
+        )
+        exemplar_set_changed = (
+            deleted_exemplar or inserted_exemplar or unchanged_exemplar_moved
+        )
 
         # Pre-compute graph reference extraction for inserted chunks so
         # the work runs OUTSIDE the SQLite transaction (registry build
@@ -915,13 +1519,100 @@ def delta_update_for_file(
             for cid, refs in graph_refs_to_insert:
                 storage.insert_references(conn, cid, refs)
 
+            # Re-stamp the facet + corpus_date columns of chunks that survived
+            # the edit unchanged. Their content (and embedding) is identical, so
+            # they were not re-inserted above — but a frontmatter transition may
+            # have moved their deterministic facets / corpus_date. The stamped
+            # values live on the matching parsed-chunk objects (mutated in place
+            # by _classify_and_stamp_facets); persist them so a frontmatter-only
+            # edit auto-repairs instead of leaving stale metadata until a full
+            # rebuild. Done inside this transaction, before the freshness
+            # watermarks bump, so the index is never marked fresh while stale.
+            if unchanged_facet_ids:
+                stamped_by_id = {
+                    storage.chunk_id(
+                        c['content'],
+                        c.get('source_path', ''),
+                        c.get('section_path'),
+                    ): c
+                    for c in parsed_chunks
+                }
+                for cid in unchanged_facet_ids:
+                    c = stamped_by_id.get(cid)
+                    if c is None:
+                        continue
+                    storage.update_chunk_facets(
+                        conn,
+                        cid,
+                        content_type=c.get('content_type'),
+                        lifecycle_state=c.get('lifecycle_state'),
+                        authority=c.get('authority'),
+                        facet_confidence=c.get('facet_confidence'),
+                        action_vector=c.get('action_vector'),
+                        corpus_date=c.get('corpus_date'),
+                        now_epoch=now_epoch,
+                    )
+                    # Signal a cache invalidation only when a facet-FILTER
+                    # column actually flipped. A corpus_date-only move is
+                    # served fresh by the mtime-keyed result cache and must not
+                    # force a vocab-cache reread on every no-op file touch.
+                    new_facets = (
+                        c.get('content_type'),
+                        c.get('lifecycle_state'),
+                        c.get('authority'),
+                    )
+                    if old_facets.get(cid) != new_facets:
+                        facets_restamped = True
+
+            # Auto-repair the facet prototypes when this delta changed the
+            # deterministic-exemplar set. The inserts/deletes/restamps above are
+            # already visible on this connection, so the recompute reads the
+            # FINAL corpus state and rebuilds centroids in the same
+            # representation as the full rebuild. Persisted here — inside the
+            # transaction, before the watermark bump — so the index is never
+            # marked fresh while the centroids describe a stale corpus. When the
+            # final corpus has <2 routable classes the recompute returns None;
+            # the meta is overwritten with '' so a now-stale centroid set is
+            # cleared rather than left to mis-route (mirrors the full rebuild).
+            if exemplar_set_changed:
+                from daecore.retrieval.facet_classifier import (
+                    dumps_prototypes as _dumps_prototypes,
+                )
+                _recomputed = recompute_prototypes_from_index(conn, config)
+                storage.set_meta(
+                    conn, 'facet_prototypes',
+                    _dumps_prototypes(_recomputed) if _recomputed is not None else '',
+                )
+                # Re-stamping the centroids alone is not enough: the edited
+                # file's chunks were just stamped with the OLD prototypes, and
+                # every OTHER file's classifier-derived chunk still carries a
+                # label from the pre-recompute centroids. Re-classify the whole
+                # corpus's non-deterministic chunks against the NEW prototypes
+                # so the delta's facet columns match a full rebuild exactly.
+                # `_recomputed` may be None (corpus fell below 2 routable
+                # classes) — pass it through so those rows abstain, mirroring a
+                # full rebuild that builds no centroids. A FILTER-column move on
+                # any re-classified row (including other files') must invalidate
+                # the searcher's facet-rowid cache, so fold it into the signal.
+                if _reclassify_non_deterministic_against_prototypes(
+                    conn, config, _recomputed,
+                ):
+                    facets_restamped = True
+
             # Bump freshness watermarks so `_index_is_stale` doesn't
             # flag the index for rebuild on next process start. Preserve
             # `config_hash` — only changes when the config itself does.
-            from uuid import uuid4 as _uuid4
-            storage.set_meta(conn, 'indexed_at', str(now_epoch))
-            storage.set_meta(conn, 'indexed_at_micro', repr(time.time()))
-            storage.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
+            # Deferred (bump_watermark=False) for batch callers: bumping
+            # here per file would mark the index fresh PAST a later file's
+            # mtime, so if that file then fails the restart sweep skips it
+            # while the index looks current. The chunk/facet/prototype
+            # writes above still commit per file — only the watermark waits
+            # for the whole batch to succeed.
+            if bump_watermark:
+                from uuid import uuid4 as _uuid4
+                storage.set_meta(conn, 'indexed_at', str(now_epoch))
+                storage.set_meta(conn, 'indexed_at_micro', repr(time.time()))
+                storage.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
             conn.commit()
         except Exception:
             conn.rollback()
@@ -959,7 +1650,51 @@ def delta_update_for_file(
             'chunk_count': storage.get_chunk_count(conn),
             'inserted_ids': inserted_ids,
             'deleted_ids': deleted_ids,
+            # True when an unchanged chunk's facet-filter columns moved on a
+            # zero-insert edit (e.g. a frontmatter authority flip) — the
+            # watcher uses it to invalidate the searcher's facet-rowid cache,
+            # which inserted/deleted counts alone would miss.
+            'facets_restamped': facets_restamped,
         }
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def _bump_index_watermark(config: Config) -> None:
+    """Advance the index-wide freshness meta in its own transaction.
+
+    Called once at the END of a batched incremental refresh, after every
+    changed AND deleted file applied successfully. Splitting the watermark
+    out of the per-file deltas (which run with `bump_watermark=False`) keeps
+    the freshness marker behind the OLD value for the whole batch — so a
+    mid-batch failure leaves a watermark that still predates every modified
+    file, and the next refresh re-discovers and re-applies them. Re-applying
+    an already-committed delta is idempotent (content-derived chunk_id), so
+    the retry converges on the same index a full rebuild would produce.
+    """
+    db_path = str(config.index_path)
+    if not Path(db_path).exists():
+        # Index vanished between the deltas and the bump — do not recreate an
+        # empty file just to stamp a watermark; the caller already handles a
+        # disappeared index by falling back to a full rebuild.
+        return
+    conn = storage.open_db(db_path)
+    try:
+        from uuid import uuid4 as _uuid4
+        now_epoch = int(time.time())
+        cur = conn.cursor()
+        cur.execute('BEGIN')
+        try:
+            storage.set_meta(conn, 'indexed_at', str(now_epoch))
+            storage.set_meta(conn, 'indexed_at_micro', repr(time.time()))
+            storage.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
     finally:
         try:
             conn.close()
@@ -1342,6 +2077,16 @@ def _build_index_core(
             storage.init_schema(conn, embed_dim=effective_dim)
 
         if not raw:
+            # `reset_corpus` wiped the chunks but NOT daecore_meta, so any
+            # prototypes from a prior populated build survive in an index that
+            # now holds zero chunks. The populated path below always
+            # (over)writes `facet_prototypes`; this early return skips it, so a
+            # later delta would load centroids describing a corpus that no
+            # longer exists. Clear them explicitly (and commit — set_meta does
+            # not self-commit and this return is outside the populated path's
+            # transaction) so an empty index carries no centroids.
+            storage.set_meta(conn, 'facet_prototypes', '')
+            conn.commit()
             return {'chunk_count': 0, 'cached': 0, 'embedded': 0, 'references': 0}
 
         chunk_ids = [
@@ -1392,6 +2137,17 @@ def _build_index_core(
                 new_embeddings[chunk_ids[i]] = emb.tolist()
             del model
 
+        # Stamp facet columns before the insert so insert_chunk persists them.
+        # Reuses the vectors just embedded/cached (single-chunk sections cost
+        # nothing; only multi-part sections re-embed). Builds per-corpus
+        # prototypes internally to embedding-classify the unlabeled sections of
+        # THIS pass; the centroids persisted for future deltas are re-derived
+        # from the inserted chunks below via `recompute_prototypes_from_index`.
+        emb_by_id = {
+            cid: (cache.get(cid) or new_embeddings.get(cid)) for cid in chunk_ids
+        }
+        _classify_and_stamp_facets(config, raw, emb_by_id, build=True)
+
         now_epoch = int(time.time())
         # Sub-second timestamp + per-rebuild UUID so the UI's
         # `index_signature` can distinguish back-to-back refreshes.
@@ -1414,6 +2170,27 @@ def _build_index_core(
             storage.set_meta(conn, 'indexed_at', str(now_epoch))
             storage.set_meta(conn, 'indexed_at_micro', now_micro)
             storage.set_meta(conn, 'rebuild_nonce', rebuild_nonce)
+            # Facet prototypes live in the index meta so they commit + swap
+            # atomically with the corpus they describe (no sidecar to drift if
+            # a build aborts or a swap fails). Always (over)written — empty when
+            # a rebuild drops below the 2-class minimum — because `reset_corpus`
+            # wipes chunks but NOT daecore_meta, so a stale value would otherwise
+            # survive an in-place reindex. The delta path reads it back.
+            #
+            # Recompute from the just-inserted chunks via the SAME function the
+            # delta path uses, so a full rebuild and a auto-repairing delta of the
+            # identical corpus produce byte-identical centroids (no representation
+            # drift between the two write paths). `_classify_and_stamp_facets`
+            # already built equivalent prototypes for THIS pass's
+            # embedding-classification of unlabeled sections; this re-derivation
+            # only governs what is persisted for future deltas.
+            from daecore.retrieval.facet_classifier import dumps_prototypes
+            persisted_prototypes = recompute_prototypes_from_index(conn, config)
+            storage.set_meta(
+                conn, 'facet_prototypes',
+                dumps_prototypes(persisted_prototypes)
+                if persisted_prototypes is not None else '',
+            )
             # Record the config signature so `_index_is_stale` can
             # invalidate when daecore.toml changes (sources, parsers,
             # embedder_model, graph patterns).

@@ -204,3 +204,41 @@ class ReconstituteErrorsEntriesTests(unittest.TestCase):
         # Both pass through unchanged (same object identity)
         self.assertIs(out[0], no_sep)
         self.assertIs(out[1], null_sep)
+
+    # ------------------------------------------------------------------
+    # Test 7: facet carry-through (H1 regression — fail-open closed)
+    # ------------------------------------------------------------------
+    def test_merged_entry_carries_facets_and_stays_out_of_floor(self):
+        """A merged entry must keep the stored authority (+ facets) from its
+        siblings (same section → same root), so from_corpus_hit bridges it to
+        `imported` instead of fail-opening to canonical and firing."""
+        facets = {
+            'authority': 'local', 'content_type': 'trap',
+            'action_vector': 'guard', 'lifecycle_state': 'active',
+            'facet_confidence': None,
+            # corpus_date must also survive the merge — a reconstituted incident
+            # is one document, so a dropped date silently empties it from the
+            # timeline. This is the composition seam a resolver-only test misses.
+            'corpus_date': '2026-05-31',
+        }
+        issue = {**_entry('issue body', section_path='ErrA :: Issue', title='ErrA',
+                          source_path='docs/daecore/rfcs/errors.md', score=0.8), **facets}
+        fix = {**_entry('fix body', section_path='ErrA :: Fix', title='ErrA',
+                        source_path='docs/daecore/rfcs/errors.md', score=0.7), **facets}
+
+        out = reconstitute_errors_entries([issue, fix])
+        self.assertEqual(len(out), 1)
+        merged = out[0]
+        self.assertEqual(merged['authority'], 'local')
+        self.assertEqual(merged['content_type'], 'trap')
+        self.assertEqual(merged['action_vector'], 'guard')
+        self.assertEqual(merged['lifecycle_state'], 'active')
+        self.assertEqual(merged['corpus_date'], '2026-05-31')
+
+        # End-to-end: the merged local entry must NOT be floor-eligible.
+        from daecore.salience.candidate import SalienceCandidate
+        from daecore.salience.gate import _FLOOR_CLASSES
+        cand = SalienceCandidate.from_corpus_hit(merged)
+        self.assertEqual(cand.epistemic_class, 'imported')
+        self.assertNotIn(cand.epistemic_class, _FLOOR_CLASSES)
+        self.assertEqual(cand.action_vector, 'guard')

@@ -12,7 +12,7 @@
 // NOT re-run the parent's session-start framing — the subagent sees
 // the tool list but not the "DEFAULT AGENT LOOP" guidance. Without
 // this nudge, subagents tend to treat Daecore as a generic search MCP
-// just like the parent did pre-banner.
+// the same way the parent often did before the banner existed.
 //
 // Behavior
 //
@@ -31,7 +31,7 @@
 'use strict';
 
 // Master workspace kill-switch — silences ALL Daecore hooks in a workspace
-// (e.g. for OSS clones, sensitive repos, or just opting out per-project).
+// (e.g. temporary clones, sensitive repos, or project-level opt-out).
 if (process.env.DAECORE_DISABLE === '1') process.exit(0);
 
 const fs = require('fs');

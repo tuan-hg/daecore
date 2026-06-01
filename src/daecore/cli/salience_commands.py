@@ -103,9 +103,9 @@ def seed_salience_rules(store: MemoryStore, domains: dict) -> dict:
                     'max_fires_per_session': 3,
                 },
                 # Operator pedigree → clears the fail-closed floor (canonical /
-                # user_confirmed). engine.remember passes epistemic_class through
+                # confirmed). engine.remember passes epistemic_class through
                 # with no source-derivation, so it must be set explicitly.
-                epistemic_class=EpistemicClass.USER_CONFIRMED.value,
+                epistemic_class=EpistemicClass.CONFIRMED.value,
                 action_vector='recommend',
                 source='manual-source',
                 scope=None,

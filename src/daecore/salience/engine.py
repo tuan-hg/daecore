@@ -10,9 +10,11 @@ candidate leaves no phantom fire/dedup mark. The hot path never invokes the
 mini-model.
 
 Explicit operator rules and inferred candidates merge into one gated set, both
-scoped to the engine's project (cross-project candidates are refused). Corpus
-candidates currently fire as canonical pending the Membrane — an accepted,
-time-boxed residual risk (see the slot evidence matrix).
+scoped to the engine's project (cross-project candidates are refused). A corpus
+candidate's pedigree is bridged from its stored `authority` facet (RFC §5): a
+canonical-root chunk is floor-eligible, a local/imported-root chunk maps to
+`imported` and stays outside the floor — recall-able but never pushed
+pre-attentively.
 """
 from __future__ import annotations
 

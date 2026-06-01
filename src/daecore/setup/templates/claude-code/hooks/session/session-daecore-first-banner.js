@@ -29,7 +29,7 @@
 'use strict';
 
 // Master workspace kill-switch — silences ALL Daecore hooks in a workspace
-// (e.g. for OSS clones, sensitive repos, or just opting out per-project).
+// (e.g. temporary clones, sensitive repos, or project-level opt-out).
 if (process.env.DAECORE_DISABLE === '1') process.exit(0);
 
 // Durable lifecycle sentinel (`daecore disable` / `daecore enable`).

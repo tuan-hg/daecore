@@ -1,7 +1,7 @@
 """Autogenous Performance Tuning (APT).
 
 Long-term metric drift triggers self-tuning via bounded-adjustment
-remediations. Six initial F-perf-* remediations ship in this slot:
+remediations. The supported F-perf-* remediations are:
 
  - F-perf-latency-p95-drift → tighten CFGT fence by 10%; reduce rerank candidate set 100 → 75
  - F-perf-recall-at-k-drift → loosen CFGT fence by 10%; expand candidate set
@@ -14,7 +14,7 @@ Plus :class:`CfgtPotentialAccount` — the per-project balance accounting
 the RFC describes (tight-fence success = +1, fall-back-broader = -2,
 RFDP-positive-recall = +1, RFDP-negative-correction = -1).
 
-Hard invariants enforced :
+Hard invariants enforced:
  - Class floors never lowered
  - Encryption never silently disabled
  - Audit log never disabled

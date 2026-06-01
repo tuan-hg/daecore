@@ -78,6 +78,16 @@ def _format_retrieval_summary(
         if detail:
             segment += f" ({detail})"
         segments.append(segment)
+    # First-build state on every retrieval response: a zero/low-result answer
+    # during the cold background build must read as "still indexing", not "no
+    # corpus" — otherwise a first-run agent concludes there is no memory and
+    # proceeds without context. Deferred import keeps banner cycle-free.
+    try:
+        from daecore.server.lifecycle import index_build_in_progress
+        if index_build_in_progress():
+            segments.append("index build in progress — results incomplete")
+    except Exception:
+        pass
     return f"**Retrieval:** {'; '.join(segments)}."
 
 

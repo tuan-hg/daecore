@@ -200,9 +200,19 @@ def _get_searcher() -> SemanticSearcher:
     )
     if needs_build:
         with _state._rebuild_lock:
+            if not Path(db_path).exists():
+                # First build: async + non-blocking. Create an empty placeholder
+                # and kick off the background build; this query falls through to
+                # open the placeholder and returns empty results + a 'building'
+                # health status instead of blocking on the cold embed. Idempotent
+                # — warmup or a sibling query may have started it already (the
+                # existence check inside guards re-entry). Flags publish under
+                # this same lock so a concurrent caller can't observe
+                # placeholder-exists with the stale flag still unset.
+                _kick_off_first_build_locked(config)
             # Re-check inside the lock — the warmup thread may have
             # finished the build while waiting.
-            if not _state._stale_check_done and _index_is_stale(config):
+            elif not _state._stale_check_done and _index_is_stale(config):
                 print(
                     "daecore: index stale, refreshing (cache makes this fast)...",
                     file=sys.stderr,
@@ -218,8 +228,6 @@ def _get_searcher() -> SemanticSearcher:
                         )
                     else:
                         raise
-            if not Path(db_path).exists():
-                build_index(config)
             with _state._singleton_lock:
                 _state._stale_check_done = True
 
@@ -502,18 +510,20 @@ def _warmup() -> None:
     _profile('index_path_check', (time.perf_counter() - t) * 1000)
 
     if is_first_build:
-        # Serialise first-build through ``_rebuild_lock`` so a tool call
-        # arriving on the asyncio event loop cannot enter ``_get_searcher``
-        # → ``build_index`` against the same DB concurrently with this
-        # warmup write. ``_get_searcher`` takes the same lock on its own
-        # build path; the re-check after acquiring is the standard
-        # double-checked-locking idiom.
-        print("daecore: first-build (no existing index)...", file=sys.stderr)
+        # No prior snapshot to serve from, so instead of blocking every query
+        # on the full cold embed (slow for a many-doc first index), pre-create
+        # an EMPTY index (instant) and build the real one in the background,
+        # atomic-swapping it in when done. Queries meanwhile open the empty
+        # index and return empty results + a 'building' health status rather
+        # than hanging on ``_rebuild_lock``.
+        print(
+            "daecore: first-build (no existing index); serving empty index "
+            "while building in the background...",
+            file=sys.stderr,
+        )
         t = time.perf_counter()
-        with _state._rebuild_lock:
-            if not Path(config.index_path).exists():
-                build_index(config)
-        _profile('first_build', (time.perf_counter() - t) * 1000)
+        _start_background_first_build(config)
+        _profile('first_build_dispatch', (time.perf_counter() - t) * 1000)
         is_stale = False
     else:
         t = time.perf_counter()
@@ -613,8 +623,89 @@ def _warmup() -> None:
     _profile('total', (time.perf_counter() - t_total) * 1000)
 
 
-def _background_rebuild_and_swap() -> None:
-    """Rebuild into a temp file, then atomic-swap into place.
+def index_build_in_progress() -> bool:
+    """True while the initial cold index build runs in the background."""
+    with _state._singleton_lock:
+        return _state._first_build_in_progress
+
+
+def _kick_off_first_build_locked(config) -> None:
+    """Create the empty placeholder + spawn the background build.
+
+    **Caller MUST hold ``_rebuild_lock``.** The placeholder creation AND the
+    flag publish both happen under that lock so a concurrent ``_get_searcher``
+    (which re-checks ``_stale_check_done`` under the same lock) can never
+    observe placeholder-exists with the stale flag still unset and fire a
+    second synchronous build. Idempotent: the existence check guards re-entry
+    when warmup and a query race to start the first build.
+
+    The empty placeholder lets ``_get_searcher`` open a valid 0-chunk searcher
+    immediately, so queries during the cold first build return empty (with a
+    'building' health status) instead of blocking for the full embed. The
+    populated index atomic-swaps in via ``_background_rebuild_and_swap``.
+    """
+    if not Path(config.index_path).exists():
+        conn = storage.open_db(config.index_path)
+        try:
+            storage.init_schema(
+                conn, embed_dim=storage.infer_embed_dim(config.embedder_model),
+            )
+        finally:
+            conn.close()
+    with _state._singleton_lock:
+        if _state._first_build_in_progress:
+            return  # a sibling caller already started it
+        _state._first_build_in_progress = True
+        # The empty placeholder is intentional — suppress the lazy stale-check
+        # so ``_get_searcher`` opens it rather than racing a synchronous rebuild.
+        _state._stale_check_done = True
+    threading.Thread(
+        target=_background_first_build,
+        name='daecore-first-build',
+        daemon=True,
+    ).start()
+
+
+def _start_background_first_build(config) -> None:
+    """Warmup (eager) entry: acquire ``_rebuild_lock`` then kick off the build.
+
+    The lazy/default path runs the same kick-off from inside ``_get_searcher``
+    (already holding ``_rebuild_lock``), so the async first build engages
+    regardless of ``DAECORE_EAGER_LOAD``.
+    """
+    with _state._rebuild_lock:
+        _kick_off_first_build_locked(config)
+
+
+def _background_first_build() -> None:
+    """Populate a temp index + atomic-swap it over the empty placeholder.
+
+    Reuses ``_background_rebuild_and_swap`` (build into temp, swap into place);
+    its empty-swap guard refuses 0-over-populated only, so swapping a populated
+    index over our empty placeholder is allowed. Always clears the in-progress
+    flag (even on failure); on a failed/aborted swap it also reopens the lazy
+    stale-check so the next query retries instead of serving the empty
+    placeholder forever (indistinguishable from a genuinely empty corpus).
+    """
+    swapped = False
+    try:
+        swapped = bool(_background_rebuild_and_swap())
+    finally:
+        with _state._singleton_lock:
+            _state._first_build_in_progress = False
+            if not swapped:
+                _state._stale_check_done = False
+        print(
+            "daecore: first-build complete (index ready)" if swapped
+            else "daecore: first-build did NOT populate the index; serving "
+                 "empty, will retry on the next query",
+            file=sys.stderr,
+        )
+
+
+def _background_rebuild_and_swap() -> bool:
+    """Rebuild into a temp file, then atomic-swap into place. Returns True only
+    when the populated index was swapped in (False on any abort/failure).
 
     Holds ``_state._singleton_lock`` only for the brief swap window; the
     rebuild itself runs without blocking tool calls. The existing
@@ -642,7 +733,7 @@ def _background_rebuild_and_swap() -> None:
                     f"(cannot clear orphan {temp_path}: {e})",
                     file=sys.stderr,
                 )
-                return
+                return False
 
         t0 = time.perf_counter()
         try:
@@ -658,7 +749,7 @@ def _background_rebuild_and_swap() -> None:
                     temp_path.unlink()
                 except OSError:
                     pass
-            return
+            return False
 
         # Empty-swap guard. ``build_index_into`` skips ``build_index``'s
         # EmptyRebuildError gate (caller manages atomicity), so re-apply
@@ -684,7 +775,7 @@ def _background_rebuild_and_swap() -> None:
                 temp_path.unlink()
             except OSError:
                 pass
-            return
+            return False
 
         # Swap window: close searcher (releases SQLite handle), atomic-
         # replace, null the singleton. ``_get_searcher`` lazy-reopens.
@@ -705,10 +796,11 @@ def _background_rebuild_and_swap() -> None:
                         temp_path.unlink()
                     except OSError:
                         pass
-                return
+                return False
 
         dt = time.perf_counter() - t0
         print(
             f"daecore: background rebuild + swap complete in {dt:.1f}s",
             file=sys.stderr,
         )
+        return True

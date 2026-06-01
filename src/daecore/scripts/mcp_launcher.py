@@ -928,6 +928,64 @@ def _run_in_process_stdio() -> None:
     run_stdio()
 
 
+_PROXY_LIVENESS_INTERVAL_SEC_DEFAULT = 5.0
+_PROXY_LIVENESS_MAX_FAILURES_DEFAULT = 2
+
+
+def _proxy_liveness_config() -> tuple[float, int]:
+    """`(interval_sec, max_failures)` for the proxy daemon-liveness watchdog.
+
+    Launcher-local tunables read straight from the environment (the thin
+    pre-daemon launcher needs no envconf wiring). `interval_sec <= 0` disables
+    the watchdog. Defaults: probe every 5s, give up after 2 consecutive misses
+    (~10s) — fast enough to feel like a timeout, slow enough to ride out a
+    transient GC pause.
+    """
+    try:
+        interval = float(
+            os.environ.get('DAECORE_PROXY_LIVENESS_INTERVAL_SEC', '')
+            or _PROXY_LIVENESS_INTERVAL_SEC_DEFAULT
+        )
+    except ValueError:
+        interval = _PROXY_LIVENESS_INTERVAL_SEC_DEFAULT
+    try:
+        failures = int(
+            os.environ.get('DAECORE_PROXY_LIVENESS_MAX_FAILURES', '')
+            or _PROXY_LIVENESS_MAX_FAILURES_DEFAULT
+        )
+    except ValueError:
+        failures = _PROXY_LIVENESS_MAX_FAILURES_DEFAULT
+    return interval, max(1, failures)
+
+
+async def _proxy_daemon_liveness_watchdog(
+    host, port, on_unreachable, interval_sec, max_failures
+):
+    """Trip `on_unreachable` when the daemon PROCESS dies under an open proxy.
+
+    `_run_proxy` is a pass-through pump with no per-request deadline; if the
+    daemon exits mid-connection the pump blocks on a half-open socket until the
+    OS TCP timeout (minutes/never on Windows). This TCP-probes the bind on an
+    interval: a dead process REFUSES the connection,
+    so `max_failures` consecutive misses trip a clean teardown. A slow-but-alive
+    daemon still ACCEPTS the probe, so a merely-busy daemon (e.g. a 40s tool
+    call) is never killed — only one that has actually exited.
+    """
+    import anyio
+
+    failures = 0
+    while True:
+        await anyio.sleep(interval_sec)
+        alive = await anyio.to_thread.run_sync(_tcp_alive, host, port)
+        if alive:
+            failures = 0
+            continue
+        failures += 1
+        if failures >= max_failures:
+            on_unreachable()
+            return
+
+
 async def _run_proxy(url: str) -> None:
     """Bridge stdio MCP ↔ HTTP MCP for the lifetime of one client connection.
 
@@ -951,6 +1009,20 @@ async def _run_proxy(url: str) -> None:
         async with streamablehttp_client(url) as (up_read, up_write, _get_session_id):
             async with stdio_server() as (down_read, down_write):
                 async with anyio.create_task_group() as tg:
+                    def _on_daemon_unreachable():
+                        # The liveness watchdog saw the daemon process exit while
+                        # this connection was open. Tear the proxy down cleanly so
+                        # the client reconnects (and the launcher respawns the
+                        # daemon) instead of blocking on the dead transport.
+                        nonlocal close_error, close_level, close_reason
+                        close_reason = "daemon_unreachable"
+                        close_level = "warn"
+                        close_error = (
+                            "daemon became unreachable mid-connection; tore down "
+                            "proxy so the client reconnects and respawns it"
+                        )
+                        tg.cancel_scope.cancel()
+
                     async def _server_to_downstream():
                         nonlocal close_error, close_level, close_reason
                         try:
@@ -975,6 +1047,14 @@ async def _run_proxy(url: str) -> None:
 
                     tg.start_soon(_server_to_downstream)
                     tg.start_soon(_downstream_to_server)
+                    _interval_sec, _max_failures = _proxy_liveness_config()
+                    if _interval_sec > 0:
+                        _host, _port = _parse_host_port(url)
+                        tg.start_soon(
+                            _proxy_daemon_liveness_watchdog,
+                            _host, _port, _on_daemon_unreachable,
+                            _interval_sec, _max_failures,
+                        )
     except BaseException as exc:
         close_reason = "proxy_failed"
         close_level = "error"

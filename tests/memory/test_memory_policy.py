@@ -295,7 +295,7 @@ class Phase15PromotionGateTests(unittest.TestCase):
             self.assertEqual(promotion_events[0].metadata.get('distinct_query_count'), 2)
 
     def test_non_recall_event_on_candidate_with_existing_queries_does_not_promote(self):
-        # Edge case the advisor flagged: if a CANDIDATE record has 2+
+        # Edge case: if a CANDIDATE record has 2+
         # distinct_recall_queries from prior recalls, a non-recall event
         # (CONTRADICTED, DECAYED) arriving must NOT flip state to ACTIVE —
         # the ADR frames promotion as recall-bearing. Path is unreachable

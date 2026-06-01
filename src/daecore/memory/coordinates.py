@@ -25,7 +25,7 @@ class EpistemicClass(str, Enum):
     """Trust pedigree of a memory record — describes provenance, not validation level."""
     CANONICAL = 'canonical'
     IMPORTED = 'imported'
-    USER_CONFIRMED = 'user_confirmed'
+    CONFIRMED = 'confirmed'
     OBSERVED_RUNTIME = 'observed_runtime'
     AGENT_AUTHORED = 'agent_authored'
     GENERATED_SYNTH = 'generated_synth'
@@ -106,6 +106,22 @@ assert set(DEFAULT_MEMORY_KIND) == set(ContentType), (
 )
 
 
+def epistemic_class_for_authority(authority: str | None) -> str:
+    """Config authority label → EpistemicClass value (RFC §5 provenance bridge).
+
+    Only an explicit `canonical` (or an unstamped chunk, authority None) clears
+    the Salience floor as `canonical`. None→canonical preserves the pre-15.6
+    "curated corpus is canonical" behavior. Every other value — `local`,
+    `imported`, or any unrecognized non-None (a hand-edited / restored store) —
+    maps to `imported`, which sits OUTSIDE the floor `{canonical, confirmed}`:
+    fail-closed, so an unknown provenance is recall-able but never pushed
+    pre-attentively.
+    """
+    if authority is None or authority == "canonical":
+        return EpistemicClass.CANONICAL.value
+    return EpistemicClass.IMPORTED.value
+
+
 @dataclass
 class CodeAnchor:
     file_path_pattern: str
@@ -132,4 +148,5 @@ __all__ = [
     'ActionVector', 'CodeAnchor', 'ContentType',
     'DEFAULT_ACTION_VECTOR', 'DEFAULT_MEMORY_KIND',
     'EpistemicClass', 'LifecycleState', 'MemoryKind', 'ValidationStatus',
+    'epistemic_class_for_authority',
 ]
