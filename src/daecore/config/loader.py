@@ -183,12 +183,13 @@ def _parse_source(d: dict, idx: int) -> SourceConfig:
         exclude_globs=tuple(raw_excludes),
         purpose=raw_purpose,
         examples=tuple(raw_examples),
+        embedding_eligible=bool(d.get("embedding_eligible", False)),
     )
 
 
 # Config-level authority labels (RFC §5). A distinct vocabulary from
 # EpistemicClass: `local` is config-only and bridges to the `imported`
-# epistemic value at ingest (P3.2). Validated here so a typo fails the
+# epistemic value at ingest. Validated here so a typo fails the
 # load, not silently mis-stamps every matched chunk.
 _VALID_AUTHORITIES = frozenset({"canonical", "local", "imported"})
 

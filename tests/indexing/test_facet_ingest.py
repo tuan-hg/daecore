@@ -1,4 +1,4 @@
-"""Ingest-time facet classification + stamping (Slot 15.6 P2.4).
+"""Ingest-time facet classification + stamping.
 
 Two layers:
   - Composition: a real `build_index` over a fixture corpus (real sqlite-vec, a
@@ -74,6 +74,9 @@ def _make_config(repo: Path, overrides=()) -> Config:
                 path_glob="docs/**/*.md",
                 parser="markdown_section",
                 recursive=True,
+                # These tests exercise the embedding classifier itself, so the
+                # test corpus opts into the (default-off) embedding generalization.
+                embedding_eligible=True,
             ),
         ),
         graph=GraphConfig(),
@@ -261,6 +264,52 @@ class CorpusDateIngestCompositionTests(unittest.TestCase):
         self.assertIsNone(dates["docs/rules/coding.md"])
 
 
+def _record_kinds(db_path: Path) -> dict[str, str | None]:
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    try:
+        out: dict[str, str | None] = {}
+        for r in conn.execute("SELECT source_path, record_kind FROM chunks"):
+            out[(r["source_path"] or "").replace("\\", "/")] = r["record_kind"]
+        return out
+    finally:
+        conn.close()
+
+
+class RecordKindIngestCompositionTests(unittest.TestCase):
+    """Real build_index over a fixture corpus → record_kind persisted to chunks.
+
+    The deterministic source seed routes the two logs (errors-resolved →
+    incident, lessons → learning); a decision doc carries NO record_kind (the
+    axis is experiential-only — the pollution gate keeps decisions/rules out).
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self._tmp.name).resolve()
+        docs = self.repo / "docs"
+        for rel, body in (
+            ("agents/logs/errors-resolved.md", _TRAP_BODY),     # → incident
+            ("agents/logs/lessons.md", "PATTERN: batch the writes for throughput."),  # → learning
+            ("decisions/0001-choice.md", _DECISION_BODY),       # → NULL record_kind
+        ):
+            p = docs / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(f"## Heading\n\n{body}\n", encoding="utf-8")
+        self.cfg = _make_config(self.repo)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_record_kind_persisted_from_source_seed(self) -> None:
+        with mock.patch.object(indexer, "make_embedder", return_value=_FakeEmbedder()):
+            indexer.build_index(self.cfg)
+        rk = _record_kinds(self.cfg.index_path)
+        self.assertEqual(rk["docs/agents/logs/errors-resolved.md"], "incident")
+        self.assertEqual(rk["docs/agents/logs/lessons.md"], "learning")
+        self.assertIsNone(rk["docs/decisions/0001-choice.md"])
+
+
 class ClassifyAndStampHelperTests(unittest.TestCase):
     """Direct `_classify_and_stamp_facets` — deterministic branch coverage."""
 
@@ -316,6 +365,119 @@ class ClassifyAndStampHelperTests(unittest.TestCase):
         # in the index DB meta); ≥2 routable classes here (decision/rule/pattern).
         self.assertIsNotNone(protos)
         self.assertEqual(set(protos.classes), {"decision", "rule", "pattern"})
+
+    def test_record_kind_deterministic_seed_and_pollution_gate(self) -> None:
+        # incident + learning seeds build the record_kind prototypes (>=2
+        # classes). Then two chunks share the SAME incident-leaning embedding but
+        # differ in content_type: the eligible one classifies to incident, the
+        # 'rule' one (not record-kind-eligible) stays NULL — the pollution gate
+        # that keeps decisions/rules out of recall_errors/recall_lessons.
+        incident_body = "An incident with a root cause documented here."  # → trap axis
+        chunks = [
+            self._chunk("docs/agents/logs/errors-resolved.md", "## E", _TRAP_BODY),
+            self._chunk("docs/agents/logs/lessons.md", None, "PATTERN: batch the writes."),
+            self._chunk("docs/rules/x.md", "## R", incident_body),   # content_type=rule → gated OUT
+            self._chunk("notes/plain.md", "## N", incident_body),    # content_type→trap → eligible
+        ]
+        # Mark the source eligible so this test isolates the CONTENT_TYPE gate
+        # (the source gate is covered separately).
+        cfg = replace(self.cfg, sources=(
+            replace(self.cfg.sources[0], embedding_eligible=True),
+        ))
+        indexer._classify_and_stamp_facets(
+            cfg, chunks, self._emb_by_id(chunks), build=True,
+        )
+        by_path = {c["source_path"]: c for c in chunks}
+        # deterministic source seeds
+        self.assertEqual(
+            by_path["docs/agents/logs/errors-resolved.md"].get("record_kind"), "incident"
+        )
+        self.assertEqual(
+            by_path["docs/agents/logs/lessons.md"].get("record_kind"), "learning"
+        )
+        # rule chunk: content_type=rule (deterministic) → NOT eligible → NULL
+        # despite an incident-near embedding.
+        self.assertEqual(by_path["docs/rules/x.md"]["content_type"], "rule")
+        self.assertIsNone(by_path["docs/rules/x.md"].get("record_kind"))
+        # the note carries the SAME incident-near embedding but is NOT a
+        # non-eligible content_type (the toy embedder collides the rule centroid
+        # onto the trap axis, so the note abstains to content_type=None — which
+        # is itself record-kind-eligible). It classifies to incident → proving
+        # the gate (content_type eligibility), not abstention, is what blocks the
+        # rule chunk from the same embedding.
+        self.assertIsNone(by_path["notes/plain.md"]["content_type"])
+        self.assertEqual(by_path["notes/plain.md"].get("record_kind"), "incident")
+        self.assertIsNotNone(by_path["notes/plain.md"].get("record_kind_confidence"))
+
+    def test_record_kind_embedding_gated_by_source_eligibility(self) -> None:
+        # The embedding tier fires only on embedding_eligible sources. A chunk
+        # from an INELIGIBLE source (default) stays NULL even with an incident-
+        # near embedding; an ELIGIBLE source classifies. The deterministic log
+        # seed is ungated (errors/lessons always stamp).
+        cfg = replace(self.cfg, sources=(
+            SourceConfig(name="general", path_glob="general/**/*.md", embedding_eligible=True),
+            SourceConfig(name="noise", path_glob="noise/**/*.md", embedding_eligible=False),
+        ))
+        incident_body = "An incident with a root cause documented here."  # trap axis
+
+        def mk(source, sp, content):
+            return {"source": source, "source_path": sp, "section_path": "## X", "content": content}
+
+        chunks = [
+            mk("errors", "docs/agents/logs/errors-resolved.md", _TRAP_BODY),         # seed incident
+            mk("lessons", "docs/agents/logs/lessons.md", "PATTERN: batch writes."),   # seed learning
+            mk("general", "general/a.md", incident_body),   # eligible + incident-near
+            mk("noise", "noise/b.md", incident_body),       # ineligible + incident-near
+        ]
+        indexer._classify_and_stamp_facets(cfg, chunks, self._emb_by_id(chunks), build=True)
+        by = {c["source_path"]: c for c in chunks}
+        # eligible source classifies; ineligible source is gated out → NULL.
+        self.assertEqual(by["general/a.md"].get("record_kind"), "incident")
+        self.assertIsNone(by["noise/b.md"].get("record_kind"))
+        # deterministic seeds unaffected by source eligibility (ungated).
+        self.assertEqual(by["docs/agents/logs/errors-resolved.md"].get("record_kind"), "incident")
+        self.assertEqual(by["docs/agents/logs/lessons.md"].get("record_kind"), "learning")
+
+    def test_content_type_embedding_gated_by_source_eligibility(self) -> None:
+        # content_type embedding (decision/rule/…) fires only on embedding_eligible
+        # sources. A chunk from an ineligible source near the decision centroid
+        # stays content_type=NULL; an eligible source classifies. Deterministic
+        # path content_type is ungated.
+        cfg = replace(self.cfg, sources=(
+            SourceConfig(name="general", path_glob="general/**/*.md", embedding_eligible=True),
+            SourceConfig(name="noise", path_glob="noise/**/*.md", embedding_eligible=False),
+        ))
+
+        def mk(source, sp, content):
+            return {"source": source, "source_path": sp, "section_path": "## X", "content": content}
+
+        chunks = [
+            mk("docs", "docs/decisions/a.md", _DECISION_BODY),  # deterministic decision (seeds proto)
+            mk("docs", "docs/rules/b.md", _RULE_BODY),          # deterministic rule (seeds proto)
+            mk("general", "general/x.md", _DECISION_BODY),      # eligible + decision-near → classified
+            mk("noise", "noise/y.md", _DECISION_BODY),          # ineligible + decision-near → NULL
+        ]
+        indexer._classify_and_stamp_facets(cfg, chunks, self._emb_by_id(chunks), build=True)
+        by = {c["source_path"]: c for c in chunks}
+        self.assertEqual(by["docs/decisions/a.md"]["content_type"], "decision")  # deterministic
+        self.assertEqual(by["general/x.md"]["content_type"], "decision")          # eligible → classified
+        self.assertIsNotNone(by["general/x.md"]["facet_confidence"])
+        self.assertIsNone(by["noise/y.md"]["content_type"])                       # ineligible → NULL
+
+    def test_delta_path_without_record_kind_prototypes_is_deterministic_only(self) -> None:
+        # The delta path does NOT pass record_kind prototypes, so a deterministic
+        # seed still stamps but an eligible non-log chunk stays NULL (reconciled
+        # at the next full rebuild).
+        chunks = [
+            self._chunk("docs/agents/logs/errors-resolved.md", "## E", _TRAP_BODY),  # seed → incident
+            self._chunk("notes/plain.md", "## N", "An incident root cause note."),    # eligible, no protos
+        ]
+        indexer._classify_and_stamp_facets(
+            self.cfg, chunks, self._emb_by_id(chunks), build=False, prototypes=None,
+        )
+        by_path = {c["source_path"]: c for c in chunks}
+        self.assertEqual(by_path["docs/agents/logs/errors-resolved.md"].get("record_kind"), "incident")
+        self.assertIsNone(by_path["notes/plain.md"].get("record_kind"))
 
     def test_delta_path_uses_loaded_prototypes_no_build(self) -> None:
         # Build prototypes from a labeled set, persist, then classify a fresh
@@ -418,12 +580,15 @@ def _stored_prototypes(db_path: Path):
 
 def _all_chunk_facet_cols(db_path: Path) -> dict[str, tuple]:
     """{chunk_id: (content_type, lifecycle_state, authority, facet_confidence,
-    action_vector, corpus_date)} for EVERY chunk.
+    action_vector, corpus_date, record_kind, record_kind_confidence)} for EVERY
+    chunk.
 
     Keyed by chunk id (not source_path, which `_rows` collapses last-wins): the
     gold-standard equivalence assert compares the full facet column tuple of
     every chunk against a full rebuild, so a multi-section / multi-part doc must
-    not lose rows to key collision.
+    not lose rows to key collision. record_kind is included so the equivalence
+    assert also locks the orthogonal axis — a delta must not leave a record_kind
+    that a full rebuild of the same corpus would not stamp.
     """
     conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
@@ -431,11 +596,13 @@ def _all_chunk_facet_cols(db_path: Path) -> dict[str, tuple]:
         out: dict[str, tuple] = {}
         for r in conn.execute(
             "SELECT id, content_type, lifecycle_state, authority, "
-            "facet_confidence, action_vector, corpus_date FROM chunks"
+            "facet_confidence, action_vector, corpus_date, "
+            "record_kind, record_kind_confidence FROM chunks"
         ):
             out[r["id"]] = (
                 r["content_type"], r["lifecycle_state"], r["authority"],
                 r["facet_confidence"], r["action_vector"], r["corpus_date"],
+                r["record_kind"], r["record_kind_confidence"],
             )
         return out
     finally:
@@ -675,6 +842,41 @@ class DeltaPrototypeAutoRepairTests(unittest.TestCase):
     # ------------------------------------------------------------------
     # non-exemplar-changing delta must NOT recompute (no embedder load)
     # ------------------------------------------------------------------
+
+    def _record_kind_for(self, source_rel: str) -> str | None:
+        conn = sqlite3.connect(str(self.cfg.index_path))
+        conn.row_factory = sqlite3.Row
+        try:
+            r = conn.execute(
+                "SELECT record_kind FROM chunks "
+                "WHERE replace(source_path, '\\', '/') = ?",
+                (source_rel,),
+            ).fetchone()
+            return r["record_kind"] if r else None
+        finally:
+            conn.close()
+
+    def test_delta_added_lessons_archive_stamps_learning(self) -> None:
+        # End-to-end delta path + the archive-seed fix in ONE test: the lessons
+        # compactor writes logs/archive/lessons-YYYY-MM.md, which reaches the
+        # index via delta_update_for_file. The basename-anchored seed must stamp
+        # record_kind='learning' there (a 'logs/lessons' substring would miss the
+        # 'archive/' segment -> NULL -> unreachable by recall_lessons).
+        self._write("rules/coding.md", f"## R\n\n{_RULE_BODY}\n")
+        self._write("errors-resolved.md", f"## E\n\n{_TRAP_BODY}\n")
+        self._build()
+
+        archive = self._write(
+            "agents/logs/archive/lessons-2026-03.md",
+            "## L\n\nTRAP: always batch the writes for throughput.\n",
+        )
+        r = self._delta(archive)
+        self.assertEqual(r["action"], "created")
+        self.assertEqual(
+            self._record_kind_for("docs/agents/logs/archive/lessons-2026-03.md"),
+            "learning",
+            "delta-added lessons-archive chunk must seed record_kind=learning",
+        )
 
     def test_body_only_edit_does_not_recompute_or_load_embedder(self) -> None:
         # Seed a labeled corpus + an UNLABELED doc. Editing only the unlabeled

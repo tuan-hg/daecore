@@ -1286,31 +1286,48 @@ class SemanticSearcher:
     def _rowids_for_facets(
         self,
         content_types,
+        record_kind=None,
         lifecycle=None,
         authority=None,
     ) -> set[int]:
-        """Return rowids for chunks matching the given content_type(s).
+        """Return rowids for chunks matching the given facet filters.
 
-        Filters are combined with AND: content_type IN (?,..) is always
-        applied; lifecycle_state=? and authority=? are added only when
-        the corresponding argument is not None.
+        Filters are combined with AND, each applied only when present:
+        content_type IN (?,..), record_kind=?, lifecycle_state=?, authority=?.
+        At least one filter must be given — with none, the result is the empty
+        set (a facet tool with no filter is a misconfiguration, never "the whole
+        corpus"). content_types and record_kind are independent axes:
+        recall_decisions/rules route by content_type only; recall_errors/lessons
+        route by record_kind only (incident/learning).
 
-        Results are cached per (content_types_tuple, lifecycle, authority)
-        key. Cache is invalidated alongside _rowids_cache in
+        Results are cached per (content_types_tuple, record_kind, lifecycle,
+        authority) key. Cache is invalidated alongside _rowids_cache in
         invalidate_caches() and close().
         """
-        cache_key = (tuple(content_types), lifecycle, authority)
+        cache_key = (tuple(content_types or ()), record_kind, lifecycle, authority)
         cached = self._facet_rowids_cache.get(cache_key)
         if cached is not None:
             return cached
-        if not content_types or self.conn is None:
+        no_filter = (
+            not content_types
+            and record_kind is None
+            and lifecycle is None
+            and authority is None
+        )
+        if no_filter or self.conn is None:
             self._facet_rowids_cache[cache_key] = set()
             return set()
-        placeholders = ','.join('?' for _ in content_types)
-        sql = f'SELECT rowid FROM chunks WHERE content_type IN ({placeholders})'
-        params: list = list(content_types)
+        conditions: list[str] = []
+        params: list = []
+        if content_types:
+            placeholders = ','.join('?' for _ in content_types)
+            conditions.append(f'content_type IN ({placeholders})')
+            params.extend(content_types)
+        if record_kind is not None:
+            conditions.append('record_kind = ?')
+            params.append(record_kind)
         if lifecycle is not None:
-            sql += ' AND lifecycle_state = ?'
+            conditions.append('lifecycle_state = ?')
             params.append(lifecycle)
         if authority is not None:
             if authority == 'canonical':
@@ -1318,11 +1335,12 @@ class SemanticSearcher:
                 # epistemic bridge (memory.coordinates.epistemic_class_for_authority:
                 # None -> canonical), so the default no-roots corpus — where every
                 # authority is NULL — must still match a canonical filter.
-                sql += ' AND (authority = ? OR authority IS NULL)'
+                conditions.append('(authority = ? OR authority IS NULL)')
                 params.append(authority)
             else:
-                sql += ' AND authority = ?'
+                conditions.append('authority = ?')
                 params.append(authority)
+        sql = 'SELECT rowid FROM chunks WHERE ' + ' AND '.join(conditions)
         rows = self.conn.execute(sql, params).fetchall()
         result = {int(r['rowid']) for r in rows}
         self._facet_rowids_cache[cache_key] = result

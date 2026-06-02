@@ -53,6 +53,18 @@ class SourceConfig:
     # `index_signature` — purely query-time metadata.
     purpose: str = ""
     examples: tuple[str, ...] = ()
+    # Whether this source's chunks are eligible for EMBEDDING classification of
+    # BOTH facet axes — content_type (decision/rule/…) and record_kind
+    # (incident/learning). Default OFF: the embedding (mean-centroid) classifier
+    # was measured against independent semantic ground truth (SEMANTIC_EVAL_*) at
+    # ~4% precision on non-canonical chunks — a noisy matcher, not a reliable
+    # learning layer — so it would only flood the facet tools with distractors.
+    # The DETERMINISTIC signals (path/frontmatter/override for content_type;
+    # errors-resolved/lessons paths for record_kind) are UNGATED and always
+    # stamp; this flag only opens the embedding generalization to a chosen source
+    # once a classifier good enough to earn it exists. Part of
+    # index_signature (a change re-stamps facets).
+    embedding_eligible: bool = False
 
 
 @dataclass(frozen=True)
@@ -378,6 +390,7 @@ class Config:
                     'reconstitute': s.reconstitute,
                     'parser_options': s.parser_options,
                     'exclude_globs': list(s.exclude_globs),
+                    'embedding_eligible': s.embedding_eligible,
                 }
                 for s in self.sources
             ],

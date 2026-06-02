@@ -278,66 +278,25 @@ def _register_recall_tools(config):
 
 
 # ---------------------------------------------------------------------------
-# Facet-routed recall tools (default-off; enabled by DAECORE_FACET_ROUTING)
+# Facet-routed recall tools (the built-in default)
 # ---------------------------------------------------------------------------
-
-# Imported here for callers that access it via recall module after server init.
-# Do NOT move to module-level top-of-file: search.py is safe to import standalone
-# but recall.py itself triggers the full server chain, so we only expose the symbol
-# once this module is already being loaded (which only happens after mcp is bound).
-from daecore.server.search import _has_resolution_evidence  # noqa: E402, F401
-
-
-def _apply_facet_discriminator(
-    results: list[dict],
-    *,
-    errors_mode: bool,
-    lessons_mode: bool,
-) -> list[dict]:
-    """Filter facet-search results by the errors/lessons discriminator.
-
-    errors_mode: keep only results whose content carries resolution evidence
-      (a resolved incident with root cause / fix).
-    lessons_mode: drop results that are content_type=='trap' AND carry
-      resolution evidence — a resolved trap belongs to the errors domain, not
-      the lessons domain. Non-trap content (e.g. 'pattern') is never dropped,
-      even if it happens to mention a root cause.
-
-    Both flags off → results returned unchanged. Mutual exclusivity is not
-    enforced here; callers pass at most one mode.
-
-    See: docs/daecore/rfcs/semantic-routing.md
-    """
-    if errors_mode:
-        return [r for r in results if _has_resolution_evidence(r.get('content', ''))]
-    if lessons_mode:
-        return [
-            r for r in results
-            if not (
-                r.get('content_type') == 'trap'
-                and _has_resolution_evidence(r.get('content', ''))
-            )
-        ]
-    return results
-
 
 def _make_facet_recall_tool(
     tool_name: str,
-    content_types: list[str],
+    content_types: list[str] | None = None,
     *,
-    errors_mode: bool = False,
-    lessons_mode: bool = False,
+    record_kind: str | None = None,
+    reconstitute: bool = False,
 ):
-    """Build a facet-routed recall tool scoped to the given content_type(s).
+    """Build a facet-routed recall tool scoped by content_type(s) OR record_kind.
 
-    Mirrors _make_recall_tool but routes through _search_corpus_by_facets
-    instead of _search_source. lifecycle and authority are passed through to
-    the facet search so callers can narrow within a content_type. as_of is
-    accepted for forward-compatibility but currently unused.
-
-    errors_mode: keep only results that have resolution evidence.
-    lessons_mode: drop results that are content_type=='trap' AND have
-      resolution evidence (trap + resolution = errors domain, not lessons).
+    Mirrors _make_recall_tool but routes through _search_corpus_by_facets instead
+    of _search_source. recall_decisions/rules pass content_types; recall_errors
+    (record_kind='incident') / recall_lessons (record_kind='learning') route by
+    the orthogonal record_kind axis — a stamped facet, replacing the old
+    query-time resolution-evidence discriminator (which split on the wrong axis).
+    lifecycle and authority pass through so callers can narrow within a facet.
+    as_of is accepted for forward-compatibility but currently unused.
 
     See: docs/daecore/rfcs/semantic-routing.md
     """
@@ -378,39 +337,22 @@ def _make_facet_recall_tool(
             q = _s._embed(query)
             _s._profile_recall('query_embed', (time.perf_counter() - t) * 1000)
             t = time.perf_counter()
-            # The errors/lessons discriminator drops a subset of hits AFTER
-            # retrieval, so a top_k of exactly max_results would let a
-            # discriminated-out hit occupy a returned position and starve a
-            # valid hit ranked just below the cap (recall_errors under-filling,
-            # and the inverse for recall_lessons). Over-fetch first,
-            # discriminate, then trim — mirroring the over-fetch idiom in
-            # _search_corpus_timeline.
-            discriminating = errors_mode or lessons_mode
-            fetch_k = (
-                min(max_results * 5, _s._MCP_MAX_RESULTS)
-                if discriminating
-                else max_results
-            )
+            # record_kind is a stamped pre-filter (the rowid set is narrowed
+            # before retrieval), so top_k = max_results directly — no over-fetch
+            # for a post-retrieval discriminator.
             results = _s._search_corpus_by_facets(
                 query, q,
                 content_types=content_types,
+                record_kind=record_kind,
                 lifecycle=lifecycle,
                 authority=authority,
-                top_k=fetch_k,
-                top_n=max(fetch_k, 20),
+                reconstitute=reconstitute,
+                top_k=max_results,
+                top_n=max(max_results, 20),
                 dense_threshold=threshold,
             )
             _s._profile_recall('search_total', (time.perf_counter() - t) * 1000)
             t = time.perf_counter()
-
-            # Apply discriminator filters before formatting, then trim to the
-            # caller's cap (the over-fetch above kept enough survivors to fill).
-            if discriminating:
-                results = _apply_facet_discriminator(
-                    results,
-                    errors_mode=errors_mode,
-                    lessons_mode=lessons_mode,
-                )[:max_results]
 
             from daecore.server.formatting import (
                 format_simple_results as _format_simple_results,
@@ -491,8 +433,8 @@ def _make_facet_recall_tool(
 
     _tool.__name__ = tool_name
     _tool.__doc__ = (
-        f"Facet-routed hybrid search scoped to content_type(s): "
-        f"{content_types}.\n\n"
+        f"Facet-routed hybrid search "
+        f"(content_types={content_types}, record_kind={record_kind}).\n\n"
         f"Args:\n"
         f"    query: a natural-language question.\n"
         f"    threshold: dense-cosine floor in [0,1] (default 0.20).\n"
@@ -670,25 +612,27 @@ def _make_timeline_recall_tool():
 def _register_facet_recall_tools():
     """Register the facet-routed recall tools + the timeline tool.
 
-    Runs alongside (not replacing) _register_recall_tools. Because FastMCP
-    uses last-write-wins for duplicate tool names, the 4 facet registrations
-    override the source-routing tools of the same names when
-    DAECORE_FACET_ROUTING is enabled. `recall_timeline` is a new name (no
-    override) gated behind the same flag.
+    Runs after (not replacing) _register_recall_tools. Because FastMCP uses
+    last-write-wins for duplicate tool names, the 4 facet registrations override
+    the source-routing tools of the same names. `recall_timeline` is a new name
+    (no override). This is the built-in default.
 
     See: docs/daecore/rfcs/semantic-routing.md
     """
+    # (tool_name, content_types, record_kind, reconstitute). decisions/rules
+    # route by content_type; errors/lessons route by the orthogonal record_kind
+    # axis (incident vs learning). recall_errors reconstitutes multi-chunk error
+    # entries (like the old source-routed errors tool), so a split write-up
+    # returns as one result rather than competing fragments.
     _tool_specs = [
-        ('recall_decisions', ['decision'], False, False),
-        ('recall_rules',     ['rule', 'constraint'], False, False),
-        ('recall_lessons',   ['trap', 'pattern', 'heuristic', 'debunked'], False, True),
-        ('recall_errors',    ['trap'], True, False),
+        ('recall_decisions', ['decision'], None, False),
+        ('recall_rules',     ['rule', 'constraint'], None, False),
+        ('recall_lessons',   None, 'learning', False),
+        ('recall_errors',    None, 'incident', True),
     ]
-    for name, types_, errors_mode, lessons_mode in _tool_specs:
+    for name, types_, record_kind, reconstitute in _tool_specs:
         tool_fn = _make_facet_recall_tool(
-            name, types_,
-            errors_mode=errors_mode,
-            lessons_mode=lessons_mode,
+            name, types_, record_kind=record_kind, reconstitute=reconstitute,
         )
         mcp.tool(name=name)(tool_fn)
 
@@ -701,9 +645,9 @@ import daecore.server as _parent_server  # noqa: E402 -- after mcp is bound
 
 _register_recall_tools(_parent_server._get_config())
 
-# Facet-routed tools registered after source-routing tools so that the 4
-# shared names (recall_decisions, recall_rules, recall_lessons, recall_errors)
-# are overridden by the facet versions when the flag is on. Default-off.
-from daecore.server.search import _facet_routing_enabled as _fre  # noqa: E402
-if _fre():
-    _register_facet_recall_tools()
+# Facet-routed tools registered AFTER the per-source tools so the four shared
+# names (recall_decisions/rules/lessons/errors) are overridden by the facet
+# versions. Facet routing is the built-in default: validated at parity with
+# source routing on the golden set, so the legacy opt-in flag and the
+# source-routing fallback for these four intents are retired.
+_register_facet_recall_tools()

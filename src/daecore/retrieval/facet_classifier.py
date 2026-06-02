@@ -30,6 +30,27 @@ import numpy as np
 # resolved by overrides, not embeddings.
 ROUTABLE_CLASSES: tuple[str, ...] = ("trap", "pattern", "decision", "rule")
 
+# The record_kind axis — orthogonal to content_type. `incident` = a record of a
+# specific problem that occurred (errors-resolved domain); `learning` = a
+# generalized reusable insight (lessons domain). Routes recall_errors vs
+# recall_lessons by what the record IS, replacing the resolution-evidence
+# discriminator (which split on the wrong axis — many lessons carry root-cause +
+# fix, many incidents do not). Classified the same two-tier way as content_type:
+# a deterministic source seed bootstraps per-corpus prototypes.
+RECORD_KINDS: tuple[str, ...] = ("incident", "learning")
+
+# content_types eligible for record_kind EMBEDDING classification. The 2-class
+# {incident, learning} space has no "neither" centroid, so an ungated classifier
+# would force a content_type that is plainly not experiential (a decision, a
+# rule) toward one of the two and pollute recall_errors/recall_lessons with
+# distractors. Restricting the embedding tier to experiential content_types (or
+# the unclassified None) keeps non-experiential chunks out of those tools. The
+# deterministic source seed is exempt — it only fires on the two logs, which are
+# already experiential — so parity (seed-driven) is unaffected by this gate.
+RECORD_KIND_ELIGIBLE_CONTENT_TYPES: frozenset[str] = frozenset(
+    {"trap", "pattern", "heuristic", "debunked"}
+)
+
 # Locked abstain threshold (RFC §12 #5): top1-top2 cosine margin below this →
 # abstain. ~0.90 accuracy at ~10% abstain on the held-out probe set.
 DEFAULT_MARGIN_THRESHOLD = 0.03
@@ -40,7 +61,7 @@ PROTOTYPES_SCHEMA_VERSION = 1
 # match is too weak to trust (an unrelated section is near nothing in the
 # prototype space), so the classifier abstains regardless of margin. Guards a
 # small/new corpus from over-stamping unrelated chunks. Conservative default
-# (bge same-topic cosine is typically >> 0.3); the P2.5 accuracy gate validates
+# (bge same-topic cosine is typically >> 0.3); the accuracy gate validates
 # it does not regress the locked operating point.
 DEFAULT_MIN_CONFIDENCE = 0.30
 
@@ -59,13 +80,65 @@ def label_section(source_path: str | None, content: str) -> str | None:
         return "rule"
     if "errors-resolved" in sp:
         return "trap"  # a resolved error is a trap carrying resolution evidence
-    if sp.endswith("lessons.md") or "logs/lessons" in sp:
+    # Filename-anchor the lessons log so the seed reaches the archive
+    # (logs/archive/lessons-YYYY-MM.md) — an 'archive/' segment breaks a
+    # 'logs/lessons' substring, mirroring how 'errors-resolved' anchors above.
+    if sp.rsplit("/", 1)[-1].startswith("lessons"):
         head = content.lstrip()[:48].upper()
         if head.startswith("TRAP"):
             return "trap"
         if head.startswith("PATTERN") or head.startswith("REVIEW_PATTERN"):
             return "pattern"
     return None
+
+
+def label_record_kind(source_path: str | None, content: str) -> str | None:
+    """Independent-signal record_kind seed, or None when no signal applies.
+
+    Anchored to the source log (NOT to resolution-evidence, which splits on the
+    wrong axis): the errors-resolved log records incidents; the lessons log
+    records learnings. Both anchors are filename-based so the seed spans active +
+    archive — `errors-resolved` matches as a substring anywhere (active
+    errors-resolved.md and archive errors-resolved-YYYY-MM.md), and lessons
+    matches on the basename (`lessons.md` and archive `lessons-YYYY-MM.md`); an
+    `archive/` path segment would break a `logs/lessons` substring. Every lessons
+    entry is a learning — trap, pattern and heuristic alike — so no entry-prefix
+    split here. `content` is unused for the path-based seed but kept in the
+    signature to parallel `label_section`.
+    """
+    sp = (source_path or "").replace("\\", "/").lower()
+    if "errors-resolved" in sp:
+        return "incident"
+    # Filename-anchor the lessons log (basename startswith 'lessons') so the seed
+    # spans active lessons.md AND the archive (logs/archive/lessons-YYYY-MM.md);
+    # an 'archive/' segment breaks a 'logs/lessons' substring. recall_lessons
+    # routes SOLELY by record_kind, so missing the archive = whole-archive loss.
+    if sp.rsplit("/", 1)[-1].startswith("lessons"):
+        return "learning"
+    return None
+
+
+def carried_record_kind(
+    record_kind: str | None,
+    record_kind_confidence: float | None,
+    content_type: str | None,
+) -> tuple[str | None, float | None]:
+    """The record_kind a delta re-classify writes back for a chunk whose
+    content_type was just re-stamped, matching what a full rebuild produces.
+
+    A deterministic seed (confidence is None) is authoritative and survives any
+    content_type — the seed fires on the logs regardless. An embedding-derived
+    record_kind (confidence is not None) survives only while the re-classified
+    content_type still passes the pollution gate (None or experiential); a flip
+    to a confident decision/rule would leave record_kind NULL on a full rebuild,
+    so it is dropped here to match.
+    """
+    if record_kind_confidence is not None and not (
+        content_type is None
+        or content_type in RECORD_KIND_ELIGIBLE_CONTENT_TYPES
+    ):
+        return None, None
+    return record_kind, record_kind_confidence
 
 
 # --- Deterministic facet resolution (wins over the embedding classifier) ----
@@ -281,6 +354,7 @@ class FacetResult:
 def build_prototypes_from_vectors(
     labeled_vectors: dict[str, "np.ndarray | list"],
     *,
+    classes: Sequence[str] = ROUTABLE_CLASSES,
     embedder_model: str | None = None,
 ) -> FacetPrototypes:
     """Build prototypes from pre-computed exemplar vectors (no embedding).
@@ -289,12 +363,18 @@ def build_prototypes_from_vectors(
     sections, so it already holds the exemplar vectors and must not re-embed.
     Each class centroid is the mean of its L2-normed vectors, re-L2-normed so
     classify is a plain cosine. Classes with no vectors are dropped.
+
+    `classes` selects which axis is built: the default content_type axis
+    (`ROUTABLE_CLASSES`) or, with `classes=RECORD_KINDS`, the orthogonal
+    record_kind axis. Keys outside `classes` are ignored. `classify_vector` is
+    already axis-generic (it scores against `prototypes.classes`), so the same
+    machinery serves both axes.
     """
-    classes: list[str] = []
+    built_classes: list[str] = []
     rows: list[np.ndarray] = []
     counts: dict[str, int] = {}
     dim = 0
-    for cls in ROUTABLE_CLASSES:
+    for cls in classes:
         vecs_in = labeled_vectors.get(cls)
         if vecs_in is None:
             continue
@@ -305,13 +385,13 @@ def build_prototypes_from_vectors(
         dim = vecs.shape[1]
         centroid = vecs.mean(axis=0)
         n = float(np.linalg.norm(centroid)) or 1.0
-        classes.append(cls)
+        built_classes.append(cls)
         rows.append(centroid / n)
         counts[cls] = int(arr.shape[0])
     if not rows:
         raise ValueError("no labeled exemplars produced any prototype")
     return FacetPrototypes(
-        classes=tuple(classes),
+        classes=tuple(built_classes),
         matrix=np.vstack(rows),
         counts=counts,
         embedder_model=embedder_model,

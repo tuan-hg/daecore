@@ -49,6 +49,14 @@ class TestLabelSection:
         assert fc.label_section(lessons, "PATTERN: reusable ...") == "pattern"
         assert fc.label_section(lessons, "REVIEW_PATTERN: ...") == "pattern"
 
+    def test_lessons_archive_path_classifies_by_prefix(self):
+        # label_section must also reach the production archive shape
+        # (logs/archive/lessons-YYYY-MM.md), else archive entries get a NULL
+        # content_type. Same root gap as label_record_kind.
+        archive = "docs/agents/logs/archive/lessons-2026-03.md"
+        assert fc.label_section(archive, "TRAP (2026-03-01): ...") == "trap"
+        assert fc.label_section(archive, "PATTERN: reusable ...") == "pattern"
+
     def test_no_signal_returns_none(self):
         assert fc.label_section("docs/random/notes.md", "anything") is None
         assert fc.label_section(None, "") is None
@@ -74,6 +82,101 @@ class TestBuildPrototypes:
     def test_no_exemplars_raises(self):
         with pytest.raises(ValueError):
             fc.build_prototypes({"trap": [], "pattern": []}, _fake_embed)
+
+
+class TestLabelRecordKind:
+    def test_errors_resolved_is_incident(self):
+        assert fc.label_record_kind(
+            "docs/agents/logs/errors-resolved.md", "x"
+        ) == "incident"
+
+    def test_errors_resolved_archive_is_incident(self):
+        # The archive filename keeps the 'errors-resolved' substring, so the
+        # seed spans active + archive (the parity baseline does too).
+        assert fc.label_record_kind(
+            "docs/agents/logs/archive/errors-resolved-2025.md", "x"
+        ) == "incident"
+
+    def test_lessons_is_learning_regardless_of_prefix(self):
+        lessons = "docs/agents/logs/lessons.md"
+        # Unlike label_section (trap vs pattern split), every lessons entry is a
+        # learning — trap, pattern, and heuristic all qualify.
+        assert fc.label_record_kind(lessons, "TRAP: ...") == "learning"
+        assert fc.label_record_kind(lessons, "PATTERN: ...") == "learning"
+        assert fc.label_record_kind(lessons, "REVIEW_PATTERN: ...") == "learning"
+
+    def test_lessons_archive_is_learning(self):
+        # Production archive shape: logs/archive/lessons-YYYY-MM.md. The
+        # 'archive/' segment breaks a 'logs/lessons' substring, so the seed must
+        # filename-anchor (basename startswith 'lessons') the way errors anchors
+        # on the 'errors-resolved' substring. recall_lessons routes SOLELY by
+        # record_kind, so a missed archive = whole-archive under-recall.
+        assert fc.label_record_kind(
+            "docs/agents/logs/archive/lessons-2026-03.md", "TRAP: ..."
+        ) == "learning"
+
+    def test_no_signal_returns_none(self):
+        assert fc.label_record_kind("docs/decisions/0001-foo.md", "x") is None
+        assert fc.label_record_kind(".agent/rules/code-health.md", "x") is None
+        assert fc.label_record_kind("docs/random/notes.md", "anything") is None
+        assert fc.label_record_kind(None, "") is None
+
+
+class TestBuildRecordKindPrototypes:
+    def test_record_kinds_constant(self):
+        assert fc.RECORD_KINDS == ("incident", "learning")
+
+    def test_build_with_classes_param(self):
+        labeled = {
+            "incident": np.asarray([[1.0, 0.0], [0.9, 0.1]]),
+            "learning": np.asarray([[0.0, 1.0], [0.1, 0.9]]),
+        }
+        protos = fc.build_prototypes_from_vectors(
+            labeled, classes=fc.RECORD_KINDS, embedder_model="toy",
+        )
+        assert protos.classes == ("incident", "learning")
+        assert protos.counts == {"incident": 2, "learning": 2}
+        assert np.allclose(np.linalg.norm(protos.matrix, axis=1), 1.0)
+
+    def test_record_kind_key_ignored_under_default_classes(self):
+        # Default classes= is ROUTABLE_CLASSES (content_type axis): a record_kind
+        # key is dropped unless the caller passes classes=RECORD_KINDS.
+        labeled = {
+            "trap": np.asarray([[1.0, 0.0]]),
+            "incident": np.asarray([[0.0, 1.0]]),
+        }
+        protos = fc.build_prototypes_from_vectors(labeled)
+        assert protos.classes == ("trap",)
+
+
+class TestCarriedRecordKind:
+    """Delta re-classify carry-back gate — what record_kind survives a
+    content_type re-stamp, matching a full rebuild of the same corpus.
+    """
+
+    def test_deterministic_seed_survives_any_content_type(self):
+        # confidence None = deterministic log seed; it fires regardless of
+        # content_type, so a re-classified content_type never drops it.
+        assert fc.carried_record_kind("incident", None, "decision") == ("incident", None)
+        assert fc.carried_record_kind("learning", None, "rule") == ("learning", None)
+        assert fc.carried_record_kind("incident", None, None) == ("incident", None)
+
+    def test_embedding_record_kind_survives_experiential_content_type(self):
+        # confidence set = embedding-derived; kept while content_type stays in the
+        # pollution gate (None or experiential).
+        assert fc.carried_record_kind("incident", 0.4, "trap") == ("incident", 0.4)
+        assert fc.carried_record_kind("learning", 0.5, "pattern") == ("learning", 0.5)
+        assert fc.carried_record_kind("incident", 0.4, None) == ("incident", 0.4)
+
+    def test_embedding_record_kind_dropped_when_content_type_leaves_gate(self):
+        # A flip to a confident decision/rule would leave record_kind NULL on a
+        # full rebuild, so the embedding-derived value is dropped to match.
+        assert fc.carried_record_kind("incident", 0.4, "decision") == (None, None)
+        assert fc.carried_record_kind("learning", 0.5, "rule") == (None, None)
+
+    def test_null_stays_null(self):
+        assert fc.carried_record_kind(None, None, "decision") == (None, None)
+        assert fc.carried_record_kind(None, None, "trap") == (None, None)
 
 
 class TestClassify:

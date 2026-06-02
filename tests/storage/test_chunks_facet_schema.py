@@ -16,6 +16,7 @@ from daecore import storage
 FACET_COLUMNS = {
     'content_type', 'lifecycle_state', 'authority', 'facet_confidence', 'action_vector',
 }
+RECORD_KIND_COLUMNS = {'record_kind', 'record_kind_confidence'}
 _DIM = 4
 
 
@@ -56,11 +57,17 @@ class ChunksFacetSchemaTests(unittest.TestCase):
         # from FACET_COLUMNS but present on the same chunks table.
         self.assertIn('corpus_date', self._columns())
 
-    def test_schema_version_is_10_and_verify_passes(self):
+    def test_schema_version_is_11_and_verify_passes(self):
         self.assertEqual(storage.get_meta(self.conn, 'schema_version'), str(storage.SCHEMA_VERSION))
-        self.assertEqual(storage.SCHEMA_VERSION, 10)
+        self.assertEqual(storage.SCHEMA_VERSION, 11)
         # Reader-path verification must not raise on the current schema.
         storage.verify_schema(self.conn, embed_dim=_DIM)
+
+    def test_init_schema_creates_record_kind_columns(self):
+        # record_kind ({incident, learning} | NULL) is an orthogonal axis to
+        # content_type; record_kind_confidence is the classifier margin (NULL =
+        # deterministic seed). Both nullable, same chunks table.
+        self.assertTrue(RECORD_KIND_COLUMNS.issubset(self._columns()))
 
     def test_insert_chunk_round_trips_facets(self):
         storage.insert_chunk(
@@ -117,6 +124,56 @@ class ChunksFacetSchemaTests(unittest.TestCase):
              row['facet_confidence'], row['action_vector']),
             (None, None, None, None, None),
         )
+
+    def test_insert_chunk_round_trips_record_kind(self):
+        storage.insert_chunk(
+            self.conn,
+            chunk=_chunk(
+                content='resolved incident',
+                content_type='trap',
+                record_kind='incident',
+                record_kind_confidence=0.91,
+            ),
+            embedding=_embedding(),
+            now_epoch=1000,
+        )
+        row = self.conn.execute(
+            'SELECT record_kind, record_kind_confidence FROM chunks'
+        ).fetchone()
+        self.assertEqual(row['record_kind'], 'incident')
+        self.assertAlmostEqual(row['record_kind_confidence'], 0.91)
+
+    def test_insert_chunk_without_record_kind_reads_null(self):
+        storage.insert_chunk(
+            self.conn, chunk=_chunk(content='no record kind'),
+            embedding=_embedding(), now_epoch=1000,
+        )
+        row = self.conn.execute(
+            'SELECT record_kind, record_kind_confidence FROM chunks'
+        ).fetchone()
+        self.assertEqual(
+            (row['record_kind'], row['record_kind_confidence']), (None, None),
+        )
+
+    def test_update_chunk_facets_round_trips_record_kind(self):
+        storage.insert_chunk(
+            self.conn, chunk=_chunk(content='restamp me'),
+            embedding=_embedding(), now_epoch=1000,
+        )
+        cid = self.conn.execute('SELECT id FROM chunks').fetchone()[0]
+        storage.update_chunk_facets(
+            self.conn, cid,
+            content_type='pattern', lifecycle_state='active', authority=None,
+            facet_confidence=None, action_vector='recommend', corpus_date=None,
+            record_kind='learning', record_kind_confidence=None,
+            now_epoch=2000,
+        )
+        row = self.conn.execute(
+            'SELECT content_type, record_kind, record_kind_confidence FROM chunks'
+        ).fetchone()
+        self.assertEqual(row['content_type'], 'pattern')
+        self.assertEqual(row['record_kind'], 'learning')
+        self.assertIsNone(row['record_kind_confidence'])
 
     def test_searcher_chunks_surfaces_facets(self):
         storage.insert_chunk(

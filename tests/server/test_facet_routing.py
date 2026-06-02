@@ -1,14 +1,14 @@
 """Facet-routed recall — unit + composition tests.
 
 Coverage:
-  - SemanticSearcher._rowids_for_facets: content_type filter, AND-combined
-    lifecycle/authority filters.
+  - SemanticSearcher._rowids_for_facets: content_type / record_kind filters,
+    AND-combined lifecycle/authority filters, relaxed no-filter guard.
   - hybrid_search(facet_rowids=...): result set restricted to allowed facet
     chunks.
-  - _has_resolution_evidence: true/false boundary cases.
-  - Discriminator: a trap-with-"Root Cause:" is kept by errors_mode and
-    dropped by lessons_mode.
-  - _facet_routing_enabled: reflects DAECORE_FACET_ROUTING env flag.
+  - recall_errors/recall_lessons route by the record_kind axis (incident vs
+    learning), a stamped pre-filter — no query-time discriminator. recall_errors
+    reconstitutes multi-chunk error entries.
+  - the 4 facet tools register by default (no flag).
 
 All DB tests use the real sqlite-vec extension and a patched deterministic
 embedder, mirroring the harness in tests/indexing/test_facet_ingest.py.
@@ -106,13 +106,13 @@ def _build_facet_db(db_path: Path) -> None:
 
         now = int(time.time())
         _chunks = [
-            # (content_type, lifecycle_state, authority, content_keyword)
-            ("decision", "active",   "team-a", "decision choice"),
-            ("rule",     "active",   "team-a", "rule must follow"),
-            ("trap",     "resolved", "team-b", "incident error root cause fix"),
-            ("pattern",  "active",   "team-b", "pattern reuse"),
+            # (content_type, lifecycle_state, authority, content_keyword, record_kind)
+            ("decision", "active",   "team-a", "decision choice", None),
+            ("rule",     "active",   "team-a", "rule must follow", None),
+            ("trap",     "resolved", "team-b", "incident error root cause fix", "incident"),
+            ("pattern",  "active",   "team-b", "pattern reuse", "learning"),
         ]
-        for ct, lc, auth, kw in _chunks:
+        for ct, lc, auth, kw, rk in _chunks:
             chunk = {
                 "source": "docs",
                 "source_path": f"docs/{ct}.md",
@@ -124,6 +124,7 @@ def _build_facet_db(db_path: Path) -> None:
                 "content_type": ct,
                 "lifecycle_state": lc,
                 "authority": auth,
+                "record_kind": rk,
             }
             storage.insert_chunk(conn, chunk=chunk, embedding=_vec_for(kw), now_epoch=now)
         conn.commit()
@@ -196,6 +197,33 @@ class RowidsForFacetsTests(unittest.TestCase):
     def test_empty_content_types_returns_empty(self) -> None:
         rowids = self.s._rowids_for_facets([])
         self.assertEqual(rowids, set())
+
+    def test_record_kind_filter_without_content_types(self) -> None:
+        # record_kind-only routing (the recall_errors/recall_lessons pattern):
+        # no content_type filter, just record_kind.
+        rowids = self.s._rowids_for_facets(None, record_kind="incident")
+        self.assertEqual(len(rowids), 1)
+        for rid in rowids:
+            row = self.s.conn.execute(
+                "SELECT record_kind FROM chunks WHERE rowid = ?", (rid,)
+            ).fetchone()
+            self.assertEqual(row["record_kind"], "incident")
+
+    def test_record_kind_learning_matches_pattern_chunk(self) -> None:
+        rowids = self.s._rowids_for_facets(None, record_kind="learning")
+        self.assertEqual(len(rowids), 1)
+
+    def test_no_filters_at_all_returns_empty(self) -> None:
+        # Relaxed guard: no content_types AND no record_kind/lifecycle/authority
+        # → empty set (never return the whole corpus as a "facet").
+        self.assertEqual(self.s._rowids_for_facets(None), set())
+        self.assertEqual(self.s._rowids_for_facets([]), set())
+
+    def test_cache_key_includes_record_kind(self) -> None:
+        r_inc = self.s._rowids_for_facets(None, record_kind="incident")
+        r_learn = self.s._rowids_for_facets(None, record_kind="learning")
+        self.assertIsNot(r_inc, r_learn)
+        self.assertNotEqual(r_inc, r_learn)
 
     def test_result_is_cached(self) -> None:
         rowids1 = self.s._rowids_for_facets(["rule"])
@@ -453,156 +481,6 @@ class HybridSearchFacetRowidsTests(unittest.TestCase):
 
 
 # ===========================================================================
-# _has_resolution_evidence — boundary cases
-# ===========================================================================
-
-class HasResolutionEvidenceTests(unittest.TestCase):
-    def _check(self, content: str) -> bool:
-        from daecore.server.search import _has_resolution_evidence
-        return _has_resolution_evidence(content)
-
-    def test_root_cause_lowercase(self) -> None:
-        self.assertTrue(self._check("root cause was a missing index"))
-
-    def test_root_cause_mixed_case(self) -> None:
-        self.assertTrue(self._check("Root Cause: the lock was held too long"))
-
-    def test_fix_bracket(self) -> None:
-        self.assertTrue(self._check("Some note. [Fix] applied here."))
-
-    def test_root_cause_bracket(self) -> None:
-        self.assertTrue(self._check("[Root Cause] timeout in retry loop"))
-
-    def test_resolution_heading(self) -> None:
-        self.assertTrue(self._check("## Resolution\nWe patched the service."))
-
-    def test_fix_bold(self) -> None:
-        self.assertTrue(self._check("**Fix:** restart the process."))
-
-    def test_no_evidence(self) -> None:
-        self.assertFalse(self._check("General pattern notes without any fix details."))
-
-    def test_empty_string(self) -> None:
-        self.assertFalse(self._check(""))
-
-    def test_partial_match_does_not_trigger(self) -> None:
-        # "causality" does not contain "root cause" as a substring.
-        self.assertFalse(self._check("causality analysis of the problem"))
-
-
-# ===========================================================================
-# Discriminator: trap + resolution evidence → errors_mode keep / lessons_mode drop
-# ===========================================================================
-
-class DiscriminatorTests(unittest.TestCase):
-    """Drive the REAL `_apply_facet_discriminator` (which calls the real
-    `_has_resolution_evidence`), not a local re-implementation.
-
-    A trap chunk containing 'Root Cause:' satisfies _has_resolution_evidence:
-    errors_mode keeps it (it has a fix); lessons_mode drops it (resolved traps
-    belong in the errors domain, not lessons).
-    """
-
-    _TRAP_WITH_RESOLUTION = {
-        "content_type": "trap",
-        "content": (
-            "An incident occurred last week. Root Cause: missing index on the FK "
-            "column. [Fix] was applied in migration 0042."
-        ),
-    }
-    _TRAP_WITHOUT_RESOLUTION = {
-        "content_type": "trap",
-        "content": (
-            "Recurring issue: service occasionally crashes under load. "
-            "Investigation ongoing."
-        ),
-    }
-    _PATTERN_WITH_RESOLUTION_MARKERS = {
-        "content_type": "pattern",
-        "content": (
-            "Reusable approach. Root Cause analysis taught us to always batch "
-            "the writes. [Fix] documented for reuse."
-        ),
-    }
-
-    def _discriminate(self, results, *, errors_mode=False, lessons_mode=False):
-        from daecore.server.tools.recall import _apply_facet_discriminator
-        return _apply_facet_discriminator(
-            results, errors_mode=errors_mode, lessons_mode=lessons_mode,
-        )
-
-    def test_errors_mode_keeps_trap_with_resolution(self) -> None:
-        kept = self._discriminate([self._TRAP_WITH_RESOLUTION], errors_mode=True)
-        self.assertEqual(kept, [self._TRAP_WITH_RESOLUTION])
-
-    def test_errors_mode_drops_trap_without_resolution(self) -> None:
-        kept = self._discriminate([self._TRAP_WITHOUT_RESOLUTION], errors_mode=True)
-        self.assertEqual(kept, [])
-
-    def test_lessons_mode_drops_trap_with_resolution(self) -> None:
-        kept = self._discriminate([self._TRAP_WITH_RESOLUTION], lessons_mode=True)
-        self.assertEqual(kept, [])
-
-    def test_lessons_mode_keeps_trap_without_resolution(self) -> None:
-        kept = self._discriminate([self._TRAP_WITHOUT_RESOLUTION], lessons_mode=True)
-        self.assertEqual(kept, [self._TRAP_WITHOUT_RESOLUTION])
-
-    def test_lessons_mode_keeps_non_trap_with_resolution_markers(self) -> None:
-        # A 'pattern' chunk that mentions root cause is NOT dropped by lessons_mode.
-        kept = self._discriminate(
-            [self._PATTERN_WITH_RESOLUTION_MARKERS], lessons_mode=True,
-        )
-        self.assertEqual(kept, [self._PATTERN_WITH_RESOLUTION_MARKERS])
-
-    def test_no_mode_returns_unchanged(self) -> None:
-        results = [self._TRAP_WITH_RESOLUTION, self._TRAP_WITHOUT_RESOLUTION]
-        self.assertEqual(self._discriminate(results), results)
-
-    def test_errors_mode_mixed_batch_keeps_only_resolved(self) -> None:
-        kept = self._discriminate(
-            [self._TRAP_WITH_RESOLUTION, self._TRAP_WITHOUT_RESOLUTION],
-            errors_mode=True,
-        )
-        self.assertEqual(kept, [self._TRAP_WITH_RESOLUTION])
-
-
-# ===========================================================================
-# _facet_routing_enabled — reflects DAECORE_FACET_ROUTING env flag
-# ===========================================================================
-
-class FacetRoutingEnabledTests(unittest.TestCase):
-    def _call(self) -> bool:
-        # Re-import each time so the envconf read is fresh.
-        from daecore.server.search import _facet_routing_enabled
-        return _facet_routing_enabled()
-
-    def test_disabled_by_default(self) -> None:
-        os.environ.pop("DAECORE_FACET_ROUTING", None)
-        self.assertFalse(self._call())
-
-    def test_enabled_when_set_to_1(self) -> None:
-        os.environ["DAECORE_FACET_ROUTING"] = "1"
-        try:
-            self.assertTrue(self._call())
-        finally:
-            os.environ.pop("DAECORE_FACET_ROUTING", None)
-
-    def test_enabled_when_set_to_true(self) -> None:
-        os.environ["DAECORE_FACET_ROUTING"] = "true"
-        try:
-            self.assertTrue(self._call())
-        finally:
-            os.environ.pop("DAECORE_FACET_ROUTING", None)
-
-    def test_disabled_when_set_to_empty(self) -> None:
-        os.environ["DAECORE_FACET_ROUTING"] = ""
-        try:
-            self.assertFalse(self._call())
-        finally:
-            os.environ.pop("DAECORE_FACET_ROUTING", None)
-
-
-# ===========================================================================
 # Build-pipeline composition: real indexer + patched embedder stamps facets
 # that _rowids_for_facets can then query.
 # ===========================================================================
@@ -687,7 +565,6 @@ class SearchCorpusByFacetsNamespaceTests(unittest.TestCase):
             _stub_deps,
         )
         _stub_deps()
-        os.environ.pop("DAECORE_FACET_ROUTING", None)
         self._server, self._toml = _load_server_with_config(_BASIC_TOML)
         self.addCleanup(lambda: os.unlink(self._toml))
 
@@ -775,11 +652,12 @@ class SearchCorpusByFacetsNamespaceTests(unittest.TestCase):
         )
         self.assertEqual(results, [])
 
-    def test_recall_errors_tool_invokes_errors_mode_end_to_end(self) -> None:
-        """Drive the REAL generated recall_errors tool function (the closure in
+    def test_recall_errors_tool_routes_by_record_kind_end_to_end(self) -> None:
+        """Drive the REAL generated recall_errors tool (the closure in
         _make_facet_recall_tool), pinning the _tool_specs mapping
-        recall_errors->errors_mode=True. A two-trap corpus (one resolved, one
-        open) must surface only the resolved trap through the tool.
+        recall_errors->record_kind='incident'. A two-chunk corpus (one incident,
+        one learning, same embedding) must surface only the incident chunk — the
+        record_kind pre-filter, not relevance, is what selects.
         """
         from types import SimpleNamespace as _NS
 
@@ -787,11 +665,9 @@ class SearchCorpusByFacetsNamespaceTests(unittest.TestCase):
         from daecore.config import FusionConfig
         from daecore.server.tools import recall as _recall
 
-        # Build a dedicated corpus with two traps: one with resolution
-        # evidence, one without. Point the wired server at it.
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        db2 = Path(tmp.name) / "two_traps.db"
+        db2 = Path(tmp.name) / "incident_learning.db"
         conn = storage.open_db(str(db2))
         try:
             storage.init_schema(conn, embed_dim=_DIM)
@@ -799,26 +675,24 @@ class SearchCorpusByFacetsNamespaceTests(unittest.TestCase):
             storage.set_meta(conn, "embedder_dim", str(_DIM))
             storage.set_meta(conn, "schema_version", str(storage.SCHEMA_VERSION))
             now = int(time.time())
-            for path, body in (
-                ("docs/resolved.md",
-                 "Incident error. Root Cause: missing index. [Fix] shipped."),
-                ("docs/open.md",
-                 "Incident error still under investigation, no fix yet."),
+            for path, ct, rk in (
+                ("docs/incident.md", "trap", "incident"),
+                ("docs/learning.md", "pattern", "learning"),
             ):
                 storage.insert_chunk(
                     conn,
                     chunk={
                         "source": "docs",
                         "source_path": path,
-                        "section_path": "## Trap",
-                        "content": body,
-                        "text": body,
+                        "section_path": "## Note",
+                        "content": "Incident error root cause note for routing.",
                         "date": None,
                         "type": None,
                         "title": path,
-                        "content_type": "trap",
-                        "lifecycle_state": "resolved",
+                        "content_type": ct,
+                        "lifecycle_state": "active",
                         "authority": None,
+                        "record_kind": rk,
                     },
                     embedding=_vec_for("incident error root cause"),
                     now_epoch=now,
@@ -831,21 +705,15 @@ class SearchCorpusByFacetsNamespaceTests(unittest.TestCase):
         self.addCleanup(searcher2.close)
         self._server._get_searcher = lambda: searcher2
         # The tool computes the query embedding via `_s._embed(query)` (a
-        # daecore.server re-export). Patch it directly to the deterministic
-        # vector — patching `_get_model` is insufficient because the underlying
-        # `_embed` lives in lifecycle.py and binds its own module-local
-        # `_get_model`, not the server-namespace one we override here.
+        # daecore.server re-export). Patch it directly — patching `_get_model` is
+        # insufficient because the underlying `_embed` lives in lifecycle.py and
+        # binds its own module-local `_get_model`.
         self._real_embed = self._server._embed
         self._server._embed = lambda text: _vec_for(text)
         self.addCleanup(
             lambda: setattr(self._server, "_embed", self._real_embed)
         )
-        # Query-variant generation also routes through the model; the setUp
-        # iter([]) model yields no extra variants, which is what we want.
         self._server._get_model = lambda: _NS(embed=lambda texts: iter([]))
-        # The full tool body hits the result cache, which stat()s
-        # _get_config().index_path for mtime invalidation, and reads .scope in
-        # the (best-effort) audit block. The setUp config lacks both.
         self._server._get_config = lambda: _NS(
             fusion=FusionConfig(),
             index_path=str(db2),
@@ -854,141 +722,15 @@ class SearchCorpusByFacetsNamespaceTests(unittest.TestCase):
         )
 
         tool = _recall._make_facet_recall_tool(
-            "recall_errors", ["trap"], errors_mode=True,
+            "recall_errors", None, record_kind="incident",
         )
         out = tool("incident error root cause", threshold=-1.0, ctx=None)
 
-        # Tool returns the banner-wrapped string. The resolved trap survives;
-        # the open trap is dropped by errors_mode.
+        # The incident chunk survives the record_kind pre-filter; the learning
+        # chunk is filtered out before retrieval.
         self.assertIsInstance(out, str)
-        self.assertIn("docs/resolved.md", out)
-        self.assertNotIn("docs/open.md", out)
-
-    def _ranked_trap_corpus(self, resolved_rank: int) -> list[dict]:
-        """A ranked trap list (rank 0 = best). Every slot except
-        `resolved_rank` is an UNRESOLVED trap (dropped by errors_mode / kept by
-        lessons_mode); the slot at `resolved_rank` is the lone RESOLVED trap.
-        """
-        out = []
-        for i in range(resolved_rank + 1):
-            if i == resolved_rank:
-                out.append({
-                    "content_type": "trap",
-                    "source_path": "docs/resolved.md",
-                    "content": "Incident. Root Cause: bad index. [Fix] shipped.",
-                    "title": "resolved",
-                    "score": 1.0 - i * 0.01,
-                })
-            else:
-                out.append({
-                    "content_type": "trap",
-                    "source_path": f"docs/open_{i}.md",
-                    "content": "Incident still under investigation, no fix yet.",
-                    "title": f"open_{i}",
-                    "score": 1.0 - i * 0.01,
-                })
-        return out
-
-    def _install_ranked_searcher(self, resolved_rank: int):
-        """Patch _search_corpus_by_facets to return the ranked corpus sliced to
-        the `top_k` it is asked for — exactly how a real searcher behaves
-        (returns the top-`top_k` by rank). The resolved trap sits at
-        `resolved_rank`, so it is only present when top_k > resolved_rank.
-        """
-        full = self._ranked_trap_corpus(resolved_rank)
-
-        def _fake(query, q, *, content_types, lifecycle=None, authority=None,
-                  top_k, top_n, dense_threshold):
-            return [dict(r) for r in full[:top_k]]
-
-        self._real_facets = self._server._search_corpus_by_facets
-        self._server._search_corpus_by_facets = _fake
-        self.addCleanup(
-            lambda: setattr(
-                self._server, "_search_corpus_by_facets", self._real_facets,
-            )
-        )
-
-    def _wire_tool_config(self) -> None:
-        from types import SimpleNamespace as _NS
-
-        from daecore.config import FusionConfig
-        # The result-cache get/put stat()s index_path for mtime invalidation;
-        # point it at a real (empty) file so the cache path doesn't error.
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        idx = Path(tmp.name) / "fix3-index.db"
-        idx.write_text("", encoding="utf-8")
-        self._server._embed = lambda text: _vec_for(text)
-        self._server._get_model = lambda: _NS(embed=lambda texts: iter([]))
-        self._server._get_config = lambda: _NS(
-            fusion=FusionConfig(),
-            index_path=str(idx),
-            index_signature=lambda: "fix3-sig",
-            scope=_NS(mode="all", _auto_detected=False),
-        )
-
-    def test_recall_errors_overfetches_past_max_results_for_discriminator(self) -> None:
-        # The lone resolved trap is ranked at index 4, beyond a max_results=2
-        # slice. A top_k=max_results fetch (the pre-fix behavior) would never
-        # see it and recall_errors would return ZERO results. The over-fetch
-        # pulls it in, the discriminator keeps it, and the trim preserves it.
-        from daecore.server.tools import recall as _recall
-
-        self._wire_tool_config()
-        self._install_ranked_searcher(resolved_rank=4)
-        tool = _recall._make_facet_recall_tool(
-            "recall_errors", ["trap"], errors_mode=True,
-        )
-        out = tool("incident", threshold=-1.0, max_results=2, ctx=None)
-        self.assertIsInstance(out, str)
-        self.assertIn("docs/resolved.md", out)
-
-    def test_recall_lessons_overfetches_to_keep_unresolved_past_cap(self) -> None:
-        # Inverse direction: the only UNRESOLVED trap (kept by lessons_mode) is
-        # ranked beyond the max_results=2 slice; the first slots are resolved
-        # traps that lessons_mode drops. Without the over-fetch, lessons would
-        # return nothing for a query whose top hits are all resolved.
-        from daecore.server.tools import recall as _recall
-
-        self._wire_tool_config()
-        # Rank 0-3 resolved (dropped by lessons), rank 4 the unresolved keeper.
-        full = []
-        for i in range(5):
-            if i == 4:
-                full.append({
-                    "content_type": "trap",
-                    "source_path": "docs/open_keeper.md",
-                    "content": "Incident still under investigation, no fix yet.",
-                    "title": "open_keeper",
-                    "score": 1.0 - i * 0.01,
-                })
-            else:
-                full.append({
-                    "content_type": "trap",
-                    "source_path": f"docs/resolved_{i}.md",
-                    "content": "Incident. Root Cause: bad index. [Fix] shipped.",
-                    "title": f"resolved_{i}",
-                    "score": 1.0 - i * 0.01,
-                })
-
-        def _fake(query, q, *, content_types, lifecycle=None, authority=None,
-                  top_k, top_n, dense_threshold):
-            return [dict(r) for r in full[:top_k]]
-
-        self._real_facets = self._server._search_corpus_by_facets
-        self._server._search_corpus_by_facets = _fake
-        self.addCleanup(
-            lambda: setattr(
-                self._server, "_search_corpus_by_facets", self._real_facets,
-            )
-        )
-        tool = _recall._make_facet_recall_tool(
-            "recall_lessons", ["trap"], lessons_mode=True,
-        )
-        out = tool("incident", threshold=-1.0, max_results=2, ctx=None)
-        self.assertIsInstance(out, str)
-        self.assertIn("docs/open_keeper.md", out)
+        self.assertIn("docs/incident.md", out)
+        self.assertNotIn("docs/learning.md", out)
 
 
 def _build_timeline_db(db_path: Path) -> None:
@@ -1049,7 +791,6 @@ class RecallTimelineToolTests(unittest.TestCase):
             _stub_deps,
         )
         _stub_deps()
-        os.environ.pop("DAECORE_FACET_ROUTING", None)
         self._server, self._toml = _load_server_with_config(_BASIC_TOML)
         self.addCleanup(lambda: os.unlink(self._toml))
 
@@ -1223,7 +964,6 @@ class TimelineMemoryMergeTests(unittest.TestCase):
             _stub_deps,
         )
         _stub_deps()
-        os.environ.pop("DAECORE_FACET_ROUTING", None)
         self._server, self._toml = _load_server_with_config(_BASIC_TOML)
         self.addCleanup(lambda: os.unlink(self._toml))
 
@@ -1499,7 +1239,6 @@ class TimelineScopeFilteringTests(unittest.TestCase):
             _stub_deps,
         )
         _stub_deps()
-        os.environ.pop("DAECORE_FACET_ROUTING", None)
         self._server, self._toml = _load_server_with_config(_BASIC_TOML)
         self.addCleanup(lambda: os.unlink(self._toml))
 
@@ -1692,17 +1431,14 @@ class TimelineScopeFilteringTests(unittest.TestCase):
 
 
 # ===========================================================================
-# Tool registration gating: the 4 fixed facet tools register ONLY when
-# DAECORE_FACET_ROUTING is set. Default-off leaves the source-routing tools.
+# Tool registration: the 4 fixed facet tools + recall_timeline register by
+# DEFAULT (facet routing is the built-in default, no flag).
 # ===========================================================================
 
 _FACET_TOOL_NAMES = {"recall_decisions", "recall_rules", "recall_lessons", "recall_errors"}
 
 
 class FacetToolRegistrationTests(unittest.TestCase):
-    def tearDown(self) -> None:
-        os.environ.pop("DAECORE_FACET_ROUTING", None)
-
     def _load(self):
         from tests._server_test_helpers import (
             _BASIC_TOML,
@@ -1714,39 +1450,19 @@ class FacetToolRegistrationTests(unittest.TestCase):
         self.addCleanup(lambda: os.unlink(toml))
         return server
 
-    def test_facet_tools_not_registered_when_flag_off(self) -> None:
-        os.environ.pop("DAECORE_FACET_ROUTING", None)
-        server = self._load()
-        names = list(server.mcp._tools)
-        # _BASIC_TOML defines sources 'lessons' and 'errors' only, so the
-        # only recall_decisions/recall_rules names that could appear would be
-        # the facet ones — confirm they are absent with the flag off.
-        self.assertNotIn("recall_decisions", names)
-        self.assertNotIn("recall_rules", names)
-
-    def test_timeline_tool_not_registered_when_flag_off(self) -> None:
-        # recall_timeline is a NEW name (no source-routing tool shares it), so
-        # its absence with the flag off is an unambiguous gating signal.
-        os.environ.pop("DAECORE_FACET_ROUTING", None)
-        server = self._load()
-        self.assertNotIn("recall_timeline", list(server.mcp._tools))
-
-    def test_facet_tools_registered_when_flag_on(self) -> None:
-        os.environ["DAECORE_FACET_ROUTING"] = "1"
+    def test_facet_tools_registered_by_default(self) -> None:
         server = self._load()
         names = list(server.mcp._tools)
         for tool in _FACET_TOOL_NAMES:
-            self.assertIn(tool, names, f"{tool} not registered under flag-on")
+            self.assertIn(tool, names, f"{tool} not registered (facet is the default)")
 
-    def test_timeline_tool_registered_when_flag_on(self) -> None:
-        os.environ["DAECORE_FACET_ROUTING"] = "1"
+    def test_timeline_tool_registered_by_default(self) -> None:
         server = self._load()
         self.assertIn("recall_timeline", list(server.mcp._tools))
 
-    def test_flag_on_does_not_crash_import(self) -> None:
-        # Registration runs at module import under the flag; assert the reload
+    def test_registration_does_not_crash_import(self) -> None:
+        # The facet registration runs at module import; assert the reload
         # completes and the server module is usable (no import-time crash).
-        os.environ["DAECORE_FACET_ROUTING"] = "1"
         server = self._load()
         self.assertTrue(hasattr(server, "mcp"))
         self.assertTrue(hasattr(server, "_search_corpus_by_facets"))

@@ -155,7 +155,7 @@ def _check_model_allowed(model_id: str, allowed: frozenset, kind: str) -> None:
 # index file can be detected and rebuilt rather than read at the wrong
 # shape. See docs/schema-versioning.md for how this coordinates with
 # MEMORY_SCHEMA_VERSION and the migrations runner.
-SCHEMA_VERSION = 10  # v10: + corpus_date (TEXT, nullable) — per-document temporal stamp for timeline ordering; chunks are rebuild-only, so the bump forces init_schema's cold rebuild like the v9 facet columns did
+SCHEMA_VERSION = 11  # v11: + record_kind + record_kind_confidence (orthogonal incident|learning axis; routes recall_errors vs recall_lessons by what the record IS, not resolution-evidence). chunks are rebuild-only, so the bump forces init_schema's cold rebuild like the v9/v10 columns did
 
 # Backward-compat alias for `searcher._load()` which still passes this name
 # to `init_schema()`. Tracks `EMBED_DIM` so a model swap stays consistent.
@@ -449,6 +449,13 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
         authority       TEXT,
         facet_confidence REAL,
         action_vector   TEXT,
+        -- Orthogonal record-kind axis (incident | learning | NULL): routes
+        -- recall_errors (incident) vs recall_lessons (learning) by what the
+        -- record IS, not by query-time resolution-evidence. NULL on
+        -- non-experiential or abstained chunks. record_kind_confidence is the
+        -- classifier margin (NULL = deterministic seed, REAL = embedding-derived).
+        record_kind     TEXT,
+        record_kind_confidence REAL,
         -- Per-document temporal stamp (ISO-8601 date or NULL), resolved at
         -- ingest from frontmatter > in-body marker > git commit date. Orders
         -- corpus hits in recall_timeline. NOT part of index_signature: a
@@ -557,8 +564,9 @@ def insert_chunk(
             id, source, source_path, section_path,
             content, date, type, title, metadata,
             content_type, lifecycle_state, authority, facet_confidence, action_vector,
+            record_kind, record_kind_confidence,
             corpus_date, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             source=excluded.source,
             source_path=excluded.source_path,
@@ -573,6 +581,8 @@ def insert_chunk(
             authority=excluded.authority,
             facet_confidence=excluded.facet_confidence,
             action_vector=excluded.action_vector,
+            record_kind=excluded.record_kind,
+            record_kind_confidence=excluded.record_kind_confidence,
             corpus_date=excluded.corpus_date,
             updated_at=excluded.updated_at
         """,
@@ -591,6 +601,8 @@ def insert_chunk(
             chunk.get('authority'),
             chunk.get('facet_confidence'),
             chunk.get('action_vector'),
+            chunk.get('record_kind'),
+            chunk.get('record_kind_confidence'),
             chunk.get('corpus_date'),
             now_epoch,
             now_epoch,
@@ -620,6 +632,8 @@ def update_chunk_facets(
     facet_confidence: float | None,
     action_vector: str | None,
     corpus_date: str | None,
+    record_kind: str | None,
+    record_kind_confidence: float | None,
     now_epoch: int,
 ) -> None:
     """Re-stamp the facet + corpus_date columns of an already-indexed chunk.
@@ -629,6 +643,11 @@ def update_chunk_facets(
     only the derived metadata columns move. This lets the delta path propagate
     a frontmatter transition (e.g. a new `date:` or `authority:`) onto rows
     that were not re-inserted, without re-embedding them.
+
+    `record_kind`/`record_kind_confidence` are written unconditionally like the
+    other facets; the delta re-classify pass reads the existing values and
+    passes them back unchanged (it does not re-classify record_kind), so an
+    embedding-derived record_kind survives a content_type re-stamp.
     """
     conn.execute(
         """
@@ -639,6 +658,8 @@ def update_chunk_facets(
             facet_confidence = ?,
             action_vector = ?,
             corpus_date = ?,
+            record_kind = ?,
+            record_kind_confidence = ?,
             updated_at = ?
         WHERE id = ?
         """,
@@ -649,6 +670,8 @@ def update_chunk_facets(
             facet_confidence,
             action_vector,
             corpus_date,
+            record_kind,
+            record_kind_confidence,
             now_epoch,
             chunk_id_val,
         ),

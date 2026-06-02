@@ -252,48 +252,31 @@ def _search_source(
     return attach_evidence(raw[:top_k], config, pipeline='hybrid_rerank')
 
 
-def _facet_routing_enabled() -> bool:
-    """Return True when DAECORE_FACET_ROUTING env var is set to a truthy value."""
-    from daecore import envconf
-    return bool(envconf.get('DAECORE_FACET_ROUTING'))
-
-
-def _has_resolution_evidence(content: str) -> bool:
-    """Return True when *content* contains resolution/fix markers.
-
-    Case-insensitive substring check for markers that indicate a chunk
-    describes a resolved incident rather than an open trap.
-    """
-    lowered = content.lower()
-    return any(
-        marker in lowered
-        for marker in (
-            'root cause',
-            '[fix]',
-            '[root cause]',
-            '## resolution',
-            '**fix:**',
-        )
-    )
-
-
 def _search_corpus_by_facets(
     query_text: str,
     query_embedding,
     *,
-    content_types,
+    content_types=None,
+    record_kind=None,
     lifecycle=None,
     authority=None,
+    reconstitute=False,
     top_k: int,
     top_n: int,
     dense_threshold: float,
 ) -> list[dict]:
-    """Search the corpus filtered to chunks matching the given content_type facets.
+    """Search the corpus filtered to chunks matching the given facets.
 
-    Computes the allowed rowid set via _rowids_for_facets; returns [] when the
-    facet set is empty (no matching chunks). Otherwise delegates to hybrid_search
-    with facet_rowids and attaches evidence on the trimmed result. Does NOT
-    reconstitute (facet-routed tools address content by type, not by parser shape).
+    Routes by content_type (recall_decisions/rules) OR record_kind
+    (recall_errors=incident, recall_lessons=learning) — the two are independent
+    axes. Computes the allowed rowid set via _rowids_for_facets; returns [] when
+    the facet set is empty (no matching chunks). Otherwise delegates to
+    hybrid_search with facet_rowids and attaches evidence on the trimmed result.
+
+    reconstitute (recall_errors): merge a multi-chunk error entry back into ONE
+    result, like the source-routed errors tool did — an entry split across chunks
+    otherwise returns as competing fragments that eat top_k slots and starve
+    other entries. Over-fetch first (merging shrinks the count), then trim.
 
     See: docs/daecore/rfcs/semantic-routing.md
     """
@@ -301,22 +284,26 @@ def _search_corpus_by_facets(
 
     config = _s._get_config()
     facet_rowids = _s._get_searcher()._rowids_for_facets(
-        content_types, lifecycle=lifecycle, authority=authority,
+        content_types, record_kind=record_kind, lifecycle=lifecycle, authority=authority,
     )
     if not facet_rowids:
         return []
+    inner_top_k = max(top_k * 3, top_k + 10) if reconstitute else top_k
     raw = _s._get_searcher().hybrid_search(
         query_text,
         query_embedding,
-        top_k=top_k,
-        top_n=max(top_n, top_k),
+        top_k=inner_top_k,
+        top_n=max(top_n, inner_top_k),
         dense_threshold=dense_threshold,
         fusion=config.fusion.mode,
         alpha=config.fusion.alpha,
         query_variants=_query_variant_pairs(query_text, query_embedding),
         facet_rowids=facet_rowids,
     )
-    return attach_evidence(raw[:top_k], config, pipeline='facet_rerank')
+    if reconstitute:
+        from daecore.retrieval.reconstitution import reconstitute_errors_entries
+        raw = reconstitute_errors_entries(raw)
+    return attach_evidence(list(raw[:top_k]), config, pipeline='facet_rerank')
 
 
 def _order_timeline_hits(

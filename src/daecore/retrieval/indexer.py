@@ -555,11 +555,13 @@ def _classify_and_stamp_facets(
     *,
     build: bool,
     prototypes=None,
+    record_kind_prototypes=None,
 ) -> "object | None":
     """Stamp facet columns (content_type / lifecycle_state / authority /
-    facet_confidence / action_vector) on `chunks` in place — the ingest
-    classify pass. Returns the prototypes used (so the full-build caller can
-    persist them in the index DB meta, atomic with the corpus).
+    facet_confidence / action_vector / record_kind / record_kind_confidence) on
+    `chunks` in place — the ingest classify pass. Returns the content_type
+    prototypes used (so the full-build caller can persist them in the index DB
+    meta, atomic with the corpus).
 
     Deterministic facets (override > frontmatter > built-in path signal) always
     apply. A full rebuild (`build=True`) builds per-corpus prototypes from the
@@ -570,6 +572,25 @@ def _classify_and_stamp_facets(
     match (or none exist) — abstaining keeps a chunk general-recall-only, never
     mis-routed (RFC §11). `action_vector` is set only when `content_type` is
     non-null (an abstained section is NULL/NULL).
+
+    record_kind (orthogonal {incident, learning} axis) is resolved the same
+    two-tier way: a deterministic source seed (`label_record_kind`) always
+    applies; otherwise, when the section's resolved content_type is experiential
+    (or None), the section embedding classifies against `record_kind_prototypes`.
+    A full build (`build=True`) builds those prototypes in-pass from the seeded
+    sections and uses them immediately (they are not persisted; the delta path
+    passes `record_kind_prototypes=None` and stamps record_kind deterministically
+    only, so on a log-seeded corpus there are no embedding-classified record_kind
+    rows for a delta to reconcile). A confident non-experiential content_type
+    (decision/rule) is never embedding-stamped with a record_kind.
+
+    LIMITATION: because record_kind prototypes are not persisted, the delta path
+    cannot reproduce an embedding-derived record_kind. On a corpus with an
+    `embedding_eligible` source an incremental update would therefore diverge
+    from a full rebuild and mis-route recall_errors/recall_lessons; persisting
+    and threading record_kind prototypes through the delta (mirroring the
+    content_type prototypes) — or failing the incremental path closed to a full
+    rebuild — is required before any source is made embedding_eligible.
     """
     if not chunks:
         return prototypes
@@ -578,11 +599,24 @@ def _classify_and_stamp_facets(
 
     groups = group_logical_sections(chunks)
 
+    # Sources whose chunks may be EMBEDDING-classified, for BOTH facet axes
+    # (content_type and record_kind). The deterministic signals (path/frontmatter
+    # /override for content_type; errors-resolved/lessons paths for record_kind)
+    # are ungated and stamp regardless; this set gates only the embedding
+    # generalization. Default-empty (no source opted in) → deterministic-only,
+    # because the mean-centroid classifier measured ~4% precision on non-
+    # canonical chunks (SEMANTIC_EVAL_*) — it would only add distractors. A
+    # source opts in once a classifier good enough to earn it exists.
+    eligible_sources = {
+        s.name for s in config.sources if getattr(s, 'embedding_eligible', False)
+    }
+
     from daecore.retrieval.corpus_date import resolve_corpus_date
 
     fm_cache: dict = {}
     date_cache: dict = {}
     det = []
+    rk_seeds: list[str | None] = []
     corpus_dates: list[str | None] = []
     for group in groups:
         first = group[0]
@@ -596,6 +630,10 @@ def _classify_and_stamp_facets(
             config.overrides,
             config.roots,
         ))
+        # record_kind deterministic seed (source-log based; spans active +
+        # archive). None for non-log sections — they defer to the embedding
+        # tier (gated by content_type eligibility) in the stamp loop.
+        rk_seeds.append(_fc.label_record_kind(sp, first.get('content') or ''))
         # Resolve from the file HEAD (not the parsed section body) so the
         # frontmatter + in-body marker tiers see real markers; the git tier is
         # fail-soft. Cached per source_path because a document spans many
@@ -635,11 +673,34 @@ def _classify_and_stamp_facets(
             if len(labeled_vectors) >= 2
             else None
         )
+        # record_kind prototypes from the deterministic source seeds, built
+        # in-pass and used immediately (not persisted; rebuilt per full build).
+        # Same ≥2-class minimum: incident AND learning must both be seeded for
+        # nearest-centroid to have a runner-up.
+        rk_labeled_vectors: dict[str, list] = {}
+        for rk, v in zip(rk_seeds, section_vecs):
+            if rk in _fc.RECORD_KINDS and v is not None:
+                rk_labeled_vectors.setdefault(rk, []).append(v)
+        record_kind_prototypes = (
+            _fc.build_prototypes_from_vectors(
+                rk_labeled_vectors, classes=_fc.RECORD_KINDS,
+                embedder_model=config.embedder_model,
+            )
+            if len(rk_labeled_vectors) >= 2
+            else None
+        )
 
-    for group, d, v, corpus_date in zip(groups, det, section_vecs, corpus_dates):
+    for group, d, v, rk_seed, corpus_date in zip(
+        groups, det, section_vecs, rk_seeds, corpus_dates
+    ):
         content_type = d.content_type
         facet_confidence = None
-        if content_type is None and prototypes is not None and v is not None:
+        if (
+            content_type is None
+            and prototypes is not None
+            and v is not None
+            and group[0].get('source') in eligible_sources
+        ):
             res = _fc.classify_vector(v, prototypes)
             if res.content_type is not None:
                 content_type = res.content_type
@@ -650,12 +711,37 @@ def _classify_and_stamp_facets(
                 action_vector = DEFAULT_ACTION_VECTOR[ContentType(content_type)].value
             except (ValueError, KeyError):
                 action_vector = None
+        # record_kind: deterministic source seed wins; otherwise embedding-
+        # classify, but ONLY when the resolved content_type is experiential (or
+        # None). A confident decision/rule is never embedding-stamped — the
+        # pollution gate that keeps non-experiential chunks out of
+        # recall_errors/recall_lessons.
+        record_kind = rk_seed
+        record_kind_confidence = None
+        if (
+            record_kind is None
+            and record_kind_prototypes is not None
+            and v is not None
+            and group[0].get('source') in eligible_sources
+            and (
+                content_type is None
+                or content_type in _fc.RECORD_KIND_ELIGIBLE_CONTENT_TYPES
+            )
+        ):
+            # rk_res.content_type holds the record_kind label here — FacetResult
+            # is axis-agnostic (it scores against the prototype set's classes).
+            rk_res = _fc.classify_vector(v, record_kind_prototypes)
+            if rk_res.content_type is not None:
+                record_kind = rk_res.content_type
+                record_kind_confidence = rk_res.confidence
         for c in group:
             c['content_type'] = content_type
             c['lifecycle_state'] = d.lifecycle
             c['authority'] = d.authority
             c['facet_confidence'] = facet_confidence
             c['action_vector'] = action_vector
+            c['record_kind'] = record_kind
+            c['record_kind_confidence'] = record_kind_confidence
             c['corpus_date'] = corpus_date
     return prototypes
 
@@ -803,9 +889,9 @@ def _reclassify_non_deterministic_against_prototypes(
     watermark bumps, so the index is never marked fresh while stale.
     """
     rows = conn.execute(
-        "SELECT id, source_path, section_path, content, "
+        "SELECT id, source, source_path, section_path, content, "
         "content_type, lifecycle_state, authority, facet_confidence, "
-        "action_vector, corpus_date "
+        "action_vector, corpus_date, record_kind, record_kind_confidence "
         "FROM chunks "
         "WHERE content_type IS NULL OR facet_confidence IS NOT NULL "
         "ORDER BY rowid"
@@ -822,9 +908,24 @@ def _reclassify_non_deterministic_against_prototypes(
         )
         for r in rows
     }
+    # The delta does not re-classify the orthogonal record_kind axis; it carries
+    # the stored record_kind back into the update. A DETERMINISTIC seed
+    # (record_kind_confidence IS NULL) is authoritative and always carried
+    # unchanged. An EMBEDDING-derived record_kind (confidence IS NOT NULL) is kept
+    # only while the freshly re-classified content_type still satisfies the
+    # pollution gate (None or experiential); if the re-classify flips it to a
+    # confident decision/rule, a full rebuild would leave record_kind NULL, so it
+    # is dropped here to match (see the carry-back below). Newly classifying a
+    # previously-NULL record_kind on delta — the opposite direction — is deferred
+    # to the delta-durability pass: an empty set on a log-seeded corpus, where the
+    # deterministic seed covers every log chunk.
+    rk_by_id = {
+        r['id']: (r['record_kind'], r['record_kind_confidence']) for r in rows
+    }
     chunk_dicts = [
         {
             'id': r['id'],
+            'source': r['source'],
             'source_path': r['source_path'],
             'section_path': r['section_path'],
             'content': r['content'],
@@ -853,6 +954,7 @@ def _reclassify_non_deterministic_against_prototypes(
         config, chunk_dicts, emb_by_id, build=False, prototypes=prototypes,
     )
 
+    from daecore.retrieval import facet_classifier as _fc
     now_epoch = int(time.time())
     filter_moved = False
     for c in chunk_dicts:
@@ -863,6 +965,12 @@ def _reclassify_non_deterministic_against_prototypes(
         )
         if new_cols == old_by_id[cid]:
             continue
+        # Drop an embedding-derived record_kind whose content_type just
+        # re-classified out of the pollution gate (a full rebuild would leave it
+        # NULL); a deterministic seed survives.
+        record_kind, record_kind_confidence = _fc.carried_record_kind(
+            *rk_by_id[cid], c.get('content_type'),
+        )
         storage.update_chunk_facets(
             conn,
             cid,
@@ -872,6 +980,8 @@ def _reclassify_non_deterministic_against_prototypes(
             facet_confidence=c.get('facet_confidence'),
             action_vector=c.get('action_vector'),
             corpus_date=c.get('corpus_date'),
+            record_kind=record_kind,
+            record_kind_confidence=record_kind_confidence,
             now_epoch=now_epoch,
         )
         old_filters = old_by_id[cid][:3]
@@ -1550,6 +1660,8 @@ def delta_update_for_file(
                         facet_confidence=c.get('facet_confidence'),
                         action_vector=c.get('action_vector'),
                         corpus_date=c.get('corpus_date'),
+                        record_kind=c.get('record_kind'),
+                        record_kind_confidence=c.get('record_kind_confidence'),
                         now_epoch=now_epoch,
                     )
                     # Signal a cache invalidation only when a facet-FILTER

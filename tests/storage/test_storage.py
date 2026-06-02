@@ -391,6 +391,8 @@ class InsertChunkFullRebuildFlagTests(unittest.TestCase):
                 authority TEXT,
                 facet_confidence REAL,
                 action_vector TEXT,
+                record_kind TEXT,
+                record_kind_confidence REAL,
                 corpus_date TEXT,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
