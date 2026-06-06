@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 
 import pytest
@@ -52,6 +53,36 @@ def test_guard_raises_mcp_error_and_logs_when_tool_exceeds_deadline(monkeypatch,
     assert any(ev['kind'] == 'mcp_tool_timed_out' for ev in events)
 
     time.sleep(0.25)
+    tool_runtime._reset_tool_runtime_for_tests()
+
+
+def test_timed_out_worker_schedules_hard_exit_when_still_running(monkeypatch, tmp_path):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0.01')
+    monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '0.03')
+    tool_runtime._reset_tool_runtime_for_tests()
+    exits: list[int] = []
+    release = threading.Event()
+
+    monkeypatch.setattr(tool_runtime, '_hard_exit', lambda code: exits.append(code))
+
+    def _stuck(ctx=None):
+        release.wait(timeout=1.0)
+        return 'too late'
+
+    wrapped = tool_runtime.mcp_tool_guard('stuck_tool')(_stuck)
+
+    with pytest.raises(tool_runtime.McpError):
+        wrapped()
+
+    deadline = time.monotonic() + 0.5
+    while not exits and time.monotonic() < deadline:
+        time.sleep(0.01)
+    release.set()
+
+    assert exits == [tool_runtime.MCP_TOOL_TIMEOUT_HARD_EXIT_CODE]
+    events = _events(tmp_path)
+    assert any(ev['kind'] == 'mcp_tool_timeout_hard_exit' for ev in events)
     tool_runtime._reset_tool_runtime_for_tests()
 
 

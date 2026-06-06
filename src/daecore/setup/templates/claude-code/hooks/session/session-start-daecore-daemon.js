@@ -16,10 +16,16 @@ const RENDERED_HOST = '{{daemon_bind_host}}';
 const RENDERED_PORT = '{{daemon_port}}';
 const IDLE_TIMEOUT_SEC = '3600';
 const MCP_RATE_LIMIT_PER_MIN = '180';
+const TRUTHY = new Set(['1', 'true', 'yes', 'on']);
 
 function renderedValue(value) {
   if (!value || /^\{\{.*\}\}$/.test(value)) return '';
   return value;
+}
+
+function daemonAutostartEnabled() {
+  const raw = process.env.DAECORE_DAEMON_AUTOSTART;
+  return raw != null && TRUTHY.has(String(raw).trim().toLowerCase());
 }
 
 function daemonHost() {
@@ -209,11 +215,12 @@ function daemonServing(timeoutMs = 800) {
 }
 
 async function run() {
-  if (process.env.DAECORE_DAEMON_AUTOSTART === '0') return null;
+  if (!daemonAutostartEnabled()) return null;
   if (disabled()) return null;
   // Skip the spawn only when the configured endpoint is actually serving — see
   // daemonServing(). A reused pid or a daemon on a since-changed port must NOT
-  // suppress the spawn the current endpoint needs.
+  // suppress the spawn the current endpoint needs. This path is opt-in because
+  // the MCP launcher is the default daemon autostart owner.
   if (await daemonServing()) return null;
   const res = spawnDaemon();
   if (res.spawned) {
@@ -226,6 +233,7 @@ async function run() {
 
 module.exports = {
   daemonAlive,
+  daemonAutostartEnabled,
   daemonEnv,
   daemonHost,
   daemonPort,

@@ -50,7 +50,7 @@ MCP wiring are config-only; this env doesn't affect them.)
 | Hook | Trigger | Behavior |
 |---|---|---|
 | `session-daecore-first-banner` | SessionStart | One-time banner with intent → tool table; teaches the agent what `recall_*` / `prepare_agent_context` / `remember` are. |
-| `session-start-daecore-daemon` | SessionStart | Starts the local HTTP daemon when no matching daemon pidfile is alive, using the rendered Python runtime, the active workspace's `daecore.toml`, bind host, and port. Set `DAECORE_CONFIG` to override the config path, or `DAECORE_DAEMON_AUTOSTART=0` to disable only this auto-spawn path. |
+| `session-start-daecore-daemon` | SessionStart | Provides shared daemon liveness helpers for Claude hooks. It does not start the daemon by default; the MCP launcher owns daemon autostart so Windows hosts do not get competing background spawn paths. Set `DAECORE_DAEMON_AUTOSTART=1` only if you intentionally want the legacy SessionStart spawn path. |
 | `prompt-lessons-injector` | UserPromptSubmit | Classifies the prompt by intent and `[setup.risk_domains]`, calls `prepare_agent_context` through the local daemon, filters recent/deduped chunks, and injects Daecore context inline. Research-only prompts require at least two risk-domain matches before firing; actionable and planning prompts still fire. If the daemon is unavailable or `DAECORE_REFLEX=0`, it falls back to the compact `[DAECORE HINT]` directive. |
 | `prompt-daecore-intent-hint` | UserPromptSubmit | Legacy compatibility script for older settings entries. Fresh setup points UserPromptSubmit at `prompt-lessons-injector`; this script stays silent when the richer hook is installed unless `DAECORE_INTENT_HINT_FORCE=1`. |
 | `stop-daecore-write-nudge` | Stop | If the session had ≥12 tool calls or ≥3 edits AND zero `remember` calls, prints a stderr nudge. It also scans the transcript for explicit `remember` tool calls that failed with `Session terminated`, queues their exact inputs in a local outbox, and flushes them through the HTTP daemon when available with `daecore-write-recovery` attribution. |
@@ -90,8 +90,9 @@ The hook reads the JSON synchronously (~0.5ms) per prompt.
   `daecore-risk-domains.json` exists and lists at least one keyword
   matching your prompt text. If `DAECORE_REFLEX=0`, the hook should still
   emit the compact `[DAECORE HINT]` fallback.
-- **Reflex falls back to hints** — the daemon is unavailable, timed out,
-  or returned an unparsable response. The SessionStart daemon hook should
-  auto-spawn the daemon unless `DAECORE_DAEMON_AUTOSTART=0` is set.
+- **Reflex is quiet or returns no reminder** — the daemon is unavailable,
+  timed out, cold, or returned no salience result. The MCP launcher is the
+  default daemon autostart owner; SessionStart spawning is opt-in with
+  `DAECORE_DAEMON_AUTOSTART=1`.
 - **Stop nudge is too noisy** — set `DAECORE_NUDGE_MIN_TOOLS=20` (or
   higher) in your project env to raise the threshold.

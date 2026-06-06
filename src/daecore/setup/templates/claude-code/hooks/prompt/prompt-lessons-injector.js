@@ -17,8 +17,8 @@
  * taxonomy now lives in operator-seeded procedural rules (`daecore salience
  * seed`), so there are no firing rules until the operator seeds them.
  *
- * On a down/cold daemon the relay emits nothing (the daemon auto-spawns and
- * warms; `daemon_cold` / transport failures yield an empty reflex this turn).
+ * On a down/cold daemon the relay emits nothing. The MCP launcher owns daemon
+ * autostart; prompt hooks must not create a second spawn path.
  * The outbox flush (failed `remember()` retries) is independent of the reflex
  * and runs every turn.
  */
@@ -31,7 +31,7 @@ const path = require('path');
 const { evaluateSalience, callTool } = require('../lib/daecore-client');
 const { excludeSet, loadCache, recordChunks } = require('../lib/daecore-dedup');
 const writeOutbox = require('../lib/daecore-write-outbox');
-const { daemonAlive, spawnDaemon } = require('../session/session-start-daecore-daemon');
+const { daemonAlive } = require('../session/session-start-daecore-daemon');
 
 const TRUTHY = new Set(['1', 'true', 'yes', 'on']);
 const FALSY = new Set(['0', 'false', 'no', 'off']);
@@ -104,11 +104,8 @@ async function runSalience(input) {
     return '';
   }
   if (!res.ok) {
-    // Transport failure: respawn so the daemon is back for the next prompt; this
-    // turn yields no reflex (the legacy classifier no longer backs salience up).
-    if (res.reason === 'daemon_down' && !daemonAlive()) {
-      try { spawnDaemon(); } catch { /* best-effort */ }
-    }
+    // Transport failure: this turn yields no reflex. The MCP launcher owns
+    // daemon autostart, so prompt hooks do not spawn background daemons.
     return '';
   }
   const reminder = (res.result && res.result.system_reminder) || '';

@@ -8,16 +8,26 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import storage
-from daecore.server import _state
-from daecore.server import lifecycle
+from daecore.server import _state, lifecycle
 
 
 @pytest.fixture(autouse=True)
 def _reset_state():
-    before = (_state._first_build_in_progress, _state._stale_check_done, _state._searcher)
+    before = (
+        _state._first_build_in_progress,
+        _state._background_rebuild_in_progress,
+        _state._stale_check_done,
+        _state._searcher,
+    )
     _state._first_build_in_progress = False
+    _state._background_rebuild_in_progress = False
     yield
-    (_state._first_build_in_progress, _state._stale_check_done, _state._searcher) = before
+    (
+        _state._first_build_in_progress,
+        _state._background_rebuild_in_progress,
+        _state._stale_check_done,
+        _state._searcher,
+    ) = before
 
 
 def test_index_build_in_progress_reflects_flag():

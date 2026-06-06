@@ -8,6 +8,7 @@ instance created early in daecore.server.__init__ before this module is loaded.
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 from mcp.server.fastmcp import Context
 
@@ -342,9 +343,9 @@ def refresh_archive(ctx: Context | None = None) -> str:
     to see the new content. Runs incrementally via the content-hash cache —
     only changed chunks re-embed.
 
-    Most sessions should NOT need this: the server checks staleness on first
-    access and rebuilds automatically. Manual refresh is the escape hatch for
-    out-of-band edits.
+    Most sessions should NOT need this while live reindex is running. Normal
+    read tools serve the last usable snapshot when stale; they do not trigger
+    rebuild work. Manual refresh is the escape hatch for out-of-band edits.
 
     **Default-off over MCP.** This is the only WRITE tool exposed to the
     agent. A prompt-injected agent could spam rebuilds (DoS) or coerce a
@@ -354,8 +355,8 @@ def refresh_archive(ctx: Context | None = None) -> str:
     agent.
     """
     import daecore.server as _s
+    from daecore import storage
     from daecore.config import load_config
-    from daecore.retrieval.indexer import build_index
     from daecore.retrieval.searcher import SemanticSearcher
     from daecore.server import _state
     from daecore.server import cache as server_cache
@@ -370,23 +371,44 @@ def refresh_archive(ctx: Context | None = None) -> str:
             'because it runs as the user, not the agent.'
         )
     t0 = time.perf_counter()
-    with _s._rebuild_lock, _s._singleton_lock:
+    with _s._singleton_lock:
         _state._config = load_config()
         _state._model = None
-        result = build_index(_state._config)
-        if _state._searcher is not None:
-            _state._searcher.reload()
-        else:
+        _state._stale_check_done = False
+
+    swapped = _s._background_rebuild_and_swap()
+    config = _state._config
+    if config is None:  # pragma: no cover - defensive
+        config = load_config()
+        _state._config = config
+
+    count = 0
+    if swapped:
+        with _s._singleton_lock:
             _state._searcher = SemanticSearcher(
-                str(_state._config.index_path),
-                embedder_model=_state._config.embedder_model,
-                reranker_model=_state._config.reranker_model,
+                str(config.index_path),
+                embedder_model=config.embedder_model,
+                reranker_model=config.reranker_model,
             )
+            _state._stale_check_done = True
+    if Path(config.index_path).exists():
+        conn = storage.open_db(str(config.index_path))
+        try:
+            count = storage.get_chunk_count(conn)
+        finally:
+            conn.close()
+
+    with _s._singleton_lock:
         _s._cache_clear()
-        server_cache.mark_index_refreshed(_state._config.index_path)
-        _s._CACHE_INDEX_MTIME = server_cache.index_mtime()
-        count = result.get('chunk_count', 0)
-        body = f"Refreshed {count} chunks. Index at {_state._config.index_path}"
+        if swapped:
+            server_cache.mark_index_refreshed(config.index_path)
+            _s._CACHE_INDEX_MTIME = server_cache.index_mtime()
+            body = f"Refreshed {count} chunks. Index at {config.index_path}"
+        else:
+            body = (
+                f"Refresh did not swap a rebuilt index; existing index remains "
+                f"at {config.index_path} ({count} chunks)."
+            )
     elapsed_ms = (time.perf_counter() - t0) * 1000
     return _s._wrap_with_banner(
         'refresh_archive',

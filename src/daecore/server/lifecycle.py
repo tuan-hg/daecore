@@ -11,6 +11,7 @@ Locking order (always acquire in this sequence to avoid deadlock):
 from __future__ import annotations
 
 import os
+import shutil
 import sqlite3
 import sys
 import threading
@@ -23,7 +24,6 @@ from daecore.memory.store import migrate_per_repo_memory_if_needed
 from daecore.observability import profile_io as _profile_io
 from daecore.retrieval.indexer import (
     _index_is_stale,
-    build_index,
     make_embedder,
     query_path_providers,
 )
@@ -133,6 +133,76 @@ def _is_readonly_refresh_error(exc: BaseException) -> bool:
     return False
 
 
+def _sqlite_chunk_count(path: Path) -> int | None:
+    """Best-effort chunk count for index salvage checks.
+
+    Returns None when the file is not a readable Daecore SQLite index. The
+    caller must treat None as "unknown, do not mutate" rather than as zero.
+    """
+    if not path.exists():
+        return None
+    conn = None
+    try:
+        conn = sqlite3.connect(str(path))
+        row = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()
+        if row is None:
+            return None
+        return int(row[0])
+    except (OSError, sqlite3.Error, TypeError, ValueError):
+        return None
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _remove_sqlite_sidecars(path: Path) -> None:
+    """Remove WAL/SHM sidecars before replacing a SQLite database file."""
+    for suffix in ("-wal", "-shm"):
+        try:
+            Path(str(path) + suffix).unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            print(
+                f"daecore: WARNING — could not remove SQLite sidecar "
+                f"{path}{suffix}: {exc}",
+                file=sys.stderr,
+            )
+
+
+def _restore_populated_backup_if_active_empty(config: Config) -> bool:
+    """Restore ``index.db.bak`` when the active DB is empty but backup is usable.
+
+    This is the recovery path for a process kill during a legacy in-place
+    rebuild: the active database can be left as a valid 0-chunk file while the
+    previous populated snapshot remains in ``index.db.bak``. Restoring the
+    backup is safe because a 0-chunk active DB cannot serve useful recall, and
+    the backup must prove it has rows before we copy it back.
+    """
+    active_path = Path(config.index_path)
+    backup_path = active_path.with_suffix(active_path.suffix + ".bak")
+    active_count = _sqlite_chunk_count(active_path)
+    if active_count != 0:
+        return False
+    backup_count = _sqlite_chunk_count(backup_path)
+    if backup_count is None or backup_count <= 0:
+        return False
+
+    with _state._singleton_lock:
+        if _state._searcher is not None:
+            _state._searcher.close()
+            _state._searcher = None
+
+    _remove_sqlite_sidecars(active_path)
+    shutil.copy2(backup_path, active_path)
+    print(
+        f"daecore: restored populated index backup "
+        f"({backup_count} chunks) over empty active index.",
+        file=sys.stderr,
+    )
+    return True
+
+
 def _get_config() -> Config:
     with _state._singleton_lock:
         if _state._config is None:
@@ -180,20 +250,33 @@ def _get_searcher() -> SemanticSearcher:
     skip the check — use ``refresh_archive`` to force a refresh mid-session.
 
     Lock ordering: ``_rebuild_lock`` then ``_singleton_lock``. The rebuild
-    lock guards every ``build_index`` call so warmup's first-build cannot
-    race a tool-triggered build on the same DB file. Re-check after
-    acquiring (double-checked locking) so the wait-then-skip path is
-    cheap when another thread already finished the build.
+    lock guards index replacement/restore so warmup first-build cannot race
+    a tool-triggered restore or background swap. Re-check after acquiring
+    (double-checked locking) so the wait-then-skip path is cheap when
+    another thread already finished the build.
     """
     config = _get_config()
     db_path = str(config.index_path)
 
-    # Build path: serialise concurrent writers via ``_rebuild_lock`` so two
-    # threads cannot both call ``build_index`` against the same DB file
-    # (warmup first-build vs tool-call first-build, or stale rebuild
-    # plus a parallel refresh). Acquire the rebuild lock OUTSIDE the
-    # singleton lock to match the ordering used by
-    # ``_background_rebuild_and_swap`` and ``refresh_archive``.
+    with _state._singleton_lock:
+        if _state._searcher is not None:
+            return _state._searcher
+
+    if Path(db_path).exists():
+        with _state._rebuild_lock:
+            if _restore_populated_backup_if_active_empty(config):
+                # The restored backup may still be stale, but it is a usable
+                # snapshot. Let the normal stale branch schedule an atomic
+                # rebuild while this call serves the restored index.
+                with _state._singleton_lock:
+                    _state._stale_check_done = False
+
+    # Build path: serialise concurrent index replacement via ``_rebuild_lock``.
+    # Existing-index reads never run an in-place rebuild. A stale snapshot is
+    # served immediately; rebuilds happen through live reindex, explicit
+    # refresh_archive, CLI refresh, or the explicit AUTO_REFRESH opt-in.
+    # Acquire the rebuild lock OUTSIDE the singleton lock to match the ordering
+    # used by ``_background_rebuild_and_swap`` and ``refresh_archive``.
     needs_build = (
         not Path(db_path).exists()
         or (not _state._stale_check_done and _index_is_stale(config))
@@ -213,21 +296,29 @@ def _get_searcher() -> SemanticSearcher:
             # Re-check inside the lock — the warmup thread may have
             # finished the build while waiting.
             elif not _state._stale_check_done and _index_is_stale(config):
-                print(
-                    "daecore: index stale, refreshing (cache makes this fast)...",
-                    file=sys.stderr,
-                )
-                try:
-                    build_index(config)
-                except Exception as exc:
-                    if Path(db_path).exists() and _is_readonly_refresh_error(exc):
-                        print(
-                            "daecore: WARNING — index is stale but storage is "
-                            "read-only; serving the existing index as-is.",
-                            file=sys.stderr,
-                        )
-                    else:
-                        raise
+                if envconf.get('DAECORE_AUTO_REFRESH_ON_STALE'):
+                    print(
+                        "daecore: index stale; scheduling background rebuild "
+                        "because DAECORE_AUTO_REFRESH_ON_STALE=1 "
+                        "(serving existing snapshot until swap)...",
+                        file=sys.stderr,
+                    )
+                    _start_background_rebuild("stale_index_opt_in")
+                elif envconf.get('DAECORE_WARMUP_SKIP_REBUILD'):
+                    print(
+                        "daecore: WARNING — index is stale; serving as-is per "
+                        "DAECORE_WARMUP_SKIP_REBUILD=1. Call `refresh_archive` "
+                        "(MCP) or `daecore refresh` (CLI) when ready.",
+                        file=sys.stderr,
+                    )
+                else:
+                    print(
+                        "daecore: WARNING — index is stale; serving the "
+                        "existing snapshot. Live reindex handles edits while "
+                        "the daemon is running; otherwise run `refresh_archive` "
+                        "(MCP) or `daecore refresh` (CLI).",
+                        file=sys.stderr,
+                    )
             with _state._singleton_lock:
                 _state._stale_check_done = True
 
@@ -256,28 +347,16 @@ def _get_searcher() -> SemanticSearcher:
             index_drift_error = e
             _state._searcher = None
 
-    # Schema-drift recovery path. Lock ordering preserved:
-    # ``_rebuild_lock`` first, then ``_singleton_lock`` for the re-open.
-    print(f"daecore: {index_drift_error} — rebuilding now.", file=sys.stderr)
-    with _state._rebuild_lock:
-        try:
-            build_index(config)
-        except Exception as exc:
-            if (
-                index_drift_error is not None
-                and Path(db_path).exists()
-                and _is_readonly_refresh_error(exc)
-            ):
-                raise index_drift_error from exc
-            raise
-    with _state._singleton_lock:
-        if _state._searcher is None:
-            _state._searcher = SemanticSearcher(
-                db_path,
-                embedder_model=config.embedder_model,
-                reranker_model=config.reranker_model,
-            )
-        return _state._searcher
+    # Schema/embedder drift means the existing DB cannot be safely searched
+    # under this runtime. Do not repair it from a read tool; preserve the
+    # original exception so callers get a bounded, truthful failure and the
+    # operator can run explicit refresh.
+    print(
+        f"daecore: {index_drift_error} — run `refresh_archive` or "
+        "`daecore refresh` to rebuild.",
+        file=sys.stderr,
+    )
+    raise index_drift_error
 
 
 def _is_index_drift_error(exc: Exception) -> bool:
@@ -472,16 +551,17 @@ def _warmup() -> None:
     """Pre-load DB + embedder + reranker so first tool call is hot.
 
     Strategy:
-      - First-build path (no existing index): synchronous build first —
-        there is no prior snapshot to serve queries from.
+      - First-build path (no existing index): create an empty placeholder
+        and build the real index in the background.
       - Existing-index path: open the searcher against the existing (possibly
         stale) index immediately, warm embedder + reranker ONNX in parallel
         (independent loads). If stale, start a background rebuild that
         writes to a temp file and atomic-swaps when complete; tool calls during
         the rebuild are served from the existing snapshot, not blocked.
 
-      ``DAECORE_WARMUP_SKIP_REBUILD=1`` opt-out: stale index serves as-is
-      until explicit refresh.
+      Stale index default: serve as-is until live reindex or explicit refresh.
+      ``DAECORE_AUTO_REFRESH_ON_STALE=1`` opts into background stale rebuild.
+      ``DAECORE_WARMUP_SKIP_REBUILD=1`` keeps the old debug opt-out explicit.
 
     ``_get_searcher`` always auto-rebuilds on ``SchemaMismatchError``
     regardless of this setting — that is a correctness gate, not a
@@ -595,32 +675,57 @@ def _warmup() -> None:
         # Reranker is best-effort; the early-exit path skips it anyway.
         print(f"daecore: reranker warmup failed ({rerank_err[0]})", file=sys.stderr)
 
-    # Background stale-rebuild + atomic swap. Existing snapshot serves
-    # tool calls until the swap window (~100ms). First-build skipped
-    # because no existing snapshot to swap against.
+    # Existing stale snapshots serve as-is by default. Operators who explicitly
+    # opt into AUTO_REFRESH get a temp-file rebuild + atomic swap; ordinary
+    # recall/read access does not start rebuild work.
     if is_stale and not is_first_build:
-        if skip:
+        if envconf.get('DAECORE_AUTO_REFRESH_ON_STALE') and not skip:
             print(
-                "daecore: WARNING — index is stale; serving as-is per "
-                "DAECORE_WARMUP_SKIP_REBUILD=1. Call `refresh_archive` "
-                "(MCP) or `daecore refresh` (CLI) when ready.",
-                file=sys.stderr,
-            )
-        else:
-            print(
-                "daecore: index stale; rebuilding in background "
-                "(serving existing snapshot until swap)...",
+                "daecore: index stale; rebuilding in background because "
+                "DAECORE_AUTO_REFRESH_ON_STALE=1 (serving existing snapshot "
+                "until swap)...",
                 file=sys.stderr,
             )
             t = time.perf_counter()
-            threading.Thread(
-                target=_background_rebuild_and_swap,
-                name='daecore-rebuild',
-                daemon=True,
-            ).start()
+            _start_background_rebuild("warmup_stale_index_opt_in")
             _profile('background_rebuild_dispatch', (time.perf_counter() - t) * 1000)
+        else:
+            print(
+                "daecore: WARNING — index is stale; serving as-is per "
+                f"{'DAECORE_WARMUP_SKIP_REBUILD=1' if skip else 'default no-auto-refresh'}. "
+                "Call `refresh_archive` "
+                "(MCP) or `daecore refresh` (CLI) when ready.",
+                file=sys.stderr,
+            )
 
     _profile('total', (time.perf_counter() - t_total) * 1000)
+
+
+def _start_background_rebuild(reason: str) -> bool:
+    """Start one existing-index rebuild thread, if one is not already running."""
+    with _state._singleton_lock:
+        if _state._background_rebuild_in_progress:
+            return False
+        _state._background_rebuild_in_progress = True
+    threading.Thread(
+        target=_background_rebuild_worker,
+        name='daecore-rebuild',
+        daemon=True,
+    ).start()
+    _profile_state(background_rebuild_started=reason)
+    return True
+
+
+def _background_rebuild_worker() -> None:
+    """Run an atomic rebuild and clear the duplicate-dispatch guard."""
+    swapped = False
+    try:
+        swapped = bool(_background_rebuild_and_swap())
+    finally:
+        with _state._singleton_lock:
+            _state._background_rebuild_in_progress = False
+            if not swapped:
+                _state._stale_check_done = False
 
 
 def index_build_in_progress() -> bool:

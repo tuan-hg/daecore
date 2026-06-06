@@ -3,6 +3,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from tests._server_test_helpers import (  # noqa: E402
     _BASIC_TOML,
@@ -51,6 +52,24 @@ class RefreshArchiveGuardTests(unittest.TestCase):
             self.assertNotIn('DAECORE_MCP_ALLOW_REFRESH', str(e))
             return
         self.assertNotIn('disabled over MCP', result)
+
+    def test_opt_in_refresh_uses_atomic_rebuild_not_in_place_build(self):
+        """MCP refresh may be killed by the tool timeout; active DB must stay safe."""
+        from daecore.retrieval import indexer
+
+        os.environ['DAECORE_MCP_ALLOW_REFRESH'] = '1'
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with (
+            patch.object(server, '_background_rebuild_and_swap', return_value=False) as atomic,
+            patch.object(
+                indexer,
+                'build_index',
+                side_effect=AssertionError('in-place rebuild'),
+            ),
+        ):
+            result = server.refresh_archive()
+        atomic.assert_called_once()
+        self.assertIn('did not swap', result)
 
 
 class BackgroundRebuildEmptySwapGuardTests(unittest.TestCase):

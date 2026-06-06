@@ -6,6 +6,29 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **MCP recall no longer destructively rebuilds the active index (2026-06-04).**
+  Stale or drifted read-path access now serves the last usable snapshot and
+  does not start rebuild work unless the operator explicitly enables
+  `DAECORE_AUTO_REFRESH_ON_STALE=1`; explicit MCP `refresh_archive` uses a
+  temp-file rebuild plus atomic swap instead of running `build_index(config)`
+  against `index.db`. If a legacy timeout left `index.db` as a valid 0-chunk
+  database while `index.db.bak` is populated, startup/searcher access restores
+  the backup before opening recall.
+- **Claude hook daemon autostart is opt-in (2026-06-04).** The
+  `SessionStart` and `UserPromptSubmit` hooks no longer create a second daemon
+  spawn owner by default. The MCP launcher remains responsible for daemon
+  autostart; operators who intentionally want the legacy Claude SessionStart
+  spawn path can set `DAECORE_DAEMON_AUTOSTART=1`. This prevents Windows hosts
+  from looping through visible console/`pythonw.exe` daemon starts when health
+  checks or prompt-time salience calls are slow.
+- **Timed-out MCP workers are hard-contained (2026-06-04).** Native MCP tool
+  deadlines still return a structured timeout error to the caller, but a worker
+  that keeps running after timeout now gets a short hard-exit grace
+  (`DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC`, default 5s). If it does not finish, the
+  daemon exits with code 124 and the launcher respawns a clean process. This
+  prevents timed-out retrieval/embedding calls from leaving a Python worker
+  burning CPU/RAM until an operator kills it.
+
 ### Salience — efferent proactive-output engine (2026-05-30)
 
 Daecore can now *fire* relevant durable memory at host events instead of only

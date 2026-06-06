@@ -127,10 +127,9 @@ class TestWarmupSkipRebuildEnvconfBool(unittest.TestCase):
         "daecore.server.lifecycle._profile_state",        # index 3
         "daecore.server.lifecycle._get_searcher",         # index 4
         "daecore.server.lifecycle._resolve_rerank_eager", # index 5
-        "daecore.server.lifecycle.build_index",           # index 6
-        "daecore.server.lifecycle._index_is_stale",       # index 7
-        "daecore.server.lifecycle._embed",                # index 8
-        "daecore.server.lifecycle._background_rebuild_and_swap",  # index 9
+        "daecore.server.lifecycle._index_is_stale",       # index 6
+        "daecore.server.lifecycle._embed",                # index 7
+        "daecore.server.lifecycle._start_background_rebuild",  # index 8
     ]
 
     def _patch_all_heavy(self, tmp_path: Path):
@@ -154,7 +153,7 @@ class TestWarmupSkipRebuildEnvconfBool(unittest.TestCase):
         mocks[0].return_value = cfg_mock    # _get_config
         mocks[4].return_value = MagicMock() # _get_searcher → fake SemanticSearcher
         mocks[5].return_value = (None, False)  # _resolve_rerank_eager → (mode, eager)
-        mocks[7].return_value = False       # _index_is_stale → not stale
+        mocks[6].return_value = False       # _index_is_stale → not stale
 
     def test_warmup_skip_flag_default_does_not_crash(self):
         """With DAECORE_WARMUP_SKIP_REBUILD unset, _warmup must not raise AttributeError.
@@ -187,7 +186,7 @@ class TestWarmupSkipRebuildEnvconfBool(unittest.TestCase):
     def test_warmup_skip_rebuild_true_skips_rebuild(self):
         """When DAECORE_WARMUP_SKIP_REBUILD=1, the background rebuild must not start.
 
-        Specifically: _background_rebuild_and_swap must not be called when
+        Specifically: _start_background_rebuild must not be called when
         skip=True even if the index is stale (is_stale=True, is_first_build=False).
         """
         import tempfile
@@ -202,9 +201,9 @@ class TestWarmupSkipRebuildEnvconfBool(unittest.TestCase):
                 cfg_mock = _make_config(tmp)
                 cfg_mock.index_path = str(index_file)
                 self._configure_mocks(mocks, cfg_mock)
-                mocks[7].return_value = True  # _index_is_stale → stale
+                mocks[6].return_value = True  # _index_is_stale → stale
 
-                rebuild_mock = mocks[9]  # _background_rebuild_and_swap
+                rebuild_mock = mocks[8]  # _start_background_rebuild
 
                 with patch.dict(os.environ,
                                 {"DAECORE_WARMUP_SKIP_REBUILD": "1"},
@@ -212,6 +211,34 @@ class TestWarmupSkipRebuildEnvconfBool(unittest.TestCase):
                     lifecycle._warmup()
 
                 # With skip=True, background rebuild must NOT be dispatched
+                rebuild_mock.assert_not_called()
+            finally:
+                self._stop_all(patchers)
+
+    def test_warmup_stale_default_serves_existing_without_rebuild(self):
+        """Stale warmup does not rebuild unless AUTO_REFRESH is explicitly set."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            index_file = tmp / "daecore.index"
+            index_file.write_text("fake")
+
+            patchers, mocks = self._patch_all_heavy(tmp)
+            try:
+                cfg_mock = _make_config(tmp)
+                cfg_mock.index_path = str(index_file)
+                self._configure_mocks(mocks, cfg_mock)
+                mocks[6].return_value = True  # _index_is_stale -> stale
+
+                rebuild_mock = mocks[8]  # _start_background_rebuild
+
+                env = {
+                    k: v for k, v in os.environ.items()
+                    if k not in {"DAECORE_AUTO_REFRESH_ON_STALE", "DAECORE_WARMUP_SKIP_REBUILD"}
+                }
+                with patch.dict(os.environ, env, clear=True):
+                    lifecycle._warmup()
+
                 rebuild_mock.assert_not_called()
             finally:
                 self._stop_all(patchers)

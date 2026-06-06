@@ -17,6 +17,7 @@ def reset_lifecycle_state():
         lifecycle._state._model = None
         lifecycle._state._write_queue = None
         lifecycle._state._stale_check_done = False
+        lifecycle._state._background_rebuild_in_progress = False
     yield
     with lifecycle._state._singleton_lock:
         lifecycle._state._config = None
@@ -24,6 +25,7 @@ def reset_lifecycle_state():
         lifecycle._state._model = None
         lifecycle._state._write_queue = None
         lifecycle._state._stale_check_done = False
+        lifecycle._state._background_rebuild_in_progress = False
 
 
 def _config(index_path: Path) -> MagicMock:
@@ -34,75 +36,82 @@ def _config(index_path: Path) -> MagicMock:
     return cfg
 
 
-def test_get_searcher_serves_existing_index_when_stale_refresh_is_readonly(
-    monkeypatch,
-    tmp_path,
-):
+def _sqlite_index(path: Path, *, rows: int) -> None:
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("CREATE TABLE chunks (id TEXT PRIMARY KEY)")
+        conn.executemany(
+            "INSERT INTO chunks (id) VALUES (?)",
+            [(f"chunk-{i}",) for i in range(rows)],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_get_searcher_serves_stale_index_without_rebuild_by_default(monkeypatch, tmp_path):
     index_path = tmp_path / "index.db"
-    index_path.write_bytes(b"existing")
+    _sqlite_index(index_path, rows=1)
+    cfg = _config(index_path)
+    searcher = object()
+    scheduled = []
+
+    monkeypatch.setattr(lifecycle, "_get_config", lambda: cfg)
+    monkeypatch.setattr(lifecycle, "_index_is_stale", lambda config: True)
+    monkeypatch.setattr(lifecycle, "_start_background_rebuild", scheduled.append)
+    monkeypatch.setattr(lifecycle, "SemanticSearcher", lambda *args, **kwargs: searcher)
+    monkeypatch.delenv("DAECORE_AUTO_REFRESH_ON_STALE", raising=False)
+
+    assert lifecycle._get_searcher() is searcher
+    assert scheduled == []
+    assert lifecycle._state._stale_check_done is True
+
+
+def test_get_searcher_restores_populated_backup_when_active_index_is_empty(monkeypatch, tmp_path):
+    index_path = tmp_path / "index.db"
+    backup_path = index_path.with_suffix(index_path.suffix + ".bak")
+    _sqlite_index(index_path, rows=0)
+    _sqlite_index(backup_path, rows=2)
     cfg = _config(index_path)
     searcher = object()
 
     monkeypatch.setattr(lifecycle, "_get_config", lambda: cfg)
-    monkeypatch.setattr(lifecycle, "_index_is_stale", lambda config: True)
-    monkeypatch.setattr(
-        lifecycle,
-        "build_index",
-        lambda config: (_ for _ in ()).throw(
-            sqlite3.OperationalError("attempt to write a readonly database")
-        ),
-    )
+    monkeypatch.setattr(lifecycle, "_index_is_stale", lambda config: False)
     monkeypatch.setattr(lifecycle, "SemanticSearcher", lambda *args, **kwargs: searcher)
 
     assert lifecycle._get_searcher() is searcher
-    assert lifecycle._state._stale_check_done is True
+
+    conn = sqlite3.connect(index_path)
+    try:
+        restored_count = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+    finally:
+        conn.close()
+    assert restored_count == 2
 
 
-def test_get_searcher_propagates_non_readonly_stale_refresh_errors(
-    monkeypatch,
-    tmp_path,
-):
-    index_path = tmp_path / "index.db"
-    index_path.write_bytes(b"existing")
-    cfg = _config(index_path)
-
-    monkeypatch.setattr(lifecycle, "_get_config", lambda: cfg)
-    monkeypatch.setattr(lifecycle, "_index_is_stale", lambda config: True)
-    monkeypatch.setattr(
-        lifecycle,
-        "build_index",
-        lambda config: (_ for _ in ()).throw(RuntimeError("broken indexer")),
-    )
-
-    with pytest.raises(RuntimeError, match="broken indexer"):
-        lifecycle._get_searcher()
-
-
-def test_get_searcher_rebuilds_after_embedder_mismatch(monkeypatch, tmp_path):
+def test_get_searcher_preserves_embedder_mismatch_without_rebuild(monkeypatch, tmp_path):
     from daecore import storage
 
     index_path = tmp_path / "index.db"
     index_path.write_bytes(b"existing")
     cfg = _config(index_path)
-    searcher = object()
-    calls = []
+    scheduled = []
 
     monkeypatch.setattr(lifecycle, "_get_config", lambda: cfg)
     monkeypatch.setattr(lifecycle, "_index_is_stale", lambda config: False)
-    monkeypatch.setattr(lifecycle, "build_index", lambda config: calls.append("rebuild"))
+    monkeypatch.setattr(lifecycle, "_start_background_rebuild", scheduled.append)
 
     def fake_searcher(*args, **kwargs):
-        if not calls:
-            raise storage.EmbedderMismatchError("wrong embedder")
-        return searcher
+        raise storage.EmbedderMismatchError("wrong embedder")
 
     monkeypatch.setattr(lifecycle, "SemanticSearcher", fake_searcher)
 
-    assert lifecycle._get_searcher() is searcher
-    assert calls == ["rebuild"]
+    with pytest.raises(storage.EmbedderMismatchError, match="wrong embedder"):
+        lifecycle._get_searcher()
+    assert scheduled == []
 
 
-def test_get_searcher_rebuilds_after_reloaded_embedder_mismatch_class(
+def test_get_searcher_preserves_reloaded_embedder_mismatch_without_rebuild(
     monkeypatch,
     tmp_path,
 ):
@@ -115,27 +124,51 @@ def test_get_searcher_rebuilds_after_reloaded_embedder_mismatch_class(
     index_path = tmp_path / "index.db"
     index_path.write_bytes(b"existing")
     cfg = _config(index_path)
-    searcher = object()
-    calls = []
+    scheduled = []
     ReloadedEmbedderMismatchError = type("EmbedderMismatchError", (Exception,), {})
     ReloadedEmbedderMismatchError.__module__ = "daecore.storage"
 
     monkeypatch.setattr(lifecycle, "_get_config", lambda: cfg)
     monkeypatch.setattr(lifecycle, "_index_is_stale", lambda config: False)
-    monkeypatch.setattr(lifecycle, "build_index", lambda config: calls.append("rebuild"))
+    monkeypatch.setattr(lifecycle, "_start_background_rebuild", scheduled.append)
 
     def fake_searcher(*args, **kwargs):
-        if not calls:
-            raise ReloadedEmbedderMismatchError("wrong embedder")
-        return searcher
+        raise ReloadedEmbedderMismatchError("wrong embedder")
 
     monkeypatch.setattr(lifecycle, "SemanticSearcher", fake_searcher)
 
+    with pytest.raises(ReloadedEmbedderMismatchError, match="wrong embedder"):
+        lifecycle._get_searcher()
+    assert scheduled == []
+
+
+def test_get_searcher_deduplicates_opt_in_stale_background_rebuild(monkeypatch, tmp_path):
+    index_path = tmp_path / "index.db"
+    _sqlite_index(index_path, rows=1)
+    cfg = _config(index_path)
+    searcher = object()
+    starts = []
+
+    monkeypatch.setattr(lifecycle, "_get_config", lambda: cfg)
+    monkeypatch.setattr(lifecycle, "_index_is_stale", lambda config: True)
+    monkeypatch.setattr(lifecycle, "SemanticSearcher", lambda *args, **kwargs: searcher)
+    monkeypatch.setenv("DAECORE_AUTO_REFRESH_ON_STALE", "1")
+
+    class _FakeThread:
+        def __init__(self, target=None, name=None, daemon=None):
+            starts.append((target, name, daemon))
+
+        def start(self):
+            starts.append("started")
+
+    monkeypatch.setattr(lifecycle.threading, "Thread", _FakeThread)
+
     assert lifecycle._get_searcher() is searcher
-    assert calls == ["rebuild"]
+    assert lifecycle._get_searcher() is searcher
+    assert starts == [(lifecycle._background_rebuild_worker, "daecore-rebuild", True), "started"]
 
 
-def test_get_searcher_preserves_embedder_mismatch_when_rebuild_is_readonly(
+def test_get_searcher_preserves_embedder_mismatch_even_if_rebuild_helper_exists(
     monkeypatch,
     tmp_path,
 ):
@@ -144,16 +177,11 @@ def test_get_searcher_preserves_embedder_mismatch_when_rebuild_is_readonly(
     index_path = tmp_path / "index.db"
     index_path.write_bytes(b"existing")
     cfg = _config(index_path)
+    scheduled = []
 
     monkeypatch.setattr(lifecycle, "_get_config", lambda: cfg)
     monkeypatch.setattr(lifecycle, "_index_is_stale", lambda config: False)
-    monkeypatch.setattr(
-        lifecycle,
-        "build_index",
-        lambda config: (_ for _ in ()).throw(
-            sqlite3.OperationalError("attempt to write a readonly database")
-        ),
-    )
+    monkeypatch.setattr(lifecycle, "_start_background_rebuild", scheduled.append)
     monkeypatch.setattr(
         lifecycle,
         "SemanticSearcher",
@@ -164,3 +192,4 @@ def test_get_searcher_preserves_embedder_mismatch_when_rebuild_is_readonly(
 
     with pytest.raises(storage.EmbedderMismatchError, match="wrong embedder"):
         lifecycle._get_searcher()
+    assert scheduled == []

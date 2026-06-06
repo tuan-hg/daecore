@@ -28,6 +28,12 @@ _stale_check_done: bool = False
 # finally. Guarded by _singleton_lock; surfaced by health().
 _first_build_in_progress: bool = False
 
+# True while an existing index is being rebuilt into a temp DB for atomic swap.
+# Unlike first-build, a prior snapshot exists and continues serving reads.
+# Guarded by _singleton_lock; prevents repeated stale recalls from spawning
+# redundant background rebuild threads.
+_background_rebuild_in_progress: bool = False
+
 # Salience firing engine singleton; built lazily by
 # _get_salience_engine() and shared by the /salience route + the reconciler.
 _salience_engine = None
@@ -44,7 +50,7 @@ _singleton_lock: threading.RLock = threading.RLock()
 _write_queue = None
 
 # Serialises every index-write path. Held by _background_rebuild_and_swap for
-# the full build + swap window and by refresh_archive for its in-place build.
+# the full build + swap window and by active-index backup restore.
 # A refresh_archive call landing mid-background-rebuild would otherwise race
 # the file replace and clobber its update.
 # Lock ordering: always acquire _rebuild_lock before _singleton_lock.

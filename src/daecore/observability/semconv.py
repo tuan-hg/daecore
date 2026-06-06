@@ -151,6 +151,14 @@ _MCP_EVENTS = {
         'timeout_sec': NUMBER,
         'duration_ms': NUMBER,
         'active_timed_workers': INT,
+    }, {
+        'hard_exit_after_sec': NUMBER,
+    }),
+    'mcp_tool_timeout_hard_exit': _schema({
+        'tool': STR,
+        'client_id': STR,
+        'hard_exit_after_sec': NUMBER,
+        'exit_code': INT,
     }),
     'mcp_tool_config_error': _schema({
         'tool': STR,

@@ -155,7 +155,7 @@ def test_build_render_params_prefers_pythonw_for_windows_mcp(monkeypatch, tmp_pa
     assert params.python_executable == str(pythonw)
 
 
-def test_session_daemon_template_renders_installed_cli(monkeypatch, tmp_path):
+def test_session_daemon_template_defaults_autostart_off(monkeypatch, tmp_path):
     scripts = tmp_path / 'Scripts'
     scripts.mkdir()
     python = scripts / 'python.exe'
@@ -176,6 +176,8 @@ def test_session_daemon_template_renders_installed_cli(monkeypatch, tmp_path):
 
     assert "const RENDERED_DAECORE = 'C:/bin/daecore.exe';" in rendered
     assert 'function cliCandidates' in rendered
+    assert 'function daemonAutostartEnabled' in rendered
+    assert 'if (!daemonAutostartEnabled()) return null;' in rendered
     assert 'function pythonwSibling' not in rendered
     assert "DAECORE_MCP_RATE_LIMIT_PER_MIN: process.env.DAECORE_MCP_RATE_LIMIT_PER_MIN || MCP_RATE_LIMIT_PER_MIN" in rendered
 

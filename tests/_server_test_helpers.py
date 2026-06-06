@@ -185,6 +185,7 @@ def _load_server_with_config(toml_text: str):
                 _st._model = None
                 _st._write_queue = None
                 _st._stale_check_done = False
+                _st._background_rebuild_in_progress = False
 
         # Reload config first so server's top-level imports see a fresh namespace.
         if 'daecore.config' in sys.modules:
@@ -227,6 +228,8 @@ def _load_server_with_config(toml_text: str):
             server._state._searcher = None
             server._state._model = None
             server._state._write_queue = None
+            server._state._stale_check_done = False
+            server._state._background_rebuild_in_progress = False
     except AttributeError:
         pass  # very early import failure; let the test surface the real error
 

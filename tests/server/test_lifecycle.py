@@ -342,14 +342,14 @@ def test_session_hook_daecore_banner_env_suppresses_output(
 
 
 @pytest.mark.skipif(_resolve_node() is None, reason='node not on PATH')
-def test_daemon_autostart_hook_gates_on_health_not_pid(
+def test_daemon_autostart_hook_is_opt_in_and_health_gated(
     fake_daecore_home, tmp_path,
 ):
-    """SessionStart spawn-suppression verifies the endpoint serves, not the pid.
+    """SessionStart does not spawn by default; opt-in still verifies /health.
 
     A live pid (reused from a stale pidfile, or a daemon on a since-changed port)
-    must not skip the spawn the configured endpoint needs. ``run()`` gates on a
-    GET /health probe; ``daemonAlive()`` stays pid-based for the prompt hooks.
+    is only a prompt-hook convenience. SessionStart daemon spawning is opt-in
+    so Claude hooks cannot compete with the MCP launcher's daemon ownership.
     """
     project = tmp_path / 'project'
     project.mkdir()
@@ -378,12 +378,17 @@ def test_daemon_autostart_hook_gates_on_health_not_pid(
         "async function main() {"
         "  await new Promise((r) => server.listen(0, '127.0.0.1', r));"
         "  process.env.DAECORE_DAEMON_PORT = String(server.address().port);"
-        # Endpoint serving -> skip the spawn.
+        # Endpoint serving -> skip the spawn even when explicitly opted in.
+        "  process.env.DAECORE_DAEMON_AUTOSTART = '1';"
         "  assert.equal(await hook.run(), null);"
         "  await new Promise((r) => server.close(r));"
-        # Endpoint down (pid still alive) -> must NOT skip; attempts a spawn that
-        # fails fast here (bogus CLI + empty PATH).
+        # Endpoint down (pid still alive) -> default remains no spawn.
         "  process.env.PATH = '';"
+        "  delete process.env.DAECORE_DAEMON_AUTOSTART;"
+        "  assert.equal(await hook.run(), null);"
+        # Explicit opt-in preserves the old health gate for operators who still
+        # want SessionStart to own spawning.
+        "  process.env.DAECORE_DAEMON_AUTOSTART = '1';"
         "  const res = await hook.run();"
         "  assert.notEqual(res, null);"
         "  assert.match(res.stderr, /auto-spawn skipped|spawned/);"
@@ -395,6 +400,26 @@ def test_daemon_autostart_hook_gates_on_health_not_pid(
         capture_output=True,
         text=True,
         timeout=15,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.skipif(_resolve_node() is None, reason='node not on PATH')
+def test_prompt_reflex_does_not_spawn_daemon_from_prompt_hook():
+    """Prompt hooks must not create a second daemon autostart owner."""
+    script = (
+        "const assert = require('node:assert/strict');"
+        "const fs = require('node:fs');"
+        f"const text = fs.readFileSync({json.dumps(str(PROMPT_REFLEX_HOOK))}, 'utf8');"
+        "assert.doesNotMatch(text, /spawnDaemon/);"
+        "assert.match(text, /MCP launcher owns/);"
+        "assert.match(text, /prompt hooks do not spawn background daemons/);"
+    )
+    proc = subprocess.run(
+        [_resolve_node(), '-e', script],
+        capture_output=True,
+        text=True,
+        timeout=10,
     )
     assert proc.returncode == 0, proc.stderr
 

@@ -37,7 +37,9 @@ _T = TypeVar('_T')
 MCP_TOOL_TIMEOUT_ERROR_CODE = -32030
 MCP_TOOL_BUSY_ERROR_CODE = -32031
 MCP_TOOL_CONFIG_ERROR_CODE = -32032
+MCP_TOOL_TIMEOUT_HARD_EXIT_CODE = 124
 _DEFAULT_TIMEOUT_SEC = 25.0
+_DEFAULT_TIMEOUT_HARD_EXIT_SEC = 5.0
 _MAX_ACTIVE_TIMED_WORKERS = 4
 
 _ACTIVE_LOCK = threading.Lock()
@@ -145,10 +147,28 @@ def run_mcp_tool(tool_name: str, ctx: Any | None, fn: Callable[[], _T]) -> _T:
         result = future.result(timeout=timeout_sec)
     except FutureTimeout as exc:
         elapsed_ms = (time.perf_counter() - started) * 1000
-        _emit_tool_timeout_event(tool_name, client_id, timeout_sec, elapsed_ms)
+        hard_exit_after_sec = _resolve_timeout_hard_exit_seconds()
+        _emit_tool_timeout_event(
+            tool_name,
+            client_id,
+            timeout_sec,
+            elapsed_ms,
+            hard_exit_after_sec=hard_exit_after_sec,
+        )
         future.cancel()
         executor.shutdown(wait=False, cancel_futures=True)
-        _release_slot_when_done(future, tool_name, client_id, started)
+        hard_exit_cancel = _schedule_timeout_hard_exit(
+            tool_name,
+            client_id,
+            hard_exit_after_sec,
+        )
+        _release_slot_when_done(
+            future,
+            tool_name,
+            client_id,
+            started,
+            hard_exit_cancel=hard_exit_cancel,
+        )
         raise _timeout_error(tool_name, client_id, timeout_sec, elapsed_ms) from exc
     except Exception as exc:
         executor.shutdown(wait=False, cancel_futures=True)
@@ -190,6 +210,22 @@ def _resolve_timeout_seconds() -> float:
     except Exception:  # noqa: BLE001
         pass
     return _DEFAULT_TIMEOUT_SEC
+
+
+def _resolve_timeout_hard_exit_seconds() -> float:
+    """Resolve post-timeout daemon hard-exit grace.
+
+    A Python thread cannot be force-cancelled safely. If a native MCP tool
+    exceeds its server deadline, the response returns promptly, but the worker
+    may keep burning CPU. The daemon therefore gives late finishers a short
+    grace period and then lets the OS terminate the process.
+    """
+    if 'DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC' in os.environ:
+        try:
+            return max(0.0, float(os.environ['DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC']))
+        except Exception:  # noqa: BLE001
+            return _DEFAULT_TIMEOUT_HARD_EXIT_SEC
+    return _DEFAULT_TIMEOUT_HARD_EXIT_SEC
 
 
 def _extract_ctx(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any | None:
@@ -243,6 +279,8 @@ def _release_slot_when_done(
     tool_name: str,
     client_id: str,
     started: float,
+    *,
+    hard_exit_cancel: threading.Event | None = None,
 ) -> None:
     def _wait() -> None:
         try:
@@ -250,6 +288,8 @@ def _release_slot_when_done(
         except BaseException:
             pass
         finally:
+            if hard_exit_cancel is not None:
+                hard_exit_cancel.set()
             elapsed_ms = (time.perf_counter() - started) * 1000
             _release_worker_slot()
             _emit_late_finish_event(tool_name, client_id, elapsed_ms)
@@ -260,6 +300,31 @@ def _release_slot_when_done(
         daemon=True,
     )
     thread.start()
+
+
+def _schedule_timeout_hard_exit(
+    tool_name: str,
+    client_id: str,
+    hard_exit_after_sec: float,
+) -> threading.Event:
+    cancel = threading.Event()
+
+    def _watchdog() -> None:
+        if cancel.wait(timeout=hard_exit_after_sec):
+            return
+        _emit_tool_timeout_hard_exit_event(tool_name, client_id, hard_exit_after_sec)
+        _hard_exit(MCP_TOOL_TIMEOUT_HARD_EXIT_CODE)
+
+    threading.Thread(
+        target=_watchdog,
+        name=f'daecore-timeout-hard-exit-{_safe_thread_name(tool_name)}',
+        daemon=True,
+    ).start()
+    return cancel
+
+
+def _hard_exit(code: int) -> None:
+    os._exit(code)  # noqa: SLF001 - intentional process containment boundary
 
 
 def _safe_thread_name(tool_name: str) -> str:
@@ -342,6 +407,8 @@ def _emit_tool_timeout_event(
     client_id: str,
     timeout_sec: float,
     elapsed_ms: float,
+    *,
+    hard_exit_after_sec: float,
 ) -> None:
     try:
         from daecore.observability.event_log import append_mcp_event
@@ -354,10 +421,32 @@ def _emit_tool_timeout_event(
             timeout_sec=timeout_sec,
             duration_ms=round(elapsed_ms, 1),
             active_timed_workers=_active_worker_count(),
+            hard_exit_after_sec=hard_exit_after_sec,
             action_hint=(
-                'native MCP tool deadline fired; retry once, then restart the '
-                'daemon or run `daecore doctor --fix` if repeated'
+                'native MCP tool deadline fired; daemon will hard-exit if the '
+                'worker does not finish within the hard-exit grace'
             ),
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _emit_tool_timeout_hard_exit_event(
+    tool_name: str,
+    client_id: str,
+    hard_exit_after_sec: float,
+) -> None:
+    try:
+        from daecore.observability.event_log import append_mcp_event
+
+        append_mcp_event(
+            'mcp_tool_timeout_hard_exit',
+            'error',
+            tool=tool_name,
+            client_id=client_id,
+            hard_exit_after_sec=hard_exit_after_sec,
+            exit_code=MCP_TOOL_TIMEOUT_HARD_EXIT_CODE,
+            action_hint='MCP tool worker exceeded hard-exit grace; launcher should respawn daemon',
         )
     except Exception:  # noqa: BLE001
         pass
@@ -426,6 +515,7 @@ def _reset_tool_runtime_for_tests() -> None:
 __all__ = [
     'MCP_TOOL_BUSY_ERROR_CODE',
     'MCP_TOOL_CONFIG_ERROR_CODE',
+    'MCP_TOOL_TIMEOUT_HARD_EXIT_CODE',
     'MCP_TOOL_TIMEOUT_ERROR_CODE',
     'mcp_tool_guard',
     'run_mcp_tool',
