@@ -117,8 +117,13 @@ def append_recall(
     max_results: int | None = None,
     agent_runtime: str | None = None,
     agent_session: str | None = None,
+    expansion: dict[str, Any] | None = None,
 ) -> str | None:
     """Append one entry. Returns the entry id, or None if disabled / failed.
+
+    ``expansion`` carries the adaptive top-k decision for this recall
+    (triggers fired, original/expanded K) when an expansion ran — the
+    instrumentation the per-trigger kill rules are adjudicated against.
 
     ``results`` is a list of searcher result dicts (see
     ``searcher._to_result``). ``max_results`` is the K parameter the
@@ -150,6 +155,8 @@ def append_recall(
             agent_runtime=agent_runtime,
             agent_session=agent_session,
         )
+        if expansion:
+            entry['expansion'] = expansion
         issues = validate_event_record('queries', entry, file=path.name)
         if issues:
             print(

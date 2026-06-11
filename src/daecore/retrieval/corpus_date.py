@@ -39,6 +39,21 @@ _BODY_MARKER_RE = re.compile(
 # seconds is ample for a single-file last-commit lookup on any real repo.
 _GIT_TIMEOUT_SECONDS = 5.0
 
+# Full-history walk timeout for the batched date map. One bounded walk per
+# (repo, HEAD) replaces two subprocesses per undated document; on failure the
+# per-file lookup remains as the degrade path, so a huge-history timeout costs
+# nothing but the old behavior.
+_GIT_BATCH_TIMEOUT_SECONDS = 30.0
+
+# repo_root str -> (checked_monotonic, head_sha). HEAD is revalidated at most
+# once per TTL so one ingest batch pays a single probe, while a long-lived
+# daemon that re-indexes after new commits still picks up fresh dates.
+_HEAD_CACHE: dict[str, tuple[float, str | None]] = {}
+_HEAD_TTL_SECONDS = 60.0
+
+# (repo_root str, head sha) -> {posix relpath: ISO date} or None (walk failed).
+_REPO_DATES_CACHE: dict[tuple[str, str], dict[str, str] | None] = {}
+
 
 def _normalize_iso_date(raw: str | None) -> str | None:
     """First structurally-valid YYYY-MM-DD inside `raw`, else None.
@@ -76,33 +91,79 @@ def _date_from_body(content: str | None) -> str | None:
     return m.group(1) if m else None
 
 
-def _git_commit_date(source_path: str | None, repo_root: Path | str | None) -> str | None:
-    """Last git commit date for `source_path`, or None — never raises.
+def _git_head(root: Path) -> str | None:
+    """HEAD sha for `root`, TTL-cached, or None when git is unusable there.
 
-    Returns the date portion of `git log -1 --format=%cI`. Fail-soft on every
-    failure mode so the ingest path is insulated from the environment: a
-    non-git repo (`git rev-parse` fails / no `.git`), an untracked file (empty
-    output), a missing git binary (FileNotFoundError), a non-zero exit
-    (CalledProcessError), a hang (TimeoutExpired), or anything else all map to
-    None. This tier is best-effort temporal metadata, not a correctness gate.
+    The probe doubles as the repo-presence check: outside a work tree (or
+    without a git binary) it fails and the whole git tier degrades to None,
+    matching the historical per-file probe semantics.
     """
-    if not source_path or repo_root is None:
-        return None
-    root = Path(repo_root)
+    import time
+    rkey = str(root)
+    now = time.monotonic()
+    cached = _HEAD_CACHE.get(rkey)
+    if cached and now - cached[0] < _HEAD_TTL_SECONDS:
+        return cached[1]
+    head: str | None = None
     try:
-        # Cheap repo-presence probe first: outside a work tree, `git log`
-        # would emit a fatal to stderr and exit non-zero anyway, but checking
-        # explicitly keeps the common non-repo case quiet and fast.
         probe = subprocess.run(
-            ["git", "rev-parse", "--is-inside-work-tree"],
+            ["git", "rev-parse", "--is-inside-work-tree", "HEAD"],
             cwd=str(root),
             capture_output=True,
             text=True,
             timeout=_GIT_TIMEOUT_SECONDS,
             check=True,
         )
-        if probe.stdout.strip() != "true":
-            return None
+        lines = probe.stdout.split()
+        if lines and lines[0] == "true" and len(lines) > 1:
+            head = lines[1]
+    except Exception:
+        head = None
+    _HEAD_CACHE[rkey] = (now, head)
+    return head
+
+
+def _git_repo_dates(root: Path, head: str) -> dict[str, str] | None:
+    """One full-history `git log --name-only` walk -> {posix relpath: date}.
+
+    Newest-first, so the first commit listing a path is its last-touch date
+    (`setdefault`). `core.quotepath=false` keeps non-ASCII names raw so keys
+    match the POSIX repo-relative form stored in `chunks.source_path`.
+    Returns None (cached) when the walk fails; callers then degrade to the
+    per-file lookup.
+    """
+    key = (str(root), head)
+    if key in _REPO_DATES_CACHE:
+        return _REPO_DATES_CACHE[key]
+    try:
+        walk = subprocess.run(
+            ["git", "-c", "core.quotepath=false", "log",
+             "--format=%x01%cI", "--name-only"],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_GIT_BATCH_TIMEOUT_SECONDS,
+            check=True,
+        )
+    except Exception:
+        _REPO_DATES_CACHE[key] = None
+        return None
+    dates: dict[str, str] = {}
+    current: str | None = None
+    for line in walk.stdout.splitlines():
+        if line.startswith("\x01"):
+            current = _normalize_iso_date(line[1:])
+        elif line and current:
+            dates.setdefault(line, current)
+    _REPO_DATES_CACHE[key] = dates
+    return dates
+
+
+def _git_commit_date_single(source_path: str, root: Path) -> str | None:
+    """Per-file `git log -1` fallback — the pre-batch degrade path."""
+    try:
         result = subprocess.run(
             ["git", "log", "-1", "--format=%cI", "--", source_path],
             cwd=str(root),
@@ -111,17 +172,31 @@ def _git_commit_date(source_path: str | None, repo_root: Path | str | None) -> s
             timeout=_GIT_TIMEOUT_SECONDS,
             check=True,
         )
-    except (
-        subprocess.CalledProcessError,
-        subprocess.TimeoutExpired,
-        FileNotFoundError,
-        OSError,
-    ):
-        return None
     except Exception:
-        # Defense in depth: ingest must survive any unforeseen failure here.
         return None
     return _normalize_iso_date(result.stdout.strip())
+
+
+def _git_commit_date(source_path: str | None, repo_root: Path | str | None) -> str | None:
+    """Last git commit date for `source_path`, or None — never raises.
+
+    Served from a per-(repo, HEAD) date map built by ONE bounded history walk,
+    so a full rebuild over an undated corpus costs two subprocesses total
+    instead of two per document. Fail-soft on every failure mode: a non-git
+    repo, a missing git binary, a failed walk (degrades to the per-file
+    lookup), an untracked file (absent from the map) all map to None. This
+    tier is best-effort temporal metadata, not a correctness gate.
+    """
+    if not source_path or repo_root is None:
+        return None
+    root = Path(repo_root)
+    head = _git_head(root)
+    if head is None:
+        return None
+    dates = _git_repo_dates(root, head)
+    if dates is None:
+        return _git_commit_date_single(source_path, root)
+    return dates.get(str(source_path).replace("\\", "/"))
 
 
 def resolve_corpus_date(

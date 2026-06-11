@@ -199,6 +199,7 @@ def _make_recall_tool(source, all_sources):
             max_results=max_results,
             agent_runtime=agent_runtime,
             agent_session=agent_session,
+            expansion=getattr(results, 'expansion_metadata', None),
         )
         try:
             from daecore.observability.event_log import append_mcp_event
@@ -398,6 +399,7 @@ def _make_facet_recall_tool(
             max_results=max_results,
             agent_runtime=agent_runtime,
             agent_session=agent_session,
+            expansion=getattr(results, 'expansion_metadata', None),
         )
         try:
             from daecore.observability.event_log import append_mcp_event
@@ -550,6 +552,7 @@ def _make_timeline_recall_tool():
             max_results=max_results,
             agent_runtime=agent_runtime,
             agent_session=agent_session,
+            expansion=getattr(results, 'expansion_metadata', None),
         )
         try:
             from daecore.observability.event_log import append_mcp_event

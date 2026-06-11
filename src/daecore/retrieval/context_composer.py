@@ -162,16 +162,23 @@ def retrieve_memory_context(
     }
 
 
-def _corpus_item(result: dict[str, Any]) -> dict[str, Any]:
+def _corpus_item(result: dict[str, Any], rank: int = 0, total: int = 1) -> dict[str, Any]:
     raw_score = result.get('score')
-    score = float(raw_score) if raw_score is not None else 0.0
     authority = result.get('authority') or 'canonical'
     authority_score = _corpus_authority_score(result.get('authority'))
+    # The retrieval signal is the searcher's fused/rerank ORDER, carried as a
+    # rank-based score in (0,1]. Recomputing from the raw dense cosine both
+    # discarded that order and zeroed BM25-only hits (score=None -> 0.0,
+    # sorting every lexical-lane hit below every dense hit). The authority
+    # term stays: a canonical ADR outranks a local RFC at equal retrieval
+    # rank (RFC §5), and corpus composites must clear the generated-memory
+    # ceiling for cross-channel precedence.
+    rank_score = (total - rank) / total if total > 0 else 0.0
     return {
         'channel': 'canonical_corpus',
         'authority': authority,
         'authority_score': authority_score,
-        'composite_score': round(authority_score + max(0.0, min(score, 1.0)), 6),
+        'composite_score': round(authority_score + rank_score, 6),
         'chunk_id': result.get('chunk_id'),
         'content_type': result.get('content_type'),
         'action_vector': result.get('action_vector'),
@@ -216,8 +223,12 @@ def compose_context_bundle(
     max_memory: int = 6,
 ) -> dict[str, Any]:
     """Compose canonical corpus and generated memory without flattening authority."""
+    # corpus_results arrive in the searcher's fused/rerank order; that order
+    # is the retrieval signal (rank-based composite), re-sorted only by the
+    # authority tiering inside _corpus_item.
+    total = len(corpus_results)
     corpus_items = sorted(
-        (_corpus_item(result) for result in corpus_results),
+        (_corpus_item(result, rank, total) for rank, result in enumerate(corpus_results)),
         key=lambda item: (item['composite_score'], item.get('chunk_id') or ''),
         reverse=True,
     )[:max_corpus]

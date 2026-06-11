@@ -178,16 +178,21 @@ _REGISTRY: dict[str, EnvVar] = {
         OwnerCategory.SEARCH,
     ),
     'DAECORE_RERANK_CAP': EnvVar(
-        'DAECORE_RERANK_CAP', int, 50,
-        'Max docs to rerank per query', OwnerCategory.SEARCH,
+        'DAECORE_RERANK_CAP', int, 20,
+        'Max docs to rerank per query (0 = no cap); 20 is the evaluated '
+        'operating point (paired n=270: quality within CI, 88% latency cut)',
+        OwnerCategory.SEARCH,
     ),
     'DAECORE_RERANK_KEYWORD_CAP': EnvVar(
-        'DAECORE_RERANK_KEYWORD_CAP', int, 100,
-        'Max keyword-mode rerank docs', OwnerCategory.SEARCH,
+        'DAECORE_RERANK_KEYWORD_CAP', int, 10,
+        'Max keyword-shape rerank docs (0 = no cap); evaluated operating point',
+        OwnerCategory.SEARCH,
     ),
     'DAECORE_RERANK_KEYWORD_MODE': EnvVar(
-        'DAECORE_RERANK_KEYWORD_MODE', str, 'off',
-        'Keyword-mode rerank: off | on', OwnerCategory.SEARCH,
+        'DAECORE_RERANK_KEYWORD_MODE', str, 'cap',
+        'Keyword-shape rerank gate: skip | cap | off; cap preserves the '
+        'rerank lane keyword MRR lift while bounding fused-order disruption',
+        OwnerCategory.SEARCH,
     ),
     'DAECORE_RERANK_GPU_THRESHOLD': EnvVar(
         'DAECORE_RERANK_GPU_THRESHOLD', int, 5,
@@ -202,8 +207,10 @@ _REGISTRY: dict[str, EnvVar] = {
         'GPU/CPU decision cache TTL', OwnerCategory.SEARCH,
     ),
     'DAECORE_RERANK_FUNCWORD_THRESHOLD': EnvVar(
-        'DAECORE_RERANK_FUNCWORD_THRESHOLD', float, 0.4,
-        'Function-word ratio threshold for keyword-mode rerank gating',
+        'DAECORE_RERANK_FUNCWORD_THRESHOLD', float, 0.20,
+        'Function-word ratio at/above which a query classifies as question-'
+        'shape; 0.20 sits between keyword extracts (~6%) and full questions '
+        '(~30%) measured on golden_set_v3_expanded_keyword',
         OwnerCategory.SEARCH,
     ),
     'DAECORE_DISABLE_RERANKER': EnvVar(

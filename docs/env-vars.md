@@ -81,12 +81,12 @@ applies. Deprecated entries are kept until a future release and emit a
 | `DAECORE_LORA_RERANKER_DIR` | Path | _(unset)_ | Local LoRA reranker bundle directory (opt-in) |
 | `DAECORE_PARAPHRASE_ROUTE` | bool | `True` | Enable paraphrase router (default ON) |
 | `DAECORE_RERANKER` | str | _(unset)_ | Reranker model ID (env overrides daecore.toml when set) |
-| `DAECORE_RERANK_CAP` | int | `50` | Max docs to rerank per query |
+| `DAECORE_RERANK_CAP` | int | `20` | Max docs to rerank per query (0 = no cap); evaluated operating point |
 | `DAECORE_RERANK_DECISION_CACHE_SEC` | int | `60` | GPU/CPU decision cache TTL |
-| `DAECORE_RERANK_FUNCWORD_THRESHOLD` | float | `0.4` | Function-word ratio threshold for keyword-mode rerank gating |
+| `DAECORE_RERANK_FUNCWORD_THRESHOLD` | float | `0.20` | Function-word ratio at/above which a query classifies as question-shape |
 | `DAECORE_RERANK_GPU_THRESHOLD` | int | `5` | Min docs to trigger GPU rerank |
-| `DAECORE_RERANK_KEYWORD_CAP` | int | `100` | Max keyword-mode rerank docs |
-| `DAECORE_RERANK_KEYWORD_MODE` | str | `off` | Keyword-mode rerank: off \| on |
+| `DAECORE_RERANK_KEYWORD_CAP` | int | `10` | Max keyword-shape rerank docs (0 = no cap); evaluated operating point |
+| `DAECORE_RERANK_KEYWORD_MODE` | str | `cap` | Keyword-shape rerank gate: skip \| cap \| off |
 | `DAECORE_RERANK_MODE` | str | `''` | Rerank mode: "" (unset / inherit) \| off \| cross-encoder |
 | `DAECORE_RERANK_STICKY_CPU_SECONDS` | int | `300` | Sticky-CPU window after GPU failure |
 | `DAECORE_RESULT_CACHE` | bool | `True` | Enable in-memory recall result cache |

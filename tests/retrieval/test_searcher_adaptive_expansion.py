@@ -103,8 +103,12 @@ def test_expansion_fires_on_low_confidence(monkeypatch):
     assert len(calls) == 1
 
 
-def test_expansion_fires_on_low_diversity(monkeypatch):
-    """Top-3 sharing zone AND epistemic_class triggers `low_diversity`."""
+def test_low_diversity_trigger_removed(monkeypatch):
+    """`low_diversity` was structurally dead on corpus rows (zone /
+    epistemic_class never present) and is REMOVED — it must not fire even
+    when synthetic results carry the keys. Re-entry requires result rows
+    that actually carry those columns, as a new trigger with its own
+    retirement criteria — not a revert."""
     from daecore.retrieval.searcher import SearchResults
 
     monkeypatch.delenv("DAECORE_ADAPTIVE_TOPK", raising=False)
@@ -127,10 +131,8 @@ def test_expansion_fires_on_low_diversity(monkeypatch):
         expand_if_weak=False,
         hybrid_kwargs={},
     )
-    assert result.expansion_metadata is not None
-    assert "low_diversity" in result.expansion_metadata["triggers"]
-    assert result.expansion_metadata["expanded_max_results"] == 5
-    assert len(calls) == 1
+    assert result.expansion_metadata is None
+    assert len(calls) == 0
 
 
 def test_expansion_fires_on_insufficient_zone_coverage(monkeypatch):
@@ -166,8 +168,10 @@ def test_expansion_fires_on_insufficient_zone_coverage(monkeypatch):
     assert len(calls) == 1
 
 
-def test_expansion_fires_on_hypothesis_dominance(monkeypatch):
-    """>50% of results carrying `validation_status=hypothesis` expands."""
+def test_hypothesis_dominance_trigger_removed(monkeypatch):
+    """`hypothesis_dominance` was structurally dead on corpus rows
+    (validation_status never present) and is REMOVED — it must not fire
+    even when synthetic results carry the key."""
     from daecore.retrieval.searcher import SearchResults
 
     monkeypatch.delenv("DAECORE_ADAPTIVE_TOPK", raising=False)
@@ -190,9 +194,8 @@ def test_expansion_fires_on_hypothesis_dominance(monkeypatch):
         expand_if_weak=False,
         hybrid_kwargs={},
     )
-    assert result.expansion_metadata is not None
-    assert "hypothesis_dominance" in result.expansion_metadata["triggers"]
-    assert len(calls) == 1
+    assert result.expansion_metadata is None
+    assert len(calls) == 0
 
 
 def test_expansion_fires_on_explicit_expand_if_weak(monkeypatch):

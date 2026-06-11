@@ -77,22 +77,28 @@ class AdaptiveTopKPolicy:
         if not results:
             triggers.append("empty_results")
             return triggers
+        # Retirement rule: low_confidence is the highest-volume trigger —
+        # top-1 dense cosine < 0.55 is common for natural-question queries,
+        # so every fire pays a second full pipeline pass. Retire it if, over
+        # a 200+ recall window of queries.jsonl expansion records, fire-rate
+        # exceeds 30% while expansion yield (new hits surviving into the
+        # final top_k) stays under 5%.
         top_score = results[0].get("score")
         if isinstance(top_score, int | float) and top_score < self.low_confidence_threshold:
             triggers.append("low_confidence")
-        top3 = results[:3]
-        if len(top3) >= 3:
-            zones = {item.get("zone") for item in top3}
-            epistemic = {item.get("epistemic_class") for item in top3}
-            if None not in zones and None not in epistemic and len(zones) == 1 and len(epistemic) == 1:
-                triggers.append("low_diversity")
+        # `low_diversity` and `hypothesis_dominance` were removed: they read
+        # `zone`/`epistemic_class`/`validation_status`, which corpus result
+        # rows never carry, so they were structurally dead on the only path
+        # that evaluates this policy. They may re-enter once result rows
+        # actually carry those coordinate columns — as new triggers with
+        # their own retirement criteria, not by revert.
         query_zones = _mentioned_zones(query, known_zones=known_zones)
         result_zones = {str(item.get("zone")) for item in results if item.get("zone")}
-        if len(query_zones) >= 2 and len(result_zones.intersection(query_zones)) <= 1:
+        # Result-side zone evidence is REQUIRED: with zone-less results this
+        # trigger previously fired whenever the query merely named >= 2
+        # sources, re-running the whole search for nothing.
+        if result_zones and len(query_zones) >= 2 and len(result_zones.intersection(query_zones)) <= 1:
             triggers.append("insufficient_zone_coverage")
-        hypotheses = sum(1 for item in results if item.get("validation_status") == "hypothesis")
-        if hypotheses and hypotheses / len(results) > 0.5:
-            triggers.append("hypothesis_dominance")
         return triggers
 
 

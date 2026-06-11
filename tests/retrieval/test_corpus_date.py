@@ -16,6 +16,31 @@ import pytest
 from daecore.retrieval import corpus_date as cd
 
 
+@pytest.fixture(autouse=True)
+def _clear_git_caches():
+    """The batched git tier caches per (repo, HEAD) at module level; tests
+    monkeypatch subprocess with per-test behavior, so stale cache entries
+    from a prior test would shadow the current test's fake."""
+    cd._HEAD_CACHE.clear()
+    cd._REPO_DATES_CACHE.clear()
+    yield
+    cd._HEAD_CACHE.clear()
+    cd._REPO_DATES_CACHE.clear()
+
+
+def _fake_git(walk_stdout: str):
+    """Subprocess fake speaking the batched-tier contract: rev-parse probe
+    returns work-tree flag + HEAD sha; the --name-only walk returns
+    `walk_stdout`; any per-file `git log -1` fallback returns nothing."""
+    def fake_run(cmd, **kwargs):
+        if "rev-parse" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="true\nabc123\n", stderr="")
+        if "--name-only" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout=walk_stdout, stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="\n", stderr="")
+    return fake_run
+
+
 class TestFrontmatterTier:
     def test_frontmatter_date_used(self):
         assert cd.resolve_corpus_date(
@@ -83,14 +108,11 @@ class TestBodyMarkerTier:
 class TestGitTier:
     def test_git_date_via_monkeypatched_subprocess(self, monkeypatch):
         calls = []
+        inner = _fake_git("\x012026-04-15T13:22:01+00:00\ndocs/x.md\n")
 
         def fake_run(cmd, **kwargs):
             calls.append(cmd)
-            if "rev-parse" in cmd:
-                return subprocess.CompletedProcess(cmd, 0, stdout="true\n", stderr="")
-            return subprocess.CompletedProcess(
-                cmd, 0, stdout="2026-04-15T13:22:01+00:00\n", stderr="",
-            )
+            return inner(cmd, **kwargs)
 
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
         out = cd.resolve_corpus_date(
@@ -98,7 +120,7 @@ class TestGitTier:
         )
         # Only the date portion of the committer ISO timestamp is taken.
         assert out == "2026-04-15"
-        # The git tier actually ran (both probe + log).
+        # The git tier actually ran (both probe + batched walk).
         assert any("rev-parse" in c for c in calls)
         assert any("log" in c for c in calls)
 
@@ -111,11 +133,8 @@ class TestGitTier:
         assert cd._git_commit_date("docs/x.md", "/not/a/repo") is None
 
     def test_untracked_file_returns_none(self, monkeypatch):
-        # Inside a work tree, but `git log` for an untracked path emits nothing.
-        def fake_run(cmd, **kwargs):
-            if "rev-parse" in cmd:
-                return subprocess.CompletedProcess(cmd, 0, stdout="true\n", stderr="")
-            return subprocess.CompletedProcess(cmd, 0, stdout="\n", stderr="")
+        # Inside a work tree, but the path never appears in history.
+        fake_run = _fake_git("\x012026-04-15T13:22:01+00:00\nother.md\n")
 
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
         assert cd._git_commit_date("untracked.md", "/repo") is None
@@ -157,13 +176,7 @@ class TestPrecedenceOrder:
     def test_full_precedence_chain(self, monkeypatch):
         # git tier would return a date, but body marker outranks it; and
         # frontmatter outranks body. Assert each rung wins over the one below.
-        def fake_run(cmd, **kwargs):
-            if "rev-parse" in cmd:
-                return subprocess.CompletedProcess(cmd, 0, stdout="true\n", stderr="")
-            return subprocess.CompletedProcess(
-                cmd, 0, stdout="2000-01-01T00:00:00+00:00\n", stderr="",
-            )
-
+        fake_run = _fake_git("\x012000-01-01T00:00:00+00:00\ndocs/x.md\n")
         monkeypatch.setattr(cd.subprocess, "run", fake_run)
 
         body = "Updated: 2010-10-10"

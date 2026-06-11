@@ -478,5 +478,36 @@ class ContextComposerTests(unittest.TestCase):
             self.assertEqual(after.distinct_recall_queries, before.distinct_recall_queries)
 
 
+class CorpusFusedOrderTests(unittest.TestCase):
+    """Corpus items rank by the searcher's fused/rerank ORDER. A BM25-only
+    hit (score=None) at fused rank 0 must outrank a dense-scored hit at
+    rank 1 — previously score=None mapped to 0.0 and every lexical-lane
+    hit sorted below every dense hit regardless of fused rank."""
+
+    def test_bm25_only_hit_keeps_its_fused_rank(self):
+        corpus_results = [
+            {"chunk_id": "bm25-top", "text": "lexical hit", "source": "docs",
+             "source_path": "docs/a.md", "section_path": "## A", "score": None},
+            {"chunk_id": "dense-second", "text": "dense hit", "source": "docs",
+             "source_path": "docs/b.md", "section_path": "## B", "score": 0.95},
+        ]
+        bundle = compose_context_bundle("q", corpus_results, {"items": []})
+        ordered = [i["chunk_id"] for i in bundle["sections"][0]["items"]]
+        self.assertEqual(ordered, ["bm25-top", "dense-second"])
+
+    def test_corpus_composite_clears_memory_ceiling(self):
+        # Cross-channel precedence: every corpus composite must exceed the
+        # generated-memory ceiling even at the worst fused rank.
+        corpus_results = [
+            {"chunk_id": f"c{i}", "text": "t", "source": "docs",
+             "source_path": "docs/x.md", "section_path": "## X", "score": None}
+            for i in range(12)
+        ]
+        bundle = compose_context_bundle("q", corpus_results, {"items": []})
+        from daecore.retrieval.context_composer import GENERATED_MEMORY_COMPOSITE_CEILING
+        for item in bundle["sections"][0]["items"]:
+            self.assertGreater(item["composite_score"], GENERATED_MEMORY_COMPOSITE_CEILING)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -89,17 +89,19 @@ def _profile_recall(stage: str, dt_ms: float | None = None) -> None:
     print(line, file=sys.stderr)
 
 RRF_K_DEFAULT = 60  # Cormack 2009 — do not tune down without evidence.
+
+# Corpus lifecycle states excluded by default on facet recall (recall-leaning:
+# NULL/unstamped chunks stay in). Explicit lifecycle= filters override.
+_TERMINAL_LIFECYCLE_STATES = ('superseded', 'refuted', 'deprecated', 'archived')
 # Reranker model id sourced from storage.RERANKER_MODEL (env-overridable).
 # Imported lazily inside the searcher to keep module imports cheap.
 
 # Vocabulary preflight: for short queries (≤ this many tokens), if ANY
-# token is absent from the corpus FTS vocabulary, short-circuit to an
-# empty result. The reasoning: a short query whose terms don't appear
-# anywhere in the corpus is overwhelmingly unlikely to find a useful
-# match — running the full pipeline (embed + vec MATCH + BM25 + fuse +
-# rerank) would burn ~100-250ms to return nothing. Long queries are
-# allowed through because off-topic noise words are common and
-# shouldn't gate the whole search.
+# token is absent from the corpus FTS vocabulary, the BM25 lane is
+# skipped for that variant — an out-of-vocab term proves the lexical
+# lane cannot match, but says nothing about semantic neighbors, so the
+# dense lane always runs. Long queries are exempt because off-topic
+# noise words are common and shouldn't gate the lexical lane.
 _VOCAB_PREFLIGHT_MAX_TOKENS = 5
 
 # Reranker early-exit threshold. After fusion (BM25+dense), BEFORE the
@@ -159,14 +161,6 @@ _FUNCTION_WORDS = frozenset({
     "it", "its", "they", "them", "their", "we", "us", "our", "you",
     "your", "i", "my", "me", "he", "she", "his", "her",
 })
-# Threshold below which a query is classified as keyword-shape. The 0.20
-# default came from inspecting `golden_set_v3_expanded_keyword.jsonl`
-# (extracted strings averaged ~6% function words; full questions averaged
-# ~30%); 0.20 sits cleanly between the modes. Override via env if a
-# downstream corpus has different distribution.
-_FUNCWORD_RATIO_THRESHOLD = 0.20
-
-
 def _classify_query_shape(query_text: str) -> str:
     """Return 'question' or 'keyword' for the rerank gate.
 
@@ -329,14 +323,15 @@ class SemanticSearcher:
         return self._vocab_cache
 
     def _query_definitely_misses(self, query_text: str) -> bool:
-        """Vocabulary preflight: is this query a near-certain empty result?
+        """Vocabulary preflight: can the LEXICAL lane definitely not match?
 
         Returns True only when ALL of:
           - query has ≤ `_VOCAB_PREFLIGHT_MAX_TOKENS` tokens
           - corpus vocab is non-empty (fail-open if it is unknown)
           - at least one query token is absent from the corpus vocab
 
-        False is the safe default: it lets the full pipeline run.
+        True skips only the BM25 lane for this variant; the dense lane
+        always runs. False is the safe default: both lanes run.
         """
         vocab = self._vocab
         if not vocab:
@@ -578,20 +573,15 @@ class SemanticSearcher:
         # top_n=20) costs 7-10x more than capping at 20 with no quality
         # loss (paired n=270: mrr@10/ndcg@10 within CI, 88% latency cut
         # on DML). DAECORE_RERANK_CAP=0 disables the cap.
+        # The envconf registry is the single source of truth for cap
+        # values (evaluated operating points live there); 0 or negative
+        # means "no cap".
         if shape == 'keyword' and keyword_mode == 'cap':
-            cap_env = envconf.get('DAECORE_RERANK_KEYWORD_CAP')
-            cap_default = 10
+            cap = envconf.get('DAECORE_RERANK_KEYWORD_CAP')
         else:
-            cap_env = envconf.get('DAECORE_RERANK_CAP')
-            cap_default = 20
-        # envconf returns the registry default (an int) when the env is
-        # unset; a positive int means "use that cap", zero / negative
-        # means "no cap", and the original env-unset semantics map to
-        # the cap_default fallback below.
-        if isinstance(cap_env, int) and cap_env > 0:
-            cap = cap_env
-        else:
-            cap = cap_default
+            cap = envconf.get('DAECORE_RERANK_CAP')
+        if not isinstance(cap, int) or cap < 0:
+            cap = 0
         if cap and len(candidate_rowids) > cap:
             candidate_rowids = candidate_rowids[:cap]
         rows = self._fetch_rows(candidate_rowids)
@@ -979,9 +969,11 @@ class SemanticSearcher:
 
         variant_rankings: list[list[int]] = []
         dense_score_by_rowid: dict[int, float] = {}
-        # Capture the original query's lane scores for the paraphrase router
-        # (Win #2). Only set on the FIRST non-skipped variant — multi-hop
-        # decomposition variants are not the paraphrase regime.
+        # Capture the original query's lane scores for the paraphrase router.
+        # Only set on the FIRST variant — multi-hop decomposition variants
+        # are not the paraphrase regime. On a vocab-miss first variant the
+        # BM25 capture is an empty list; the router's truthiness guard
+        # treats that as "no BM25 signal" and stays off.
         primary_dense_pairs: list[tuple[int, float]] | None = None
         primary_bm25_pairs: list[tuple[int, float]] | None = None
         # Per-lane time accumulators across variants. Sum, not max,
@@ -990,18 +982,22 @@ class SemanticSearcher:
         bm25_dt = 0.0
         fusion_dt = 0.0
         for variant_text, variant_embedding in variants:
-            # Vocabulary preflight (§6.3). With decomposed queries, skip only
-            # the variant that definitely misses; a sibling subquery may still
-            # contain the answer-bearing terms.
-            if self._query_definitely_misses(variant_text):
-                continue
+            # Vocabulary preflight (§6.3). An out-of-vocab token proves only
+            # that the LEXICAL lane cannot match — BM25 is skipped, the dense
+            # lane still runs (semantic neighbors need no term overlap). With
+            # decomposed queries this applies per-variant; a sibling subquery
+            # may still carry the answer-bearing terms in vocab.
+            lexical_misses = self._query_definitely_misses(variant_text)
 
             t = time.perf_counter()
             dense_pairs = self._dense_retrieve(variant_embedding, top_n=retrieval_top_n)
             dense_dt += (time.perf_counter() - t) * 1000
-            t = time.perf_counter()
-            bm25_pairs = self._bm25_retrieve_scored(variant_text, top_n=retrieval_top_n)
-            bm25_dt += (time.perf_counter() - t) * 1000
+            if lexical_misses:
+                bm25_pairs = []
+            else:
+                t = time.perf_counter()
+                bm25_pairs = self._bm25_retrieve_scored(variant_text, top_n=retrieval_top_n)
+                bm25_dt += (time.perf_counter() - t) * 1000
             if primary_dense_pairs is None:
                 primary_dense_pairs = dense_pairs
                 primary_bm25_pairs = bm25_pairs
@@ -1300,6 +1296,13 @@ class SemanticSearcher:
         recall_decisions/rules route by content_type only; recall_errors/lessons
         route by record_kind only (incident/learning).
 
+        When `lifecycle` is not given, a recall-leaning default applies:
+        terminal-state chunks (superseded/refuted/deprecated/archived) are
+        excluded and unstamped (NULL) chunks are kept — stale guidance must
+        not compete with live guidance at rank parity. An explicit
+        `lifecycle=` value overrides the default entirely (including asking
+        for a terminal state on purpose).
+
         Results are cached per (content_types_tuple, record_kind, lifecycle,
         authority) key. Cache is invalidated alongside _rowids_cache in
         invalidate_caches() and close().
@@ -1329,6 +1332,12 @@ class SemanticSearcher:
         if lifecycle is not None:
             conditions.append('lifecycle_state = ?')
             params.append(lifecycle)
+        else:
+            placeholders = ','.join('?' for _ in _TERMINAL_LIFECYCLE_STATES)
+            conditions.append(
+                f'(lifecycle_state IS NULL OR lifecycle_state NOT IN ({placeholders}))'
+            )
+            params.extend(_TERMINAL_LIFECYCLE_STATES)
         if authority is not None:
             if authority == 'canonical':
                 # An unstamped (NULL) chunk is treated as canonical by the

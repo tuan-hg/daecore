@@ -1468,5 +1468,75 @@ class FacetToolRegistrationTests(unittest.TestCase):
         self.assertTrue(hasattr(server, "_search_corpus_by_facets"))
 
 
+def _build_lifecycle_db(db_path: Path) -> None:
+    """Four decision chunks differing only in lifecycle_state, for the
+    recall-leaning default-exclusion semantics."""
+    conn = storage.open_db(str(db_path))
+    try:
+        storage.init_schema(conn, embed_dim=_DIM)
+        storage.set_meta(conn, "embedder_model", _EMBEDDER_LABEL)
+        storage.set_meta(conn, "embedder_dim", str(_DIM))
+        storage.set_meta(conn, "schema_version", str(storage.SCHEMA_VERSION))
+        storage.set_meta(conn, "indexed_at", str(int(time.time())))
+        now = int(time.time())
+        for i, lc in enumerate(("active", "superseded", None, "refuted")):
+            chunk = {
+                "source": "docs",
+                "source_path": f"docs/d{i}.md",
+                "section_path": f"## D{i}",
+                "content": f"Content for decision choice {i}.",
+                "date": None,
+                "type": None,
+                "title": f"D{i}",
+                "content_type": "decision",
+                "lifecycle_state": lc,
+                "authority": None,
+                "record_kind": None,
+            }
+            storage.insert_chunk(
+                conn, chunk=chunk, embedding=_vec_for("decision choice"), now_epoch=now,
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+class RowidsForFacetsLifecycleDefaultTests(unittest.TestCase):
+    """With no explicit lifecycle filter, terminal-state chunks are excluded
+    and NULL-lifecycle chunks are kept; an explicit lifecycle= value
+    overrides the default (including selecting a terminal state)."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.db_path = Path(self._tmp.name) / "index.db"
+        _build_lifecycle_db(self.db_path)
+        self.s = _open_searcher(self.db_path)
+
+    def tearDown(self) -> None:
+        self.s.close()
+        self._tmp.cleanup()
+
+    def _states(self, rowids) -> set:
+        out = set()
+        for rid in rowids:
+            row = self.s.conn.execute(
+                "SELECT lifecycle_state FROM chunks WHERE rowid = ?", (rid,)
+            ).fetchone()
+            out.add(row["lifecycle_state"])
+        return out
+
+    def test_default_excludes_terminal_keeps_null(self) -> None:
+        rowids = self.s._rowids_for_facets(["decision"])
+        self.assertEqual(self._states(rowids), {"active", None})
+
+    def test_explicit_terminal_state_still_selectable(self) -> None:
+        rowids = self.s._rowids_for_facets(["decision"], lifecycle="superseded")
+        self.assertEqual(self._states(rowids), {"superseded"})
+
+    def test_explicit_active_unchanged(self) -> None:
+        rowids = self.s._rowids_for_facets(["decision"], lifecycle="active")
+        self.assertEqual(self._states(rowids), {"active"})
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

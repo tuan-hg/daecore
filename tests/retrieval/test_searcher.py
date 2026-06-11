@@ -505,5 +505,46 @@ class RerankReplaceModeTests(unittest.TestCase):
             os.environ.pop('DAECORE_DISABLE_RERANKER', None)
 
 
+class VocabPreflightLaneTests(unittest.TestCase):
+    """An out-of-vocab short query skips ONLY the BM25 lane; the dense lane
+    still runs and can return results. (The preflight previously
+    short-circuited the whole variant to an empty result, silently killing
+    legitimate semantic matches for vocabulary the corpus phrases
+    differently.)"""
+
+    def test_oov_query_still_returns_dense_results(self):
+        import os as _os
+        _prev_route = _os.environ.get('DAECORE_PARAPHRASE_ROUTE')
+        _os.environ['DAECORE_PARAPHRASE_ROUTE'] = '0'
+        try:
+            s = _VariantSearcher.__new__(_VariantSearcher)
+            s.conn = object()
+            s._query_definitely_misses = lambda _q: True
+
+            def _bm25_must_not_run(q, top_n):
+                raise AssertionError("BM25 lane must be skipped on vocab miss")
+
+            s._dense_retrieve = lambda emb, top_n: [(7, 0.93)]
+            s._bm25_retrieve_scored = _bm25_must_not_run
+            s._rerank = lambda q, rowids: list(rowids)
+            s._build_results = lambda rowids, scores, *, top_k, dense_threshold: [
+                {"rowid": rid, "score": round(scores[rid], 4)}
+                for rid in rowids[:top_k]
+            ]
+
+            results = s.hybrid_search(
+                "zzqx", "emb", top_k=3, top_n=5, dense_threshold=0.0,
+                query_variants=[("zzqx", "emb")],
+            )
+            rows = list(results)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["rowid"], 7)
+        finally:
+            if _prev_route is None:
+                _os.environ.pop('DAECORE_PARAPHRASE_ROUTE', None)
+            else:
+                _os.environ['DAECORE_PARAPHRASE_ROUTE'] = _prev_route
+
+
 if __name__ == '__main__':
     unittest.main()
