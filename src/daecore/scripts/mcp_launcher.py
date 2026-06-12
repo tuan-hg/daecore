@@ -1116,6 +1116,24 @@ class _RelayState:
         return replayable, fail_back
 
 
+def _is_session_terminated_error(message) -> bool:
+    """True for the in-band JSONRPCError (code 32600, "Session terminated")
+    the streamable-HTTP client synthesizes when the daemon answers a POST
+    with 404 — the session id predates a daemon swap. The SDK never raises
+    for this case, and a replacement daemon on the same port revives TCP
+    before the liveness watchdog can trip, so this response is the ONLY
+    signal the relay gets. Forwarding it verbatim would wedge the session
+    permanently: every later call re-POSTs the same dead session id."""
+    root = getattr(getattr(message, "message", None), "root", None)
+    error = getattr(root, "error", None)
+    if error is None:
+        return False
+    return (
+        getattr(error, "code", None) == 32600
+        and "session terminated" in str(getattr(error, "message", "")).lower()
+    )
+
+
 def _ensure_daemon_for_reconnect(
     host: str, port: int, explicit_url: bool, timeout_sec: float,
 ) -> bool:
@@ -1284,6 +1302,18 @@ async def _run_proxy_session(url: str, down_read, down_write, state) -> str:
                                 close_reason = "upstream_exception"
                                 close_level = "warn"
                                 close_error = f"{msg.__class__.__name__}: {msg}"
+                                break
+                            if _is_session_terminated_error(msg):
+                                # Dropped, not forwarded: the pending request
+                                # stays unsettled, so the reconnect path fails
+                                # it back honestly (or replays a protocol
+                                # request) under a fresh session.
+                                close_reason = "session_terminated"
+                                close_level = "warn"
+                                close_error = (
+                                    "daemon rejected the relay's session id "
+                                    "(daemon likely replaced); reconnecting"
+                                )
                                 break
                             if not state.should_forward_upstream(msg):
                                 continue

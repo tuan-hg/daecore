@@ -403,5 +403,99 @@ class TestReplaySessionStart:
         assert [m.message.root.method for m in early] == ["notifications/message"]
 
 
+def _session_terminated_error(request_id, code=32600, text="Session terminated"):
+    from mcp.types import ErrorData, JSONRPCError
+
+    return SessionMessage(message=JSONRPCMessage(
+        JSONRPCError(
+            jsonrpc="2.0",
+            id=request_id,
+            error=ErrorData(code=code, message=text),
+        ),
+    ))
+
+
+class TestSessionTerminatedDetection:
+    """A replacement daemon on the same port revives TCP before the liveness
+    watchdog trips; the streamable-HTTP client answers the stale session id
+    with an IN-BAND JSONRPCError (32600 / "Session terminated") instead of
+    raising. Forwarding that error verbatim wedges the relay forever — found
+    live on the first `daecore restart` drill."""
+
+    def test_detector_matches_the_sdk_shape(self, monkeypatch, tmp_path):
+        launcher = load_launcher(monkeypatch, tmp_path)
+        assert launcher._is_session_terminated_error(_session_terminated_error(9))
+        assert launcher._is_session_terminated_error(
+            _session_terminated_error(9, text="SESSION TERMINATED"),
+        )
+
+    def test_detector_ignores_normal_traffic_and_other_errors(
+        self, monkeypatch, tmp_path,
+    ):
+        launcher = load_launcher(monkeypatch, tmp_path)
+        assert not launcher._is_session_terminated_error(_response(9))
+        assert not launcher._is_session_terminated_error(_request(9))
+        assert not launcher._is_session_terminated_error(
+            _notification("notifications/message"),
+        )
+        # Same code, different meaning — a daemon-side invalid request must
+        # reach the host, not trigger a reconnect.
+        assert not launcher._is_session_terminated_error(
+            _session_terminated_error(9, text="Invalid Request"),
+        )
+        assert not launcher._is_session_terminated_error(
+            _session_terminated_error(9, code=-32602),
+        )
+
+    def test_pump_breaks_drops_the_error_and_keeps_the_call_pending(
+        self, monkeypatch, tmp_path,
+    ):
+        launcher = load_launcher(monkeypatch, tmp_path)
+        monkeypatch.setattr(launcher, "_proxy_liveness_config", lambda: (0, 3))
+
+        up_send, up_read = anyio.create_memory_object_stream(8)
+        up_write, _to_daemon = anyio.create_memory_object_stream(8)
+        _host_in, down_read = anyio.create_memory_object_stream(8)
+        down_write, host_out = anyio.create_memory_object_stream(8)
+
+        class _FakeTransport:
+            def __init__(self, url):
+                pass
+
+            async def __aenter__(self):
+                return (up_read, up_write, lambda: "stale-session-id")
+
+            async def __aexit__(self, *exc):
+                return False
+
+        mcp_mod = sys.modules.get("mcp") or types.ModuleType("mcp")
+        monkeypatch.setattr(mcp_mod, "__path__", [], raising=False)
+        client_mod = sys.modules.get("mcp.client") or types.ModuleType("mcp.client")
+        monkeypatch.setattr(client_mod, "__path__", [], raising=False)
+        http_mod = types.ModuleType("mcp.client.streamable_http")
+        http_mod.streamablehttp_client = _FakeTransport
+        monkeypatch.setitem(sys.modules, "mcp", mcp_mod)
+        monkeypatch.setitem(sys.modules, "mcp.client", client_mod)
+        monkeypatch.setitem(sys.modules, "mcp.client.streamable_http", http_mod)
+
+        state = launcher._RelayState()
+        state.observe_downstream(_request(9))  # the host's in-flight call
+
+        async def scenario():
+            await up_send.send(_session_terminated_error(9))
+            return await launcher._run_proxy_session(
+                "http://127.0.0.1:7424/mcp", down_read, down_write, state,
+            )
+
+        reason, _pump_duration = anyio.run(scenario)
+        assert reason == "session_terminated"
+        # The error was dropped, never forwarded to the host...
+        with pytest.raises(anyio.WouldBlock):
+            host_out.receive_nowait()
+        # ...and the call stays pending, so the reconnect path answers it
+        # (fail-back with the retry-me error for tools/call).
+        assert 9 in state.pending
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-q"])
