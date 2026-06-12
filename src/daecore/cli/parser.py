@@ -17,6 +17,7 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'init': VisibilityClass.DEV_ONLY,
     'refresh': VisibilityClass.OPERATOR,
     'stats': VisibilityClass.OPERATOR,
+    'oci-report': VisibilityClass.OPERATOR,
     'warm': VisibilityClass.OPERATOR,
     'export': VisibilityClass.OPERATOR,
     'import': VisibilityClass.OPERATOR,
@@ -219,6 +220,12 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     sub.add_parser('stats', help='Index health and strategy advice')
+    oci_report_p = sub.add_parser(
+        'oci-report',
+        help='How coordinate ranking refined recent retrievals (from the query log)',
+    )
+    oci_report_p.add_argument('--days', type=int, default=7, help='Window in days (default 7)')
+    oci_report_p.add_argument('--tool', help='Filter to one recall tool')
     sub.add_parser(
         'warm',
         help='Warm the local cache with the embedder + reranker model bundles',
@@ -1412,6 +1419,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'relocate-home': _cli.cmd_relocate_home,
         'demo': _cli.cmd_demo,
         'stats': _cli.cmd_stats,
+        'oci-report': _cli.cmd_oci_report,
         'warm': _cli.cmd_warm,
         'export': _cli.cmd_export,
         'import': _cli.cmd_import,

@@ -329,3 +329,61 @@ def cmd_explain(args):
     else:
         print(render_explain_markdown(report))
     return 0 if not report.get('error') else 1
+
+
+def cmd_oci_report(args):
+    """Render the coordinate-ranking counterfactual report from the query log."""
+    from datetime import datetime, timedelta, timezone
+
+    from daecore.observability.oci_report import (
+        analyze_entries,
+        join_engagement,
+        render_engagement,
+        render_report,
+    )
+    from daecore.observability.query_log import read_entries
+
+    days = max(1, int(getattr(args, 'days', 7) or 7))
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    entries, _total = read_entries(since=since)
+    tool = getattr(args, 'tool', None)
+    if tool:
+        entries = [e for e in entries if e.get('tool') == tool]
+    stats = analyze_entries(entries)
+    label = f"last {days}d" + (f", tool={tool}" if tool else "")
+    out = render_report(stats, window_label=label)
+
+    if stats['with_layers']:
+        config = _load_config(args)
+
+        def _content_for(chunk_ids):
+            # Fail-soft: the engagement section is an enhancement to the
+            # report, never a dependency — a missing or schema-stale index
+            # must not discard the already-computed stats above.
+            try:
+                if not config.index_path.exists():
+                    return {}
+                from daecore import storage
+                conn = storage.open_db(str(config.index_path))
+                try:
+                    ids = list(chunk_ids)
+                    found: dict[str, str] = {}
+                    for start in range(0, len(ids), 500):
+                        batch = ids[start:start + 500]
+                        placeholders = ','.join('?' * len(batch))
+                        for row in conn.execute(
+                            f'SELECT id, content FROM chunks WHERE id IN ({placeholders})',
+                            batch,
+                        ):
+                            found[row['id']] = row['content'] or ''
+                    return found
+                finally:
+                    conn.close()
+            except Exception:  # noqa: BLE001
+                return {}
+
+        engagement = join_engagement(entries, _content_for)
+        out += "\n" + "\n".join(render_engagement(engagement))
+
+    print(out)
+    return 0

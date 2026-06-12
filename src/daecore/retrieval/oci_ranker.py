@@ -94,13 +94,28 @@ class Coefficients:
     """Non-negative weights for one tool. The incoming-order anchor stays
     dominant by convention so coordinate features perturb locally instead of
     rewriting the ranking; the constructor enforces only the sign constraint
-    (the structural ladder guarantee), not relative magnitudes."""
+    (the structural ladder guarantee), not relative magnitudes. Head
+    stability is a CALIBRATION property, not a constructor constraint: it
+    holds while the coordinate-weight sum stays below the rank-1-2 anchor
+    gap (0.5), and any coefficient change re-verifies it through the paired
+    no-regression eval rather than a hard cap that would forbid earned
+    magnitudes."""
     fused: float = 1.0
     facet_match: float = 0.15
-    authority: float = 0.10
+    # Authority and recency magnitudes are paired-eval-calibrated against the
+    # reciprocal anchor's tail gaps: 0.02 engages cross-class lift only from
+    # ~rank 6 down, 0.01 limits recency reach to ~rank 9 down. Larger values
+    # (0.10/0.05) let deep-pool rows leapfrog into the visible window past
+    # fused-stronger candidates and regressed paired hit@20 with the CI
+    # excluding zero.
+    authority: float = 0.02
     validation: float = 0.0
-    lifecycle: float = 0.05
-    recency: float = 0.05
+    # Terminal lifecycle states are filtered before ranking, so a lifecycle
+    # weight at entry only rewarded stamp PRESENCE (active vs unstamped) —
+    # a metadata artifact, not relevance. Zero until calibration data earns
+    # it a magnitude.
+    lifecycle: float = 0.0
+    recency: float = 0.01
     zone_overlap: float = 0.0
 
     def __post_init__(self):
@@ -159,11 +174,14 @@ def extract_features(row, *, position: int, pool_size: int,
     every non-null value lies in [0, 1] with 'better' always higher."""
     features: dict = {}
 
-    # Incoming-order anchor: linear in pool position, 1.0 for the head.
-    if pool_size > 1:
-        features['fused'] = 1.0 - (position / (pool_size - 1))
-    else:
-        features['fused'] = 1.0
+    # Incoming-order anchor: reciprocal rank, 1.0 for the head. Convexity is
+    # load-bearing: head gaps (0.5 between ranks 1-2) exceed any possible
+    # coordinate sum, so coordinates can only reorder the tail where fused
+    # evidence is weak. A positionally LINEAR anchor was tried first and
+    # failed the paired no-regression gate (MRR@20 -0.040, CI excluding 0,
+    # n=1621): uniform adjacent gaps let modest coordinate boosts flip the
+    # head as easily as the tail.
+    features['fused'] = 1.0 / (1.0 + position)
 
     facet = context.facet or _TOOL_FACET_AFFINITY.get(context.tool or '')
     posteriors = _row_get(row, 'facet_posteriors')
@@ -252,8 +270,12 @@ def rank(rows, *, config: OciRankConfig, context: QueryContext,
             row, position=position, pool_size=pool_size,
             context=context, now=now,
         )
-        score = score_features(features, coefficients)
-        layer = {'features': features, 'score': round(score, 6)}
+        # The ROUNDED score is the canonical sort key: the logged layer and
+        # the live ordering must agree exactly so offline reconstruction of
+        # this sort from the query log is faithful. Sub-1e-6 gaps are noise;
+        # resolving them by incoming order is the stable choice anyway.
+        score = round(score_features(features, coefficients), 6)
+        layer = {'features': features, 'score': score}
         scored.append((score, position, row, layer))
 
     if config.mode == 'on':

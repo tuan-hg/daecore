@@ -214,13 +214,27 @@ class TestFeatures:
         )
         assert features['recency'] is None
 
-    def test_fused_anchor_is_linear_in_position(self):
-        head = extract_features(_row(0), position=0, pool_size=5,
-                                context=QueryContext(), now=NOW)
-        tail = extract_features(_row(4), position=4, pool_size=5,
-                                context=QueryContext(), now=NOW)
-        assert head['fused'] == 1.0
-        assert tail['fused'] == 0.0
+    def test_fused_anchor_is_convex_reciprocal_rank(self):
+        # Head gaps must exceed any possible coordinate sum so coordinates
+        # only reorder the tail; the rank 1-2 gap (0.5) is the guarantee.
+        anchors = [
+            extract_features(_row(i), position=i, pool_size=20,
+                             context=QueryContext(), now=NOW)['fused']
+            for i in range(4)
+        ]
+        assert anchors[0] == 1.0
+        assert anchors[0] - anchors[1] == 0.5
+        # Strictly decreasing, with shrinking gaps (convex head-heaviness).
+        gaps = [anchors[i] - anchors[i + 1] for i in range(3)]
+        assert all(g > 0 for g in gaps)
+        assert gaps[0] > gaps[1] > gaps[2]
+        # The maximum entry coordinate sum can never flip ranks 1-2.
+        coeffs = Coefficients()
+        max_coordinate_sum = (
+            coeffs.facet_match + coeffs.authority + coeffs.validation
+            + coeffs.lifecycle + coeffs.recency + coeffs.zone_overlap
+        )
+        assert gaps[0] > max_coordinate_sum
 
 
 class TestStabilityAndOverrides:
@@ -237,5 +251,5 @@ class TestStabilityAndOverrides:
             per_tool={'recall_rules': Coefficients(authority=0.9)},
         )
         assert config.coefficients_for('recall_rules').authority == 0.9
-        assert config.coefficients_for('recall_design').authority == 0.10
-        assert config.coefficients_for(None).authority == 0.10
+        assert config.coefficients_for('recall_design').authority == Coefficients().authority
+        assert config.coefficients_for(None).authority == Coefficients().authority

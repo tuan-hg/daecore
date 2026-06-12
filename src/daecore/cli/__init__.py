@@ -89,6 +89,7 @@ from daecore.cli.retrieval import (
     _query_variant_pairs,
     _truncate_at_sentence_boundary,
     cmd_explain,
+    cmd_oci_report,
     cmd_refresh,
     cmd_search,
     cmd_stats,
