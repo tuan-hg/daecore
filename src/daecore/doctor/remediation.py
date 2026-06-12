@@ -267,6 +267,18 @@ def _remediate_gpu_runtime(ctx: RemediationContext) -> RemediationOutcome:
     if ctx.dry_run:
         return RemediationOutcome(status='fixed', detail=f'dry-run: would run {hint}')
 
+    if os.name == 'nt' and 'onnxruntime' in sys.modules:
+        # Loaded DLLs cannot be replaced on Windows; a force-reinstall here
+        # would fail with a permission error after downloading the wheel.
+        return RemediationOutcome(
+            status='error',
+            detail=(
+                'onnxruntime is already loaded in this process; the runtime '
+                'switch must happen before any model loads. Rerun from a '
+                f'fresh process: {hint}'
+            ),
+        )
+
     remove_accel_cmd = [
         sys.executable,
         '-m',

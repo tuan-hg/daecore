@@ -321,13 +321,21 @@ def run_install(opts: InstallOptions) -> int:
     _run_native_memory_import(opts)
     _drift_audit(opts.project_root)
     results: list[StepResult] = []
+    # The accelerator preflight must run BEFORE the first step that imports
+    # onnxruntime (warm loads fastembed): once those DLLs are loaded, Windows
+    # refuses to replace them and the GPU runtime switch can never succeed
+    # from this process.
+    accel_step = next(
+        (n for n in STEP_NAMES if n in ('warm', 'refresh') and n not in opts.skip),
+        None,
+    )
     for name in STEP_NAMES:
         if name in opts.skip:
             results.append(StepResult(name=name, status='skipped',
                                        note='--skip flag'))
             _print_step_skipped(name)
             continue
-        if name == 'refresh':
+        if name == accel_step:
             accelerator_rc = _run_accelerator_preflight(opts)
             if accelerator_rc is not None:
                 return accelerator_rc

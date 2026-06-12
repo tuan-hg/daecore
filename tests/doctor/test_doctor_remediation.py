@@ -407,6 +407,8 @@ class GpuRuntimeRemediationTests:
         assert 'already available' in outcome.detail
 
     def test_gpu_runtime_runs_uninstall_then_install(self, monkeypatch, tmp_path):
+        import sys as _sys
+
         from daecore.inference.accelerator import AcceleratorStatus
 
         calls: list[list[str]] = []
@@ -432,6 +434,11 @@ class GpuRuntimeRemediationTests:
             return Result()
 
         monkeypatch.setattr('daecore.doctor.remediation.subprocess.run', fake_run)
+        # Pin the loaded-DLL guard's premise: an EARLIER test in the session
+        # may have imported onnxruntime, which would (correctly) block the
+        # runtime switch on Windows and turn this into an ordering-dependent
+        # failure. This test asserts the unblocked pip sequence.
+        monkeypatch.delitem(_sys.modules, 'onnxruntime', raising=False)
 
         outcome = _remediate_gpu_runtime(
             RemediationContext(project_root=tmp_path, yes=True),
@@ -444,6 +451,36 @@ class GpuRuntimeRemediationTests:
         ]
         assert calls[1][-1] == 'onnxruntime'
         assert calls[2][-3:] == ['--force-reinstall', '--no-deps', 'onnxruntime-directml']
+
+    def test_gpu_runtime_refuses_when_dlls_already_loaded_on_windows(
+        self, monkeypatch, tmp_path,
+    ):
+        import sys as _sys
+
+        from daecore.inference.accelerator import AcceleratorStatus
+
+        monkeypatch.setattr(
+            'daecore.doctor.remediation.detect_accelerator_status',
+            lambda: AcceleratorStatus(
+                providers=('CPUExecutionProvider',),
+                gpu_hardware_detected=True,
+                gpu_hardware_detail='NVIDIA GeForce RTX 3060 Ti',
+                platform='win32',
+            ),
+        )
+        monkeypatch.setattr('daecore.doctor.remediation.os.name', 'nt')
+        monkeypatch.setitem(_sys.modules, 'onnxruntime', object())
+        monkeypatch.setattr(
+            'daecore.doctor.remediation.subprocess.run',
+            lambda *a, **k: pytest.fail('pip must not run with loaded DLLs'),
+        )
+
+        outcome = _remediate_gpu_runtime(
+            RemediationContext(project_root=tmp_path, yes=True),
+        )
+
+        assert outcome.status == 'error'
+        assert 'already loaded' in outcome.detail
 
 
 class SafetyTierEnumTests:

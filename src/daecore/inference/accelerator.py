@@ -58,6 +58,39 @@ class RuntimeInstallPlan:
 
 
 def _onnx_providers() -> tuple[tuple[str, ...], str | None]:
+    """Provider list of the INSTALLED onnxruntime, probed in a subprocess.
+
+    Importing onnxruntime here would load its DLLs into this process, and on
+    Windows loaded DLLs cannot be replaced — the GPU remediation would then
+    be defeated by its own detection. The subprocess also reports the
+    on-disk state (what the next cold process gets), which is the question
+    detection actually answers. Falls back to an in-process read only when
+    the module is already loaded anyway or the probe itself fails.
+    """
+    if "onnxruntime" not in sys.modules:
+        try:
+            probe = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    "import json, onnxruntime;"
+                    "print(json.dumps(onnxruntime.get_available_providers()))",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30.0,
+                check=False,
+            )
+            if probe.returncode == 0:
+                import json
+
+                return tuple(json.loads(probe.stdout.strip())), None
+            err = (probe.stderr or probe.stdout).strip().splitlines()
+            if err:
+                return (), err[-1][:300]
+            return (), f"provider probe exited {probe.returncode}"
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass  # fall through to the in-process read
     try:
         import onnxruntime as ort
     except Exception as exc:  # noqa: BLE001 - surfaced as diagnostic text

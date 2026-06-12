@@ -27,6 +27,7 @@ from daecore.inference.providers import (
 from daecore.observability import profile_io as _profile_io
 from daecore.parsers import expand_paths
 from daecore.parsers.builtin import collect_for_source
+from daecore.term import Progress
 
 # Reverses `parsers.builtin._build_section_chunks`'s `(part N/M)` split so the
 # facet classifier can operate on a whole logical section instead of a fragment.
@@ -530,7 +531,7 @@ def _load_ingest_classifier(config: Config):
 
     Loaded only when at least one source is `embedding_eligible` AND the
     serving module reports available, so the default (no source opted in)
-    pays neither the torch/transformers import nor the model load.
+    pays neither the inference-engine import nor the model load.
     """
     if not any(getattr(s, 'embedding_eligible', False) for s in config.sources):
         return None
@@ -622,9 +623,23 @@ def _classify_and_stamp_facets(
                 clf_idx.append(i)
     clf_stamps: dict[int, object] = {}
     if clf_idx:
-        results = classifier.classify_batch(
-            [_section_text(groups[i]) for i in clf_idx]
-        )
+        # Lazily constructed on the first callback because the unit total
+        # ((facet x batch) forward passes) is the classifier's to compute.
+        _bar: list[Progress] = []
+
+        def _on_progress(done: int, total: int) -> None:
+            if not _bar:
+                _bar.append(Progress('  classifying', total))
+            _bar[0].update(done)
+
+        try:
+            results = classifier.classify_batch(
+                [_section_text(groups[i]) for i in clf_idx],
+                on_progress=_on_progress,
+            )
+        finally:
+            if _bar:
+                _bar[0].close()
         clf_stamps = dict(zip(clf_idx, results))
 
     for i, (group, d, corpus_date) in enumerate(zip(groups, det, corpus_dates)):
@@ -1815,9 +1830,11 @@ def _build_index_core(
             model = make_embedder(providers=providers, model_id=effective_embedder)
             texts_to_embed = [raw[i]['content'] for i in needs_embed_idx]
             emb_iter = model.embed(texts_to_embed, batch_size=EMBED_BATCH_SIZE, parallel=1)
-            for idx_into_needs, emb in enumerate(emb_iter):
-                i = needs_embed_idx[idx_into_needs]
-                new_embeddings[chunk_ids[i]] = emb.tolist()
+            with Progress('  embedding', len(texts_to_embed)) as progress:
+                for idx_into_needs, emb in enumerate(emb_iter):
+                    i = needs_embed_idx[idx_into_needs]
+                    new_embeddings[chunk_ids[i]] = emb.tolist()
+                    progress.update(idx_into_needs + 1)
             del model
 
         # Stamp facet columns before the insert so insert_chunk persists them.

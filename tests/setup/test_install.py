@@ -654,7 +654,40 @@ class AcceleratorPreflightTests:
         assert rc == 1
         assert 'already ran' in capsys.readouterr().err
 
-    def test_run_install_invokes_preflight_before_refresh(
+    def test_run_install_invokes_preflight_before_warm(
+        self, tmp_path, monkeypatch,
+    ):
+        """Preflight precedes the FIRST onnxruntime-loading step (warm):
+        once those DLLs are loaded, Windows cannot replace them and the GPU
+        runtime switch is impossible from this process."""
+        from daecore.setup import install
+
+        monkeypatch.setenv('DAECORE_MEMORY_HOME', str(tmp_path / 'memory'))
+        (tmp_path / 'memory').mkdir()
+        (tmp_path / 'daecore.toml').write_text('[sources]\n', encoding='utf-8')
+        fired: list[str] = []
+        for name in ('init', 'setup', 'doctor'):
+            monkeypatch.setitem(
+                install._STEP_RUNNERS,
+                name,
+                lambda _opts, _n=name: fired.append(_n) or 0,
+            )
+        for name in ('warm', 'refresh'):
+            monkeypatch.setitem(
+                install._STEP_RUNNERS,
+                name,
+                lambda _opts, _n=name: pytest.fail(
+                    f'{_n} must not run after preflight exit'
+                ),
+            )
+        monkeypatch.setattr(install, '_run_accelerator_preflight', lambda _opts: 23)
+
+        rc = install.run_install(self._opts(tmp_path, yes=True))
+
+        assert rc == 23
+        assert fired == ['init']
+
+    def test_run_install_preflight_falls_back_to_refresh_when_warm_skipped(
         self, tmp_path, monkeypatch,
     ):
         from daecore.setup import install
@@ -663,7 +696,7 @@ class AcceleratorPreflightTests:
         (tmp_path / 'memory').mkdir()
         (tmp_path / 'daecore.toml').write_text('[sources]\n', encoding='utf-8')
         fired: list[str] = []
-        for name in ('init', 'warm', 'setup', 'doctor'):
+        for name in ('init', 'setup', 'doctor'):
             monkeypatch.setitem(
                 install._STEP_RUNNERS,
                 name,
@@ -676,10 +709,20 @@ class AcceleratorPreflightTests:
         )
         monkeypatch.setattr(install, '_run_accelerator_preflight', lambda _opts: 23)
 
-        rc = install.run_install(self._opts(tmp_path, yes=True))
+        opts = install.InstallOptions(
+            skip=frozenset({'warm'}),
+            yes=True,
+            upgrade=False,
+            project_root=tmp_path,
+            config_path=None,
+            host=('all',),
+            scope=None,
+            allow_editable_runtime=False,
+        )
+        rc = install.run_install(opts)
 
         assert rc == 23
-        assert fired == ['init', 'warm', 'setup']
+        assert fired == ['init', 'setup']
 
 
 class FsVirtualizationInstallTests:

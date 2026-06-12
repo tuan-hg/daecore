@@ -986,80 +986,311 @@ async def _proxy_daemon_liveness_watchdog(
             return
 
 
-async def _run_proxy(url: str) -> None:
-    """Bridge stdio MCP ↔ HTTP MCP for the lifetime of one client connection.
+_PROXY_RECONNECT_WINDOW_SEC_DEFAULT = 30.0
+_PROXY_HEALTHY_SESSION_SEC = 10.0
 
-    The launcher becomes a pass-through: every JSON-RPC frame on
-    stdin is forwarded to the daemon over HTTP; every frame returned
-    by the daemon is written to stdout. MCP session affinity is
-    preserved by `streamablehttp_client` — each connection gets its
-    own session id from the daemon.
+# Replay policy is FAIL-CLOSED: after a daemon swap, only protocol-level
+# requests (tools/list, prompts/list, ping, ...) are replayed. Every
+# tools/call fails back to the host with a retry-me error — daecore recalls
+# are not pure reads (retrieval ACTIVATES returned memory records, writing
+# RECALLED lifecycle events the promotion machinery trusts as evidence), so
+# replaying one that may have already applied would double-count. The host
+# retries cheaply; the memory lifecycle stays honest.
+
+
+def _reconnect_window_sec() -> float:
+    """Total seconds the relay keeps retrying a lost daemon connection.
+    `<= 0` disables reconnection (single-shot teardown)."""
+    try:
+        return float(
+            os.environ.get("DAECORE_PROXY_RECONNECT_WINDOW_SEC", "")
+            or _PROXY_RECONNECT_WINDOW_SEC_DEFAULT
+        )
+    except ValueError:
+        return _PROXY_RECONNECT_WINDOW_SEC_DEFAULT
+
+
+class _RelayState:
+    """Protocol state the relay carries ACROSS daemon connections.
+
+    The host runs the MCP `initialize` handshake once, against whichever
+    daemon was alive first; a replacement daemon knows nothing about that
+    session. The relay therefore captures the handshake and replays it on
+    every reconnect, under a synthetic request id the host never sees.
+    Pending requests are tracked so a mid-swap call can be replayed (reads)
+    or failed honestly (writes).
+    """
+
+    def __init__(self) -> None:
+        self.initialize_request = None
+        self.initialized_notification = None
+        self.pending: dict = {}
+        self.synthetic_ids: set = set()
+
+    def observe_downstream(self, message) -> None:
+        root = getattr(message.message, "root", None)
+        method = getattr(root, "method", None)
+        request_id = getattr(root, "id", None)
+        if method is not None and request_id is not None:
+            self.pending[request_id] = message
+            if method == "initialize":
+                self.initialize_request = message
+        elif method == "notifications/initialized":
+            self.initialized_notification = message
+
+    def should_forward_upstream(self, message) -> bool:
+        """False for responses to the relay's own synthetic replay requests —
+        the host never issued those ids and must never see them."""
+        root = getattr(message.message, "root", None)
+        method = getattr(root, "method", None)
+        request_id = getattr(root, "id", None)
+        if (
+            request_id is not None
+            and method is None
+            and request_id in self.synthetic_ids
+        ):
+            self.synthetic_ids.discard(request_id)
+            return False
+        return True
+
+    def mark_delivered(self, message) -> None:
+        """Settle pending AFTER the frame reached the host. Settling before
+        delivery would lose the call entirely if teardown lands between the
+        pop and the send — the request would be neither replayed nor failed
+        on the next reconnect."""
+        root = getattr(message.message, "root", None)
+        if getattr(root, "method", None) is None:
+            request_id = getattr(root, "id", None)
+            if request_id is not None:
+                self.pending.pop(request_id, None)
+
+    @staticmethod
+    def is_replay_safe(message) -> bool:
+        """True only for protocol-level requests; every tools/call fails
+        back to the host instead (see the replay-policy note above)."""
+        root = getattr(message.message, "root", None)
+        return getattr(root, "method", None) != "tools/call"
+
+    def split_pending(self):
+        """(replayable, fail-back). The captured initialize request is
+        excluded — the handshake replay answers it separately."""
+        init_root = getattr(
+            getattr(self.initialize_request, "message", None), "root", None,
+        )
+        init_id = getattr(init_root, "id", None)
+        replayable, fail_back = [], []
+        for request_id, message in list(self.pending.items()):
+            if request_id == init_id:
+                continue
+            (replayable if self.is_replay_safe(message) else fail_back).append(message)
+        return replayable, fail_back
+
+
+def _ensure_daemon_for_reconnect(
+    host: str, port: int, explicit_url: bool, timeout_sec: float,
+) -> bool:
+    """Bring a trusted daemon back for a mid-session reconnect (sync; runs in
+    a worker thread). Mirrors `_route_and_run`'s spawn discipline, scaled to
+    the reconnect window."""
+    if _tcp_alive(host, port):
+        return _daemon_alive_and_trusted(host, port, explicit_url=explicit_url)
+    lock_fd = _acquire_spawn_lock(timeout_sec=5.0)
+    if lock_fd is None:
+        return _wait_for_daemon(
+            host,
+            port,
+            timeout_sec=min(timeout_sec, _peer_spawn_wait_timeout()),
+            explicit_url=explicit_url,
+        )
+    try:
+        if not _tcp_alive(host, port):
+            _spawn_daemon_detached(host, port)
+        return _wait_for_daemon(
+            host, port, timeout_sec=timeout_sec, explicit_url=explicit_url,
+        )
+    finally:
+        _release_spawn_lock(lock_fd)
+
+
+async def _replay_session_start(state, up_read, up_write, timeout_sec: float = 15.0):
+    """Re-run the captured MCP handshake against a fresh daemon session.
+
+    Returns the daemon's initialize RESPONSE message (needed when the host's
+    own handshake died unanswered). Raises TimeoutError when the daemon never
+    answers — retryable upstream.
+    """
+    import anyio
+    from mcp.shared.message import SessionMessage
+    from mcp.types import JSONRPCMessage, JSONRPCRequest
+
+    captured_root = state.initialize_request.message.root
+    synthetic_id = f"daecore-relay-reinit-{uuid.uuid4().hex[:8]}"
+    state.synthetic_ids.add(synthetic_id)
+    request = JSONRPCRequest(
+        jsonrpc="2.0",
+        id=synthetic_id,
+        method="initialize",
+        params=captured_root.params,
+    )
+    await up_write.send(SessionMessage(message=JSONRPCMessage(request)))
+    response = None
+    early_frames: list = []
+    with anyio.fail_after(timeout_sec):
+        async for message in up_read:
+            if isinstance(message, Exception):
+                raise message
+            root = getattr(message.message, "root", None)
+            is_reply = getattr(root, "method", None) is None
+            if is_reply and getattr(root, "id", None) == synthetic_id:
+                state.synthetic_ids.discard(synthetic_id)
+                response = message
+                break
+            # Anything else the daemon emits before answering the handshake
+            # (log notifications, server-initiated requests) belongs to the
+            # host — buffered, never dropped.
+            early_frames.append(message)
+    if state.initialized_notification is not None:
+        await up_write.send(state.initialized_notification)
+    return response, early_frames
+
+
+async def _resume_after_reconnect(state, up_write, down_write, init_response) -> None:
+    """Reconcile a daemon swap with the host: answer a died-mid-handshake
+    initialize, fail pending writes honestly, replay pending reads, and nudge
+    the host to re-query the tool list (the new daemon may expose a different
+    surface)."""
+    from mcp.shared.message import SessionMessage
+    from mcp.types import (
+        ErrorData,
+        JSONRPCError,
+        JSONRPCMessage,
+        JSONRPCNotification,
+    )
+
+    init_root = getattr(
+        getattr(state.initialize_request, "message", None), "root", None,
+    )
+    init_id = getattr(init_root, "id", None)
+    if init_id is not None and init_id in state.pending and init_response is not None:
+        state.pending.pop(init_id, None)
+        rewritten = init_response.message.root.model_copy(update={"id": init_id})
+        await down_write.send(SessionMessage(message=JSONRPCMessage(rewritten)))
+
+    replayable, fail_back = state.split_pending()
+    for message in fail_back:
+        request_id = message.message.root.id
+        state.pending.pop(request_id, None)
+        error = JSONRPCError(
+            jsonrpc="2.0",
+            id=request_id,
+            error=ErrorData(
+                code=-32000,
+                message="daecore daemon restarted mid-call; the call was not "
+                        "confirmed — retry it",
+            ),
+        )
+        await down_write.send(SessionMessage(message=JSONRPCMessage(error)))
+    for message in replayable:
+        await up_write.send(message)
+    notify = JSONRPCNotification(
+        jsonrpc="2.0", method="notifications/tools/list_changed",
+    )
+    await down_write.send(SessionMessage(message=JSONRPCMessage(notify)))
+
+
+async def _run_proxy_session(url: str, down_read, down_write, state) -> str:
+    """Bridge stdio MCP ↔ HTTP MCP for the lifetime of ONE daemon connection.
+
+    Every JSON-RPC frame on stdin is forwarded to the daemon over HTTP and
+    vice versa; MCP session affinity comes from `streamablehttp_client`.
+    Returns the close reason: 'stdio_closed' is terminal (the host went
+    away); everything else is a candidate for reconnection.
     """
     import anyio
     from mcp.client.streamable_http import streamablehttp_client
-    from mcp.server.stdio import stdio_server
 
     connection_id = str(uuid.uuid4())
     started = time.perf_counter()
     close_reason = "stdio_closed"
     close_level = "info"
     close_error: str | None = None
+    # Healthy-session accounting starts when the PUMP starts, never at the
+    # handshake: a daemon that burns the replay timeout before dying must
+    # not look like a recovered outage.
+    pump_started: float | None = None
     _record_proxy_connection_opened(connection_id, url)
     try:
         async with streamablehttp_client(url) as (up_read, up_write, _get_session_id):
-            async with stdio_server() as (down_read, down_write):
-                async with anyio.create_task_group() as tg:
-                    def _on_daemon_unreachable():
-                        # The liveness watchdog saw the daemon process exit while
-                        # this connection was open. Tear the proxy down cleanly so
-                        # the client reconnects (and the launcher respawns the
-                        # daemon) instead of blocking on the dead transport.
-                        nonlocal close_error, close_level, close_reason
-                        close_reason = "daemon_unreachable"
-                        close_level = "warn"
-                        close_error = (
-                            "daemon became unreachable mid-connection; tore down "
-                            "proxy so the client reconnects and respawns it"
-                        )
+            if state.initialize_request is not None:
+                init_response, early_frames = await _replay_session_start(
+                    state, up_read, up_write,
+                )
+                for frame in early_frames:
+                    if state.should_forward_upstream(frame):
+                        await down_write.send(frame)
+                        state.mark_delivered(frame)
+                await _resume_after_reconnect(state, up_write, down_write, init_response)
+            pump_started = time.perf_counter()
+            async with anyio.create_task_group() as tg:
+                def _on_daemon_unreachable():
+                    # The liveness watchdog saw the daemon process exit while
+                    # this connection was open. Tear the session down cleanly
+                    # so the resilient loop reconnects (and respawns the
+                    # daemon) instead of blocking on the dead transport.
+                    nonlocal close_error, close_level, close_reason
+                    close_reason = "daemon_unreachable"
+                    close_level = "warn"
+                    close_error = (
+                        "daemon became unreachable mid-connection; tore down "
+                        "the session so the relay reconnects and respawns it"
+                    )
+                    tg.cancel_scope.cancel()
+
+                async def _server_to_downstream():
+                    nonlocal close_error, close_level, close_reason
+                    try:
+                        async for msg in up_read:
+                            if isinstance(msg, Exception):
+                                close_reason = "upstream_exception"
+                                close_level = "warn"
+                                close_error = f"{msg.__class__.__name__}: {msg}"
+                                break
+                            if not state.should_forward_upstream(msg):
+                                continue
+                            await down_write.send(msg)
+                            state.mark_delivered(msg)
+                        if close_reason == "stdio_closed":
+                            close_reason = "daemon_closed"
+                    finally:
                         tg.cancel_scope.cancel()
 
-                    async def _server_to_downstream():
-                        nonlocal close_error, close_level, close_reason
-                        try:
-                            async for msg in up_read:
-                                if isinstance(msg, Exception):
-                                    close_reason = "upstream_exception"
-                                    close_level = "warn"
-                                    close_error = f"{msg.__class__.__name__}: {msg}"
-                                    break
-                                await down_write.send(msg)
-                            if close_reason == "stdio_closed":
-                                close_reason = "daemon_closed"
-                        finally:
-                            tg.cancel_scope.cancel()
+                async def _downstream_to_server():
+                    try:
+                        async for msg in down_read:
+                            state.observe_downstream(msg)
+                            await up_write.send(msg)
+                    finally:
+                        tg.cancel_scope.cancel()
 
-                    async def _downstream_to_server():
-                        try:
-                            async for msg in down_read:
-                                await up_write.send(msg)
-                        finally:
-                            tg.cancel_scope.cancel()
-
-                    tg.start_soon(_server_to_downstream)
-                    tg.start_soon(_downstream_to_server)
-                    _interval_sec, _max_failures = _proxy_liveness_config()
-                    if _interval_sec > 0:
-                        _host, _port = _parse_host_port(url)
-                        tg.start_soon(
-                            _proxy_daemon_liveness_watchdog,
-                            _host, _port, _on_daemon_unreachable,
-                            _interval_sec, _max_failures,
-                        )
+                tg.start_soon(_server_to_downstream)
+                tg.start_soon(_downstream_to_server)
+                _interval_sec, _max_failures = _proxy_liveness_config()
+                if _interval_sec > 0:
+                    _host, _port = _parse_host_port(url)
+                    tg.start_soon(
+                        _proxy_daemon_liveness_watchdog,
+                        _host, _port, _on_daemon_unreachable,
+                        _interval_sec, _max_failures,
+                    )
     except BaseException as exc:
+        # ExceptionGroup from streamablehttp_client's internal task group
+        # surfaces HERE (entry or exit), not inside our task group — this is
+        # the immediate-RST-at-SSE-open path that used to kill the relay.
         close_reason = "proxy_failed"
         close_level = "error"
         close_error = f"{exc.__class__.__name__}: {exc}"
-        raise
+        if not isinstance(exc, Exception):
+            raise
     finally:
         elapsed_ms = (time.perf_counter() - started) * 1000
         _record_proxy_connection_closed(
@@ -1069,6 +1300,66 @@ async def _run_proxy(url: str) -> None:
             error=close_error,
             duration_ms=elapsed_ms,
         )
+    pump_duration = (
+        time.perf_counter() - pump_started if pump_started is not None else 0.0
+    )
+    return close_reason, pump_duration
+
+
+async def _run_proxy_resilient(url: str, explicit_url: bool = False) -> None:
+    """Keep the host's stdio side alive across daemon swaps.
+
+    The stdio connection IS the host's MCP session; only the HTTP side ever
+    needs to die. Any non-terminal session close enters a bounded reconnect:
+    backoff, bring the daemon back through the launcher's own trust path,
+    re-handshake, resume. The window is per OUTAGE — a session that stays up
+    past the healthy threshold resets it, so a flapping daemon still
+    exhausts the budget instead of retrying forever.
+    """
+    import anyio
+    from mcp.server.stdio import stdio_server
+
+    state = _RelayState()
+    host, port = _parse_host_port(url)
+    window_sec = _reconnect_window_sec()
+    async with stdio_server() as (down_read, down_write):
+        outage_started: float | None = None
+        backoff = 0.25
+        while True:
+            reason, pump_duration = await _run_proxy_session(
+                url, down_read, down_write, state,
+            )
+            now = time.monotonic()
+            if reason == "stdio_closed":
+                return
+            if pump_duration >= _PROXY_HEALTHY_SESSION_SEC:
+                outage_started = None
+                backoff = 0.25
+            if window_sec <= 0:
+                raise RuntimeError(
+                    f"daemon connection closed ({reason}); reconnect disabled"
+                )
+            if outage_started is None:
+                outage_started = now
+            if now - outage_started > window_sec:
+                raise RuntimeError(
+                    f"daemon unreachable for {window_sec:.0f}s ({reason}); giving up"
+                )
+            print(
+                f"daecore launcher: daemon connection lost ({reason}); reconnecting...",
+                file=sys.stderr,
+            )
+            await anyio.sleep(backoff)
+            backoff = min(backoff * 2, 5.0)
+            remaining = max(2.0, window_sec - (time.monotonic() - outage_started))
+            daemon_ready = await anyio.to_thread.run_sync(
+                _ensure_daemon_for_reconnect, host, port, explicit_url, remaining,
+            )
+            if not daemon_ready:
+                print(
+                    "daecore launcher: daemon not back yet; retrying within the window...",
+                    file=sys.stderr,
+                )
 
 
 def _record_proxy_connection_opened(connection_id: str, url: str) -> None:
@@ -1166,7 +1457,7 @@ def _route_and_run() -> None:
 
     if _tcp_alive(host, port):
         if _daemon_alive_and_trusted(host, port, explicit_url=explicit_url):
-            _run_proxy_hard(url)
+            _run_proxy_hard(url, explicit_url)
             return
         if mode == "force":
             _print_launcher_failure(
@@ -1202,7 +1493,7 @@ def _route_and_run() -> None:
             timeout_sec=_peer_spawn_wait_timeout(),
             explicit_url=explicit_url,
         ):
-            _run_proxy_hard(url)
+            _run_proxy_hard(url, explicit_url)
             return
         _print_launcher_failure(
             "daecore launcher: spawn lock unavailable and no peer daemon became "
@@ -1234,10 +1525,10 @@ def _route_and_run() -> None:
         if lock_fd is not None:
             _release_spawn_lock(lock_fd)
 
-    _run_proxy_hard(url)
+    _run_proxy_hard(url, explicit_url)
 
 
-def _run_proxy_hard(url: str) -> None:
+def _run_proxy_hard(url: str, explicit_url: bool = False) -> None:
     """Run the stdio↔HTTP proxy; exit with code 2 on import or runtime fault.
 
     Hard errors replace silent in-process fallback so orphaned in-process
@@ -1253,7 +1544,7 @@ def _run_proxy_hard(url: str) -> None:
         sys.exit(2)
 
     try:
-        anyio.run(_run_proxy, url)
+        anyio.run(_run_proxy_resilient, url, explicit_url)
     except Exception as exc:  # noqa: BLE001
         print(
             f"daecore launcher: proxy to {url} failed ({exc.__class__.__name__}: {exc}).",

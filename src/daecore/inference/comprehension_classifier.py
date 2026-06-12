@@ -14,6 +14,15 @@ Serving contract (matches the promoted evaluation instrument exactly):
     max_length=MAX_LEN;
   - posterior = softmax(logits)[entailment].
 
+Two engines serve that one contract. The PREFERRED engine is ONNX: a model
+directory containing `model.onnx` + `tokenizer.json` (produced by
+scripts/export_classifier_onnx.py) runs on onnxruntime + tokenizers — both
+already installed with the base package — so users need no extra
+dependencies and inherit GPU acceleration through the same provider
+selection as the embedder. The torch/transformers engine remains for
+unexported checkpoints and for export-parity verification; it is a
+development path, never a user requirement.
+
 Every stamp stores ALL facet posteriors plus the classifier/τ versions, so
 re-thresholding is a metadata operation — never a re-classify. The write path
 uses the recall-leaning τ table; sub-threshold facets stay on the shelf
@@ -21,13 +30,14 @@ uses the recall-leaning τ table; sub-threshold facets stay on the shelf
 expansion or explicit ask.
 
 The model is OPT-IN: `DAECORE_COMPREHENSION_CLASSIFIER_DIR` must point at a
-trained model directory, and the inference dependencies (torch, transformers)
-must be installed. When either is missing, `load_default()` returns None and
-callers degrade to deterministic stamping — fail-soft, never fail-broken.
+trained model directory. When the directory is unset/missing, or neither
+engine's dependencies import, `load_default()` returns None and callers
+degrade to deterministic stamping — fail-soft, never fail-broken.
 """
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -96,6 +106,15 @@ def _resolve_entailment_index(label2id: dict) -> int:
     )
 
 
+def _detect_backend(model_dir: Path) -> str:
+    """'onnx' when the exported bundle is present (the preferred engine),
+    else 'torch'. Detection is file-shape only — cheap enough for
+    availability checks that must not import an ML stack."""
+    if (model_dir / 'model.onnx').exists() and (model_dir / 'tokenizer.json').exists():
+        return 'onnx'
+    return 'torch'
+
+
 def stamps_from_posteriors(
     posteriors: dict[str, float],
     *,
@@ -119,11 +138,11 @@ def stamps_from_posteriors(
 class ComprehensionClassifier:
     """Cross-encoder classifier over a local model directory.
 
-    Lazy: torch/transformers import and model load happen on first classify,
-    never at construction, so config/doctor paths can hold an instance without
-    paying the multi-second import. Thread-safety follows the underlying
-    model's eval-mode inference (no gradient state); callers serialize writes
-    anyway (single drainer / single indexer pass).
+    Lazy: engine imports and model load happen on first classify, never at
+    construction, so config/doctor paths can hold an instance without paying
+    the load. Thread-safety follows the underlying engine's eval-mode
+    inference (no gradient state); callers serialize writes anyway (single
+    drainer / single indexer pass).
     """
 
     def __init__(
@@ -132,12 +151,20 @@ class ComprehensionClassifier:
         *,
         tau: dict[str, float] | None = None,
         tau_version: str = TAU_VERSION_RECALL_LEANING,
+        backend: str | None = None,
     ) -> None:
+        if backend not in (None, 'onnx', 'torch'):
+            raise ValueError(f'unknown backend {backend!r}')
         self.model_dir = Path(model_dir)
         self.tau = dict(tau) if tau is not None else dict(TAU_RECALL_LEANING)
         self.tau_version = tau_version
+        # An explicit backend pins the engine (parity harnesses compare both
+        # over one bundle); None auto-detects at first load.
+        self._backend: str | None = backend
         self._model = None
         self._tokenizer = None
+        self._session = None
+        self._tok = None
         self._entail_idx: int | None = None
         self._version: str | None = None
 
@@ -145,10 +172,15 @@ class ComprehensionClassifier:
     def version(self) -> str:
         """Artifact identity: directory name + weights-hash prefix. Computed
         from the weights file so a silently swapped model cannot keep stamping
-        under the old version string."""
+        under the old version string. `model.safetensors` is the identity
+        anchor even when serving via ONNX — the export is an engine change,
+        not a new instrument — with `model.onnx` as the hash source only for
+        bundles that ship without the original weights."""
         if self._version is None:
             tag = self.model_dir.name
             weights = self.model_dir / 'model.safetensors'
+            if not weights.exists():
+                weights = self.model_dir / 'model.onnx'
             if weights.exists():
                 h = hashlib.sha256()
                 with open(weights, 'rb') as f:
@@ -159,8 +191,47 @@ class ComprehensionClassifier:
         return self._version
 
     def _load(self) -> None:
-        if self._model is not None:
+        if self._model is not None or self._session is not None:
             return
+        if self._backend is None:
+            self._backend = _detect_backend(self.model_dir)
+        if self._backend == 'onnx':
+            self._load_onnx()
+        else:
+            self._load_torch()
+
+    def _load_onnx(self) -> None:
+        import onnxruntime as ort
+        from tokenizers import Tokenizer
+
+        from daecore.inference.providers import _embedder_providers
+
+        config = json.loads(
+            (self.model_dir / 'config.json').read_text(encoding='utf-8'),
+        )
+        self._entail_idx = _resolve_entailment_index(config.get('label2id'))
+        tok = Tokenizer.from_file(str(self.model_dir / 'tokenizer.json'))
+        tok.enable_truncation(MAX_LEN, strategy='only_first')
+        pad_token = '[PAD]'
+        tok_config_path = self.model_dir / 'tokenizer_config.json'
+        if tok_config_path.exists():
+            try:
+                tok_config = json.loads(tok_config_path.read_text(encoding='utf-8'))
+                pad_token = str(tok_config.get('pad_token') or pad_token)
+            except ValueError:
+                pass
+        tok.enable_padding(
+            pad_id=int(config.get('pad_token_id') or 0), pad_token=pad_token,
+        )
+        self._tok = tok
+        # Bulk-inference provider policy (DML > CUDA > CPU, DAECORE_USE_GPU
+        # override) — the classifier batches like the embedder, not like the
+        # query path. Always returns a CPU-terminated provider list.
+        self._session = ort.InferenceSession(
+            str(self.model_dir / 'model.onnx'), providers=_embedder_providers(),
+        )
+
+    def _load_torch(self) -> None:
         import torch
         from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
@@ -174,34 +245,70 @@ class ComprehensionClassifier:
         self._device = device
         self._entail_idx = _resolve_entailment_index(self._model.config.label2id)
 
+    def _entail_probs_onnx(self, premises: list[str], hypothesis: str) -> list[float]:
+        import numpy as np
+
+        encs = self._tok.encode_batch([(p, hypothesis) for p in premises])
+        ids = np.array([e.ids for e in encs], dtype=np.int64)
+        mask = np.array([e.attention_mask for e in encs], dtype=np.int64)
+        logits = self._session.run(
+            ['logits'], {'input_ids': ids, 'attention_mask': mask},
+        )[0].astype(np.float32)
+        shifted = logits - logits.max(axis=-1, keepdims=True)
+        exp = np.exp(shifted)
+        probs = exp / exp.sum(axis=-1, keepdims=True)
+        return [float(p) for p in probs[:, self._entail_idx]]
+
+    def _entail_probs_torch(self, premises: list[str], hypothesis: str) -> list[float]:
+        import torch
+
+        with torch.no_grad():
+            enc = self._tokenizer(
+                premises,
+                [hypothesis] * len(premises),
+                truncation='only_first',
+                max_length=MAX_LEN,
+                padding=True,
+                return_tensors='pt',
+            ).to(self._device)
+            probs = torch.softmax(
+                self._model(**enc).logits.float(), -1
+            )[:, self._entail_idx].cpu().numpy()
+        return [float(p) for p in probs]
+
     def classify(self, text: str) -> FacetStamps:
         return self.classify_batch([text])[0]
 
-    def classify_batch(self, texts: list[str]) -> list[FacetStamps]:
-        """Classify a batch of texts. One batched forward pass per facet."""
+    def classify_batch(
+        self, texts: list[str], *, on_progress=None,
+    ) -> list[FacetStamps]:
+        """Classify a batch of texts. One batched forward pass per facet.
+
+        ``on_progress(done, total)``, when supplied, is invoked after every
+        forward pass — ``total`` counts (facet x batch) units, so callers can
+        surface progress on large ingest passes without this module knowing
+        anything about terminals.
+        """
         self._load()
-        import torch
+        entail_probs = (
+            self._entail_probs_onnx if self._backend == 'onnx'
+            else self._entail_probs_torch
+        )
 
         premises = [(t or '')[:PREMISE_CHARS] for t in texts]
         posteriors: list[dict[str, float]] = [{} for _ in texts]
-        with torch.no_grad():
-            for facet in FACETS:
-                hypothesis = FACET_HYPOTHESES[facet]
-                for start in range(0, len(premises), BATCH_SIZE):
-                    batch = premises[start:start + BATCH_SIZE]
-                    enc = self._tokenizer(
-                        batch,
-                        [hypothesis] * len(batch),
-                        truncation='only_first',
-                        max_length=MAX_LEN,
-                        padding=True,
-                        return_tensors='pt',
-                    ).to(self._device)
-                    probs = torch.softmax(
-                        self._model(**enc).logits.float(), -1
-                    )[:, self._entail_idx].cpu().numpy()
-                    for offset, p in enumerate(probs):
-                        posteriors[start + offset][facet] = float(p)
+        n_batches = (len(premises) + BATCH_SIZE - 1) // BATCH_SIZE
+        total_units = len(FACETS) * n_batches
+        done_units = 0
+        for facet in FACETS:
+            hypothesis = FACET_HYPOTHESES[facet]
+            for start in range(0, len(premises), BATCH_SIZE):
+                batch = premises[start:start + BATCH_SIZE]
+                for offset, p in enumerate(entail_probs(batch, hypothesis)):
+                    posteriors[start + offset][facet] = float(p)
+                done_units += 1
+                if on_progress is not None:
+                    on_progress(done_units, total_units)
         version = self.version
         return [
             stamps_from_posteriors(
@@ -213,11 +320,20 @@ class ComprehensionClassifier:
 
 
 def available() -> bool:
-    """True when a model directory is configured, exists, and the inference
-    dependencies import. Cheap enough for doctor/status paths."""
+    """True when a model directory is configured, exists, and the matching
+    engine's dependencies import. The ONNX bundle needs only onnxruntime +
+    tokenizers (present with the base install); unexported checkpoints need
+    torch + transformers. Cheap enough for doctor/status paths."""
     model_dir = envconf.get('DAECORE_COMPREHENSION_CLASSIFIER_DIR')
     if not model_dir or not Path(str(model_dir)).is_dir():
         return False
+    if _detect_backend(Path(str(model_dir))) == 'onnx':
+        try:
+            import onnxruntime  # noqa: F401
+            import tokenizers  # noqa: F401
+        except ImportError:
+            return False
+        return True
     try:
         import torch  # noqa: F401
         import transformers  # noqa: F401

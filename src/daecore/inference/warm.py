@@ -1,9 +1,23 @@
 """Model warmup helpers shared by CLI and doctor remediation."""
 from __future__ import annotations
 
+import os
+
+
+def _quiet_hub_noise() -> None:
+    """Silence huggingface_hub's Windows symlink warning during downloads.
+
+    Without Developer Mode the hub falls back to a copy-based cache; that is
+    an acceptable degradation, not something every install transcript needs a
+    twelve-line lecture about. `setdefault` keeps any explicit user override.
+    The unauthenticated-rate-limit hint is left alone — it is actionable.
+    """
+    os.environ.setdefault('HF_HUB_DISABLE_SYMLINKS_WARNING', '1')
+
 
 def warm_embedder(model_id: str) -> None:
     """Pre-download or initialise the configured embedder model."""
+    _quiet_hub_noise()
     if model_id.startswith('daecore/'):
         from daecore.inference.lora_embedder import LoraOnnxEmbedder
         LoraOnnxEmbedder()
@@ -15,6 +29,7 @@ def warm_embedder(model_id: str) -> None:
 
 def warm_reranker(model_id: str) -> None:
     """Pre-download or initialise the configured reranker model."""
+    _quiet_hub_noise()
     if model_id.startswith('daecore/'):
         from daecore.inference.lora_reranker import make_reranker
         make_reranker(model_id=model_id)

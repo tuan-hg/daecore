@@ -36,6 +36,14 @@ if _SRC in sys.path:
     sys.path.remove(_SRC)
 sys.path.insert(0, _SRC)
 
+# Hermetic-suite guard: operator machines legitimately persist these env vars
+# (the live classifier bundle, GPU provider pins), but a unit suite that sees
+# them silently loads a REAL model — slow at best, and on Windows a native
+# DLL-order crash (exit 5, no traceback) at worst. Tests that want a
+# classifier construct one explicitly.
+for _ambient in ('DAECORE_COMPREHENSION_CLASSIFIER_DIR', 'DAECORE_USE_GPU'):
+    os.environ.pop(_ambient, None)
+
 # Fail fast if the bootstrap landed on a stale installed copy.
 import daecore as _daecore_bootstrap_probe  # noqa: E402
 
@@ -126,6 +134,52 @@ if 'mcp.server.fastmcp' not in sys.modules:
     sys.modules['mcp'] = _m
     sys.modules['mcp.server'] = _ms
     sys.modules['mcp.server.fastmcp'] = _fm
+
+
+def _load_real_mcp_protocol_types() -> None:
+    """File-load the REAL mcp.types / mcp.shared.message next to the stub.
+
+    The relay (mcp_launcher) and its tests construct genuine JSON-RPC frames.
+    Importing these normally would execute mcp/__init__, which pulls in the
+    real mcp.server.fastmcp and defeats the stub above; loading the submodule
+    FILES skips the package __init__ entirely. Dependency order matters:
+    mcp.types first, so mcp.shared.message's `from mcp.types import ...`
+    resolves through sys.modules instead of the stubbed package path.
+    """
+    import importlib.util as ilu
+    from pathlib import Path as _Path
+
+    saved = {
+        name: sys.modules.pop(name)
+        for name in list(sys.modules)
+        if name == 'mcp' or name.startswith('mcp.')
+    }
+    try:
+        spec = ilu.find_spec('mcp')
+    finally:
+        sys.modules.update(saved)
+    if spec is None or not spec.submodule_search_locations:
+        return
+    pkg_dir = _Path(next(iter(spec.submodule_search_locations)))
+    for dotted, relative in (
+        ('mcp.types', 'types.py'),
+        ('mcp.shared', 'shared/__init__.py'),
+        ('mcp.shared.message', 'shared/message.py'),
+    ):
+        if dotted in sys.modules:
+            continue
+        source = pkg_dir / relative
+        if not source.exists():
+            return
+        sub_spec = ilu.spec_from_file_location(dotted, source)
+        if sub_spec is None or sub_spec.loader is None:
+            return
+        module = ilu.module_from_spec(sub_spec)
+        sys.modules[dotted] = module
+        sub_spec.loader.exec_module(module)
+
+
+_load_real_mcp_protocol_types()
 
 
 @pytest.fixture(autouse=True)

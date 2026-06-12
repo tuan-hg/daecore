@@ -93,30 +93,6 @@ def cmd_version(args):
     return 0
 
 
-def cmd_update(args):
-    """Toggle auto-update on or off by writing ``[update].auto`` to daecore.toml.
-
-    `--disable` writes ``auto = false``; `--enable` writes ``auto = true``.
-    The env var ``DAECORE_AUTO_UPDATE`` always wins over this config value
-    so an operator can temporarily disable mid-session without rewriting
-    the file.
-    """
-    from daecore.daemon.update_config import set_auto_update
-
-    project_root = Path(getattr(args, 'project_root', None) or Path.cwd()).resolve()
-    if getattr(args, 'enable', False):
-        enabled = True
-    elif getattr(args, 'disable', False):
-        enabled = False
-    else:
-        print('ERROR: daecore update requires --enable or --disable', file=sys.stderr)
-        return 2
-    changed_path = set_auto_update(project_root=project_root, enabled=enabled)
-    state = 'enabled' if enabled else 'disabled'
-    print(f'daecore update: auto-update {state} ({changed_path})')
-    return 0
-
-
 def cmd_status(args):
     """Report per-scope enabled/disabled state + memory-store presence.
 

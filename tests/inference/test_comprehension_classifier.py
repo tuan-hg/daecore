@@ -1,12 +1,16 @@
 """Serving-contract guards for the comprehension classifier (no model load)."""
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
 
 from daecore.inference.comprehension_classifier import (
     FACETS,
     TAU_CONTRACT,
     TAU_RECALL_LEANING,
+    ComprehensionClassifier,
+    _detect_backend,
     _resolve_entailment_index,
     stamps_from_posteriors,
 )
@@ -56,6 +60,57 @@ class StampThresholdingTests(unittest.TestCase):
             tau=TAU_CONTRACT, classifier_version='v', tau_version='t',
         )
         self.assertEqual(s.content_types, ('observation',))
+
+
+class BackendSelectionTests(unittest.TestCase):
+    """ONNX is the preferred engine; torch is the fallback for unexported
+    checkpoints. Detection is file-shape only."""
+
+    def test_onnx_bundle_detected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / 'model.onnx').write_bytes(b'x')
+            (d / 'tokenizer.json').write_text('{}', encoding='utf-8')
+            self.assertEqual(_detect_backend(d), 'onnx')
+
+    def test_onnx_without_tokenizer_falls_back_to_torch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / 'model.onnx').write_bytes(b'x')
+            self.assertEqual(_detect_backend(d), 'torch')
+
+    def test_plain_checkpoint_uses_torch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(_detect_backend(Path(tmp)), 'torch')
+
+    def test_explicit_backend_pins_engine(self):
+        clf = ComprehensionClassifier('C:/nonexistent', backend='torch')
+        self.assertEqual(clf._backend, 'torch')
+
+    def test_unknown_backend_rejected(self):
+        with self.assertRaises(ValueError):
+            ComprehensionClassifier('C:/nonexistent', backend='tensorflow')
+
+
+class VersionIdentityTests(unittest.TestCase):
+    def test_version_prefers_safetensors_hash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / 'model.safetensors').write_bytes(b'weights')
+            (d / 'model.onnx').write_bytes(b'engine')
+            v1 = ComprehensionClassifier(d).version
+            (d / 'model.onnx').write_bytes(b'engine-reexported')
+            v2 = ComprehensionClassifier(d).version
+        # Re-exporting the engine must not change the instrument identity.
+        self.assertEqual(v1, v2)
+        self.assertIn('@', v1)
+
+    def test_version_falls_back_to_onnx_hash_without_safetensors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / 'model.onnx').write_bytes(b'engine')
+            v = ComprehensionClassifier(d).version
+        self.assertIn('@', v)
 
 
 if __name__ == '__main__':

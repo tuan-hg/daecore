@@ -11,6 +11,7 @@ Two layers:
 """
 from __future__ import annotations
 
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -58,6 +59,16 @@ class _FakeEmbedder:
 
     def embed(self, texts, batch_size=None, parallel=None):
         return [_vec_for(t) for t in texts]
+
+
+def _build_isolated(cfg) -> None:
+    """Build with the fake embedder AND no classifier env: the operator
+    machine may point DAECORE_COMPREHENSION_CLASSIFIER_DIR at a real bundle,
+    and a unit build must never load a real model from ambient state."""
+    with mock.patch.dict(os.environ), \
+         mock.patch.object(indexer, "make_embedder", return_value=_FakeEmbedder()):
+        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        indexer.build_index(cfg)
 
 
 def _make_config(repo: Path, overrides=()) -> Config:
@@ -140,8 +151,7 @@ class FacetIngestCompositionTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def _build(self):
-        with mock.patch.object(indexer, "make_embedder", return_value=_FakeEmbedder()):
-            indexer.build_index(self.cfg)
+        _build_isolated(self.cfg)
 
     def test_deterministic_path_facets_persisted(self) -> None:
         import json
@@ -161,9 +171,10 @@ class FacetIngestCompositionTests(unittest.TestCase):
         self.assertEqual((trap["content_type"], trap["action_vector"]), ("trap", "guard"))
 
     def test_unlabeled_sections_stay_unstamped_without_classifier(self) -> None:
-        # No source is embedding_eligible and no classifier is configured, so
-        # a section with no deterministic signal persists NULL facets — the
-        # honest unstamped state, never a guessed label.
+        # The source is embedding_eligible but no classifier is CONFIGURED
+        # (env cleared by the isolated build), so a section with no
+        # deterministic signal persists NULL facets — the honest unstamped
+        # state, never a guessed label.
         self._build()
         rows = _rows(self.cfg.index_path)
         for rel in ("docs/notes/freeform.md", "docs/notes/orthogonal.md"):
@@ -182,8 +193,7 @@ class FacetIngestCompositionTests(unittest.TestCase):
             self.repo,
             overrides=[OverrideConfig(path_glob="docs/notes/orthogonal.md", content_type="constraint")],
         )
-        with mock.patch.object(indexer, "make_embedder", return_value=_FakeEmbedder()):
-            indexer.build_index(cfg)
+        _build_isolated(cfg)
         row = _rows(cfg.index_path)["docs/notes/orthogonal.md"]
         self.assertEqual(row["content_type"], "rule")
         self.assertEqual(row["action_vector"], "require")
@@ -231,8 +241,7 @@ class CorpusDateIngestCompositionTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def _build(self) -> None:
-        with mock.patch.object(indexer, "make_embedder", return_value=_FakeEmbedder()):
-            indexer.build_index(self.cfg)
+        _build_isolated(self.cfg)
 
     def test_frontmatter_date_persisted_to_chunk(self) -> None:
         self._build()
@@ -277,7 +286,7 @@ class ClassifyAndStampHelperTests(unittest.TestCase):
         ))
 
         class _StubClassifier:
-            def classify_batch(self, texts):
+            def classify_batch(self, texts, *, on_progress=None):
                 return [
                     FacetStamps(
                         content_types=("decision", "rule"),

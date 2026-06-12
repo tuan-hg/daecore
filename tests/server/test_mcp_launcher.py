@@ -329,7 +329,7 @@ def test_auto_mode_exits_when_untrusted_tcp_listener_cannot_be_replaced(monkeypa
     monkeypatch.setattr(
         launcher,
         "_run_proxy_hard",
-        lambda url: pytest.fail("untrusted daemon should not be proxied"),
+        lambda url, explicit_url=False: pytest.fail("untrusted daemon should not be proxied"),
     )
     monkeypatch.setattr(launcher, "_run_in_process_stdio", lambda: calls.append("stdio"))
 
@@ -372,7 +372,7 @@ def test_route_replaces_untrusted_daecore_daemon_then_spawns(monkeypatch, tmp_pa
         "_spawn_and_wait_with_backoff",
         lambda host, port, explicit_url: calls.append(("spawn", host, port, explicit_url)) or True,
     )
-    monkeypatch.setattr(launcher, "_run_proxy_hard", lambda url: calls.append(("proxy", url)))
+    monkeypatch.setattr(launcher, "_run_proxy_hard", lambda url, explicit_url=False: calls.append(("proxy", url)))
 
     launcher._route_and_run()
 
@@ -414,7 +414,7 @@ def test_route_replaces_trusted_but_unhealthy_daemon_then_spawns(monkeypatch, tm
         "_spawn_and_wait_with_backoff",
         lambda host, port, explicit_url: calls.append(("spawn", host, port, explicit_url)) or True,
     )
-    monkeypatch.setattr(launcher, "_run_proxy_hard", lambda url: calls.append(("proxy", url)))
+    monkeypatch.setattr(launcher, "_run_proxy_hard", lambda url, explicit_url=False: calls.append(("proxy", url)))
 
     launcher._route_and_run()
 
@@ -447,7 +447,7 @@ def test_auto_mode_exits_when_recovery_cannot_clear_daemon(monkeypatch, tmp_path
     monkeypatch.setattr(
         launcher,
         "_run_proxy_hard",
-        lambda url: pytest.fail("unhealthy daemon should not be proxied"),
+        lambda url, explicit_url=False: pytest.fail("unhealthy daemon should not be proxied"),
     )
     monkeypatch.setattr(launcher, "_run_in_process_stdio", lambda: calls.append("stdio"))
 
@@ -600,7 +600,7 @@ def test_route_trusts_explicit_daemon_url(monkeypatch, tmp_path):
     monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port: True)
     monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port: False)
     monkeypatch.setattr(launcher, "_run_in_process_stdio", lambda: pytest.fail("explicit URL should proxy"))
-    monkeypatch.setattr(launcher, "_run_proxy_hard", lambda url: calls.append(url))
+    monkeypatch.setattr(launcher, "_run_proxy_hard", lambda url, explicit_url=False: calls.append(url))
 
     launcher._route_and_run()
 
@@ -632,7 +632,7 @@ def test_auto_mode_waits_for_peer_spawn_when_spawn_lock_unavailable(monkeypatch,
         "_spawn_daemon_detached",
         lambda host, port: pytest.fail("spawn should not run without a lock"),
     )
-    monkeypatch.setattr(launcher, "_run_proxy_hard", lambda url: calls.append(("proxy", url)))
+    monkeypatch.setattr(launcher, "_run_proxy_hard", lambda url, explicit_url=False: calls.append(("proxy", url)))
     monkeypatch.setattr(launcher, "_run_in_process_stdio", lambda: calls.append("stdio"))
 
     launcher._route_and_run()
@@ -754,9 +754,18 @@ def test_proxy_records_connection_failure(monkeypatch, tmp_path):
         lambda connection_id, **kwargs: closed.append((connection_id, kwargs)),
     )
 
-    with pytest.raises(RuntimeError, match="boom"):
-        anyio.run(launcher._run_proxy, "http://127.0.0.1:7424/mcp")
+    # The session swallows the connection failure and RETURNS the reason —
+    # the resilient loop (not an escaping exception) decides what happens
+    # next. This is the immediate-RST-at-open path that used to kill relays.
+    async def _drive():
+        return await launcher._run_proxy_session(
+            "http://127.0.0.1:7424/mcp", None, None, launcher._RelayState(),
+        )
 
+    reason, pump_duration = anyio.run(_drive)
+
+    assert reason == "proxy_failed"
+    assert pump_duration == 0.0  # the pump never started
     assert opened
     assert closed
     assert closed[0][0] == opened[0][0]
@@ -843,9 +852,9 @@ def test_proxy_liveness_config_env_override_and_disable(monkeypatch, tmp_path):
 
 def test_run_proxy_tears_down_cleanly_when_daemon_dies_mid_connection(monkeypatch, tmp_path):
     # End-to-end: the daemon goes unreachable while both pumps block on a
-    # half-open connection (the 2026-05-31 hang). The watchdog must fire,
-    # `_run_proxy` must return CLEANLY (not raise), and the close telemetry must
-    # read `daemon_unreachable` (NOT relabeled `proxy_failed`).
+    # half-open connection (the 2026-05-31 hang). The watchdog must fire, the
+    # session must return CLEANLY with reason `daemon_unreachable` (NOT
+    # relabeled `proxy_failed`) so the resilient loop reconnects.
     launcher = load_launcher(monkeypatch, tmp_path)
 
     import sys
@@ -880,46 +889,33 @@ def test_run_proxy_tears_down_cleanly_when_daemon_dies_mid_connection(monkeypatc
 
         return _CM()
 
-    def fake_stdio_server():
-        # down_read: stdin; never sent → `async for` blocks.
-        _in_send, down_read = anyio.create_memory_object_stream(0)
-        down_write, _out_recv = anyio.create_memory_object_stream(8)
-
-        class _CM:
-            async def __aenter__(self):
-                return (down_read, down_write)
-
-            async def __aexit__(self, *exc):
-                down_read.close()
-                return False
-
-        return _CM()
-
     mcp_mod = sys.modules.get("mcp") or types.ModuleType("mcp")
     monkeypatch.setattr(mcp_mod, "__path__", [], raising=False)
     client_mod = types.ModuleType("mcp.client")
     client_mod.__path__ = []
     streamable_http_mod = types.ModuleType("mcp.client.streamable_http")
     streamable_http_mod.streamablehttp_client = fake_streamablehttp_client
-    server_mod = sys.modules.get("mcp.server") or types.ModuleType("mcp.server")
-    monkeypatch.setattr(server_mod, "__path__", [], raising=False)
-    stdio_mod = types.ModuleType("mcp.server.stdio")
-    stdio_mod.stdio_server = fake_stdio_server
     monkeypatch.setitem(sys.modules, "mcp", mcp_mod)
     monkeypatch.setitem(sys.modules, "mcp.client", client_mod)
     monkeypatch.setitem(sys.modules, "mcp.client.streamable_http", streamable_http_mod)
-    monkeypatch.setitem(sys.modules, "mcp.server", server_mod)
-    monkeypatch.setitem(sys.modules, "mcp.server.stdio", stdio_mod)
 
     # Must return cleanly (no exception escaping) under a watchdog teardown;
     # move_on_after bounds the test so a broken watchdog fails fast, not hangs.
     async def _drive():
+        # down_read: stdin; never sent → `async for` blocks.
+        _in_send, down_read = anyio.create_memory_object_stream(0)
+        down_write, _out_recv = anyio.create_memory_object_stream(8)
         with anyio.move_on_after(10) as scope:
-            await launcher._run_proxy("http://127.0.0.1:7424/mcp")
-        return scope.cancelled_caught
+            reason, _pump_duration = await launcher._run_proxy_session(
+                "http://127.0.0.1:7424/mcp", down_read, down_write,
+                launcher._RelayState(),
+            )
+            return scope.cancelled_caught, reason
+        return scope.cancelled_caught, None
 
-    hung = anyio.run(_drive)
-    assert not hung, "_run_proxy hung — watchdog did not tear it down"
+    hung, reason = anyio.run(_drive)
+    assert not hung, "_run_proxy_session hung — watchdog did not tear it down"
+    assert reason == "daemon_unreachable"
     assert closed, "no close telemetry recorded"
     assert closed[0]["reason"] == "daemon_unreachable"
     assert closed[0]["level"] == "warn"

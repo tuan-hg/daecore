@@ -43,7 +43,6 @@ from daecore.cli.daemon_commands import (
     cmd_enable,
     cmd_serve,
     cmd_status,
-    cmd_update,
     cmd_version,
 )
 from daecore.cli.demo_commands import cmd_demo
@@ -95,6 +94,9 @@ from daecore.cli.retrieval import (
     cmd_stats,
     cmd_warm,
 )
+from daecore.cli.restart_commands import (
+    cmd_restart,
+)
 from daecore.cli.salience_commands import cmd_salience
 from daecore.cli.setup_commands import (
     _AI_CANDIDATE_DIRS,
@@ -116,6 +118,9 @@ from daecore.cli.ui_commands import (
     _spawn_vite_dev_server,
     _wait_for_port,
     cmd_ui,
+)
+from daecore.cli.update_commands import (
+    cmd_update,
 )
 from daecore.cli.verify_commands import (
     cmd_anchor_export,

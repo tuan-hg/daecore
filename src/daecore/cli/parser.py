@@ -32,6 +32,7 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'disable': VisibilityClass.OPERATOR,
     'version': VisibilityClass.OPERATOR,
     'update': VisibilityClass.OPERATOR,
+    'restart': VisibilityClass.OPERATOR,
     'enable': VisibilityClass.OPERATOR,
     'status': VisibilityClass.OPERATOR,
     'doctor': VisibilityClass.OPERATOR,
@@ -483,22 +484,42 @@ def build_parser() -> argparse.ArgumentParser:
 
     update_p = sub.add_parser(
         'update',
-        help='Toggle auto-update by writing [update].auto in daecore.toml.',
+        help='Update daecore now (install, templates, schema-aware reindex) '
+             '— or toggle auto-update with --enable/--disable',
     )
-    update_p_group = update_p.add_mutually_exclusive_group(required=True)
+    update_p.add_argument(
+        '--source',
+        help='Install from a local source tree instead of the published package',
+    )
+    update_p.add_argument(
+        '--check', action='store_true',
+        help='Report what an update would do without changing anything',
+    )
+    update_p.add_argument(
+        '--no-refresh', action='store_true', dest='no_refresh',
+        help='Skip the automatic index rebuild on a schema-version change',
+    )
+    update_p_group = update_p.add_mutually_exclusive_group()
     update_p_group.add_argument(
         '--enable',
         action='store_true',
-        help='Enable auto-update.',
+        help='Enable background auto-update and exit.',
     )
     update_p_group.add_argument(
         '--disable',
         action='store_true',
-        help='Disable auto-update.',
+        help='Disable background auto-update and exit.',
     )
     update_p.add_argument(
         '--project-root',
-        help='Project root holding daecore.toml (defaults to CWD).',
+        help='Project root holding daecore.toml (defaults to CWD; '
+             'used by --enable/--disable).',
+    )
+
+    sub.add_parser(
+        'restart',
+        help='Restart the daemon in place — connected hosts reattach through '
+             'their relay on the next tool call',
     )
 
     enable_p = sub.add_parser(
@@ -1407,6 +1428,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'enable': _cli.cmd_enable,
         'version': _cli.cmd_version,
         'update': _cli.cmd_update,
+        'restart': _cli.cmd_restart,
         'status': _cli.cmd_status,
         'doctor': _cli.cmd_doctor,
         'verify-events': _cli.cmd_verify_events,
