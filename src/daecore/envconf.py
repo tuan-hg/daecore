@@ -198,6 +198,13 @@ _REGISTRY: dict[str, EnvVar] = {
         'DAECORE_RERANK_GPU_THRESHOLD', int, 5,
         'Min docs to trigger GPU rerank', OwnerCategory.SEARCH,
     ),
+    'DAECORE_OCI_RANK_MODE': EnvVar(
+        'DAECORE_OCI_RANK_MODE', str, '',
+        'Coordinate-conditioned ranking over the fused pool: "" (unset / on) '
+        '| off | shadow | on; shadow computes per-row feature layers for '
+        'telemetry without reordering',
+        OwnerCategory.SEARCH,
+    ),
     'DAECORE_RERANK_STICKY_CPU_SECONDS': EnvVar(
         'DAECORE_RERANK_STICKY_CPU_SECONDS', int, 300,
         'Sticky-CPU window after GPU failure', OwnerCategory.SEARCH,

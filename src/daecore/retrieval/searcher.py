@@ -23,6 +23,7 @@ import sqlite_vec
 
 from daecore import envconf, storage
 from daecore.observability import profile_io as _profile_io
+from daecore.retrieval import oci_ranker
 from daecore.retrieval.adaptive_topk import AdaptiveTopKPolicy
 
 
@@ -798,21 +799,50 @@ class SemanticSearcher:
             return rowids
         return [rowid for rowid in rowids if rowid in allowed_rowids]
 
-    def _build_results(self, rowids, dense_score_by_rowid, *, top_k, dense_threshold):
+    @staticmethod
+    def _oci_rank_config():
+        """Coordinate-ranking mode comes from the environment ('' inherits
+        the on default; 'shadow' logs features without reordering; 'off'
+        disables). Coefficients are the module's hand-set conservative
+        entry values; per-tool overrides arrive with the
+        learned-calibration artifact."""
+        mode = (envconf.get('DAECORE_OCI_RANK_MODE') or 'on').lower()
+        if mode not in oci_ranker.MODES:
+            mode = 'on'
+        return oci_ranker.OciRankConfig(mode=mode)
+
+    def _build_results(self, rowids, dense_score_by_rowid, *, top_k,
+                       dense_threshold, oci_context=None):
         """Filter by `dense_threshold` first, then slice to top_k.
 
         Earlier versions sliced `rowids[:top_k]` before filtering, so a caller
         asking for top_k=N with a threshold could receive far fewer results
         even when more above-threshold candidates existed downstream. The
         threshold drops weak candidates; the slice trims the survivors to N.
+
+        Coordinate-conditioned ranking runs on the FULL fetched pool before
+        the threshold/slice mechanics: it reorders candidates (a permutation,
+        never a membership change) so coordinate-strong rows can enter the
+        visible top_k window. Each emitted result carries its feature layer
+        under 'oci' for telemetry; shadow mode keeps the order untouched.
         """
         rows = self._fetch_rows(rowids)
+        oci_layers = None
+        if rows:
+            rows, oci_layers = oci_ranker.rank(
+                rows,
+                config=self._oci_rank_config(),
+                context=oci_context or oci_ranker.QueryContext(),
+            )
         results = []
-        for row in rows:
+        for index, row in enumerate(rows):
             score = dense_score_by_rowid.get(int(row['rowid']))
             if dense_threshold is not None and score is not None and score < dense_threshold:
                 continue
-            results.append(self._to_result(row, score=score))
+            result = self._to_result(row, score=score)
+            if oci_layers is not None:
+                result['oci'] = oci_layers[index]
+            results.append(result)
             if len(results) >= top_k:
                 break
         return results
@@ -927,7 +957,8 @@ class SemanticSearcher:
                       query_variants=None,
                       expand_if_weak: bool = False,
                       _already_expanded: bool = False,
-                      facet_rowids: set[int] | None = None):
+                      facet_rowids: set[int] | None = None,
+                      oci_context: 'oci_ranker.QueryContext | None' = None):
         """BM25 + dense + (RRF or TM2C2) fusion + optional cross-encoder rerank.
 
         `fusion`: 'rrf' (rank-based, k=rrf_k) or 'tm2c2' (min-max normalized
@@ -1057,6 +1088,7 @@ class SemanticSearcher:
                     'alpha': alpha,
                     'graph_expand_max': graph_expand_max,
                     'query_variants': query_variants,
+                    'oci_context': oci_context,
                 },
             )
 
@@ -1084,6 +1116,7 @@ class SemanticSearcher:
                     'alpha': alpha,
                     'graph_expand_max': graph_expand_max,
                     'query_variants': query_variants,
+                    'oci_context': oci_context,
                 },
             )
 
@@ -1098,6 +1131,7 @@ class SemanticSearcher:
             dense_score_by_rowid=dense_score_by_rowid,
             top_k=top_k,
             dense_threshold=dense_threshold,
+            oci_context=oci_context,
         )
         if routed is not None:
             return self._maybe_adaptive_expand(
@@ -1118,6 +1152,7 @@ class SemanticSearcher:
                     'alpha': alpha,
                     'graph_expand_max': graph_expand_max,
                     'query_variants': query_variants,
+                    'oci_context': oci_context,
                 },
             )
 
@@ -1127,6 +1162,7 @@ class SemanticSearcher:
             dense_score_by_rowid=dense_score_by_rowid,
             top_k=top_k,
             dense_threshold=dense_threshold,
+            oci_context=oci_context,
         )
         if reranked is not None:
             return self._maybe_adaptive_expand(
@@ -1147,6 +1183,7 @@ class SemanticSearcher:
                     'alpha': alpha,
                     'graph_expand_max': graph_expand_max,
                     'query_variants': query_variants,
+                    'oci_context': oci_context,
                 },
             )
 
@@ -1156,6 +1193,7 @@ class SemanticSearcher:
             dense_score_by_rowid,
             top_k=top_k,
             dense_threshold=dense_threshold,
+            oci_context=oci_context,
         )
         _profile_recall('search_build', (time.perf_counter() - t) * 1000)
         return self._maybe_adaptive_expand(
@@ -1188,6 +1226,7 @@ class SemanticSearcher:
         dense_score_by_rowid,
         top_k,
         dense_threshold,
+        oci_context=None,
     ):
         """Return dense-only paraphrase results when the router fires."""
         # Adaptive paraphrase router. When BM25 finds nothing strong (top-1
@@ -1219,6 +1258,7 @@ class SemanticSearcher:
             dense_score_by_rowid,
             top_k=top_k,
             dense_threshold=dense_threshold,
+            oci_context=oci_context,
         )
         _profile_recall('search_build', (time.perf_counter() - t) * 1000)
         return built
@@ -1231,6 +1271,7 @@ class SemanticSearcher:
         dense_score_by_rowid,
         top_k,
         dense_threshold,
+        oci_context=None,
     ):
         """Return reranked results when DAECORE_RERANK_MODE opts in."""
         # Rerank is opt-in. Paired bootstrap on the augmented golden set
@@ -1273,6 +1314,7 @@ class SemanticSearcher:
             dense_score_by_rowid,
             top_k=top_k,
             dense_threshold=dense_threshold,
+            oci_context=oci_context,
         )
         _profile_recall('search_build', (time.perf_counter() - t) * 1000)
         return built

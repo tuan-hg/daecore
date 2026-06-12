@@ -1,0 +1,265 @@
+"""Second-stage coordinate-conditioned ranking over the fused candidate pool.
+
+Reorders the hybrid pipeline's fused top-N pool using each row's ontological
+coordinates (facets, provenance authority, lifecycle, recency, zone). Three
+contract guarantees, in priority order:
+
+1. Membership-monotone: the ranker returns a permutation of the pool it was
+   given — it never adds, drops, or threshold-filters candidates. Membership
+   changes belong to the explicit filter/threshold/slice mechanics around it.
+2. Null-axis rule: an axis missing on either the query context or the
+   candidate row contributes exactly zero — neither boost nor penalty. One
+   deliberate exception: a corpus row with no authority stamp is canonical
+   by the epistemic bridge contract (None -> canonical), not unknown. A pool
+   with no coordinate data still keeps its incoming (fused) order
+   byte-identically — the normalization is uniform and ties keep incoming
+   order.
+3. Provenance ladder: at equal everything-else, higher provenance authority
+   (canonical > local > imported > generated) never ranks below lower. The
+   guarantee is structural — authority uses an ascending encoding and every
+   coefficient is constrained non-negative — so no coefficient assignment can
+   violate it; tuning changes magnitudes only.
+
+Modes: 'on' (the default) reorders; 'shadow' computes and reports per-row
+feature layers without touching the order (telemetry/training rows at zero
+rank risk); 'off' passes the pool through untouched. Scoring is a per-tool
+sign-constrained linear blend over the incoming order plus coordinate
+features — a dot product per row, no model artifacts on the query path.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+
+MODES = ('off', 'shadow', 'on')
+
+# Ascending provenance ladder. Unknown labels map to None (null axis), not 0:
+# an unrecognized authority must stay neutral rather than sink to the floor.
+_AUTHORITY_LADDER = {
+    'generated': 0.0,
+    'generated_memory': 0.0,
+    'imported': 1.0 / 3.0,
+    'local': 2.0 / 3.0,
+    'canonical': 1.0,
+}
+
+_LIFECYCLE_SCORE = {
+    'active': 1.0,
+    'candidate': 0.5,
+    'superseded': 0.0,
+    'refuted': 0.0,
+    'deprecated': 0.0,
+    'archived': 0.0,
+}
+
+# Which classifier facet a tool's results should lean toward. Tools without
+# an affinity (brief, general search) leave the facet axis null.
+_TOOL_FACET_AFFINITY = {
+    'recall_decisions': 'decision',
+    'recall_rules': 'rule',
+    'recall_learnings': 'trap',
+    'recall_lessons': 'trap',
+    'recall_errors': 'trap',
+    'recall_design': 'design',
+}
+
+_RECENCY_HALFLIFE_DAYS = 90.0
+
+FEATURE_NAMES = (
+    'fused',        # incoming-order anchor, always present
+    'facet_match',  # posterior mass on the tool's affine facet
+    'authority',    # provenance ladder position
+    'validation',   # earned trust (no corpus plumbing yet; null until wired)
+    'lifecycle',    # active > candidate > terminal
+    'recency',      # halflife decay over corpus_date
+    'zone_overlap', # query zone == row zone (needs query context)
+)
+
+
+@dataclass(frozen=True)
+class QueryContext:
+    """Coordinates known about the QUERY side. Every field optional —
+    missing fields null the corresponding axis. `facet` (set by callers that
+    route on the content-type axis directly) takes precedence over the
+    tool-name affinity map."""
+    tool: str | None = None
+    facet: str | None = None
+    zone: str | None = None
+    as_of: str | None = None
+
+
+@dataclass(frozen=True)
+class Coefficients:
+    """Non-negative weights for one tool. The incoming-order anchor stays
+    dominant by convention so coordinate features perturb locally instead of
+    rewriting the ranking; the constructor enforces only the sign constraint
+    (the structural ladder guarantee), not relative magnitudes."""
+    fused: float = 1.0
+    facet_match: float = 0.15
+    authority: float = 0.10
+    validation: float = 0.0
+    lifecycle: float = 0.05
+    recency: float = 0.05
+    zone_overlap: float = 0.0
+
+    def __post_init__(self):
+        for name in FEATURE_NAMES:
+            value = getattr(self, name)
+            if value < 0:
+                raise ValueError(
+                    f'coefficient {name!r} is negative ({value}); the '
+                    f'provenance-ladder guarantee requires non-negative '
+                    f'weights over ascending encodings'
+                )
+
+    def as_dict(self) -> dict:
+        return {name: getattr(self, name) for name in FEATURE_NAMES}
+
+
+@dataclass
+class OciRankConfig:
+    mode: str = 'on'
+    default: Coefficients = field(default_factory=Coefficients)
+    per_tool: dict = field(default_factory=dict)
+
+    def __post_init__(self):
+        if self.mode not in MODES:
+            raise ValueError(f'oci_rank mode {self.mode!r} not in {MODES}')
+
+    def coefficients_for(self, tool: str | None) -> Coefficients:
+        if tool and tool in self.per_tool:
+            return self.per_tool[tool]
+        return self.default
+
+
+def _parse_date(value) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value))
+    except (ValueError, OverflowError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _row_get(row, key):
+    try:
+        value = row[key]
+    except (KeyError, IndexError, TypeError):
+        return None
+    return value
+
+
+def extract_features(row, *, position: int, pool_size: int,
+                     context: QueryContext, now: datetime | None = None) -> dict:
+    """Per-row feature vector. None marks a null axis (contributes zero);
+    every non-null value lies in [0, 1] with 'better' always higher."""
+    features: dict = {}
+
+    # Incoming-order anchor: linear in pool position, 1.0 for the head.
+    if pool_size > 1:
+        features['fused'] = 1.0 - (position / (pool_size - 1))
+    else:
+        features['fused'] = 1.0
+
+    facet = context.facet or _TOOL_FACET_AFFINITY.get(context.tool or '')
+    posteriors = _row_get(row, 'facet_posteriors')
+    if facet and isinstance(posteriors, dict) and facet in posteriors:
+        try:
+            features['facet_match'] = max(0.0, min(1.0, float(posteriors[facet])))
+        except (TypeError, ValueError):
+            features['facet_match'] = None
+    else:
+        features['facet_match'] = None
+
+    authority = _row_get(row, 'authority')
+    if authority:
+        features['authority'] = _AUTHORITY_LADDER.get(str(authority))
+    else:
+        # Unstamped corpus is canonical by the epistemic bridge contract
+        # (None -> canonical); indexes built before write-time stamping
+        # carry NULL authority on every corpus row, and treating that as a
+        # null axis would let explicitly stamped imported/generated rows
+        # outrank canonical content. Memory-class rows are always stamped
+        # at projection, so a missing authority there stays a null axis.
+        memory_class = _row_get(row, 'memory_class') or 'corpus'
+        features['authority'] = (
+            _AUTHORITY_LADDER['canonical'] if memory_class == 'corpus' else None
+        )
+
+    # Earned trust lives on memory records and is not projected into result
+    # rows yet; the axis stays null (and its entry coefficient zero) until
+    # the plumbing exists, so enabling it later is a data change, not a
+    # contract change.
+    features['validation'] = None
+
+    lifecycle = _row_get(row, 'lifecycle_state')
+    features['lifecycle'] = _LIFECYCLE_SCORE.get(str(lifecycle)) if lifecycle else None
+
+    corpus_date = _parse_date(_row_get(row, 'corpus_date'))
+    if corpus_date is not None:
+        reference = now or datetime.now(timezone.utc)
+        age_days = max(0.0, (reference - corpus_date).total_seconds() / 86400.0)
+        features['recency'] = math.exp(-math.log(2.0) * age_days / _RECENCY_HALFLIFE_DAYS)
+    else:
+        features['recency'] = None
+
+    zone = _row_get(row, 'zone')
+    if context.zone and zone:
+        features['zone_overlap'] = 1.0 if str(zone) == context.zone else 0.0
+    else:
+        features['zone_overlap'] = None
+
+    return features
+
+
+def score_features(features: dict, coefficients: Coefficients) -> float:
+    total = 0.0
+    for name in FEATURE_NAMES:
+        value = features.get(name)
+        if value is None:
+            continue
+        total += getattr(coefficients, name) * value
+    return total
+
+
+def rank(rows, *, config: OciRankConfig, context: QueryContext,
+         now: datetime | None = None):
+    """Reorder a candidate pool by coordinate-conditioned score.
+
+    Returns (ordered_rows, layers). `ordered_rows` is always a permutation of
+    `rows`; in 'off' and 'shadow' modes it IS `rows` unchanged. `layers` is a
+    per-row breakdown ALIGNED TO THE RETURNED ORDER — layers[i] describes
+    ordered_rows[i] (the incoming position survives inside the 'fused'
+    feature value). None in 'off' mode where nothing was computed.
+    """
+    rows = list(rows)
+    if config.mode == 'off' or not rows:
+        return rows, None
+
+    if now is None:
+        # Resolved once per call, not per row — recency decay across one
+        # pool must share a single reference instant anyway.
+        now = datetime.now(timezone.utc)
+    coefficients = config.coefficients_for(context.tool)
+    pool_size = len(rows)
+    scored = []
+    for position, row in enumerate(rows):
+        features = extract_features(
+            row, position=position, pool_size=pool_size,
+            context=context, now=now,
+        )
+        score = score_features(features, coefficients)
+        layer = {'features': features, 'score': round(score, 6)}
+        scored.append((score, position, row, layer))
+
+    if config.mode == 'on':
+        # Stable on the incoming order: equal scores keep their fused rank.
+        scored.sort(key=lambda item: (-item[0], item[1]))
+    return (
+        [row for _score, _position, row, _layer in scored],
+        [layer for _score, _position, _row, layer in scored],
+    )

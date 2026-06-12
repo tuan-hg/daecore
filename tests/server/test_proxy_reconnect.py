@@ -428,6 +428,11 @@ class TestSessionTerminatedDetection:
         assert launcher._is_session_terminated_error(
             _session_terminated_error(9, text="SESSION TERMINATED"),
         )
+        # SDK paths vary the sentinel; a missed variant re-wedges the relay,
+        # so the match is substring by design.
+        assert launcher._is_session_terminated_error(
+            _session_terminated_error(9, text="Session terminated by server"),
+        )
 
     def test_detector_ignores_normal_traffic_and_other_errors(
         self, monkeypatch, tmp_path,
@@ -487,8 +492,11 @@ class TestSessionTerminatedDetection:
                 "http://127.0.0.1:7424/mcp", down_read, down_write, state,
             )
 
-        reason, _pump_duration = anyio.run(scenario)
+        reason, pump_duration = anyio.run(scenario)
         assert reason == "session_terminated"
+        # The error arrived DURING the pump (not the handshake), so the
+        # outage-window accounting must see a real pump duration.
+        assert pump_duration > 0
         # The error was dropped, never forwarded to the host...
         with pytest.raises(anyio.WouldBlock):
             host_out.receive_nowait()

@@ -165,6 +165,10 @@ class FacetIngestCompositionTests(unittest.TestCase):
         self.assertIsNone(dec["facet_posteriors"])
         self.assertIsNone(dec["classifier_version"])
         self.assertEqual(dec["zone"], "docs")
+        # No declared authority anywhere in this fixture: every corpus chunk
+        # is stamped canonical explicitly (the epistemic bridge contract,
+        # None -> canonical, made durable at write time).
+        self.assertEqual(dec["authority"], "canonical")
         rule = rows["docs/rules/coding.md"]
         self.assertEqual((rule["content_type"], rule["action_vector"]), ("rule", "require"))
         trap = rows["docs/errors-resolved.md"]
@@ -183,6 +187,9 @@ class FacetIngestCompositionTests(unittest.TestCase):
             self.assertIsNone(row["content_types"], rel)
             self.assertIsNone(row["action_vector"], rel)
             self.assertIsNone(row["facet_confidence"], rel)
+            # Facets may honestly abstain; authority never does — corpus
+            # provenance is a contract, not a classification.
+            self.assertEqual(row["authority"], "canonical", rel)
 
     def test_override_pins_facet_over_path_and_classifier(self) -> None:
         # Pin the orthogonal note (which otherwise abstains) to a constraint.

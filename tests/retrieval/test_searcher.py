@@ -89,6 +89,76 @@ class BuildResultsTests(unittest.TestCase):
         self.assertEqual(len(out), 3)
 
 
+class OciRankIntegrationTests(unittest.TestCase):
+    """Coordinate-conditioned ranking hooks `_build_results` — the single
+    funnel all hybrid paths flow through. The reorder runs on the FULL
+    fetched pool BEFORE the threshold/slice mechanics, so coordinate-strong
+    rows can enter the visible top_k window; the per-row feature layer rides
+    each result under 'oci'."""
+
+    def _searcher_with_rows(self, authorities):
+        s = searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
+        s._fetch_rows = lambda rowids: [
+            {
+                'rowid': r,
+                'id': f'c-{r}',
+                'content': f'chunk-{r}',
+                'source': 'decisions',
+                'source_path': f'file-{r}.md',
+                'section_path': None,
+                'date': None,
+                'type': None,
+                'title': None,
+                'authority': authorities.get(r),
+            }
+            for r in rowids
+        ]
+        return s
+
+    def test_default_mode_is_on_with_layers_attached(self):
+        # DAECORE_OCI_RANK_MODE unset → 'on': coordinate ranking is not
+        # opt-in. With the conservative entry coefficients the fused anchor
+        # still dominates an adjacent pair, so this order holds — and every
+        # result carries its feature layer.
+        s = self._searcher_with_rows({1: 'generated', 2: 'canonical'})
+        self.assertEqual(s._oci_rank_config().mode, 'on')
+        out = s._build_results([1, 2], {}, top_k=5, dense_threshold=None)
+        self.assertEqual([r['chunk_id'] for r in out], ['c-1', 'c-2'])
+        self.assertIn('oci', out[0])
+        self.assertIn('features', out[0]['oci'])
+        self.assertEqual(out[1]['oci']['features']['authority'], 1.0)
+
+    def test_shadow_mode_attaches_layers_without_reordering(self):
+        from daecore.retrieval.oci_ranker import Coefficients, OciRankConfig
+        s = self._searcher_with_rows({1: 'generated', 2: 'canonical'})
+        # Coefficients that WOULD flip the pair in 'on' mode...
+        s._oci_rank_config = lambda: OciRankConfig(
+            mode='shadow', default=Coefficients(fused=0.0, authority=1.0),
+        )
+        out = s._build_results([1, 2], {}, top_k=5, dense_threshold=None)
+        # ...must not move anything in shadow; layers still ride along.
+        self.assertEqual([r['chunk_id'] for r in out], ['c-1', 'c-2'])
+        self.assertIn('oci', out[0])
+
+    def test_on_mode_reorders_the_pool_before_the_slice(self):
+        # top_k=1 with the higher-authority row at the WORSE fused position:
+        # only a pre-slice reorder can put it in the returned window.
+        from daecore.retrieval.oci_ranker import Coefficients, OciRankConfig
+        s = self._searcher_with_rows({1: 'generated', 2: 'canonical'})
+        s._oci_rank_config = lambda: OciRankConfig(
+            mode='on', default=Coefficients(fused=0.0, authority=1.0),
+        )
+        out = s._build_results([1, 2], {}, top_k=1, dense_threshold=None)
+        self.assertEqual([r['chunk_id'] for r in out], ['c-2'])
+
+    def test_off_mode_emits_no_layer(self):
+        from daecore.retrieval.oci_ranker import OciRankConfig
+        s = self._searcher_with_rows({1: 'canonical'})
+        s._oci_rank_config = lambda: OciRankConfig(mode='off')
+        out = s._build_results([1], {}, top_k=5, dense_threshold=None)
+        self.assertNotIn('oci', out[0])
+
+
 class VocabPreflightTests(unittest.TestCase):
     """`_query_definitely_misses` is the cheap front-door gate.
 
@@ -272,7 +342,7 @@ class MultiQueryHybridSearchTests(unittest.TestCase):
             return list(rowids)
 
         s._rerank = _rerank
-        s._build_results = lambda rowids, scores, *, top_k, dense_threshold: [
+        s._build_results = lambda rowids, scores, *, top_k, dense_threshold, oci_context=None: [
             {"rowid": rid, "score": round(scores[rid], 4)}
             for rid in rowids[:top_k]
         ]
@@ -319,7 +389,7 @@ class HybridSearchRerankTests(unittest.TestCase):
             self.rerank_calls.append((q, list(rowids)))
             return list(reversed(list(rowids)))
         s._rerank = _rerank
-        s._build_results = lambda rowids, scores, *, top_k, dense_threshold: [
+        s._build_results = lambda rowids, scores, *, top_k, dense_threshold, oci_context=None: [
             {"rowid": rid} for rid in rowids[:top_k]
         ]
         return s
@@ -405,7 +475,7 @@ class ParaphraseRouterTests(unittest.TestCase):
         ]
         s._filter_pairs_by_allowed = lambda pairs, _allowed: pairs
         s._filter_rowids = lambda rowids, _allowed: rowids
-        s._build_results = lambda rowids, _scores, *, top_k, dense_threshold: [
+        s._build_results = lambda rowids, _scores, *, top_k, dense_threshold, oci_context=None: [
             {"rowid": rid} for rid in rowids[:top_k]
         ]
         # Sentinel: rerank should NOT fire when router catches the query.
@@ -527,7 +597,7 @@ class VocabPreflightLaneTests(unittest.TestCase):
             s._dense_retrieve = lambda emb, top_n: [(7, 0.93)]
             s._bm25_retrieve_scored = _bm25_must_not_run
             s._rerank = lambda q, rowids: list(rowids)
-            s._build_results = lambda rowids, scores, *, top_k, dense_threshold: [
+            s._build_results = lambda rowids, scores, *, top_k, dense_threshold, oci_context=None: [
                 {"rowid": rid, "score": round(scores[rid], 4)}
                 for rid in rowids[:top_k]
             ]

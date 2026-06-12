@@ -230,6 +230,7 @@ def _search_source(
     reconstitute: bool,
 ):
     import daecore.server as _s
+    from daecore.retrieval.oci_ranker import QueryContext
 
     config = _s._get_config()
     inner_top_k = max(top_k * 3, top_k + 10) if reconstitute else top_k
@@ -243,6 +244,7 @@ def _search_source(
         fusion=config.fusion.mode,
         alpha=config.fusion.alpha,
         query_variants=_query_variant_pairs(query_text, query_embedding),
+        oci_context=QueryContext(tool=f'recall_{source_filter}'),
     )
     if reconstitute:
         raw = _reconstitute_errors_entries(raw)
@@ -289,6 +291,15 @@ def _search_corpus_by_facets(
     )
     if not facet_rowids:
         return []
+    from daecore.retrieval.oci_ranker import QueryContext
+
+    # A single requested content_type IS the query's facet coordinate; a
+    # multi-facet request has no single affinity, so the axis stays null.
+    facet = (
+        content_types[0]
+        if content_types and len(content_types) == 1
+        else None
+    )
     inner_top_k = max(top_k * 3, top_k + 10) if reconstitute else top_k
     raw = _s._get_searcher().hybrid_search(
         query_text,
@@ -300,6 +311,7 @@ def _search_corpus_by_facets(
         alpha=config.fusion.alpha,
         query_variants=_query_variant_pairs(query_text, query_embedding),
         facet_rowids=facet_rowids,
+        oci_context=QueryContext(facet=facet),
     )
     if reconstitute:
         from daecore.retrieval.reconstitution import reconstitute_errors_entries

@@ -673,7 +673,11 @@ def _classify_and_stamp_facets(
             c['content_type'] = content_type
             c['content_types'] = list(content_types) if content_types else None
             c['lifecycle_state'] = d.lifecycle
-            c['authority'] = d.authority
+            # Unstamped corpus is canonical by the epistemic bridge
+            # (None -> canonical). Stamp it explicitly so every row carries
+            # its provenance; read-side normalization then only matters for
+            # indexes built before this pass.
+            c['authority'] = d.authority or 'canonical'
             c['facet_confidence'] = facet_confidence
             c['action_vector'] = action_vector
             c['facet_posteriors'] = dict(facet_posteriors) if facet_posteriors else None

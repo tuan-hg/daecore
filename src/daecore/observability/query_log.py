@@ -240,6 +240,12 @@ def _chunk_summary(result: dict[str, Any]) -> dict[str, Any]:
     # 4-way breakdown when running its own queries.
     if score is not None:
         out['score_layers'] = {'final': round(float(score), 4)}
+    # Coordinate-conditioned ranking attaches its per-row feature layer
+    # under 'oci' (shadow mode included) — recorded so logged queries carry
+    # ranking-calibration training features alongside the final score.
+    oci = result.get('oci')
+    if isinstance(oci, dict):
+        out.setdefault('score_layers', {})['oci'] = oci
     return out
 
 

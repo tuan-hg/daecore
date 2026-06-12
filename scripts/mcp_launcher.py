@@ -1123,7 +1123,14 @@ def _is_session_terminated_error(message) -> bool:
     for this case, and a replacement daemon on the same port revives TCP
     before the liveness watchdog can trip, so this response is the ONLY
     signal the relay gets. Forwarding it verbatim would wedge the session
-    permanently: every later call re-POSTs the same dead session id."""
+    permanently: every later call re-POSTs the same dead session id.
+
+    The text match is deliberately SUBSTRING, not equality: SDK paths vary
+    the sentinel ("Session terminated", "Session terminated by server"),
+    and a missed variant recreates the permanent wedge, while a false
+    positive merely costs one bounded reconnect answered with an honest
+    retry-me. The positive-32600 code requirement keeps ordinary JSON-RPC
+    errors (negative codes) out regardless of their text."""
     root = getattr(getattr(message, "message", None), "root", None)
     error = getattr(root, "error", None)
     if error is None:

@@ -1,0 +1,241 @@
+"""Coordinate-conditioned ranking — contract tests.
+
+The three guarantees under test, in order of importance: membership
+monotonicity (always a permutation), the null-axis rule (no coordinates →
+incoming order untouched), and the provenance ladder (higher authority never
+below lower at equal everything-else, structurally enforced by sign
+constraints over ascending encodings).
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+import pytest
+
+from daecore.retrieval.oci_ranker import (
+    Coefficients,
+    OciRankConfig,
+    QueryContext,
+    extract_features,
+    rank,
+)
+
+NOW = datetime(2026, 6, 12, tzinfo=timezone.utc)
+
+
+def _row(rowid, **coords):
+    base = {
+        'id': f'chunk-{rowid}',
+        'content': f'content {rowid}',
+        'authority': None,
+        'lifecycle_state': None,
+        'facet_posteriors': None,
+        'corpus_date': None,
+        'zone': None,
+    }
+    base.update(coords)
+    return base
+
+
+def _ids(rows):
+    return [r['id'] for r in rows]
+
+
+class TestNullAxisRule:
+    def test_pool_without_coordinates_keeps_incoming_order(self):
+        rows = [_row(i) for i in range(6)]
+        config = OciRankConfig(mode='on')
+        ordered, layers = rank(rows, config=config, context=QueryContext(), now=NOW)
+        assert _ids(ordered) == _ids(rows)
+        assert len(layers) == 6
+
+    def test_axis_missing_on_query_side_is_null(self):
+        # Row HAS a zone, but the query context doesn't — zone axis must
+        # contribute nothing rather than penalize or reward.
+        features = extract_features(
+            _row(0, zone='api'), position=0, pool_size=2,
+            context=QueryContext(zone=None), now=NOW,
+        )
+        assert features['zone_overlap'] is None
+
+    def test_unknown_authority_label_is_null_not_floor(self):
+        features = extract_features(
+            _row(0, authority='experimental-new-label'), position=0,
+            pool_size=2, context=QueryContext(), now=NOW,
+        )
+        assert features['authority'] is None
+
+
+class TestMembershipMonotonicity:
+    def test_rank_returns_a_permutation(self):
+        rows = [
+            _row(0, authority='generated'),
+            _row(1, authority='canonical'),
+            _row(2),
+            _row(3, lifecycle_state='active'),
+        ]
+        config = OciRankConfig(mode='on')
+        ordered, _ = rank(rows, config=config, context=QueryContext(), now=NOW)
+        assert sorted(_ids(ordered)) == sorted(_ids(rows))
+        assert len(ordered) == len(rows)
+
+    def test_empty_pool(self):
+        ordered, layers = rank([], config=OciRankConfig(mode='on'),
+                               context=QueryContext(), now=NOW)
+        assert ordered == []
+        assert layers is None
+
+
+class TestProvenanceLadder:
+    @pytest.mark.parametrize('lower,higher', [
+        ('generated', 'imported'),
+        ('generated_memory', 'imported'),
+        ('imported', 'local'),
+        ('local', 'canonical'),
+        ('generated', 'canonical'),
+    ])
+    def test_higher_authority_never_below_lower_at_equal_else(self, lower, higher):
+        # Equal everything-else: the fused anchor is silenced so authority is
+        # the ONLY differing axis, and the lower-authority row enters at the
+        # better incoming position. The ladder must still lift higher above
+        # lower — the structural guarantee, not an anchor artifact.
+        rows = [_row(0, authority=lower), _row(1, authority=higher)]
+        config = OciRankConfig(mode='on', default=Coefficients(fused=0.0))
+        ordered, _ = rank(rows, config=config, context=QueryContext(), now=NOW)
+        assert _ids(ordered).index('chunk-1') < _ids(ordered).index('chunk-0')
+
+    def test_unstamped_corpus_row_outranks_stamped_memory_rows(self):
+        # Indexes built before write-time stamping carry NULL authority on
+        # every corpus row while memory rows are explicitly stamped at
+        # projection. Unstamped corpus is canonical by the epistemic bridge
+        # contract — it must not lose the ladder to imported/generated rows.
+        rows = [
+            _row(0, authority='imported', memory_class='imported'),
+            _row(1, authority='generated', memory_class='written'),
+            _row(2),  # unstamped corpus: authority None, memory_class None
+        ]
+        config = OciRankConfig(mode='on', default=Coefficients(fused=0.0))
+        ordered, layers = rank(rows, config=config, context=QueryContext(), now=NOW)
+        assert _ids(ordered)[0] == 'chunk-2'
+        assert layers[0]['features']['authority'] == 1.0
+
+    def test_unstamped_memory_row_keeps_the_null_axis(self):
+        # The canonical normalization is corpus-only; a memory-class row
+        # missing its stamp stays neutral rather than inheriting trust.
+        features = extract_features(
+            _row(0, memory_class='written'), position=0, pool_size=2,
+            context=QueryContext(), now=NOW,
+        )
+        assert features['authority'] is None
+
+    def test_negative_coefficient_rejected(self):
+        with pytest.raises(ValueError, match='non-negative'):
+            Coefficients(authority=-0.1)
+
+
+class TestModes:
+    def test_off_passes_through_without_computing(self):
+        rows = [_row(0, authority='generated'), _row(1, authority='canonical')]
+        ordered, layers = rank(rows, config=OciRankConfig(mode='off'),
+                               context=QueryContext(), now=NOW)
+        assert _ids(ordered) == _ids(rows)
+        assert layers is None
+
+    def test_shadow_computes_layers_without_reordering(self):
+        # Coordinates strongly favor row 1; shadow must report that in the
+        # layers while leaving the order untouched.
+        rows = [_row(0, authority='generated'), _row(1, authority='canonical')]
+        ordered, layers = rank(rows, config=OciRankConfig(mode='shadow'),
+                               context=QueryContext(), now=NOW)
+        assert _ids(ordered) == _ids(rows)
+        assert layers is not None
+        assert layers[1]['features']['authority'] == 1.0
+
+    def test_bad_mode_rejected(self):
+        with pytest.raises(ValueError, match='mode'):
+            OciRankConfig(mode='aggressive')
+
+
+class TestFeatures:
+    def test_facet_affinity_lifts_matching_posterior(self):
+        rows = [
+            _row(0, facet_posteriors={'decision': 0.05}),
+            _row(1, facet_posteriors={'decision': 0.95}),
+        ]
+        # Anchor silenced: the posterior difference alone must flip the pair.
+        config = OciRankConfig(mode='on', default=Coefficients(fused=0.0))
+        context = QueryContext(tool='recall_decisions')
+        ordered, layers = rank(rows, config=config, context=context, now=NOW)
+        assert _ids(ordered) == ['chunk-1', 'chunk-0']
+        # Layers align to the RETURNED order.
+        assert layers[0]['features']['facet_match'] == 0.95
+        assert layers[1]['features']['facet_match'] == 0.05
+
+    def test_explicit_facet_overrides_tool_affinity(self):
+        # Facet-routed callers know the content-type axis directly; it wins
+        # over (or substitutes for) the tool-name map.
+        features = extract_features(
+            _row(0, facet_posteriors={'rule': 0.8}), position=0, pool_size=2,
+            context=QueryContext(tool=None, facet='rule'), now=NOW,
+        )
+        assert features['facet_match'] == 0.8
+
+    def test_layers_align_to_returned_order(self):
+        rows = [_row(0, authority='generated'), _row(1, authority='canonical')]
+        config = OciRankConfig(mode='on', default=Coefficients(fused=0.0))
+        ordered, layers = rank(rows, config=config, context=QueryContext(), now=NOW)
+        assert _ids(ordered) == ['chunk-1', 'chunk-0']
+        assert layers[0]['features']['authority'] == 1.0
+        assert layers[1]['features']['authority'] == 0.0
+
+    def test_tool_without_affinity_nulls_the_facet_axis(self):
+        features = extract_features(
+            _row(0, facet_posteriors={'decision': 0.9}), position=0,
+            pool_size=2, context=QueryContext(tool='brief'), now=NOW,
+        )
+        assert features['facet_match'] is None
+
+    def test_recency_decays_with_age(self):
+        recent = extract_features(
+            _row(0, corpus_date='2026-06-01'), position=0, pool_size=2,
+            context=QueryContext(), now=NOW,
+        )
+        old = extract_features(
+            _row(1, corpus_date='2024-06-01'), position=0, pool_size=2,
+            context=QueryContext(), now=NOW,
+        )
+        assert recent['recency'] > old['recency']
+        assert 0.0 < old['recency'] < recent['recency'] <= 1.0
+
+    def test_unparseable_date_is_null(self):
+        features = extract_features(
+            _row(0, corpus_date='not-a-date'), position=0, pool_size=2,
+            context=QueryContext(), now=NOW,
+        )
+        assert features['recency'] is None
+
+    def test_fused_anchor_is_linear_in_position(self):
+        head = extract_features(_row(0), position=0, pool_size=5,
+                                context=QueryContext(), now=NOW)
+        tail = extract_features(_row(4), position=4, pool_size=5,
+                                context=QueryContext(), now=NOW)
+        assert head['fused'] == 1.0
+        assert tail['fused'] == 0.0
+
+
+class TestStabilityAndOverrides:
+    def test_equal_scores_keep_incoming_order(self):
+        rows = [_row(i, authority='local') for i in range(4)]
+        # Kill the fused anchor so every row scores identically.
+        config = OciRankConfig(mode='on', default=Coefficients(fused=0.0))
+        ordered, _ = rank(rows, config=config, context=QueryContext(), now=NOW)
+        assert _ids(ordered) == _ids(rows)
+
+    def test_per_tool_coefficients_override_default(self):
+        config = OciRankConfig(
+            mode='on',
+            per_tool={'recall_rules': Coefficients(authority=0.9)},
+        )
+        assert config.coefficients_for('recall_rules').authority == 0.9
+        assert config.coefficients_for('recall_design').authority == 0.10
+        assert config.coefficients_for(None).authority == 0.10
