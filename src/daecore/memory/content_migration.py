@@ -1,0 +1,302 @@
+"""Legacy memory content migration: rewrite → re-stamp → recompute.
+
+Records written before free-form classification carry bracket-structured
+bodies (`[TRAP] …`, `[trap-1:] … [fix] …`) with caller-declared type tags.
+The migration rewrites them into coherent prose (one distinct insight per
+record — splitting multi-insight bodies, merging facet-sections of one
+insight), re-stamps the rewritten text with the comprehension classifier,
+and recomputes tier/decay from the new stamps. Originals are preserved:
+a full store backup is taken before any apply, and each migrated original
+is superseded (never deleted), parent-linked from its replacements.
+
+The rewrite itself is judgment work performed OUTSIDE this module (an
+operator-driven editorial pass produces a rewrite plan); this module owns
+the deterministic halves — export, apply, verification — so the pipeline
+is idempotent and auditable:
+
+  export_rewrite_batches(store, out_dir)   → batches of records to rewrite
+  apply_rewrite_plan(store, plan_path)     → idempotent apply of one plan
+  migration_report(store, out_dir)         → counts + manifest
+
+Plan format (JSONL, one decision per original record):
+  {"record_id": "...", "action": "rewrite",
+   "rewrites": [{"content": "<coherent prose>"}, ...]}   # 1 = merge/clean, >1 = split
+  {"record_id": "...", "action": "keep"}                 # already coherent → re-stamp only
+  {"record_id": "...", "action": "skip", "reason": "…"}  # leave untouched
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import shutil
+import time
+from pathlib import Path
+from typing import Any
+
+from daecore.memory.schema import MemoryEvent, MemoryEventType, utc_now
+
+# Bracket-structure tells: a leading [TAG] marker or section markers like
+# [trap-1:] / [signal] / [fix] anywhere in the body. Records matching none
+# of these are already prose and only need a re-stamp.
+_LEAD_TAG_RE = re.compile(r'^\s*\[(?:TRAP|PATTERN|REVIEW_PATTERN|DECISION|OBS|STATE)\b', re.IGNORECASE)
+_SECTION_RE = re.compile(r'\[(?:signal|cause|fix|ref|trap-\d+|pattern-\d+|impact|scope)[:\]]', re.IGNORECASE)
+
+BATCH_SIZE = 25
+
+
+def is_structured(content: str) -> bool:
+    """True when the body carries the legacy bracket structure."""
+    head = (content or '').lstrip()[:64]
+    return bool(_LEAD_TAG_RE.match(head)) or bool(_SECTION_RE.search(content or ''))
+
+
+def needs_migration(record) -> bool:
+    """A record needs the migration when it predates classifier stamping:
+    no posteriors on file means its types were declared, not inferred."""
+    return record.facet_posteriors is None and record.classifier_version is None
+
+
+def export_rewrite_batches(store, out_dir: str | Path) -> dict[str, Any]:
+    """Write the rewrite work-list as JSONL batches. Read-only on the store.
+
+    Each line carries everything an editor needs: id, content, declared
+    types, scope, tags, structure flag. Returns the census used by the
+    dry-run report.
+    """
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    records = [r for r in store.list_records() if needs_migration(r)]
+    structured = [r for r in records if is_structured(r.content)]
+    prose = [r for r in records if not is_structured(r.content)]
+    rows = [
+        {
+            'record_id': r.id,
+            'content': r.content,
+            'types': list(r.types),
+            'scope': r.scope,
+            'tags': list(r.tags or []),
+            'tier': r.tier.value,
+            'state': r.state.value,
+            'epistemic_class': r.epistemic_class,
+            'structured': is_structured(r.content),
+        }
+        for r in records
+    ]
+    for i in range(0, len(rows), BATCH_SIZE):
+        batch = rows[i:i + BATCH_SIZE]
+        path = out / f'rewrite_batch_{i // BATCH_SIZE:03d}.jsonl'
+        with open(path, 'w', encoding='utf-8') as f:
+            for row in batch:
+                f.write(json.dumps(row, ensure_ascii=False) + '\n')
+    census = {
+        'total_records': len(store.list_records()),
+        'needing_migration': len(records),
+        'structured': len(structured),
+        'prose_restamp_only': len(prose),
+        'batches': (len(rows) + BATCH_SIZE - 1) // BATCH_SIZE,
+        'batch_size': BATCH_SIZE,
+    }
+    (out / 'census.json').write_text(
+        json.dumps(census, indent=2), encoding='utf-8',
+    )
+    return census
+
+
+def backup_store(store, out_dir: str | Path) -> list[Path]:
+    """Copy the store's data files aside before any mutation.
+
+    Backend-aware: the plaintext backend keeps one records.jsonl; the
+    encrypted backend keeps store.enc plus its SQLite WAL sidecars — all of
+    them must be captured or the backup is silently empty. Raises when
+    nothing was copied: a migration must never proceed believing it has a
+    backup it does not have.
+    """
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    stamp = int(time.time())
+    copied: list[Path] = []
+    candidates = [Path(store.records_path)]
+    enc = Path(store.memory_dir) / 'store.enc'
+    candidates += [enc, enc.with_name(enc.name + '-wal'), enc.with_name(enc.name + '-shm')]
+    for src in candidates:
+        if src.exists():
+            dst = out / f'pre-migration.{stamp}.{src.name}'
+            shutil.copy2(src, dst)
+            copied.append(dst)
+    if not copied:
+        raise RuntimeError(
+            f'backup found no store data files under {store.memory_dir} — refusing to proceed'
+        )
+    return copied
+
+
+def apply_rewrite_plan(
+    store,
+    plan_path: str | Path,
+    *,
+    classifier=None,
+) -> dict[str, Any]:
+    """Apply one rewrite plan. Idempotent: an original already superseded by
+    this migration is skipped on re-run.
+
+    Per 'rewrite' decision: each rewrite body is written as a NEW record
+    through the standard write path — the classifier stamps it (stage 2)
+    and tier/half-life derive from the stamps (stage 3) — with the
+    original's declared types preserved as provenance and the original
+    superseded + parent-linked, never deleted. Per 'keep' decision: the
+    record is re-stamped in place on its existing content.
+    """
+    plan_rows = [
+        json.loads(line)
+        for line in Path(plan_path).read_text(encoding='utf-8').splitlines()
+        if line.strip()
+    ]
+    counters = {
+        'rewritten': 0, 'split_children': 0, 'restamped': 0,
+        'skipped': 0, 'already_applied': 0, 'missing': 0,
+    }
+    for row in plan_rows:
+        record = store.get(row['record_id'])
+        if record is None:
+            counters['missing'] += 1
+            continue
+        action = row.get('action')
+        if action == 'skip':
+            counters['skipped'] += 1
+            continue
+        if record.lifecycle_state == 'superseded' and (
+            record.metadata or {}
+        ).get('content_migration'):
+            counters['already_applied'] += 1
+            continue
+        if action == 'keep':
+            if record.classifier_version is not None:
+                counters['already_applied'] += 1
+                continue
+            restamp_record(store, record, classifier=classifier)
+            counters['restamped'] += 1
+            continue
+        if action != 'rewrite':
+            counters['skipped'] += 1
+            continue
+        rewrites = row.get('rewrites') or []
+        if not rewrites:
+            counters['skipped'] += 1
+            continue
+        child_ids: list[str] = []
+        for part in rewrites:
+            child = store.remember(
+                content=part['content'],
+                scope=record.scope,
+                tags=list(record.tags or []),
+                confidence=record.confidence,
+                source=record.source,
+                source_origin='migration',
+                epistemic_class=record.epistemic_class,
+                validation_status=record.validation_status,
+                linked_memory_ids=[record.id],
+                declared_types=list(record.types),
+                metadata={'content_migration': {'parent': record.id}},
+            )
+            child_ids.append(child.id)
+        _supersede_original(store, record, child_ids)
+        counters['rewritten'] += 1
+        counters['split_children'] += max(0, len(child_ids) - 1)
+    return counters
+
+
+def restamp_record(store, record, *, classifier=None) -> None:
+    """Stage 2+3 for an already-coherent record: classify its existing
+    content, replace the routing types (declared types preserved as
+    provenance), recompute tier and the continuous half-life."""
+    from daecore.memory.coordinates import primary_content_type
+    from daecore.memory.schema import (
+        TIER_DEFAULT_HALF_LIFE_HOURS, MemoryTier, tier_for_types,
+    )
+
+    if classifier is None:
+        from daecore.inference import comprehension_classifier as cc
+        classifier = cc.load_default()
+    if classifier is None:
+        raise RuntimeError(
+            'comprehension classifier unavailable — set '
+            'DAECORE_COMPREHENSION_CLASSIFIER_DIR before re-stamping'
+        )
+    stamps = classifier.classify(record.content)
+    declared = list(record.declared_types or record.types)
+    record.declared_types = declared
+    record.types = list(stamps.content_types)
+    record.facet_posteriors = dict(stamps.posteriors)
+    record.classifier_version = stamps.classifier_version
+    record.tau_version = stamps.tau_version
+    record.content_type = primary_content_type(record.types)
+    record.tier = tier_for_types(record.types)
+    soft = max(stamps.posteriors.values(), default=0.0)
+    record.base_half_life_hours = max(
+        TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.SHORT],
+        soft * TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.LONG],
+    )
+    record.updated_at = utc_now()
+    store.save_record(
+        record,
+        event_type=MemoryEventType.RESTAMPED,
+        reason='content migration: re-stamped in place',
+    )
+
+
+def _supersede_original(store, record, child_ids: list[str]) -> None:
+    record.lifecycle_state = 'superseded'
+    record.superseded_by = child_ids[0] if child_ids else None
+    meta = dict(record.metadata or {})
+    meta['content_migration'] = {'children': child_ids}
+    record.metadata = meta
+    record.updated_at = utc_now()
+    store.save_record(
+        record,
+        event_type=MemoryEventType.SUPERSEDED,
+        reason=f'content migration: superseded by {len(child_ids)} rewritten record(s)',
+    )
+
+
+def migration_report(store, out_dir: str | Path) -> dict[str, Any]:
+    """Post-apply manifest: counts, facet-flip summary, content hash —
+    the auditable record of the migration event."""
+    records = store.list_records()
+    migrated = [
+        r for r in records
+        if (r.metadata or {}).get('content_migration')
+        or r.source_origin == 'migration'
+    ]
+    flips = sum(
+        1 for r in migrated
+        if r.declared_types and sorted(r.declared_types) != sorted(r.types)
+    )
+    manifest = {
+        'ts': utc_now().isoformat(),
+        'total_records': len(records),
+        'migrated_or_created': len(migrated),
+        'facet_flips_vs_declared': flips,
+        'records_sha256': _records_hash(store),
+    }
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / 'migration_manifest.json').write_text(
+        json.dumps(manifest, indent=2), encoding='utf-8',
+    )
+    return manifest
+
+
+def _records_hash(store) -> str | None:
+    """Content hash over the canonical record dicts (backend-independent —
+    hashing the encrypted container would change on every page rewrite)."""
+    h = hashlib.sha256()
+    for r in sorted(store.list_records(include_inactive=True), key=lambda x: x.id):
+        h.update(json.dumps(r.to_dict(), sort_keys=True).encode('utf-8'))
+    return h.hexdigest()
+
+
+__all__ = [
+    'apply_rewrite_plan', 'backup_store', 'export_rewrite_batches',
+    'is_structured', 'migration_report', 'needs_migration', 'restamp_record',
+]

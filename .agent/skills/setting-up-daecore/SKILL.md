@@ -83,7 +83,7 @@ Tell the user to add this to `.mcp.json` at the repo root:
 }
 ```
 
-Then restart their MCP host (Claude Code, Cursor, Continue, etc.). The host will register one `recall_<source>` tool per `[[sources]]` entry in their `daecore.toml`, plus generic `prepare_context`, `refresh_archive`, `health` tools.
+Then restart their MCP host (Claude Code, Cursor, Continue, etc.). The host will register one `recall_<source>` tool per `[[sources]]` entry in their `daecore.toml`, plus `recall_memory`, `recall_learnings` (past failures and reusable patterns), `recall_design` (design rationale and structure), `brief` (canonical corpus + generated memory in one budget-aware bundle), `remember`, `refresh_archive`, and `health` tools.
 
 ## Step 6 (optional, only when the corpus is mature): bootstrap a real golden set
 

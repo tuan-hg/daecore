@@ -48,13 +48,13 @@ class StableIdTests:
 
         resolved_tier = tier_for_types(types_in)
         constrained, _ = _constrain_content(content, TIER_CONTENT_BYTE_LIMITS[resolved_tier])
-        expected = memory_id(constrained, resolved_tier, scope)
+        expected = memory_id(constrained, scope)
 
         resolved_tier_2 = MemoryTier(resolved_tier)
         constrained_2, _ = _constrain_content(
             content, TIER_CONTENT_BYTE_LIMITS[resolved_tier_2],
         )
-        server_computed = memory_id(constrained_2, resolved_tier_2, scope)
+        server_computed = memory_id(constrained_2, scope)
 
         assert server_computed == expected, (
             'server-side id must equal MemoryStore-side id so flag_conflict + '
@@ -85,7 +85,7 @@ class StableIdTests:
 
         tier = tier_for_types(types_in)
         constrained, _ = _constrain_content(content, TIER_CONTENT_BYTE_LIMITS[tier])
-        server_id = memory_id(constrained, tier, scope)
+        server_id = memory_id(constrained, scope)
 
         store = MemoryStore(tmp_path)
         wq = WriteQueue(
@@ -124,8 +124,8 @@ class StableIdTests:
         scope = None
         constrained, _ = _constrain_content(content, TIER_CONTENT_BYTE_LIMITS[tier])
 
-        a = memory_id(constrained, tier, scope)
-        b = memory_id(constrained, tier, scope)
+        a = memory_id(constrained, scope)
+        b = memory_id(constrained, scope)
         assert a == b
 
 

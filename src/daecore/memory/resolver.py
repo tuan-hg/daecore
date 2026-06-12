@@ -337,7 +337,7 @@ def apply_agent_resolution(
         if not merged_content:
             raise ValueError('merge requires merged_content')
         merged_scope = decision.get('scope') or winner.scope
-        if memory_id(merged_content, winner.tier, merged_scope) in {winner.id, loser.id}:
+        if memory_id(merged_content, merged_scope) in {winner.id, loser.id}:
             raise ValueError(
                 'merge resolved to an existing conflict participant; use supersede or provide distinct merged_content'
             )

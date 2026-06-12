@@ -34,8 +34,7 @@ The rule applies on every Cursor turn (`alwaysApply: true`, `globs: ["**/*"]`):
 
 - Reminds the agent that Daecore is an augmented memory layer, not a
   passive search server.
-- Lists the intent-routed `recall_*` tools and `prepare_agent_context` /
-  `prepare_brief`.
+- Lists the intent-routed `recall_*` tools and `brief`.
 - Spells out write policy + conflict handling.
 - Restates the trust boundary on `<corpus-excerpt>` fences.
 

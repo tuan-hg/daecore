@@ -3,7 +3,7 @@ Daecore searcher — hybrid retrieval over SQLite (sqlite-vec + FTS5).
 
 Two search modes:
   * `search(query_embedding, ...)`  — dense cosine via sqlite-vec, threshold filter,
-    legacy compatibility for `recall_lessons` / `recall_decisions`.
+    legacy compatibility for `recall_learnings` / `recall_decisions`.
   * `hybrid_search(query_text, query_embedding, ...)` — FTS5 BM25 + sqlite-vec
     dense + RRF fusion + optional cross-encoder rerank.
 
@@ -737,8 +737,9 @@ class SemanticSearcher:
         placeholders = ','.join('?' * len(rowids))
         rows = self.conn.execute(
             f'SELECT rowid, id, source, source_path, section_path, content, '
-            f'date, type, title, content_type, lifecycle_state, authority, '
-            f'facet_confidence, action_vector, corpus_date '
+            f'date, type, title, content_type, content_types, lifecycle_state, '
+            f'authority, facet_confidence, action_vector, facet_posteriors, '
+            f'memory_class, memory_id, zone, valid_at, invalid_at, corpus_date '
             f'FROM chunks WHERE rowid IN ({placeholders})',
             tuple(int(r) for r in rowids),
         ).fetchall()
@@ -757,6 +758,7 @@ class SemanticSearcher:
             return None
 
     def _to_result(self, row, score=None):
+        from daecore.storage import decode_content_types, decode_posteriors
         return {
             'chunk_id': row['id'],         # exposes chunk id for UI graph join
             'text': row['content'],
@@ -769,10 +771,17 @@ class SemanticSearcher:
             'type': row['type'],
             'title': row['title'],
             'content_type': self._row_get(row, 'content_type'),
+            'content_types': decode_content_types(self._row_get(row, 'content_types')),
             'lifecycle_state': self._row_get(row, 'lifecycle_state'),
             'authority': self._row_get(row, 'authority'),
             'facet_confidence': self._row_get(row, 'facet_confidence'),
             'action_vector': self._row_get(row, 'action_vector'),
+            'facet_posteriors': decode_posteriors(self._row_get(row, 'facet_posteriors')),
+            'memory_class': self._row_get(row, 'memory_class') or 'corpus',
+            'memory_id': self._row_get(row, 'memory_id'),
+            'zone': self._row_get(row, 'zone'),
+            'valid_at': self._row_get(row, 'valid_at'),
+            'invalid_at': self._row_get(row, 'invalid_at'),
             'corpus_date': self._row_get(row, 'corpus_date'),
             'score': round(float(score), 4) if score is not None else None,
         }
@@ -1282,19 +1291,23 @@ class SemanticSearcher:
     def _rowids_for_facets(
         self,
         content_types,
-        record_kind=None,
         lifecycle=None,
         authority=None,
+        memory_classes=None,
+        include_derived=False,
     ) -> set[int]:
         """Return rowids for chunks matching the given facet filters.
 
         Filters are combined with AND, each applied only when present:
-        content_type IN (?,..), record_kind=?, lifecycle_state=?, authority=?.
-        At least one filter must be given — with none, the result is the empty
-        set (a facet tool with no filter is a misconfiguration, never "the whole
-        corpus"). content_types and record_kind are independent axes:
-        recall_decisions/rules route by content_type only; recall_errors/lessons
-        route by record_kind only (incident/learning).
+        content_types set-membership, lifecycle_state=?, authority=?,
+        memory_class IN (?,..). At least one filter must be given — with none,
+        the result is the empty set (a facet tool with no filter is a
+        misconfiguration, never "the whole corpus").
+
+        content_types matches by SET-MEMBERSHIP over the stored multi-label
+        column: a chunk stamped {rule, design} matches both a rule filter and
+        a design filter. The legacy single-label `content_type` column is the
+        derived primary and is NOT consulted here.
 
         When `lifecycle` is not given, a recall-leaning default applies:
         terminal-state chunks (superseded/refuted/deprecated/archived) are
@@ -1303,19 +1316,22 @@ class SemanticSearcher:
         `lifecycle=` value overrides the default entirely (including asking
         for a terminal state on purpose).
 
-        Results are cached per (content_types_tuple, record_kind, lifecycle,
-        authority) key. Cache is invalidated alongside _rowids_cache in
-        invalidate_caches() and close().
+        Results are cached per (content_types_tuple, lifecycle, authority,
+        memory_classes_tuple) key. Cache is invalidated alongside
+        _rowids_cache in invalidate_caches() and close().
         """
-        cache_key = (tuple(content_types or ()), record_kind, lifecycle, authority)
+        cache_key = (
+            tuple(content_types or ()), lifecycle, authority,
+            tuple(memory_classes or ()), include_derived,
+        )
         cached = self._facet_rowids_cache.get(cache_key)
         if cached is not None:
             return cached
         no_filter = (
             not content_types
-            and record_kind is None
             and lifecycle is None
             and authority is None
+            and not memory_classes
         )
         if no_filter or self.conn is None:
             self._facet_rowids_cache[cache_key] = set()
@@ -1324,11 +1340,20 @@ class SemanticSearcher:
         params: list = []
         if content_types:
             placeholders = ','.join('?' for _ in content_types)
-            conditions.append(f'content_type IN ({placeholders})')
+            conditions.append(
+                'EXISTS (SELECT 1 FROM json_each(chunks.content_types) AS ct '
+                f'WHERE ct.value IN ({placeholders}))'
+            )
             params.extend(content_types)
-        if record_kind is not None:
-            conditions.append('record_kind = ?')
-            params.append(record_kind)
+        if memory_classes:
+            placeholders = ','.join('?' for _ in memory_classes)
+            conditions.append(f'memory_class IN ({placeholders})')
+            params.extend(memory_classes)
+        elif not include_derived:
+            # Derived memories are shelf-class: out of the main pool by
+            # default (echo-loop defense), admitted only by an explicit class
+            # filter or include_derived=True.
+            conditions.append("memory_class <> 'derived'")
         if lifecycle is not None:
             conditions.append('lifecycle_state = ?')
             params.append(lifecycle)

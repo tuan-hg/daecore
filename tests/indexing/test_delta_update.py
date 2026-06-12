@@ -48,7 +48,6 @@ def _make_config(repo: Path) -> Config:
             ),
         ),
         graph=GraphConfig(),
-        prepare_context_patterns=(),
         live_reindex=LiveReindexConfig(),
     )
 
@@ -245,7 +244,6 @@ class GraphReferencesAfterDeltaTests(unittest.TestCase):
                         ),
                     ),
                 ),
-                prepare_context_patterns=(),
                 live_reindex=LiveReindexConfig(),
             )
             indexer.build_index(cfg)
@@ -303,7 +301,6 @@ class GraphReferencesAfterDeltaTests(unittest.TestCase):
                         ),
                     ),
                 ),
-                prepare_context_patterns=(),
                 live_reindex=LiveReindexConfig(),
             )
             indexer.build_index(cfg)

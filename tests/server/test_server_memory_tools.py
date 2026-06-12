@@ -82,7 +82,7 @@ class RecallMemoryTests(unittest.TestCase):
         # Zero-result body must point the agent at canonical fallbacks
         # instead of leaving them stranded.
         self.assertIn('No matching generated memory', body)
-        self.assertIn('prepare_brief', body)
+        self.assertIn('brief', body)
         self.assertIn('recall_<source>', body)
 
     def test_recall_memory_renders_pending_memtable_content(self):
@@ -186,29 +186,9 @@ class PrepareAgentContextBudgetTests(unittest.TestCase):
     def test_default_budget_is_10_corpus_10_memory(self):
         import inspect
         server, _ = _load_server_with_config(_BASIC_TOML)
-        sig = inspect.signature(server.prepare_agent_context)
+        sig = inspect.signature(server.brief)
         self.assertEqual(sig.parameters['max_corpus'].default, 10)
         self.assertEqual(sig.parameters['max_memory'].default, 10)
-        self.assertIsNone(sig.parameters['max_per_source'].default)
-
-    def test_legacy_max_per_source_emits_deprecation_warning(self):
-        import warnings
-        from unittest.mock import patch
-        server, _ = _load_server_with_config(_BASIC_TOML)
-        empty_memory = {'items': [], 'filtered_total': 0,
-                        'filtered_reasons': {}}
-        with patch.object(server, '_search_corpus', return_value=[]), \
-             patch.object(server, '_embed', return_value=[0.0] * 8), \
-             patch('daecore.retrieval.context_composer.retrieve_memory_context',
-                   return_value=empty_memory), \
-             patch('daecore.memory.MemoryStore', autospec=True):
-            with warnings.catch_warnings(record=True) as caught:
-                warnings.simplefilter('always')
-                server.prepare_agent_context('q', max_per_source=4)
-            deprecation = [w for w in caught
-                           if issubclass(w.category, DeprecationWarning)]
-            self.assertEqual(len(deprecation), 1)
-            self.assertIn('max_per_source', str(deprecation[0].message))
 
     def test_json_format_returns_parseable_json_without_banner(self):
         from unittest.mock import patch
@@ -221,7 +201,7 @@ class PrepareAgentContextBudgetTests(unittest.TestCase):
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory), \
              patch('daecore.memory.MemoryStore', autospec=True):
-            body = server.prepare_agent_context('q', format='json')
+            body = server.brief('q', format='json')
 
         payload = json.loads(body)
         self.assertEqual(payload['query'], 'q')
@@ -254,7 +234,7 @@ class PrepareAgentContextBudgetTests(unittest.TestCase):
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=memory), \
              patch('daecore.memory.MemoryStore', autospec=True):
-            body = server.prepare_agent_context('q')
+            body = server.brief('q')
 
         banner = body.splitlines()[0]
         self.assertIn(' · 2 sources · ', banner)
@@ -279,8 +259,8 @@ class PrepareAgentContextBudgetTests(unittest.TestCase):
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory) as fake_retrieve, \
              patch('daecore.memory.MemoryStore', autospec=True):
-            server.prepare_agent_context('q')
-            server.prepare_agent_context('q')
+            server.brief('q')
+            server.brief('q')
 
         self.assertEqual(fake_retrieve.call_count, 2)
 
@@ -304,7 +284,7 @@ class PrepareAgentContextBudgetTests(unittest.TestCase):
                    return_value=empty_memory) as fake_retrieve, \
              patch('daecore.memory.MemoryStore', autospec=True), \
              patch.object(server, '_detect_scope', return_value='scope-a'):
-            server.prepare_agent_context('q')
+            server.brief('q')
 
         self.assertEqual(fake_retrieve.call_args.kwargs['scope'], 'scope-a')
 
@@ -322,7 +302,7 @@ class PrepareAgentContextBudgetTests(unittest.TestCase):
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory), \
              patch('daecore.memory.MemoryStore', autospec=True):
-            server.prepare_agent_context('q', max_corpus=8, max_memory=6)
+            server.brief('q', max_corpus=8, max_memory=6)
 
         fake_search.assert_called_once()
         self.assertEqual(fake_search.call_args.kwargs['top_k'], 8)
@@ -371,7 +351,7 @@ class PrepareAgentContextBudgetTests(unittest.TestCase):
              patch('daecore.retrieval.context_composer.retrieve_memory_context',
                    return_value=empty_memory), \
              patch('daecore.memory.MemoryStore', autospec=True):
-            body = server.prepare_agent_context(
+            body = server.brief(
                 'fix webhook bug',
                 max_corpus=8,
                 max_memory=0,
@@ -389,7 +369,7 @@ class PrepareAgentContextBudgetTests(unittest.TestCase):
 
     def test_unknown_source_profile_returns_error(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
-        body = server.prepare_agent_context('q', source_profile='not-a-profile')
+        body = server.brief('q', source_profile='not-a-profile')
         self.assertIn('ERROR: unknown source_profile', body)
 
     def test_prepare_agent_context_degrades_when_memory_store_is_unavailable(self):
@@ -401,9 +381,9 @@ class PrepareAgentContextBudgetTests(unittest.TestCase):
              patch.object(server, '_embed', return_value=[0.0] * 8), \
              patch('daecore.memory.MemoryStore',
                    side_effect=PermissionError('store lock denied')):
-            body = server.prepare_agent_context('q')
+            body = server.brief('q')
 
-        self.assertIn('prepare_agent_context', body)
+        self.assertIn('brief', body)
         self.assertIn('memory_store_unavailable', body)
         self.assertNotIn('Error executing tool', body)
 
@@ -555,7 +535,6 @@ class Phase25McpRememberTests(unittest.TestCase):
             ctx = self._ctx_with_client('claude-code')
             body = server.remember(
                 content="trap: cosine threshold mis-tuned for BGE",
-                types=['trap', 'pattern'],
                 ctx=ctx,
             )
             self.assertIn('Stored `mem_', body)
@@ -566,7 +545,6 @@ class Phase25McpRememberTests(unittest.TestCase):
             records = list(store.list_records())
             self.assertEqual(len(records), 1)
             self.assertEqual(records[0].state.value, 'candidate')
-            self.assertEqual(records[0].types, ['trap', 'pattern'])
 
     def test_remember_success_output_is_compact_and_actionable(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
@@ -576,18 +554,16 @@ class Phase25McpRememberTests(unittest.TestCase):
             ctx = self._ctx_with_client('Codex CLI')
             body = server.remember(
                 content="pattern: compact MCP output keeps the useful fields",
-                types=['trap', 'pattern'],
                 tags=['ui'],
                 confidence=0.84,
                 ctx=ctx,
             )
 
             self.assertIn('Stored `mem_', body)
-            self.assertIn('status: candidate | tier: auto | types: trap, pattern', body)
+            self.assertIn('status: candidate | facets: classified at flush (async)', body)
             self.assertIn('durability: WAL acknowledged; background flush pending', body)
             self.assertIn('source: codex-cli', body)
             self.assertIn('scope:', body)
-            self.assertNotIn("types: ['trap', 'pattern']", body)
             self.assertNotIn('WAL-acked, drainer pending', body)
             self.assertNotIn('persistence:', body)
 
@@ -654,18 +630,6 @@ class Phase25McpRememberTests(unittest.TestCase):
             store = MemoryStore(self._temp_store_config(td))
             r = list(store.list_records())[0]
             self.assertEqual(r.scope, str(Path(td).resolve()))
-
-    def test_remember_invalid_tier_returns_error(self):
-        server, _ = _load_server_with_config(_BASIC_TOML)
-        with tempfile.TemporaryDirectory() as td:
-            server._state._config = self._temp_store_config(td)
-            ctx = self._ctx_with_client('claude-code')
-            body = server.remember(
-                content="broken tier",
-                tier='galactic',
-                ctx=ctx,
-            )
-            self.assertIn('ERROR', body)
 
     def test_remember_reports_unpersisted_write_failure(self):
         # Delta 1: remember now routes through WriteQueue.write (WAL-first).

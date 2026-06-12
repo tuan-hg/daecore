@@ -6,11 +6,11 @@
 // prompt touches a high-risk domain. Branches by intent:
 //
 //   actionable (implement / fix / debug verbs)
-//     → hint targets recall_lessons + recall_errors + remember
+//     → hint targets recall_learnings + remember
 //       (the trap-avoidance + write-discipline path)
 //
 //   conversational (planning / question / explanation)
-//     → hint targets prepare_agent_context + recall_decisions + recall_rules
+//     → hint targets brief + recall_decisions + recall_rules
 //       (the reasoning path — ADRs and active invariants matter most here)
 //
 // Risk domains come from the derived JSON file at
@@ -165,15 +165,14 @@ async function main() {
   if (intent === 'actionable') {
     hint =
       `[DAECORE HINT] Touches: ${list}. Before editing, call ` +
-      '`mcp__daecore__recall_lessons` for known TRAPs and ' +
-      '`mcp__daecore__recall_errors` for prior root-cause/fix pairs. ' +
+      '`mcp__daecore__recall_learnings` for known TRAPs and prior root-cause/fix pairs. ' +
       'After the change, if a durable trap/pattern surfaced, ' +
-      'call `mcp__daecore__remember(content, types=[...])` so the next session inherits it.';
+      'call `mcp__daecore__remember(content)` — facets are classified from the content — so the next session inherits it.';
   } else {
     hint =
       `[DAECORE HINT] Touches: ${list}. Before answering, call ` +
-      '`mcp__daecore__prepare_agent_context("<your natural-language question>")` for the cross-source packet, ' +
-      'or pick by intent: `recall_decisions` (ADR rationale), `recall_rules` (active invariants), `recall_errors` (prior failures on this topic).';
+      '`mcp__daecore__brief("<your natural-language question>")` for the cross-source packet, ' +
+      'or pick by intent: `recall_decisions` (ADR rationale), `recall_rules` (active invariants), `recall_learnings` (prior failures and resolved errors).';
   }
   // Liveness-gate: don't tell the agent to call recall_* when the daemon is
   // unreachable; unreachable-tool guidance trains hint avoidance. If

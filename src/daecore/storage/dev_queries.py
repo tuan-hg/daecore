@@ -8,7 +8,7 @@ points into the public surface.
 The single public entry point is :func:`seed_demo_queries`, called by
 ``daecore ui --demo`` to populate a query log with synthetic entries that
 exercise the UI's Queries panel renderer (file-path discriminator for
-``prepare_context`` rows, 7d Coverage heatmap taper, tool variety).
+``brief`` rows, 7d Coverage heatmap taper, tool variety).
 
 Determinism: the seed parameter is forwarded to ``random.Random``;
 default ``0xDEAD_BEEF`` produces stable output for reproducible
@@ -56,7 +56,7 @@ def seed_demo_queries(
     needs concrete chunk_ids to render the Queries panel correctly).
 
     The synthetic queries mix tool names (``recall_*`` + one
-    ``prepare_context`` to exercise the file-path discriminator), spread
+    ``brief`` call), spread
     timestamps over the last 7 days with a recency-weighted taper, and
     vary ``cache_hit`` and ``duration_ms`` so the dashboard ribbons show
     realistic variance.
@@ -97,7 +97,7 @@ def seed_demo_queries(
         for r in rows
     ]
 
-    # Tool/query templates. ``prepare_context`` is intentionally one of
+    # Tool/query templates. ``brief`` is intentionally one of
     # the tools so the Queries panel renders its file-path discriminator.
     markdown_context_sample = next(
         (
@@ -108,17 +108,17 @@ def seed_demo_queries(
         'api/src/payments/stripe.ts',
     )
     samples: list[tuple[str, str]] = [
-        ('recall_lessons', 'stripe webhook signature verification'),
-        ('recall_lessons', 'idempotency key collision under retries'),
-        ('recall_lessons', 'jwt token rotation grace window'),
-        ('recall_errors', 'payment failure recovery'),
-        ('recall_errors', 'database deadlock under high contention'),
+        ('recall_learnings', 'stripe webhook signature verification'),
+        ('recall_learnings', 'idempotency key collision under retries'),
+        ('recall_learnings', 'jwt token rotation grace window'),
+        ('recall_learnings', 'payment failure recovery'),
+        ('recall_learnings', 'database deadlock under high contention'),
         ('recall_decisions', 'rail switch deadline'),
         ('recall_decisions', 'sqlite vs postgres for embeddings'),
         ('recall_research', 'late chunking for retrieval quality'),
         ('recall_handoffs', 'compliance migration status'),
-        ('prepare_context', 'api/src/payments/stripe.ts'),
-        ('prepare_context', markdown_context_sample),
+        ('brief', 'api/src/payments/stripe.ts'),
+        ('brief', markdown_context_sample),
     ]
 
     log_path.parent.mkdir(parents=True, exist_ok=True)

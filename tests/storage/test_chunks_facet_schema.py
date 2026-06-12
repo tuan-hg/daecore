@@ -14,9 +14,11 @@ import unittest
 from daecore import storage
 
 FACET_COLUMNS = {
-    'content_type', 'lifecycle_state', 'authority', 'facet_confidence', 'action_vector',
+    'content_type', 'content_types', 'lifecycle_state', 'authority',
+    'facet_confidence', 'action_vector', 'facet_posteriors',
+    'classifier_version', 'tau_version',
 }
-RECORD_KIND_COLUMNS = {'record_kind', 'record_kind_confidence'}
+COORDINATE_COLUMNS = {'memory_class', 'memory_id', 'zone', 'valid_at', 'invalid_at'}
 _DIM = 4
 
 
@@ -57,17 +59,19 @@ class ChunksFacetSchemaTests(unittest.TestCase):
         # from FACET_COLUMNS but present on the same chunks table.
         self.assertIn('corpus_date', self._columns())
 
-    def test_schema_version_is_11_and_verify_passes(self):
+    def test_schema_version_is_12_and_verify_passes(self):
         self.assertEqual(storage.get_meta(self.conn, 'schema_version'), str(storage.SCHEMA_VERSION))
-        self.assertEqual(storage.SCHEMA_VERSION, 11)
+        self.assertEqual(storage.SCHEMA_VERSION, 12)
         # Reader-path verification must not raise on the current schema.
         storage.verify_schema(self.conn, embed_dim=_DIM)
 
-    def test_init_schema_creates_record_kind_columns(self):
-        # record_kind ({incident, learning} | NULL) is an orthogonal axis to
-        # content_type; record_kind_confidence is the classifier margin (NULL =
-        # deterministic seed). Both nullable, same chunks table.
-        self.assertTrue(RECORD_KIND_COLUMNS.issubset(self._columns()))
+    def test_init_schema_creates_coordinate_columns(self):
+        # v12: memory-class governance + spatial/bi-temporal coordinates live
+        # on the same chunks table; record_kind columns are gone.
+        cols = self._columns()
+        self.assertTrue(COORDINATE_COLUMNS.issubset(cols))
+        self.assertNotIn('record_kind', cols)
+        self.assertNotIn('record_kind_confidence', cols)
 
     def test_insert_chunk_round_trips_facets(self):
         storage.insert_chunk(
@@ -125,37 +129,48 @@ class ChunksFacetSchemaTests(unittest.TestCase):
             (None, None, None, None, None),
         )
 
-    def test_insert_chunk_round_trips_record_kind(self):
+    def test_insert_chunk_round_trips_content_types_and_posteriors(self):
         storage.insert_chunk(
             self.conn,
             chunk=_chunk(
-                content='resolved incident',
-                content_type='trap',
-                record_kind='incident',
-                record_kind_confidence=0.91,
+                content='classified multi-label',
+                content_type='rule',
+                content_types=['rule', 'design'],
+                facet_posteriors={'trap': 0.1, 'decision': 0.2, 'rule': 0.98, 'design': 0.99},
+                classifier_version='clf@abc12345',
+                tau_version='tau-test',
             ),
             embedding=_embedding(),
             now_epoch=1000,
         )
         row = self.conn.execute(
-            'SELECT record_kind, record_kind_confidence FROM chunks'
+            'SELECT content_types, facet_posteriors, classifier_version, tau_version FROM chunks'
         ).fetchone()
-        self.assertEqual(row['record_kind'], 'incident')
-        self.assertAlmostEqual(row['record_kind_confidence'], 0.91)
+        self.assertEqual(storage.decode_content_types(row['content_types']), ['design', 'rule'])
+        self.assertEqual(
+            storage.decode_posteriors(row['facet_posteriors']),
+            {'trap': 0.1, 'decision': 0.2, 'rule': 0.98, 'design': 0.99},
+        )
+        self.assertEqual(row['classifier_version'], 'clf@abc12345')
+        self.assertEqual(row['tau_version'], 'tau-test')
 
-    def test_insert_chunk_without_record_kind_reads_null(self):
+    def test_insert_chunk_without_stamps_reads_null(self):
         storage.insert_chunk(
-            self.conn, chunk=_chunk(content='no record kind'),
+            self.conn, chunk=_chunk(content='unstamped'),
             embedding=_embedding(), now_epoch=1000,
         )
         row = self.conn.execute(
-            'SELECT record_kind, record_kind_confidence FROM chunks'
+            'SELECT content_types, facet_posteriors, classifier_version, '
+            'tau_version, memory_class, memory_id FROM chunks'
         ).fetchone()
         self.assertEqual(
-            (row['record_kind'], row['record_kind_confidence']), (None, None),
+            (row['content_types'], row['facet_posteriors'],
+             row['classifier_version'], row['tau_version'], row['memory_id']),
+            (None, None, None, None, None),
         )
+        self.assertEqual(row['memory_class'], 'corpus')  # NOT NULL default
 
-    def test_update_chunk_facets_round_trips_record_kind(self):
+    def test_update_chunk_facets_round_trips_v12_columns(self):
         storage.insert_chunk(
             self.conn, chunk=_chunk(content='restamp me'),
             embedding=_embedding(), now_epoch=1000,
@@ -163,17 +178,23 @@ class ChunksFacetSchemaTests(unittest.TestCase):
         cid = self.conn.execute('SELECT id FROM chunks').fetchone()[0]
         storage.update_chunk_facets(
             self.conn, cid,
-            content_type='pattern', lifecycle_state='active', authority=None,
-            facet_confidence=None, action_vector='recommend', corpus_date=None,
-            record_kind='learning', record_kind_confidence=None,
+            content_type='trap', content_types=['trap'],
+            lifecycle_state='active', authority=None,
+            facet_confidence=0.9, action_vector='guard', corpus_date=None,
+            facet_posteriors={'trap': 0.9, 'decision': 0.1, 'rule': 0.0, 'design': 0.0},
+            classifier_version='clf@abc12345', tau_version='tau-test',
+            zone='docs',
             now_epoch=2000,
         )
         row = self.conn.execute(
-            'SELECT content_type, record_kind, record_kind_confidence FROM chunks'
+            'SELECT content_type, content_types, facet_posteriors, zone FROM chunks'
         ).fetchone()
-        self.assertEqual(row['content_type'], 'pattern')
-        self.assertEqual(row['record_kind'], 'learning')
-        self.assertIsNone(row['record_kind_confidence'])
+        self.assertEqual(row['content_type'], 'trap')
+        self.assertEqual(storage.decode_content_types(row['content_types']), ['trap'])
+        self.assertEqual(
+            storage.decode_posteriors(row['facet_posteriors'])['trap'], 0.9,
+        )
+        self.assertEqual(row['zone'], 'docs')
 
     def test_searcher_chunks_surfaces_facets(self):
         storage.insert_chunk(

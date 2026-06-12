@@ -38,13 +38,6 @@ Schema (all sections optional unless marked required):
     type = "code"                               # "code" | "path" | "slug"
     regex = "\\b(IDR|ADR)-(\\d{3,4})\\b"
 
-    [prepare_context]
-    term_patterns = ["api/[a-z][\\w-]*"]        # patterns scraped from
-                                                # the loaded file by
-                                                # `prepare_context` to
-                                                # build the cross-source
-                                                # query (e.g. ticket IDs,
-                                                # API endpoint paths).
 """
 from __future__ import annotations
 
@@ -628,9 +621,6 @@ def _build_config(
 
     graph = _parse_graph(data.get("graph") or {})
 
-    pc_section = data.get("prepare_context") or {}
-    prepare_context_patterns = tuple(pc_section.get("term_patterns") or ())
-
     lr_section = data.get("live_reindex") or {}
     live_reindex = LiveReindexConfig(
         enabled=bool(lr_section.get("enabled", True)),
@@ -776,7 +766,6 @@ def _build_config(
         overrides=overrides,
         roots=roots,
         graph=graph,
-        prepare_context_patterns=prepare_context_patterns,
         live_reindex=live_reindex,
         induce=induce_cfg,
         daemon=daemon_cfg,

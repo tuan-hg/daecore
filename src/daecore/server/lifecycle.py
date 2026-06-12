@@ -224,8 +224,43 @@ def _get_write_queue():
             cfg = _get_config()
             ms = MemoryStore(cfg)
             wal_path = Path(ms.memory_dir).parent / 'write_queue.wal.jsonl'
-            _state._write_queue = WriteQueue(wal_path=wal_path, memory_store=ms)
+            _state._write_queue = WriteQueue(
+                wal_path=wal_path, memory_store=ms,
+                on_record_flushed=_project_record_into_index,
+            )
         return _state._write_queue
+
+
+def _project_record_into_index(record) -> None:
+    """Outbox consumer: upsert one flushed memory record's index row.
+
+    Runs on the drainer thread, never the agent's call path. Opens a short
+    per-record write connection (the searcher's read connection stays
+    untouched) and invalidates the searcher's rowid caches so the new row is
+    immediately recallable. Raising is fine — the drainer contains it; the
+    record itself is already durable and the next full reindex reconciles.
+    """
+    from daecore.memory import index_projection
+
+    cfg = _get_config()
+    db_path = str(cfg.index_path)
+    if not Path(db_path).exists():
+        return  # no index yet — the first full build projects all records
+    embedding = _get_model().embed([record.content], batch_size=1, parallel=1)
+    vec = next(iter(embedding))
+    vec = vec.tolist() if hasattr(vec, 'tolist') else list(vec)
+    conn = storage.open_db(db_path)
+    try:
+        index_projection.project_record(conn, record, vec)
+        conn.commit()
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+    searcher = _state._searcher
+    if searcher is not None:
+        searcher.invalidate_caches()
 
 
 def _get_model():

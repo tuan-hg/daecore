@@ -432,26 +432,6 @@ class Phase25MultiTypeAndAutoTierTests(unittest.TestCase):
             )
             self.assertEqual(third.types, ['trap', 'pattern'])
 
-    def test_remember_dedup_does_not_union_across_different_auto_tiers(self):
-        # `record_id = memory_id(content, tier, scope)` — dedup key
-        # includes tier. Two writes that auto-route to different tiers
-        # for the same content produce DIFFERENT record_ids and become
-        # TWO separate records, not one union. Pins the boundary so a
-        # future maintainer reading the union test doesn't over-generalise
-        # the guarantee. See store.py:remember dedup branch comment.
-        with tempfile.TemporaryDirectory() as td:
-            store = MemoryStore(_config(Path(td)))
-            # Auto-tier: trap → LONG.
-            r1 = store.remember("ambiguous content", types=['trap'])
-            # Auto-tier: observation → SHORT. Same content + scope but
-            # the differing tier hashes to a fresh record_id.
-            r2 = store.remember("ambiguous content", types=['observation'])
-            self.assertNotEqual(r1.id, r2.id)
-            self.assertEqual(r1.tier, MemoryTier.LONG)
-            self.assertEqual(r2.tier, MemoryTier.SHORT)
-            # Each record carries only its own type list — no union.
-            self.assertEqual(r1.types, ['trap'])
-            self.assertEqual(r2.types, ['observation'])
 
 
 class Phase2StoreRelocationTests(unittest.TestCase):

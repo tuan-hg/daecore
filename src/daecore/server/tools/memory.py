@@ -1,4 +1,4 @@
-"""Memory MCP tools: recall_memory, remember, prepare_brief, prepare_context, prepare_agent_context.
+"""Memory MCP tools: recall_memory, remember, brief.
 
 Patchable parent-module helpers (_embed, _search_source, etc.) are resolved
 through the module at call time so patch.object(server, ...) in tests works.
@@ -24,19 +24,12 @@ def _format_remember_success_body(
     record_id: str,
     wal_record: dict[str, object],
     *,
-    tier: str | None,
     resolved_scope: str,
     agent_runtime: str | None,
 ) -> str:
-    types = wal_record.get('types')
-    if isinstance(types, list):
-        types_text = ', '.join(str(item) for item in types)
-    else:
-        types_text = str(types or 'observation')
-
     lines = [
         f"Stored `{record_id}`",
-        f"status: candidate | tier: {tier or 'auto'} | types: {types_text}",
+        'status: candidate | facets: classified at flush (async)',
         'durability: WAL acknowledged; background flush pending',
         f"scope: {resolved_scope}",
         f"source: {agent_runtime or 'unknown'}",
@@ -90,126 +83,6 @@ def recall_session_continuation(
 
 
 @mcp.tool()
-@mcp_tool_guard('prepare_context', breach_check=True)
-def prepare_context(
-    file_path: str,
-    max_results: int = 25,
-    ctx: Context | None = None,
-) -> str:
-    """Pre-load related context across every indexed source for a markdown file.
-
-    **Call when:** about to edit, write, or reason about a doc/spec/recipe —
-    `prepare_context` pulls every related entry from every source in one round
-    trip, so you start with the full picture instead of finding the relevant
-    prior decision halfway through implementation.
-
-    Reads `file_path` from the repo, extracts headings + description-line +
-    user-configured pattern matches (e.g. ticket IDs, API endpoints), and
-    queries every `[[sources]]` entry with the combined terms. Returns top-K
-    matches per source, grouped by source name.
-
-    Args:
-        file_path: path relative to repo root (or absolute, must be inside repo).
-        max_results: visible cap per source (default 25).
-    """
-    import daecore.server as _s
-    from daecore.observability import query_log
-
-    _s._check_mcp_rate_limit('prepare_context', ctx)
-    t0 = time.perf_counter()
-    max_results = _s._clamp_max_results(max_results)
-    if not isinstance(file_path, str) or not file_path.strip():
-        return "ERROR: file_path must be a non-empty string"
-    config = _s._get_config()
-    resolved = _s._resolve_context_path(file_path, config)
-    if isinstance(resolved, str):
-        return resolved
-
-    cache_key = ('prepare_context', str(resolved), max_results)
-    cached = _s._cache_get(cache_key)
-    if cached is not None:
-        body, total_hits, all_results = cached
-        cache_hit = True
-    else:
-        content = resolved.read_text(encoding='utf-8', errors='replace')
-        meaningful = _s._collect_terms(content, config)
-        query_text = ' '.join(meaningful)[:1000] or content[:1000]
-        q = _s._embed(query_text)
-
-        source_groups: list[tuple[str, list[dict]]] = []
-        for source in config.sources:
-            results = _s._search_source(
-                query_text, q,
-                source_filter=source.name,
-                top_k=max_results,
-                top_n=max(max_results, 20),
-                dense_threshold=0.30,
-                reconstitute=source.reconstitute,
-            )
-            if not results:
-                continue
-            label = source.name.replace('_', ' ').title()
-            source_groups.append((label, results))
-
-        selected_groups = source_groups
-        all_results: list[dict] = []
-        for _, results in selected_groups:
-            all_results.extend(results)
-        total_hits = len(all_results)
-
-        parts = [f"## Context for: {Path(file_path).name}\n"]
-        if total_hits == 0:
-            parts.append('No related context found across indexed sources.')
-
-        for label, results in selected_groups:
-            parts.append(f"### Relevant {label} ({len(results)})\n")
-            for r in results:
-                text_preview = (r.get('text') or '')[:200]
-                parts.append(
-                    f"- [{_s._score_str(r)}] ({r.get('date', '?')}): "
-                    f"{_s._wrap_excerpt(text_preview + '...', r.get('source_path'))}"
-                )
-            parts.append('')
-        body = '\n'.join(parts)
-        _s._cache_put(cache_key, body, total_hits, all_results)
-        cache_hit = False
-    elapsed_ms = (time.perf_counter() - t0) * 1000
-    source_count = len(config.sources)
-    summary = _s._format_retrieval_summary(
-        sources_searched=source_count,
-        found=total_hits,
-        retrieved=total_hits,
-        retrieved_label=('context item', 'context items'),
-    )
-    metrics = _s._format_retrieval_metrics(
-        sources_searched=source_count,
-        found=total_hits,
-        retrieved=total_hits,
-        retrieved_label=('context item', 'context items'),
-    )
-    agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
-    query_log.append_recall(
-        tool='prepare_context',
-        query=file_path,
-        results=all_results or [],
-        duration_ms=elapsed_ms,
-        cache_hit=cache_hit,
-        max_results=max_results,
-        agent_runtime=agent_runtime,
-        agent_session=agent_session,
-    )
-    return _s._wrap_with_banner(
-        'prepare_context',
-        body,
-        total_hits,
-        elapsed_ms,
-        count_label=('context item', 'context items'),
-        metrics=metrics,
-        summary=summary,
-    )
-
-
-@mcp.tool()
 @mcp_tool_guard('recall_memory', breach_check=True)
 def recall_memory(
     query: str,
@@ -227,7 +100,7 @@ def recall_memory(
     **Use when:** an agent wants memory-specific introspection ("what has been
     learned about X?", "is there an active note on Y?") without going through
     the unified composer. Canonical context is NOT layered in — call
-    `prepare_agent_context(query)` instead for canonical + memory in
+    `brief(task)` instead for canonical + memory in
     one packet with authority precedence rendered.
 
     **Authority:** results carry `authority='generated_memory'`. Treat as
@@ -243,7 +116,7 @@ def recall_memory(
     by -0.14 so they rank lower than ACTIVE / VALIDATED ones; agents
     can read the `state` and `authority` labels on each result.
     Pass `include_candidates=False` to match the stricter
-    `prepare_agent_context` gating (e.g., when feeding canonical-
+    `brief` gating (e.g., when feeding canonical-
     augmented context to a downstream consumer that should see only
     promoted memories). Overload-flagged memories are always
     suppressed regardless.
@@ -286,9 +159,18 @@ def recall_memory(
     if read_scope is None and scope_mode == 'strict':
         read_scope = _s._detect_scope(Path(config.repo_root))
     store = MemoryStore(config)
+    # Hybrid memory recall: the searcher + query embedding route retrieval
+    # through the shared index's written/imported rows; the lexical scorer
+    # is the in-function fallback when the index has no memory rows.
+    try:
+        _searcher = _s._get_searcher()
+        _q_emb = _s._embed(query)
+    except Exception:  # noqa: BLE001 — no index is a valid state here
+        _searcher, _q_emb = None, None
     memory_context = retrieve_memory_context(
         store, query, limit=max_results, scope=read_scope,
         include_candidates=include_candidates,
+        searcher=_searcher, query_embedding=_q_emb,
     )
     items = memory_context.get('items', [])
 
@@ -338,7 +220,7 @@ def recall_memory(
                     f"`{read_scope}` above lifecycle gates. Strict scope is "
                     "enabled; pass an explicit `scope=` for another workspace, "
                     "set `[scope].mode = \"all\"` to span all generated "
-                    "memory, or use `prepare_brief(query)` / "
+                    "memory, or use `brief(task)` / "
                     "`recall_<source>(query)` for canonical evidence."
                 )
             else:
@@ -346,13 +228,13 @@ def recall_memory(
                     f"No matching generated memory in scope `{read_scope}` "
                     "above lifecycle gates. Try `recall_memory(query)` for "
                     "the default workspace scope, pass a different `scope=`, "
-                    "or use `prepare_brief(query)` / `recall_<source>(query)` "
+                    "or use `brief(task)` / `recall_<source>(query)` "
                     "for canonical evidence."
                 )
         else:
             body = (
                 'No matching generated memory found above lifecycle gates. '
-                'For canonical evidence on this topic, try `prepare_brief(query)` '
+                'For canonical evidence on this topic, try `brief(task)` '
                 'or a per-source `recall_<source>` tool.'
             )
     elapsed_ms = (time.perf_counter() - t0) * 1000
@@ -409,8 +291,6 @@ def recall_memory(
 @mcp_tool_guard('remember')
 def remember(
     content: str,
-    types: list[str] | None = None,
-    tier: str | None = None,
     scope: str | None = None,
     tags: list[str] | None = None,
     confidence: float = 0.70,
@@ -422,6 +302,14 @@ def remember(
     constraint that future recalls should be able to surface. This is the
     write counterpart to `recall_memory`.
 
+    **Free-form write:** no type tags. The comprehension classifier reads
+    the content and stamps the facet set it asserts ({trap, decision,
+    rule, design}; `observation` when nothing clears its threshold), with
+    the full per-facet posteriors stored on the record. Durability derives
+    from the stamps — asserted facets are evergreen, observations decay on
+    the short horizon — so write the insight clearly and the routing
+    follows.
+
     **Trust model:** writes from this tool land in `state='candidate'`
     (per ADR Decision 3 tiered-trust). Promotion to `state='active'`
     (visible to default `recall_memory` filters) happens automatically
@@ -430,12 +318,6 @@ def remember(
     server-stamped from the MCP `clientInfo.name` handshake; agents
     cannot fake or omit it.
 
-    **Tier auto-routing:** if `tier` is not specified, durability is
-    derived from `types` — `trap`/`pattern`/`decision`/`constraint` go to
-    LONG (150d half-life), `observation` to SHORT (14d), `state` to
-    WORKING (3d). Multi-type records take the most-durable matching
-    tier.
-
     **Scope:** by default the server stamps the record with the current
     working directory's git remote URL (or the absolute path if no
     remote). Agents may override `scope=` to attribute the memory to a
@@ -443,18 +325,10 @@ def remember(
     actively navigating between).
 
     Args:
-        content: the memory body. Free-form text; the existing
-            TRAP/PATTERN line schema (`[signal] X | [cause] Y | [fix] Z |
-            [ref] file:symbol`) is the canonical shape but not enforced.
-        types: list of type tags. Multi-valued because trap/pattern/etc
-            are not mutually exclusive. Defaults to `['observation']`.
-            Known values: `trap`, `pattern`, `observation`, `decision`,
-            `state`, `constraint`. Unknown types are accepted and stored
-            verbatim; tier auto-routing falls back to SHORT for them.
-        tier: optional override of the auto-routed tier. One of
-            `working`, `short`, `long`. Leave unset to let types decide.
+        content: the memory body — coherent free-form prose. State the
+            insight directly; one distinct insight per call.
         scope: optional override of the server-detected scope.
-        tags: free-form labels (separate from types).
+        tags: free-form labels.
         confidence: 0.0-1.0; defaults to 0.70.
 
     Returns: the new (or dedup-reinforced) memory record's id and a
@@ -462,7 +336,6 @@ def remember(
     """
     import daecore.server as _s
     from daecore.memory import MemoryStoreWriteError
-    from daecore.memory.schema import MemoryTier
     from daecore.store.write_queue import MemTableFullError, WriteQueue
 
     _s._check_mcp_rate_limit('remember', ctx)
@@ -470,23 +343,11 @@ def remember(
     agent_runtime, _agent_session = _s._extract_agent_attribution(ctx)
     resolved_scope = scope if scope is not None else _s._detect_scope(Path(config.repo_root))
 
-    if tier is not None:
-        try:
-            MemoryTier(tier)
-        except ValueError:
-            return (
-                f"ERROR: invalid tier {tier!r}; expected one of "
-                f"{[t.value for t in MemoryTier]}."
-            )
-
     from daecore.memory.schema import (
         MemoryTier as _MemoryTier,
     )
     from daecore.memory.schema import (
         memory_id as _memory_id,
-    )
-    from daecore.memory.schema import (
-        tier_for_types as _tier_for_types,
     )
     from daecore.memory.store import (
         TIER_CONTENT_BYTE_LIMITS as _MEM_LIMITS,
@@ -495,24 +356,20 @@ def remember(
         _constrain_content as _mem_constrain,
     )
 
-    resolved_types_for_id = list(types) if types is not None else ["observation"]
-    if tier is None:
-        resolved_tier_for_id = _tier_for_types(resolved_types_for_id)
-    else:
-        try:
-            resolved_tier_for_id = _MemoryTier(tier)
-        except ValueError:
-            resolved_tier_for_id = _tier_for_types(resolved_types_for_id)
+    # The id is content-addressed and tier-free; constrain at the widest
+    # (LONG) byte budget for the id computation. If the classified tier
+    # lands narrower and truncates, the stored id can differ for oversized
+    # content — the success body labels the id accordingly.
     constrained_content_for_id, _ = _mem_constrain(
-        content, _MEM_LIMITS[resolved_tier_for_id],
+        content, _MEM_LIMITS[_MemoryTier.LONG],
     )
-    record_id = _memory_id(constrained_content_for_id, resolved_tier_for_id, resolved_scope)
+    record_id = _memory_id(constrained_content_for_id, resolved_scope)
 
     wal_record = {
         "id": record_id,
         "content": content,
-        "types": resolved_types_for_id,
-        "tier": tier,
+        "types": None,
+        "tier": None,
         "scope": resolved_scope,
         "tags": list(tags) if tags is not None else None,
         "confidence": float(confidence),
@@ -547,7 +404,6 @@ def remember(
     body = _format_remember_success_body(
         record_id,
         wal_record,
-        tier=tier,
         resolved_scope=resolved_scope,
         agent_runtime=agent_runtime,
     )
@@ -561,143 +417,24 @@ def remember(
 
 
 @mcp.tool()
-@mcp_tool_guard('prepare_brief', breach_check=True)
-def prepare_brief(query: str, max_per_source: int = 5, ctx: Context | None = None) -> str:
-    """Opt-in cross-source search — runs `query` against every source in parallel.
-
-    **Use when:** you don't know which `recall_<source>` fits the question, or
-    you explicitly want to compare what each source says about a topic. Returns
-    chunks grouped by source with the source label preserved, so the calling
-    agent can weigh hits by category fit (a `decisions` chunk is design rationale,
-    a `lessons` chunk is a past failure — different content, different uses).
-
-    Distinct from auto-fanout: the agent is the one choosing breadth here.
-    Calling `prepare_brief("AAL2 step-up")` deliberately asks "show me everything
-    across sources"; calling `recall_lessons("AAL2 step-up")` asks "what failures
-    are recorded?" — and zero-result on the latter is the correct answer.
-
-    Aggregation: per-source independent search (each source contributes its own
-    top-k under its own retrieval pool), then the per-source result lists are
-    rendered grouped. No cross-source rerank — the source label is the
-    semantic dimension, not a similarity dimension.
-
-    Args:
-        query: a natural-language question (preferred) or keyword string. Same
-            shape constraints as `recall_<source>`.
-        max_per_source: cap on hits returned from each source (default 5).
-    """
-    import daecore.server as _s
-    from daecore.observability import query_log
-
-    _s._check_mcp_rate_limit('prepare_brief', ctx)
-    t0 = time.perf_counter()
-    try:
-        query = _s._clamp_query(query)
-    except ValueError as e:
-        return f"ERROR: {e}"
-    max_per_source = _s._clamp_max_results(max_per_source, default=5)
-
-    config = _s._get_config()
-    cache_key = ('prepare_brief', query, max_per_source)
-    cached = _s._cache_get(cache_key)
-    if cached is not None:
-        body, total_hits, all_results = cached
-        cache_hit = True
-    else:
-        q = _s._embed(query)
-
-        parts = [f"## Brief for: {query}\n"]
-        empty_sources: list[str] = []
-        total_hits = 0
-        all_results: list[dict] = []
-        for source in config.sources:
-            results = _s._search_source(
-                query, q,
-                source_filter=source.name,
-                top_k=max_per_source,
-                top_n=max(max_per_source, 20),
-                dense_threshold=0.20,
-                reconstitute=source.reconstitute,
-            )
-            label = source.name.replace('_', ' ').title()
-            if not results:
-                empty_sources.append(source.name)
-                continue
-            total_hits += len(results)
-            all_results.extend(results)
-            parts.append(f"### {label} ({len(results)})\n")
-            for r in results:
-                text_preview = (r.get('text') or '')[:200]
-                parts.append(
-                    f"- [{_s._score_str(r)}] ({r.get('date', '?')}): "
-                    f"{_s._wrap_excerpt(text_preview + '...', r.get('source_path'))}"
-                )
-            parts.append('')
-
-        if total_hits == 0:
-            parts.append('No related context found across any indexed source.')
-        elif empty_sources:
-            parts.append(
-                f"_(no hits in: {', '.join(empty_sources)})_"
-            )
-        body = '\n'.join(parts)
-        _s._cache_put(cache_key, body, total_hits, all_results)
-        cache_hit = False
-    elapsed_ms = (time.perf_counter() - t0) * 1000
-    source_count = len(config.sources)
-    summary = _s._format_retrieval_summary(
-        sources_searched=source_count,
-        found=total_hits,
-        retrieved=total_hits,
-        retrieved_label=('context item', 'context items'),
-    )
-    metrics = _s._format_retrieval_metrics(
-        sources_searched=source_count,
-        found=total_hits,
-        retrieved=total_hits,
-        retrieved_label=('context item', 'context items'),
-    )
-    agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
-    query_log.append_recall(
-        tool='prepare_brief',
-        query=query,
-        results=all_results or [],
-        duration_ms=elapsed_ms,
-        cache_hit=cache_hit,
-        max_results=max_per_source,
-        agent_runtime=agent_runtime,
-        agent_session=agent_session,
-    )
-    return _s._wrap_with_banner(
-        'prepare_brief',
-        body,
-        total_hits,
-        elapsed_ms,
-        metrics=metrics,
-        summary=summary,
-    )
-
-
-@mcp.tool()
-@mcp_tool_guard('prepare_agent_context', breach_check=True)
-def prepare_agent_context(
-    query: str,
+@mcp_tool_guard('brief', breach_check=True)
+def brief(
+    task: str,
     *,
     ctx: Context | None = None,
     max_corpus: int = 10,
     max_memory: int = 10,
-    max_per_source: int | None = None,
     source_profile: str | None = None,
     format: str = 'markdown',
 ) -> str:
-    """Compose canonical corpus retrieval plus lifecycle-gated generated memory.
+    """One composed, budget-aware orientation bundle for a task.
 
     **Use when:** the agent needs one smart context packet before planning,
     coding, reviewing, or deciding whether remembered project context should
-    affect the current task. This runs canonical corpus retrieval and generated
-    memory retrieval as separate channels, applies memory lifecycle gates, then
-    returns a source-aware context bundle where canonical evidence outranks
-    generated memory on conflict.
+    affect the current task. Runs canonical corpus retrieval and generated
+    memory retrieval as separate channels, applies memory lifecycle gates,
+    then returns a source-aware context bundle where canonical evidence
+    outranks generated memory on conflict.
 
     Default budget is **10 corpus + 10 memory = 20 chunks total**. Corpus side
     pools all `[[sources]]` together and picks the top-`max_corpus` by composite
@@ -705,14 +442,13 @@ def prepare_agent_context(
     after lifecycle gates.
 
     Args:
-        query: natural-language question.
+        task: the task or question, in natural language. A file's key terms
+            or a pasted heading work too — phrasing need not match source
+            vocabulary.
         max_corpus: total canonical-corpus chunks across all sources (default 10).
         max_memory: lifecycle-gated memory items (default 10).
-        max_per_source: **deprecated** legacy alias. When provided, overrides
-            `max_corpus` with `max_per_source * len(sources)` to preserve
-            pre-2026-05-08 behavior. Emits a DeprecationWarning.
         source_profile: optional retrieval profile for automatic context
-            injectors. `reflex_actionable` searches lessons/errors only;
+            injectors. `reflex_actionable` searches learnings only;
             `reflex_planning` searches decisions/rules/docs plus a small
             trap budget. Leave unset for the normal global corpus search.
         format: 'markdown' (default) or 'json' for the rendered bundle.
@@ -726,24 +462,13 @@ def prepare_agent_context(
         retrieve_memory_context,
     )
 
-    _s._check_mcp_rate_limit('prepare_agent_context', ctx)
+    _s._check_mcp_rate_limit('brief', ctx)
     t0 = time.perf_counter()
     try:
-        query = _s._clamp_query(query)
+        query = _s._clamp_query(task)
     except ValueError as e:
         return f"ERROR: {e}"
     config = _s._get_config()
-    if max_per_source is not None:
-        import warnings
-        warnings.warn(
-            "prepare_agent_context: `max_per_source` is deprecated; pass "
-            "`max_corpus` (total across all sources) instead. Mapping "
-            f"{max_per_source} * {len(config.sources)} sources -> max_corpus.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        legacy_per_source = _s._clamp_max_results(max_per_source, default=4)
-        max_corpus = legacy_per_source * max(1, len(config.sources))
     max_corpus = _s._clamp_max_results(max_corpus, default=10)
     max_memory = _s._clamp_max_results(max_memory, default=10)
     output_format = (format or 'markdown').strip().lower()
@@ -785,6 +510,8 @@ def prepare_agent_context(
             query,
             limit=max_memory,
             scope=memory_scope,
+            searcher=_s._get_searcher(),
+            query_embedding=q,
         )
     except (OSError, MemoryStoreWriteError) as exc:
         memory_context = {
@@ -844,7 +571,7 @@ def prepare_agent_context(
     elapsed_ms = (time.perf_counter() - t0) * 1000
     agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
     query_log.append_recall(
-        tool='prepare_agent_context',
+        tool='brief',
         query=query,
         results=all_results or [],
         duration_ms=elapsed_ms,
@@ -856,7 +583,7 @@ def prepare_agent_context(
     if output_format == 'json':
         return body
     return _s._wrap_with_banner(
-        'prepare_agent_context',
+        'brief',
         body,
         total_hits,
         elapsed_ms,

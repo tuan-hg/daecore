@@ -119,7 +119,6 @@ class ScannerProvenanceMarkerTests(unittest.TestCase):
         try:
             result = self.server.remember(
                 content="observation that bypasses scanner",
-                types=["observation"],
                 ctx=None,
             )
         finally:
@@ -164,7 +163,6 @@ class ScannerProvenanceMarkerTests(unittest.TestCase):
         try:
             result = self.server.remember(
                 content="safe benign observation",
-                types=["observation"],
                 ctx=None,
             )
         finally:
@@ -204,7 +202,6 @@ class ScannerProvenanceMarkerTests(unittest.TestCase):
         try:
             result = self.server.remember(
                 content="suspicious content with a pattern hit",
-                types=["observation"],
                 ctx=None,
             )
         finally:
@@ -250,7 +247,6 @@ class ScannerProvenanceMarkerTests(unittest.TestCase):
         try:
             result = self.server.remember(
                 content="content where scanner crashes",
-                types=["observation"],
                 ctx=None,
             )
         finally:
@@ -300,7 +296,6 @@ class ScannerProvenanceMarkerTests(unittest.TestCase):
                 try:
                     self.server.remember(
                         content=f"content for {desc} scenario",
-                        types=["observation"],
                         ctx=None,
                     )
                 finally:

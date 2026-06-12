@@ -117,22 +117,20 @@ now sees one `recall_<source>` tool per `[[sources]]` block in your
   than canonical recalls. In strict scope mode, omitted `scope` means
   the current workspace; pass explicit `scope=` to query another
   workspace's generated memory.
-- `remember(content, types, tier?, scope?, tags?, confidence?)` —
-  write reusable generated memory under the Daecore home. Legacy plaintext
+- `remember(content, scope?, tags?, confidence?)` —
+  write reusable generated memory under the Daecore home. Content is
+  free-form; a comprehension classifier stamps the facet set
+  (trap / decision / rule / design; observation residual) from the
+  content, and durability derives from the stamps. Legacy plaintext
   homes use `~/.daecore/memory/`; encrypted homes use per-project
   SQLCipher `store.enc` files. Records start as lower-trust candidates
   and are promoted only by lifecycle signals.
   A success response means the memory write was persisted; unconfirmed
   lock/disk failures are returned as explicit errors.
-- `prepare_brief(query, max_per_source=5)` — corpus-only cross-source
-  sweep when you don't know which `recall_<source>` fits.
-- `prepare_context(file_path, max_results=25)` — pre-load related
-  context across all sources for a markdown file. It searches each
-  source up to `max_results` and reports how many total context items
-  were retrieved.
-- `prepare_agent_context(query, max_corpus=10, max_memory=10)` — one
-  smart packet (10 canonical corpus + 10 memory chunks = 20 total)
-  with authority precedence rendered. Its generated-memory channel
+- `brief(task, max_corpus=10, max_memory=10)` — one budget-aware packet
+  (10 canonical corpus + 10 memory chunks = 20 total) that combines
+  canonical-corpus retrieval with lifecycle-gated generated memory, with
+  canonical evidence outranking memory. The generated-memory channel
   follows the configured scope mode.
 - `flag_conflict(...)` / `resolve_conflict(...)` — record
   generated-memory versus canonical-corpus disagreements and feed the
@@ -140,14 +138,11 @@ now sees one `recall_<source>` tool per `[[sources]]` block in your
 - `health()` and read-only `daecore://...` resources — status and
   inventory checks. `refresh_archive()` is a guarded write op.
 
-**K-contract.** Every tool's `max_results` (or `max_per_source` /
-`max_corpus`) is per-call: it caps that single tool invocation, not
-the agent's per-question budget. An agent calling three `recall_*`
-tools for one question receives up to 3 × `max_results` chunks total.
-The default recall `max_results=20` matches the eval framework's hit@K
-target. `prepare_context` is the exception: its `max_results=25`
-default is per source because the tool intentionally sweeps every
-configured source.
+**K-contract.** Every tool's `max_results` (or `max_corpus`) is per-call:
+it caps that single tool invocation, not the agent's per-question budget.
+An agent calling three `recall_*` tools for one question receives up to
+3 × `max_results` chunks total. The default recall `max_results=20`
+matches the eval framework's hit@K target.
 
 ### Shared daemon for parallel subagent fanout (optional)
 
@@ -267,7 +262,7 @@ See [`building-a-golden-set.md`](building-a-golden-set.md) for the
 schema, minimum-size argument, and what makes a question useful.
 
 **Recommended agent loop.** Before non-trivial planning, review,
-debugging, or implementation, call `prepare_agent_context` or a targeted
+debugging, or implementation, call `brief` or a targeted
 `recall_<source>` tool. During work, prefer targeted recalls over broad
 fan-out when the intent is clear. After discovering a durable reusable
 trap, pattern, decision, constraint, observation, or handoff state, call

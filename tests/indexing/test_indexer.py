@@ -165,7 +165,6 @@ class BuildIndexAtomicityTests(unittest.TestCase):
             fusion=FusionConfig(),
             sources=(),
             graph=GraphConfig(),
-            prepare_context_patterns=(),
         )
 
     def test_build_index_restores_on_core_failure(self):
@@ -360,7 +359,6 @@ class EmptyRebuildGuardTests(unittest.TestCase):
             fusion=FusionConfig(),
             sources=(),
             graph=GraphConfig(),
-            prepare_context_patterns=(),
         )
 
     def test_zero_chunks_with_existing_index_raises_and_preserves(self):

@@ -190,13 +190,13 @@ async def main():
                 listed = await session.list_tools()
                 names = [tool.name for tool in listed.tools]
                 assert "health" in names, names
-                assert "prepare_agent_context" in names, names
+                assert "brief" in names, names
                 health = await session.call_tool("health", {{}})
                 assert not getattr(health, "isError", False), health
                 context = await session.call_tool(
-                    "prepare_agent_context",
+                    "brief",
                     {{
-                        "query": "real MCP smoke call",
+                        "task": "real MCP smoke call",
                         "max_corpus": 1,
                         "max_memory": 1,
                     }},

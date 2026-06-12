@@ -108,7 +108,7 @@ def test_adoption_ledger_accepts_correlation_fields_at_runtime():
             "edits": 2,
             "recall_calls": 3,
             "remember_calls": 1,
-            "prepare_context_calls": 0,
+            "brief_calls": 0,
             "correlation_id": "corr-ledger-1",
             "causality_parent_event_id": "evt-ledger-0",
         },

@@ -22,22 +22,6 @@ def _collect_terms(content: str, config: Config) -> list[str]:
     if desc_match:
         meaningful.append(desc_match.group(1))
     meaningful.extend(m.group(1) for m in re.finditer(r'^#{1,3}\s+(.+)$', content, re.M))
-    for raw_pattern in config.prepare_context_patterns:
-        try:
-            pat = re.compile(raw_pattern)
-        except re.error:
-            continue
-        for match in pat.findall(content):
-            # `re.findall` returns strings for 0-or-1 capture groups but
-            # tuples for 2+ groups. Take the most-specific (last) non-empty group.
-            if isinstance(match, tuple):
-                term = next((g for g in reversed(match) if g), "")
-            else:
-                term = match
-            if term:
-                tail = term.rsplit('/', 1)[-1] if '/' in term else term
-                if tail:
-                    meaningful.append(tail)
     return meaningful
 
 

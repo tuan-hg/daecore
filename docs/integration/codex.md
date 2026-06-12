@@ -57,7 +57,7 @@ Setup writes every tool block at `approval_mode = "approve"` (Codex's
 default). Flip to `"auto"` per-tool once you trust the surface:
 
 ```toml
-[mcp_servers.daecore.tools.recall_lessons]
+[mcp_servers.daecore.tools.recall_learnings]
 approval_mode = "auto"
 ```
 

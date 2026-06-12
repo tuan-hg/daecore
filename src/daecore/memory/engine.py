@@ -36,13 +36,33 @@ from daecore.memory.schema import (
     MemoryState,
     MemoryTier,
     memory_edge_id,
+    legacy_memory_ids,
     memory_id,
     normalize_query,
     tier_for_types,
     utc_now,
 )
+from daecore.memory.coordinates import (
+    primary_content_type as _primary_content_type,
+)
 from daecore.memory.validation import validate_record as _validate_record
 from daecore.memory.zone import derive_zone as _derive_zone
+
+# Lazy write-path comprehension classifier. Loaded once per process on the
+# first free-form remember (no declared types); None when unconfigured —
+# free-form writes then stamp the observation residual, the pre-classifier
+# behavior. Never loaded on declared-type writes.
+_write_classifier = None
+_write_classifier_loaded = False
+
+
+def _get_write_classifier():
+    global _write_classifier, _write_classifier_loaded
+    if not _write_classifier_loaded:
+        from daecore.inference import comprehension_classifier as _cc
+        _write_classifier = _cc.load_default()
+        _write_classifier_loaded = True
+    return _write_classifier
 
 if TYPE_CHECKING:
     from daecore.memory.store import MemoryStore
@@ -308,6 +328,14 @@ class Engine:
         invalid_at=None,
         observed_at=None,
         superseded_at=None,
+        # Classifier stamp provenance. Callers that already classified the
+        # content (the re-stamp migration, the index projector round-trip)
+        # pass these through; free-form writes get them from the write-path
+        # classifier below.
+        facet_posteriors: dict[str, float] | None = None,
+        classifier_version: str | None = None,
+        tau_version: str | None = None,
+        declared_types: list[str] | None = None,
     ) -> MemoryRecord:
         # Type-taxonomy resolution. Canonical kwarg is `types=` (list); the
         # single-value `type=` and the legacy `kind=` aliases lift to a
@@ -334,7 +362,23 @@ class Engine:
         elif kind is not None:
             resolved_types = [kind]
         else:
+            # Free-form write: the comprehension classifier infers the facet
+            # set from the content. Fail-soft — an unconfigured or failing
+            # classifier degrades to the observation residual, never blocks
+            # the write. Precomputed stamps (facet_posteriors passed in) skip
+            # re-classification.
             resolved_types = ['observation']
+            if facet_posteriors is None:
+                clf = _get_write_classifier()
+                if clf is not None:
+                    try:
+                        stamps = clf.classify(content)
+                        resolved_types = list(stamps.content_types)
+                        facet_posteriors = stamps.posteriors
+                        classifier_version = stamps.classifier_version
+                        tau_version = stamps.tau_version
+                    except Exception:  # noqa: BLE001 — classify must never block a write
+                        resolved_types = ['observation']
         # Auto-tier from types when caller didn't pin one. Explicit `tier=`
         # always wins. Single source of truth for the mapping is
         # schema.tier_for_types — recall-side composers may need the same
@@ -370,7 +414,7 @@ class Engine:
             if state == MemoryState.ACTIVE:
                 state = MemoryState.CANDIDATE
             confidence = min(confidence, 0.65)
-        record_id = memory_id(content, tier, scope)
+        record_id = memory_id(content, scope)
         if scanner_flagged:
             # Persist the scanner verdict on the durable record so
             # `install --check-records` and doctor can surface flagged
@@ -384,6 +428,15 @@ class Engine:
         with self._store._locked():
             records = self._b._read_records()
             existing = records.get(record_id)
+            if existing is None:
+                # Stores written before the tier-free id keep their original
+                # tier-qualified ids; probe them so identical content
+                # reinforces the existing record instead of duplicating it.
+                for legacy_id in legacy_memory_ids(content, scope):
+                    if legacy_id in records:
+                        record_id = legacy_id
+                        existing = records[legacy_id]
+                        break
             if existing:
                 if tags:
                     existing.tags = sorted(set(existing.tags).union(tags))
@@ -425,19 +478,33 @@ class Engine:
             )
             strength = None
             half_life = None
+            if facet_posteriors:
+                # Continuous probability consumption: a classifier-stamped
+                # record's durability scales with its strongest facet
+                # posterior instead of jumping at the stamp threshold — a
+                # sub-threshold 0.6-decision keeps 0.6 of evergreen
+                # durability, floored at the observation (SHORT) base. The
+                # discrete tier label keeps governing byte budgets and
+                # display; decay consumes this continuous value.
+                soft = max(facet_posteriors.values(), default=0.0)
+                half_life = max(
+                    TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.SHORT],
+                    soft * TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.LONG],
+                )
             if overload['overloaded']:
                 pressure = overload['pressure']
                 metadata['overload'] = overload
                 if state == MemoryState.ACTIVE:
                     state = MemoryState.CANDIDATE
                 strength = TIER_DEFAULT_STRENGTH[tier] * max(0.25, 1.0 - (0.75 * pressure))
-                half_life = TIER_DEFAULT_HALF_LIFE_HOURS[tier] * max(0.10, 1.0 - (0.85 * pressure))
+                base_for_overload = half_life if half_life is not None else TIER_DEFAULT_HALF_LIFE_HOURS[tier]
+                half_life = base_for_overload * max(0.10, 1.0 - (0.85 * pressure))
             # Resolve multi-axis coordinate defaults before construction so the
             # record is fully classified on first write. Explicit caller values
             # win; absent fields fall back to content_type-driven defaults
             # validate_record() then enforces enum membership
             # before any bytes reach disk.
-            resolved_content_type = content_type or (resolved_types[0] if resolved_types else None)
+            resolved_content_type = content_type or _primary_content_type(resolved_types)
             resolved_action_vector = action_vector
             resolved_memory_kind = memory_kind
             if resolved_content_type is not None:
@@ -504,6 +571,10 @@ class Engine:
                 invalid_at=invalid_at,
                 observed_at=resolved_observed_at,
                 superseded_at=superseded_at,
+                facet_posteriors=dict(facet_posteriors) if facet_posteriors else None,
+                classifier_version=classifier_version,
+                tau_version=tau_version,
+                declared_types=list(declared_types) if declared_types else None,
             )
             _validate_record(record)
             records[record.id] = record
@@ -520,7 +591,37 @@ class Engine:
                     **({'bi_temporal_skew_detected': True} if skew_detected else {}),
                 },
             ))
+            if facet_posteriors and classifier_version:
+                self._append_stamp_ledger(record, created_at)
             return record
+
+    def _append_stamp_ledger(self, record: MemoryRecord, created_at) -> None:
+        """Append one classifier-stamp sample to the sealed-banking ledger.
+
+        Every classifier stamp over live traffic is banked — text plus the
+        full posterior map plus artifact/τ versions — so future sealed
+        evaluation sets can be drawn from real ingest under a frozen judge
+        protocol (judges see the text, never the stamps). Append-only JSONL
+        next to the records file; failures are swallowed because banking
+        must never block a write.
+        """
+        try:
+            import json as _json
+            from pathlib import Path as _Path
+            ledger = _Path(self._store.memory_dir) / 'stamp_ledger.jsonl'
+            entry = {
+                'ts': created_at.isoformat(),
+                'record_id': record.id,
+                'classifier_version': record.classifier_version,
+                'tau_version': record.tau_version,
+                'posteriors': record.facet_posteriors,
+                'content_types': list(record.types),
+                'content': record.content,
+            }
+            with open(ledger, 'a', encoding='utf-8') as f:
+                f.write(_json.dumps(entry, ensure_ascii=False) + '\n')
+        except Exception:  # noqa: BLE001 — banking must never block a write
+            pass
 
     def activate(
         self,

@@ -40,7 +40,6 @@ def _cfg(repo: Path, sources: tuple, *, live_enabled: bool = True) -> Config:
         fusion=FusionConfig(),
         sources=sources,
         graph=GraphConfig(),
-        prepare_context_patterns=(),
         live_reindex=LiveReindexConfig(enabled=live_enabled),
     )
 

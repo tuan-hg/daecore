@@ -7,18 +7,70 @@ from typing import Any
 
 
 class ContentType(str, Enum):
-    """Content category for a generated memory record."""
+    """Content category for a memory item (corpus chunk or memory record).
+
+    Routing authority lives in the classifier facet set (CLASSIFIER_FACETS)
+    plus `observation` as the residual default. The remaining values carry no
+    routing authority: they survive as declared-type provenance on legacy
+    records and as stamps owned by non-classifier pipelines (`synthesis` —
+    coactivation engine; `state` — tier routing; `debunked` — lifecycle).
+    """
     TRAP = 'trap'
-    PATTERN = 'pattern'
     DECISION = 'decision'
     RULE = 'rule'
-    CONSTRAINT = 'constraint'
+    DESIGN = 'design'
     OBSERVATION = 'observation'
+    PATTERN = 'pattern'
+    CONSTRAINT = 'constraint'
     STATE = 'state'
     OPPORTUNITY = 'opportunity'
     HEURISTIC = 'heuristic'
     DEBUNKED = 'debunked'
     SYNTHESIS = 'synthesis'
+
+
+# The comprehension classifier's asserted facets — the only content types with
+# routing authority. `observation` is the residual stamp when no facet clears
+# its threshold; it is general-pool, never routed.
+CLASSIFIER_FACETS: tuple[str, ...] = ('trap', 'decision', 'rule', 'design')
+
+# Fixed precedence for resolving a singular primary type from a multi-label
+# set (drives the per-single-type action_vector / memory_kind defaults).
+# Require/guard semantics win: rule > trap > decision > design > observation,
+# then the non-routing legacy values in stable order.
+PRIMARY_TYPE_PRECEDENCE: tuple[str, ...] = (
+    'rule', 'trap', 'decision', 'design', 'observation',
+    'constraint', 'pattern', 'state', 'heuristic', 'opportunity',
+    'debunked', 'synthesis',
+)
+
+
+def primary_content_type(types: list[str] | tuple[str, ...] | set[str] | None) -> str | None:
+    """Resolve the singular primary content type from a multi-label set.
+
+    Returns None for an empty/None set. Unknown (agent-coined) values lose to
+    every known value but are returned verbatim when nothing known is present,
+    preserving declared-type provenance for legacy records.
+    """
+    if not types:
+        return None
+    pool = [str(t) for t in types if t]
+    if not pool:
+        return None
+    for known in PRIMARY_TYPE_PRECEDENCE:
+        if known in pool:
+            return known
+    return sorted(pool)[0]
+
+
+class MemoryClass(str, Enum):
+    """Governance class of a memory item. Classes share one retrieval surface
+    and one coordinate schema; they differ only in lifecycle authority,
+    epistemic class, and mutation rights."""
+    CORPUS = 'corpus'
+    WRITTEN = 'written'
+    IMPORTED = 'imported'
+    DERIVED = 'derived'
 
 
 class EpistemicClass(str, Enum):
@@ -70,6 +122,7 @@ class MemoryKind(str, Enum):
 DEFAULT_ACTION_VECTOR: dict[ContentType, ActionVector] = {
     ContentType.RULE: ActionVector.REQUIRE,
     ContentType.TRAP: ActionVector.GUARD,
+    ContentType.DESIGN: ActionVector.INFORM,
     ContentType.PATTERN: ActionVector.RECOMMEND,
     ContentType.OPPORTUNITY: ActionVector.RECOMMEND,
     ContentType.HEURISTIC: ActionVector.RECOMMEND,
@@ -85,6 +138,7 @@ DEFAULT_ACTION_VECTOR: dict[ContentType, ActionVector] = {
 DEFAULT_MEMORY_KIND: dict[ContentType, MemoryKind] = {
     ContentType.DECISION: MemoryKind.SEMANTIC,
     ContentType.RULE: MemoryKind.SEMANTIC,
+    ContentType.DESIGN: MemoryKind.SEMANTIC,
     ContentType.PATTERN: MemoryKind.SEMANTIC,
     ContentType.TRAP: MemoryKind.SEMANTIC,
     ContentType.DEBUNKED: MemoryKind.SEMANTIC,
@@ -145,8 +199,9 @@ class CodeAnchor:
 
 
 __all__ = [
-    'ActionVector', 'CodeAnchor', 'ContentType',
-    'DEFAULT_ACTION_VECTOR', 'DEFAULT_MEMORY_KIND',
-    'EpistemicClass', 'LifecycleState', 'MemoryKind', 'ValidationStatus',
-    'epistemic_class_for_authority',
+    'ActionVector', 'CLASSIFIER_FACETS', 'CodeAnchor', 'ContentType',
+    'DEFAULT_ACTION_VECTOR', 'DEFAULT_MEMORY_KIND', 'MemoryClass',
+    'EpistemicClass', 'LifecycleState', 'MemoryKind',
+    'PRIMARY_TYPE_PRECEDENCE', 'ValidationStatus',
+    'epistemic_class_for_authority', 'primary_content_type',
 ]

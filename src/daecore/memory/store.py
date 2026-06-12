@@ -622,6 +622,10 @@ class MemoryStore:
         invalid_at=None,
         observed_at=None,
         superseded_at=None,
+        facet_posteriors: dict[str, float] | None = None,
+        classifier_version: str | None = None,
+        tau_version: str | None = None,
+        declared_types: list[str] | None = None,
     ) -> MemoryRecord:
         return self._engine.remember(
             content,
@@ -640,6 +644,10 @@ class MemoryStore:
             zone=zone, code_anchors=code_anchors,
             valid_at=valid_at, invalid_at=invalid_at,
             observed_at=observed_at, superseded_at=superseded_at,
+            facet_posteriors=facet_posteriors,
+            classifier_version=classifier_version,
+            tau_version=tau_version,
+            declared_types=declared_types,
         )
 
     def activate(

@@ -3,10 +3,10 @@
 
 Before non-trivial work, call the MCP memory layer:
 
-- `mcp__daecore__prepare_agent_context("<task>")` for planning / cross-cutting changes.
+- `mcp__daecore__brief("<task>")` for planning / cross-cutting changes.
 - `mcp__daecore__recall_decisions("<topic>")` before changing money-movement, auth, schema, or other Tier-1 surfaces — ADR rationale lives here.
-- `mcp__daecore__recall_lessons("<topic>")` / `mcp__daecore__recall_errors("<symptom>")` before edits — past TRAPs and resolved errors with root causes.
-- After a durable trap or pattern surfaces, call `mcp__daecore__remember(content, types=[...])`. Cross-runtime; lifecycle-gated; safe to write early.
+- `mcp__daecore__recall_learnings("<topic>")` before edits — past TRAPs and resolved errors with root causes.
+- After a durable trap or pattern surfaces, call `mcp__daecore__remember(content)`. Content is free-form; the classifier stamps the facets. Cross-runtime; lifecycle-gated; safe to write early.
 
 A `recall_X` zero-result is a **semantic answer** ("no past failure logged on this topic"), not a routing failure — the body itself routes to the right sibling source.
 

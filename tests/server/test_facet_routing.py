@@ -1,14 +1,14 @@
 """Facet-routed recall — unit + composition tests.
 
 Coverage:
-  - SemanticSearcher._rowids_for_facets: content_type / record_kind filters,
+  - SemanticSearcher._rowids_for_facets: content_types set-membership filters,
     AND-combined lifecycle/authority filters, relaxed no-filter guard.
   - hybrid_search(facet_rowids=...): result set restricted to allowed facet
     chunks.
-  - recall_errors/recall_lessons route by the record_kind axis (incident vs
-    learning), a stamped pre-filter — no query-time discriminator. recall_errors
-    reconstitutes multi-chunk error entries.
-  - the 4 facet tools register by default (no flag).
+  - recall_learnings routes by content_types set-membership (∋ 'trap'), a
+    stamped pre-filter — no query-time discriminator.
+  - the 4 facet tools (decisions/rules/design/learnings) register by default
+    (no flag).
 
 All DB tests use the real sqlite-vec extension and a patched deterministic
 embedder, mirroring the harness in tests/indexing/test_facet_ingest.py.
@@ -83,7 +83,6 @@ def _make_config(repo: Path) -> Config:
             ),
         ),
         graph=GraphConfig(),
-        prepare_context_patterns=(),
         live_reindex=LiveReindexConfig(),
         overrides=(),
     )
@@ -95,7 +94,7 @@ def _make_config(repo: Path) -> Config:
 # ---------------------------------------------------------------------------
 
 def _build_facet_db(db_path: Path) -> None:
-    """Create a schema-v9 DB with four chunks with distinct facet tags."""
+    """Create a schema-v12 DB with four chunks with distinct facet tags."""
     conn = storage.open_db(str(db_path))
     try:
         storage.init_schema(conn, embed_dim=_DIM)
@@ -106,25 +105,25 @@ def _build_facet_db(db_path: Path) -> None:
 
         now = int(time.time())
         _chunks = [
-            # (content_type, lifecycle_state, authority, content_keyword, record_kind)
-            ("decision", "active",   "team-a", "decision choice", None),
-            ("rule",     "active",   "team-a", "rule must follow", None),
-            ("trap",     "resolved", "team-b", "incident error root cause fix", "incident"),
-            ("pattern",  "active",   "team-b", "pattern reuse", "learning"),
+            # (content_type, lifecycle_state, authority, content_keyword)
+            ("decision", "active",   "team-a", "decision choice"),
+            ("rule",     "active",   "team-a", "rule must follow"),
+            ("trap",     "resolved", "team-b", "incident error root cause fix"),
+            ("trap",     "active",   "team-b", "pattern reuse"),
         ]
-        for ct, lc, auth, kw, rk in _chunks:
+        for ct, lc, auth, kw in _chunks:
             chunk = {
                 "source": "docs",
-                "source_path": f"docs/{ct}.md",
+                "source_path": f"docs/{ct}-{kw[:6]}.md",
                 "section_path": f"## {ct.title()}",
                 "content": f"Content for {kw}.",
                 "date": None,
                 "type": None,
                 "title": ct.title(),
                 "content_type": ct,
+                "content_types": [ct],
                 "lifecycle_state": lc,
                 "authority": auth,
-                "record_kind": rk,
             }
             storage.insert_chunk(conn, chunk=chunk, embedding=_vec_for(kw), now_epoch=now)
         conn.commit()
@@ -171,16 +170,18 @@ class RowidsForFacetsTests(unittest.TestCase):
         self.assertEqual(len(rowids), 2)
 
     def test_lifecycle_filter_narrows_result(self) -> None:
-        # "trap" has lifecycle_state="resolved"; querying "active" should return 0.
-        rowids = self.s._rowids_for_facets(["trap"], lifecycle="active")
-        self.assertEqual(len(rowids), 0)
+        # One trap chunk is "resolved", the other is "active"; decision/rule are
+        # also "active".  Filtering trap+rule+decision by lifecycle="resolved"
+        # returns only the one resolved trap chunk — the lifecycle filter narrows.
+        rowids = self.s._rowids_for_facets(["trap", "rule", "decision"], lifecycle="resolved")
+        self.assertEqual(len(rowids), 1)
 
     def test_lifecycle_filter_matches(self) -> None:
         rowids = self.s._rowids_for_facets(["trap"], lifecycle="resolved")
         self.assertEqual(len(rowids), 1)
 
     def test_authority_filter_narrows_result(self) -> None:
-        # decision and rule are team-a; trap and pattern are team-b.
+        # decision and rule are team-a; both trap chunks are team-b.
         rowids = self.s._rowids_for_facets(["decision", "rule", "trap"], authority="team-a")
         self.assertEqual(len(rowids), 2)
 
@@ -198,32 +199,11 @@ class RowidsForFacetsTests(unittest.TestCase):
         rowids = self.s._rowids_for_facets([])
         self.assertEqual(rowids, set())
 
-    def test_record_kind_filter_without_content_types(self) -> None:
-        # record_kind-only routing (the recall_errors/recall_lessons pattern):
-        # no content_type filter, just record_kind.
-        rowids = self.s._rowids_for_facets(None, record_kind="incident")
-        self.assertEqual(len(rowids), 1)
-        for rid in rowids:
-            row = self.s.conn.execute(
-                "SELECT record_kind FROM chunks WHERE rowid = ?", (rid,)
-            ).fetchone()
-            self.assertEqual(row["record_kind"], "incident")
-
-    def test_record_kind_learning_matches_pattern_chunk(self) -> None:
-        rowids = self.s._rowids_for_facets(None, record_kind="learning")
-        self.assertEqual(len(rowids), 1)
-
     def test_no_filters_at_all_returns_empty(self) -> None:
-        # Relaxed guard: no content_types AND no record_kind/lifecycle/authority
+        # Relaxed guard: no content_types AND no lifecycle/authority/memory_classes
         # → empty set (never return the whole corpus as a "facet").
         self.assertEqual(self.s._rowids_for_facets(None), set())
         self.assertEqual(self.s._rowids_for_facets([]), set())
-
-    def test_cache_key_includes_record_kind(self) -> None:
-        r_inc = self.s._rowids_for_facets(None, record_kind="incident")
-        r_learn = self.s._rowids_for_facets(None, record_kind="learning")
-        self.assertIsNot(r_inc, r_learn)
-        self.assertNotEqual(r_inc, r_learn)
 
     def test_result_is_cached(self) -> None:
         rowids1 = self.s._rowids_for_facets(["rule"])
@@ -272,7 +252,8 @@ def _build_authority_db(db_path: Path) -> None:
                     "date": None,
                     "type": None,
                     "title": path,
-                    "content_type": "pattern",
+                    "content_type": "trap",
+                    "content_types": ["trap"],
                     "lifecycle_state": "active",
                     "authority": auth,
                 },
@@ -310,20 +291,20 @@ class RowidsForFacetsCanonicalNullTests(unittest.TestCase):
         return out
 
     def test_canonical_includes_null_rows(self) -> None:
-        rowids = self.s._rowids_for_facets(["pattern"], authority="canonical")
+        rowids = self.s._rowids_for_facets(["trap"], authority="canonical")
         # The NULL chunk AND the explicit-canonical chunk both match; the
         # 'local' chunk does not.
         self.assertEqual(len(rowids), 2)
         self.assertEqual(self._authorities(rowids), {None, "canonical"})
 
     def test_local_excludes_null_and_canonical(self) -> None:
-        rowids = self.s._rowids_for_facets(["pattern"], authority="local")
+        rowids = self.s._rowids_for_facets(["trap"], authority="local")
         self.assertEqual(len(rowids), 1)
         self.assertEqual(self._authorities(rowids), {"local"})
 
     def test_canonical_and_local_have_distinct_cache_entries(self) -> None:
-        r_canon = self.s._rowids_for_facets(["pattern"], authority="canonical")
-        r_local = self.s._rowids_for_facets(["pattern"], authority="local")
+        r_canon = self.s._rowids_for_facets(["trap"], authority="canonical")
+        r_local = self.s._rowids_for_facets(["trap"], authority="local")
         self.assertIsNot(r_canon, r_local)
         self.assertNotEqual(r_canon, r_local)
 
@@ -639,25 +620,24 @@ class SearchCorpusByFacetsNamespaceTests(unittest.TestCase):
         self.assertEqual(results, [])
 
     def test_search_corpus_by_facets_lifecycle_filter_flows_through(self) -> None:
-        # The trap chunk is lifecycle_state='resolved'; asking for 'active'
-        # yields an empty facet set and therefore no results.
+        # Neither trap chunk has lifecycle_state='superseded'; the lifecycle
+        # filter produces an empty facet set and therefore no results.
         results = self._server._search_corpus_by_facets(
             "incident root cause",
             _vec_for("incident root cause"),
             content_types=["trap"],
-            lifecycle="active",
+            lifecycle="superseded",
             top_k=10,
             top_n=20,
             dense_threshold=-1.0,
         )
         self.assertEqual(results, [])
 
-    def test_recall_errors_tool_routes_by_record_kind_end_to_end(self) -> None:
-        """Drive the REAL generated recall_errors tool (the closure in
-        _make_facet_recall_tool), pinning the _tool_specs mapping
-        recall_errors->record_kind='incident'. A two-chunk corpus (one incident,
-        one learning, same embedding) must surface only the incident chunk — the
-        record_kind pre-filter, not relevance, is what selects.
+    def test_recall_learnings_tool_routes_by_trap_content_type_end_to_end(self) -> None:
+        """Drive the REAL generated recall_learnings tool (the closure in
+        _make_facet_recall_tool with content_types=['trap']). A two-chunk corpus
+        (one trap, one decision, same embedding) must surface only the trap chunk —
+        the content_types set-membership pre-filter, not relevance, selects.
         """
         from types import SimpleNamespace as _NS
 
@@ -667,7 +647,7 @@ class SearchCorpusByFacetsNamespaceTests(unittest.TestCase):
 
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        db2 = Path(tmp.name) / "incident_learning.db"
+        db2 = Path(tmp.name) / "trap_decision.db"
         conn = storage.open_db(str(db2))
         try:
             storage.init_schema(conn, embed_dim=_DIM)
@@ -675,9 +655,9 @@ class SearchCorpusByFacetsNamespaceTests(unittest.TestCase):
             storage.set_meta(conn, "embedder_dim", str(_DIM))
             storage.set_meta(conn, "schema_version", str(storage.SCHEMA_VERSION))
             now = int(time.time())
-            for path, ct, rk in (
-                ("docs/incident.md", "trap", "incident"),
-                ("docs/learning.md", "pattern", "learning"),
+            for path, ct in (
+                ("docs/trap.md", "trap"),
+                ("docs/decision.md", "decision"),
             ):
                 storage.insert_chunk(
                     conn,
@@ -690,9 +670,9 @@ class SearchCorpusByFacetsNamespaceTests(unittest.TestCase):
                         "type": None,
                         "title": path,
                         "content_type": ct,
+                        "content_types": [ct],
                         "lifecycle_state": "active",
                         "authority": None,
-                        "record_kind": rk,
                     },
                     embedding=_vec_for("incident error root cause"),
                     now_epoch=now,
@@ -704,10 +684,6 @@ class SearchCorpusByFacetsNamespaceTests(unittest.TestCase):
         searcher2 = _open_searcher(db2)
         self.addCleanup(searcher2.close)
         self._server._get_searcher = lambda: searcher2
-        # The tool computes the query embedding via `_s._embed(query)` (a
-        # daecore.server re-export). Patch it directly — patching `_get_model` is
-        # insufficient because the underlying `_embed` lives in lifecycle.py and
-        # binds its own module-local `_get_model`.
         self._real_embed = self._server._embed
         self._server._embed = lambda text: _vec_for(text)
         self.addCleanup(
@@ -722,15 +698,15 @@ class SearchCorpusByFacetsNamespaceTests(unittest.TestCase):
         )
 
         tool = _recall._make_facet_recall_tool(
-            "recall_errors", None, record_kind="incident",
+            "recall_learnings", ["trap"], reconstitute=True,
         )
         out = tool("incident error root cause", threshold=-1.0, ctx=None)
 
-        # The incident chunk survives the record_kind pre-filter; the learning
+        # The trap chunk survives the content_types pre-filter; the decision
         # chunk is filtered out before retrieval.
         self.assertIsInstance(out, str)
-        self.assertIn("docs/incident.md", out)
-        self.assertNotIn("docs/learning.md", out)
+        self.assertIn("docs/trap.md", out)
+        self.assertNotIn("docs/decision.md", out)
 
 
 def _build_timeline_db(db_path: Path) -> None:
@@ -1435,7 +1411,7 @@ class TimelineScopeFilteringTests(unittest.TestCase):
 # DEFAULT (facet routing is the built-in default, no flag).
 # ===========================================================================
 
-_FACET_TOOL_NAMES = {"recall_decisions", "recall_rules", "recall_lessons", "recall_errors"}
+_FACET_TOOL_NAMES = {"recall_decisions", "recall_rules", "recall_design", "recall_learnings"}
 
 
 class FacetToolRegistrationTests(unittest.TestCase):
@@ -1489,9 +1465,9 @@ def _build_lifecycle_db(db_path: Path) -> None:
                 "type": None,
                 "title": f"D{i}",
                 "content_type": "decision",
+                "content_types": ["decision"],
                 "lifecycle_state": lc,
                 "authority": None,
-                "record_kind": None,
             }
             storage.insert_chunk(
                 conn, chunk=chunk, embedding=_vec_for("decision choice"), now_epoch=now,

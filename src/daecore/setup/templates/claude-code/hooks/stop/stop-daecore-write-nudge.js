@@ -120,7 +120,7 @@ function isValidLedgerEntry(entry) {
     && isLedgerCount(entry.edits)
     && isLedgerCount(entry.recall_calls)
     && isLedgerCount(entry.remember_calls)
-    && isLedgerCount(entry.prepare_context_calls);
+    && isLedgerCount(entry.brief_calls);
 }
 
 function appendLedger(entry) {
@@ -167,8 +167,8 @@ function buildFinding(stats) {
     `${recall} daecore recall_* calls, ${writes} remember calls. ` +
     'Zero writes for a session this long is anomalous. If a durable trap, pattern, ' +
     'decision, constraint, or handoff state surfaced, write it BEFORE the session ends: ' +
-    'mcp__daecore__remember(content="[signal] X | [cause] Y | [fix] Z | [ref] file:symbol", ' +
-    'types=["trap"|"pattern"|"decision"|"constraint"|"observation"|"state"]). ' +
+    'mcp__daecore__remember(content) — facets are classified from the content; ' +
+    'no types= argument needed. ' +
     'Writes land in candidate state and decay if not surfaced under 2+ distinct queries — ' +
     'no risk in over-writing. Per-session adoption is recorded at ~/.daecore/adoption-ledger.jsonl ' +
     'and quoted in the next session\'s banner.\n'
@@ -202,7 +202,7 @@ async function main() {
     edits: countByMembership(session.tool_calls, EDIT_TOOLS),
     recall_calls: countByPattern(session.tool_calls, /^mcp__daecore__recall_/),
     remember_calls: countByPattern(session.tool_calls, /^mcp__daecore__remember$/),
-    prepare_context_calls: countByPattern(session.tool_calls, /^mcp__daecore__prepare_/),
+    brief_calls: countByPattern(session.tool_calls, /^mcp__daecore__brief$/),
   };
   appendLedger(stats);
 

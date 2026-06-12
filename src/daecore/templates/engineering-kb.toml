@@ -79,8 +79,3 @@ enabled = true
 type = "code"
 regex = '\b(ADR|IDR)-(\d{3,4})\b'
 
-[prepare_context]
-# Patterns scraped from a loaded file by `prepare_context` to build a
-# cross-source query. Tune these to match identifiers your docs reference
-# (API endpoints, ticket IDs, service names, etc.).
-term_patterns = ["api/[a-z][\\w-]*"]

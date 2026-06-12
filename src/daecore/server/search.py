@@ -111,7 +111,7 @@ def _extract_agent_attribution(ctx) -> tuple[str, str]:
 
 
 # ---------------------------------------------------------------------------
-# Per-source retrieval profile caps (used by prepare_agent_context)
+# Per-source retrieval profile caps (used by brief)
 # ---------------------------------------------------------------------------
 
 _PREPARE_AGENT_SOURCE_PROFILES: dict[str, dict[str, int]] = {
@@ -257,34 +257,35 @@ def _search_corpus_by_facets(
     query_embedding,
     *,
     content_types=None,
-    record_kind=None,
     lifecycle=None,
     authority=None,
+    memory_classes=None,
+    include_derived=False,
     reconstitute=False,
     top_k: int,
     top_n: int,
     dense_threshold: float,
 ) -> list[dict]:
-    """Search the corpus filtered to chunks matching the given facets.
+    """Search the index filtered to chunks matching the given facets.
 
-    Routes by content_type (recall_decisions/rules) OR record_kind
-    (recall_errors=incident, recall_lessons=learning) — the two are independent
-    axes. Computes the allowed rowid set via _rowids_for_facets; returns [] when
-    the facet set is empty (no matching chunks). Otherwise delegates to
-    hybrid_search with facet_rowids and attaches evidence on the trimmed result.
+    Routes by content_types SET-MEMBERSHIP — the single routing axis. The
+    filtered surface spans every memory class (corpus chunks plus indexed
+    memory records) unless `memory_classes` narrows it. Computes the allowed
+    rowid set via _rowids_for_facets; returns [] when the facet set is empty
+    (no matching chunks). Otherwise delegates to hybrid_search with
+    facet_rowids and attaches evidence on the trimmed result.
 
-    reconstitute (recall_errors): merge a multi-chunk error entry back into ONE
-    result, like the source-routed errors tool did — an entry split across chunks
-    otherwise returns as competing fragments that eat top_k slots and starve
-    other entries. Over-fetch first (merging shrinks the count), then trim.
-
-    See: docs/daecore/rfcs/semantic-routing.md
+    reconstitute (resolved-error entries): merge a multi-chunk error entry
+    back into ONE result — an entry split across chunks otherwise returns as
+    competing fragments that eat top_k slots and starve other entries.
+    Over-fetch first (merging shrinks the count), then trim.
     """
     import daecore.server as _s
 
     config = _s._get_config()
     facet_rowids = _s._get_searcher()._rowids_for_facets(
-        content_types, record_kind=record_kind, lifecycle=lifecycle, authority=authority,
+        content_types, lifecycle=lifecycle, authority=authority,
+        memory_classes=memory_classes, include_derived=include_derived,
     )
     if not facet_rowids:
         return []
@@ -560,7 +561,13 @@ def _search_corpus(
     top_n: int,
     dense_threshold: float,
 ):
-    """Search the whole configured corpus once for global top-K context."""
+    """Search the whole configured corpus once for global top-K context.
+
+    Corpus-class rows ONLY: memory records live in the same index but are a
+    separate channel with their own lifecycle gating and authority ceiling —
+    letting them surface here would double-count them against the memory
+    channel and mislabel them as canonical corpus.
+    """
     import daecore.server as _s
 
     config = _s._get_config()
@@ -575,6 +582,9 @@ def _search_corpus(
         fusion=config.fusion.mode,
         alpha=config.fusion.alpha,
         query_variants=_query_variant_pairs(query_text, query_embedding),
+        facet_rowids=_s._get_searcher()._rowids_for_facets(
+            None, memory_classes=['corpus'],
+        ),
     )
     if needs_reconstitute:
         raw = _reconstitute_errors_entries(raw)

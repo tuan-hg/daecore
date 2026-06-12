@@ -68,11 +68,11 @@ def merge_from(
             original_id = rid
             if record.scope is None and source_scope is not None:
                 record.scope = source_scope
-                # `record_id = memory_id(content, tier, scope)` — stamp
+                # `record_id = memory_id(content, scope)` — the scope stamp
                 # changes the conceptual id; rekey so a subsequent
-                # home-store write with `(content, tier, scope)` finds
-                # this record on its scope-aware dedup path.
-                rid = memory_id(record.content, record.tier, record.scope)
+                # home-store write with `(content, scope)` finds this
+                # record on its scope-aware dedup path.
+                rid = memory_id(record.content, record.scope)
                 record.id = rid
             ct_key = (record.content, record.tier.value)
             existing_id = content_tier_to_id.get(ct_key)

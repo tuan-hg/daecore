@@ -331,8 +331,10 @@ class ToResultContractTests(unittest.TestCase):
             'chunk_id', 'text', 'content', 'source', 'source_path',
             'file', 'section_path', 'date', 'type', 'title', 'score',
             # Facet columns — nullable, surfaced for facet routing.
-            'content_type', 'lifecycle_state', 'authority',
-            'facet_confidence', 'action_vector',
+            'content_type', 'content_types', 'lifecycle_state', 'authority',
+            'facet_confidence', 'action_vector', 'facet_posteriors',
+            # Memory provenance — nullable v12 additions.
+            'memory_class', 'memory_id', 'zone', 'valid_at', 'invalid_at',
             # Per-document temporal stamp — nullable, surfaced for timeline order.
             'corpus_date',
         }

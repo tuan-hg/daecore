@@ -51,9 +51,6 @@ enabled = false                        # default
 type = "code"                          # "code" | "path" | "slug"
 regex = '\b(ADR|IDR)-(\d{3,4})\b'
 
-[prepare_context]
-term_patterns = ["api/[a-z][\\w-]*"]   # patterns scraped from a loaded file
-                                       # by the prepare_context MCP tool
 ```
 
 ## Sections in detail
@@ -217,26 +214,6 @@ Graph expansion is **off by default at query time** even when extraction
 is enabled — the eval harness can flip `--graph-expand=N` for ablation,
 but production queries today don't use it. Indexing the graph is cheap
 (~1 s on 2K chunks); leaving extraction on is fine.
-
-### `[prepare_context]`
-
-Patterns for the `prepare_context(file_path)` MCP tool to scrape from
-a loaded markdown file when building a cross-source query.
-
-| Field | Type | Default | Purpose |
-|---|---|---|---|
-| `term_patterns` | list[str] | `[]` | Regexes. Captured groups (or full matches) become query terms. |
-
-Examples:
-
-```toml
-[prepare_context]
-term_patterns = [
-  "api/[a-z][\\w-]*",       # API endpoint paths
-  "GH-(\\d{4,5})",          # GitHub issue/PR refs
-  "[A-Z]{2,4}-\\d{3,4}",    # generic ticket IDs
-]
-```
 
 ## Environment variables
 

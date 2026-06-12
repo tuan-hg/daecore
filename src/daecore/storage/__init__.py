@@ -31,6 +31,7 @@ rebuilds from source on every `daecore refresh`, so there is no in-place
 migration; drift is cosmetic until the next refresh closes it.
 """
 import hashlib
+import json
 
 # Single source of truth for the embedder.
 #
@@ -155,7 +156,7 @@ def _check_model_allowed(model_id: str, allowed: frozenset, kind: str) -> None:
 # index file can be detected and rebuilt rather than read at the wrong
 # shape. See docs/schema-versioning.md for how this coordinates with
 # MEMORY_SCHEMA_VERSION and the migrations runner.
-SCHEMA_VERSION = 11  # v11: + record_kind + record_kind_confidence (orthogonal incident|learning axis; routes recall_errors vs recall_lessons by what the record IS, not resolution-evidence). chunks are rebuild-only, so the bump forces init_schema's cold rebuild like the v9/v10 columns did
+SCHEMA_VERSION = 12  # v12: content_type goes multi-label (content_types JSON set + facet_posteriors + classifier/tau versions); record_kind + record_kind_confidence dropped (content_type is the single routing axis); + memory_class/memory_id (written/imported memory records share this index) + zone + valid_at/invalid_at coordinates. Bump forces init_schema's cold rebuild
 
 # Backward-compat alias for `searcher._load()` which still passes this name
 # to `init_schema()`. Tracks `EMBED_DIM` so a model swap stays consistent.
@@ -177,6 +178,73 @@ def chunk_id(content: str, source_path: str, section_path: str | None = None) ->
     """Stable, content-addressed id."""
     raw = content + '\x1f' + source_path + '\x1f' + (section_path or '')
     return hashlib.sha256(raw.encode('utf-8')).hexdigest()[:32]
+
+
+def memory_chunk_id(memory_id: str) -> str:
+    """Stable id for a memory record's index row.
+
+    Deliberately NOT content-addressed: a memory record keeps one index row
+    across content edits and lifecycle transitions, so the outbox can upsert
+    in place instead of leaking stale rows.
+    """
+    return f'mem:{memory_id}'
+
+
+def encode_content_types(types: object) -> str | None:
+    """Canonical JSON serialization for the content_types set column.
+
+    Sorted, deduplicated array — byte-stable for identical sets so the column
+    is comparable across rebuilds. None/empty stays NULL (unstamped).
+    """
+    if not types:
+        return None
+    if isinstance(types, str):
+        types = [types]
+    cleaned = sorted({str(t) for t in types if t})
+    if not cleaned:
+        return None
+    return json.dumps(cleaned, separators=(',', ':'))
+
+
+def decode_content_types(raw: str | None) -> list[str]:
+    """Inverse of encode_content_types. NULL/garbage decodes to []."""
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, TypeError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [str(t) for t in parsed if t]
+
+
+def encode_posteriors(posteriors: object) -> str | None:
+    """Canonical JSON serialization for the facet_posteriors column.
+
+    Sorted keys, 6-decimal floats — re-thresholding reads this back, so the
+    encoding must round-trip deterministically. None/empty stays NULL
+    (deterministic stamp, no classifier ran).
+    """
+    if not posteriors or not isinstance(posteriors, dict):
+        return None
+    cleaned = {str(k): round(float(v), 6) for k, v in posteriors.items() if k}
+    if not cleaned:
+        return None
+    return json.dumps(cleaned, sort_keys=True, separators=(',', ':'))
+
+
+def decode_posteriors(raw: str | None) -> dict[str, float]:
+    """Inverse of encode_posteriors. NULL/garbage decodes to {}."""
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, TypeError):
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    return {str(k): float(v) for k, v in parsed.items()}
 
 
 def open_db(
@@ -226,6 +294,11 @@ def open_db(
     conn.execute('PRAGMA journal_mode=WAL')
     conn.execute('PRAGMA synchronous=NORMAL')
     conn.execute('PRAGMA wal_autocheckpoint=1000')
+    # Writers retry briefly instead of failing with an immediate SQLITE_BUSY
+    # when another writer (full rebuild vs the drainer's projection conn)
+    # holds the write lock — freshness is not silently dropped under
+    # momentary contention.
+    conn.execute('PRAGMA busy_timeout=5000')
     return conn
 
 
@@ -439,23 +512,40 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
         type            TEXT,
         title           TEXT,
         metadata        TEXT,
-        -- Facet-routing columns (nullable; populated by the content-type
-        -- classifier, NULL on unclassified chunks). content_type drives the
-        -- fixed semantic recall tools; authority + lifecycle_state feed
-        -- composite ranking; facet_confidence records the classifier margin;
-        -- action_vector mirrors the memory-record axis for corpus parity.
+        -- Facet-routing columns (nullable; NULL on unclassified chunks).
+        -- content_types is the routing authority: a JSON array of the core
+        -- facet stamps (sorted; subset of trap/decision/rule/design plus
+        -- observation). content_type stays as the derived singular primary
+        -- (fixed precedence) for the per-single-type consumers
+        -- (action_vector, salience). authority + lifecycle_state feed
+        -- composite ranking; facet_confidence records the classifier margin.
         content_type    TEXT,
+        content_types   TEXT,
         lifecycle_state TEXT,
         authority       TEXT,
         facet_confidence REAL,
         action_vector   TEXT,
-        -- Orthogonal record-kind axis (incident | learning | NULL): routes
-        -- recall_errors (incident) vs recall_lessons (learning) by what the
-        -- record IS, not by query-time resolution-evidence. NULL on
-        -- non-experiential or abstained chunks. record_kind_confidence is the
-        -- classifier margin (NULL = deterministic seed, REAL = embedding-derived).
-        record_kind     TEXT,
-        record_kind_confidence REAL,
+        -- Classifier provenance. facet_posteriors stores the FULL per-facet
+        -- probability map as JSON (all facets, thresholded or not) so
+        -- re-thresholding is a metadata operation, never a re-classify.
+        -- classifier_version + tau_version pin which artifact and which
+        -- threshold table produced the stamp. All three are NULL when the
+        -- stamp came from a deterministic seed (path/frontmatter/override).
+        facet_posteriors TEXT,
+        classifier_version TEXT,
+        tau_version     TEXT,
+        -- Memory-class governance axis: 'corpus' rows are projections of
+        -- physical docs; 'written'/'imported'/'derived' rows are projections
+        -- of memory records (memory_id back-references the record). All
+        -- classes share this one retrieval surface.
+        memory_class    TEXT NOT NULL DEFAULT 'corpus',
+        memory_id       TEXT,
+        -- Spatial + bi-temporal coordinates (nullable). zone is the derived
+        -- workspace area; valid_at/invalid_at bound when the content was
+        -- true, enabling as-of filtering.
+        zone            TEXT,
+        valid_at        TEXT,
+        invalid_at      TEXT,
         -- Per-document temporal stamp (ISO-8601 date or NULL), resolved at
         -- ingest from frontmatter > in-body marker > git commit date. Orders
         -- corpus hits in recall_timeline. NOT part of index_signature: a
@@ -464,6 +554,9 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
         created_at      INTEGER NOT NULL,
         updated_at      INTEGER NOT NULL
     );
+
+    CREATE INDEX IF NOT EXISTS idx_chunks_memory_id ON chunks(memory_id)
+        WHERE memory_id IS NOT NULL;
 
     CREATE INDEX IF NOT EXISTS idx_chunks_source ON chunks(source);
 
@@ -563,10 +656,12 @@ def insert_chunk(
         INSERT INTO chunks (
             id, source, source_path, section_path,
             content, date, type, title, metadata,
-            content_type, lifecycle_state, authority, facet_confidence, action_vector,
-            record_kind, record_kind_confidence,
+            content_type, content_types, lifecycle_state, authority,
+            facet_confidence, action_vector,
+            facet_posteriors, classifier_version, tau_version,
+            memory_class, memory_id, zone, valid_at, invalid_at,
             corpus_date, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             source=excluded.source,
             source_path=excluded.source_path,
@@ -577,12 +672,19 @@ def insert_chunk(
             title=excluded.title,
             metadata=excluded.metadata,
             content_type=excluded.content_type,
+            content_types=excluded.content_types,
             lifecycle_state=excluded.lifecycle_state,
             authority=excluded.authority,
             facet_confidence=excluded.facet_confidence,
             action_vector=excluded.action_vector,
-            record_kind=excluded.record_kind,
-            record_kind_confidence=excluded.record_kind_confidence,
+            facet_posteriors=excluded.facet_posteriors,
+            classifier_version=excluded.classifier_version,
+            tau_version=excluded.tau_version,
+            memory_class=excluded.memory_class,
+            memory_id=excluded.memory_id,
+            zone=excluded.zone,
+            valid_at=excluded.valid_at,
+            invalid_at=excluded.invalid_at,
             corpus_date=excluded.corpus_date,
             updated_at=excluded.updated_at
         """,
@@ -597,12 +699,19 @@ def insert_chunk(
             chunk.get('title'),
             metadata_json,
             chunk.get('content_type'),
+            encode_content_types(chunk.get('content_types')),
             chunk.get('lifecycle_state'),
             chunk.get('authority'),
             chunk.get('facet_confidence'),
             chunk.get('action_vector'),
-            chunk.get('record_kind'),
-            chunk.get('record_kind_confidence'),
+            encode_posteriors(chunk.get('facet_posteriors')),
+            chunk.get('classifier_version'),
+            chunk.get('tau_version'),
+            chunk.get('memory_class') or 'corpus',
+            chunk.get('memory_id'),
+            chunk.get('zone'),
+            chunk.get('valid_at'),
+            chunk.get('invalid_at'),
             chunk.get('corpus_date'),
             now_epoch,
             now_epoch,
@@ -627,13 +736,16 @@ def update_chunk_facets(
     chunk_id_val: str,
     *,
     content_type: str | None,
+    content_types: list[str] | None,
     lifecycle_state: str | None,
     authority: str | None,
     facet_confidence: float | None,
     action_vector: str | None,
     corpus_date: str | None,
-    record_kind: str | None,
-    record_kind_confidence: float | None,
+    facet_posteriors: dict[str, float] | None = None,
+    classifier_version: str | None = None,
+    tau_version: str | None = None,
+    zone: str | None = None,
     now_epoch: int,
 ) -> None:
     """Re-stamp the facet + corpus_date columns of an already-indexed chunk.
@@ -643,39 +755,196 @@ def update_chunk_facets(
     only the derived metadata columns move. This lets the delta path propagate
     a frontmatter transition (e.g. a new `date:` or `authority:`) onto rows
     that were not re-inserted, without re-embedding them.
-
-    `record_kind`/`record_kind_confidence` are written unconditionally like the
-    other facets; the delta re-classify pass reads the existing values and
-    passes them back unchanged (it does not re-classify record_kind), so an
-    embedding-derived record_kind survives a content_type re-stamp.
     """
     conn.execute(
         """
         UPDATE chunks SET
             content_type = ?,
+            content_types = ?,
             lifecycle_state = ?,
             authority = ?,
             facet_confidence = ?,
             action_vector = ?,
             corpus_date = ?,
-            record_kind = ?,
-            record_kind_confidence = ?,
+            facet_posteriors = ?,
+            classifier_version = ?,
+            tau_version = ?,
+            zone = ?,
             updated_at = ?
         WHERE id = ?
         """,
         (
             content_type,
+            encode_content_types(content_types),
             lifecycle_state,
             authority,
             facet_confidence,
             action_vector,
             corpus_date,
-            record_kind,
-            record_kind_confidence,
+            encode_posteriors(facet_posteriors),
+            classifier_version,
+            tau_version,
+            zone,
             now_epoch,
             chunk_id_val,
         ),
     )
+
+
+def upsert_memory_chunk(
+    conn: sqlite3.Connection,
+    *,
+    chunk: dict,
+    embedding: list[float],
+    now_epoch: int,
+) -> int:
+    """Insert or replace ONE memory-record row in the hybrid index.
+
+    Unlike `insert_chunk` (full-rebuild only), this is the incremental path:
+    the row id is `memory_chunk_id(memory_id)` — stable across content edits —
+    and the stale FTS/vec rows are explicitly removed before re-insert, per
+    the external-content FTS5 contract (the delete command must be fed the
+    OLD row values or the FTS index silently corrupts).
+
+    `chunk` keys: memory_id (required), content (required), source,
+    source_path, content_type, content_types, lifecycle_state, authority,
+    facet_confidence, action_vector, facet_posteriors, classifier_version,
+    tau_version, memory_class, zone, valid_at, invalid_at, corpus_date,
+    metadata (dict, optional). Returns the chunks.rowid.
+    """
+    memory_id = chunk['memory_id']
+    cid = memory_chunk_id(memory_id)
+    metadata_json = json.dumps(chunk['metadata']) if chunk.get('metadata') else None
+
+    cur = conn.cursor()
+    old = cur.execute(
+        'SELECT rowid, content, section_path FROM chunks WHERE id = ?', (cid,)
+    ).fetchone()
+    if old is not None:
+        old_rowid, old_content, old_section = old[0], old[1], old[2]
+        cur.execute(
+            "INSERT INTO chunks_fts(chunks_fts, rowid, content, section_path) "
+            "VALUES('delete', ?, ?, ?)",
+            (old_rowid, old_content, old_section),
+        )
+        cur.execute('DELETE FROM vec_chunks WHERE rowid = ?', (old_rowid,))
+        cur.execute(
+            """
+            UPDATE chunks SET
+                source = ?, source_path = ?, section_path = ?, content = ?,
+                date = ?, type = ?, title = ?, metadata = ?,
+                content_type = ?, content_types = ?, lifecycle_state = ?,
+                authority = ?, facet_confidence = ?, action_vector = ?,
+                facet_posteriors = ?, classifier_version = ?, tau_version = ?,
+                memory_class = ?, memory_id = ?, zone = ?,
+                valid_at = ?, invalid_at = ?, corpus_date = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                chunk.get('source') or 'memory',
+                chunk.get('source_path') or f'memory://{memory_id}',
+                chunk.get('section_path'),
+                chunk['content'],
+                chunk.get('date'),
+                chunk.get('type'),
+                chunk.get('title'),
+                metadata_json,
+                chunk.get('content_type'),
+                encode_content_types(chunk.get('content_types')),
+                chunk.get('lifecycle_state'),
+                chunk.get('authority'),
+                chunk.get('facet_confidence'),
+                chunk.get('action_vector'),
+                encode_posteriors(chunk.get('facet_posteriors')),
+                chunk.get('classifier_version'),
+                chunk.get('tau_version'),
+                chunk.get('memory_class') or 'written',
+                memory_id,
+                chunk.get('zone'),
+                chunk.get('valid_at'),
+                chunk.get('invalid_at'),
+                chunk.get('corpus_date'),
+                now_epoch,
+                cid,
+            ),
+        )
+        rowid = old_rowid
+    else:
+        cur.execute(
+            """
+            INSERT INTO chunks (
+                id, source, source_path, section_path, content,
+                date, type, title, metadata,
+                content_type, content_types, lifecycle_state, authority,
+                facet_confidence, action_vector,
+                facet_posteriors, classifier_version, tau_version,
+                memory_class, memory_id, zone, valid_at, invalid_at,
+                corpus_date, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                cid,
+                chunk.get('source') or 'memory',
+                chunk.get('source_path') or f'memory://{memory_id}',
+                chunk.get('section_path'),
+                chunk['content'],
+                chunk.get('date'),
+                chunk.get('type'),
+                chunk.get('title'),
+                metadata_json,
+                chunk.get('content_type'),
+                encode_content_types(chunk.get('content_types')),
+                chunk.get('lifecycle_state'),
+                chunk.get('authority'),
+                chunk.get('facet_confidence'),
+                chunk.get('action_vector'),
+                encode_posteriors(chunk.get('facet_posteriors')),
+                chunk.get('classifier_version'),
+                chunk.get('tau_version'),
+                chunk.get('memory_class') or 'written',
+                memory_id,
+                chunk.get('zone'),
+                chunk.get('valid_at'),
+                chunk.get('invalid_at'),
+                chunk.get('corpus_date'),
+                now_epoch,
+                now_epoch,
+            ),
+        )
+        rowid = cur.execute(
+            'SELECT rowid FROM chunks WHERE id = ?', (cid,)
+        ).fetchone()[0]
+
+    cur.execute(
+        'INSERT INTO chunks_fts(rowid, content, section_path) VALUES (?, ?, ?)',
+        (rowid, chunk['content'], chunk.get('section_path')),
+    )
+    cur.execute(
+        'INSERT INTO vec_chunks(rowid, embedding) VALUES (?, ?)',
+        (rowid, sqlite_vec.serialize_float32(embedding)),
+    )
+    return rowid
+
+
+def delete_memory_chunk(conn: sqlite3.Connection, memory_id: str) -> bool:
+    """Remove a memory record's index row (all three tables). Returns True
+    if a row existed. FTS delete is fed the OLD values per the
+    external-content FTS5 contract."""
+    cid = memory_chunk_id(memory_id)
+    cur = conn.cursor()
+    old = cur.execute(
+        'SELECT rowid, content, section_path FROM chunks WHERE id = ?', (cid,)
+    ).fetchone()
+    if old is None:
+        return False
+    cur.execute(
+        "INSERT INTO chunks_fts(chunks_fts, rowid, content, section_path) "
+        "VALUES('delete', ?, ?, ?)",
+        (old[0], old[1], old[2]),
+    )
+    cur.execute('DELETE FROM vec_chunks WHERE rowid = ?', (old[0],))
+    cur.execute('DELETE FROM chunks WHERE id = ?', (cid,))
+    return True
 
 
 def get_chunk_count(conn: sqlite3.Connection) -> int:

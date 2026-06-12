@@ -24,18 +24,34 @@ def wrap_excerpt(content: str, source_path: str | None) -> str:
 
 
 def format_simple_results(label: str, results: list[dict]) -> list[str]:
+    """Render facet-routed results. Every hit carries its memory class
+    prominently — a written memory and a canonical doc answer the same
+    query through one surface, and the reader must be able to weigh them
+    by provenance at a glance. 'corpus' is the unmarked default; other
+    classes are tagged in the heading and the suffix line."""
     if not results:
         return []
     parts = [f"## Relevant {label} ({len(results)} matches)\n"]
     for r in results:
         title = r.get('title') or r.get('section_path') or '?'
         score = score_str(r)
-        parts.append(f"### [{score}] {title}")
+        memory_class = r.get('memory_class') or 'corpus'
+        class_tag = f" [{memory_class}]" if memory_class != 'corpus' else ''
+        parts.append(f"### [{score}]{class_tag} {title}")
         snippet = r.get('text') or ''
         parts.append(wrap_excerpt(snippet[:500], r.get('source_path')))
+        suffix_bits = []
+        if memory_class != 'corpus':
+            suffix_bits.append(f"class={memory_class}")
+            if r.get('memory_id'):
+                suffix_bits.append(f"memory_id={r['memory_id']}")
+        if r.get('lifecycle_state'):
+            suffix_bits.append(f"lifecycle={r['lifecycle_state']}")
         evidence = format_evidence_line(r)
         if evidence:
-            parts.append(f"`{evidence}`")
+            suffix_bits.append(evidence)
+        if suffix_bits:
+            parts.append(f"`{' '.join(suffix_bits)}`")
         parts.append('')
     return parts
 

@@ -166,7 +166,7 @@ def test_v2_emit_after_v1_read_is_complete() -> None:
     # Reading v1 then re-emitting must produce v2 payload with all new fields.
     rec = MemoryRecord.from_dict(_v1_payload())
     payload = rec.to_dict()
-    assert payload['schema_version'] == 2
+    assert payload['schema_version'] == 3
     for field in [
         'content_type', 'epistemic_class', 'lifecycle_state',
         'validation_status', 'action_vector', 'memory_kind',

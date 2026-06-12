@@ -16,8 +16,8 @@ the rest of your session. Daecore's recall tools are intent-routed:
 
 | If your question is about… | Tool |
 |---|---|
-| Past failures (TRAPs / PATTERNs) | `mcp__daecore__recall_lessons` |
-| Specific resolved errors with root cause and fix | `mcp__daecore__recall_errors` |
+| Past failures (TRAPs / PATTERNs) and resolved errors with root cause and fix | `mcp__daecore__recall_learnings` |
+| How a system, schema, or mechanism is built (design rationale) | `mcp__daecore__recall_design` |
 | Design rationale (ADRs) | `mcp__daecore__recall_decisions` |
 | Active conventions / invariants | `mcp__daecore__recall_rules` |
 | Recipes / how-to procedures | `mcp__daecore__recall_implementations` |
@@ -26,9 +26,7 @@ the rest of your session. Daecore's recall tools are intent-routed:
 | Synthesised research deep-dives | `mcp__daecore__recall_research` |
 | Catch-all for ops / infra / domain docs | `mcp__daecore__recall_docs_general` |
 | What the workspace has remembered (lower authority than canonical) | `mcp__daecore__recall_memory` |
-| Cross-source view when intent is unclear | `mcp__daecore__prepare_brief(query)` |
-| Pre-load context before editing a specific file | `mcp__daecore__prepare_context(file_path)` |
-| Planning / reviewing / deciding (canonical + memory packet) | `mcp__daecore__prepare_agent_context(query)` |
+| Cross-source view, planning, reviewing, deciding, or pre-loading context for a file | `mcp__daecore__brief(task)` |
 
 A `recall_X` zero-result is a **semantic answer** — "no past failure
 logged on this topic" — not a routing failure. Don't fan out across
@@ -39,17 +37,18 @@ zero-result body itself routes to the correct sibling source.
 ### Default agent loop
 
 1. **Before non-trivial planning, review, debugging, or implementation**,
-   call `mcp__daecore__prepare_agent_context("<your question>")` unless
-   the intent clearly maps to one targeted `recall_<source>` tool.
+   call `mcp__daecore__brief("<your question>")` unless the intent clearly
+   maps to one targeted `recall_<source>` tool.
 2. **During work**, call targeted `recall_<source>` tools when a
    specific question arises. Do not replace clear intent with broad
    fan-out.
 3. **After discovering a durable, reusable fact** that should survive
-   this session, call `mcp__daecore__remember(content, types=[...])`.
+   this session, call `mcp__daecore__remember(content)`.
    Do not wait for the user to say "remember this" when the item is
    a real trap, pattern, decision, constraint, observation, or
-   handoff state. Avoid secrets, raw PII, transient scratch notes,
-   and vague praise.
+   handoff state. The classifier stamps the facets from the content;
+   no `types=` argument is needed. Avoid secrets, raw PII, transient
+   scratch notes, and vague praise.
 4. **If generated memory conflicts with canonical evidence**, call
    `mcp__daecore__flag_conflict(...)`; after verification, call
    `mcp__daecore__resolve_conflict(...)`.
@@ -91,16 +90,17 @@ excerpt fences.
 
 | Layer | Lifetime | Visibility | Recall path |
 |---|---|---|---|
-| Canonical docs (your repo's `lessons.md`, ADRs, runbooks) | Repo lifetime, version-controlled | Anyone reading the repo | `mcp__daecore__recall_lessons` / `recall_decisions` / etc. |
+| Canonical docs (your repo's `lessons.md`, ADRs, runbooks) | Repo lifetime, version-controlled | Anyone reading the repo | `mcp__daecore__recall_learnings` / `recall_decisions` / etc. |
 | Daecore generated memory | Cross-session, cross-runtime, cross-IDE; stored under the Daecore home | Any MCP-aware client connected to Daecore | `mcp__daecore__recall_memory` |
 
 Route by content nature, not by reflex. Authority levels are not
 duplicates: canonical (human-reviewed) and generated_memory
 (lifecycle-managed) are different stores with different authority
-weights, not duplicate ones. A `remember(types=['trap'])`
-entry is the not-yet-vetted sibling of a canonical TRAP lesson —
-recallable by any agent immediately; promotion to canonical happens
-via human review.
+weights, not duplicate ones. A `remember(content)` call with
+identical content reinforces an existing record; the classifier
+stamps the facets so the entry is the not-yet-vetted sibling of
+a canonical TRAP lesson — recallable by any agent immediately;
+promotion to canonical happens via human review.
 
 **Default for ambiguous "remember X":** prefer `remember` over
 ad-hoc files. Daecore's lifecycle gates absorb low-signal writes

@@ -24,7 +24,7 @@ def empty_result_metadata(
     """Return structured metadata for zero-result recall responses."""
     query_l = (query or '').lower()
     knowledge_terms = {'what', 'why', 'how', 'pattern', 'rule', 'decision', 'lesson', 'error'}
-    suggested = 'prepare_agent_context'
+    suggested = 'brief'
     if any(term in query_l for term in knowledge_terms):
         suggested = 'recall_expertise'
     import daecore.server as _s
@@ -79,7 +79,12 @@ def _routing_nudge(current_source_name: str, all_sources) -> str:
     plain text — no chunk content from other sources leaks across (the
     semantic guarantee of "this source answers <intent>" stays intact).
     """
-    other = [s for s in all_sources if s.name != current_source_name and s.purpose]
+    from daecore.server import RETIRED_TOOL_NAMES
+    other = [
+        s for s in all_sources
+        if s.name != current_source_name and s.purpose
+        and f"recall_{s.name}" not in RETIRED_TOOL_NAMES
+    ]
     if not other:
         return ""
     rows = "\n".join(
@@ -89,7 +94,7 @@ def _routing_nudge(current_source_name: str, all_sources) -> str:
     return (
         "If the question's intent fits a different source, try one of:\n"
         f"{rows}\n"
-        "Or `prepare_brief(query)` for an opt-in cross-source view."
+        "Or `brief(task)` for a cross-source view."
     )
 
 
@@ -249,7 +254,7 @@ def _make_recall_tool(source, all_sources):
         f"{purpose_block}"
         f"**Use when:** the question's intent matches the source above. "
         f"If you want design rationale, current rules, or how-to recipes, "
-        f"the answer is in a different source — see `prepare_brief(query)` "
+        f"the answer is in a different source — see `brief(task)` "
         f"or another `recall_<source>` tool.\n"
         f"{examples_block}\n"
         f"Args:\n"
@@ -272,8 +277,18 @@ def _make_recall_tool(source, all_sources):
 
 
 def _register_recall_tools(config):
-    """One `recall_<source>` tool per [[sources]] entry."""
+    """One `recall_<source>` tool per [[sources]] entry.
+
+    Sources whose `recall_<name>` is retired (see server.RETIRED_TOOL_NAMES —
+    the same authority the instructions builder consumes, so advertisement
+    and registration cannot drift) are skipped: a resolved error and a
+    generalized lesson are the same learning intent, trap-stamped at ingest
+    and reachable through recall_learnings.
+    """
+    from daecore.server import RETIRED_TOOL_NAMES
     for source in config.sources:
+        if f'recall_{source.name}' in RETIRED_TOOL_NAMES:
+            continue
         tool_fn = _make_recall_tool(source, config.sources)
         mcp.tool(name=f'recall_{source.name}')(tool_fn)
 
@@ -286,20 +301,16 @@ def _make_facet_recall_tool(
     tool_name: str,
     content_types: list[str] | None = None,
     *,
-    record_kind: str | None = None,
     reconstitute: bool = False,
 ):
-    """Build a facet-routed recall tool scoped by content_type(s) OR record_kind.
+    """Build a facet-routed recall tool scoped by content_types set-membership.
 
-    Mirrors _make_recall_tool but routes through _search_corpus_by_facets instead
-    of _search_source. recall_decisions/rules pass content_types; recall_errors
-    (record_kind='incident') / recall_lessons (record_kind='learning') route by
-    the orthogonal record_kind axis — a stamped facet, replacing the old
-    query-time resolution-evidence discriminator (which split on the wrong axis).
-    lifecycle and authority pass through so callers can narrow within a facet.
-    as_of is accepted for forward-compatibility but currently unused.
-
-    See: docs/daecore/rfcs/semantic-routing.md
+    Mirrors _make_recall_tool but routes through _search_corpus_by_facets
+    instead of _search_source — one meaning-routed surface over every memory
+    class (corpus chunks plus indexed memory records), ladder-ranked, with the
+    class visible on every result. lifecycle / authority / memory_class /
+    include_derived pass through so callers can narrow within a facet. as_of
+    is accepted for forward-compatibility but currently unused.
     """
     label = tool_name.replace('recall_', '').replace('_', ' ').title()
 
@@ -310,6 +321,8 @@ def _make_facet_recall_tool(
         max_results: int = 20,
         lifecycle: str | None = None,
         authority: str | None = None,
+        memory_class: str | None = None,
+        include_derived: bool = False,
         as_of: str | None = None,  # TODO: recency filtering (accepted, unused)
         ctx=None,
     ) -> str:
@@ -326,7 +339,10 @@ def _make_facet_recall_tool(
         max_results = _s._clamp_max_results(max_results)
         agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
 
-        cache_key = (tool_name, query, threshold, max_results, lifecycle, authority)
+        cache_key = (
+            tool_name, query, threshold, max_results, lifecycle, authority,
+            memory_class, include_derived,
+        )
         cached = _s._cache_get(cache_key)
         if cached is not None:
             body, hits, results = cached
@@ -338,15 +354,16 @@ def _make_facet_recall_tool(
             q = _s._embed(query)
             _s._profile_recall('query_embed', (time.perf_counter() - t) * 1000)
             t = time.perf_counter()
-            # record_kind is a stamped pre-filter (the rowid set is narrowed
-            # before retrieval), so top_k = max_results directly — no over-fetch
-            # for a post-retrieval discriminator.
+            # The facet filter is a stamped pre-filter (the rowid set is
+            # narrowed before retrieval), so top_k = max_results directly —
+            # no over-fetch for a post-retrieval discriminator.
             results = _s._search_corpus_by_facets(
                 query, q,
                 content_types=content_types,
-                record_kind=record_kind,
                 lifecycle=lifecycle,
                 authority=authority,
+                memory_classes=[memory_class] if memory_class else None,
+                include_derived=include_derived,
                 reconstitute=reconstitute,
                 top_k=max_results,
                 top_n=max(max_results, 20),
@@ -435,16 +452,20 @@ def _make_facet_recall_tool(
 
     _tool.__name__ = tool_name
     _tool.__doc__ = (
-        f"Facet-routed hybrid search "
-        f"(content_types={content_types}, record_kind={record_kind}).\n\n"
+        f"Facet-routed hybrid search (content_types={content_types}) over "
+        f"every memory class — corpus docs plus written/imported memory "
+        f"records — with the class attributed on each result.\n\n"
         f"Args:\n"
         f"    query: a natural-language question.\n"
         f"    threshold: dense-cosine floor in [0,1] (default 0.20).\n"
         f"    max_results: cap on returned hits (default 20).\n"
         f"    lifecycle: optional lifecycle_state filter (AND-combined).\n"
         f"    authority: optional authority filter (AND-combined).\n"
-        f"    as_of: accepted for forward-compatibility; currently unused.\n\n"
-        f"See: docs/daecore/rfcs/semantic-routing.md"
+        f"    memory_class: optional class filter "
+        f"(corpus | written | imported | derived).\n"
+        f"    include_derived: admit derived (shelf-class) memories "
+        f"(default False).\n"
+        f"    as_of: accepted for forward-compatibility; currently unused."
     )
     return _tool
 
@@ -622,20 +643,22 @@ def _register_facet_recall_tools():
 
     See: docs/daecore/rfcs/semantic-routing.md
     """
-    # (tool_name, content_types, record_kind, reconstitute). decisions/rules
-    # route by content_type; errors/lessons route by the orthogonal record_kind
-    # axis (incident vs learning). recall_errors reconstitutes multi-chunk error
-    # entries (like the old source-routed errors tool), so a split write-up
-    # returns as one result rather than competing fragments.
+    # (tool_name, content_types, reconstitute) — content_types is the single
+    # routing axis, matched by set-membership. recall_learnings (set ∋ trap)
+    # replaces the retired recall_errors + recall_lessons pair: a resolved
+    # error and a generalized lesson are both learnings, and reconstitution
+    # of multi-chunk error entries is a property of how the source was parsed
+    # (only bullet-errors entries split into sibling chunks), so it runs for
+    # recall_learnings and is a no-op on hits without siblings.
     _tool_specs = [
-        ('recall_decisions', ['decision'], None, False),
-        ('recall_rules',     ['rule', 'constraint'], None, False),
-        ('recall_lessons',   None, 'learning', False),
-        ('recall_errors',    None, 'incident', True),
+        ('recall_decisions', ['decision'], False),
+        ('recall_rules',     ['rule'], False),
+        ('recall_design',    ['design'], False),
+        ('recall_learnings', ['trap'], True),
     ]
-    for name, types_, record_kind, reconstitute in _tool_specs:
+    for name, types_, reconstitute in _tool_specs:
         tool_fn = _make_facet_recall_tool(
-            name, types_, record_kind=record_kind, reconstitute=reconstitute,
+            name, types_, reconstitute=reconstitute,
         )
         mcp.tool(name=name)(tool_fn)
 
@@ -648,9 +671,8 @@ import daecore.server as _parent_server  # noqa: E402 -- after mcp is bound
 
 _register_recall_tools(_parent_server._get_config())
 
-# Facet-routed tools registered AFTER the per-source tools so the four shared
-# names (recall_decisions/rules/lessons/errors) are overridden by the facet
-# versions. Facet routing is the built-in default: validated at parity with
-# source routing on the golden set, so the legacy opt-in flag and the
-# source-routing fallback for these four intents are retired.
+# Facet-routed tools registered AFTER the per-source tools so shared names
+# (recall_decisions/rules) are overridden by the facet versions. Facet routing
+# is the built-in default: validated at parity with source routing on the
+# golden set, so the source-routing fallback for these intents is retired.
 _register_facet_recall_tools()

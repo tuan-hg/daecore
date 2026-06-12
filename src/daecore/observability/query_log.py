@@ -1,6 +1,6 @@
 """Append-only NDJSON query log shared by MCP server + Console UI.
 
-The MCP server appends one line per ``recall_*`` / ``prepare_context``
+The MCP server appends one line per ``recall_*`` / ``brief``
 call. The Daecore Console UI tails the file and emits SSE events to
 subscribed clients. Schema lives here so both sides stay in sync.
 
@@ -24,7 +24,7 @@ Schema:
     {
       "id":             "q-<ISO>-<micro>",   // sortable string
       "ts":             "2026-04-30T14:32:18.443Z",
-      "tool":           "recall_lessons" | "prepare_context" | ...,
+      "tool":           "recall_learnings" | "brief" | ...,
       "query":          "<raw query text>",
       "chunk_count":    <int>,
       "duration_ms":    <int>,

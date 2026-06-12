@@ -6,7 +6,7 @@
  *
  * The agent-loop reflex layer (replacing the [DAECORE HINT] exhortation
  * pattern) calls fetchDaecoreContext() from prompt-lessons-injector.js
- * to fetch + render `prepare_agent_context` results synchronously,
+ * to fetch + render `brief` results synchronously,
  * inline, before the agent sees the prompt. The hook then prints the
  * rendered text to stdout, where the harness injects it as a
  * <system-reminder> block on the next turn.
@@ -122,8 +122,8 @@ async function callTool({
 }
 
 /**
- * Extract the inner JSON bundle from prepare_agent_context's tools/call
- * result. The server's _wrap_with_banner prepends a one-line banner to
+ * Extract the inner JSON bundle from brief's tools/call result.
+ * The server's _wrap_with_banner prepends a one-line banner to
  * the JSON body, so strip everything before the first '{'.
  */
 function parseContextBundle(toolResult) {
@@ -282,8 +282,8 @@ function applySourceProfile(chunks, sourceProfile) {
 
 /**
  * Render the filtered chunks back into a markdown block matching
- * daecore's existing prepare_agent_context output style — so the agent
- * sees familiar formatting whether the reflex layer is on or off.
+ * daecore's existing brief output style — so the agent sees familiar
+ * formatting whether the reflex layer is on or off.
  */
 function renderChunks(query, chunks, ms) {
   if (chunks.length === 0) {
@@ -312,14 +312,14 @@ function renderChunks(query, chunks, ms) {
 }
 
 /**
- * Fetch + render `prepare_agent_context` output for a user prompt.
+ * Fetch + render `brief` output for a user prompt.
  *
  * Options:
  *   query         (required) user prompt; clamped to MAX_QUERY_CHARS.
  *   recencyDays   post-filter on chunk date; 0 disables. Default 3.
  *   excludeIds    Set<chunk_id> to skip (session dedup). Default empty.
- *   maxCorpus     forwarded to prepare_agent_context. Default 10.
- *   maxMemory     forwarded to prepare_agent_context. Default 5.
+ *   maxCorpus     forwarded to brief. Default 10.
+ *   maxMemory     forwarded to brief. Default 5.
  *   sourceProfile optional reflex source profile. Default null.
  *   timeoutMs     hard cap on the whole MCP round-trip. Default 3000.
  *   host/port/urlPath   override the daemon endpoint.
@@ -362,7 +362,7 @@ async function fetchDaecoreContext(opts) {
     if (sourceProfile) args.source_profile = sourceProfile;
     toolResult = await callTool({
       host, port, urlPath, timeoutMs,
-      toolName: 'prepare_agent_context',
+      toolName: 'brief',
       args,
     });
   } catch (e) {

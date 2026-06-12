@@ -143,7 +143,7 @@ def test_import_persists_provenance_scope_and_type_mapping(tmp_path, monkeypatch
     assert record.source_origin == 'imported'
     assert record.scope == '/tmp/project'
     assert record.types == ['constraint']
-    assert record.schema_version == 2
+    assert record.schema_version == 3
     assert record.content_type == 'constraint'
     assert record.epistemic_class == 'imported'
     assert record.lifecycle_state == 'active'

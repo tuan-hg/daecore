@@ -119,16 +119,37 @@ def retrieve_memory_context(
     include_candidates: bool = False,
     scope: str | None = None,
     record_activation: bool = True,
+    searcher=None,
+    query_embedding=None,
 ) -> dict[str, Any]:
     """Retrieve generated-memory candidates and apply context-injection gates.
 
     `scope` filters results to a single workspace identifier (typically a
     git remote URL). None spans all scopes — agents can opt into either
     (per ADR Decision 6).
+
+    When `searcher` + `query_embedding` are supplied, retrieval runs through
+    the hybrid index over the written/imported memory rows — a semantic
+    match phrased with disjoint vocabulary can surface, which the lexical
+    token-overlap scorer structurally cannot return. The lexical scorer is
+    the fallback when the index carries no memory rows (fresh install,
+    isolated store) or no searcher is available. Lifecycle gating and
+    activation are identical on both paths.
     """
-    raw_hits = search_memory(
-        store, query, now=now, limit=max(limit * 4, limit), scope=scope,
-    )
+    raw_hits = None
+    if searcher is not None and query_embedding is not None:
+        try:
+            from daecore.memory.index_projection import hybrid_memory_hits
+            raw_hits = hybrid_memory_hits(
+                searcher, store, query, query_embedding,
+                limit=limit, scope=scope,
+            )
+        except Exception:  # noqa: BLE001 — recall must degrade, not break
+            raw_hits = None
+    if raw_hits is None:
+        raw_hits = search_memory(
+            store, query, now=now, limit=max(limit * 4, limit), scope=scope,
+        )
     filtered_reasons: Counter[str] = Counter()
     items: list[dict[str, Any]] = []
     activated_ids: list[str] = []

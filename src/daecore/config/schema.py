@@ -53,17 +53,13 @@ class SourceConfig:
     # `index_signature` — purely query-time metadata.
     purpose: str = ""
     examples: tuple[str, ...] = ()
-    # Whether this source's chunks are eligible for EMBEDDING classification of
-    # BOTH facet axes — content_type (decision/rule/…) and record_kind
-    # (incident/learning). Default OFF: the embedding (mean-centroid) classifier
-    # was measured against independent semantic ground truth (SEMANTIC_EVAL_*) at
-    # ~4% precision on non-canonical chunks — a noisy matcher, not a reliable
-    # learning layer — so it would only flood the facet tools with distractors.
-    # The DETERMINISTIC signals (path/frontmatter/override for content_type;
-    # errors-resolved/lessons paths for record_kind) are UNGATED and always
-    # stamp; this flag only opens the embedding generalization to a chosen source
-    # once a classifier good enough to earn it exists. Part of
-    # index_signature (a change re-stamps facets).
+    # Whether this source's chunks are eligible for COMPREHENSION-CLASSIFIER
+    # stamping of the content_types facet set. Default OFF: a source opts in
+    # per validate-then-flip, after the classifier's measured precision on
+    # that source's stranded slice earns it. The DETERMINISTIC signals
+    # (path/frontmatter/override) are UNGATED and always stamp; this flag
+    # only opens the learned generalization. Part of index_signature
+    # (a change re-stamps facets).
     embedding_eligible: bool = False
 
 
@@ -297,7 +293,6 @@ class Config:
     fusion: FusionConfig
     sources: tuple[SourceConfig, ...]
     graph: GraphConfig
-    prepare_context_patterns: tuple[str, ...]
     live_reindex: LiveReindexConfig = field(default_factory=LiveReindexConfig)
     induce: InduceConfig = field(default_factory=InduceConfig)
     daemon: DaemonConfig = field(default_factory=DaemonConfig)
@@ -341,8 +336,7 @@ class Config:
         primary defense; this is the secondary one.
 
         Excluded: reranker_model (query-time only), fusion (query-time),
-        prepare_context_patterns (query-time only), index_path (location,
-        not contents).
+        index_path (location, not contents).
 
         Included: `[induce]` and `[induce.classifier]` knobs that drive
         what fields/spans get persisted into chunks. Toggling induction,

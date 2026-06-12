@@ -18,11 +18,11 @@ not a passive search server.
 
 Before non-trivial planning, review, debugging, or implementation:
 
-- Call `mcp__daecore__prepare_agent_context("<your question>")` for the
+- Call `mcp__daecore__brief("<your question>")` for the
   cross-source packet, OR
 - Call a targeted recall tool by intent:
-  - `recall_lessons` — past failures (TRAPs/PATTERNs)
-  - `recall_errors` — specific resolved errors
+  - `recall_learnings` — past failures (TRAPs/PATTERNs) and resolved errors with root cause + fix
+  - `recall_design` — how a system, schema, or mechanism is built
   - `recall_decisions` — ADR rationale
   - `recall_rules` — active invariants
   - `recall_implementations` — how-to recipes
@@ -31,9 +31,11 @@ Before non-trivial planning, review, debugging, or implementation:
 After discovering a durable trap, pattern, decision, constraint,
 observation, or handoff state:
 
-- Call `mcp__daecore__remember(content, types=[...])`. Do not
-  wait for the user to ask. Generated memories start as lower-trust
-  candidates; lifecycle gates promote useful ones and decay noisy ones.
+- Call `mcp__daecore__remember(content)`. Content is free-form;
+  the classifier stamps the facets (trap / decision / rule / design).
+  Do not wait for the user to ask. Generated memories start as
+  lower-trust candidates; lifecycle gates promote useful ones and
+  decay noisy ones.
 
 ## Query style
 

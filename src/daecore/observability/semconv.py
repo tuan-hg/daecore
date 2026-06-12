@@ -377,7 +377,7 @@ LOG_SCHEMAS: dict[str, LogSchema] = {
             'edits': INT,
             'recall_calls': INT,
             'remember_calls': INT,
-            'prepare_context_calls': INT,
+            'brief_calls': INT,
         },
         events={'adoption_session': _schema()},
         event_field=None,

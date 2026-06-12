@@ -50,7 +50,6 @@ def _build_minimal_config(
         fusion=FusionConfig(),
         sources=sources,
         graph=GraphConfig(),
-        prepare_context_patterns=(),
     )
 
 

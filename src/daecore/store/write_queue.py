@@ -129,6 +129,7 @@ class WriteQueue:
         max_entries: int = MAX_ENTRIES,
         max_bytes: int = MAX_BYTES,
         wal_compact_trigger_bytes: int | None = None,
+        on_record_flushed: Any | None = None,
         _start_drainer: bool = True,
     ) -> None:
         if wal_path is None:
@@ -138,6 +139,10 @@ class WriteQueue:
         self._wal_path = Path(wal_path)
         self._tombstone_path = self._wal_path.with_suffix('.wal.tombstone')
         self._memory_store = memory_store
+        # Optional post-flush hook: called with the durably-stored
+        # MemoryRecord after each successful flush (the index-projection
+        # outbox seam). Exceptions are contained in _flush_one.
+        self._on_record_flushed = on_record_flushed
         self._drain_interval = drain_interval
         self._max_entries = max_entries
         self._max_bytes = max_bytes
@@ -441,7 +446,10 @@ class WriteQueue:
         would arrive with the plain ``source=`` kwarg and be tagged as
         ``source_origin='override'``, losing the trust-chain distinction.
         """
-        types = record.get('types') or ['observation']
+        # None passes through untouched: a free-form record (no declared
+        # types) lets MemoryStore.remember run the comprehension classifier;
+        # forcing a default here would silently disable facet stamping.
+        types = record.get('types') or None
         tier_val = record.get('tier')
         try:
             tier = MemoryTier(tier_val) if tier_val else None
@@ -466,7 +474,7 @@ class WriteQueue:
         # producer, so this is forward-compat plumbing kept in lockstep with the
         # salience rule contract.
         if stamped_source is not None:
-            self._memory_store.remember(
+            stored = self._memory_store.remember(
                 content=record.get('content', ''),
                 types=types,
                 tier=tier,
@@ -483,7 +491,7 @@ class WriteQueue:
                 scanner_unavailable=scanner_unavailable,
             )
         else:
-            self._memory_store.remember(
+            stored = self._memory_store.remember(
                 content=record.get('content', ''),
                 types=types,
                 tier=tier,
@@ -499,6 +507,14 @@ class WriteQueue:
                 scanner_flagged=scanner_flagged,
                 scanner_unavailable=scanner_unavailable,
             )
+        # Index-projection outbox hook: the durable record is on disk, so a
+        # projection failure loses only index freshness (repaired by the next
+        # full reindex), never the memory itself — fail-soft by design.
+        if self._on_record_flushed is not None:
+            try:
+                self._on_record_flushed(stored)
+            except Exception as e:  # noqa: BLE001
+                print(f"daecore: memory index projection failed: {e}", file=sys.stderr)
 
     # ------------------------------------------------------------------
     # Health

@@ -241,11 +241,10 @@ class MetadataPropagationTests(unittest.TestCase):
         lower = text.lower()
         self.assertIn('call proactively', lower)
         self.assertIn('recall_<source>', text)
-        self.assertIn('prepare_context', text)
+        self.assertIn('brief', text)
         # Post-2026-05-06 routing redesign: instructions must enumerate
         # source intents so agents pick by intent rather than reflex.
         self.assertIn('INTENT-TO-TOOL TABLE', text)
-        self.assertIn('prepare_brief', text)
 
     def test_recall_tool_docstring_has_use_when(self):
         server, _ = _load_server_with_config(_BASIC_TOML)

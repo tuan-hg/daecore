@@ -268,14 +268,6 @@ was replaced. Source-checkout edits alone should not affect a normal
 non-editable daemon; reinstall or upgrade the package when you want the user
 runtime to absorb OSS changes.
 
-### `prepare_context` returns "ERROR: file_path must be a non-empty string"
-
-**Cause:** the agent passed an empty string or non-string.
-
-**Fix:** the agent (your prompt) needs to pass a real markdown path.
-This is usually a prompt issue, not a daecore issue. The
-`setting-up-daecore` skill describes the right invocation pattern.
-
 ### `recall_<source>` returns "(no matching ... found above threshold)"
 
 **Cause:** same as `daecore search`'s "no matches" — threshold too strict

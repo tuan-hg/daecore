@@ -2,7 +2,7 @@
 
 Loaded by the `daecore-mcp` console-script entry. Reads daecore.toml from the
 current directory (or `$DAECORE_CONFIG`), iterates `[[sources]]`, and registers
-one MCP tool per source. Generic tools (`prepare_context`, `refresh_archive`,
+one MCP tool per source. Generic tools (`brief`, `refresh_archive`,
 `health`) are always present.
 
 Pipeline: BM25 + dense -> RRF/TM2C2 fusion, with optional cross-encoder rerank.
@@ -221,27 +221,43 @@ _watcher_started_lock = _state._watcher_started_lock
 # Generic MCP tools
 # ---------------------------------------------------------------------------
 
+# Tool names retired from the public surface — their intents are covered by
+# the facet-routed recall_learnings. The SINGLE authority consumed by BOTH
+# tool registration (tools/recall.py) and the instructions builder below: a
+# source named `lessons` or `errors` must neither register nor be ADVERTISED
+# under the retired name, or agents are told to call tools that list_tools
+# does not expose.
+RETIRED_TOOL_NAMES = frozenset({'recall_lessons', 'recall_errors'})
+
+
 def _build_instructions(config: Config) -> str:
     """Compose MCP `instructions` from the loaded config.
 
     Each source contributes one row to the intent-routing table — agents
     read this once at MCP init and pattern-match queries to tools by
-    intent rather than reaching for `recall_lessons` by reflex (the
-    routing failure-mode the 2026-05-06 audit surfaced).
+    intent rather than reaching for `recall_learnings` by reflex (the
+    routing failure-mode the 2026-05-06 audit surfaced). Sources whose
+    `recall_<name>` is retired are excluded — their content reaches agents
+    through `recall_learnings`, listed below.
     """
     rows = "\n".join(
         f"  - recall_{s.name:<18s} {s.purpose}"
-        for s in config.sources if s.purpose
+        for s in config.sources
+        if s.purpose and f"recall_{s.name}" not in RETIRED_TOOL_NAMES
     )
     return f"""\
 Daecore is the workspace's long-term memory. Each `recall_<source>` tool answers a
 DIFFERENT QUESTION INTENT — they are not interchangeable. Pick by intent, not by
-reflex. `recall_lessons` is for past failures only; design rationale, current
+reflex. `recall_learnings` is for past failures only; design rationale, current
 rules, recipes, session state, and adaptive memory each live in their own
 source.
 
 INTENT-TO-TOOL TABLE:
 {rows}
+  - recall_learnings(query)     past failures (TRAPs), resolved errors with root
+                                cause + fix, and reusable patterns
+  - recall_design(query)        design rationale and structure — how a system,
+                                schema, or mechanism is built
   - recall_memory(query)        introspect generated adaptive memory (lower
                                 authority than canonical recalls); for "what
                                 has been remembered about X?" / "is there an
@@ -256,26 +272,22 @@ INTENT-TO-TOOL TABLE:
                                 disagreement without deleting either side
   - resolve_conflict(...) resolve a flagged memory/canonical conflict
                                 into the lifecycle gradient, not a hard delete
-  - prepare_brief(query)        opt-in cross-source view; returns chunks tagged
-                                with their source so you can weigh by category fit
-  - prepare_context(file_path)  pre-load related context across all sources
-                                before editing a specific file
-  - prepare_agent_context(query) one packet: 10 canonical + 10 memory chunks
-                                with authority precedence rendered (use this
-                                for planning / reviewing / deciding)
+  - brief(task)                 one packet: canonical + memory chunks with
+                                authority precedence rendered (use this for
+                                planning / reviewing / deciding)
   - refresh_archive             only after sources are known to have changed
 
-ZERO-RESULT IS A SEMANTIC ANSWER. If `recall_lessons` finds nothing, that means
-"no past failure has been logged on this topic" — that is the correct answer to
-"has this gotcha been seen?". Do NOT auto-fan-out to other sources expecting them
-to fill in; their chunks answer different questions and would be categorically
-wrong content for a failure search. The zero-result body itself includes a
-routing nudge if the question's intent might fit a different source.
+ZERO-RESULT IS A SEMANTIC ANSWER. If `recall_learnings` finds nothing, that means
+"no past failure or pattern has been logged on this topic" — that is the correct
+answer to "has this gotcha been seen?". Do NOT auto-fan-out to other sources
+expecting them to fill in; their chunks answer different questions and would be
+categorically wrong content for a failure search. The zero-result body itself
+includes a routing nudge if the question's intent might fit a different source.
 
 CALL PROACTIVELY, not just when prompted. Prior bugs, decisions, rules, and
 patterns are usually already indexed; checking first is cheaper than rediscovering
 them. Most cost-effective when the intent is clear; if you don't know which
-source to use, `prepare_brief(query)` is the safe fallback (single round-trip,
+source to use, `brief(task)` is the safe fallback (single round-trip,
 all sources searched in parallel, source-tagged output).
 
 WRITE CONTRACT — non-negotiable. `remember` is a PEER of `Edit` and
@@ -303,7 +315,7 @@ DEFAULT AGENT LOOP. Treat Daecore as the active memory layer, not as a passive
 search server:
 
     1. Before non-trivial planning, review, debugging, or implementation, call
-       `prepare_agent_context("<natural-language task question>")` unless the
+       `brief("<natural-language task question>")` unless the
        intent clearly maps to one targeted `recall_<source>` tool.
     2. During work, call targeted `recall_<source>` tools when a specific
        question arises. Do not replace a clear intent with broad fan-out.
@@ -558,9 +570,7 @@ from daecore.server.tools.admin import (  # noqa: F401
     resolve_conflict,
 )
 from daecore.server.tools.memory import (  # noqa: F401
-    prepare_agent_context,
-    prepare_brief,
-    prepare_context,
+    brief,
     recall_memory,
     remember,
 )

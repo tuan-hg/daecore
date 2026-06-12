@@ -31,7 +31,7 @@ from daecore.memory.schema import MemoryRecord, memory_id
 
 def _record(content: str, *, scope: str | None = 'global', tier: MemoryTier = MemoryTier.SHORT) -> MemoryRecord:
     return MemoryRecord(
-        id=memory_id(content, tier, scope),
+        id=memory_id(content, scope),
         content=content,
         tier=tier,
         scope=scope,

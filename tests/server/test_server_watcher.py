@@ -62,7 +62,6 @@ def _make_config(
         sources=source_objs,
         fusion=FusionConfig(),
         graph=GraphConfig(),
-        prepare_context_patterns=(),
         live_reindex=LiveReindexConfig(enabled=live_reindex_enabled),
     )
 
@@ -495,7 +494,6 @@ class ApplyDeltaEventTests(unittest.TestCase):
             sources=(source,),
             fusion=FusionConfig(),
             graph=GraphConfig(),
-            prepare_context_patterns=(),
             live_reindex=LiveReindexConfig(enabled=False),
         )
         with self.server._singleton_lock:
@@ -650,7 +648,6 @@ class ApplyDeltaEventTests(unittest.TestCase):
             sources=(source,),
             fusion=FusionConfig(),
             graph=GraphConfig(),
-            prepare_context_patterns=(),
             live_reindex=LiveReindexConfig(enabled=False),
         )
         with self.server._singleton_lock:

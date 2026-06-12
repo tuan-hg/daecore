@@ -1070,16 +1070,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     memory_eval_context_p = memory_sub.add_parser(
         'eval-context',
-        help='Evaluate saved prepare_agent_context JSON bundles against context-composition cases',
+        help='Evaluate saved brief JSON bundles against context-composition cases',
     )
     memory_eval_context_p.add_argument('--golden', required=True, help='Path to memory/context golden JSONL')
-    memory_eval_context_p.add_argument('--bundle', required=True, help='Path to prepare_agent_context JSON output')
+    memory_eval_context_p.add_argument('--bundle', required=True, help='Path to brief JSON output')
     memory_eval_context_p.add_argument('--case-id', help='Case id for a single bundle JSON file')
     memory_eval_context_p.set_defaults(memory_func=_cli.cmd_memory_eval_context)
 
     memory_capture_context_p = memory_sub.add_parser(
         'capture-context',
-        help='Capture live prepare_agent_context JSON bundles for context-composition eval',
+        help='Capture live brief JSON bundles for context-composition eval',
     )
     memory_capture_context_p.add_argument('--golden', required=True, help='Path to memory/context golden JSONL')
     memory_capture_context_p.add_argument('--output', help='Write captured bundle payload to this path')

@@ -252,7 +252,7 @@ Per-session adoption is recorded automatically at
 ```json
 {"session_id": "...", "ts": "2026-05-12T...", "total_tool_calls": 47,
  "edits": 12, "recall_calls": 8, "remember_calls": 3,
- "prepare_context_calls": 1}
+ "brief_calls": 1}
 ```
 
 The session-start banner reads the last 5 entries and shows a rolling

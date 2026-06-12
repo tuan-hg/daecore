@@ -17,12 +17,16 @@ class AutoToolRegistrationTests(unittest.TestCase):
     def test_recall_tool_per_source_plus_generics(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         tool_names = set(server.mcp._tools)
-        self.assertIn('recall_lessons', tool_names)
-        self.assertIn('recall_errors', tool_names)
-        self.assertIn('prepare_context', tool_names)
-        self.assertIn('prepare_agent_context', tool_names)
+        # recall_learnings replaces the retired recall_lessons/recall_errors
+        # pair; brief replaces the retired prepare_* family.
+        self.assertIn('recall_learnings', tool_names)
+        self.assertIn('brief', tool_names)
         self.assertIn('refresh_archive', tool_names)
         self.assertIn('health', tool_names)
+        self.assertNotIn('recall_lessons', tool_names)
+        self.assertNotIn('recall_errors', tool_names)
+        self.assertNotIn('prepare_context', tool_names)
+        self.assertNotIn('prepare_agent_context', tool_names)
 
     def test_agentic_workflow_prompts_registered(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
@@ -140,7 +144,6 @@ class ResolveContextPathTests(unittest.TestCase):
                 fusion=FusionConfig(),
                 sources=(),
                 graph=GraphConfig(),
-                prepare_context_patterns=(),
             )
             resolved = server._resolve_context_path(str(doc), cfg)
         self.assertIsInstance(resolved, Path)
@@ -159,7 +162,6 @@ class ResolveContextPathTests(unittest.TestCase):
                 fusion=FusionConfig(),
                 sources=(),
                 graph=GraphConfig(),
-                prepare_context_patterns=(),
             )
             result = server._resolve_context_path(str(outside_doc), cfg)
         self.assertIsInstance(result, str)
@@ -167,7 +169,7 @@ class ResolveContextPathTests(unittest.TestCase):
 
 
 class CollectTermsTests(unittest.TestCase):
-    def test_description_headings_and_path_extractor(self):
+    def test_description_and_headings_extracted(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         from daecore.config import Config, FusionConfig, GraphConfig
         cfg = Config(
@@ -178,7 +180,6 @@ class CollectTermsTests(unittest.TestCase):
             fusion=FusionConfig(),
             sources=(),
             graph=GraphConfig(),
-            prepare_context_patterns=(r'api/[a-z][\w-]*',),
         )
         content = (
             'description: review webhook flow\n'
@@ -190,30 +191,8 @@ class CollectTermsTests(unittest.TestCase):
         terms = server._collect_terms(content, cfg)
         self.assertEqual(
             terms,
-            ['review webhook flow', 'Doc Title', 'First Heading', 'ledger', 'auth'],
+            ['review webhook flow', 'Doc Title', 'First Heading'],
         )
-
-    def test_multi_capture_pattern_keeps_last_nonempty_group(self):
-        """`re.findall` returns tuples for 2+ groups; older code dropped them.
-
-        NF-3 fix: take the LAST non-empty group. `(ADR|IDR)-(\\d+)` against
-        `IDR-007` previously produced no terms; now produces `007`.
-        """
-        server, _ = _load_server_with_config(_BASIC_TOML)
-        from daecore.config import Config, FusionConfig, GraphConfig
-        cfg = Config(
-            repo_root=Path('.'),
-            config_path=None,
-            index_path=Path('x.db'),
-            embedder_model='x', reranker_model='y',
-            fusion=FusionConfig(),
-            sources=(),
-            graph=GraphConfig(),
-            prepare_context_patterns=(r'(ADR|IDR)-(\d+)',),
-        )
-        content = 'See IDR-007 for the rationale, plus ADR-12 background.\n'
-        terms = server._collect_terms(content, cfg)
-        self.assertEqual(terms, ['007', '12'])
 
 
 class SearchSourceQueryVariantTests(unittest.TestCase):
@@ -332,6 +311,10 @@ class SearchSourceQueryVariantTests(unittest.TestCase):
         calls = {}
 
         class _FakeSearcher:
+            def _rowids_for_facets(self, content_types, **kwargs):
+                calls['facet_args'] = (content_types, kwargs)
+                return {1, 2, 3}
+
             def hybrid_search(self, query_text, query_embedding, **kwargs):
                 calls['query_text'] = query_text
                 calls['query_embedding'] = query_embedding
@@ -383,3 +366,7 @@ class SearchSourceQueryVariantTests(unittest.TestCase):
         self.assertNotIn('source_filter', calls['kwargs'])
         self.assertEqual(calls['kwargs']['top_k'], 5)
         self.assertEqual(calls['kwargs']['top_n'], 20)
+        # The global search is unfiltered by source but pinned to corpus-class
+        # rows (memory records are a separate channel).
+        self.assertEqual(calls['facet_args'], (None, {'memory_classes': ['corpus']}))
+        self.assertEqual(calls['kwargs']['facet_rowids'], {1, 2, 3})

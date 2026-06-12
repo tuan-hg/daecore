@@ -133,7 +133,7 @@ def flag_conflict(
     — record this so a human-review pipeline can resolve it."
 
     **Use when:** an agent surfaces a memory record (via `recall_memory`
-    or `prepare_agent_context`) alongside a canonical chunk and observes
+    or `brief`) alongside a canonical chunk and observes
     that they make incompatible claims about the same topic. Detection
     is agent-side by design (per ADR Decision 4) — there is no oracle
     that distinguishes "memory is stale" from "canonical is stale";

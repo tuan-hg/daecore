@@ -16,7 +16,7 @@ from daecore.memory.coordinates import (
 
 def test_content_type_has_all_schema_values() -> None:
     expected = {
-        'trap', 'pattern', 'decision', 'rule', 'constraint',
+        'trap', 'pattern', 'decision', 'rule', 'design', 'constraint',
         'observation', 'state', 'opportunity', 'heuristic', 'debunked',
         'synthesis',
     }

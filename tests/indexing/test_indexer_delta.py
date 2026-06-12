@@ -88,7 +88,6 @@ def _make_config(repo: Path, *, graph: GraphConfig | None = None) -> Config:
             ),
         ),
         graph=graph or GraphConfig(),
-        prepare_context_patterns=(),
         live_reindex=LiveReindexConfig(),
     )
 

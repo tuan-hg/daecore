@@ -370,7 +370,7 @@ def cmd_memory_eval(args):
 
 
 def cmd_memory_eval_context(args):
-    """Evaluate saved prepare_agent_context JSON bundles against context cases."""
+    """Evaluate saved brief JSON bundles against context cases."""
     from daecore.eval.context import evaluate_context_bundle_cases
     from daecore.memory import load_memory_golden_set
 
@@ -391,7 +391,7 @@ def cmd_memory_eval_context(args):
 
 
 def cmd_memory_capture_context(args):
-    """Capture live prepare_agent_context-equivalent bundles for context eval."""
+    """Capture live brief-equivalent bundles for context eval."""
     from daecore import storage
     from daecore.eval.context import capture_context_bundles_for_cases
     from daecore.memory import MemoryStore, load_memory_golden_set

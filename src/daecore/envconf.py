@@ -263,6 +263,13 @@ _REGISTRY: dict[str, EnvVar] = {
         'Local LoRA reranker bundle directory (opt-in)',
         OwnerCategory.SEARCH,
     ),
+    'DAECORE_COMPREHENSION_CLASSIFIER_DIR': EnvVar(
+        'DAECORE_COMPREHENSION_CLASSIFIER_DIR', Path, None,
+        'Comprehension-classifier model directory (opt-in). When unset or '
+        'missing, facet stamping is deterministic-only (path/frontmatter/'
+        'override seeds) and free-form remember() stamps observation',
+        OwnerCategory.SEARCH,
+    ),
     'DAECORE_BUNDLE_CACHE': EnvVar(
         'DAECORE_BUNDLE_CACHE', Path, None,
         'Override bundle download cache dir', OwnerCategory.SEARCH,

@@ -19,7 +19,9 @@ from daecore.memory.coordinates import (
 
 # Schema-version constant for the memory-record JSONL format.
 # See docs/schema-versioning.md for the three-version coordination rules.
-MEMORY_SCHEMA_VERSION = 2
+# v3: classifier stamp provenance (facet_posteriors + classifier/tau versions
+# + declared_types). Additive — v2 records read in with all four as None.
+MEMORY_SCHEMA_VERSION = 3
 
 
 class MemoryTier(str, Enum):
@@ -83,6 +85,14 @@ class MemoryEventType(str, Enum):
     # epistemic-backfill`) when a mislabeled agent write is re-stamped
     # imported -> agent_authored, so the trust-pedigree rewrite is audited.
     EPISTEMIC_RECLASSIFIED = 'epistemic_reclassified'
+    # Emitted by the content migration when an original record is replaced
+    # by its rewritten successor(s) — the original survives with
+    # lifecycle_state='superseded' and a parent link; never deleted.
+    SUPERSEDED = 'superseded'
+    # Emitted when a record's routing facets are re-derived from its
+    # existing content (classifier re-stamp); declared types are preserved
+    # as provenance so the rewrite of routing authority is audited.
+    RESTAMPED = 'restamped'
 
 
 class MemoryEdgeType(str, Enum):
@@ -116,6 +126,8 @@ TYPE_TO_TIER_DEFAULT: dict[str, MemoryTier] = {
     'trap':        MemoryTier.LONG,     # failure modes are evergreen
     'pattern':     MemoryTier.LONG,     # reusable approaches stay relevant
     'decision':    MemoryTier.LONG,     # ADR-style rationale
+    'rule':        MemoryTier.LONG,     # invariants and conventions are evergreen
+    'design':      MemoryTier.LONG,     # architectural shape, evergreen
     'constraint':  MemoryTier.LONG,     # discovered invariants
     'synthesis':   MemoryTier.LONG,     # coactivation-derived synthesis
     'observation': MemoryTier.SHORT,    # generic notes
@@ -185,9 +197,32 @@ def normalize_query(query: str) -> str:
     return ' '.join((query or '').lower().split())
 
 
-def memory_id(content: str, tier: MemoryTier, scope: str | None = None) -> str:
-    key = f'{tier.value}\n{scope or ""}\n{normalize_content(content).lower()}'
+def memory_id(content: str, scope: str | None = None) -> str:
+    """Content-addressed record id over (scope, normalized content).
+
+    Deliberately tier-FREE: tier is derived metadata (classifier stamps,
+    re-threshold passes, decay recomputes can all move it) and an id that
+    encoded it would orphan the record on every re-stamp. Identical content
+    in the same scope is the same memory regardless of durability.
+    """
+    key = f'{scope or ""}\n{normalize_content(content).lower()}'
     return 'mem_' + hashlib.sha256(key.encode('utf-8')).hexdigest()[:20]
+
+
+def legacy_memory_ids(content: str, scope: str | None = None) -> list[str]:
+    """Ids the retired tier-qualified algorithm would have assigned to this
+    content — one per tier. Stores written before the tier-free id keep
+    their original ids on disk (history, edges, and events hang off them),
+    so the write path probes these before concluding content is new;
+    without the probe, re-remembering identical content would duplicate the
+    record instead of reinforcing it."""
+    base = normalize_content(content).lower()
+    return [
+        'mem_' + hashlib.sha256(
+            f'{tier.value}\n{scope or ""}\n{base}'.encode('utf-8')
+        ).hexdigest()[:20]
+        for tier in MemoryTier
+    ]
 
 
 def memory_edge_id(source_id: str, target_id: str, edge_type: MemoryEdgeType | str = MemoryEdgeType.COACTIVATED) -> str:
@@ -325,6 +360,16 @@ class MemoryRecord:
     # firing only. The payload round-trips via to_dict/from_dict so the
     # encrypted-store hybrid design picks it up through the payload column.
     trigger_condition: dict[str, Any] | None = None
+    # Classifier stamp provenance (None on records whose types were declared
+    # by a caller rather than inferred). facet_posteriors carries the FULL
+    # per-facet probability map so re-thresholding is a metadata operation;
+    # classifier_version/tau_version pin which artifact and threshold table
+    # produced the stamp. declared_types preserves the caller/legacy-declared
+    # type list as provenance once a re-stamp replaces it for routing.
+    facet_posteriors: dict[str, float] | None = None
+    classifier_version: str | None = None
+    tau_version: str | None = None
+    declared_types: list[str] | None = None
     schema_version: int = MEMORY_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
@@ -397,6 +442,10 @@ class MemoryRecord:
             'observed_at': format_time(self.observed_at) if self.observed_at else None,
             'superseded_at': format_time(self.superseded_at) if self.superseded_at else None,
             'trigger_condition': self.trigger_condition,
+            'facet_posteriors': dict(self.facet_posteriors) if self.facet_posteriors else None,
+            'classifier_version': self.classifier_version,
+            'tau_version': self.tau_version,
+            'declared_types': list(self.declared_types) if self.declared_types else None,
         }
 
     @classmethod
@@ -543,6 +592,16 @@ class MemoryRecord:
             observed_at=parse_time(data.get('observed_at')) if data.get('observed_at') else parse_time(data.get('created_at')),
             superseded_at=parse_time(data.get('superseded_at')) if data.get('superseded_at') else None,
             trigger_condition=data.get('trigger_condition') if isinstance(data.get('trigger_condition'), dict) else None,
+            facet_posteriors=(
+                {str(k): float(v) for k, v in data['facet_posteriors'].items()}
+                if isinstance(data.get('facet_posteriors'), dict) else None
+            ),
+            classifier_version=data.get('classifier_version'),
+            tau_version=data.get('tau_version'),
+            declared_types=(
+                list(data['declared_types'])
+                if isinstance(data.get('declared_types'), list) else None
+            ),
         )
         from daecore.memory.validation import validate_record
         validate_record(record)
