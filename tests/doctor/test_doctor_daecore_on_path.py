@@ -1,7 +1,9 @@
 """Coverage for the `daecore-on-path` doctor check.
 
-Three branches: shim on PATH (OK), shim on disk but not on PATH (WARN with
-remediation command), shim not installed anywhere (SKIP).
+Branches: shim on session PATH AND persisted (OK), shim resolvable in the
+session only — never persisted to the registry PATH (WARN: the
+ensurepath-no-op trap), shim on disk but not on PATH (WARN with remediation,
+including custom PIPX_BIN_DIR locations), shim not installed anywhere (SKIP).
 """
 from __future__ import annotations
 
@@ -16,33 +18,79 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from daecore.doctor import checks as checks_mod  # noqa: E402
 from daecore.doctor.checks import _check_daecore_on_path  # noqa: E402
 
 
 @pytest.fixture
 def fake_home(monkeypatch, tmp_path):
-    """Redirect `Path.home()` so the disk lookup is sandboxed per test."""
+    """Redirect `Path.home()` so the disk lookup is sandboxed per test.
+    PIPX_BIN_DIR is cleared — the operator machine may persist a real one,
+    and a unit test must not find the real shim through it."""
     home = tmp_path / '_home'
     home.mkdir()
     monkeypatch.setattr(Path, 'home', classmethod(lambda cls: home))
+    monkeypatch.delenv('PIPX_BIN_DIR', raising=False)
     return home
 
 
-class DaecoreOnPathTests:
-    """Three branches of the PATH check."""
+def _persisted(*dirs):
+    return {str(d).rstrip('\\').lower() for d in dirs}
 
-    def test_shim_on_path_returns_ok(self, monkeypatch, tmp_path):
+
+class DaecoreOnPathTests:
+    """Branches of the PATH check."""
+
+    def test_shim_on_path_and_persisted_returns_ok(self, monkeypatch, tmp_path):
         fake_shim = tmp_path / 'daecore-fake-on-path'
         fake_shim.touch()
         monkeypatch.setattr(
             shutil, 'which',
             lambda cmd: str(fake_shim) if cmd == 'daecore' else None,
         )
-        _finding_1 = _check_daecore_on_path()
-        name, status, detail = _finding_1.name, _finding_1.status, _finding_1.message
-        assert name == 'daecore-on-path'
-        assert status == 'OK'
-        assert str(fake_shim) in detail
+        monkeypatch.setattr(
+            checks_mod, '_persisted_windows_path_entries',
+            lambda: _persisted(fake_shim.parent),
+        )
+        finding = _check_daecore_on_path()
+        assert finding.name == 'daecore-on-path'
+        assert finding.status == 'OK'
+        assert str(fake_shim) in finding.message
+
+    def test_session_only_path_warns_about_fresh_shells(self, monkeypatch, tmp_path):
+        # The exact ensurepath-no-op trap: the running session resolves the
+        # shim, but the registry PATH never got the directory — every fresh
+        # shell reports "daecore is not recognized".
+        fake_shim = tmp_path / 'bin' / 'daecore.exe'
+        fake_shim.parent.mkdir()
+        fake_shim.touch()
+        monkeypatch.setattr(
+            shutil, 'which',
+            lambda cmd: str(fake_shim) if cmd == 'daecore' else None,
+        )
+        monkeypatch.setattr(
+            checks_mod, '_persisted_windows_path_entries',
+            lambda: _persisted(tmp_path / 'somewhere-else'),
+        )
+        finding = _check_daecore_on_path()
+        assert finding.status == 'WARN'
+        assert 'fresh shell' in finding.message
+        assert 'SetEnvironmentVariable' in finding.message
+        assert str(fake_shim.parent) in finding.message
+
+    def test_unreadable_registry_does_not_block_ok(self, monkeypatch, tmp_path):
+        # POSIX (or an unreadable registry) returns None — the persistence
+        # probe is advisory and must never turn a working PATH into a WARN.
+        fake_shim = tmp_path / 'daecore'
+        fake_shim.touch()
+        monkeypatch.setattr(
+            shutil, 'which',
+            lambda cmd: str(fake_shim) if cmd == 'daecore' else None,
+        )
+        monkeypatch.setattr(
+            checks_mod, '_persisted_windows_path_entries', lambda: None,
+        )
+        assert _check_daecore_on_path().status == 'OK'
 
     def test_shim_on_disk_but_not_on_path_returns_warn(
         self, monkeypatch, fake_home,
@@ -55,17 +103,31 @@ class DaecoreOnPathTests:
         shim.parent.mkdir(parents=True)
         shim.touch()
 
-        _finding = _check_daecore_on_path()
-        name, status, detail = _finding.name, _finding.status, _finding.message
-        assert name == 'daecore-on-path'
-        assert status == 'WARN'
-        assert str(shim) in detail
-        assert 'not on PATH' in detail
+        finding = _check_daecore_on_path()
+        assert finding.name == 'daecore-on-path'
+        assert finding.status == 'WARN'
+        assert str(shim) in finding.message
+        assert 'not on PATH' in finding.message
         if sys.platform == 'win32':
-            assert 'SetEnvironmentVariable' in detail
-            assert str(shim.parent) in detail
+            assert 'SetEnvironmentVariable' in finding.message
+            assert str(shim.parent) in finding.message
         else:
-            assert 'pipx ensurepath' in detail or 'shell PATH' in detail
+            assert 'pipx ensurepath' in finding.message or 'shell PATH' in finding.message
+
+    def test_custom_pipx_bin_dir_is_probed(self, monkeypatch, fake_home, tmp_path):
+        # Operators relocate PIPX_BIN_DIR (e.g. to a space-free path); the
+        # disk probe must follow the env var, not just the default layout.
+        monkeypatch.setattr(shutil, 'which', lambda cmd: None)
+        custom = tmp_path / 'custom-bin'
+        custom.mkdir()
+        exe = 'daecore.exe' if sys.platform == 'win32' else 'daecore'
+        shim = custom / exe
+        shim.touch()
+        monkeypatch.setenv('PIPX_BIN_DIR', str(custom))
+
+        finding = _check_daecore_on_path()
+        assert finding.status == 'WARN'
+        assert str(shim) in finding.message
 
     def test_shim_on_appdata_python_scripts_returns_warn_windows_only(
         self, monkeypatch, fake_home,
@@ -81,19 +143,17 @@ class DaecoreOnPathTests:
         shim.parent.mkdir(parents=True)
         shim.touch()
 
-        _finding = _check_daecore_on_path()
-        status, detail = _finding.status, _finding.message
-        assert status == 'WARN'
-        assert str(shim) in detail
+        finding = _check_daecore_on_path()
+        assert finding.status == 'WARN'
+        assert str(shim) in finding.message
 
     def test_shim_missing_everywhere_returns_skip(
         self, monkeypatch, fake_home,
     ):
         monkeypatch.setattr(shutil, 'which', lambda cmd: None)
         # No shim files created under fake_home.
-        _finding = _check_daecore_on_path()
-        name, status, detail = _finding.name, _finding.status, _finding.message
-        assert name == 'daecore-on-path'
-        assert status == 'SKIP'
-        assert 'not found' in detail.lower()
-        assert 'pipx' in detail.lower()
+        finding = _check_daecore_on_path()
+        assert finding.name == 'daecore-on-path'
+        assert finding.status == 'SKIP'
+        assert 'not found' in finding.message.lower()
+        assert 'pipx' in finding.message.lower()

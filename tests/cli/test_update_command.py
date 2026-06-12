@@ -107,45 +107,87 @@ class CmdUpdateFlowTests(unittest.TestCase):
             run.assert_not_called()
             stop.assert_not_called()
 
-    def _run_full(self, *, stored, new, no_refresh=False, workspace=True):
+    def _run_full(self, *, stored, new, no_refresh=False, workspace=True,
+                  gpu_probes=(None, None)):
         calls = []
+        lock_present_during_install = []
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp)
+            lock = ws / 'update.lock'
             if workspace:
                 (ws / 'daecore.toml').write_text('', encoding='utf-8')
+
+            def _record(cmd, **_kw):
+                calls.append(cmd)
+                if 'install' in cmd and '--force' in cmd:
+                    lock_present_during_install.append(lock.exists())
+                return 0
+
             with mock.patch.object(up, '_venv_root', return_value=Path('C:/u/pipx/venvs/daecore')), \
                  mock.patch.object(up, '_stored_index_schema_version', return_value=stored), \
                  mock.patch.object(up, '_new_schema_version', return_value=new), \
                  mock.patch.object(up, '_stop_daemon', return_value=True), \
                  mock.patch.object(up, '_needs_detached_handoff', return_value=False), \
+                 mock.patch.object(up, '_update_lock_path', return_value=lock), \
+                 mock.patch.object(up, '_accelerated_gpu_package', side_effect=list(gpu_probes)), \
                  mock.patch('shutil.which', return_value='pipx'), \
                  mock.patch.object(up.Path, 'cwd', return_value=ws), \
-                 mock.patch.object(up, '_run', side_effect=lambda cmd, **k: calls.append(cmd) or 0):
+                 mock.patch.object(up, '_run', side_effect=_record):
                 rc = up.cmd_update(self._args(no_refresh=no_refresh))
-        return rc, calls
+            lock_gone_after = not lock.exists()
+        return rc, calls, lock_present_during_install, lock_gone_after
 
     def test_schema_bump_triggers_refresh(self):
-        rc, calls = self._run_full(stored='11', new='12')
+        rc, calls, _, _ = self._run_full(stored='11', new='12')
         self.assertEqual(rc, 0)
         self.assertTrue(any(c[1:] == ['install', '--force', 'daecore'] for c in calls))
         self.assertTrue(any(c[-1] == 'refresh' for c in calls))
 
     def test_same_schema_skips_refresh(self):
-        rc, calls = self._run_full(stored='12', new='12')
+        rc, calls, _, _ = self._run_full(stored='12', new='12')
         self.assertEqual(rc, 0)
         self.assertFalse(any(c[-1] == 'refresh' for c in calls))
 
     def test_no_refresh_flag_defers_even_on_bump(self):
-        rc, calls = self._run_full(stored='11', new='12', no_refresh=True)
+        rc, calls, _, _ = self._run_full(stored='11', new='12', no_refresh=True)
         self.assertEqual(rc, 0)
         self.assertFalse(any(c[-1] == 'refresh' for c in calls))
 
     def test_no_workspace_skips_workspace_steps(self):
-        rc, calls = self._run_full(stored=None, new='12', workspace=False)
+        rc, calls, _, _ = self._run_full(stored=None, new='12', workspace=False)
         self.assertEqual(rc, 0)
         flat = [c[-1] for c in calls]
         self.assertNotIn('refresh', flat)
         self.assertNotIn('install', [c[-1] for c in calls if c[0] != 'pipx'])
+
+    def test_update_lock_held_during_install_and_released_after(self):
+        # The launcher refuses relay spawns while the lock exists — it must
+        # cover the install window and never outlive the update.
+        rc, _calls, lock_during, lock_gone = self._run_full(stored='12', new='12')
+        self.assertEqual(rc, 0)
+        self.assertEqual(lock_during, [True])
+        self.assertTrue(lock_gone)
+
+    def test_clobbered_gpu_flavor_is_restored_after_install(self):
+        # pipx's --force-reinstall cascades to dependencies: a transitive
+        # plain-onnxruntime reinstall silently replaces a DirectML/CUDA wheel.
+        rc, calls, _, _ = self._run_full(
+            stored='12', new='12',
+            gpu_probes=('onnxruntime-directml', None),
+        )
+        self.assertEqual(rc, 0)
+        self.assertTrue(any(
+            c[-3:] == ['--force-reinstall', '--no-deps', 'onnxruntime-directml']
+            for c in calls
+        ))
+
+    def test_surviving_gpu_flavor_is_not_reinstalled(self):
+        rc, calls, _, _ = self._run_full(
+            stored='12', new='12',
+            gpu_probes=('onnxruntime-directml', 'onnxruntime-directml'),
+        )
+        self.assertEqual(rc, 0)
+        self.assertFalse(any('--no-deps' in c for c in calls))
 
 
 class DetachedHandoffTests(unittest.TestCase):
@@ -167,6 +209,7 @@ class DetachedHandoffTests(unittest.TestCase):
             'workspace': 'C:\\ws',
             'stored_schema_version': '11',
             'no_refresh': False,
+            'update_lock': 'C:\\u\\.daecore\\update.lock',
         }
         base.update(kw)
         return base
@@ -177,6 +220,12 @@ class DetachedHandoffTests(unittest.TestCase):
         self.assertIn('pipx.exe', src)
         self.assertIn('venvs\\\\daecore', src)  # JSON-escaped Windows path
         self.assertIn("'install', '--force'", src)
+        # The hardening trio: update lock held for the window, GPU flavor
+        # captured/restored around the dependency reinstall, wheel pre-built
+        # once for pipx's two install passes.
+        self.assertIn('update_lock', src)
+        self.assertIn('accelerated_gpu_package', src)
+        self.assertIn("'wheel', '--no-deps'", src)
 
     def test_rendered_script_round_trips_config(self):
         import json as _json
@@ -205,6 +254,7 @@ class DetachedHandoffTests(unittest.TestCase):
                  mock.patch.object(up, '_stop_daemon', return_value=True), \
                  mock.patch.object(up, '_needs_detached_handoff', return_value=True), \
                  mock.patch.object(up, '_base_python', return_value=base_py), \
+                 mock.patch.object(up, '_update_lock_path', return_value=ws / 'update.lock'), \
                  mock.patch.object(up.Path, 'cwd', return_value=ws), \
                  mock.patch.object(up, '_run') as run, \
                  mock.patch('shutil.which', return_value='C:/py/Scripts/pipx.exe'), \

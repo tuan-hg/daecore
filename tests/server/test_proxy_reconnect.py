@@ -302,6 +302,41 @@ class TestResilientLoop:
         assert sessions == [1]
 
 
+class TestUpdateLockGate:
+    def test_fresh_update_lock_refuses_to_route(self, monkeypatch, tmp_path):
+        # Hosts reconnecting mid-update respawn relays within seconds,
+        # re-locking the executables the updater must replace — the lock
+        # turns that into a clean refusal until the update finishes.
+        launcher = load_launcher(monkeypatch, tmp_path)
+        home = tmp_path / "home"
+        home.mkdir(exist_ok=True)
+        (home / "update.lock").write_text('{"pid": 1}', encoding="utf-8")
+        with pytest.raises(SystemExit) as exc:
+            launcher._route_and_run()
+        assert exc.value.code == 2
+
+    def test_stale_update_lock_is_removed_and_routing_proceeds(
+        self, monkeypatch, tmp_path,
+    ):
+        import os
+
+        launcher = load_launcher(monkeypatch, tmp_path)
+        home = tmp_path / "home"
+        home.mkdir(exist_ok=True)
+        lock = home / "update.lock"
+        lock.write_text('{"pid": 1}', encoding="utf-8")
+        stale = (lock.stat().st_mtime - 3600, lock.stat().st_mtime - 3600)
+        os.utime(lock, stale)
+        monkeypatch.setenv("DAECORE_DAEMON_MODE", "off")
+        calls = []
+        monkeypatch.setattr(
+            launcher, "_run_in_process_stdio", lambda: calls.append("stdio"),
+        )
+        launcher._route_and_run()
+        assert calls == ["stdio"]
+        assert not lock.exists()
+
+
 class TestReplaySessionStart:
     def test_handshake_replayed_under_synthetic_id_and_initialized_resent(
         self, monkeypatch, tmp_path,

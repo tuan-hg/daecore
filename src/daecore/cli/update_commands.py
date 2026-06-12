@@ -284,8 +284,10 @@ the workspace with the freshly installed executables.
 """
 import ctypes
 import json
+import os
 import subprocess
 import sys
+import tempfile
 
 CFG = json.loads(r\'\'\'
 __CFG_JSON__
@@ -329,30 +331,92 @@ def run(cmd, cwd=None, check=True):
     return rc
 
 
+def accelerated_gpu_package(python_exe):
+    """The accelerated ONNX Runtime flavor serving this venv, if any.
+
+    `pipx install --force` passes --force-reinstall to pip, which cascades
+    to DEPENDENCIES — a transitive plain `onnxruntime` reinstall silently
+    clobbers a DirectML/CUDA wheel sharing the same import namespace.
+    Captured before the install and re-applied after.
+    """
+    probe = subprocess.run(
+        [python_exe, '-c',
+         "import onnxruntime; print(';'.join(onnxruntime.get_available_providers()))"],
+        capture_output=True, text=True,
+    )
+    if probe.returncode != 0:
+        return None
+    providers = probe.stdout.strip()
+    if 'DmlExecutionProvider' in providers:
+        return 'onnxruntime-directml'
+    if 'CUDAExecutionProvider' in providers:
+        return 'onnxruntime-gpu'
+    return None
+
+
+def build_wheel_first(install_spec):
+    """Pre-build the wheel once so pipx's two install passes (temp-venv
+    metadata probe, then the real install) reuse it instead of building
+    from a large source tree twice. Fail-soft: any problem falls back to
+    the original spec."""
+    if not os.path.isdir(install_spec):
+        return install_spec
+    wheel_dir = tempfile.mkdtemp(prefix='daecore-wheel-')
+    rc = run(
+        [sys.executable, '-m', 'pip', 'wheel', '--no-deps',
+         '-w', wheel_dir, install_spec],
+        check=False,
+    )
+    if rc != 0:
+        return install_spec
+    wheels = [name for name in os.listdir(wheel_dir) if name.endswith('.whl')]
+    return os.path.join(wheel_dir, wheels[0]) if wheels else install_spec
+
+
 def main():
     print('daecore update: continuing outside the replaced environment', flush=True)
-    wait_for_parent_exit(CFG['parent_pid'])
-    stop_venv_processes(CFG['venv_root'])
-    run([CFG['pipx'], 'install', '--force', CFG['install_spec']])
-    workspace = CFG.get('workspace')
-    if workspace:
-        run([CFG['daecore'], 'install'], cwd=workspace, check=False)
-        if CFG.get('no_refresh'):
-            print('  -- index rebuild deferred (--no-refresh)', flush=True)
-        else:
-            probe = subprocess.run(
-                [CFG['python'], '-c',
-                 'from daecore import storage; print(storage.SCHEMA_VERSION)'],
-                capture_output=True, text=True, cwd=workspace,
-            )
-            new_schema = probe.stdout.strip() if probe.returncode == 0 else ''
-            if new_schema and new_schema != (CFG.get('stored_schema_version') or ''):
-                run([CFG['daecore'], 'refresh'], cwd=workspace)
+    # The update lock pauses host relay spawns for the whole window —
+    # observed live: a host reconnecting mid-update respawns relays within
+    # seconds of the sweep, re-locking the executables pipx must replace.
+    with open(CFG['update_lock'], 'w', encoding='utf-8') as handle:
+        json.dump({'pid': os.getpid()}, handle)
+    try:
+        wait_for_parent_exit(CFG['parent_pid'])
+        gpu_package = accelerated_gpu_package(CFG['python'])
+        install_spec = build_wheel_first(CFG['install_spec'])
+        # Sweep AFTER the slow wheel build so the lock-free window between
+        # sweep and install is milliseconds, not minutes.
+        stop_venv_processes(CFG['venv_root'])
+        run([CFG['pipx'], 'install', '--force', install_spec])
+        if gpu_package and accelerated_gpu_package(CFG['python']) is None:
+            print('  -- restoring %s (clobbered by the dependency reinstall)'
+                  % gpu_package, flush=True)
+            run([CFG['python'], '-m', 'pip', 'install', '--force-reinstall',
+                 '--no-deps', gpu_package], check=False)
+        workspace = CFG.get('workspace')
+        if workspace:
+            run([CFG['daecore'], 'install'], cwd=workspace, check=False)
+            if CFG.get('no_refresh'):
+                print('  -- index rebuild deferred (--no-refresh)', flush=True)
             else:
-                print('  -- index schema unchanged (%s)'
-                      % (new_schema or 'unknown'), flush=True)
-    print('update complete - restart your MCP host (or reconnect the daecore '
-          'server) to pick up the new code.', flush=True)
+                probe = subprocess.run(
+                    [CFG['python'], '-c',
+                     'from daecore import storage; print(storage.SCHEMA_VERSION)'],
+                    capture_output=True, text=True, cwd=workspace,
+                )
+                new_schema = probe.stdout.strip() if probe.returncode == 0 else ''
+                if new_schema and new_schema != (CFG.get('stored_schema_version') or ''):
+                    run([CFG['daecore'], 'refresh'], cwd=workspace)
+                else:
+                    print('  -- index schema unchanged (%s)'
+                          % (new_schema or 'unknown'), flush=True)
+        print('update complete - restart your MCP host (or reconnect the daecore '
+              'server) to pick up the new code.', flush=True)
+    finally:
+        try:
+            os.remove(CFG['update_lock'])
+        except OSError:
+            pass
 
 
 if __name__ == '__main__':
@@ -368,6 +432,32 @@ if __name__ == '__main__':
 
 def _render_handoff_script(cfg: dict) -> str:
     return _HANDOFF_BODY.replace('__CFG_JSON__', json.dumps(cfg, indent=2))
+
+
+def _update_lock_path() -> Path:
+    """The launcher refuses to spawn daemons/relays while this exists —
+    hosts reconnecting mid-update would re-lock the executables being
+    replaced (see scripts/mcp_launcher._update_in_progress)."""
+    from daecore.paths import home
+    return home() / 'update.lock'
+
+
+def _accelerated_gpu_package(python_exe: str) -> str | None:
+    """Mirror of the handoff script's pre/post GPU-flavor probe, for the
+    in-process (POSIX) flow."""
+    proc = subprocess.run(
+        [python_exe, '-c',
+         "import onnxruntime; print(';'.join(onnxruntime.get_available_providers()))"],
+        capture_output=True, text=True,
+    )
+    if proc.returncode != 0:
+        return None
+    providers = proc.stdout.strip()
+    if 'DmlExecutionProvider' in providers:
+        return 'onnxruntime-directml'
+    if 'CUDAExecutionProvider' in providers:
+        return 'onnxruntime-gpu'
+    return None
 
 
 def _handoff_install(plan: UpdatePlan, args) -> int:
@@ -395,6 +485,7 @@ def _handoff_install(plan: UpdatePlan, args) -> int:
         'workspace': str(plan.workspace) if plan.workspace else None,
         'stored_schema_version': plan.stored_schema_version,
         'no_refresh': bool(getattr(args, 'no_refresh', False)),
+        'update_lock': str(_update_lock_path()),
     }
     with _Step('hand off to detached updater') as step:
         script = Path(tempfile.gettempdir()) / 'daecore-update-handoff.py'
@@ -465,38 +556,56 @@ def cmd_update(args) -> int:
         print('ERROR: pipx not found on PATH.', file=sys.stderr)
         return 2
 
-    # `pipx install --force` reinstalls the package INSIDE the existing venv,
-    # which preserves user-injected packages (e.g. a GPU onnxruntime flavor);
-    # `pipx reinstall` would recreate the venv and silently drop them.
-    with _Step(f'install {plan.install_spec}') as step:
-        _run([pipx_exe, 'install', '--force', plan.install_spec])
-        step.done()
+    venv_python = str(_exe(plan.venv_root, 'python'))
+    update_lock = _update_lock_path()
+    update_lock.write_text(json.dumps({'pid': os.getpid()}), encoding='utf-8')
+    try:
+        gpu_package = _accelerated_gpu_package(venv_python)
 
-    daecore_exe = str(_exe(plan.venv_root, 'daecore'))
-
-    # Workspace reconciliation runs through the NEW executable only.
-    if plan.workspace is not None:
-        with _Step('re-render host templates') as step:
-            _run([daecore_exe, 'install'], check=False)
+        # `pipx install --force` reinstalls INSIDE the existing venv, but its
+        # --force-reinstall cascades to dependencies — see the GPU restore
+        # below; `pipx reinstall` would be worse (venv recreated, injected
+        # packages dropped).
+        with _Step(f'install {plan.install_spec}') as step:
+            _run([pipx_exe, 'install', '--force', plan.install_spec])
             step.done()
 
-        new_schema = _new_schema_version(plan.venv_root)
-        if (
-            not getattr(args, 'no_refresh', False)
-            and new_schema is not None
-            and plan.stored_schema_version != new_schema
-        ):
-            label = (
-                f'rebuild index (schema '
-                f'{plan.stored_schema_version or "none"} → {new_schema})'
-            )
-            with _Step(label) as step:
-                _run([daecore_exe, 'refresh'])
+        if gpu_package and _accelerated_gpu_package(venv_python) is None:
+            with _Step(f'restore {gpu_package}') as step:
+                _run([venv_python, '-m', 'pip', 'install', '--force-reinstall',
+                      '--no-deps', gpu_package], check=False)
                 step.done()
-        elif getattr(args, 'no_refresh', False):
-            _Step('rebuild index').skip('deferred (--no-refresh)')
-        else:
-            _Step('rebuild index').skip(f'schema unchanged ({new_schema})')
+
+        daecore_exe = str(_exe(plan.venv_root, 'daecore'))
+
+        # Workspace reconciliation runs through the NEW executable only.
+        if plan.workspace is not None:
+            with _Step('re-render host templates') as step:
+                _run([daecore_exe, 'install'], check=False)
+                step.done()
+
+            new_schema = _new_schema_version(plan.venv_root)
+            if (
+                not getattr(args, 'no_refresh', False)
+                and new_schema is not None
+                and plan.stored_schema_version != new_schema
+            ):
+                label = (
+                    f'rebuild index (schema '
+                    f'{plan.stored_schema_version or "none"} → {new_schema})'
+                )
+                with _Step(label) as step:
+                    _run([daecore_exe, 'refresh'])
+                    step.done()
+            elif getattr(args, 'no_refresh', False):
+                _Step('rebuild index').skip('deferred (--no-refresh)')
+            else:
+                _Step('rebuild index').skip(f'schema unchanged ({new_schema})')
+    finally:
+        try:
+            update_lock.unlink()
+        except OSError:
+            pass
 
     print()
     total = _fmt_secs(time.monotonic() - t_start)

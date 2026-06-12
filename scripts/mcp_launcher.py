@@ -171,6 +171,36 @@ def _spawn_lock_path() -> Path:
     return _daecore_home() / "spawn.lock"
 
 
+_UPDATE_LOCK_MAX_AGE_SEC = 600.0
+
+
+def _update_lock_path() -> Path:
+    return _daecore_home() / "update.lock"
+
+
+def _update_in_progress() -> bool:
+    """True while `daecore update` holds the venv-replacement window open.
+
+    A host launching a relay mid-update would re-lock the very executables
+    the updater must replace (relays respawn within seconds of a sweep —
+    observed live), failing the install with EPERM. Hosts get a clean
+    refusal instead and reconnect after the update finishes. A stale lock
+    (crashed/killed updater) is ignored and removed.
+    """
+    lock = _update_lock_path()
+    try:
+        age = time.time() - lock.stat().st_mtime
+    except OSError:
+        return False
+    if age > _UPDATE_LOCK_MAX_AGE_SEC:
+        try:
+            lock.unlink()
+        except OSError:
+            pass
+        return False
+    return True
+
+
 def _read_pidfile() -> dict | None:
     """Return parsed pidfile or None if absent / corrupt.
 
@@ -1448,6 +1478,14 @@ def _route_and_run() -> None:
     off            — run in-process over stdio (operator's explicit choice).
     force          — proxy to daemon; fail hard if not reachable.
     """
+    if _update_in_progress():
+        print(
+            "daecore launcher: a daecore update is in progress; "
+            "retry after it completes.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
     mode = _env_get('DAECORE_DAEMON_MODE').lower()
     if mode == "off":
         _run_in_process_stdio()

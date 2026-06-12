@@ -1932,39 +1932,108 @@ def _run_codex_mcp_list(env: dict[str, str] | None = None) -> tuple[int | None, 
     return (proc.returncode, proc.stdout, proc.stderr)
 
 
-def _check_daecore_on_path() -> DoctorFinding:
-    """Verify the `daecore` shim is invokable from a fresh shell.
+def _windows_path_remediation(bin_dir: str) -> str:
+    """Registry-direct PATH persistence — deliberately NOT `pipx ensurepath`,
+    which no-ops whenever the directory is already on the SESSION path."""
+    return (
+        f"Run in any current PowerShell, then open a NEW terminal: "
+        f"$add = '{bin_dir}'; "
+        f"$entries = ([Environment]::GetEnvironmentVariable('Path','User') "
+        f"-split ';') | Where-Object {{ $_ }}; "
+        f"if ($add -notin $entries) {{ "
+        f"[Environment]::SetEnvironmentVariable('Path', "
+        f"(($entries + $add) -join ';'), 'User') }}"
+    )
 
-    pipx installs the CLI shim at the apps-bin path (Windows
-    ``%USERPROFILE%\\.local\\bin\\daecore.exe``; POSIX
-    ``~/.local/bin/daecore``) and the standard ``pipx ensurepath`` step
-    appends that directory to the user PATH. On Windows when the user
-    profile contains a space (for example ``C:\\Users\\First Last``),
-    pipx prints a warning and the ensurepath step degrades - the
-    apps-bin is created but never added to USER ``Path``. Result: the
-    shim exists on disk; a fresh PowerShell cannot find it;
-    ``daecore <verb>`` reports "term not recognized" until the operator
-    runs an explicit setx-equivalent.
 
-    This check probes both halves and emits the exact remediation when
-    the shim is present-on-disk but invisible-on-PATH.
+def _persisted_windows_path_entries() -> set[str] | None:
+    """User+machine PATH as PERSISTED in the registry (lowercased,
+    %var%-expanded). None off-Windows or when the registry is unreadable.
+
+    `shutil.which` consults only the SESSION PATH, which lies in exactly
+    the failing case: an install script that prepends the bin dir
+    in-session makes `pipx ensurepath` no-op ("already in PATH") without
+    persisting anything — the running session works, and every FRESH
+    shell reports "daecore is not recognized".
     """
+    import os
+    import sys
+
+    if sys.platform != 'win32':
+        return None
+    try:
+        import winreg
+    except ImportError:
+        return None
+    entries: set[str] = set()
+    for root, subkey in (
+        (winreg.HKEY_CURRENT_USER, 'Environment'),
+        (
+            winreg.HKEY_LOCAL_MACHINE,
+            r'SYSTEM\CurrentControlSet\Control\Session Manager\Environment',
+        ),
+    ):
+        try:
+            with winreg.OpenKey(root, subkey) as key:
+                value, _kind = winreg.QueryValueEx(key, 'Path')
+        except OSError:
+            continue
+        for part in str(value).split(';'):
+            part = os.path.expandvars(part).strip().rstrip('\\').lower()
+            if part:
+                entries.add(part)
+    return entries or None
+
+
+def _check_daecore_on_path() -> DoctorFinding:
+    """Verify the `daecore` shim is invokable from a FRESH shell.
+
+    Two distinct failure shapes both end in "term 'daecore' is not
+    recognized" for the operator:
+
+    - Shim on disk but absent from the session PATH: the classic pipx
+      ensurepath degradation (e.g. a space in the Windows profile path
+      makes pipx warn and skip the PATH step).
+    - Shim resolvable in THIS session but its directory never persisted
+      to the user/machine PATH: an installer that prepends the dir
+      in-session makes ``pipx ensurepath`` no-op as "already in PATH",
+      so the current session works and only fresh shells break.
+
+    Custom ``PIPX_BIN_DIR`` locations are honored when probing the disk.
+    """
+    import os
     import shutil
     import sys
 
     found = shutil.which('daecore')
     if found:
+        bin_dir = str(Path(found).parent)
+        persisted = _persisted_windows_path_entries()
+        if persisted is not None and bin_dir.rstrip('\\').lower() not in persisted:
+            return DoctorFinding(
+                'daecore-on-path',
+                'WARN',
+                f'daecore resolves at {found} in THIS session, but {bin_dir} '
+                f'is not on the persisted user/machine PATH — a fresh shell '
+                f'will report "daecore is not recognized". '
+                f'{_windows_path_remediation(bin_dir)}',
+            )
         return DoctorFinding('daecore-on-path', 'OK', f'daecore shim on PATH at {found}')
 
     # Shim absent from session PATH. Where should it be?
     home = Path.home()
+    exe_name = 'daecore.exe' if sys.platform == 'win32' else 'daecore'
+    candidates = []
+    pipx_bin = os.environ.get('PIPX_BIN_DIR')
+    if pipx_bin:
+        candidates.append(Path(pipx_bin) / exe_name)
     if sys.platform == 'win32':
-        candidates = [
+        candidates += [
             home / '.local' / 'bin' / 'daecore.exe',
             home / 'AppData' / 'Roaming' / 'Python' / 'Scripts' / 'daecore.exe',
         ]
     else:
-        candidates = [home / '.local' / 'bin' / 'daecore']
+        candidates.append(home / '.local' / 'bin' / 'daecore')
 
     on_disk = next((p for p in candidates if p.exists()), None)
     if on_disk is None:
@@ -1976,16 +2045,16 @@ def _check_daecore_on_path() -> DoctorFinding:
         )
 
     bin_dir = str(on_disk.parent)
-    if sys.platform == 'win32':
-        remediation = (
-            f"Run in any current PowerShell, then reopen PowerShell: "
-            f"$add = '{bin_dir}'; "
-            f"$entries = ([Environment]::GetEnvironmentVariable('Path','User') "
-            f"-split ';') | Where-Object {{ $_ }}; "
-            f"if ($add -notin $entries) {{ "
-            f"[Environment]::SetEnvironmentVariable('Path', "
-            f"(($entries + $add) -join ';'), 'User') }}"
+    persisted = _persisted_windows_path_entries()
+    if persisted is not None and bin_dir.rstrip('\\').lower() in persisted:
+        return DoctorFinding(
+            'daecore-on-path',
+            'OK',
+            f'daecore shim at {on_disk} is on the persisted PATH; this '
+            f'session predates the PATH change — fresh shells resolve it.',
         )
+    if sys.platform == 'win32':
+        remediation = _windows_path_remediation(bin_dir)
     else:
         remediation = (
             f'Add {bin_dir} to your shell PATH (or run `pipx ensurepath` '
