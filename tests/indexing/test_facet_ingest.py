@@ -85,8 +85,8 @@ def _make_config(repo: Path, overrides=()) -> Config:
                 path_glob="docs/**/*.md",
                 parser="markdown_section",
                 recursive=True,
-                # These tests exercise the embedding classifier itself, so the
-                # test corpus opts into the (default-off) embedding generalization.
+                # Explicit for clarity; redundant with the now-default-on
+                # classifier eligibility (these tests exercise the classifier).
                 embedding_eligible=True,
             ),
         ),
@@ -135,16 +135,20 @@ class FacetIngestCompositionTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.repo = Path(self._tmp.name).resolve()
         docs = self.repo / "docs"
-        for rel, body in (
-            ("decisions/0001-choice.md", _DECISION_BODY),       # path → decision
-            ("rules/coding.md", _RULE_BODY),                    # path → rule
-            ("errors-resolved.md", _TRAP_BODY),                 # path → trap
-            ("notes/freeform.md", _CLASSIFY_BODY),              # unlabeled → classified
-            ("notes/orthogonal.md", _ABSTAIN_BODY),             # unlabeled → abstain
+        # Frontmatter `type:` is the surviving deterministic content_type tier
+        # (file-path shape no longer seeds a facet). The two notes declare none,
+        # so they stay unstamped when no classifier is configured.
+        for rel, front, body in (
+            ("decisions/0001-choice.md", "decision", _DECISION_BODY),
+            ("rules/coding.md", "rule", _RULE_BODY),
+            ("errors-resolved.md", "trap", _TRAP_BODY),
+            ("notes/freeform.md", None, _CLASSIFY_BODY),        # unlabeled → classified
+            ("notes/orthogonal.md", None, _ABSTAIN_BODY),       # unlabeled → abstain
         ):
             p = docs / rel
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(f"## Heading\n\n{body}\n", encoding="utf-8")
+            head = f"---\ntype: {front}\n---\n\n" if front else ""
+            p.write_text(f"{head}## Heading\n\n{body}\n", encoding="utf-8")
         self.cfg = _make_config(self.repo)
 
     def tearDown(self) -> None:
@@ -153,7 +157,7 @@ class FacetIngestCompositionTests(unittest.TestCase):
     def _build(self):
         _build_isolated(self.cfg)
 
-    def test_deterministic_path_facets_persisted(self) -> None:
+    def test_deterministic_frontmatter_facets_persisted(self) -> None:
         import json
         self._build()
         rows = _rows(self.cfg.index_path)
@@ -191,7 +195,7 @@ class FacetIngestCompositionTests(unittest.TestCase):
             # provenance is a contract, not a classification.
             self.assertEqual(row["authority"], "canonical", rel)
 
-    def test_override_pins_facet_over_path_and_classifier(self) -> None:
+    def test_override_pins_facet_over_classifier(self) -> None:
         # Pin the orthogonal note (which otherwise abstains) to a constraint.
         # constraint folds into rule on EVERY deterministic tier — override
         # included — so the pinned chunk stays reachable through the rule
@@ -284,13 +288,13 @@ class ClassifyAndStampHelperTests(unittest.TestCase):
         # The comprehension classifier fires only on embedding_eligible
         # sources. An ineligible source's unlabeled chunk stays NULL; an
         # eligible one gets the classifier's stamp set + posteriors +
-        # versions. Deterministic path stamps are ungated.
+        # versions. Deterministic stamps (override/frontmatter) are ungated.
         from daecore.inference.comprehension_classifier import FacetStamps
 
         cfg = replace(self.cfg, sources=(
             SourceConfig(name="general", path_glob="general/**/*.md", embedding_eligible=True),
             SourceConfig(name="noise", path_glob="noise/**/*.md", embedding_eligible=False),
-        ))
+        ), overrides=(OverrideConfig(path_glob="docs/decisions/**", content_type="decision"),))
 
         class _StubClassifier:
             def classify_batch(self, texts, *, on_progress=None):
@@ -308,13 +312,13 @@ class ClassifyAndStampHelperTests(unittest.TestCase):
             return {"source": source, "source_path": sp, "section_path": "## X", "content": content}
 
         chunks = [
-            mk("docs", "docs/decisions/a.md", _DECISION_BODY),  # deterministic decision
+            mk("docs", "docs/decisions/a.md", _DECISION_BODY),  # override → decision (ungated)
             mk("general", "general/x.md", _CLASSIFY_BODY),       # eligible → classifier stamps
             mk("noise", "noise/y.md", _CLASSIFY_BODY),           # ineligible → NULL
         ]
         indexer._classify_and_stamp_facets(cfg, chunks, classifier=_StubClassifier())
         by = {c["source_path"]: c for c in chunks}
-        self.assertEqual(by["docs/decisions/a.md"]["content_type"], "decision")  # deterministic
+        self.assertEqual(by["docs/decisions/a.md"]["content_type"], "decision")  # override, ungated
         self.assertEqual(by["docs/decisions/a.md"]["content_types"], ["decision"])
         self.assertIsNone(by["docs/decisions/a.md"]["facet_posteriors"])
         gen = by["general/x.md"]

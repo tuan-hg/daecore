@@ -20,6 +20,67 @@ def _fmt_secs(seconds: float) -> str:
     return f'{seconds:.1f}s'
 
 
+def confirm(
+    prompt: str,
+    *,
+    default: bool = False,
+    assume_yes: bool = False,
+    stream=None,
+    input_fn=None,
+) -> bool:
+    """Ask a yes/no question on the terminal. ASCII-only, dependency-free.
+
+    `assume_yes` (the `--yes` flag) returns True without prompting. On a
+    non-interactive stream WITHOUT `assume_yes` and without an injected
+    `input_fn`, this raises `RuntimeError` rather than hang on a dead stdin —
+    the caller is expected to surface "pass --yes to proceed". `input_fn` is
+    an injection seam for tests; when set, the TTY check is skipped.
+    """
+    out = stream if stream is not None else sys.stderr
+    if assume_yes:
+        return True
+    if input_fn is None:
+        try:
+            is_tty = bool(sys.stdin.isatty())
+        except Exception:  # noqa: BLE001 — a stream without isatty is non-interactive
+            is_tty = False
+        if not is_tty:
+            raise RuntimeError(
+                'refusing to prompt for confirmation on a non-interactive '
+                'stream; pass --yes to proceed without confirmation'
+            )
+        input_fn = input
+    suffix = '[Y/n]' if default else '[y/N]'
+    out.write(f'{prompt} {suffix} ')
+    out.flush()
+    raw = (input_fn() or '').strip().lower()
+    if not raw:
+        return default
+    return raw in ('y', 'yes')
+
+
+def render_panel(title: str, rows, *, stream=None) -> None:
+    """Print a boxed ASCII summary panel: a title bar + aligned label/value rows.
+
+    `rows` is a sequence of `(label, value)` pairs. Labels are right-aligned to
+    a common width; the box widens to the longest line. ASCII-only so it never
+    crashes over a glyph on a legacy console code page.
+    """
+    out = stream if stream is not None else sys.stderr
+    rows = list(rows)
+    label_w = max((len(str(k)) for k, _ in rows), default=0)
+    lines = [f'{str(k).rjust(label_w)} : {v}' for k, v in rows]
+    inner = max([len(title), *(len(line) for line in lines), 0])
+    bar = '+' + '-' * (inner + 2) + '+'
+    out.write(bar + '\n')
+    out.write('| ' + title.ljust(inner) + ' |\n')
+    out.write(bar + '\n')
+    for line in lines:
+        out.write('| ' + line.ljust(inner) + ' |\n')
+    out.write(bar + '\n')
+    out.flush()
+
+
 class Progress:
     """Render ``label [#####....] 62% (3601/5815)`` on ``stream``.
 

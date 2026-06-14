@@ -57,19 +57,9 @@ parser = "auto"
 When no `daecore.toml` exists, daecore falls back to a built-in default
 matching the schema above (`docs/**/*.md`, parser auto-detection).
 
-Built-in templates ship under `<package>/templates/`:
-- `default.toml`
-- `python-package.toml`
-- `js-monorepo.toml`
-- `engineering-kb.toml`
-- `ml-research.toml`
-- `obsidian-vault.toml`
-
-The normal path is `daecore install`, which delegates to content-aware
-config generation when `daecore.toml` is missing. Use
-`daecore init --template <name>` directly only when you need a
-deterministic config scaffold, or `daecore init --auto` for diagnostic
-sparse/adopt setup.
+When no `daecore.toml` is present, `daecore install` uses the built-in
+`default.toml` fallback, which indexes `docs/**/*.md` with auto-detection.
+Add a `daecore.toml` at the repo root to pin sources, parsers, or scope.
 
 ## Built-in parsers
 
@@ -145,7 +135,6 @@ normal full rebuild.
 | Command | Purpose |
 |---|---|
 | `daecore install [--yes]` | Happy-path bootstrap: config, model warm, host setup, refresh, and doctor |
-| `daecore init [--template] [--auto]` | Advanced/diagnostic config scaffold; hidden from default `--help` but callable by name |
 | `daecore warm` | Warm local cache with embedder + reranker bundles (~150 MB) |
 | `daecore setup` | Wire Daecore into agent hosts (.claude/, .codex/, .cursor/, AGENTS.md) |
 | `daecore refresh [--incremental]` | Re-index source files; default is a full metadata rebuild with content-hash embedding reuse, `--incremental` applies source-file deltas |
@@ -160,9 +149,7 @@ normal full rebuild.
 | `daecore search QUERY` | Ad-hoc retrieval against the index |
 | `daecore stats` | Index health snapshot |
 | `daecore doctor` | Health checks for Python, deps, config, filesystem placement, models, GPU runtime, schema, sample query, MCP wiring, and memory-store state |
-| `daecore bootstrap-golden-set --target N` | Advanced eval helper; hidden from default `--help` but callable by name |
 | `daecore maintain --json` | Dev-only memory maintenance report; hidden from default `--help` but callable by name |
-| `daecore train` | Archived developer entry point; hidden from default `--help`; exits with guidance |
 
 Set `DAECORE_SHOW_DEV=1` to include hidden developer/diagnostic verbs in
 top-level help and hidden eval/curation verbs in `daecore memory --help`.
@@ -189,16 +176,12 @@ those bounds.
 - **MCP inputs.** `query` capped at 4000 chars, `threshold` clamped to `[0, 1]` (NaN/Inf rejected), `max_results` clamped to `[1, 100]`.
 - **MCP runtime.** Tool execution has a native server-side deadline so hosts without their own timeout do not hang indefinitely. Launcher proxy sessions append open/close/failure records to `mcp_events.jsonl`; `mcp_connections.json` is best-effort active/recent state. Daemon pidfiles and `/health` include a runtime fingerprint derived from the installed package metadata; auto-mode launchers reject stale fingerprints and replace the daemon after same-version reinstalls or side-by-side runtime flips. `daecore status --live` consumes `/health`, connection state, and recent event summaries for the operator view.
 - **Event logs.** Known Daecore log files use `observability.semconv` for event-name registration and lightweight payload validation. Runtime writers drop unknown event names before appending; `daecore verify-events` scans existing local logs and exits non-zero on unknown names, malformed JSON, or missing required schema fields.
-- **LoRA bundles.** Files inside `DAECORE_LORA_ONNX_DIR` / `DAECORE_LORA_RERANKER_DIR` are loaded as ONNX models; the dirs must contain trusted bundles (no hash-pin yet).
-
 ## Storage paths
 
 | Path | Purpose | Override |
 |---|---|---|
 | `<repo_root>/.daecore/index.db` | Default index location | `[index] path = ...` in daecore.toml, or `DAECORE_INDEX` env |
 | `~/.cache/huggingface/hub/` | Default HF model cache | `HF_HOME` / `HUGGINGFACE_HUB_CACHE` env |
-| `<repo>/eval/golden_set.jsonl` | Default golden-set location | `--golden` flag on `daecore eval`; common input to external LoRA training |
-| `<repo>/models/<repo>-lora/` | Conventional local LoRA bundle output | `DAECORE_LORA_ONNX_DIR` or `daecore pull` |
 
 ## What Daecore is NOT
 

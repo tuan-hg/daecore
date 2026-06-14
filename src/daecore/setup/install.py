@@ -38,16 +38,9 @@ STEP_NAMES = ('init', 'warm', 'setup', 'refresh', 'doctor')
 _ACCELERATOR_PREFLIGHT_ENV = 'DAECORE_INSTALL_ACCELERATOR_PREFLIGHT_DONE'
 
 _CMD_INIT_REQUIRED_ATTRS = (
-    'template',
     'dir',
     'force',
-    'no_golden',
     'no_prompt',
-    'auto',
-    'preview',
-    'ai',
-    'mode',
-    'config',
 )
 _CMD_WARM_REQUIRED_ATTRS = ('config',)
 _CMD_REFRESH_REQUIRED_ATTRS = (
@@ -852,14 +845,13 @@ def _run_fs_virtualization_preflight(opts: InstallOptions) -> int | None:
 
 
 def _run_init(opts: InstallOptions) -> int:
-    """Skip if daecore.toml exists and is valid; else delegate to `daecore init --auto --no-prompt`.
+    """Skip if daecore.toml exists and is valid; else autodetect + write one.
 
-    Namespace fields here must match `init_p.add_argument(...)` in daecore.cli —
-    missing fields raise `AttributeError` inside `cmd_init` at runtime.
-
-    When daecore.toml exists but is malformed (zero-byte, invalid TOML, unreadable),
-    a WARN is printed and execution falls through to cmd_init so the file is
-    regenerated rather than leaving _run_refresh to fail with a misleading error.
+    Delegates to the internal `cmd_init` autodetect-scaffold helper (the `init`
+    verb itself was removed). When daecore.toml exists but is malformed
+    (zero-byte, invalid TOML, unreadable), a WARN is printed and execution
+    falls through to regenerate it rather than leaving _run_refresh to fail
+    with a misleading error.
     """
     import tomllib
 
@@ -895,15 +887,9 @@ def _run_init(opts: InstallOptions) -> int:
             recovering_from_malformed = True
     from daecore import cli as topcli  # late import to dodge circular load
     init_args = argparse.Namespace(
-        template=None,
         dir=str(opts.project_root),
         force=recovering_from_malformed,
-        no_golden=False,
         no_prompt=True,
-        auto=True,
-        preview=False,
-        ai=False,
-        mode=None,
         config=str(opts.config_path) if opts.config_path else None,
     )
     return _safe_call(

@@ -638,8 +638,10 @@ class CliAutoFlowTests(unittest.TestCase):
     """Exercises the daecore.cli wrapper around run_auto_init.
 
     Engine correctness is covered by FixtureRunTests above; these tests
-    pin the CLI's user-facing behavior: deprecation warning, --preview
-    output rendering, --force handling, seed-mode fallback.
+    pin the wrapper's behavior: --preview output rendering, --force
+    handling, and the sparse-repo fallback to the zero-config default.
+    `cmd_init` is now an internal autodetect-scaffold helper used by
+    `daecore install`, not a user-facing verb.
     """
 
     def _seed_fixture_repo(self, tmp: Path) -> None:
@@ -724,47 +726,23 @@ class CliAutoFlowTests(unittest.TestCase):
                 (tmp / 'daecore.toml').read_text(encoding='utf-8'),
             )
 
-    def test_ai_alias_emits_deprecation_warning(self):
-        from io import StringIO
-
-        from daecore import cli
-        with tempfile.TemporaryDirectory() as tmp_str:
-            tmp = Path(tmp_str)
-            self._seed_fixture_repo(tmp)
-            args = self._make_args(tmp, ai=True, auto=False, preview=True)
-            captured = StringIO()
-            old_stderr = sys.stderr
-            sys.stderr = captured
-            try:
-                cli.cmd_init(args)
-            finally:
-                sys.stderr = old_stderr
-            self.assertIn('--ai` is deprecated', captured.getvalue())
-
-    def test_sparse_repo_falls_through_to_seed_flow(self):
+    def test_sparse_repo_writes_zero_config_default(self):
         from daecore import cli
         with tempfile.TemporaryDirectory() as tmp_str:
             tmp = Path(tmp_str)
             # Only 1 markdown file — well below SEED_MODE_THRESHOLD (5).
             (tmp / 'README.md').write_text('# tiny', encoding='utf-8')
             args = self._make_args(tmp, no_prompt=True)
-            # Seed flow lives in cli._run_scaffold_flow which writes
-            # docs/ starter content; only verify the call returns 0
-            # without crashing through the seed path.
+            # Below the autodetect threshold, the wrapper writes the packaged
+            # zero-config default.toml (indexes docs/*.md) instead of the
+            # removed interactive scaffold flow.
             rc = cli.cmd_init(args)
             self.assertEqual(rc, 0)
-            # Seed flow writes docs/<category>.md starters by default.
-            # Either docs/ exists (seed wrote starters) or daecore.toml
-            # exists (auto wrote it) — depends on whether the threshold
-            # tripped. Assert at least one of the two.
-            wrote_something = (
-                (tmp / 'daecore.toml').exists()
-                or (tmp / 'docs').exists()
-            )
-            self.assertTrue(wrote_something)
-            if (tmp / 'daecore.toml').exists():
-                content = (tmp / 'daecore.toml').read_text(encoding='utf-8')
-                self.assertIn('parser = "auto"', content)
+            toml_path = tmp / 'daecore.toml'
+            self.assertTrue(toml_path.exists())
+            content = toml_path.read_text(encoding='utf-8')
+            self.assertIn('parser = "auto"', content)
+            self.assertIn('docs', content)
 
 
 if __name__ == '__main__':

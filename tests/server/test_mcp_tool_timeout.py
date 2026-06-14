@@ -109,7 +109,7 @@ def test_guard_converts_embedder_mismatch_to_actionable_mcp_error(monkeypatch, t
     def _broken(ctx=None):
         raise storage.EmbedderMismatchError('index embedder does not match active embedder')
 
-    wrapped = tool_runtime.mcp_tool_guard('prepare_agent_context')(_broken)
+    wrapped = tool_runtime.mcp_tool_guard('brief')(_broken)
 
     with pytest.raises(tool_runtime.McpError) as exc_info:
         wrapped()

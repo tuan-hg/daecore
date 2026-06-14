@@ -6,20 +6,20 @@
 > evaluation pipeline). The source-layout patterns described here are
 > similar to the ones that corpus uses.
 
-This page is the *why* behind the `engineering-kb` template. The
-`daecore.toml` ships the wiring; this doc explains optional file
-conventions that keep retrieval units clean and the failure modes those
-conventions exist to prevent.
+This page explains optional file conventions that keep retrieval units
+clean and the failure modes those conventions exist to prevent. The
+`daecore.toml` in an engineering knowledge-base corpus typically wires
+these conventions; this doc explains the reasoning behind them.
 
 You do not need to adopt this layout before using Daecore. The default
 `parser = "auto"` path detects common Markdown shapes, JSONL records,
 and plain text. Treat this page as maintenance guidance for teams that
 want a corpus to stay easy for humans and agents to curate over time.
 
-If you only want the wiring: `daecore init --template engineering-kb`
-drops it in. Read the rest of this page when you want to know which
-conventions to keep, which to drop, and which to extend as your corpus
-grows past ~500 chunks.
+A `daecore.toml` scoped to this layout can be created manually using
+the `[[sources]]` format in [`configuring.md`](configuring.md). Read
+the rest of this page when you want to know which conventions to keep,
+which to drop, and which to extend as the corpus grows past ~500 chunks.
 
 ## The four shapes a maintained AI knowledge corpus contains
 
@@ -309,30 +309,23 @@ The agent doesn't notice; you regain a scannable live file.
 
 ---
 
-## The golden-set bootstrap
+## Evaluating retrieval quality
 
-Once the corpus has enough real chunks, the next thing you want is an
-*evaluation surface* — a JSONL set of (query, expected-chunk)
-pairs you can score the recall pipeline against. Daecore's
-`daecore bootstrap-golden-set` command walks your live corpus,
-samples chunks, and prompts you for the question each chunk
-should surface for. ~30 entries gives a usable signal floor; ~150
+Once the corpus has enough real chunks, an *evaluation surface* — a
+JSONL set of (query, expected-chunk) pairs — lets you score the recall
+pipeline objectively. ~30 entries gives a usable signal floor; ~150
 gives statistically tight bootstrap CIs.
 
-After authoring, score with `daecore eval`:
+Author the JSONL file manually or with tooling of your choice, then
+score with `daecore memory eval`:
 
 ```sh
-daecore eval --golden eval/golden_set.jsonl --output results.json
+daecore memory eval --golden eval/golden_set.jsonl --output results.json
 ```
 
 This produces `recall@k`, `MRR@k`, `nDCG@k`, `hit@k`, `covers_all@k`
 plus 95% bias-corrected accelerated bootstrap CIs. The schema is
 locked at `schema_version=1` for stable comparison across releases.
-
-If you decide to fine-tune a LoRA on top, the same golden set feeds the
-training workflow, and the held-out split feeds `daecore publish`'s lift
-gate (refuses to publish a bundle below +3 percentage points recall@10
-over the base model).
 
 ---
 
@@ -350,13 +343,11 @@ over the base model).
    live `lessons.md` for observations the team *accretes*.
 6. **Add archive rotation only when the live file crosses ~500
    entries or ~50 KB.** Below that, rotation is pure overhead.
-7. **Author a golden set early.** ~30 entries lets `daecore eval` give
-   you a recall floor before you tune anything; the same set can later
-   feed LoRA training if you go that direction.
+7. **Author an evaluation set early.** ~30 entries lets `daecore memory eval` give
+   you a recall floor before you tune anything.
 
 The patterns exist because their absence has a specific failure
 mode in retrieval — wrong chunk boundary, blurred recall unit, lost
 temporal anchor. None of them are arbitrary, and none of them are
 required before a fresh Daecore install is useful. On the validated
-corpus, maintaining these patterns made strong recall possible before
-fine-tuning; fine-tuning is the diminishing-returns layer on top.
+corpus, maintaining these patterns alone produced strong recall results.

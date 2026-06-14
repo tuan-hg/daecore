@@ -14,7 +14,7 @@ def test_empty_result_metadata_includes_suggested_next_tool():
 
     assert metadata["warmup"] is True
     assert metadata["corpus_size_in_zone"] == 0
-    assert metadata["suggested_next_tool"] in {"prepare_agent_context", "recall_expertise"}
+    assert metadata["suggested_next_tool"] in {"brief", "recall_expertise"}
 
 
 def test_empty_result_metadata_flags_index_building():
@@ -39,7 +39,7 @@ def test_empty_result_metadata_ready_when_not_building():
 
 def test_retrieval_summary_surfaces_index_building():
     # Every retrieval response (recall_<source>, recall_memory,
-    # prepare_agent_context) flows through the summary, so the building notice
+    # brief) flows through the summary, so the building notice
     # reaches all of them, not just `health`.
     from daecore.server.banner import _format_retrieval_summary
 

@@ -81,7 +81,18 @@ def cmd_refresh(args):
         print(f"  accelerator: {notice}", file=sys.stderr)
     t0 = time.perf_counter()
     incremental = bool(getattr(args, 'incremental', False))
-    result = build_index_incremental(config) if incremental else build_index(config)
+    if config.is_global:
+        # Global multi-project index: refresh rebuilds every registered
+        # project from the registry (the incremental delta path is
+        # single-repo only).
+        from daecore.project.registry import load_registry
+        from daecore.retrieval.indexer import build_global_index
+        result = build_global_index(config, load_registry())
+    else:
+        result = (
+            build_index_incremental(config) if incremental
+            else build_index(config)
+        )
     elapsed = time.perf_counter() - t0
     chunk_count = result.get('chunk_count', 0)
     mode = result.get('mode', 'incremental' if incremental else 'full')

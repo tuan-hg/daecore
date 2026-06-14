@@ -90,7 +90,7 @@ class BannerTests(unittest.TestCase):
 
     def test_custom_banner_metrics_replace_generic_hit_count(self):
         b = self.server._format_banner(
-            'prepare_agent_context',
+            'brief',
             2,
             5.0,
             metrics=[

@@ -476,13 +476,16 @@ class FacetIngestAndSearchCompositionTests(unittest.TestCase):
         docs.mkdir(parents=True, exist_ok=True)
         (docs / "decisions").mkdir(parents=True, exist_ok=True)
         (docs / "rules").mkdir(parents=True, exist_ok=True)
-        # Two docs: one decision, one rule (deterministic path-based facets).
+        # Two docs: one decision, one rule. Frontmatter `type:` is the surviving
+        # deterministic content_type tier (file-path shape no longer seeds a facet).
         (docs / "decisions" / "0001-choice.md").write_text(
-            "## Heading\n\nWe made the decision to choose approach X for latency reasons.\n",
+            "---\ntype: decision\n---\n\n## Heading\n\n"
+            "We made the decision to choose approach X for latency reasons.\n",
             encoding="utf-8",
         )
         (docs / "rules" / "coding.md").write_text(
-            "## Heading\n\nThis rule must always be followed when posting to the ledger.\n",
+            "---\ntype: rule\n---\n\n## Heading\n\n"
+            "This rule must always be followed when posting to the ledger.\n",
             encoding="utf-8",
         )
         self.cfg = _make_config(self.repo)

@@ -273,8 +273,8 @@ _REGISTRY: dict[str, EnvVar] = {
     'DAECORE_COMPREHENSION_CLASSIFIER_DIR': EnvVar(
         'DAECORE_COMPREHENSION_CLASSIFIER_DIR', Path, None,
         'Comprehension-classifier model directory (opt-in). When unset or '
-        'missing, facet stamping is deterministic-only (path/frontmatter/'
-        'override seeds) and free-form remember() stamps observation',
+        'missing, facet stamping is deterministic-only (frontmatter/override '
+        'seeds) and free-form remember() stamps observation',
         OwnerCategory.SEARCH,
     ),
     'DAECORE_BUNDLE_CACHE': EnvVar(

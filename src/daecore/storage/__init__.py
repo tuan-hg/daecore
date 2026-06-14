@@ -156,7 +156,7 @@ def _check_model_allowed(model_id: str, allowed: frozenset, kind: str) -> None:
 # index file can be detected and rebuilt rather than read at the wrong
 # shape. See docs/schema-versioning.md for how this coordinates with
 # MEMORY_SCHEMA_VERSION and the migrations runner.
-SCHEMA_VERSION = 12  # v12: content_type goes multi-label (content_types JSON set + facet_posteriors + classifier/tau versions); record_kind + record_kind_confidence dropped (content_type is the single routing axis); + memory_class/memory_id (written/imported memory records share this index) + zone + valid_at/invalid_at coordinates. Bump forces init_schema's cold rebuild
+SCHEMA_VERSION = 13  # v13: + project_id (multi-project corpus — one global ~/.daecore index tags every row with the absorbed workspace it came from; NULL on single-repo/legacy rows). v12: content_type goes multi-label (content_types JSON set + facet_posteriors + classifier/tau versions); record_kind + record_kind_confidence dropped (content_type is the single routing axis); + memory_class/memory_id (written/imported memory records share this index) + zone + valid_at/invalid_at coordinates. Bump forces init_schema's cold rebuild
 
 # Backward-compat alias for `searcher._load()` which still passes this name
 # to `init_schema()`. Tracks `EMBED_DIM` so a model swap stays consistent.
@@ -174,9 +174,22 @@ def _ensure_meta_table(conn: sqlite3.Connection) -> None:
     )
 
 
-def chunk_id(content: str, source_path: str, section_path: str | None = None) -> str:
-    """Stable, content-addressed id."""
+def chunk_id(
+    content: str,
+    source_path: str,
+    section_path: str | None = None,
+    project_id: str | None = None,
+) -> str:
+    """Stable, content-addressed id.
+
+    `project_id` (global multi-project mode) namespaces the hash so two
+    absorbed repos with an identical file at the same relative path get
+    distinct ids instead of colliding in the shared index. Omitted / None
+    reproduces the original single-repo id byte-for-byte.
+    """
     raw = content + '\x1f' + source_path + '\x1f' + (section_path or '')
+    if project_id:
+        raw = project_id + '\x1f' + raw
     return hashlib.sha256(raw.encode('utf-8')).hexdigest()[:32]
 
 
@@ -530,7 +543,7 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
         -- re-thresholding is a metadata operation, never a re-classify.
         -- classifier_version + tau_version pin which artifact and which
         -- threshold table produced the stamp. All three are NULL when the
-        -- stamp came from a deterministic seed (path/frontmatter/override).
+        -- stamp came from a deterministic seed (frontmatter/override).
         facet_posteriors TEXT,
         classifier_version TEXT,
         tau_version     TEXT,
@@ -540,6 +553,13 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
         -- classes share this one retrieval surface.
         memory_class    TEXT NOT NULL DEFAULT 'corpus',
         memory_id       TEXT,
+        -- Multi-project scope: which absorbed workspace this row belongs to
+        -- (proj-<base32>, derived from the project's git remote / first commit
+        -- / path). NULL on single-repo indexes and legacy rows. The global
+        -- ~/.daecore index stamps every row so cross-project recall can scope
+        -- by project; corpus rows are filtered by project_id, memory rows by
+        -- their existing `scope`.
+        project_id      TEXT,
         -- Spatial + bi-temporal coordinates (nullable). zone is the derived
         -- workspace area; valid_at/invalid_at bound when the content was
         -- true, enabling as-of filtering.
@@ -559,6 +579,9 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
         WHERE memory_id IS NOT NULL;
 
     CREATE INDEX IF NOT EXISTS idx_chunks_source ON chunks(source);
+
+    CREATE INDEX IF NOT EXISTS idx_chunks_project_id ON chunks(project_id)
+        WHERE project_id IS NOT NULL;
 
     -- Explicit cross-reference graph for 1-hop expansion at
     -- query time. src_chunk_id → dst_source_path (file-level granularity;
@@ -646,7 +669,8 @@ def insert_chunk(
     import json as _json
 
     cid = chunk_id(
-        chunk['content'], chunk.get('source_path', ''), chunk.get('section_path')
+        chunk['content'], chunk.get('source_path', ''), chunk.get('section_path'),
+        project_id=chunk.get('project_id'),
     )
     metadata_json = _json.dumps(chunk['metadata']) if chunk.get('metadata') else None
 
@@ -659,9 +683,9 @@ def insert_chunk(
             content_type, content_types, lifecycle_state, authority,
             facet_confidence, action_vector,
             facet_posteriors, classifier_version, tau_version,
-            memory_class, memory_id, zone, valid_at, invalid_at,
+            memory_class, memory_id, project_id, zone, valid_at, invalid_at,
             corpus_date, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             source=excluded.source,
             source_path=excluded.source_path,
@@ -682,6 +706,7 @@ def insert_chunk(
             tau_version=excluded.tau_version,
             memory_class=excluded.memory_class,
             memory_id=excluded.memory_id,
+            project_id=excluded.project_id,
             zone=excluded.zone,
             valid_at=excluded.valid_at,
             invalid_at=excluded.invalid_at,
@@ -709,6 +734,7 @@ def insert_chunk(
             chunk.get('tau_version'),
             chunk.get('memory_class') or 'corpus',
             chunk.get('memory_id'),
+            chunk.get('project_id'),
             chunk.get('zone'),
             chunk.get('valid_at'),
             chunk.get('invalid_at'),
@@ -836,7 +862,7 @@ def upsert_memory_chunk(
                 content_type = ?, content_types = ?, lifecycle_state = ?,
                 authority = ?, facet_confidence = ?, action_vector = ?,
                 facet_posteriors = ?, classifier_version = ?, tau_version = ?,
-                memory_class = ?, memory_id = ?, zone = ?,
+                memory_class = ?, memory_id = ?, project_id = ?, zone = ?,
                 valid_at = ?, invalid_at = ?, corpus_date = ?, updated_at = ?
             WHERE id = ?
             """,
@@ -860,6 +886,7 @@ def upsert_memory_chunk(
                 chunk.get('tau_version'),
                 chunk.get('memory_class') or 'written',
                 memory_id,
+                chunk.get('project_id'),
                 chunk.get('zone'),
                 chunk.get('valid_at'),
                 chunk.get('invalid_at'),
@@ -878,9 +905,9 @@ def upsert_memory_chunk(
                 content_type, content_types, lifecycle_state, authority,
                 facet_confidence, action_vector,
                 facet_posteriors, classifier_version, tau_version,
-                memory_class, memory_id, zone, valid_at, invalid_at,
+                memory_class, memory_id, project_id, zone, valid_at, invalid_at,
                 corpus_date, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 cid,
@@ -903,6 +930,7 @@ def upsert_memory_chunk(
                 chunk.get('tau_version'),
                 chunk.get('memory_class') or 'written',
                 memory_id,
+                chunk.get('project_id'),
                 chunk.get('zone'),
                 chunk.get('valid_at'),
                 chunk.get('invalid_at'),

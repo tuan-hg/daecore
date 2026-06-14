@@ -64,8 +64,6 @@ class CliEntryPointSmokeTests(unittest.TestCase):
     Invariants:
       - Module-level imports in daecore.cli must not raise on import.
       - argparse registrations for every major subcommand must be intact.
-      - cmd_evaluate's lazy import must point to `daecore.eval.retrieval`,
-        not a deleted path (regression #3: ImportError on eval subcommand).
     """
 
     def test_version_exits_zero(self):
@@ -89,43 +87,9 @@ class CliEntryPointSmokeTests(unittest.TestCase):
         self.assertIn("usage:", combined.lower())
         self.assertIn("doctor", combined)
 
-    def test_eval_help_no_import_error(self):
-        """eval --help must not produce ImportError in stderr.
-
-        Before the import-path fix, cmd_evaluate imported from a deleted
-        module (`daecore.eval.run_eval`). An ImportError here means the
-        regression has returned. The test also directly verifies cmd_evaluate
-        is importable as a secondary check, because argparse does not execute
-        the handler on --help for lazy-imported subcommands.
-        """
-        result = _run("eval", "--help", timeout=15)
-        stderr = result.stderr
-        self.assertNotIn(
-            "ImportError", stderr,
-            f"ImportError in stderr means cmd_evaluate points at a missing module. stderr={stderr!r}",
-        )
-        self.assertNotIn(
-            "ModuleNotFoundError", stderr,
-            f"ModuleNotFoundError in stderr. stderr={stderr!r}",
-        )
-        probe = subprocess.run(
-            [PYTHON, "-c", "from daecore.cli import cmd_evaluate; print('OK')"],
-            capture_output=True, text=True, timeout=15,
-        )
-        self.assertEqual(
-            probe.returncode, 0,
-            f"cmd_evaluate must be importable without error. stderr={probe.stderr!r}",
-        )
-        self.assertIn("OK", probe.stdout)
-
     def test_doctor_help_exits_zero(self):
         """doctor --help exits 0."""
         result = _run("doctor", "--help", timeout=15)
-        self.assertEqual(result.returncode, 0)
-
-    def test_init_help_exits_zero(self):
-        """init --help exits 0."""
-        result = _run("init", "--help", timeout=15)
         self.assertEqual(result.returncode, 0)
 
     def test_stats_help_exits_zero(self):
@@ -135,8 +99,8 @@ class CliEntryPointSmokeTests(unittest.TestCase):
 
 
 @pytest.mark.smoke
-class InitAndDoctorSmokeTests(unittest.TestCase):
-    """Guards real init + doctor against AttributeError crashes from envconf booleans.
+class DoctorSmokeTests(unittest.TestCase):
+    """Guards real doctor against AttributeError crashes from envconf booleans.
 
     Invariant: doctor must exit with structured check output and no AttributeError.
 
@@ -146,45 +110,43 @@ class InitAndDoctorSmokeTests(unittest.TestCase):
     _check_runtime_current → runtime.health() → lifecycle imports.
     """
 
+    _DAECORE_TOML = (
+        "schema_version = 1\n\n"
+        "[[sources]]\n"
+        'name = "docs"\n'
+        'path = "docs"\n'
+        "recursive = true\n"
+        'glob = "*.md"\n'
+        'parser = "auto"\n'
+    )
+
     def setUp(self):
-        self.tmpdir = Path(tempfile.mkdtemp(prefix="daecore-smoke-init-"))
+        self.tmpdir = Path(tempfile.mkdtemp(prefix="daecore-smoke-doctor-"))
         docs = self.tmpdir / "docs"
         docs.mkdir()
         (docs / "lessons.md").write_text(
             "# Lessons\n\n- example lesson for smoke test\n", encoding="utf-8"
         )
+        # The `init` verb was removed; configs are hand-written or autodetected
+        # by `daecore install`. Write a minimal zero-config toml directly.
+        (self.tmpdir / "daecore.toml").write_text(self._DAECORE_TOML, encoding="utf-8")
 
     def tearDown(self):
         shutil.rmtree(self.tmpdir, ignore_errors=True)
 
-    def test_init_no_prompt_produces_valid_toml(self):
-        """init --no-prompt writes a parseable daecore.toml.
+    def test_zero_config_toml_round_trips(self):
+        """A minimal zero-config daecore.toml parses + loads.
 
-        `--no-prompt` selects the 'default' template without stdin interaction,
-        making this safe for non-TTY environments.
+        Pins that the hand-written/autodetected config shape still
+        round-trips through tomllib now that the `init` scaffold is gone.
         """
-        result = _run(
-            "init", "--no-prompt", "--no-golden", "--dir", str(self.tmpdir),
-            timeout=30,
-        )
-        self.assertEqual(
-            result.returncode, 0,
-            f"init --no-prompt exited {result.returncode}. "
-            f"stdout={result.stdout!r} stderr={result.stderr!r}",
-        )
-        toml_path = self.tmpdir / "daecore.toml"
-        self.assertTrue(toml_path.exists(), "daecore.toml must be written by init")
-        content = toml_path.read_text(encoding="utf-8")
+        content = (self.tmpdir / "daecore.toml").read_text(encoding="utf-8")
         try:
             import tomllib
             tomllib.loads(content)
         except ImportError:
-            try:
-                import tomli  # type: ignore[import]
-                tomli.loads(content)
-            except ImportError:
-                import tomlkit  # type: ignore[import]
-                tomlkit.loads(content)
+            import tomli  # type: ignore[import]
+            tomli.loads(content)
 
     def test_doctor_no_attribute_error(self):
         """doctor must not crash with AttributeError or ImportError.
@@ -196,14 +158,7 @@ class InitAndDoctorSmokeTests(unittest.TestCase):
         called .lower() on it. Fixing this required removing the .lower() call
         and using the bool return directly.
         """
-        _run(
-            "init", "--no-prompt", "--no-golden", "--dir", str(self.tmpdir),
-            timeout=30,
-        )
         toml_path = self.tmpdir / "daecore.toml"
-        if not toml_path.exists():
-            self.skipTest("init did not produce daecore.toml")
-
         result = _run(
             "--config", str(toml_path),
             "doctor",
@@ -376,9 +331,9 @@ class McpStdioSmokeTests(unittest.TestCase):
     """
 
     def test_server_and_cli_imports_are_clean(self):
-        """daecore.server, lifecycle, and cmd_evaluate import without crash.
+        """daecore.server, lifecycle, and a cli handler import without crash.
 
-        An ImportError here means cmd_evaluate's module path is wrong.
+        An ImportError here means a cli handler's module path is wrong.
         An AttributeError here means lifecycle.py called .lower() on a bool.
         Both regression classes surface at import time in a fresh subprocess.
         """
@@ -389,7 +344,7 @@ class McpStdioSmokeTests(unittest.TestCase):
                     "import sys; sys.path.insert(0, r'" + _SRC + "'); "
                     "import daecore.server; "
                     "import daecore.server.lifecycle; "
-                    "from daecore.cli import cmd_evaluate; "
+                    "from daecore.cli import cmd_refresh; "
                     "print('OK')"
                 ),
             ],
@@ -400,7 +355,7 @@ class McpStdioSmokeTests(unittest.TestCase):
         )
         self.assertEqual(
             probe.returncode, 0,
-            f"server/lifecycle/cmd_evaluate import failed. stderr={probe.stderr!r}",
+            f"server/lifecycle/cli import failed. stderr={probe.stderr!r}",
         )
         self.assertIn("OK", probe.stdout)
         self.assertNotIn(
@@ -409,7 +364,7 @@ class McpStdioSmokeTests(unittest.TestCase):
         )
         self.assertNotIn(
             "ImportError", probe.stderr,
-            f"ImportError means cmd_evaluate module path is wrong. stderr={probe.stderr!r}",
+            f"ImportError means a cli handler module path is wrong. stderr={probe.stderr!r}",
         )
 
     def test_mcp_launcher_imports_cleanly(self):

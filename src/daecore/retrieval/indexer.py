@@ -152,14 +152,21 @@ def _index_is_stale(config: Config) -> bool:
                 pass
     if index_epoch is None:
         return True
-    if stored_config_hash != config.index_signature():
+    # Global multi-project indexes are keyed by the registry signature
+    # (membership + embedder); single-repo indexes by the per-repo
+    # index_signature(). The single-repo branch is unchanged.
+    expected_hash = (
+        config.registry_signature if config.is_global
+        else config.index_signature()
+    )
+    if stored_config_hash != expected_hash:
         # Either an older index that pre-dates the config-hash field, or
         # genuine drift. Either way, rebuild — the cache layer reuses
         # embeddings for unchanged chunks, so the cost is bounded.
         if stored_config_hash is not None:
             print(
                 f"daecore: config changed since last index "
-                f"({stored_config_hash} -> {config.index_signature()}); "
+                f"({stored_config_hash} -> {expected_hash}); "
                 f"marking stale.",
                 file=sys.stderr,
             )
@@ -529,9 +536,10 @@ def _section_text(group: list[dict]) -> str:
 def _load_ingest_classifier(config: Config):
     """The comprehension classifier for this ingest pass, or None.
 
-    Loaded only when at least one source is `embedding_eligible` AND the
-    serving module reports available, so the default (no source opted in)
-    pays neither the inference-engine import nor the model load.
+    Sources are `embedding_eligible` by default, so this normally defers to the
+    serving module's `available()` check: a workspace with no model bundle pays
+    only the cheap directory probe and gets None (deterministic/NULL stamping).
+    Returns None early only when every source has opted out.
     """
     if not any(getattr(s, 'embedding_eligible', False) for s in config.sources):
         return None
@@ -550,7 +558,7 @@ def _classify_and_stamp_facets(
     classifier_version / tau_version / zone / corpus_date) on `chunks` in
     place — the ingest classify pass.
 
-    Deterministic facets (override > frontmatter > built-in path signal)
+    Deterministic facets (override > frontmatter `type:`)
     always apply and yield a single-element content_types set with NULL
     posteriors/versions/confidence — `facet_confidence IS NULL` remains the
     deterministic-stamp marker. Sections with no deterministic signal are
@@ -573,10 +581,10 @@ def _classify_and_stamp_facets(
 
     groups = group_logical_sections(chunks)
 
-    # Sources whose chunks may be CLASSIFIER-stamped. The deterministic
-    # signals (path/frontmatter/override) are ungated and stamp regardless;
-    # this set gates only the learned generalization. Default-empty (no
-    # source opted in) → deterministic-only.
+    # Sources whose chunks may be CLASSIFIER-stamped — eligible by default; a
+    # source opts out with `embedding_eligible = false`. The deterministic
+    # signals (frontmatter/override) are ungated and stamp regardless; this
+    # set gates only the learned generalization.
     eligible_sources = {
         s.name for s in config.sources if getattr(s, 'embedding_eligible', False)
     }
@@ -1578,6 +1586,283 @@ def build_index(config: Config) -> dict:
             backup_path.unlink()
         except OSError:
             pass
+    return result
+
+
+def _autodetect_project_config(root: Path):
+    """Build a Config for a project root with no `daecore.toml` via autodetect.
+
+    Uses `auto_init.run_auto_init` to infer sources; sparse repos fall back to
+    the packaged zero-config default (`docs/**/*.md`). Returns None if a config
+    can't be built (the project contributes no chunks rather than aborting the
+    whole global build).
+    """
+    from daecore.auto_init import run_auto_init
+    from daecore.config import loader as _loader
+    try:
+        result = run_auto_init(root, no_prompt=True)
+        if result.seed_mode_triggered or not result.toml_text.strip():
+            data = _loader._load_default_from_package()
+        else:
+            import tomllib
+            data = tomllib.loads(result.toml_text)
+        return _loader._build_config(data, None, root)
+    except Exception as e:  # noqa: BLE001 — one bad project must not kill the build
+        print(
+            f"  daecore: autodetect failed for {root} ({e}); skipping project",
+            file=sys.stderr,
+        )
+        return None
+
+
+def _resolve_project_config(entry, *, embedder_model: str):
+    """Resolve one registered project's indexing Config.
+
+    Loads the repo's `daecore.toml` when present, else autodetects sources.
+    Stamps `project_id`, pins `repo_root` to the registered root, and aligns
+    `embedder_model` with the global model so cached embeddings + the shared
+    index agree. Returns None when the root is gone or no config could build.
+    """
+    import dataclasses
+
+    from daecore.config import load_config
+    root = Path(entry.root_path)
+    if not root.is_dir():
+        print(
+            f"  daecore: project root missing, skipping: {root}",
+            file=sys.stderr,
+        )
+        return None
+    toml_path = root / 'daecore.toml'
+    if toml_path.exists():
+        try:
+            cfg = load_config(toml_path, repo_root=root)
+        except Exception as e:  # noqa: BLE001
+            print(
+                f"  daecore: bad daecore.toml at {root} ({e}); autodetecting",
+                file=sys.stderr,
+            )
+            cfg = _autodetect_project_config(root)
+    else:
+        cfg = _autodetect_project_config(root)
+    if cfg is None:
+        return None
+    return dataclasses.replace(
+        cfg,
+        project_id=entry.project_id,
+        repo_root=root,
+        embedder_model=embedder_model,
+        is_global=False,
+    )
+
+
+def _build_global_index_core(
+    config: Config,
+    registry,
+    db_path: str,
+    *,
+    cache_source_path: str | None = None,
+) -> dict:
+    """Build the shared multi-project index at `db_path` (NO snapshot/swap).
+
+    Each registered project's sources are resolved (repo `daecore.toml` or
+    autodetect), facet-stamped with that project's OWN config (so per-project
+    `[[overrides]]` / `[[roots]]` apply correctly), and tagged with its
+    `project_id`. Chunk ids are project-scoped so two repos with an identical
+    file at the same relative path don't collide.
+
+    Reads the warm embedding cache from `cache_source_path` (the live index)
+    when set and != `db_path`, so an out-of-place temp build reuses embeddings
+    instead of cold re-embedding every project; in-place builds read the cache
+    from `db_path` before the reset.
+
+    Callers own atomicity (temp-build + atomic swap) and the empty-rebuild
+    guard — see `build_global_index`. Graph references are out of scope here.
+    """
+    effective_embedder = config.embedder_model
+    effective_dim = storage.infer_embed_dim(effective_embedder)
+
+    per_project: list[tuple[str, int]] = []
+    skipped: list[str] = []
+    all_chunks: list[dict] = []
+    for entry in registry.projects:
+        pcfg = _resolve_project_config(entry, embedder_model=effective_embedder)
+        if pcfg is None:
+            skipped.append(entry.project_id)
+            continue
+        try:
+            raw = _collect_chunks(pcfg)
+        except ScannerUnavailableError:
+            raw = _collect_chunks_no_auto(pcfg)
+        raw = _enrich_chunks_after_parse(pcfg, raw, full_corpus=True)
+        _classify_and_stamp_facets(
+            pcfg, raw, classifier=_load_ingest_classifier(pcfg),
+        )
+        for c in raw:
+            c['project_id'] = entry.project_id
+        per_project.append((entry.project_id, len(raw)))
+        all_chunks.extend(raw)
+        print(
+            f"  project {entry.display_name} ({entry.project_id}): "
+            f"{len(raw)} chunks",
+            file=sys.stderr,
+        )
+    if skipped:
+        print(
+            f"  WARNING: {len(skipped)} registered project(s) skipped "
+            f"(missing root or unbuildable config): {skipped}",
+            file=sys.stderr,
+        )
+
+    chunk_ids = [
+        storage.chunk_id(
+            c['content'], c.get('source_path', ''), c.get('section_path'),
+            project_id=c.get('project_id'),
+        )
+        for c in all_chunks
+    ]
+
+    out_of_place = cache_source_path is not None and cache_source_path != db_path
+    cache: dict[str, list[float]] = {}
+    if out_of_place and Path(cache_source_path).exists():
+        cache_conn = storage.open_db(cache_source_path)
+        try:
+            cache = _read_existing_embeddings(
+                cache_conn, embedder_model=effective_embedder,
+                embed_dim=effective_dim,
+            )
+        finally:
+            try:
+                cache_conn.close()
+            except Exception:
+                pass
+
+    conn = storage.open_db(db_path)
+    try:
+        storage.init_schema(conn, embed_dim=effective_dim)
+        if not out_of_place:
+            # In-place: warm the cache from the live index, then reset it.
+            cache = _read_existing_embeddings(
+                conn, embedder_model=effective_embedder, embed_dim=effective_dim,
+            )
+            storage.reset_corpus(conn)
+            storage.init_schema(conn, embed_dim=effective_dim)
+
+        # Dedupe by the project-scoped id (first-write-wins, matching
+        # _build_index_core); cross-project collisions are already avoided by
+        # the project_id namespace, so this only collapses intra-project dups.
+        seen: set[str] = set()
+        ded_chunks: list[dict] = []
+        ded_ids: list[str] = []
+        for c, cid in zip(all_chunks, chunk_ids, strict=True):
+            if cid in seen:
+                continue
+            seen.add(cid)
+            ded_chunks.append(c)
+            ded_ids.append(cid)
+
+        needs = [i for i, cid in enumerate(ded_ids) if cid not in cache]
+        new_emb: dict[str, list[float]] = {}
+        if needs:
+            model = make_embedder(
+                providers=_embedder_providers(), model_id=effective_embedder,
+            )
+            texts = [ded_chunks[i]['content'] for i in needs]
+            with Progress('  embedding', len(texts)) as progress:
+                for k, emb in enumerate(
+                    model.embed(texts, batch_size=EMBED_BATCH_SIZE, parallel=1)
+                ):
+                    new_emb[ded_ids[needs[k]]] = emb.tolist()
+                    progress.update(k + 1)
+            del model
+
+        now_epoch = int(time.time())
+        from uuid import uuid4 as _uuid4
+        cur = conn.cursor()
+        cur.execute('BEGIN')
+        try:
+            for c, cid in zip(ded_chunks, ded_ids, strict=True):
+                emb = cache.get(cid) or new_emb[cid]
+                storage.insert_chunk(
+                    conn, chunk=c, embedding=emb, now_epoch=now_epoch,
+                )
+            storage.set_meta(conn, 'embedder_model', effective_embedder)
+            storage.set_meta(conn, 'embedder_dim', str(effective_dim))
+            storage.set_meta(conn, 'indexed_at', str(now_epoch))
+            storage.set_meta(conn, 'indexed_at_micro', repr(time.time()))
+            storage.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
+            storage.set_meta(conn, 'config_hash', config.registry_signature or '')
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+        n_memory = _project_memory_records(conn, config)
+        n = storage.get_chunk_count(conn)
+        return {
+            'chunk_count': n,
+            'projects': len(per_project),
+            'memory_rows': n_memory,
+            'embedded': len(needs),
+            'cached': len(ded_ids) - len(needs),
+            'skipped': len(skipped),
+        }
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def build_global_index(config: Config, registry) -> dict:
+    """Atomic global rebuild from the registry. Used by `daecore absorb` /
+    `daecore refresh`.
+
+    Builds into a temp file (warm-caching embeddings from the live index), then
+    refuses to swap a 0-chunk result over a populated index, then atomic-swaps.
+    The live index is UNTOUCHED until the swap, so an embed failure mid-build
+    (model download, OOM, Ctrl-C) or a registry whose roots all vanished cannot
+    wipe an existing corpus. A FULL rebuild reconstructs every registered
+    project, so a previously-absorbed project can never be silently dropped.
+    `DAECORE_ALLOW_EMPTY_REBUILD=1` forces an empty swap.
+    """
+    import dataclasses
+
+    src_path = Path(config.index_path)
+    temp_path = src_path.with_suffix(src_path.suffix + '.rebuild')
+    if temp_path.exists():
+        try:
+            temp_path.unlink()
+        except OSError as e:
+            raise RuntimeError(
+                f"daecore: cannot clear orphan rebuild file {temp_path}: {e}"
+            ) from e
+
+    result = _build_global_index_core(
+        dataclasses.replace(config, index_path=temp_path),
+        registry,
+        str(temp_path),
+        cache_source_path=str(src_path),
+    )
+
+    allow_empty = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
+    if (
+        result.get('chunk_count', 0) == 0
+        and _existing_index_is_populated(str(src_path))
+        and not allow_empty
+    ):
+        try:
+            temp_path.unlink()
+        except OSError:
+            pass
+        raise EmptyRebuildError(
+            "global rebuild produced 0 chunks across all registered projects "
+            "but the existing index is non-empty — refusing to wipe it. Check "
+            "the registered project roots for moved/empty repos. Set "
+            "DAECORE_ALLOW_EMPTY_REBUILD=1 to force."
+        )
+
+    temp_path.replace(src_path)  # atomic same-filesystem swap
     return result
 
 

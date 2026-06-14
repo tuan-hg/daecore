@@ -12,10 +12,9 @@ Daecore is a local-first retrieval and memory workbench for coding agents. It is
 
 ## Retrieval and evaluation
 
-- **Golden-set scoring is only as honest as the golden set.** `daecore eval` supports unresolved-entry handling and bootstrap confidence intervals, but biased or stale expected substrings still produce biased metrics.
+- **Memory eval scoring is only as honest as the golden set.** `daecore memory eval` supports unresolved-entry handling and bootstrap confidence intervals, but biased or stale expected substrings still produce biased metrics.
 - **Hybrid retrieval still depends on corpus quality.** BM25 + dense + fusion + rerank helps common coding-memory queries, but a poorly structured corpus will still produce poor recall.
 - **English-focused default models.** The default embedder (`BAAI/bge-base-en-v1.5`) and reranker (`jinaai/jina-reranker-v1-turbo-en`) are English-focused. Non-English corpora can be indexed, but quality is not a supported baseline until a multilingual configuration is evaluated.
-- **LoRA is optional.** `daecore train` can help on a curated in-domain corpus, but it can also underperform the base model. Treat held-out eval lift as the gate, not the fact that training completed.
 - **Substring resolution is brittle.** Golden-set entries use source substrings to resolve expected chunks. Large doc rewrites can invalidate entries even when the intent still exists.
 
 ## Scope filtering — coverage gap
@@ -44,11 +43,6 @@ chunk, which is tracked as future work.
 - **No multi-tenant guarantees.** Console, query logs, bundle cache, and local indexes assume a trusted single-user workstation.
 - **No mirror workflow.** The OSS checkout is the source tree. Consumer projects should refresh their installed Daecore runtime and run consumer-side drills after implementation batches.
 - **Agentic maintenance does not edit source docs.** `daecore maintain --apply-safe` may write generated reports and golden-set candidates, but canonical memory/source docs still require explicit human-approved edits.
-
-## Bundle distribution
-
-- **Manifest hashes authenticate bundle files, not the whole release channel.** `daecore pull` verifies every installed file against the fetched manifest. For stronger provenance, prefer immutable tags, signed manifests, and pinned corpus / golden-set digests.
-- **`latest` is mutable.** Omit the tag only when you accept the registry's current latest release. Use explicit tags for reproducible installs.
 
 ## Encrypted Canonical Storage limitations
 

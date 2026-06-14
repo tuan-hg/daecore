@@ -14,8 +14,8 @@ class VisibilityClass(str, Enum):
 
 
 _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
-    'init': VisibilityClass.DEV_ONLY,
     'refresh': VisibilityClass.OPERATOR,
+    'absorb': VisibilityClass.OPERATOR,
     'stats': VisibilityClass.OPERATOR,
     'oci-report': VisibilityClass.OPERATOR,
     'warm': VisibilityClass.OPERATOR,
@@ -48,7 +48,6 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'feedback': VisibilityClass.OPERATOR,
     'serve': VisibilityClass.DEV_ONLY,
     'ui': VisibilityClass.OPERATOR,
-    'bootstrap-golden-set': VisibilityClass.DEV_ONLY,
     'search': VisibilityClass.OPERATOR,
     'hosts': VisibilityClass.OPERATOR,
     'relocate-home': VisibilityClass.OPERATOR,
@@ -58,10 +57,6 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'brief': VisibilityClass.OPERATOR,
     'memory': VisibilityClass.OPERATOR,
     'maintain': VisibilityClass.DEV_ONLY,
-    'train': VisibilityClass.DEV_ONLY,
-    'eval': VisibilityClass.OPERATOR,
-    'pull': VisibilityClass.OPERATOR,
-    'publish': VisibilityClass.DEV_ONLY,
     'migrate': VisibilityClass.OPERATOR,
 }
 
@@ -164,52 +159,6 @@ def build_parser() -> argparse.ArgumentParser:
     show_dev = _show_dev_commands()
     sub = parser.add_subparsers(dest='cmd', required=True)
 
-    init_p = sub.add_parser(
-        'init',
-        help=_help_for(
-            'init',
-            'Scaffold daecore.toml — use --auto for content-aware detection',
-        ),
-    )
-    init_p.add_argument(
-        '--template',
-        help='Template name (default: prompts; with --no-prompt picks "default")',
-    )
-    init_p.add_argument(
-        '--dir',
-        help='Target directory (default: cwd)',
-    )
-    init_p.add_argument(
-        '--force', action='store_true',
-        help='Overwrite existing daecore.toml / golden_set.example.jsonl',
-    )
-    init_p.add_argument(
-        '--no-golden', action='store_true',
-        help='Skip writing eval/golden_set.example.jsonl',
-    )
-    init_p.add_argument(
-        '--no-prompt', action='store_true',
-        help='Non-interactive: accept all defaults (suitable for AI-agent invocation)',
-    )
-    init_p.add_argument(
-        '--auto', action='store_true',
-        help='Content-aware auto-detect: walk repo, infer parsers per file, '
-             'group into sources, emit annotated daecore.toml',
-    )
-    init_p.add_argument(
-        '--preview', action='store_true',
-        help='Dry-run: print the would-be-written daecore.toml and exit (no file writes). '
-             'Only meaningful with --auto.',
-    )
-    init_p.add_argument(
-        '--ai', action='store_true',
-        help='Deprecated alias for --auto (will be removed in v0.3)',
-    )
-    init_p.add_argument(
-        '--mode', choices=['scaffold', 'adopt'],
-        help='Force sparse scaffold mode or existing-repo adopt mode',
-    )
-
     refresh_p = sub.add_parser('refresh', help='Re-index source files')
     refresh_p.add_argument(
         '--incremental',
@@ -218,6 +167,21 @@ def build_parser() -> argparse.ArgumentParser:
             'Apply source-file deltas against the current index; falls back '
             'to a full rebuild when the index is missing or structurally stale'
         ),
+    )
+    absorb_p = sub.add_parser(
+        'absorb',
+        help='Absorb another workspace into your global daecore index '
+             '(register + index a repo by path or cwd)',
+    )
+    absorb_p.add_argument(
+        'path',
+        nargs='?',
+        help='Workspace root to absorb (default: the current directory)',
+    )
+    absorb_p.add_argument(
+        '--yes',
+        action='store_true',
+        help='Skip the confirmation prompt (non-interactive).',
     )
     sub.add_parser('stats', help='Index health and strategy advice')
     oci_report_p = sub.add_parser(
@@ -904,25 +868,6 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
-    bgs_p = sub.add_parser(
-        'bootstrap-golden-set',
-        help=_help_for(
-            'bootstrap-golden-set',
-            'Interactive: pick H2 chunks from the index, ask user for surfacing questions',
-        ),
-    )
-    bgs_p.add_argument('--target', type=int, default=30, help='Number of entries to bootstrap (default: 30)')
-    bgs_p.add_argument('--output', help='Output JSONL path (default: ./eval/golden_set.jsonl)')
-    bgs_p.add_argument(
-        '--action', choices=['append', 'overwrite'],
-        help='When the output exists: append (default) or overwrite. Else interactive prompt.',
-    )
-    bgs_p.add_argument('--seed', type=int, default=0, help='Sample-shuffle seed for reproducibility')
-    bgs_p.add_argument(
-        '--no-prompt', action='store_true',
-        help='Non-interactive: assume append on existing file (otherwise asks).',
-    )
-
     search_p = sub.add_parser('search', help='Ad-hoc retrieval query')
     search_p.add_argument('query')
     search_p.add_argument('--source', help='Restrict to one source by name')
@@ -1230,133 +1175,6 @@ def build_parser() -> argparse.ArgumentParser:
         help='Exit 2 when report contains error-severity issues',
     )
 
-    sub.add_parser(
-        'train',
-        help=_help_for(
-            'train',
-            'Archived LoRA trainer entry point; exits with guidance',
-        ),
-    )
-
-    eval_p = sub.add_parser(
-        'eval',
-        help='Score retrieval quality against a golden set (recall@k, MRR, nDCG, bootstrap CIs)',
-    )
-    eval_p.add_argument(
-        '--golden', required=True,
-        help='Path to golden_set.jsonl (see docs/building-a-golden-set.md)',
-    )
-    eval_p.add_argument(
-        '--output',
-        help='Write results to this path (default: stdout)',
-    )
-    eval_p.add_argument(
-        '--pipeline',
-        choices=['dense', 'hybrid', 'hybrid_rerank'],
-        default='hybrid_rerank',
-        help='Retrieval pipeline (default: hybrid_rerank for eval comparison; runtime recall defaults to hybrid unless DAECORE_RERANK_MODE is set)',
-    )
-    eval_p.add_argument(
-        '--k', default='5,10',
-        help='Comma-separated k values for recall/hit/MRR/nDCG/covers_all (default: 5,10)',
-    )
-    eval_p.add_argument(
-        '--bootstrap-iters', type=int, default=10000,
-        help='Bootstrap resample count (default: 10000)',
-    )
-    eval_p.add_argument(
-        '--seed', type=int, default=0,
-        help='Bootstrap RNG seed (default: 0; use the same seed for byte-identical CI bounds)',
-    )
-    eval_p.add_argument(
-        '--format', choices=['json', 'markdown'], default='json',
-        help='Output format (default: json — schema_version=1, additive going forward)',
-    )
-    eval_p.add_argument(
-        '--unresolved',
-        choices=['skip', 'fail'],
-        default='fail',
-        help=(
-            'How to score expected substrings that do not resolve in the index: '
-            'fail counts them as misses (the honest measurement — included in '
-            'recall denominator); skip omits those entries from metrics. '
-            '(default: fail)'
-        ),
-    )
-
-    pull_p = sub.add_parser(
-        'pull',
-        help='Fetch + verify a LoRA bundle from a GitHub Release',
-    )
-    pull_p.add_argument(
-        'ref',
-        help='Bundle reference: <namespace>/<name>[@<tag>] (tag defaults to "latest")',
-    )
-    pull_p.add_argument(
-        '--cache',
-        help='Cache root (default: $DAECORE_BUNDLE_CACHE or ~/.cache/daecore/bundles)',
-    )
-    pull_p.add_argument(
-        '--force', action='store_true',
-        help='Re-download even if an installed copy already verifies',
-    )
-
-    publish_p = sub.add_parser(
-        'publish',
-        help=_help_for(
-            'publish',
-            'Publisher-only: stamp manifest.json into a bundle dir, gated on lift',
-        ),
-    )
-    publish_p.add_argument(
-        'bundle_dir',
-        help='Path to the directory containing model.onnx + tokenizer files',
-    )
-    publish_p.add_argument(
-        '--name', required=True,
-        help='Bundle id (<namespace>/<name>; e.g. tuan-hg/bge-base-eng-v1)',
-    )
-    publish_p.add_argument(
-        '--base-model', required=True,
-        help='Base model id the LoRA was fine-tuned against (e.g. BAAI/bge-base-en-v1.5)',
-    )
-    publish_p.add_argument(
-        '--embed-dim', type=int, required=True,
-        help='Output embedding dimension (e.g. 768 for bge-base)',
-    )
-    publish_p.add_argument(
-        '--eval-json', required=True,
-        help='Path to daecore eval JSON for THIS LoRA (held-out split)',
-    )
-    publish_p.add_argument(
-        '--base-eval-json', required=True,
-        help='Path to daecore eval JSON for the base model (same golden set, same split)',
-    )
-    publish_p.add_argument(
-        '--lift-gate', type=float, default=3.0,
-        help='Refuse to publish if recall@k lift over base is below this many percentage points (default: 3.0)',
-    )
-    publish_p.add_argument(
-        '--lift-gate-k', type=int, default=10,
-        help='k for the lift-gate metric (default: 10)',
-    )
-    publish_p.add_argument(
-        '--golden',
-        help='Path to the golden_set.jsonl used in training (hashed for reproducibility)',
-    )
-    publish_p.add_argument(
-        '--lora',
-        help='LoRA hyperparam JSON (e.g. \'{"r":16,"alpha":32,"dropout":0.1,"epochs":5}\')',
-    )
-    publish_p.add_argument(
-        '--training',
-        help='Training metadata JSON (e.g. \'{"queries":187,"triples":1309,"hard_negatives_per_query":7}\')',
-    )
-    publish_p.add_argument(
-        '--corpus',
-        help='Corpus provenance JSON (e.g. \'{"url":"https://...","sha256":"...","license":"Apache-2.0"}\')',
-    )
-
     _finalize_help_surface(sub, show_dev, _TOP_LEVEL_VISIBILITY)
     return parser
 
@@ -1412,8 +1230,8 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
     )
     from daecore.cli.migration_v2_commands import cmd_migrate as _cmd_migrate
     return {
-        'init': _cli.cmd_init,
         'refresh': _cli.cmd_refresh,
+        'absorb': _cli.cmd_absorb,
         'search': _cli.cmd_search,
         'hosts': _cli.cmd_hosts,
         'relocate-home': _cli.cmd_relocate_home,
@@ -1449,16 +1267,11 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'feedback': _cmd_feedback,
         'serve': _cli.cmd_serve,
         'ui': _cli.cmd_ui,
-        'bootstrap-golden-set': _cli.cmd_bootstrap_golden_set,
-        'train': _cli.cmd_train,
-        'eval': _cli.cmd_evaluate,
         'explain': _cli.cmd_explain,
         'remember': _cli.cmd_remember,
         'brief': _cli.cmd_brief,
         'memory': _cli.cmd_memory,
         'maintain': _cli.cmd_maintain,
-        'pull': _cli.cmd_pull,
-        'publish': _cli.cmd_publish,
         'migrate': _cmd_migrate,
         'migrate-to-encrypted': _cmd_migrate_to_encrypted,
     }

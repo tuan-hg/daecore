@@ -105,9 +105,7 @@ DAECORE_LORA_RERANKER_DIR=<path-to-reranker-bundle>
 ```
 
 The LoRA-path modules (`lora_bundle`, `lora_embedder`, `lora_reranker`)
-are **dormant in v1.0**: retrieval research did not demonstrate a
-quality lift over the fastembed defaults on the daecore eval set, so
-the wheel does not ship a default bundle and the trainer is not packaged.
+are **dormant in v1.0**: the wheel does not ship a default bundle.
 The wiring is retained so externally produced bundles remain usable.
 
 ### `[fusion]`
@@ -120,8 +118,8 @@ How BM25 + dense scores combine into a single ranking.
 | `alpha` | float | `0.6` | Used only when `mode = "tm2c2"`. Weight on the dense score; BM25 gets `1 - alpha`. |
 | `rrf_k` | int | `60` | Rank-fusion smoothing constant for `rrf`. The canonical paper value; rarely worth tuning. |
 
-`rrf` is robust to score-scale mismatch and recommended unless you've
-tuned `tm2c2` against a golden set.
+`rrf` is robust to score-scale mismatch and recommended for most
+configurations.
 
 ### `[[sources]]`
 
@@ -238,29 +236,16 @@ value.
 | `DAECORE_ALLOW_ARBITRARY_MODELS` | `1` to bypass the embedder/reranker model allow-list. Only do this if you trust the source. |
 | `HF_HOME` / `HUGGINGFACE_HUB_CACHE` | Hugging Face model cache dir (passed through). |
 
-## Templates
+## Zero-config default
 
-Daecore ships 6 ready-made `daecore.toml` templates under
-`<package>/templates/`:
+When `daecore install` runs and no `daecore.toml` is present, an
+internal default configuration is used. It indexes `docs/**/*.md` and
+any `*.md` files at the repo root with the universal parser. A repo
+that has a `docs/` folder works without any manual config.
 
-| Template | Targets |
-|---|---|
-| `default` | Generic `docs/**/*.md` corpus, universal parser. |
-| `python-package` | Python package layout: `docs/`, root `README.md` + `CHANGELOG.md`. |
-| `js-monorepo` | pnpm/turborepo: `apps/*/README.md`, `packages/*/README.md`, `docs/rfcs/`. |
-| `engineering-kb` | Lessons + errors + ADRs + runbooks + rules. Best for long-running team knowledge bases. |
-| `ml-research` | `experiments/<run>/notes.md`, `papers/`, `models/`, `EXPERIMENT_LOG.md`. |
-| `obsidian-vault` | Flat or nested `*.md` vault with `[[wiki-link]]` extraction. |
-
-```bash
-daecore init --template engineering-kb   # writes daecore.toml + golden seed
-```
-
-Each template ships with a matching `golden_set.example.jsonl` — 5–7
-illustrative entries demonstrating the schema. They reference
-*placeholder* paths (your repo won't have a `docs/auth.md` with HMAC
-content) — overwrite with `daecore bootstrap-golden-set` once you have
-real chunks.
+To customise the indexed paths, source names, or parser behaviour,
+create a `daecore.toml` in the repo root using the `[[sources]]` format
+described above.
 
 ## Common config pitfalls
 

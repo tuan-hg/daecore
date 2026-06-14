@@ -54,13 +54,16 @@ class SourceConfig:
     purpose: str = ""
     examples: tuple[str, ...] = ()
     # Whether this source's chunks are eligible for COMPREHENSION-CLASSIFIER
-    # stamping of the content_types facet set. Default OFF: a source opts in
-    # per validate-then-flip, after the classifier's measured precision on
-    # that source's stranded slice earns it. The DETERMINISTIC signals
-    # (path/frontmatter/override) are UNGATED and always stamp; this flag
-    # only opens the learned generalization. Part of index_signature
+    # stamping of the content_types facet set. Default ON: the promoted
+    # classifier is the portable, content-based facet authority. The
+    # DETERMINISTIC tiers (frontmatter `type:` / `[[overrides]]`) still win
+    # when present and are UNGATED; this flag only governs the learned
+    # generalization. Set False to opt a source OUT (e.g. synthetic/generated
+    # data whose inferred facets would be noise). With no model bundle the
+    # pass falls back to deterministic/NULL, so default-ON costs a model-less
+    # workspace only a cheap availability check. Part of index_signature
     # (a change re-stamps facets).
-    embedding_eligible: bool = False
+    embedding_eligible: bool = True
 
 
 @dataclass(frozen=True)
@@ -317,6 +320,16 @@ class Config:
     # back-compat for tests / scripts that construct stores without a
     # full Config).
     memory_root: Path | None = None
+    # Multi-project fields (global-index mode). `is_global` is True when a
+    # `~/.daecore/config.toml` registry exists — the index lives at
+    # `~/.daecore/index.db` and every chunk is tagged with `project_id`.
+    # `project_id` is the active project's id (set by the global build /
+    # absorb per-project pass; None in single-repo mode). `registry_signature`
+    # is the global index's `config_hash` (registry membership + embedder),
+    # used instead of `index_signature()` for stale detection in global mode.
+    is_global: bool = False
+    project_id: str | None = None
+    registry_signature: str | None = None
 
     def index_signature(self) -> str:
         """Stable hash of the config fields that affect the index *contents*.

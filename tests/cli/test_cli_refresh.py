@@ -13,7 +13,7 @@ def test_cmd_refresh_uses_incremental_builder_when_requested(
     capsys,
 ) -> None:
     calls: list[str] = []
-    cfg = SimpleNamespace(index_path=tmp_path / "index.db", sources=())
+    cfg = SimpleNamespace(index_path=tmp_path / "index.db", sources=(), is_global=False)
     args = SimpleNamespace(incremental=True)
 
     monkeypatch.setattr(retrieval, "_load_config", lambda _args: cfg)

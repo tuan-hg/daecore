@@ -877,7 +877,25 @@ def _background_rebuild_and_swap() -> bool:
 
         t0 = time.perf_counter()
         try:
-            result = build_index_into(config, str(temp_path))
+            if config.is_global:
+                # Global multi-project index: rebuild EVERY registered project
+                # into the temp file. A single-repo build_index_into would swap
+                # in only the active repo and silently drop the others.
+                import dataclasses
+
+                from daecore.project.registry import load_registry
+                from daecore.retrieval.indexer import _build_global_index_core
+                # Build into the server's temp file (the surrounding swap +
+                # empty-guard own atomicity), warm-caching embeddings from the
+                # live index so a rebuild doesn't cold re-embed every project.
+                result = _build_global_index_core(
+                    dataclasses.replace(config, index_path=temp_path),
+                    load_registry(),
+                    str(temp_path),
+                    cache_source_path=str(src_path),
+                )
+            else:
+                result = build_index_into(config, str(temp_path))
         except Exception as e:  # noqa: BLE001
             print(
                 f"daecore: background rebuild failed ({e}); "

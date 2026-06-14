@@ -126,7 +126,7 @@ class RealMcpImportTests:
         docs_dir = tmp_path / "docs"
         docs_dir.mkdir()
         (docs_dir / "lessons.md").write_text(
-            "- PATTERN: Real MCP smoke lesson for prepare_agent_context.\n",
+            "- PATTERN: Real MCP smoke lesson for brief.\n",
             encoding="utf-8",
         )
         config_path = tmp_path / "daecore.toml"

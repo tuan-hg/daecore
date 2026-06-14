@@ -1,10 +1,14 @@
-"""Setup, install, uninstall, and init CLI commands."""
+"""Setup, install, and uninstall CLI commands.
+
+Also hosts the internal autodetect-scaffold helper (`cmd_init` /
+`_run_auto_flow`) that `daecore install` calls to write a `daecore.toml`.
+The user-facing `init` verb was removed; zero-config users rely on the
+packaged `templates/default.toml` loader fallback.
+"""
 from __future__ import annotations
 
 import sys
 from pathlib import Path
-
-from daecore.setup.canonical_paths import load_canonical_source_paths
 
 _MCP_JSON_SNIPPET = '''\
 {
@@ -16,52 +20,19 @@ _MCP_JSON_SNIPPET = '''\
 }'''
 
 
-# Heuristic for sparse-workspace detection. Counting markdown
-# files in candidate dirs separates "fresh repo, nothing to index yet"
-# from "team has months of accumulated content."
-_AI_PERSONA_THRESHOLD = 5
-_CANONICAL_SOURCE_PATHS = load_canonical_source_paths()
-_AI_CANDIDATE_DIRS = _CANONICAL_SOURCE_PATHS.candidate_dirs
-_AI_CANDIDATE_FILES = _CANONICAL_SOURCE_PATHS.candidate_files
-
-
-def _count_markdown_files(repo_root: Path) -> tuple[int, list[str]]:
-    """Return (count, sample-of-up-to-10-paths) for the persona heuristic."""
-    paths: set[Path] = set()
-    for cd in _AI_CANDIDATE_DIRS:
-        d = repo_root / cd
-        if d.is_dir():
-            for path in d.rglob('*'):
-                if not path.is_file():
-                    continue
-                rel = path.relative_to(repo_root).as_posix()
-                if _CANONICAL_SOURCE_PATHS.allows(rel):
-                    paths.add(path)
-    for cf in _AI_CANDIDATE_FILES:
-        f = repo_root / cf
-        if f.is_file() and _CANONICAL_SOURCE_PATHS.allows(cf):
-            paths.add(f)
-    ordered = sorted(paths, key=lambda p: p.relative_to(repo_root).as_posix())
-    sample = [p.relative_to(repo_root).as_posix() for p in ordered[:10]]
-    return len(ordered), sample
-
-
-def _ask_yes_no(prompt: str, default: bool, no_prompt: bool) -> bool:
-    if no_prompt:
-        return default
-    suffix = '[Y/n]' if default else '[y/N]'
-    raw = input(f"{prompt} {suffix} ").strip().lower()
-    if not raw:
-        return default
-    return raw in ('y', 'yes')
+def _default_toml_text() -> str:
+    """Read the packaged zero-config `default.toml` (the loader fallback)."""
+    path = Path(__file__).resolve().parent.parent / 'templates' / 'default.toml'
+    return path.read_text(encoding='utf-8')
 
 
 def _run_auto_flow(target_dir: Path, args) -> int:
-    """`daecore init --auto`: real content-aware auto-detect.
+    """Autodetect sources and write `daecore.toml` (content-aware).
 
     Pipeline lives in `daecore.auto_init.run_auto_init`. This helper handles
     the IO concerns: report rendering, file-existence checks, --preview
-    dry-run, and the seed-mode fallback for sparse repos.
+    dry-run, and the sparse-repo fallback (writes the zero-config default).
+    Called by `daecore install` and reusable by other scaffold flows.
     """
     from daecore.auto_init import run_auto_init
     from daecore.auto_init.naming import CollisionCancelledError
@@ -86,21 +57,35 @@ def _run_auto_flow(target_dir: Path, args) -> int:
         )
         return 1
 
-    # Sparse repo — fall through to the scaffold flow rather than emit a
-    # near-empty daecore.toml.
+    # Sparse repo — write the zero-config baseline (indexes docs/*.md) rather
+    # than emit a near-empty autodetected daecore.toml. Same content as the
+    # packaged loader fallback, made explicit + editable in-repo.
     if result.seed_mode_triggered:
+        toml_target = target_dir / 'daecore.toml'
+        if toml_target.exists() and not force:
+            print(
+                f"\nERROR: {toml_target} already exists. "
+                f"Re-run with --force to overwrite.",
+                file=sys.stderr,
+            )
+            return 1
         print(
-            f"daecore init --auto (target: {target_dir})\n"
-            f"  detected {len(result.candidates)} markdown file(s) — too sparse for auto-detect.\n"
-            f"  falling through to seed mode.",
+            f"daecore: {target_dir} has too few markdown files for autodetect "
+            f"({len(result.candidates)} found) — writing the zero-config default "
+            f"(indexes docs/*.md; edit daecore.toml to customize).",
             file=sys.stderr,
         )
-        from daecore.setup.init_flows import run_scaffold_flow
-        return run_scaffold_flow(
-            target_dir,
-            no_prompt=bool(getattr(args, 'no_prompt', False)),
-            force=bool(getattr(args, 'force', False)),
-        )
+        try:
+            toml_target.write_text(_default_toml_text(), encoding='utf-8')
+        except OSError as e:
+            print(f"\nERROR: failed to write {toml_target}: {e}", file=sys.stderr)
+            return 1
+        print(f"\n  wrote {toml_target.name}")
+        print()
+        print("To wire into an MCP host, add this to .mcp.json:")
+        for line in _MCP_JSON_SNIPPET.splitlines():
+            print(f"  {line}")
+        return 0
 
     # Always print the discovery report; inferred changes must be visible.
     print(result.report_text)
@@ -282,123 +267,21 @@ def cmd_uninstall(args):
     return 1 if counts['error'] else 0
 
 def cmd_init(args):
-    """Scaffold `daecore.toml` + (optionally) a golden-set seed.
+    """Autodetect sources and write `daecore.toml`.
 
-    With `--auto`: real auto-detect — file-walking, parser inference per
-    file, source grouping, self-documenting TOML output. Falls back to
-    seed mode when the repo has fewer than 5 markdown files.
-
-    `--ai` is a deprecated alias for `--auto`; will be removed in v0.3.
-
-    Without `--auto`: deterministic template-selection flow. Refuses to
-    overwrite an existing daecore.toml unless `--force` is set.
-
-    `--preview` runs the full auto-detect pipeline and prints the report
-    + the would-be-written TOML, without touching any file. Useful for
-    iterating on a generated config before committing.
+    Internal helper used by `daecore install` (and reusable by other
+    scaffold flows) — NOT a user-facing verb. The `init` command was
+    removed; zero-config users rely on the packaged `templates/default.toml`
+    loader fallback. Always content-aware autodetect; refuses to overwrite an
+    existing daecore.toml unless `--force` is set. Falls back to the
+    zero-config default for sparse repos (see `_run_auto_flow`).
     """
-    from daecore.templates import (
-        TEMPLATE_NAMES,
-        list_templates,
-        read_golden_set_example,
-        read_template,
+    target_dir = (
+        Path(args.dir).resolve()
+        if getattr(args, 'dir', None)
+        else Path.cwd().resolve()
     )
-
-    target_dir = Path(args.dir).resolve() if args.dir else Path.cwd().resolve()
     if not target_dir.is_dir():
         print(f"ERROR: {target_dir} is not a directory", file=sys.stderr)
         return 1
-
-    # `--ai` is the deprecated name for `--auto`. Accept both, surface a
-    # one-line deprecation warning when the user passes the old flag so
-    # the change is visible during the deprecation cycle (one release).
-    use_auto = getattr(args, 'auto', False) or getattr(args, 'ai', False)
-    if getattr(args, 'ai', False) and not getattr(args, 'auto', False):
-        print(
-            "WARNING: `--ai` is deprecated; use `--auto` (same behavior). "
-            "Will be removed in v0.3.",
-            file=sys.stderr,
-        )
-
-    if use_auto:
-        return _run_auto_flow(target_dir, args)
-
-    # Resolve template name FIRST so a typo'd `--template` surfaces before
-    # the existing-toml check (otherwise the user re-runs with --force,
-    # only then learns the template name is wrong, then has to retry
-    # again — extra friction for a mechanical mistake).
-    template = args.template
-    if template is None and args.no_prompt:
-        template = 'default'
-    if template is None:
-        print("Available templates:")
-        for i, name in enumerate(TEMPLATE_NAMES, start=1):
-            print(f"  {i}. {name}")
-        choice = input("Choose template (number or name) [1]: ").strip() or '1'
-        if choice.isdigit():
-            idx = int(choice) - 1
-            if not (0 <= idx < len(TEMPLATE_NAMES)):
-                print(f"ERROR: choice {choice} out of range", file=sys.stderr)
-                return 1
-            template = TEMPLATE_NAMES[idx]
-        else:
-            template = choice
-    if template not in TEMPLATE_NAMES:
-        print(
-            f"ERROR: unknown template {template!r}. Available: {list_templates()}",
-            file=sys.stderr,
-        )
-        return 1
-
-    toml_target = target_dir / 'daecore.toml'
-    if toml_target.exists() and not args.force:
-        print(
-            f"ERROR: {toml_target} already exists. "
-            f"Re-run with --force to overwrite, or edit the file directly.",
-            file=sys.stderr,
-        )
-        return 1
-
-    # Write daecore.toml.
-    try:
-        toml_target.write_text(read_template(template), encoding='utf-8')
-    except OSError as e:
-        print(f"ERROR: failed to write {toml_target}: {e}", file=sys.stderr)
-        return 1
-    print(f"  wrote {toml_target.relative_to(target_dir)}  (template: {template})")
-
-    # Write the matching golden-set example unless skipped.
-    if not args.no_golden:
-        eval_dir = target_dir / 'eval'
-        eval_dir.mkdir(exist_ok=True)
-        golden_target = eval_dir / 'golden_set.example.jsonl'
-        if golden_target.exists() and not args.force:
-            print(
-                f"  skipped {golden_target.relative_to(target_dir)} "
-                f"(already exists; use --force to overwrite)"
-            )
-        else:
-            try:
-                golden_target.write_text(
-                    read_golden_set_example(template), encoding='utf-8',
-                )
-            except OSError as e:
-                print(
-                    f"  WARN: failed to write {golden_target}: {e}",
-                    file=sys.stderr,
-                )
-            else:
-                print(f"  wrote {golden_target.relative_to(target_dir)}")
-
-    # Wire-up snippet for Claude Code / any MCP host.
-    print()
-    print("Next steps:")
-    print(f"  1. Adjust {toml_target.name} so source paths match your repo.")
-    print("  2. `daecore setup`     — pre-download the default embedder + reranker.")
-    print("  3. `daecore refresh`   — build the index.")
-    print("  4. `daecore search 'your query'` to sanity-check retrieval.")
-    print()
-    print("To wire into an MCP host, add this to .mcp.json:")
-    for line in _MCP_JSON_SNIPPET.splitlines():
-        print(f"  {line}")
-    return 0
+    return _run_auto_flow(target_dir, args)

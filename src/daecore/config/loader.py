@@ -176,7 +176,7 @@ def _parse_source(d: dict, idx: int) -> SourceConfig:
         exclude_globs=tuple(raw_excludes),
         purpose=raw_purpose,
         examples=tuple(raw_examples),
-        embedding_eligible=bool(d.get("embedding_eligible", False)),
+        embedding_eligible=bool(d.get("embedding_eligible", True)),
     )
 
 
@@ -592,6 +592,23 @@ def _build_config(
             file=sys.stderr,
         )
 
+    # Global multi-project mode: a `~/.daecore/config.toml` registry flips the
+    # index to the shared `~/.daecore/index.db` tagged by project_id. Single-repo
+    # (no registry) is unchanged — `is_global` stays False and `index_signature()`
+    # drives stale detection (this branch leaves index_path + signature exactly as
+    # before). An explicit DAECORE_INDEX / [index].path override is still honored.
+    from daecore.project import registry as _registry
+    _reg = _registry.load_registry()
+    is_global = _reg is not None
+    registry_signature: str | None = None
+    if is_global:
+        if index_path_raw is None:
+            index_path = home() / 'index.db'
+        import hashlib as _hashlib
+        registry_signature = _hashlib.sha256(
+            f"{_reg.signature()}|{embedder_model}".encode('utf-8')
+        ).hexdigest()[:16]
+
     fusion = _parse_fusion(data.get("fusion") or {})
     spatial_bias = _parse_spatial_bias(
         (data.get("retrieval") or {}).get("spatial_bias") or {}
@@ -776,4 +793,6 @@ def _build_config(
         spatial_bias=spatial_bias,
         salience=salience,
         memory_root=memory_root,
+        is_global=is_global,
+        registry_signature=registry_signature,
     )

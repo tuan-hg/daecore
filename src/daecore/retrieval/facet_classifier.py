@@ -1,15 +1,19 @@
 """Deterministic facet resolution for corpus ingest.
 
 Resolution order for a section's content type: config override (path pin) >
-frontmatter `type:` > built-in path signal (`label_section`) > the
-comprehension classifier (`retrieval/comprehension_classifier.py`, gated
-per-source by `embedding_eligible`) > unstamped. The deterministic tiers live
-here as pure functions so the precedence policy is unit-testable without a
-model or a corpus; the learned tier lives in its own serving module.
+frontmatter `type:` > the comprehension classifier
+(`inference/comprehension_classifier.py`, gated per-source by
+`embedding_eligible`) > unstamped. The deterministic tiers live here as pure
+functions so the precedence policy is unit-testable without a model or a
+corpus; the learned tier lives in its own serving module.
 
-Deterministic seeds are anchored to INDEPENDENT structural signals (source
-path, frontmatter, the lessons entry prefix) — never to model judgment — so
-they stay authoritative over any classifier output.
+content_type is seeded only from EXPLICIT declarations — an operator's path
+pin or a document's own frontmatter `type:`. File-path shape is deliberately
+NOT a content_type signal: where a file lives is hardcoded per repo and does
+not travel, so a doc's facet is left to the content-based comprehension
+classifier (portable) over a path guess. (authority and lifecycle still read
+structural signals — roots-prefix and the section heading — because those are
+provenance and status, not a content_type claim.)
 """
 from __future__ import annotations
 
@@ -17,37 +21,6 @@ import fnmatch
 import re
 from dataclasses import dataclass
 from typing import Sequence
-
-
-def label_section(source_path: str | None, content: str) -> str | None:
-    """Independent-signal content-type seed, or None when no signal applies.
-
-    Anchored to the source path and the lessons-bullet entry prefix. The two
-    log families (errors-resolved, lessons) both seed `trap`: a resolved error
-    is a trap carrying resolution evidence, and a lessons entry — TRAP and
-    PATTERN prefixed alike — is a generalized learning, which routes through
-    the same trap facet. An RFC documents structure and rationale by
-    construction, so an `/rfcs/` path seeds `design`.
-    """
-    sp = (source_path or "").replace("\\", "/").lower()
-    if "docs/decisions/" in sp:
-        return "decision"
-    if ".agent/rules/" in sp or "/rules/" in sp or sp.endswith("rules.md"):
-        return "rule"
-    if "/rfcs/" in sp:
-        return "design"
-    if "errors-resolved" in sp:
-        return "trap"  # a resolved error is a trap carrying resolution evidence
-    # Filename-anchor the lessons log so the seed reaches the archive
-    # (logs/archive/lessons-YYYY-MM.md) — an 'archive/' segment breaks a
-    # 'logs/lessons' substring, mirroring how 'errors-resolved' anchors above.
-    # Only prefixed entries are seeded; unprefixed lessons content (headings,
-    # rule sections) falls through to the later tiers.
-    if sp.rsplit("/", 1)[-1].startswith("lessons"):
-        head = content.lstrip()[:48].upper()
-        if head.startswith(("TRAP", "PATTERN", "REVIEW_PATTERN")):
-            return "trap"
-    return None
 
 
 # --- Deterministic facet resolution (wins over the learned classifier) -----
@@ -154,12 +127,12 @@ def _match_root_authority(source_path: str | None, roots: Sequence) -> str | Non
 class DeterministicFacets:
     """Facets resolved from non-embedding signals. A None content_type means
     'no deterministic signal — fall through to the classifier'. `source` names
-    the winning content_type tier (override | frontmatter | path).
+    the winning content_type tier (override | frontmatter).
     """
     content_type: str | None
     lifecycle: str | None
     authority: str | None
-    source: str | None
+    source: str | None  # winning content_type tier: override | frontmatter
 
 
 def resolve_deterministic_facets(
@@ -172,13 +145,16 @@ def resolve_deterministic_facets(
 ) -> DeterministicFacets:
     """Resolve the deterministic (non-learned) facet tiers for one section.
 
-    content_type: override > frontmatter `type:` (valid enum only) > built-in
-    path signal (`label_section`). authority: override > frontmatter >
-    `[[roots]]` longest-path match. lifecycle: override > frontmatter `status:`
-    > status-bearing heading. Any tier that yields nothing falls through; a
-    None content_type defers to the comprehension classifier downstream.
-    A frontmatter `constraint` folds into `rule` — constraint is a sub-slice
-    of rule, not a distinct routing facet.
+    content_type: override > frontmatter `type:` (valid enum only). authority:
+    override > frontmatter > `[[roots]]` longest-path match. lifecycle:
+    override > frontmatter `status:` > status-bearing heading. Any tier that
+    yields nothing falls through; a None content_type defers to the
+    comprehension classifier downstream. A frontmatter `constraint` folds into
+    `rule` — constraint is a sub-slice of rule, not a distinct routing facet.
+
+    `content` is accepted but not consulted: the deterministic tiers read only
+    the path, section heading, and frontmatter; the section text is the
+    comprehension classifier's input, not a deterministic signal.
     """
     fm = frontmatter or {}
     ov = _match_override(source_path, overrides)
@@ -194,10 +170,10 @@ def resolve_deterministic_facets(
             from daecore.memory.coordinates import ContentType
             if fm_type in {c.value for c in ContentType}:
                 content_type, source = fm_type, "frontmatter"
-        if content_type is None:
-            path_label = label_section(source_path, content)
-            if path_label:
-                content_type, source = path_label, "path"
+        # When neither an override nor a frontmatter `type:` applies, the
+        # content_type stays None and falls through to the comprehension
+        # classifier downstream — file-path shape is intentionally not a
+        # content_type signal.
     # The fold applies to EVERY tier (override included): a constraint-pinned
     # chunk must stay reachable through the rule facet filter, which no longer
     # carries a separate constraint value.
@@ -228,7 +204,6 @@ def resolve_deterministic_facets(
 
 __all__ = [
     "DeterministicFacets",
-    "label_section",
     "lifecycle_from_text",
     "parse_frontmatter",
     "resolve_deterministic_facets",

@@ -59,17 +59,18 @@ class ChunksFacetSchemaTests(unittest.TestCase):
         # from FACET_COLUMNS but present on the same chunks table.
         self.assertIn('corpus_date', self._columns())
 
-    def test_schema_version_is_12_and_verify_passes(self):
+    def test_schema_version_is_13_and_verify_passes(self):
         self.assertEqual(storage.get_meta(self.conn, 'schema_version'), str(storage.SCHEMA_VERSION))
-        self.assertEqual(storage.SCHEMA_VERSION, 12)
+        self.assertEqual(storage.SCHEMA_VERSION, 13)
         # Reader-path verification must not raise on the current schema.
         storage.verify_schema(self.conn, embed_dim=_DIM)
 
     def test_init_schema_creates_coordinate_columns(self):
-        # v12: memory-class governance + spatial/bi-temporal coordinates live
-        # on the same chunks table; record_kind columns are gone.
+        # v12: memory-class governance + spatial/bi-temporal coordinates.
+        # v13: + project_id (multi-project scope). record_kind columns are gone.
         cols = self._columns()
         self.assertTrue(COORDINATE_COLUMNS.issubset(cols))
+        self.assertIn('project_id', cols)
         self.assertNotIn('record_kind', cols)
         self.assertNotIn('record_kind_confidence', cols)
 

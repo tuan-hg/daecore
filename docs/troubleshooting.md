@@ -313,66 +313,22 @@ count, drain state, connected MCP clients, last index duration, and the
 last auto-update/check signal without requiring direct log inspection
 for the common case.
 
-## LoRA training (source builds)
-
-The current wheel does not package a LoRA trainer. These notes apply
-only to source-build or external training workflows that produce a
-bundle for Daecore to load.
-
-### `ImportError: No module named 'transformers'`
-
-**Cause:** trainer dependencies are not installed.
-
-**Fix:**
-
-Install the trainer dependency set described in
-[`fine-tuning-lora.md`](fine-tuning-lora.md).
-
-### OOM during LoRA training
-
-**Cause:** GPU memory too small for the configured batch size.
-
-**Fix:** lower `--batch-size` (try 16, then 8). If 8 still OOMs, your
-GPU has < 4 GB usable — training is impractical. Use the off-the-shelf
-embedder.
-
-### Training loss is `NaN`
-
-**Causes:**
-
-1. Learning rate too high → lower to `1e-4`.
-2. Empty `expected[]` arrays in the golden set → fix or remove those entries.
-3. Single-entry golden set → contrastive training needs at least 2 distinct query/positive pairs in a batch.
-
-### Training reports `0/N entries resolved`
-
-**Cause:** the `matches_substring` values in your golden set don't
-match any chunks in the index.
-
-**Fix:** rebuild the index first (`daecore refresh`), then verify
-matches manually:
-
-```bash
-daecore search "<some matches_substring snippet>"
-```
-
-If the search returns the expected chunk, the issue is likely a
-substring formatting mismatch (smart-quotes, normalized whitespace).
-Re-run `daecore bootstrap-golden-set` to regenerate against current
-chunks.
-
 ## "Everything seems to work but retrieval feels off"
 
 In rough order of effectiveness for typical corpora:
 
-1. **Run `daecore eval`** against a golden-set JSONL to get recall@k,
-   MRR, nDCG, latency, and bootstrap confidence intervals. Use
-   `daecore search` for quick spot-checks when you do not have a golden
-   set yet.
-2. **Try `mode = "tm2c2"` with `alpha = 0.7-0.8`.** If your corpus has well-titled chunks, dense-leaning fusion often outperforms RRF.
-3. **Train a LoRA** if you have a real golden set ≥ 100 entries and a GPU. See [`fine-tuning-lora.md`](fine-tuning-lora.md).
-4. **Audit parser traces and source layout.** Keep `parser = "auto"` unless a repeatable misclassification shows up. If lesson bullets are being indexed as generic sections, tighten the bullet shape or pin `bullet_lessons` as an advanced override.
-5. **Run `daecore stats`** and check the per-source chunk count. If one source dominates 10:1 over others, queries get crowded out by the dominant source.
+1. **Use `daecore search`** for quick spot-checks. Run `daecore doctor`
+   and `daecore stats` to confirm the index is healthy and chunks are
+   indexed from every source.
+2. **Try `mode = "tm2c2"` with `alpha = 0.7-0.8`.** If the corpus has
+   well-titled chunks, dense-leaning fusion often outperforms RRF.
+3. **Audit parser traces and source layout.** Keep `parser = "auto"` unless a
+   repeatable misclassification shows up. If lesson bullets are being
+   indexed as generic sections, tighten the bullet shape or pin
+   `bullet_lessons` as an advanced override.
+4. **Run `daecore stats`** and check the per-source chunk count. If one
+   source dominates 10:1 over others, queries get crowded out by the
+   dominant source.
 
 ## Where to file bugs
 

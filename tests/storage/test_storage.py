@@ -397,6 +397,7 @@ class InsertChunkFullRebuildFlagTests(unittest.TestCase):
                 tau_version TEXT,
                 memory_class TEXT NOT NULL DEFAULT 'corpus',
                 memory_id TEXT,
+                project_id TEXT,
                 zone TEXT,
                 valid_at TEXT,
                 invalid_at TEXT,

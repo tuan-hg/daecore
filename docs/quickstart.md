@@ -68,16 +68,13 @@ daecore install --yes --host all
 ### The individual verbs (for power users)
 
 `daecore install` is a thin orchestrator. Each step is a callable verb if
-you want to drive them individually. `daecore init` is hidden from
-default top-level help because `install` is the normal path, but it
-still works by name:
+you want to drive them individually:
 
 ```bash
-daecore init --auto     # 1. Scaffold daecore.toml + a golden-set seed.
-daecore warm            # 2. Pull embedder + reranker bundles (~150 MB, one-time).
-daecore setup           # 3. Wire .claude/ .codex/ .cursor/ AGENTS.md hosts.
-daecore refresh         # 4. Index your markdown corpus.
-daecore doctor          # 5. Health checks; exits 1 on any [FAIL].
+daecore warm            # 1. Pull embedder + reranker bundles (~150 MB, one-time).
+daecore setup           # 2. Wire .claude/ .codex/ .cursor/ AGENTS.md hosts.
+daecore refresh         # 3. Index your markdown corpus.
+daecore doctor          # 4. Health checks; exits 1 on any [FAIL].
 
 daecore search "how to handle webhook signatures"
 ```
@@ -189,32 +186,16 @@ Env overrides on the launcher side:
 | `DAECORE_SPAWN_TIMEOUT` | `30` | Seconds to wait for spawn before falling back to in-process |
 | `DAECORE_HOME` | `~/.daecore` | Pidfile + spawn-lock directory |
 
-## What `daecore init --auto` actually did
+## What `daecore install` actually does
 
-`daecore install` delegates to the same config generator when
-`daecore.toml` is missing. The generator has two cases:
+`daecore install` writes a `daecore.toml` when none exists, using an
+internal zero-config default that indexes `docs/**/*.md` (plus any
+`*.md` at the repo root). It then wires AI-assistant hosts and indexes
+the corpus. A repo with a `docs/` folder works without any manual
+config.
 
-- **Existing repo with ≥ 5 markdown files** → adopt mode. Picked a
-  template (`default`, `python-package`, `js-monorepo`,
-  `engineering-kb`, `ml-research`, `obsidian-vault`), wrote
-  `daecore.toml` with `parser = "auto"`, wrote
-  `eval/golden_set.example.jsonl`.
-- **Empty / sparse repo (< 5 markdown files)** → scaffold mode.
-  Created starter `docs/lessons.md`, `docs/decisions.md`, `docs/how-to.md`
-  (defaults; user can multi-select more), each with a 2-line header
-  comment and 1-2 placeholder entries to replace.
-  Wrote `daecore.toml` matching the chosen categories.
-
-You can override:
-
-```bash
-daecore init --auto --mode scaffold   # force scaffold mode
-daecore init --auto --mode adopt      # force adopt mode
-daecore init --template python-package --no-prompt   # deterministic, no AI flow
-```
-
-See [`configuring.md`](configuring.md) for every flag and every
-`daecore.toml` field.
+To customise indexing, create or edit `daecore.toml` directly — see
+[`configuring.md`](configuring.md) for every field.
 
 ## What to do next
 
@@ -222,13 +203,8 @@ Pick one based on where you are:
 
 ### "Install succeeded; retrieval looks reasonable."
 
-You're done. Use it for a few weeks. Come back when:
-
-1. You've accumulated ~100+ real chunks AND
-2. You have a GPU AND
-3. You feel that some questions are missing the right doc.
-
-Then read [`fine-tuning-lora.md`](fine-tuning-lora.md).
+You're done. Run `daecore refresh` periodically (or on a cron) to keep the
+index up to date as the corpus grows.
 
 ### "Install succeeded; retrieval misses obvious matches."
 
@@ -248,18 +224,11 @@ Common fixes:
 If those don't help, [`troubleshooting.md`](troubleshooting.md) has
 more.
 
-### "Need a real golden set to evaluate against."
+### "Need to evaluate retrieval quality."
 
-```bash
-daecore bootstrap-golden-set --target 30
-```
-
-Walks you through ~30 H2-anchored chunks from the index, asks
-"what question would surface this?" for each. Auto-classifies the
-question type. Output: `eval/golden_set.jsonl`.
-
-See [`building-a-golden-set.md`](building-a-golden-set.md) for the
-schema, minimum-size argument, and what makes a question useful.
+Use `daecore search` to spot-check recall manually, or author a JSONL
+golden set and run `daecore memory eval` against it. See the
+[`eval/README.md`](../eval/README.md) for the file schema and metrics.
 
 **Recommended agent loop.** Before non-trivial planning, review,
 debugging, or implementation, call `brief` or a targeted

@@ -21,14 +21,12 @@ search box.
 
 > **Validated on a real corpus.** ~8 months of daily use on a
 > software-engineering corpus (~2,500 chunks, 209 authored
-> held-out queries — 179 currently scored after substring resolution;
-> 30 pending golden-set refresh); **recall@10 = 0.95**, 95% bootstrap
-> CI [0.92, 0.97], on the hybrid_rerank evaluation pipeline. Runtime
-> recall defaults to hybrid fusion; cross-encoder rerank is opt-in via
-> `DAECORE_RERANK_MODE` when ranking latency is worth the cost.
-> The `engineering-kb` template that ships with `daecore init` uses
-> similar source-layout patterns. The corpus itself is not distributed;
-> the optional layout guide is open and reproducible — see
+> held-out queries — 179 currently scored after substring resolution);
+> **recall@10 = 0.95**, 95% bootstrap CI [0.92, 0.97], on the
+> hybrid_rerank evaluation pipeline. Runtime recall defaults to hybrid
+> fusion; cross-encoder rerank is opt-in via `DAECORE_RERANK_MODE`
+> when ranking latency is worth the cost. The corpus itself is not
+> distributed; the optional layout guide is open and reproducible — see
 > [`docs/ai-workflow-template.md`](docs/ai-workflow-template.md).
 
 ## What's in the box
@@ -36,9 +34,6 @@ search box.
 - **Hybrid retrieval pipeline** — BM25 (FTS5) + dense (sqlite-vec) + RRF / TM2C2 fusion, with optional cross-encoder rerank via `DAECORE_RERANK_MODE`, all local. SQLite single-file index. Full refreshes reuse unchanged embeddings through a content-hash cache; `daecore refresh --incremental` applies source-file deltas when you want a fast opt-in update. No cloud, no API keys, no recurring cost at query time.
 - **Per-source MCP tools** — `recall_lessons`, `recall_decisions`, `recall_runbooks`, … auto-generated from your `[[sources]]` blocks. The agent calls the tool whose name matches the question's shape, not a generic `search()`. `parser = "auto"` is the normal default, so users do not need to pre-format docs before indexing.
 - **Daecore Console** — localhost FastAPI + React UI. 3D graph visualization of the corpus, recent activations as the agent retrieves, drag-to-pin layout, UMAP-3D embedding-space toggle, and read-only operational stats. Launch with `daecore ui`.
-- **`daecore eval`** — recall@k, MRR, nDCG, hit@k, covers_all@k against a JSONL golden set with 95% bias-corrected accelerated bootstrap CIs. Three pipelines compared (`dense` / `hybrid` / `hybrid_rerank`). `schema_version=1` JSON or markdown report.
-- **LoRA bundle support** — load local embedder or reranker bundles via `DAECORE_LORA_ONNX_DIR` / `DAECORE_LORA_RERANKER_DIR`, and distribute verified bundles with `daecore pull` / `daecore publish`. The trainer itself is not packaged in the current wheel.
-- **`daecore pull` / `daecore publish`** — distribute LoRA bundles via GitHub Releases with SHA256 hash-pinning and a held-out lift gate (`daecore publish` refuses to write the manifest below +3pp recall@10 over the base model). Trust chain: TLS to github.com authenticates the release API response; the fetched manifest's `sha256` entries authenticate every bundle file. Mismatched or partial pulls fail closed into a `.rejected/` sibling for forensics. For strongest provenance, use immutable version tags and verify the recorded corpus / golden-set digests. Pull-source allow-list defaults to `tuan-hg`.
 - **Latency layer** — vocabulary preflight short-circuits short queries with no corpus-term overlap (saves the full ~100-250ms pipeline); reranker early-exit skips the cross-encoder when no candidate has reasonable dense affinity. Both fail open.
 - **Agentic maintenance + evidence** — `daecore maintain` gives MCP-aware agents a report-only memory health check; it is dev-only in default help and `--apply-safe` writes generated artifacts only. `daecore explain` returns retrieval provenance for queries and W3C PROV-style generated-memory provenance for `mem_*` ids, so agents and operators can verify context before relying on it.
 - **Adaptive generated memory** — MCP `remember`, CLI `daecore remember`, `daecore brief`, and `daecore memory ...` add working / short / long memory records under the Daecore home. Legacy plaintext homes use `~/.daecore/memory/`; encrypted homes use per-project SQLCipher `store.enc` files. Memories decay over time, useful recalls reinforce strength and half-life, burst intake enters overload probation, coactivation writes durable graph edges, generated-memory conflicts can emit agent reasoning packets for any MCP-aware agent to resolve, deterministic auto-resolution remains available, and repeated graph clusters can synthesize long-term candidates without mutating canonical source docs.
@@ -67,12 +62,9 @@ Daecore indexes that markdown corpus once, exposes it to your agent through MCP 
 | Per-source MCP tools | no | no | no | no | **yes** |
 | Structure-aware parsers | no | partial | no | no | **yes (4 built-in)** |
 | Localhost observability UI | no | no | opaque indexes | no MCP | **yes (Console)** |
-| Local LoRA bundle support | no | no | no | no | **yes** |
-| Hash-pinned bundle distribution | n/a | n/a | n/a | n/a | **yes (`daecore pull`)** |
-| Held-out eval harness w/ bootstrap CIs | no | partial | no | no | **yes (`daecore eval`)** |
 | Single-user corpus assumption | yes | no | no | yes | **yes (by design)** |
 
-None of those rows alone is novel. The combination — local, structure-aware, per-source-tooled, observable, fine-tuneable — is what Daecore is for. `daecore pull` plumbing is shipped; the first community-curated starter LoRA bundle lands when a suitable public corpus is available.
+None of those rows alone is novel. The combination — local, structure-aware, per-source-tooled, observable — is what Daecore is for.
 
 ## Install
 
@@ -182,12 +174,11 @@ daecore search "how to handle webhook signatures"
 daecore ui                   # open Daecore Console in the browser
 ```
 
-`daecore install` runs the normal bootstrap path. It calls the same
-content-aware config flow that `daecore init --auto` exposes for advanced
-or diagnostic use: empty repos get starter `docs/` files, existing repos
-get detected source layout plus a golden-set seed. For deterministic
-config generation: `daecore init --template engineering-kb` (or any of
-`default`, `js-monorepo`, `ml-research`, `obsidian-vault`, `python-package`).
+`daecore install` runs the normal bootstrap path. It autodetects the
+source layout when `daecore.toml` is missing; repos with a `docs/`
+folder are indexed automatically via the built-in default config.
+A `daecore.toml` can be added at any time to pin sources, parsers, or
+scope; see [`docs/configuring.md`](docs/configuring.md).
 
 See [`docs/quickstart.md`](docs/quickstart.md) for the longer walkthrough and [`docs/ai-workflow-template.md`](docs/ai-workflow-template.md) for optional source-layout patterns that make recall easier to maintain.
 
@@ -205,7 +196,7 @@ Add to your project's `.mcp.json`:
 }
 ```
 
-Restart your MCP host. The MCP tools `recall_<source>` (one per `[[sources]]` block in your `daecore.toml`) plus `recall_memory`, `remember`, `prepare_brief`, `prepare_context`, `prepare_agent_context`, `health`, guarded maintenance tools, and read-only `daecore://...` inventory resources are now available.
+Restart your MCP host. The MCP tools `recall_<source>` (one per `[[sources]]` block in your `daecore.toml`) plus `recall_memory`, `remember`, `brief`, `health`, guarded maintenance tools, and read-only `daecore://...` inventory resources are now available.
 
 The MCP write surface is intentionally narrow. `remember` writes generated memory to the portable user-home store; conflict tools write lifecycle events; `refresh_archive` rebuilds the corpus index and defaults to refusing the call unless `DAECORE_MCP_ALLOW_REFRESH=1` is set in the environment that launches the MCP server. CLI `daecore refresh` is unaffected — that path runs as the user, not the agent.
 
@@ -214,7 +205,6 @@ The MCP write surface is intentionally narrow. `remember` writes generated memor
 | Command | Purpose |
 |---|---|
 | `daecore install [--yes]` | Happy-path bootstrap: config, model warm, host setup, refresh, and doctor |
-| `daecore init [--auto] [--template]` | Advanced/diagnostic config scaffold; hidden from default `--help` but callable by name |
 | `daecore warm` | Warm local cache with embedder + reranker bundles (~150 MB) |
 | `daecore setup` | Wire Daecore into agent hosts (.claude/, .codex/, .cursor/, AGENTS.md) |
 | `daecore refresh [--incremental]` | Re-index source files; default is a full metadata rebuild with content-hash embedding reuse, `--incremental` applies source-file deltas |
@@ -232,10 +222,8 @@ The MCP write surface is intentionally narrow. `remember` writes generated memor
 | `daecore stats` | Index health snapshot |
 | `daecore doctor` | Run health checks, including install/runtime, filesystem, MCP, index, and memory-store state; exits 1 on any FAIL |
 | `daecore ui` | Launch Daecore Console (localhost FastAPI + React UI) |
-| `daecore bootstrap-golden-set` | Advanced eval helper; walk H2 chunks, ask the user for surfacing questions, write `eval/golden_set.jsonl` |
-| `daecore eval --golden FILE` | Score retrieval quality against a golden set with bootstrap CIs |
 | `daecore explain QUERY` | Show retrieval provenance and the evidence contract for each hit |
-| MCP `prepare_agent_context(QUERY)` | Compose canonical corpus hits plus lifecycle-gated generated memory for agents |
+| MCP `brief(QUERY)` | Compose canonical corpus hits plus lifecycle-gated generated memory for agents |
 | `daecore remember TEXT` | Write or reinforce generated working / short / long memory |
 | `daecore brief QUERY` | Build an agent memory brief and reinforce included memories |
 | `daecore memory search QUERY` | Search adaptive generated memory records |
@@ -250,23 +238,20 @@ The MCP write surface is intentionally narrow. `remember` writes generated memor
 | `daecore memory bootstrap-golden [--output FILE]` | Derive a starter memory golden set from current generated-memory records; hidden from default memory help |
 | `daecore memory eval --golden FILE [--min-recall-at-k N] [--max-forbidden-hit-rate N] [--max-stale-hit-rate N]` | Score generated-memory recall, suppression, MRR/NDCG, and lifecycle leakage; hidden from default memory help |
 | `daecore memory baseline --golden FILE [--output FILE]` | Save a pre-training memory baseline with eval gates, store snapshot, and training-readiness counts; hidden from default memory help |
-| `daecore memory capture-context --golden FILE --output FILE` | Capture live `prepare_agent_context`-equivalent JSON bundles; hidden from default memory help |
-| `daecore memory eval-context --golden FILE --bundle FILE` | Score saved `prepare_agent_context(..., format="json")` bundles for canonical-precedence and memory-noise failures; hidden from default memory help |
+| `daecore memory capture-context --golden FILE --output FILE` | Capture live `brief`-equivalent JSON bundles; hidden from default memory help |
+| `daecore memory eval-context --golden FILE --bundle FILE` | Score saved `brief(..., format="json")` bundles for canonical-precedence and memory-noise failures; hidden from default memory help |
 | `daecore memory export-training [--dataset] [--output FILE]` | Export validated memory lifecycle labels, deterministic splits, and an optional manifest for future retriever/reranker tuning; hidden from default memory help |
 | `daecore maintain --json` | Agent-facing memory health report; hidden from default `--help`; `--apply-safe` writes generated artifacts only |
-| `daecore train` | Archived developer entry point; hidden from default `--help`; exits with guidance |
-| `daecore pull NAMESPACE/NAME[@TAG]` | Fetch + verify a LoRA bundle from a GitHub Release |
-| `daecore publish DIR` | Publisher-only; hidden from default `--help`; stamp `manifest.json` after a held-out lift gate |
 
 Set `DAECORE_SHOW_DEV=1` to include hidden developer/diagnostic verbs in
 top-level help and hidden eval/curation verbs in `daecore memory --help`.
 Hidden verbs remain callable by name.
 
-Memory-specific model work should start with `daecore memory bootstrap-golden`, then `daecore memory baseline --golden ... --output eval/memory_baseline.json`, then `daecore memory export-training --dataset`. The eval output includes recall@k, MRR@k, NDCG@k, forbidden/stale/overload/candidate hit rates, per-type breakdowns, and gate pass/fail status. The dataset export is intended for retriever/reranker tuning; it is not the same format as the corpus-level LoRA golden-set pipeline.
+Memory-specific model work should start with `daecore memory bootstrap-golden`, then `daecore memory baseline --golden ... --output eval/memory_baseline.json`, then `daecore memory export-training --dataset`. The eval output includes recall@k, MRR@k, NDCG@k, forbidden/stale/overload/candidate hit rates, per-type breakdowns, and gate pass/fail status. The dataset export is intended for retriever/reranker tuning.
 
-Agents that need both durable corpus evidence and generated memory should prefer MCP `prepare_agent_context`. It keeps canonical corpus and generated memory as separate channels, filters unvalidated overload/candidate memories, and labels generated memory as lower-authority context. Use `prepare_agent_context(..., format="json")` plus `daecore memory eval-context` to measure canonical-precedence and memory-noise cases.
+Agents that need both durable corpus evidence and generated memory should prefer MCP `brief`. It keeps canonical corpus and generated memory as separate channels, filters unvalidated overload/candidate memories, and labels generated memory as lower-authority context. Use `brief(..., format="json")` plus `daecore memory eval-context` to measure canonical-precedence and memory-noise cases.
 
-Recommended agent loop: before non-trivial planning, review, debugging, or implementation, call `prepare_agent_context` or a targeted `recall_<source>` tool. During work, use targeted recalls instead of broad fan-out when the intent is clear. After discovering a durable reusable trap, pattern, decision, constraint, observation, or handoff state, call `remember`; generated memories enter lifecycle gates as lower-trust candidates and either earn recall strength or decay. If generated memory conflicts with canonical corpus evidence, use `flag_conflict` and then `resolve_conflict` after verification.
+Recommended agent loop: before non-trivial planning, review, debugging, or implementation, call `brief` or a targeted `recall_<source>` tool. During work, use targeted recalls instead of broad fan-out when the intent is clear. After discovering a durable reusable trap, pattern, decision, constraint, observation, or handoff state, call `remember`; generated memories enter lifecycle gates as lower-trust candidates and either earn recall strength or decay. If generated memory conflicts with canonical corpus evidence, use `flag_conflict` and then `resolve_conflict` after verification.
 
 The checked-in context-composition baseline lives in `eval/fixtures/memory_context/golden.jsonl`, `eval/fixtures/memory_context/bundles.baseline.json`, and `eval/fixtures/memory_context/baseline.json`. Treat it as a small regression fixture for the composer, not as a broad model-quality benchmark. To get live metrics from the current index/store, run `daecore memory capture-context --golden eval/fixtures/memory_context/golden.jsonl --output eval/memory_context_live.json`, then `daecore memory eval-context --golden eval/fixtures/memory_context/golden.jsonl --bundle eval/memory_context_live.json`.
 
@@ -286,7 +271,7 @@ See [`docs/ai-workflow-template.md`](docs/ai-workflow-template.md) for optional 
 
 ## Architecture (one-paragraph)
 
-Markdown corpus → parser → SQLite + sqlite-vec + FTS5 single file. Query routes through hybrid BM25 + dense fusion (RRF or TM2C2), with optional cross-encoder rerank when `DAECORE_RERANK_MODE` is set, then MCP response. Default index storage path is per-repo at `<repo_root>/.daecore/index.db` (override via `[index].path` or `DAECORE_INDEX`). Generated memory lives under the Daecore home: legacy plaintext homes use `~/.daecore/memory/`, while encrypted homes use per-project `store.enc` databases. Default embedder: `BAAI/bge-base-en-v1.5`. Default reranker: `jinaai/jina-reranker-v1-turbo-en`. Both defaults are English-focused and swappable per config; `daecore/...` model ids route to local LoRA bundles or bundles fetched with `daecore pull`.
+Markdown corpus → parser → SQLite + sqlite-vec + FTS5 single file. Query routes through hybrid BM25 + dense fusion (RRF or TM2C2), with optional cross-encoder rerank when `DAECORE_RERANK_MODE` is set, then MCP response. Default index storage path is per-repo at `<repo_root>/.daecore/index.db` (override via `[index].path` or `DAECORE_INDEX`). Generated memory lives under the Daecore home: legacy plaintext homes use `~/.daecore/memory/`, while encrypted homes use per-project `store.enc` databases. Default embedder: `BAAI/bge-base-en-v1.5`. Default reranker: `jinaai/jina-reranker-v1-turbo-en`. Both defaults are English-focused and swappable per config.
 
 Full details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
@@ -296,11 +281,8 @@ Full details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 |---|---|
 | [`docs/quickstart.md`](docs/quickstart.md) | Fastest path from zero to first useful query |
 | [`docs/why-daecore.md`](docs/why-daecore.md) | What problem this solves, who should care |
-| [`docs/ai-workflow-template.md`](docs/ai-workflow-template.md) | Optional source-layout patterns behind the `engineering-kb` template — four logical shapes, archive-rotation threshold, golden-set bootstrap |
+| [`docs/ai-workflow-template.md`](docs/ai-workflow-template.md) | Optional source-layout patterns — four logical shapes, archive-rotation threshold |
 | [`docs/configuring.md`](docs/configuring.md) | Every `daecore.toml` field, every parser option, every env var |
-| [`docs/lora-bundles.md`](docs/lora-bundles.md) | `daecore pull` / `daecore publish`, manifest schema (`schema_version=1`), trust chain, lift-gate semantics |
-| [`docs/building-a-golden-set.md`](docs/building-a-golden-set.md) | JSONL schema, minimum size, question-type taxonomy |
-| [`docs/fine-tuning-lora.md`](docs/fine-tuning-lora.md) | LoRA training notes and bundle-loading guidance |
 | [`docs/troubleshooting.md`](docs/troubleshooting.md) | Cryptic-error → fix table |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Durable architecture description |
 | [`LIMITATIONS.md`](LIMITATIONS.md) | Explicit non-goals — single-user, English-focused default models, ~50K-100K chunk practical ceiling, markdown only |

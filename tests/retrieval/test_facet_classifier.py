@@ -7,40 +7,6 @@ from daecore.config.schema import OverrideConfig, RootConfig
 from daecore.retrieval import facet_classifier as fc
 
 
-class TestLabelSection:
-    def test_decisions_path(self):
-        assert fc.label_section("docs/decisions/0001-foo.md", "x") == "decision"
-
-    def test_rules_path(self):
-        assert fc.label_section(".agent/rules/code-health.md", "x") == "rule"
-        assert fc.label_section("some/dir/RULES.md", "x") == "rule"
-
-    def test_errors_resolved_is_trap(self):
-        assert fc.label_section("docs/agents/logs/errors-resolved.md", "x") == "trap"
-
-    def test_lessons_prefix_trap_and_pattern_both_return_trap(self):
-        # PATTERN and REVIEW_PATTERN lessons entries route to 'trap' (not 'pattern')
-        # because all learned generalizations share the trap facet.
-        lessons = "docs/agents/logs/lessons.md"
-        assert fc.label_section(lessons, "TRAP (2026-01-01): ...") == "trap"
-        assert fc.label_section(lessons, "PATTERN: reusable ...") == "trap"
-        assert fc.label_section(lessons, "REVIEW_PATTERN: ...") == "trap"
-
-    def test_lessons_archive_path_classifies_by_prefix(self):
-        # label_section must also reach the production archive shape
-        # (logs/archive/lessons-YYYY-MM.md) — all prefixed entries map to 'trap'.
-        archive = "docs/agents/logs/archive/lessons-2026-03.md"
-        assert fc.label_section(archive, "TRAP (2026-03-01): ...") == "trap"
-        assert fc.label_section(archive, "PATTERN: reusable ...") == "trap"
-
-    def test_rfcs_path_returns_design(self):
-        assert fc.label_section("docs/daecore/rfcs/semantic-routing.md", "x") == "design"
-
-    def test_no_signal_returns_none(self):
-        assert fc.label_section("docs/random/notes.md", "anything") is None
-        assert fc.label_section(None, "") is None
-
-
 class TestParseFrontmatter:
     def test_extracts_three_keys_lowercased(self):
         text = "---\ntype: Decision\nstatus: Locked\nauthority: Canonical\n---\n# Body\n"
@@ -77,13 +43,25 @@ class TestDeterministicResolution:
         )
         assert (r.content_type, r.source) == ("rule", "override")
 
-    def test_frontmatter_type_beats_path_signal(self):
+    def test_frontmatter_type_resolves(self):
         r = fc.resolve_deterministic_facets("x/RULES.md", "## H", "b", {"type": "decision"}, [])
         assert (r.content_type, r.source) == ("decision", "frontmatter")
 
-    def test_path_signal_when_no_override_or_frontmatter(self):
-        r = fc.resolve_deterministic_facets("docs/decisions/1.md", "## H", "b", {}, [])
-        assert (r.content_type, r.source) == ("decision", "path")
+    def test_former_path_signals_now_defer_to_classifier(self):
+        # File-path shape is no longer a content_type signal. Every path family
+        # the removed label_section tier used to stamp (decision/design/rule/
+        # trap, including the lessons-prefix content check) now resolves to None
+        # and defers to the classifier — locks the 'no path tier' invariant
+        # against accidental partial re-introduction.
+        for path in (
+            "docs/decisions/1.md",
+            "docs/daecore/rfcs/x.md",
+            ".agent/rules/code-health.md",
+            "docs/agents/logs/errors-resolved.md",
+            "docs/agents/logs/lessons.md",
+        ):
+            r = fc.resolve_deterministic_facets(path, "## H", "TRAP (2026-01-01): x", {}, [])
+            assert (r.content_type, r.source) == (None, None), path
 
     def test_no_signal_defers_to_classifier(self):
         r = fc.resolve_deterministic_facets("notes/random.md", "## Notes", "prose", {}, [])

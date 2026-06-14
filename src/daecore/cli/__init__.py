@@ -17,6 +17,7 @@ except (AttributeError, OSError):
     pass
 
 from daecore.cli import daemon_commands as daemon_commands
+from daecore.cli.absorb_commands import cmd_absorb
 from daecore.cli.align_commands import cmd_hosts
 from daecore.cli.archon_commands import (
     BREACH_ACKNOWLEDGE_SENTENCE,
@@ -46,16 +47,9 @@ from daecore.cli.daemon_commands import (
     cmd_version,
 )
 from daecore.cli.demo_commands import cmd_demo
-from daecore.cli.eval_commands import (
-    _classify_question_type,
-    _matches_substring_for,
-    cmd_bootstrap_golden_set,
-    cmd_evaluate,
-)
 from daecore.cli.event_commands import cmd_verify_events
 from daecore.cli.forget_commands import cmd_forget, cmd_recover
 from daecore.cli.inspect_commands import cmd_inspect
-from daecore.cli.lora_commands import cmd_publish, cmd_pull, cmd_train
 from daecore.cli.memory_commands import (
     _memory_store,
     _record_json,
@@ -100,12 +94,7 @@ from daecore.cli.restart_commands import (
 )
 from daecore.cli.salience_commands import cmd_salience
 from daecore.cli.setup_commands import (
-    _AI_CANDIDATE_DIRS,
-    _AI_CANDIDATE_FILES,
-    _AI_PERSONA_THRESHOLD,
     _MCP_JSON_SNIPPET,
-    _ask_yes_no,
-    _count_markdown_files,
     _delegated_argv,
     _delegated_subcommand_from_argv,
     _run_auto_flow,

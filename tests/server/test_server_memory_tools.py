@@ -175,7 +175,7 @@ class RecallMemoryTests(unittest.TestCase):
         self.assertTrue(body.startswith('ERROR'))
 
 
-class PrepareAgentContextBudgetTests(unittest.TestCase):
+class BriefBudgetTests(unittest.TestCase):
     """Pin the 10+10 budget contract from the 2026-05-08 ADR.
 
     Default budget is 10 corpus + 10 memory = 20 chunks total. Legacy
@@ -248,7 +248,7 @@ class PrepareAgentContextBudgetTests(unittest.TestCase):
             body,
         )
 
-    def test_prepare_agent_context_retrieves_memory_on_repeated_calls(self):
+    def test_brief_retrieves_memory_on_repeated_calls(self):
         from unittest.mock import patch
         server, _ = _load_server_with_config(_BASIC_TOML)
         server._cache_clear()
@@ -264,7 +264,7 @@ class PrepareAgentContextBudgetTests(unittest.TestCase):
 
         self.assertEqual(fake_retrieve.call_count, 2)
 
-    def test_prepare_agent_context_applies_strict_scope_by_default(self):
+    def test_brief_applies_strict_scope_by_default(self):
         from unittest.mock import patch
 
         from daecore.config.schema import ScopeConfig
@@ -288,7 +288,7 @@ class PrepareAgentContextBudgetTests(unittest.TestCase):
 
         self.assertEqual(fake_retrieve.call_args.kwargs['scope'], 'scope-a')
 
-    def test_prepare_agent_context_uses_single_global_corpus_search(self):
+    def test_brief_uses_single_global_corpus_search(self):
         from unittest.mock import patch
         server, _ = _load_server_with_config(_BASIC_TOML)
         server._cache_clear()
@@ -372,7 +372,7 @@ class PrepareAgentContextBudgetTests(unittest.TestCase):
         body = server.brief('q', source_profile='not-a-profile')
         self.assertIn('ERROR: unknown source_profile', body)
 
-    def test_prepare_agent_context_degrades_when_memory_store_is_unavailable(self):
+    def test_brief_degrades_when_memory_store_is_unavailable(self):
         from unittest.mock import patch
         server, _ = _load_server_with_config(_BASIC_TOML)
         server._cache_clear()
@@ -836,7 +836,7 @@ class Phase25RecallActivateWiringTests(unittest.TestCase):
 
     def test_retrieve_memory_context_threads_query_to_activate(self):
         # Direct test of the composer (the chokepoint for both
-        # `recall_memory` MCP tool and `prepare_agent_context`). Two
+        # `recall_memory` MCP tool and `brief`). Two
         # distinct queries surfacing the same record must promote it.
         from daecore.memory import MemoryState, MemoryStore, MemoryTier
         from daecore.retrieval.context_composer import retrieve_memory_context

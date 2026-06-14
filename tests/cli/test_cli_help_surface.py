@@ -44,12 +44,8 @@ def test_default_help_hides_dev_only_commands() -> None:
     commands = _usage_commands(result.stdout)
     assert {'install', 'setup', 'doctor'} <= commands
     for hidden in (
-        'init',
         'serve',
-        'bootstrap-golden-set',
         'maintain',
-        'train',
-        'publish',
     ):
         assert hidden not in commands
         assert f'    {hidden}' not in result.stdout
@@ -61,22 +57,10 @@ def test_show_dev_reveals_dev_only_commands() -> None:
     assert result.returncode == 0
     commands = _usage_commands(result.stdout)
     for visible in (
-        'init',
         'serve',
-        'bootstrap-golden-set',
         'maintain',
-        'train',
-        'publish',
     ):
         assert visible in commands
-
-
-def test_hidden_init_command_still_works_by_name() -> None:
-    result = _run_cli('init', '--help')
-
-    assert result.returncode == 0
-    assert '--auto' in result.stdout
-    assert '--template' in result.stdout
 
 
 def test_default_memory_help_hides_dev_only_subcommands() -> None:
