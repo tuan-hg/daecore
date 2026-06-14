@@ -658,31 +658,43 @@ def _append_audit_log(entry: dict) -> None:
 
 
 def _print_banner(opts: InstallOptions) -> None:
-    print()
-    print('  Daecore install — bootstrap workspace')
-    print(f'  project root: {opts.project_root}')
-    print(f'  steps: {", ".join(s for s in STEP_NAMES if s not in opts.skip)}')
-    print(
-        '  language: English-focused retrieval by default '
-        '(BAAI/bge-base-en-v1.5 + jinaai/jina-reranker-v1-turbo-en). '
-        'Use a multilingual model config before relying on non-English corpora.'
-    )
+    from daecore import term
+
+    term.header('daecore install', 'bootstrap workspace', stream=sys.stdout)
+    rows = [
+        ('project root', str(opts.project_root)),
+        ('steps', ', '.join(s for s in STEP_NAMES if s not in opts.skip)),
+    ]
     if opts.skip:
-        print(f'  skipping: {", ".join(sorted(opts.skip))}')
+        rows.append(('skipping', ', '.join(sorted(opts.skip))))
+    term.panel('context', rows, stream=sys.stdout)
+    # `language:` substring is load-bearing for the default-language disclosure.
+    term.step(
+        'info',
+        'language: English-focused retrieval by default',
+        detail='BAAI/bge-base-en-v1.5 + jina-reranker-v1-turbo-en · '
+               'set a multilingual model config for non-English corpora',
+        stream=sys.stdout,
+    )
     # Layer 4 injection scanner disclosure.
     # Static disclosure (scanner always ships); the flagged-records warning
-    # is suppressed once the workspace has zero flagged records.
-    print()
+    # is elevated to a fail line once the workspace has flagged records.
     flagged = _count_flagged_records()
     if flagged > 0:
-        print(
-            '  NOTE: Layer 4 injection scanner has flagged records in this workspace. '
-            'Review canonical memory paths for injection markers before use. '
-            f'Run `daecore install --check-records` to verify ({flagged} flagged).'
+        term.step(
+            'fail',
+            'Layer 4 injection scanner: flagged records',
+            detail=f'review canonical memory paths · '
+                   f'`daecore install --check-records` ({flagged} flagged)',
+            stream=sys.stdout,
         )
     else:
-        print('  Layer 4 injection scanner active — no flagged records detected.')
-    print()
+        term.step(
+            'ok',
+            'Layer 4 injection scanner active',
+            detail='no flagged records detected',
+            stream=sys.stdout,
+        )
 
 
 def _run_accelerator_preflight(opts: InstallOptions) -> int | None:
@@ -798,29 +810,48 @@ def _rerun_install_after_accelerator_fix(opts: InstallOptions) -> int:
 
 
 def _print_step_header(name: str) -> None:
-    print()
-    print(f'  ── [{name}] ────────────────────────────────────────')
+    from daecore import term
+
+    # A lightweight section marker, not a second banner: the install banner
+    # owns the one `◆` header for the whole command (matching the house
+    # one-header-per-verb style); each step is a `[name]` section line above
+    # its delegated output.
+    term.step('info', f'[{name}]', stream=sys.stdout)
 
 
 def _print_step_skipped(name: str) -> None:
-    print(f'  [{name}] skipped')
+    from daecore import term
+
+    term.step('skip', name, detail='--skip flag', stream=sys.stdout)
 
 
 def _print_summary(results: list[StepResult]) -> None:
-    print()
-    print('  Install summary:')
-    width = max(len(r.name) for r in results)
+    from daecore import term
+
+    # No second `◆` banner — the install banner owns the only header. A light
+    # section marker introduces the consolidated step roll-up; the `✔`/`✗`
+    # summary footer below closes the command.
+    term.step('info', 'install summary', stream=sys.stdout)
+    _status_map = {'ok': 'ok', 'skipped': 'skip', 'failed': 'fail'}
     for r in results:
-        tag = {'ok': 'OK     ', 'skipped': 'SKIPPED', 'failed': 'FAILED '}[r.status]
-        suffix = f'  ({r.note})' if r.note else ''
-        print(f'    [{tag}] {r.name.ljust(width)}{suffix}')
+        term.step(
+            _status_map.get(r.status, 'info'),
+            r.name,
+            detail=(r.note or None),
+            stream=sys.stdout,
+        )
     failed = [r for r in results if r.status == 'failed']
     if failed:
-        print()
-        print(f'  {len(failed)} step(s) failed. Re-run individual verbs to diagnose.')
+        term.summary(
+            f'{len(failed)} step(s) failed — re-run individual verbs to diagnose',
+            ok=False,
+            stream=sys.stdout,
+        )
     else:
-        print()
-        print('  Daecore is wired and ready. Try: daecore search "<question>"')
+        term.summary(
+            'Daecore is wired and ready — try: daecore search "<question>"',
+            stream=sys.stdout,
+        )
 
 
 def _run_fs_virtualization_preflight(opts: InstallOptions) -> int | None:

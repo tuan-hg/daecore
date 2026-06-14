@@ -10,6 +10,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+from daecore import term
+
 _MCP_JSON_SNIPPET = '''\
 {
   "mcpServers": {
@@ -181,6 +183,14 @@ def cmd_install(args):
     return install_main(_delegated_argv('install', args))
 
 
+_UNINSTALL_STATUS = {
+    'removed': 'ok',
+    'noop': 'info',
+    'skip': 'skip',
+    'error': 'fail',
+}
+
+
 def cmd_uninstall(args):
     """Remove Daecore-owned setup artifacts; preserve memory store by default.
 
@@ -225,7 +235,7 @@ def cmd_uninstall(args):
         except EOFError:
             answer = ''
         if answer.strip().lower() not in ('y', 'yes'):
-            print('Aborted.')
+            term.summary('aborted', ok=False, stream=sys.stdout)
             return 1
 
     reports = apply_uninstall(items, dry_run=dry_run)
@@ -243,27 +253,30 @@ def cmd_uninstall(args):
         reports.append(_UR(item=synthetic, status=status, detail=detail))
 
     # Render report.
-    label = 'daecore uninstall (dry-run)' if dry_run else 'daecore uninstall'
-    print(label)
+    subtitle = 'dry-run' if dry_run else None
+    term.header('daecore uninstall', subtitle, stream=sys.stdout)
     counts = {'removed': 0, 'noop': 0, 'skip': 0, 'error': 0}
     for r in reports:
         counts[r.status] = counts.get(r.status, 0) + 1
-        relpath = r.item.target_path
-        print(f'  [{r.status:7s}] {relpath}  — {r.detail or r.item.rationale}')
-    print()
-    summary = (
-        f'summary: removed={counts["removed"]} noop={counts["noop"]} '
+        status = _UNINSTALL_STATUS.get(r.status, 'info')
+        term.step(
+            status, f'{r.status}  {r.item.target_path}',
+            detail=(r.detail or r.item.rationale), stream=sys.stdout,
+        )
+    counts_detail = (
+        f'removed={counts["removed"]} noop={counts["noop"]} '
         f'skip={counts["skip"]} error={counts["error"]}'
     )
-    print(summary)
+    term.summary(counts_detail, ok=(counts['error'] == 0), stream=sys.stdout)
     if not dry_run and counts['error'] == 0:
         if purge_memory:
-            print('Daecore uninstalled. Run `daecore install` to re-bootstrap.')
+            note = 'Daecore uninstalled. Run `daecore install` to re-bootstrap.'
         else:
-            print(
+            note = (
                 'Daecore uninstalled (memory store preserved). '
                 'Run `daecore install` to re-bootstrap with prior memory state.'
             )
+        print(term.style('  ' + note, 'dim', stream=sys.stdout))
     return 1 if counts['error'] else 0
 
 def cmd_init(args):

@@ -39,6 +39,7 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'status': VisibilityClass.OPERATOR,
     'doctor': VisibilityClass.OPERATOR,
     'migrate-to-encrypted': VisibilityClass.OPERATOR,
+    'migrate-schema': VisibilityClass.OPERATOR,
     'verify-events': VisibilityClass.OPERATOR,
     'verify-chain': VisibilityClass.OPERATOR,
     'verify-inclusion': VisibilityClass.OPERATOR,
@@ -478,7 +479,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     update_p.add_argument(
         '--no-refresh', action='store_true', dest='no_refresh',
-        help='Skip the automatic index rebuild on a schema-version change',
+        help='Skip the expensive index rebuild on a schema-version change '
+             '(a cheap in-place schema migration, when one exists, still runs)',
+    )
+    update_p.add_argument(
+        '--full', action='store_true', dest='full',
+        help='Force-reinstall every dependency (the old slow path). The default '
+             'is an incremental install that reinstalls only daecore and lets '
+             'pip/uv skip unchanged dependencies',
     )
     update_p_group = update_p.add_mutually_exclusive_group()
     update_p_group.add_argument(
@@ -495,6 +503,13 @@ def build_parser() -> argparse.ArgumentParser:
         '--project-root',
         help='Project root holding daecore.toml (defaults to CWD; '
              'used by --enable/--disable).',
+    )
+
+    sub.add_parser(
+        'migrate-schema',
+        help='Bring an existing index up to the current corpus schema in place '
+             '(no re-embed) when a minor migration exists; else report that a '
+             'full `daecore refresh` rebuild is required',
     )
 
     sub.add_parser(
@@ -1239,6 +1254,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         cmd_migrate_to_encrypted as _cmd_migrate_to_encrypted,
     )
     from daecore.cli.migration_v2_commands import cmd_migrate as _cmd_migrate
+    from daecore.cli.schema_commands import cmd_migrate_schema as _cmd_migrate_schema
     return {
         'refresh': _cli.cmd_refresh,
         'absorb': _cli.cmd_absorb,
@@ -1285,6 +1301,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'maintain': _cli.cmd_maintain,
         'migrate': _cmd_migrate,
         'migrate-to-encrypted': _cmd_migrate_to_encrypted,
+        'migrate-schema': _cmd_migrate_schema,
     }
 
 

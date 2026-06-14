@@ -47,12 +47,16 @@ def cmd_use(args) -> int:
             )
             for w in sorted(registry.workspaces, key=lambda e: e.display_name.lower())
         ]
-        term.render_panel('registered workspaces (* = active)', rows)
+        term.panel(
+            'registered workspaces (* = active)', rows, stream=sys.stderr,
+        )
         if active is None:
-            print(
-                "No active workspace set — recall spans all workspaces (merged). "
-                "Run `daecore use <id-or-name>` to scope the corpus.",
-                file=sys.stderr,
+            term.step(
+                'info',
+                'no active workspace set',
+                detail='recall spans all workspaces (merged); '
+                       'run `daecore use <id-or-name>` to scope the corpus',
+                stream=sys.stderr,
             )
         return 0
 
@@ -74,10 +78,11 @@ def cmd_use(args) -> int:
         return 1
 
     write_active_workspace(entry.workspace_id)
-    print(
-        f"Active workspace set to {entry.display_name} ({entry.workspace_id}). "
-        "scope='active' recalls now narrow the corpus to this workspace.",
-        file=sys.stderr,
+    term.step(
+        'ok',
+        f"active workspace -> {entry.display_name} ({entry.workspace_id})",
+        detail="scope='active' recalls now narrow the corpus to this workspace",
+        stream=sys.stderr,
     )
     return 0
 

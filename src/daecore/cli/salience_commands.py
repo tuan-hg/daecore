@@ -17,6 +17,7 @@ import os
 import sys
 from pathlib import Path
 
+from daecore import term
 from daecore.cli.common import _load_config
 from daecore.cli.inspect_commands import (
     _load_reconciler_snapshot,
@@ -119,8 +120,14 @@ def seed_salience_rules(store: MemoryStore, domains: dict) -> dict:
 def _cmd_salience_seed(args) -> int:
     store = MemoryStore(_load_config(args))
     result = seed_salience_rules(store, _load_risk_domains(args))
-    print(f"salience seed: created={result['created']} skipped={result['skipped']} "
-          f'(global procedural rules; existing seeds left intact)')
+    term.summary(
+        f"salience seed  created={result['created']} skipped={result['skipped']}",
+        stream=sys.stdout,
+    )
+    print(term.style(
+        "  global procedural rules; existing seeds left intact",
+        'dim', stream=sys.stdout,
+    ))
     return 0
 
 

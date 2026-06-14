@@ -76,11 +76,13 @@ class OrchestratorTests:
         out = capsys.readouterr().out
         assert rc == 0
         assert 'language: English-focused retrieval by default' in out
-        assert '[SKIPPED] init' in out
-        assert '[SKIPPED] warm' in out
-        assert '[OK     ] setup' in out
-        assert '[SKIPPED] refresh' in out
-        assert '[SKIPPED] doctor' in out
+        # _print_summary now emits one term.step line per step (glyph + label).
+        # Assert semantic content, not the glyph tier: skipped steps carry the
+        # `--skip flag` detail; the step that ran (setup) appears without it.
+        import re
+        for step_name in ('init', 'warm', 'refresh', 'doctor'):
+            assert re.search(rf'{step_name}\s+--skip flag', out), step_name
+        assert re.search(r'(^|\n)\s*\S+ setup(\n|$)', out), out
 
     def test_install_confirm_detected_imports_native_codex_memory(
         self, tmp_path, monkeypatch,
@@ -269,8 +271,10 @@ class OrchestratorTests:
         rc2 = install.run_install(opts)
         out2 = capsys.readouterr().out
         assert rc2 == 0
-        # _print_summary always emits [OK     ] for a step that returns 0.
-        assert '[OK     ] setup' in out2
+        # _print_summary emits a term.step line for the step that returned 0;
+        # `setup` is not skipped so it carries no `--skip flag` detail.
+        import re
+        assert re.search(r'(^|\n)\s*\S+ setup(\n|$)', out2), out2
         # setup/cli.py emits this line when it detects no pending writes.
         assert 'nothing to do' in out2
 

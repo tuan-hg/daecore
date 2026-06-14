@@ -50,48 +50,62 @@ def cmd_absorb(args) -> int:
 
     ident = identify_workspace(root)
 
-    toml_path = root / 'daecore.toml'
-    if toml_path.exists():
-        sources_origin = 'toml'
-        from daecore.config import load_config
-        try:
-            cfg = load_config(toml_path, repo_root=root)
-            n_sources = len(cfg.sources)
-        except Exception as e:  # noqa: BLE001
-            print(
-                f"ERROR: {toml_path} is present but invalid: {e}",
-                file=sys.stderr,
-            )
-            return 1
-    else:
-        sources_origin = 'autodetect'
-        from daecore.auto_init import run_auto_init
-        try:
-            result = run_auto_init(root, no_prompt=True)
-            n_sources = len(result.sources)
-        except Exception as e:  # noqa: BLE001
-            print(f"ERROR: autodetect failed for {root}: {e}", file=sys.stderr)
-            return 1
-
     existing = load_registry()
     is_update = bool(existing and existing.get(ident.workspace_id))
     target_index = home() / 'index.db'
+
+    term.header(
+        'daecore absorb', 'update' if is_update else None, stream=sys.stderr,
+    )
+
+    # Resolving sources walks the repo tree (autodetect) or parses+validates the
+    # repo's daecore.toml, and counts its docs — perceptible, captured, blocking
+    # work that emits no output of its own, so it gets a live spinner. The result
+    # line carries the resolved counts the context panel then displays.
+    toml_path = root / 'daecore.toml'
+    with term.task('resolving sources', stream=sys.stderr) as t:
+        if toml_path.exists():
+            sources_origin = 'toml'
+            from daecore.config import load_config
+            try:
+                cfg = load_config(toml_path, repo_root=root)
+                n_sources = len(cfg.sources)
+            except Exception as e:  # noqa: BLE001
+                t.stop('fail', detail=f'{toml_path.name} invalid')
+                print(
+                    f"ERROR: {toml_path} is present but invalid: {e}",
+                    file=sys.stderr,
+                )
+                return 1
+        else:
+            sources_origin = 'autodetect'
+            from daecore.auto_init import run_auto_init
+            try:
+                result = run_auto_init(root, no_prompt=True)
+                n_sources = len(result.sources)
+            except Exception as e:  # noqa: BLE001
+                t.stop('fail', detail='autodetect failed')
+                print(f"ERROR: autodetect failed for {root}: {e}", file=sys.stderr)
+                return 1
+        n_docs = _count_docs(root)
+        t.stop(detail=f'{n_sources} source(s) ({sources_origin}) · {n_docs} docs')
 
     identified_by = ident.derivation
     if ident.git_remote:
         identified_by += f' ({ident.git_remote})'
 
-    term.render_panel(
-        'daecore absorb (update)' if is_update else 'daecore absorb',
+    term.panel(
+        'context',
         [
             ('workspace', ident.display_name),
             ('workspace_id', ident.workspace_id),
             ('root', str(root)),
             ('identified by', identified_by),
             ('sources', f'{n_sources} ({sources_origin})'),
-            ('docs', str(_count_docs(root))),
+            ('docs', str(n_docs)),
             ('target index', str(target_index)),
         ],
+        stream=sys.stderr,
     )
 
     assume_yes = bool(getattr(args, 'yes', False))
@@ -118,9 +132,11 @@ def cmd_absorb(args) -> int:
         added_at=datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
     )
     registry = register_workspace(entry)
-    print(
-        f"  registered {ident.workspace_id} ({ident.display_name})",
-        file=sys.stderr,
+    term.step(
+        'ok',
+        'registered workspace',
+        detail=f'{ident.workspace_id} ({ident.display_name})',
+        stream=sys.stderr,
     )
 
     # Rebuild the shared global index from the now-updated registry. Reloading
@@ -135,15 +151,19 @@ def cmd_absorb(args) -> int:
             file=sys.stderr,
         )
         return 1
-    print(
-        "  rebuilding the global index across all registered workspaces...",
-        file=sys.stderr,
+    term.step(
+        'info',
+        'rebuilding the global index',
+        detail='across all registered workspaces',
+        stream=sys.stderr,
     )
     stats = build_global_index(global_config, registry)
-    print(
-        f"  done: {stats['chunk_count']} chunks across "
-        f"{stats['workspaces']} workspace(s) -> {target_index}",
-        file=sys.stderr,
+    term.step(
+        'ok',
+        'global index rebuilt',
+        detail=f"{stats['chunk_count']} chunks across "
+               f"{stats['workspaces']} workspace(s) -> {target_index}",
+        stream=sys.stderr,
     )
     return 0
 

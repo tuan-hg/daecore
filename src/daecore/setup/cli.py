@@ -39,6 +39,18 @@ ACTION_SYMBOL = {
     MergeAction.ORPHAN_FILE_NO_MARKER: 'ORPHAN',
 }
 
+# term.step status per planned action — a write lands `ok`, a no-op `skip`,
+# a customized/orphan file `info` (needs operator attention, not a write).
+_ACTION_STATUS = {
+    MergeAction.CREATE: 'ok',
+    MergeAction.MERGE_SECTION: 'ok',
+    MergeAction.MERGE_KEYS: 'ok',
+    MergeAction.STALE_UPGRADE: 'ok',
+    MergeAction.CUSTOMIZED: 'info',
+    MergeAction.NOOP: 'skip',
+    MergeAction.ORPHAN_FILE_NO_MARKER: 'info',
+}
+
 
 @dataclass(frozen=True)
 class CliOptions:
@@ -159,8 +171,15 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run(opts: CliOptions) -> int:
+    from daecore import term
+
     setup_config = load_setup_config(opts.config_path)
-    signals = detect_all(opts.project_root)
+    # Host detection walks the project tree (recursive CLAUDE.md DFS) plus
+    # several home-dir probes — perceptible on a large repo, so it gets a
+    # spinner. Captured/prompt-free, so the task region can never block.
+    with term.task('detect agent hosts', stream=sys.stdout) as _t:
+        signals = detect_all(opts.project_root)
+        _t.stop(detail=f'{sum(1 for s in signals.values() if s.detected)} detected')
     config_path = (
         opts.config_path.resolve()
         if opts.config_path is not None
@@ -218,15 +237,21 @@ def _run(opts: CliOptions) -> int:
     elif opts.scope == 'user':
         host_scopes = {h: 'user' for h in ('claude', 'cursor', 'codex')}
 
-    plans = build_plan(
-        signals=signals,
-        enabled_hosts=enabled,
-        setup_config=setup_config,
-        render_params=render_params,
-        project_root=opts.project_root,
-        agents_md_strategy=strategy,
-        host_scopes=host_scopes,
-    )
+    # Template render: per enabled host this renders the asset, normalises +
+    # hashes the content, and diffs it against the on-disk target through the
+    # merge engine. Perceptible across several hosts; pure computation with no
+    # prompt, so the spinner body is hang-safe.
+    with term.task('render host templates', stream=sys.stdout) as _t:
+        plans = build_plan(
+            signals=signals,
+            enabled_hosts=enabled,
+            setup_config=setup_config,
+            render_params=render_params,
+            project_root=opts.project_root,
+            agents_md_strategy=strategy,
+            host_scopes=host_scopes,
+        )
+        _t.stop(detail=f'{sum(1 for p in plans if p.enabled)} host(s) planned')
 
     if opts.check:
         return _do_check(plans, project_root=opts.project_root)
@@ -274,7 +299,7 @@ def _run(opts: CliOptions) -> int:
     _print_plan_summary(plans)
 
     if not _has_writes(plans):
-        print('\nSetup is current — nothing to do.')
+        term.summary('Setup is current — nothing to do.', stream=sys.stdout)
         return 0
 
     # Upgrade prompt fires on any TTY (regardless of --host), because
@@ -310,12 +335,21 @@ def _run(opts: CliOptions) -> int:
     # by hand.  `--force` is the explicit escape hatch that re-enables
     # the overwrite path.
     sidecar_customized = opts.upgrade and not opts.force
-    report = apply_plans(
-        plans,
-        dry_run=opts.dry_run,
-        skip_customized=skip_customized,
-        sidecar_customized=sidecar_customized,
-    )
+    # Disk writes (or dry-run accounting) for every planned host action. The
+    # interactive upgrade/confirm prompts already ran above, so this region is
+    # prompt-free and the spinner is guaranteed to reach .stop().
+    apply_label = 'compute writes (dry-run)' if opts.dry_run else 'apply host configs'
+    with term.task(apply_label, stream=sys.stdout) as _t:
+        report = apply_plans(
+            plans,
+            dry_run=opts.dry_run,
+            skip_customized=skip_customized,
+            sidecar_customized=sidecar_customized,
+        )
+        _t.stop(
+            'fail' if report.failed else 'ok',
+            detail=f'written={report.written} noop={report.noop} failed={report.failed}',
+        )
     _print_apply_report(report, dry_run=opts.dry_run)
     return 0 if report.all_ok else 1
 
@@ -515,30 +549,43 @@ def _signal_summary(sig) -> str:
 
 
 def _print_plan_summary(plans: list[HostPlan]) -> None:
-    print('\nPlan:')
+    from daecore import term
+
+    term.header('daecore setup', 'plan', stream=sys.stdout)
     for host_plan in plans:
         if not host_plan.enabled:
-            print(f'  [skip] {host_plan.host}: {host_plan.skip_reason or "disabled"}')
+            term.step('skip', host_plan.host,
+                      detail=host_plan.skip_reason or 'disabled', stream=sys.stdout)
             continue
         for item in host_plan.items:
             label = ACTION_SYMBOL[item.merge_plan.action]
             path = _shorten_path(item.target_path)
             rationale = item.merge_plan.rationale
-            print(f'  [{label:6}] {path}  — {rationale}')
+            term.step(_ACTION_STATUS.get(item.merge_plan.action, 'info'),
+                      f'[{label:6}] {path}', detail=rationale, stream=sys.stdout)
 
 
 def _print_apply_report(report, *, dry_run: bool) -> None:
+    from daecore import term
+
     label = 'DRY-RUN' if dry_run else 'APPLY'
-    print(f'\n{label} summary: written={report.written} '
-          f'sidecars={report.sidecars} noop={report.noop} failed={report.failed}')
     if report.failed:
-        print('\nFailures:')
         for outcome in report.outcomes:
             if outcome.status == 'failed':
-                print(f'  {_shorten_path(outcome.item.target_path)}: {outcome.error}')
+                term.step('fail', _shorten_path(outcome.item.target_path),
+                          detail=str(outcome.error), stream=sys.stdout)
+    term.summary(
+        f'{label} summary: written={report.written} '
+        f'sidecars={report.sidecars} noop={report.noop} failed={report.failed}',
+        ok=not report.failed,
+        stream=sys.stdout,
+    )
 
 
 def _do_check(plans: list[HostPlan], *, project_root: Path | None = None) -> int:
+    from daecore import term
+
+    term.header('daecore setup', 'check', stream=sys.stdout)
     stale = 0
     for host_plan in plans:
         if not host_plan.enabled:
@@ -549,8 +596,9 @@ def _do_check(plans: list[HostPlan], *, project_root: Path | None = None) -> int
                           MergeAction.MERGE_SECTION, MergeAction.MERGE_KEYS,
                           MergeAction.CUSTOMIZED):
                 stale += 1
-                print(f'  STALE [{ACTION_SYMBOL[action]}] {_shorten_path(item.target_path)}'
-                      f' — {item.merge_plan.rationale}')
+                term.step('info',
+                          f'STALE [{ACTION_SYMBOL[action]}] {_shorten_path(item.target_path)}',
+                          detail=item.merge_plan.rationale, stream=sys.stdout)
     project_artefacts: list = []
     stale_risk_json = False
     if project_root is not None:
@@ -566,7 +614,8 @@ def _do_check(plans: list[HostPlan], *, project_root: Path | None = None) -> int
             if p.resolve() not in planned_project_paths
         ]
         for p in project_artefacts:
-            print(f'  PROJECT-SCOPE [auto-repair]  {p}  — pre-existing project-scope artefact')
+            term.step('info', f'PROJECT-SCOPE [auto-repair]  {p}',
+                      detail='pre-existing project-scope artefact', stream=sys.stdout)
         # Risk-domains JSON drift check: regenerate when daecore.toml is
         # newer than the cached JSON.
         risk_json = project_root / '.claude' / 'hooks' / 'lib' / 'daecore-risk-domains.json'
@@ -574,7 +623,8 @@ def _do_check(plans: list[HostPlan], *, project_root: Path | None = None) -> int
         if risk_json.exists() and config_toml.exists():
             if config_toml.stat().st_mtime > risk_json.stat().st_mtime:
                 stale_risk_json = True
-                print('  STALE [refresh]   daecore-risk-domains.json older than daecore.toml')
+                term.step('info', 'STALE [refresh]   daecore-risk-domains.json',
+                          detail='older than daecore.toml', stream=sys.stdout)
     issues = stale + len(project_artefacts) + (1 if stale_risk_json else 0)
     if issues:
         msg = []
@@ -587,10 +637,9 @@ def _do_check(plans: list[HostPlan], *, project_root: Path | None = None) -> int
             )
         if stale_risk_json:
             msg.append('risk-domains JSON stale (run `daecore setup --refresh-config`)')
-        print()
-        print('  ' + '; '.join(msg) + '.')
+        term.summary('; '.join(msg) + '.', ok=False, stream=sys.stdout)
         return 1
-    print('All Daecore setup artifacts are current.')
+    term.summary('All Daecore setup artifacts are current.', stream=sys.stdout)
     return 0
 
 

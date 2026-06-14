@@ -27,8 +27,11 @@ import json
 import os
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
+
+from daecore import term
 
 # --- terminal presentation ---------------------------------------------------
 # Dependency-free ANSI styling. No cursor repositioning: subprocess output
@@ -75,32 +78,31 @@ def _fmt_secs(seconds: float) -> str:
 
 
 class _Step:
-    """One upgrade stage: a dim start line, then an append-only ✓/✖ result
-    line with elapsed time. Used as a context manager so a raising stage
-    always closes its own line before the error propagates."""
+    """One upgrade stage: a live :mod:`daecore.term` spinner while the (captured,
+    blocking) work runs, then a ``✓/‒/✗ label  elapsed  note`` result line. A
+    context manager so a raising stage renders its own failure line before the
+    error propagates. Only wrap captured work here — the one streamed step (the
+    re-embed rebuild) renders its own line, not a spinner."""
 
     def __init__(self, label: str) -> None:
         self.label = label
-        self._t0 = 0.0
+        self._task: term._Task | None = None
 
     def __enter__(self) -> '_Step':
-        import time
-        self._t0 = time.monotonic()
-        print(_c(_DIM, f'  → {self.label}'), flush=True)
+        self._task = term.task(self.label, stream=sys.stdout)
+        self._task.__enter__()
         return self
 
     def done(self, note: str = '') -> None:
-        import time
-        elapsed = _fmt_secs(time.monotonic() - self._t0)
-        suffix = f' {_c(_DIM, note)}' if note else ''
-        print(f'  {_c(_GREEN, "✓")} {self.label}{suffix} {_c(_DIM, elapsed)}', flush=True)
+        self._task.stop('ok', detail=(note or None))
 
     def skip(self, note: str) -> None:
-        print(f'  {_c(_YELLOW, "‒")} {self.label} {_c(_DIM, note)}', flush=True)
+        self._task.stop('skip', detail=note)
 
     def __exit__(self, exc_type, exc, tb) -> None:
-        if exc_type is not None:
-            print(f'  {_c(_RED, "✖")} {self.label} {_c(_RED, "failed")}', flush=True)
+        # Idempotent: a no-op if done()/skip() already rendered the result.
+        self._task.stop('fail' if exc_type is not None else 'ok',
+                        detail='failed' if exc_type is not None else None)
 
 
 # -----------------------------------------------------------------------------
@@ -150,15 +152,6 @@ class UpdatePlan:
     current_version: str | None
     workspace: Path | None = None          # cwd when it holds a daecore.toml
     stored_schema_version: str | None = None
-
-    def describe(self) -> str:
-        rows = [
-            ('version', self.current_version or 'unknown'),
-            ('source', self.install_spec),
-            ('workspace', str(self.workspace) if self.workspace else 'none (no daecore.toml in cwd)'),
-            ('index schema', self.stored_schema_version or 'no index'),
-        ]
-        return '\n'.join(f'  {_c(_DIM, k.ljust(14))} {v}' for k, v in rows)
 
 
 def build_plan(args) -> UpdatePlan:
@@ -223,27 +216,124 @@ def _stop_daemon() -> bool:
         return False
 
 
-def _run(cmd: list[str], *, check: bool = True) -> int:
-    print(_c(_DIM, f'    $ {" ".join(cmd)}'), flush=True)
-    proc = subprocess.run(cmd)
+def _run(cmd: list[str], *, check: bool = True, quiet: bool = False) -> int:
+    """Run a subprocess as one update step.
+
+    ``quiet=True`` captures output and surfaces it only on failure — keeps the
+    fast install steps to a single clean status line. ``quiet=False`` streams,
+    used for the genuinely long rebuild so the operator sees progress.
+    """
+    if quiet:
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode != 0:
+            tail = (proc.stdout or '') + (proc.stderr or '')
+            if tail.strip():
+                sys.stderr.write(tail if tail.endswith('\n') else tail + '\n')
+                sys.stderr.flush()
+    else:
+        proc = subprocess.run(cmd)
     if check and proc.returncode != 0:
         raise RuntimeError(f'command failed (exit {proc.returncode}): {" ".join(cmd)}')
     return proc.returncode
 
 
-def _new_schema_version(venv_root: Path) -> str | None:
-    """SCHEMA_VERSION of the freshly installed code — read via subprocess
-    because this process's modules are pre-upgrade."""
-    proc = subprocess.run(
-        [
-            str(_exe(venv_root, 'python')), '-c',
-            'from daecore import storage; print(storage.SCHEMA_VERSION)',
-        ],
-        capture_output=True, text=True,
+def _uv_exe() -> str | None:
+    """Path to a `uv` on PATH, or None. uv installs by hardlinking from a shared
+    cache instead of copy+unpack — far less file churn (and far less Defender
+    scanning on Windows) than pip, and it never needs pip inside the venv."""
+    import shutil
+    return shutil.which('uv')
+
+
+def _prebuild_wheel(install_spec: str) -> str:
+    """Build the daecore wheel once so the two incremental passes (code refresh,
+    dep sync) reuse it instead of rebuilding from the source tree each time.
+    Fail-soft: any problem returns the original spec (pip/uv will build it)."""
+    import tempfile
+    if not os.path.isdir(install_spec):
+        return install_spec
+    wheel_dir = tempfile.mkdtemp(prefix='daecore-wheel-')
+    rc = _run(
+        [sys.executable, '-m', 'pip', 'wheel', '--no-deps', '-w', wheel_dir, install_spec],
+        check=False, quiet=True,
     )
-    if proc.returncode != 0:
-        return None
-    return proc.stdout.strip() or None
+    if rc != 0:
+        return install_spec
+    wheels = [n for n in os.listdir(wheel_dir) if n.endswith('.whl')]
+    return os.path.join(wheel_dir, wheels[0]) if wheels else install_spec
+
+
+def _install_steps(
+    *, pipx_exe: str, venv_python: str, install_artifact: str, full: bool,
+) -> list[tuple[str, list[str]]]:
+    """The install commands for the in-process (POSIX) path, as (label, cmd).
+
+    full        -> the old sledgehammer: pipx force-reinstalls every dependency.
+    incremental -> reinstall only daecore's code, then let the resolver skip
+                   every already-satisfied dependency. uv when present (hardlink
+                   install), else pip via `pipx runpip` (a SHARED pip — pip is
+                   never reinstalled into the daecore venv).
+    """
+    if full:
+        return [('reinstall (all deps)', [pipx_exe, 'install', '--force', install_artifact])]
+    uv = _uv_exe()
+    if uv:
+        return [
+            ('reinstall daecore',
+             [uv, 'pip', 'install', '--python', venv_python, '--reinstall', '--no-deps', install_artifact]),
+            ('sync deps (uv)',
+             [uv, 'pip', 'install', '--python', venv_python, install_artifact]),
+        ]
+    return [
+        ('reinstall daecore',
+         [pipx_exe, 'runpip', 'daecore', 'install', '--force-reinstall', '--no-deps', install_artifact]),
+        ('sync deps',
+         [pipx_exe, 'runpip', 'daecore', 'install', install_artifact]),
+    ]
+
+
+def _run_migrate_schema(daecore_exe: str) -> tuple[int, str]:
+    """Run the freshly-installed `daecore migrate-schema` and return (exit, output).
+
+    Factored out so the in-process flow can mock it. Exit-code contract:
+    0 = schema now current (migrated in place or already), 3 = needs a rebuild,
+    other = error (treated as needs-rebuild, the fail-safe direction)."""
+    proc = subprocess.run([daecore_exe, 'migrate-schema'], capture_output=True, text=True)
+    return proc.returncode, (proc.stdout or '') + (proc.stderr or '')
+
+
+def _reconcile_schema(daecore_exe: str, args) -> int:
+    """Migrate the index in place when possible; rebuild only when required.
+
+    Returns 0 when the schema is reconciled — migrated (exit 0), rebuilt, or a
+    needs-rebuild the operator chose to defer with ``--no-refresh``. Returns
+    nonzero when a real migration ERROR is left unresolved (``--no-refresh``
+    deferred the rebuild that would have fixed it), so `cmd_update` can exit
+    nonzero instead of reporting a false success over a broken index."""
+    code, output = _run_migrate_schema(daecore_exe)
+    tail = output.strip().splitlines()[-1] if output.strip() else ''
+    if code == 0:
+        term.step('ok', f'schema {tail or "current"}', stream=sys.stdout)
+        return 0
+    errored = code != 3  # 3 == schema_commands.NEEDS_REBUILD; anything else is an error
+    if errored:
+        # Surface the diagnostic BEFORE the --no-refresh defer — a genuine
+        # migration error must never be masked as a benign "deferred" skip.
+        term.step('fail', 'schema migration failed', detail=(tail or f'exit {code}'),
+                  stream=sys.stdout)
+        if output.strip():
+            sys.stderr.write(output if output.endswith('\n') else output + '\n')
+            sys.stderr.flush()
+    if getattr(args, 'no_refresh', False):
+        term.step('skip', 'rebuild index', detail='deferred (--no-refresh)', stream=sys.stdout)
+        # A deferred rebuild after a real error leaves the index mismatched/unbuilt
+        # — that is an UNRESOLVED failure, not a benign deferral.
+        return 1 if errored else 0
+    t0 = time.monotonic()
+    _run([daecore_exe, 'refresh'])  # streamed: this is the long one (also builds a missing index)
+    term.step('ok', 'index rebuilt', detail='re-embed',
+              elapsed=_fmt_secs(time.monotonic() - t0), stream=sys.stdout)
+    return 0
 
 
 def _needs_detached_handoff() -> bool:
@@ -278,9 +368,10 @@ def _base_python() -> Path | None:
 _HANDOFF_BODY = '''\
 """Detached daecore updater (generated by `daecore update`).
 
-Runs outside the venv being replaced: waits for the parent CLI to exit,
-stops anything still running from the venv, then installs and reconciles
-the workspace with the freshly installed executables.
+Runs outside the venv being replaced: waits for the parent CLI to exit, stops
+anything still running from the venv, then installs (incrementally by default —
+reinstall only daecore's code and let the resolver skip unchanged dependencies)
+and reconciles the workspace with the freshly installed executables.
 """
 import ctypes
 import json
@@ -288,24 +379,85 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 CFG = json.loads(r\'\'\'
 __CFG_JSON__
 \'\'\')
 
+ESC = chr(27)
+
+
+def _c(code, text):
+    return (ESC + '[' + code + 'm' + text + ESC + '[0m') if CFG.get('color') else text
+
+
+def _secs(dt):
+    if dt >= 60:
+        return '%dm%02ds' % (int(dt) // 60, int(dt) % 60)
+    return '%.1fs' % dt
+
+
+_SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
+
+
+def _spinner(label, t0, stop):
+    """Animate '⠋ label  3.2s' in place until stop is set (color terminals)."""
+    i = 0
+    while not stop.is_set():
+        frame = _SPIN[i % len(_SPIN)]
+        sys.stdout.write('\\r  ' + _c('36', frame) + ' ' + label + '  '
+                         + _c('2', _secs(time.monotonic() - t0)) + '\\x1b[K')
+        sys.stdout.flush()
+        i += 1
+        stop.wait(0.1)
+
+
+def step(label, cmd, cwd=None, stream=False):
+    """One update step. stream=True lets the child write through (the long
+    rebuild). Otherwise output is captured and the step shows a live spinner
+    while it runs (so a slow pip install never looks like a hang), then a single
+    ✓/✗ result line."""
+    t0 = time.monotonic()
+    if stream:
+        rc = subprocess.run(cmd, cwd=cwd).returncode
+        out = ''
+    else:
+        stop = threading.Event()
+        spin = None
+        if CFG.get('color'):
+            spin = threading.Thread(target=_spinner, args=(label, t0, stop), daemon=True)
+            spin.start()
+        else:
+            print('  ' + label + ' ...', flush=True)  # ASCII: this branch is the non-color/legacy-codepage case
+        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+        rc = proc.returncode
+        out = (proc.stdout or '') + (proc.stderr or '')
+        stop.set()
+        if spin is not None:
+            spin.join()
+            sys.stdout.write('\\r\\x1b[K')  # clear the spinner line in place
+            sys.stdout.flush()
+    dt = _secs(time.monotonic() - t0)
+    if rc == 0:
+        print('  ' + _c('32', '✓') + ' ' + label + '  ' + _c('2', dt), flush=True)
+    else:
+        print('  ' + _c('31', '✗') + ' ' + label + '  ' + _c('31', '(exit %d)' % rc), flush=True)
+        if out.strip():
+            sys.stdout.write(out if out.endswith(chr(10)) else out + chr(10))
+            sys.stdout.flush()
+    return rc
+
 
 def wait_for_parent_exit(pid, timeout_s=60):
     SYNCHRONIZE = 0x00100000
-    WAIT_TIMEOUT = 0x00000102
     kernel32 = ctypes.windll.kernel32
     handle = kernel32.OpenProcess(SYNCHRONIZE, False, int(pid))
     if not handle:
         return
-    rc = kernel32.WaitForSingleObject(handle, int(timeout_s * 1000))
+    kernel32.WaitForSingleObject(handle, int(timeout_s * 1000))
     kernel32.CloseHandle(handle)
-    if rc == WAIT_TIMEOUT:
-        print('  -- parent still running after %ds; proceeding (it is stopped '
-              'with the other venv processes)' % timeout_s, flush=True)
 
 
 def stop_venv_processes(venv_root):
@@ -320,25 +472,15 @@ def stop_venv_processes(venv_root):
         "[System.StringComparison]::OrdinalIgnoreCase) } | "
         "ForEach-Object { Stop-Process -Id $_.ProcessId -Force "
         "-ErrorAction SilentlyContinue }",
-    ])
-
-
-def run(cmd, cwd=None, check=True):
-    print('  -> ' + ' '.join(cmd), flush=True)
-    rc = subprocess.run(cmd, cwd=cwd).returncode
-    if check and rc != 0:
-        raise SystemExit('update failed (exit %d): %s' % (rc, ' '.join(cmd)))
-    return rc
+    ], capture_output=True)
 
 
 def accelerated_gpu_package(python_exe):
-    """The accelerated ONNX Runtime flavor serving this venv, if any.
-
-    `pipx install --force` passes --force-reinstall to pip, which cascades
-    to DEPENDENCIES — a transitive plain `onnxruntime` reinstall silently
-    clobbers a DirectML/CUDA wheel sharing the same import namespace.
-    Captured before the install and re-applied after.
-    """
+    """The accelerated ONNX Runtime flavor serving this venv, if any. A full
+    reinstall's --force-reinstall cascades to a transitive plain `onnxruntime`
+    that clobbers a DirectML/CUDA wheel in the same namespace; captured before
+    and re-applied after. The incremental path leaves deps untouched, so this is
+    a no-op there."""
     probe = subprocess.run(
         [python_exe, '-c',
          "import onnxruntime; print(';'.join(onnxruntime.get_available_providers()))"],
@@ -355,68 +497,111 @@ def accelerated_gpu_package(python_exe):
 
 
 def build_wheel_first(install_spec):
-    """Pre-build the wheel once so pipx's two install passes (temp-venv
-    metadata probe, then the real install) reuse it instead of building
-    from a large source tree twice. Fail-soft: any problem falls back to
-    the original spec."""
+    """Pre-build the wheel once so both install passes reuse it instead of
+    rebuilding from a large source tree. Fail-soft: returns the original spec."""
     if not os.path.isdir(install_spec):
         return install_spec
     wheel_dir = tempfile.mkdtemp(prefix='daecore-wheel-')
-    rc = run(
-        [sys.executable, '-m', 'pip', 'wheel', '--no-deps',
-         '-w', wheel_dir, install_spec],
-        check=False,
-    )
+    rc = step('build wheel',
+              [sys.executable, '-m', 'pip', 'wheel', '--no-deps', '-w', wheel_dir, install_spec])
     if rc != 0:
         return install_spec
     wheels = [name for name in os.listdir(wheel_dir) if name.endswith('.whl')]
     return os.path.join(wheel_dir, wheels[0]) if wheels else install_spec
 
 
+def install(spec):
+    """Reinstall daecore. --full force-reinstalls every dependency (the slow
+    path). The default reinstalls only daecore's code, then a second pass lets
+    the resolver install just the changed/missing deps and skip the rest. uv
+    when present (hardlink install); else pip via the SHARED `pipx runpip`, so
+    pip is never reinstalled into the daecore venv."""
+    if CFG.get('full'):
+        return step('reinstall (all deps)', [CFG['pipx'], 'install', '--force', spec])
+    uv = CFG.get('uv')
+    if uv:
+        rc = step('reinstall daecore',
+                  [uv, 'pip', 'install', '--python', CFG['python'], '--reinstall', '--no-deps', spec])
+        if rc == 0:
+            rc = step('sync deps (uv)', [uv, 'pip', 'install', '--python', CFG['python'], spec])
+        return rc
+    rc = step('reinstall daecore',
+              [CFG['pipx'], 'runpip', 'daecore', 'install', '--force-reinstall', '--no-deps', spec])
+    if rc == 0:
+        rc = step('sync deps', [CFG['pipx'], 'runpip', 'daecore', 'install', spec])
+    return rc
+
+
+def reconcile_schema(workspace):
+    """Migrate the index in place when a path exists (no re-embed); rebuild only
+    when required. --no-refresh defers the expensive rebuild, never the cheap
+    migration. migrate-schema exit: 0 current/migrated, 3 needs rebuild."""
+    proc = subprocess.run([CFG['daecore'], 'migrate-schema'], cwd=workspace,
+                          capture_output=True, text=True)
+    out = (proc.stdout or '') + (proc.stderr or '')
+    code = proc.returncode
+    if code == 0:
+        last = out.strip().splitlines()[-1] if out.strip() else 'schema current'
+        print('  ' + _c('32', '✓') + ' ' + last, flush=True)
+        return 0
+    errored = code != 3
+    if errored:
+        # Surface the diagnostic BEFORE the --no-refresh defer — a genuine
+        # migration error must never be masked as a benign "deferred" skip.
+        print('  ' + _c('31', '✗') + ' schema migration failed (exit %d)' % code, flush=True)
+        if out.strip():
+            sys.stdout.write(out if out.endswith(chr(10)) else out + chr(10))
+            sys.stdout.flush()
+    if CFG.get('no_refresh'):
+        print('  ' + _c('33', '‒') + ' index rebuild deferred (--no-refresh)', flush=True)
+        # Deferred rebuild after a real error = unresolved failure.
+        return 1 if errored else 0
+    step('rebuild index (re-embed)', [CFG['daecore'], 'refresh'], cwd=workspace, stream=True)
+    return 0
+
+
 def main():
-    print('daecore update: continuing outside the replaced environment', flush=True)
-    # The update lock pauses host relay spawns for the whole window —
-    # observed live: a host reconnecting mid-update respawns relays within
-    # seconds of the sweep, re-locking the executables pipx must replace.
+    try:
+        sys.stdout.reconfigure(encoding='utf-8')
+    except Exception:
+        pass
+    # The update lock pauses host relay spawns for the whole window — a host
+    # reconnecting mid-update respawns relays that re-lock the executables.
     with open(CFG['update_lock'], 'w', encoding='utf-8') as handle:
         json.dump({'pid': os.getpid()}, handle)
+    reconcile_rc = 0
     try:
         wait_for_parent_exit(CFG['parent_pid'])
+        mode = 'full reinstall' if CFG.get('full') else ('incremental, uv' if CFG.get('uv') else 'incremental')
+        print(_c('1;36', 'daecore update') + _c('2', '  ' + mode), flush=True)
         gpu_package = accelerated_gpu_package(CFG['python'])
-        install_spec = build_wheel_first(CFG['install_spec'])
-        # Sweep AFTER the slow wheel build so the lock-free window between
-        # sweep and install is milliseconds, not minutes.
+        spec = build_wheel_first(CFG['install_spec'])
+        # Sweep AFTER the slow wheel build so the lock-free window is ms, not min.
         stop_venv_processes(CFG['venv_root'])
-        run([CFG['pipx'], 'install', '--force', install_spec])
+        if install(spec) != 0:
+            raise SystemExit('install failed')
         if gpu_package and accelerated_gpu_package(CFG['python']) is None:
-            print('  -- restoring %s (clobbered by the dependency reinstall)'
-                  % gpu_package, flush=True)
-            run([CFG['python'], '-m', 'pip', 'install', '--force-reinstall',
-                 '--no-deps', gpu_package], check=False)
+            step('restore ' + gpu_package,
+                 [CFG['python'], '-m', 'pip', 'install', '--force-reinstall', '--no-deps', gpu_package])
         workspace = CFG.get('workspace')
         if workspace:
-            run([CFG['daecore'], 'install'], cwd=workspace, check=False)
-            if CFG.get('no_refresh'):
-                print('  -- index rebuild deferred (--no-refresh)', flush=True)
-            else:
-                probe = subprocess.run(
-                    [CFG['python'], '-c',
-                     'from daecore import storage; print(storage.SCHEMA_VERSION)'],
-                    capture_output=True, text=True, cwd=workspace,
-                )
-                new_schema = probe.stdout.strip() if probe.returncode == 0 else ''
-                if new_schema and new_schema != (CFG.get('stored_schema_version') or ''):
-                    run([CFG['daecore'], 'refresh'], cwd=workspace)
-                else:
-                    print('  -- index schema unchanged (%s)'
-                          % (new_schema or 'unknown'), flush=True)
-        print('update complete - restart your MCP host (or reconnect the daecore '
-              'server) to pick up the new code.', flush=True)
+            step('host templates', [CFG['daecore'], 'install'], cwd=workspace)
+            reconcile_rc = reconcile_schema(workspace)
+        if reconcile_rc == 0:
+            print(_c('32;1', '✔ update complete')
+                  + _c('2', ' — reconnect the daecore MCP server to load the new code'),
+                  flush=True)
+        else:
+            print(_c('31;1', '✖ update finished with an unresolved schema error')
+                  + _c('2', ' — run `daecore refresh` to rebuild the index'),
+                  flush=True)
     finally:
         try:
             os.remove(CFG['update_lock'])
         except OSError:
             pass
+    if reconcile_rc != 0:
+        raise SystemExit(reconcile_rc)
 
 
 if __name__ == '__main__':
@@ -485,6 +670,9 @@ def _handoff_install(plan: UpdatePlan, args) -> int:
         'workspace': str(plan.workspace) if plan.workspace else None,
         'stored_schema_version': plan.stored_schema_version,
         'no_refresh': bool(getattr(args, 'no_refresh', False)),
+        'full': bool(getattr(args, 'full', False)),
+        'uv': _uv_exe(),
+        'color': _color_enabled(),
         'update_lock': str(_update_lock_path()),
     }
     with _Step('hand off to detached updater') as step:
@@ -506,6 +694,14 @@ def cmd_update(args) -> int:
     Two modes on one verb: `--enable`/`--disable` configure the daemon's
     background auto-update policy and exit; a bare invocation RUNS an update
     now (install, templates, schema-aware reindex).
+
+    Exit code: the in-process (POSIX) path returns the schema-reconcile status,
+    so a `--no-refresh`-deferred schema error exits nonzero. On Windows the
+    install runs in a detached updater (the parent must exit to release executable
+    locks), so this returns 0 once that updater is SPAWNED — the updater's own
+    outcome, including a deferred schema error, surfaces in its console output
+    (a red "✖ update finished …" summary), not in this exit code. Scripts that
+    need the Windows reconcile result should re-check `daecore status`/recall.
     """
     if getattr(args, 'enable', False) or getattr(args, 'disable', False):
         from daecore.daemon.update_config import set_auto_update
@@ -533,13 +729,20 @@ def cmd_update(args) -> int:
         )
         return 2
 
-    print()
-    print(f'{_c(_CYAN + _BOLD, "◆ daecore update")}')
-    print(plan.describe())
-    print()
+    mode = (
+        'full reinstall' if getattr(args, 'full', False)
+        else ('incremental · uv' if _uv_exe() else 'incremental')
+    )
+    term.header('daecore update', mode, stream=sys.stdout)
+    term.panel('context', [
+        ('version', plan.current_version or 'unknown'),
+        ('source', plan.install_spec),
+        ('workspace', str(plan.workspace) if plan.workspace else 'none (no daecore.toml in cwd)'),
+        ('index', f'schema v{plan.stored_schema_version}' if plan.stored_schema_version else 'no index'),
+    ], stream=sys.stdout)
 
     if getattr(args, 'check', False):
-        print(_c(_DIM, '  check mode: no changes made.'))
+        term.step('info', 'check mode', detail='no changes made', stream=sys.stdout)
         return 0
 
     t_start = time.monotonic()
@@ -562,60 +765,62 @@ def cmd_update(args) -> int:
     try:
         gpu_package = _accelerated_gpu_package(venv_python)
 
-        # `pipx install --force` reinstalls INSIDE the existing venv, but its
-        # --force-reinstall cascades to dependencies — see the GPU restore
-        # below; `pipx reinstall` would be worse (venv recreated, injected
-        # packages dropped).
-        with _Step(f'install {plan.install_spec}') as step:
-            _run([pipx_exe, 'install', '--force', plan.install_spec])
-            step.done()
+        # Incremental by default: reinstall only daecore's code, then let the
+        # resolver skip every already-satisfied dependency. `--full` restores the
+        # old force-reinstall-everything path. Reuses the venv (pipx install
+        # --force / runpip install both reinstall in place — `pipx reinstall`
+        # would drop injected packages).
+        full = bool(getattr(args, 'full', False))
+        install_artifact = plan.install_spec
+        if not full and os.path.isdir(plan.install_spec):
+            with _Step('build wheel') as step:
+                install_artifact = _prebuild_wheel(plan.install_spec)
+                step.done()
+        for label, cmd in _install_steps(
+            pipx_exe=pipx_exe, venv_python=venv_python,
+            install_artifact=install_artifact, full=full,
+        ):
+            with _Step(label) as step:
+                _run(cmd, quiet=True)
+                step.done()
 
+        # The incremental --no-deps pass never reinstalls onnxruntime, so this
+        # restore is a no-op there; it guards `--full` (and any dependency bump
+        # that pulls a plain onnxruntime over the GPU wheel).
         if gpu_package and _accelerated_gpu_package(venv_python) is None:
             with _Step(f'restore {gpu_package}') as step:
                 _run([venv_python, '-m', 'pip', 'install', '--force-reinstall',
-                      '--no-deps', gpu_package], check=False)
+                      '--no-deps', gpu_package], check=False, quiet=True)
                 step.done()
 
         daecore_exe = str(_exe(plan.venv_root, 'daecore'))
 
         # Workspace reconciliation runs through the NEW executable only.
+        reconcile_rc = 0
         if plan.workspace is not None:
-            with _Step('re-render host templates') as step:
-                _run([daecore_exe, 'install'], check=False)
+            with _Step('host templates') as step:
+                _run([daecore_exe, 'install'], check=False, quiet=True)
                 step.done()
-
-            new_schema = _new_schema_version(plan.venv_root)
-            if (
-                not getattr(args, 'no_refresh', False)
-                and new_schema is not None
-                and plan.stored_schema_version != new_schema
-            ):
-                label = (
-                    f'rebuild index (schema '
-                    f'{plan.stored_schema_version or "none"} → {new_schema})'
-                )
-                with _Step(label) as step:
-                    _run([daecore_exe, 'refresh'])
-                    step.done()
-            elif getattr(args, 'no_refresh', False):
-                _Step('rebuild index').skip('deferred (--no-refresh)')
-            else:
-                _Step('rebuild index').skip(f'schema unchanged ({new_schema})')
+            reconcile_rc = _reconcile_schema(daecore_exe, args)
     finally:
         try:
             update_lock.unlink()
         except OSError:
             pass
 
-    print()
     total = _fmt_secs(time.monotonic() - t_start)
-    print(f'{_c(_GREEN + _BOLD, "✔ update complete")} {_c(_DIM, f"in {total}")}')
-    print(_c(
-        _DIM,
-        '  restart your MCP host (or reconnect the daecore server) to pick up '
-        'the new tool surface',
-    ))
-    return 0
+    if reconcile_rc == 0:
+        term.summary('update complete', elapsed=total, stream=sys.stdout)
+        print(term.style('  reconnect the daecore MCP server to load the new code',
+                         'dim', stream=sys.stdout))
+    else:
+        # Don't report success over an unresolved schema error — exit nonzero so
+        # CI/scripts see the failure (the diagnostic was printed above).
+        term.summary('update finished with an unresolved schema error', elapsed=total,
+                     ok=False, stream=sys.stdout)
+        print(term.style('  run `daecore refresh` to rebuild the index',
+                         'dim', stream=sys.stdout))
+    return reconcile_rc
 
 
 __all__ = [

@@ -6,20 +6,38 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from daecore import envconf
+from daecore import envconf, term
 from daecore.cli.common import _load_config
 from daecore.daemon.identity import runtime_fingerprint
 
 
+_LIFECYCLE_STATUS = {
+    'created': 'ok',
+    'removed': 'ok',
+    'noop': 'skip',
+    'dry-run-create': 'info',
+    'dry-run-remove': 'info',
+    'error': 'fail',
+}
+
+
 def _render_lifecycle_results(label: str, results) -> int:
-    """Pretty-print SentinelResult rows; return exit code."""
+    """Render SentinelResult rows as term steps; return exit code."""
+    term.header(label, stream=sys.stdout)
     if not results:
-        print(f'{label}: no scope applied (project scope skipped because no project root was supplied)')
+        term.step(
+            'skip', 'no scope applied',
+            detail='project scope skipped (no project root supplied)',
+            stream=sys.stdout,
+        )
         return 0
-    print(label)
     errors = 0
     for r in results:
-        print(f'  [{r.status:18s}] {r.scope:8s} {r.target_path}  — {r.detail}')
+        status = _LIFECYCLE_STATUS.get(r.status, 'info')
+        term.step(
+            status, f'{r.scope}  {r.status}',
+            detail=f'{r.target_path}  {r.detail}', stream=sys.stdout,
+        )
         if r.status == 'error':
             errors += 1
     return 1 if errors else 0
@@ -79,17 +97,23 @@ def cmd_version(args):
     """
     from daecore.daemon.auto_update import read_upgrade_history
 
-    print(f'daecore {_daecore_version()}')
+    version = _daecore_version()
+    term.header('daecore version', stream=sys.stdout)
+    # The version string stays bare in `detail` so a human (or a scrape that
+    # reads this surface) gets `daecore X.Y.Z` without ANSI in the way.
+    term.step('info', 'installed', detail=f'daecore {version}', stream=sys.stdout)
     limit = int(getattr(args, 'limit', 5) or 5)
     history = read_upgrade_history(limit=limit)
     if not history:
-        print('  no auto-update events recorded')
+        term.step('skip', 'upgrade history', detail='no auto-update events recorded',
+                  stream=sys.stdout)
         return 0
-    print('  recent upgrades (newest first):')
+    arrow = term.arrow(sys.stdout)
+    term.step('info', 'recent upgrades', detail='newest first', stream=sys.stdout)
     for record in history:
         ts = record.get('timestamp', '?')
         ver = record.get('target_version', '?')
-        print(f'    {ts}  →  {ver}')
+        term.step('ok', f'{ts}  {arrow}  {ver}', stream=sys.stdout)
     return 0
 
 
@@ -131,16 +155,24 @@ def cmd_status(args):
         print(_json.dumps(payload, indent=2))
         return 0
 
-    print('daecore status')
-    print(f'  daecore_home:           {report.daecore_home}')
-    print(f'  memory_store_present: {report.memory_store_present}')
-    user_label = 'DISABLED' if report.user_disabled else 'enabled'
-    print(f'  user scope:           {user_label}  ({report.user_sentinel})')
+    term.header('daecore status', stream=sys.stdout)
+    term.panel('environment', [
+        ('home', str(report.daecore_home)),
+        ('memory store', 'present' if report.memory_store_present else 'absent'),
+    ], stream=sys.stdout)
+
+    # A deliberately disabled scope is an operator choice, not a failure:
+    # `skip` (yellow ‒) per the house vocabulary, never `fail` (red ✗).
+    user_state = 'disabled' if report.user_disabled else 'enabled'
+    term.step('skip' if report.user_disabled else 'ok', f'user scope  {user_state}',
+              detail=str(report.user_sentinel), stream=sys.stdout)
     if report.project_sentinel is not None:
-        project_label = 'DISABLED' if report.project_disabled else 'enabled'
-        print(f'  project scope:        {project_label}  ({report.project_sentinel})')
+        project_state = 'disabled' if report.project_disabled else 'enabled'
+        term.step('skip' if report.project_disabled else 'ok', f'project scope  {project_state}',
+                  detail=str(report.project_sentinel), stream=sys.stdout)
+
     for note in report.notes:
-        print(f'  note: {note}')
+        term.step('info', note, stream=sys.stdout)
     return 0
 
 def _resolve_idle_timeout(argparse_default: int) -> int:
@@ -1182,12 +1214,25 @@ def cmd_doctor(args):
                 'memory': None,
             }, indent=2))
             return 1
-        print(f"FAIL config: {e}")
-        print("\nCould not load daecore.toml. Fix the config error before re-running.")
+        term.header("daecore doctor", stream=sys.stdout)
+        term.step('fail', 'config', detail=str(e), stream=sys.stdout)
+        term.summary(
+            'could not load daecore.toml — fix the config error before re-running',
+            ok=False,
+            stream=sys.stdout,
+        )
         return 1
 
     project_root = Path(getattr(args, 'project_root', None) or Path.cwd()).resolve()
-    checks, memory_stats = run_all_checks(config, project_root)
+    # Live spinners while the slow probes (daemon socket/HTTP, codex
+    # subprocess, encrypted-store integrity) run — but only on the human
+    # paths. --json keeps stdout a clean machine payload, so it runs the
+    # batch silently. term auto-degrades on captured/non-TTY streams, so a
+    # piped human run still emits bounded, escape-free progress lines.
+    emit_progress = not bool(getattr(args, 'json', False))
+    checks, memory_stats = run_all_checks(
+        config, project_root, progress=emit_progress,
+    )
 
     summary = status_summary(checks)
     fails = summary['fail']
@@ -1252,17 +1297,29 @@ def cmd_doctor(args):
             return 1
         return 0
 
-    print("daecore doctor")
+    # WARN has no dedicated term status (ok|fail|skip|info); 'info' keeps it
+    # visually distinct from SKIP while staying non-alarming for a non-blocking
+    # finding. OK collapses to 'ok', FAIL to 'fail', SKIP to 'skip'.
+    _step_status = {'OK': 'ok', 'FAIL': 'fail', 'SKIP': 'skip', 'WARN': 'info'}
+    term.header("daecore doctor", stream=sys.stdout)
     for finding in checks:
-        print(f"  [{finding.status:4s}] {finding.name:14s} {finding.message}")
-    print()
+        term.step(
+            _step_status.get(finding.status, 'info'),
+            finding.name,
+            detail=finding.message or None,
+            stream=sys.stdout,
+        )
     if fails:
-        print(f"summary: {fails} FAIL, {warns} WARN — fix FAIL items before continuing")
+        term.summary(
+            f'{fails} FAIL, {warns} WARN — fix FAIL items before continuing',
+            ok=False,
+            stream=sys.stdout,
+        )
         return 1
     if warns:
-        print(f"summary: {warns} WARN — non-blocking; address as needed")
+        term.summary(f'{warns} WARN — non-blocking; address as needed', stream=sys.stdout)
     else:
-        print("summary: all checks passed")
+        term.summary('all checks passed', stream=sys.stdout)
     return 0
 
 

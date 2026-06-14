@@ -39,6 +39,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from daecore import term
 from daecore.paths import home as daecore_home
 from daecore.setup.fs_probe import detect_virtualized_path
 
@@ -405,26 +406,56 @@ def cmd_relocate_home(args) -> int:
     source = Path(args.from_path).expanduser() if args.from_path else daecore_home()
     target = Path(args.to).expanduser()
     update_profile = bool(getattr(args, "update_profile", False))
-    result = relocate_home(
-        source,
-        target,
-        dry_run=args.dry_run,
-        update_profile=update_profile,
-    )
-    payload = result.to_dict()
-    if getattr(args, "format", "text") == "json":
-        print(json.dumps(payload, indent=2, sort_keys=True))
+    dry_run = bool(args.dry_run)
+    as_json = getattr(args, "format", "text") == "json"
+
+    def _do_move():
+        return relocate_home(
+            source,
+            target,
+            dry_run=dry_run,
+            update_profile=update_profile,
+        )
+
+    if as_json:
+        # Machine-readable surface — no spinner, leave the JSON document untouched.
+        result = _do_move()
+        print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
+        return 0 if result.moved or result.dry_run else 1
+
+    # Header before the work so the operator sees the target before the
+    # (potentially long) daemon-stop + full-tree copy + move + restart begins.
+    subtitle = "dry-run" if dry_run else None
+    term.header("daecore relocate-home", subtitle, stream=sys.stdout)
+
+    # A live move stops the daemon, copies the whole DAECORE_HOME to a backup,
+    # moves it, and restarts the daemon — indeterminate blocking work, so it
+    # spins. dry-run is plan-only (instant): render it as a plain step, no
+    # spinner that would only flash.
+    if dry_run:
+        result = _do_move()
     else:
-        print(payload["detail"])
-        print(f"DAECORE_HOME={result.target}")
-        if result.marker:
-            print(f"marker: {result.marker}")
-        if not update_profile and result.moved:
-            print(
-                "Profile not modified (use --update-profile to write "
-                "DAECORE_HOME into ~/.bashrc, ~/.zshrc, or Windows user env)."
-            )
-    return 0 if result.moved or result.dry_run else 1
+        with term.task("moving DAECORE_HOME", stream=sys.stdout) as t:
+            result = _do_move()
+            t.stop("ok" if result.moved else "fail",
+                   detail=str(target) if result.moved else result.detail)
+
+    payload = result.to_dict()
+    succeeded = bool(result.moved or result.dry_run)
+    term.step(
+        "ok" if succeeded else "fail", "relocate",
+        detail=payload["detail"], stream=sys.stdout,
+    )
+    term.step("info", "DAECORE_HOME", detail=str(result.target), stream=sys.stdout)
+    if result.marker:
+        term.step("info", "marker", detail=str(result.marker), stream=sys.stdout)
+    if not update_profile and result.moved:
+        _profile_note = (
+            "  Profile not modified (use --update-profile to write "
+            "DAECORE_HOME into ~/.bashrc, ~/.zshrc, or Windows user env)."
+        )
+        print(term.style(_profile_note, "dim", stream=sys.stdout))
+    return 0 if succeeded else 1
 
 
 __all__ = [

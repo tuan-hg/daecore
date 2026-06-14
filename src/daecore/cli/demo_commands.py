@@ -20,6 +20,7 @@ import types
 from pathlib import Path
 from typing import Any
 
+from daecore import term
 from daecore.demo.scripted_flow import (
     DEMO_SUBSYSTEM_META_KEY,
     build_demo_plan,
@@ -312,14 +313,21 @@ def _step_doctor(store, home: Path) -> tuple[int, list[str]]:
     """
     env = {**os.environ, 'DAECORE_HOME': str(home)}
     try:
-        result = subprocess.run(
-            [sys.executable, '-m', 'daecore', 'doctor'],
-            env=env,
-            cwd=str(home),
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
+        # The doctor subprocess (cold import + full check suite) is the one
+        # genuinely perceptible blocking op in the demo flow — spin while it
+        # runs so it never looks like a hang. Output is captured (not streamed),
+        # so the spinner owns the line cleanly; the summary prints after.
+        with term.task('running doctor', stream=sys.stdout) as t:
+            result = subprocess.run(
+                [sys.executable, '-m', 'daecore', 'doctor'],
+                env=env,
+                cwd=str(home),
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            t.stop('ok' if result.returncode == 0 else 'fail',
+                   detail=f'rc={result.returncode}')
         stdout = result.stdout or ''
         ok_count = stdout.count('[OK  ]')
         warn_count = stdout.count('[WARN]')
@@ -403,9 +411,17 @@ def cmd_demo(args) -> int:
         store = _build_store(home)
         store_built = True
         plan = build_demo_plan(home, duration_minutes=args.duration_minutes)
-        print(f"daecore demo: sandbox DAECORE_HOME={home}")
-        print(f"daecore demo: {len(plan.seed_records)} seed records across {len({r['content_type'] for r in plan.seed_records})} content_types")
-        print(f"daecore demo: steps={','.join(plan.steps)}")
+        content_types = len({r['content_type'] for r in plan.seed_records})
+        term.header("daecore demo", "sandboxed scripted flow", stream=sys.stdout)
+        term.panel(
+            "context",
+            [
+                ("sandbox DAECORE_HOME", str(home)),
+                ("seed records", f"{len(plan.seed_records)} across {content_types} content_types"),
+                ("steps", ",".join(plan.steps)),
+            ],
+            stream=sys.stdout,
+        )
         rows = _run_steps(store, plan, home)
     except Exception as exc:  # noqa: BLE001
         print(f"daecore demo: aborted with {type(exc).__name__}: {exc}", file=sys.stderr)
@@ -415,15 +431,14 @@ def cmd_demo(args) -> int:
             print()
             print(_render_table(rows))
         if args.keep:
-            print()
-            print(f"daecore demo: --keep is set; sandbox retained at {home}")
+            term.step("info", "--keep is set; sandbox retained",
+                      detail=str(home), stream=sys.stdout)
         else:
             # Best-effort cleanup. Even if store_built is False (constructor
             # failed), the created directory is empty enough to remove.
             shutil.rmtree(home, ignore_errors=True)
             if store_built:
-                print()
-                print(f"daecore demo: sandbox cleared ({home})")
+                term.step("ok", "sandbox cleared", detail=str(home), stream=sys.stdout)
     return exit_code
 
 

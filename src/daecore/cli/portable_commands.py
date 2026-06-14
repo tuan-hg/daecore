@@ -37,6 +37,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from daecore import term
 from daecore.cli.common import _load_config
 from daecore.cli.retrieval import cmd_refresh
 from daecore.memory.portable import (
@@ -119,11 +120,13 @@ def cmd_export(args) -> int:
     # records without the sovereignty gate.
     if _ecs_active(daecore_home, config):
         return _cmd_export_encrypted(args, config)
-    result = export_portable_archive(config, Path(args.archive))
-    print(
-        f"daecore export: wrote {result.records_exported} record(s) "
-        f"to {result.archive}"
-    )
+    term.header('daecore export', 'portable JSONL archive', stream=sys.stdout)
+    # Reads the store and serializes every record to a JSONL archive — grows
+    # with the corpus, so a spinner covers the indeterminate write.
+    with term.task('export records', stream=sys.stdout) as t:
+        result = export_portable_archive(config, Path(args.archive))
+        t.stop(detail=f'{result.records_exported} record(s)')
+    term.summary(f'wrote {result.archive}', stream=sys.stdout)
     return 0
 
 
@@ -132,20 +135,23 @@ def cmd_import(args) -> int:
     daecore_home = _daecore_home_dir(config)
     if _ecs_active(daecore_home, config):
         return _cmd_import_encrypted(args, config)
+    term.header('daecore import', 'portable JSONL archive', stream=sys.stdout)
+    # Parses the archive and writes every record into the store — indeterminate
+    # blocking work, so a spinner. The downstream refresh re-embeds the corpus
+    # and renders its own progress, so it stays a plain info step here.
     try:
-        result = import_portable_archive(
-            config,
-            Path(args.archive),
-            force=bool(args.force),
-        )
+        with term.task('import records', stream=sys.stdout) as t:
+            result = import_portable_archive(
+                config,
+                Path(args.archive),
+                force=bool(args.force),
+            )
+            t.stop(detail=f'{result.records_imported} record(s)')
     except PortableImportError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
-    print(
-        f"daecore import: imported {result.records_imported} record(s) "
-        f"from {result.archive}"
-    )
-    print("daecore import: refreshing index")
+    term.step('info', 'refreshing index', stream=sys.stdout)
+    term.summary(f'imported from {result.archive}', stream=sys.stdout)
     return int(cmd_refresh(args))
 
 
@@ -230,22 +236,25 @@ def _cmd_export_encrypted(args, config) -> int:
 
     # Gate cleared — assemble the archive.
     daecore_home = _daecore_home_dir(config)
+    term.header('daecore export', 'encrypted portable archive', stream=sys.stdout)
     staging = Path(tempfile.mkdtemp(prefix='daecore-export-stage-'))
+    # Per-project SQLCipher decrypt → JSONL → gzip tarball: minutes on a large
+    # encrypted home and dominated by compression, an indeterminate blocking op.
+    # A live spinner keeps the decrypt+pack from looking like a hang.
     try:
-        project_count, record_count = _build_encrypted_archive(
-            daecore_home=daecore_home,
-            master_key=master_key,
-            staging=staging,
-            archive_path=archive_path,
-            exclude_conversations=exclude_conversations,
-        )
+        with term.task('decrypt · pack archive', stream=sys.stdout) as t:
+            project_count, record_count = _build_encrypted_archive(
+                daecore_home=daecore_home,
+                master_key=master_key,
+                staging=staging,
+                archive_path=archive_path,
+                exclude_conversations=exclude_conversations,
+            )
+            t.stop(detail=f'{record_count} record(s) across {project_count} project(s)')
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 
-    print(
-        f'daecore export: wrote {record_count} record(s) across '
-        f'{project_count} project(s) to {archive_path}'
-    )
+    term.summary(f'wrote {archive_path}', stream=sys.stdout)
     return 0
 
 
@@ -670,26 +679,33 @@ def _cmd_import_encrypted(args, config) -> int:
         return 1
     dest_master = bytes(verdict.key)
 
+    term.header('daecore import', 'encrypted portable archive', stream=sys.stdout)
     staging = Path(tempfile.mkdtemp(prefix='daecore-import-stage-'))
     snapshot = _snapshot_import_targets(daecore_home)
     try:
-        with tarfile.open(archive_path, 'r:gz') as tar:
-            _safe_extract(tar, staging)
-        manifest = _read_archive_manifest(staging)
-        _verify_checksums(staging)
-        record_count = _restore_projects(
-            staging=staging,
-            daecore_home=daecore_home,
-            dest_master=dest_master,
-            manifest=manifest,
-            force=force,
-        )
-        # Commit the ECS marker so subsequent bare MemoryStore(config) calls
-        # auto-route to the SQLCipher backend just populated. Without this
-        # the imported store.enc files exist but are invisible. Keep this
-        # inside the rollback-protected import transaction.
-        from daecore.cli.migrate_commands import _write_marker
-        _write_marker(daecore_home)
+        # Extract, checksum-verify, and re-encrypt every project under the
+        # destination key — minutes on a large archive, one indeterminate
+        # blocking op, so a live spinner. A raise inside renders the ✗ result
+        # line before the rollback handlers below print the ERROR diagnostic.
+        with term.task('extract · verify · re-encrypt', stream=sys.stdout) as t:
+            with tarfile.open(archive_path, 'r:gz') as tar:
+                _safe_extract(tar, staging)
+            manifest = _read_archive_manifest(staging)
+            _verify_checksums(staging)
+            record_count = _restore_projects(
+                staging=staging,
+                daecore_home=daecore_home,
+                dest_master=dest_master,
+                manifest=manifest,
+                force=force,
+            )
+            # Commit the ECS marker so subsequent bare MemoryStore(config) calls
+            # auto-route to the SQLCipher backend just populated. Without this
+            # the imported store.enc files exist but are invisible. Keep this
+            # inside the rollback-protected import transaction.
+            from daecore.cli.migrate_commands import _write_marker
+            _write_marker(daecore_home)
+            t.stop(detail=f'{record_count} record(s)')
     except PortableImportError as exc:
         _restore_import_targets(daecore_home, snapshot)
         print(f'ERROR: {exc}', file=sys.stderr)
@@ -706,11 +722,8 @@ def _cmd_import_encrypted(args, config) -> int:
         shutil.rmtree(staging, ignore_errors=True)
         _cleanup_import_snapshot(snapshot)
 
-    print(
-        f'daecore import: imported {record_count} record(s) '
-        f'from {archive_path}'
-    )
-    print('daecore import: refreshing index')
+    term.step('info', 'refreshing index', stream=sys.stdout)
+    term.summary(f'imported from {archive_path}', stream=sys.stdout)
     return int(cmd_refresh(args))
 
 

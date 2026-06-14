@@ -6,6 +6,29 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **`daecore update` is incremental by default (2026-06-14).** Instead of a
+  `pipx install --force` that force-reinstalls every dependency on each run,
+  the update now reinstalls only daecore's own code and lets the resolver skip
+  unchanged dependencies — `uv pip install` when `uv` is on PATH (hardlink
+  install from the shared cache), otherwise pip via `pipx runpip` (a shared pip
+  that is never reinstalled into the venv). `--full` restores the old
+  force-reinstall-everything path (also the way to resync `pipx`'s recorded
+  metadata). The incremental path no longer clobbers an installed GPU ONNX
+  Runtime flavor, so the capture/restore step is a no-op outside `--full`. The
+  update output is also condensed to one status line per step. A schema-migration
+  error deferred by `--no-refresh` makes `daecore update` exit nonzero on POSIX;
+  on Windows the install runs in a detached updater that the parent must spawn and
+  exit, so that failure is shown in the updater's console (a red summary) rather
+  than the parent's exit code — scripts on Windows should re-check `daecore status`.
+- **In-place corpus-schema migrations skip the re-embed on minor bumps
+  (2026-06-14).** A MINOR (decimal) `SCHEMA_VERSION` bump that only renames or
+  relabels within the same table shape now migrates the existing index in place
+  (ALTER / UPDATE / index swap, transactional) instead of dropping the corpus
+  and re-embedding it. The new `daecore migrate-schema` verb applies a
+  registered path (exit 0) or reports that a full `daecore refresh` rebuild is
+  required (exit 3); `daecore update` calls it automatically and only re-embeds
+  when no in-place path exists. Structural (integer) bumps still rebuild. See
+  `docs/schema-versioning.md`.
 - **MCP recall no longer destructively rebuilds the active index (2026-06-04).**
   Stale or drifted read-path access now serves the last usable snapshot and
   does not start rebuild work unless the operator explicitly enables

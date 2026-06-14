@@ -175,10 +175,18 @@ class DoctorSmokeTests(unittest.TestCase):
             f"ImportError in doctor. stderr={stderr!r}",
         )
         combined = result.stdout + result.stderr
+        # The flat human render now goes through daecore.term (header + per-check
+        # term.step + term.summary). On a captured/non-TTY stream term degrades
+        # to ASCII glyphs without the OK/WARN/FAIL/SKIP status WORDS, so the
+        # stable structural anchor is the "daecore doctor" header (always emitted
+        # in the flat path, never in the three-state report). The legacy status
+        # tokens stay accepted for any pre-restyle or three-state output.
         has_marker = any(
             marker in combined
-            for marker in ("[ OK]", "[WARN]", "[FAIL]", "[SKIP]", "[INFO]",
-                           "OK  ", "WARN", "FAIL", "SKIP", "summary:")
+            for marker in ("daecore doctor",
+                           "[ OK]", "[WARN]", "[FAIL]", "[SKIP]", "[INFO]",
+                           "OK  ", "WARN", "FAIL", "SKIP", "summary:",
+                           "HEALTHY:", "BREACH SIGNAL", "ESCALATION")
         )
         self.assertTrue(
             has_marker,

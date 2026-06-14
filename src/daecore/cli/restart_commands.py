@@ -14,13 +14,9 @@ from __future__ import annotations
 
 import sys
 
+from daecore import term
 from daecore.cli.update_commands import (
-    _BOLD,
-    _CYAN,
-    _DIM,
-    _GREEN,
     _Step,
-    _c,
     _enable_windows_vt,
 )
 
@@ -58,10 +54,8 @@ def cmd_restart(args) -> int:
     url, host, port, explicit_url = _resolve_daemon_url()
     old_health = _read_daemon_health(host, port)
 
-    print()
-    print(f'{_c(_CYAN + _BOLD, "◆ daecore restart")} {_c(_DIM, f"{host}:{port}")}')
-    print(f'  {_c(_DIM, "running".ljust(14))} {_fingerprint_tag(old_health)}')
-    print()
+    term.header('daecore restart', f'{host}:{port}', stream=sys.stdout)
+    term.step('info', 'running', detail=_fingerprint_tag(old_health), stream=sys.stdout)
 
     t_start = time.monotonic()
 
@@ -86,11 +80,11 @@ def cmd_restart(args) -> int:
                 _request_daemon_replace(host, port)
             pid = _pidfile_daemon_pid(host, port)
             if pid is None:
-                print(_c(
-                    _DIM,
+                _note = (
                     '    no live pidfile claims this port — if the wait below '
-                    'fails, another process owns it',
-                ), flush=True)
+                    'fails, another process owns it'
+                )
+                print(term.style(_note, 'dim', stream=sys.stdout), flush=True)
             if pid is not None and not _terminate_pid(pid):
                 print(f'ERROR: daemon pid {pid} did not terminate.', file=sys.stderr)
                 return 1
@@ -107,7 +101,11 @@ def cmd_restart(args) -> int:
                 pass
             step.done()
     else:
-        _Step('drain and stop daemon').skip('not running')
+        # Not wrapped in `with`: render the skip line directly rather than
+        # constructing an un-entered _Step (whose spinner task is bound in
+        # __enter__).
+        term.step('skip', 'drain and stop daemon', detail='not running',
+                  stream=sys.stdout)
 
     with _Step('spawn daemon') as step:
         if not _spawn_and_wait_with_backoff(host, port, explicit_url):
@@ -120,14 +118,13 @@ def cmd_restart(args) -> int:
 
     new_health = _read_daemon_health(host, port)
     elapsed = time.monotonic() - t_start
-    print()
-    print(f'{_c(_GREEN + _BOLD, "✔ restart complete")} {_c(_DIM, f"in {elapsed:.1f}s")}')
-    print(f'  {_c(_DIM, "was".ljust(14))} {_fingerprint_tag(old_health)}')
-    print(f'  {_c(_DIM, "now".ljust(14))} {_fingerprint_tag(new_health)}')
-    print(_c(
-        _DIM,
-        '  connected hosts reattach through their relay on the next tool call.',
-    ))
+    term.summary('restart complete', elapsed=f'in {elapsed:.1f}s', stream=sys.stdout)
+    term.step('info', 'was', detail=_fingerprint_tag(old_health), stream=sys.stdout)
+    term.step('ok', 'now', detail=_fingerprint_tag(new_health), stream=sys.stdout)
+    _reattach_note = (
+        '  connected hosts reattach through their relay on the next tool call.'
+    )
+    print(term.style(_reattach_note, 'dim', stream=sys.stdout))
     return 0
 
 

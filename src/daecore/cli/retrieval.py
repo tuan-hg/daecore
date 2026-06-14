@@ -5,7 +5,7 @@ import json
 import sys
 import time
 
-from daecore import envconf
+from daecore import envconf, term
 from daecore.cli.common import _load_config
 from daecore.humanize import format_duration_ms_with_seconds
 
@@ -72,15 +72,18 @@ def _format_search_hit(r: dict) -> str:
     )
 
 def cmd_refresh(args):
+    from daecore import term
     from daecore.inference.accelerator import accelerator_notice
     from daecore.retrieval.indexer import build_index, build_index_incremental
     config = _load_config(args)
-    print(f"daecore refresh: index={config.index_path}", file=sys.stderr)
+    incremental = bool(getattr(args, 'incremental', False))
+    sub = 'global' if config.is_global else ('incremental' if incremental else 'full')
+    term.header('daecore refresh', sub, stream=sys.stdout)
+    term.step('info', 'index', detail=str(config.index_path), stream=sys.stdout)
     notice = accelerator_notice()
     if notice:
-        print(f"  accelerator: {notice}", file=sys.stderr)
+        term.step('info', 'accelerator', detail=notice, stream=sys.stdout)
     t0 = time.perf_counter()
-    incremental = bool(getattr(args, 'incremental', False))
     if config.is_global:
         # Global multi-workspace index: refresh rebuilds every registered
         # workspace from the registry (the incremental delta path is
@@ -102,10 +105,13 @@ def cmd_refresh(args):
             f", updated_files={result.get('updated_files', 0)}, "
             f"deleted_files={result.get('deleted_files', 0)}"
         )
-    print(
-        f"  chunks: {chunk_count} "
-        f"(cached={result.get('cached', 0)}, embedded={result.get('embedded', 0)}) "
-        f"in {elapsed:.1f}s [{detail}]"
+    term.step(
+        'ok', 'chunks',
+        detail=(
+            f"{chunk_count} (cached={result.get('cached', 0)}, "
+            f"embedded={result.get('embedded', 0)}) [{detail}]"
+        ),
+        stream=sys.stdout,
     )
     # Indexed zero chunks usually means a stale path or wrong glob.
     # Surfacing the per-source paths the indexer actually expanded helps
@@ -126,6 +132,12 @@ def cmd_refresh(args):
                 f"glob={s.glob!r} recursive={s.recursive}",
                 file=sys.stderr,
             )
+    term.summary(
+        f"indexed {chunk_count} chunks",
+        elapsed=f"{elapsed:.1f}s",
+        ok=chunk_count > 0,
+        stream=sys.stdout,
+    )
     return 0
 
 
@@ -235,12 +247,14 @@ def cmd_stats(args):
         indexed_at = storage.get_meta(conn, 'indexed_at')
         last_index_duration_ms = storage.get_meta(conn, LAST_INDEX_DURATION_MS_META)
 
-        print(f"chunks: {n}")
-        print(f"embedder: {model} (dim={dim})")
         # Show the resolved (config-or-env) reranker, not just the env
         # default — otherwise a daecore.toml override won't be visible here.
-        print(f"reranker: {config.reranker_model}")
-        print(f"schema_version: {schema_version}")
+        meta_rows = [
+            ('chunks', f"{n}"),
+            ('embedder', f"{model} (dim={dim})"),
+            ('reranker', config.reranker_model),
+            ('schema', schema_version),
+        ]
         if indexed_at:
             ago = time.time() - float(indexed_at)
             human = (
@@ -249,28 +263,34 @@ def cmd_stats(args):
                 f"{int(ago/3600)}h ago" if ago < 86400 else
                 f"{int(ago/86400)}d ago"
             )
-            print(f"indexed_at: {human}")
-        print(f"last_index_duration: {_format_duration_ms(last_index_duration_ms)}")
+            meta_rows.append(('indexed', human))
+        meta_rows.append(('last index', _format_duration_ms(last_index_duration_ms)))
+
+        term.header("daecore stats", str(db_path), stream=sys.stdout)
+        term.panel("index", meta_rows, stream=sys.stdout)
 
         rows = conn.execute(
             "SELECT source, COUNT(*) as n FROM chunks GROUP BY source ORDER BY n DESC"
         ).fetchall()
-        print("\nby source:")
-        for r in rows:
-            print(f"  {r['source']:>16s}: {r['n']}")
+        if rows:
+            term.header("by source", stream=sys.stdout)
+            for r in rows:
+                term.step('info', r['source'], detail=f"{r['n']}", stream=sys.stdout)
 
         # Zero chunks but the index file exists — the user ran refresh
         # but every source resolved to an empty set. Same hint as
         # cmd_refresh, surfaced here for users who hit `stats` first.
         if n == 0:
-            print(
-                "\n(0 chunks indexed — your `[[sources]]` paths probably don't match anything.\n"
-                " run `daecore refresh` to see the resolved paths and globs.)"
+            term.step(
+                'skip', "0 chunks indexed",
+                detail="`[[sources]]` paths probably match nothing; "
+                       "run `daecore refresh` to see resolved paths and globs",
+                stream=sys.stdout,
             )
 
         strategy = select_index_strategy(n)
-        print(f"\nstrategy: {strategy}")
-        print(f"  {describe_strategy(strategy)}")
+        term.header("strategy", str(strategy), stream=sys.stdout)
+        term.step('info', describe_strategy(strategy), stream=sys.stdout)
         return 0
     finally:
         conn.close()
@@ -280,11 +300,12 @@ def cmd_warm(args):
     # Pre-download the resolved (config-or-env) models, not the env-time
     # defaults — otherwise users with a TOML LoRA config would download
     # bge-base unnecessarily and never download their LoRA.
-    from daecore import storage
+    from daecore import storage, term
     from daecore.inference.warm import warm_embedder, warm_reranker
     config = _load_config(args)
     embedder = config.embedder_model
     reranker = config.reranker_model
+    term.header('daecore warm', 'pre-download model bundles', stream=sys.stdout)
     # `cmd_setup` runs the same allow-list check that `make_embedder` /
     # `make_reranker` enforce at runtime. Without it, a user with
     # `DAECORE_EMBED_MODEL=evil/typosquat` would download a malicious
@@ -297,21 +318,32 @@ def cmd_warm(args):
             reranker, storage.ALLOWED_RERANKER_MODELS, 'reranker',
         )
     except ValueError as e:
+        term.step('fail', 'model not allowed', detail=str(e), stream=sys.stdout)
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
-    print(f"Pre-downloading embedder: {embedder}", file=sys.stderr)
+    t0 = time.perf_counter()
+    # A cold first warm downloads the model bundle over the network and then
+    # cold-loads it — seconds to minutes with nothing to show. Spin a live
+    # indicator so the wait never reads as a hang; term.task renders the
+    # ✓/✗ result line itself (no separate term.step needed).
     try:
-        warm_embedder(embedder)
+        with term.task('embedder', stream=sys.stdout) as t:
+            warm_embedder(embedder)
+            t.stop(detail=str(embedder))
     except Exception as e:
+        # term.task already rendered the ✗ line on the raised exception;
+        # surface the actionable error detail on stderr.
         print(f"  embedder download failed: {e}", file=sys.stderr)
         return 1
-    print(f"Pre-downloading reranker: {reranker}", file=sys.stderr)
     try:
-        warm_reranker(reranker)
+        with term.task('reranker', stream=sys.stdout) as t:
+            warm_reranker(reranker)
+            t.stop(detail=str(reranker))
     except Exception as e:
         print(f"  reranker download failed: {e}", file=sys.stderr)
         return 1
-    print("Models cached. First daecore query should now be fast.")
+    term.summary('models cached — first query will be fast',
+                 elapsed=f"{time.perf_counter() - t0:.1f}s", stream=sys.stdout)
     return 0
 
 def cmd_explain(args):

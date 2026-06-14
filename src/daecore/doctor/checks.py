@@ -29,13 +29,14 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import sys
 import tempfile
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from daecore import envconf
+from daecore import envconf, term
 from daecore.daemon.identity import runtime_fingerprint
 from daecore.doctor.setup_drift import HOOK_TARGETS, collect_setup_sentinel_issues
 from daecore.doctor.signals import DoctorFinding, EncStoreFailure
@@ -2792,7 +2793,24 @@ def find_check(name: str) -> Callable | None:
     return None
 
 
-def run_all_checks(config, project_root: Path) -> tuple[list[DoctorFinding], dict]:
+# Checks whose body does perceptible-duration blocking work — a localhost
+# socket/HTTP probe (daemon-pidfile / daemon-health), a `codex mcp list`
+# subprocess (codex-cli-config-home), or a full open-and-integrity-check of
+# every encrypted store (page-checksum-mismatch). When ``run_all_checks`` is
+# asked for progress these get a live ``term.task`` spinner so a slow probe
+# never reads as a hang; the per-check OK/WARN/FAIL row is still rendered
+# afterwards by the caller. Sub-perceptible disk-read checks stay plain.
+_SLOW_CHECK_SPINNERS: dict[str, str] = {
+    'daemon-pidfile': 'probing daemon pidfile',
+    'daemon-health': 'probing daemon /health',
+    'codex-cli-config-home': 'checking codex MCP config',
+    'page-checksum-mismatch': 'verifying encrypted-store integrity',
+}
+
+
+def run_all_checks(
+    config, project_root: Path, *, progress: bool = False,
+) -> tuple[list[DoctorFinding], dict]:
     """Run every check in :data:`CHECK_REGISTRY` and gather memory stats.
 
     Returns ``(checks, memory_stats)``. ``memory_stats`` is computed once
@@ -2803,17 +2821,28 @@ def run_all_checks(config, project_root: Path) -> tuple[list[DoctorFinding], dic
     Dispatch is driven by each registry entry's ``arg_kind`` so adding a
     new check is a single-line registry edit; no parallel update to a
     name-keyed if-else block.
+
+    ``progress`` (set by the human-rendered ``daecore doctor`` path, never
+    by ``--json``) shows a live :func:`daecore.term.task` spinner while the
+    memory-store read and each network/subprocess/integrity probe runs —
+    those are the only perceptible-duration steps, and without a spinner
+    the whole batch runs silently before the first result row prints. term
+    auto-degrades off a TTY, so captured/piped output stays clean; control
+    flow and the returned findings are identical with or without it.
     """
-    memory_stats = _memory_stats(config)
+    memory_stats = _run_with_optional_spinner(
+        'reading memory store', progress, _memory_stats, config,
+    )
 
     checks: list[DoctorFinding] = []
     for name, fn, arg_kind in CHECK_REGISTRY:
+        spinner_label = _SLOW_CHECK_SPINNERS.get(name) if progress else None
         if arg_kind == ARG_NONE:
-            checks.append(safe_run_check(fn))
+            checks.append(_safe_run_check_maybe_spin(spinner_label, fn))
         elif arg_kind == ARG_CONFIG:
-            checks.append(safe_run_check(fn, config))
+            checks.append(_safe_run_check_maybe_spin(spinner_label, fn, config))
         elif arg_kind == ARG_PROJECT_ROOT:
-            checks.append(safe_run_check(fn, project_root))
+            checks.append(_safe_run_check_maybe_spin(spinner_label, fn, project_root))
         elif arg_kind == ARG_MEMORY_STATS:
             # Reuse the precomputed snapshot rather than re-reading the store.
             checks.append(fn(memory_stats))
@@ -2824,6 +2853,36 @@ def run_all_checks(config, project_root: Path) -> tuple[list[DoctorFinding], dic
             )
 
     return checks, memory_stats
+
+
+def _run_with_optional_spinner(label: str, progress: bool, fn, *args):
+    """Run ``fn(*args)`` under a ``term.task`` spinner when ``progress`` is set.
+
+    The spinner is purely cosmetic — the result and any raised exception
+    propagate unchanged. Used for the memory-store read, which is not a
+    registry check (so it never produces its own term.step row).
+    """
+    if not progress:
+        return fn(*args)
+    with term.task(label, stream=sys.stdout):
+        return fn(*args)
+
+
+def _safe_run_check_maybe_spin(spinner_label: str | None, check_fn, *args) -> DoctorFinding:
+    """:func:`safe_run_check`, optionally under a ``term.task`` spinner.
+
+    ``spinner_label`` is ``None`` for sub-perceptible checks (run plain) and
+    a short progress label for the slow network/subprocess/integrity probes.
+    The spinner resolves to a neutral ``✓``/``✗`` *progress* line; the
+    diagnostic OK/WARN/FAIL row for the check is still rendered separately by
+    the caller. ``safe_run_check`` already converts a raising check into a
+    FAIL finding, so the spinner only sees an exception on a genuine
+    interpreter-level failure — in which case ``✗`` is the right indicator.
+    """
+    if spinner_label is None:
+        return safe_run_check(check_fn, *args)
+    with term.task(spinner_label, stream=sys.stdout):
+        return safe_run_check(check_fn, *args)
 
 
 def run_fix(
@@ -2891,25 +2950,40 @@ def run_fix(
         }, indent=2))
         return 1 if any_unresolved else 0
 
-    print('daecore doctor --fix' + (' (dry-run)' if dry_run else ''))
+    # The step glyph reflects the REMEDIATION outcome, not the finding status:
+    # a WARN that got fixed is a ✓, an OK left untouched is a ✓, an error or a
+    # prompt the operator didn't pass with --yes is a ✗, a deferred/sidecar
+    # remediation is a ‒. term has no 'warn' status, so unresolvable-by-design
+    # rows ('skipped'/'sidecar') use 'skip'.
+    _remediation_status = {
+        'fixed': 'ok',
+        'noop': 'ok',
+        'error': 'fail',
+        'prompt-required': 'fail',
+        'skipped': 'skip',
+        'sidecar': 'skip',
+    }
+    term.header('daecore doctor', 'fix (dry-run)' if dry_run else 'fix', stream=sys.stdout)
     for row in fix_rows:
-        marker = '  '
-        if row['remediation'] == 'fixed':
-            marker = '✓ '
-        elif row['remediation'] in ('error', 'prompt-required'):
-            marker = '! '
-        elif row['remediation'] in ('skipped', 'sidecar'):
-            marker = '~ '
-        print(
-            f"  {marker}[{row['status']:4s}] {row['name']:24s} "
-            f"({row['tier']}) {row['remediation']}"
-        )
+        # Detail keeps the remediation + tier text the operator (and tests)
+        # rely on: "(auto) fixed", "(prompt) prompt-required", etc., plus any
+        # remediation note appended after a separator.
+        detail = f"({row['tier']}) {row['remediation']}"
         if row['detail']:
-            print(f"      {row['detail']}")
-    print()
+            detail += f" — {row['detail']}"
+        term.step(
+            _remediation_status.get(row['remediation'], 'info'),
+            row['name'],
+            detail=detail,
+            stream=sys.stdout,
+        )
     if any_unresolved:
-        print('summary: some findings need operator action; re-run with --yes '
-              'for PROMPT-tier items, or address UNFIXABLE rows manually.')
+        term.summary(
+            'some findings need operator action; re-run with --yes for '
+            'PROMPT-tier items, or address UNFIXABLE rows manually',
+            ok=False,
+            stream=sys.stdout,
+        )
         return 1
-    print('summary: all fixable findings resolved.')
+    term.summary('all fixable findings resolved', stream=sys.stdout)
     return 0

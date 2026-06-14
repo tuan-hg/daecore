@@ -27,7 +27,7 @@ from daecore.inference.providers import (
 from daecore.observability import profile_io as _profile_io
 from daecore.parsers import expand_paths
 from daecore.parsers.builtin import collect_for_source
-from daecore.term import Progress
+from daecore.term import Progress, task as _term_task
 
 # Reverses `parsers.builtin._build_section_chunks`'s `(part N/M)` split so the
 # facet classifier can operate on a whole logical section instead of a fragment.
@@ -1148,7 +1148,14 @@ def delta_update_for_file(
         new_embeddings: dict[str, list[float]] = {}
         if to_insert:
             providers = _embedder_providers()
-            model = make_embedder(providers=providers, model_id=effective_embedder)
+            # `refresh --incremental` reaches this per-file delta path; the
+            # embedder cold-load here is the same multi-second wait as a full
+            # rebuild. Spin on stderr so the wait is legible. On the daemon
+            # watcher's non-TTY stream this degrades to a single `label …`
+            # line then the result — no carriage-return animation.
+            with _term_task('loading embedder', stream=sys.stderr) as _t:
+                model = make_embedder(providers=providers, model_id=effective_embedder)
+                _t.stop(detail=effective_embedder)
             texts = [c['content'] for c in to_insert]
             insert_ids = [
                 storage.chunk_id(
@@ -1767,9 +1774,14 @@ def _build_global_index_core(
         needs = [i for i, cid in enumerate(ded_ids) if cid not in cache]
         new_emb: dict[str, list[float]] = {}
         if needs:
-            model = make_embedder(
-                providers=_embedder_providers(), model_id=effective_embedder,
-            )
+            # Same cold-load wait as the single-repo build (see
+            # _build_index_core); spin on stderr so a global refresh shows
+            # progress through the embedder constructor too.
+            with _term_task('loading embedder', stream=sys.stderr) as _t:
+                model = make_embedder(
+                    providers=_embedder_providers(), model_id=effective_embedder,
+                )
+                _t.stop(detail=effective_embedder)
             texts = [ded_chunks[i]['content'] for i in needs]
             with Progress('  embedding', len(texts)) as progress:
                 for k, emb in enumerate(
@@ -2139,7 +2151,14 @@ def _build_index_core(
             providers = _embedder_providers()
             if providers:
                 print(f"  embedder providers: {providers}", file=sys.stderr)
-            model = make_embedder(providers=providers, model_id=effective_embedder)
+            # Cold-loading the embedder (first download / disk-cold ONNX
+            # constructor) is the longest opaque wait in a rebuild — measured
+            # at 1234s on a Win11 reconnect (see make_embedder). Spin a live
+            # indicator on stderr (the same channel as the embed bar that
+            # follows) so the cold-load never reads as a hang.
+            with _term_task('loading embedder', stream=sys.stderr) as _t:
+                model = make_embedder(providers=providers, model_id=effective_embedder)
+                _t.stop(detail=effective_embedder)
             texts_to_embed = [raw[i]['content'] for i in needs_embed_idx]
             emb_iter = model.embed(texts_to_embed, batch_size=EMBED_BATCH_SIZE, parallel=1)
             with Progress('  embedding', len(texts_to_embed)) as progress:
