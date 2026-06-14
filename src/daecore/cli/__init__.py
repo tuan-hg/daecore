@@ -19,6 +19,7 @@ except (AttributeError, OSError):
 from daecore.cli import daemon_commands as daemon_commands
 from daecore.cli.absorb_commands import cmd_absorb
 from daecore.cli.align_commands import cmd_hosts
+from daecore.cli.use_commands import cmd_use
 from daecore.cli.archon_commands import (
     BREACH_ACKNOWLEDGE_SENTENCE,
     cmd_archon_log,

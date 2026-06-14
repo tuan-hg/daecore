@@ -219,6 +219,105 @@ def _union_memtable(
     return combined[:top_k]
 
 
+def _workspace_rowids_for(workspace_ids, config):
+    """Corpus-channel workspace filter: translate a workspace-id selection into a
+    rowid allow-set, or None for no narrowing.
+
+    Confined to the corpus channel — NEVER applied to the memory/timeline
+    channel, whose rows carry NULL workspace_id and are governed by their own
+    scope axis. Returns None in single-repo mode (no registry) and when no
+    selection is given, so single-repo behaviour is byte-identical.
+    """
+    if not workspace_ids or not config.is_global:
+        return None
+    import daecore.server as _s
+    return _s._get_searcher()._rowids_for_workspace(tuple(workspace_ids))
+
+
+def _resolve_workspace_ids(config, workspaces):
+    """Map a recall ``workspaces=`` selection to a tuple of workspace_ids for the
+    corpus filter, or None for "all workspaces merged" (no narrowing).
+
+    Single-repo (not is_global) always returns None (one corpus; nothing to
+    narrow). In global mode:
+
+    OMITTED (``workspaces`` None/empty) -> the configured posture
+    (``[recall.cross_workspace].default``): "all" -> None (merged); "active" ->
+    the active workspace, or None (merged) when none is set. A BARE recall never
+    errors — it falls back to the merged default.
+
+    EXPLICIT selectors FAIL LOUD (raise ValueError) when they cannot resolve to a
+    real workspace, rather than silently WIDENING to the merged corpus (a
+    least-surprise + cross-workspace-disclosure trap: a typo / case mismatch /
+    stale active pointer would otherwise turn a scoped recall into an all-
+    workspace one) or silently returning nothing:
+      * "all" / "*" -> None (merged, explicit).
+      * "active" / "current" -> the active workspace; RAISES if none is set.
+      * comma-separated ids / display-names -> those ids; RAISES if ANY token is
+        unknown, so the bad token surfaces instead of degrading the scope.
+    """
+    if not getattr(config, 'is_global', False):
+        return None
+    import daecore.server as _s
+    from daecore.workspace.registry import load_registry
+
+    # Omitted -> posture default. The default path merge-falls-back so a bare
+    # recall never errors; only EXPLICIT narrowing fails loud.
+    if not workspaces:
+        posture = getattr(getattr(config, 'cross_workspace', None), 'default', 'all')
+        if posture == 'active':
+            active = _s._resolve_active_workspace()
+            return (active,) if active else None
+        return None
+
+    token = str(workspaces).strip().lower()
+    if token in ('all', '*'):
+        return None
+    if token in ('active', 'current'):
+        active = _s._resolve_active_workspace()
+        if not active:
+            raise ValueError(
+                "workspaces='active' but no active workspace is set — run "
+                "`daecore use <id>`, name explicit workspaces, or omit "
+                "workspaces= to span all workspaces."
+            )
+        return (active,)
+
+    try:
+        registry = load_registry()
+    except ValueError:
+        registry = None
+    if registry is None or not registry.workspaces:
+        raise ValueError(
+            f"workspaces={workspaces!r} requested but no workspaces are "
+            "registered. Run `daecore absorb <path>`, or omit workspaces=."
+        )
+    ids: list[str] = []
+    unknown: list[str] = []
+    for tok in str(workspaces).split(','):
+        tok = tok.strip()
+        if not tok:
+            continue
+        entry = registry.get(tok)
+        if entry is None:
+            matches = [w for w in registry.workspaces if w.display_name == tok]
+            entry = matches[0] if len(matches) == 1 else None
+        if entry is not None:
+            ids.append(entry.workspace_id)
+        else:
+            unknown.append(tok)
+    if unknown:
+        available = ", ".join(
+            f"{w.workspace_id} ({w.display_name})" for w in registry.workspaces
+        )
+        raise ValueError(
+            f"unknown workspace(s) {unknown}: not in the registry. "
+            f"Registered: {available}. Omit workspaces= to span all."
+        )
+    # Degenerate input (e.g. only commas) -> treat as omitted/merged.
+    return tuple(ids) if ids else None
+
+
 def _search_source(
     query_text: str,
     query_embedding,
@@ -228,6 +327,7 @@ def _search_source(
     top_n: int,
     dense_threshold: float,
     reconstitute: bool,
+    workspace_ids=None,
 ):
     import daecore.server as _s
     from daecore.retrieval.oci_ranker import QueryContext
@@ -244,6 +344,7 @@ def _search_source(
         fusion=config.fusion.mode,
         alpha=config.fusion.alpha,
         query_variants=_query_variant_pairs(query_text, query_embedding),
+        workspace_rowids=_workspace_rowids_for(workspace_ids, config),
         oci_context=QueryContext(tool=f'recall_{source_filter}'),
     )
     if reconstitute:
@@ -267,6 +368,7 @@ def _search_corpus_by_facets(
     top_k: int,
     top_n: int,
     dense_threshold: float,
+    workspace_ids=None,
 ) -> list[dict]:
     """Search the index filtered to chunks matching the given facets.
 
@@ -311,6 +413,7 @@ def _search_corpus_by_facets(
         alpha=config.fusion.alpha,
         query_variants=_query_variant_pairs(query_text, query_embedding),
         facet_rowids=facet_rowids,
+        workspace_rowids=_workspace_rowids_for(workspace_ids, config),
         oci_context=QueryContext(facet=facet),
     )
     if reconstitute:
@@ -583,6 +686,7 @@ def _search_corpus(
     import daecore.server as _s
 
     config = _s._get_config()
+    workspace_ids = _resolve_workspace_ids(config, None)
     needs_reconstitute = any(source.reconstitute for source in config.sources)
     inner_top_k = max(top_k * 3, top_k + 10) if needs_reconstitute else top_k
     raw = _s._get_searcher().hybrid_search(
@@ -597,6 +701,7 @@ def _search_corpus(
         facet_rowids=_s._get_searcher()._rowids_for_facets(
             None, memory_classes=['corpus'],
         ),
+        workspace_rowids=_workspace_rowids_for(workspace_ids, config),
     )
     if needs_reconstitute:
         raw = _reconstitute_errors_entries(raw)
@@ -615,6 +720,7 @@ def _search_corpus_for_profile(
     import daecore.server as _s
 
     config = _s._get_config()
+    workspace_ids = _resolve_workspace_ids(config, None)
     caps = _PREPARE_AGENT_SOURCE_PROFILES[source_profile]
     by_name = {source.name: source for source in config.sources}
     results: list[dict] = []
@@ -637,6 +743,7 @@ def _search_corpus_for_profile(
                 top_n=max(per_source_k * 4, 20),
                 dense_threshold=dense_threshold,
                 reconstitute=source.reconstitute,
+                workspace_ids=workspace_ids,
             )
         )
     return results[:top_k]

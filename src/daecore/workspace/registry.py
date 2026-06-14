@@ -1,0 +1,280 @@
+"""Global multi-workspace registry at `~/.daecore/config.toml`.
+
+Every workspace absorbed via `daecore absorb` is recorded here:
+`{workspace_id, display_name, root_path, git_remote, sources_origin, added_at}`.
+The *presence* of this file flips daecore into global-index mode — one
+`~/.daecore/index.db` tagged by `workspace_id` — instead of the per-repo
+default. A repo with no registry stays single-repo (unchanged behavior).
+
+Read uses stdlib `tomllib`; write uses a small escaped emitter so this
+module carries no third-party dependency (the daemon, which only reads,
+must work without `tomlkit`).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import tomllib
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+from daecore.paths import home
+
+REGISTRY_VERSION = 1
+
+
+@dataclass(frozen=True)
+class WorkspaceEntry:
+    """One absorbed workspace in the registry."""
+
+    workspace_id: str
+    display_name: str
+    root_path: str
+    git_remote: str | None = None
+    # How the workspace's sources are resolved at index time:
+    # 'toml' = the repo ships a daecore.toml; 'autodetect' = inferred.
+    sources_origin: str = "autodetect"
+    added_at: str = ""
+
+
+@dataclass(frozen=True)
+class Registry:
+    """The set of registered workspaces + registry-format version."""
+
+    workspaces: tuple[WorkspaceEntry, ...] = ()
+    registry_version: int = REGISTRY_VERSION
+
+    def get(self, workspace_id: str) -> WorkspaceEntry | None:
+        for p in self.workspaces:
+            if p.workspace_id == workspace_id:
+                return p
+        return None
+
+    def by_root(self, root_path: str) -> WorkspaceEntry | None:
+        target = _norm_path(root_path)
+        for p in self.workspaces:
+            if _norm_path(p.root_path) == target:
+                return p
+        return None
+
+    def roots(self) -> tuple[Path, ...]:
+        """Resolved registered root paths (containment checks consult these)."""
+        return tuple(Path(p.root_path) for p in self.workspaces)
+
+    def signature(self) -> str:
+        """Stable hash of registry membership (workspace ids + roots + origins).
+
+        Folded into the global index's `config_hash` (with embedder + schema
+        version) so adding/removing a workspace invalidates the index and the
+        next open rebuilds every registered workspace from the registry. Does
+        NOT hash a workspace's resolved sources — `daecore refresh` rebuilds the
+        whole global index on demand and the per-source mtime check covers
+        file edits.
+        """
+        material = "|".join(
+            f"{p.workspace_id}::{_norm_path(p.root_path)}::{p.git_remote or ''}"
+            f"::{p.sources_origin}"
+            for p in sorted(self.workspaces, key=lambda e: e.workspace_id)
+        )
+        return hashlib.sha256(
+            f"v{self.registry_version}|{material}".encode("utf-8")
+        ).hexdigest()[:16]
+
+
+def _norm_path(p: str | Path) -> str:
+    return str(Path(p)).replace("\\", "/").rstrip("/").lower()
+
+
+def registry_path() -> Path:
+    """Path to the global registry file (`$DAECORE_HOME/config.toml`)."""
+    return home() / "config.toml"
+
+
+def registry_exists() -> bool:
+    """True when global multi-workspace mode is active (registry file present)."""
+    return registry_path().exists()
+
+
+def load_registry() -> Registry | None:
+    """Load the registry, or None when no registry file exists (single-repo).
+
+    A present-but-malformed registry raises `ValueError` rather than silently
+    degrading to single-repo mode — a corrupt registry must be visible, not
+    swallowed into "your other workspaces vanished".
+    """
+    path = registry_path()
+    if not path.exists():
+        return None
+    try:
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise ValueError(f"daecore registry at {path} is unreadable: {exc}") from exc
+    # Fail LOUD on a legacy registry written by pre-rename code: a `[[projects]]`
+    # file is structurally valid TOML, so a silent `data.get("workspaces", [])`
+    # would degrade to an empty registry (is_global True, zero workspaces — the
+    # exact "your workspaces vanished" swallow this module forbids). Clean break,
+    # but visible.
+    if "projects" in data and "workspaces" not in data:
+        raise ValueError(
+            f"daecore registry at {path} uses the legacy [[projects]] schema "
+            "(renamed to [[workspaces]]). Re-run `daecore absorb <path>` for each "
+            "repo, or delete the file to reset."
+        )
+    workspaces: list[WorkspaceEntry] = []
+    for raw in data.get("workspaces", []):
+        wsid = raw.get("workspace_id")
+        root = raw.get("root_path")
+        if not wsid or not root:
+            raise ValueError(
+                f"daecore registry entry missing workspace_id/root_path: {raw!r}"
+            )
+        workspaces.append(
+            WorkspaceEntry(
+                workspace_id=str(wsid),
+                display_name=str(raw.get("display_name") or wsid),
+                root_path=str(root),
+                git_remote=(str(raw["git_remote"]) if raw.get("git_remote") else None),
+                sources_origin=str(raw.get("sources_origin") or "autodetect"),
+                added_at=str(raw.get("added_at") or ""),
+            )
+        )
+    return Registry(
+        workspaces=tuple(workspaces),
+        registry_version=int(data.get("registry_version", REGISTRY_VERSION)),
+    )
+
+
+def save_registry(registry: Registry) -> Path:
+    """Atomically write the registry to `$DAECORE_HOME/config.toml`."""
+    path = registry_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = _emit_registry(registry)
+    tmp = path.with_suffix(".toml.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
+    return path
+
+
+def register_workspace(entry: WorkspaceEntry) -> Registry:
+    """Add or replace `entry` (matched by workspace_id) and persist. Returns the
+    updated registry. Idempotent: re-absorbing a workspace updates its row in
+    place rather than duplicating it."""
+    current = load_registry() or Registry()
+    kept = tuple(p for p in current.workspaces if p.workspace_id != entry.workspace_id)
+    updated = Registry(
+        workspaces=(*kept, entry),
+        registry_version=current.registry_version,
+    )
+    save_registry(updated)
+    return updated
+
+
+def active_workspace_path() -> Path:
+    """Path to the active-workspace pointer (`$DAECORE_HOME/last_active.json`).
+
+    A sidecar file, deliberately NOT part of the registry config.toml: the
+    active workspace is a frequently-mutated read-time *view selector*. Folding
+    it into the registry would change `Registry.signature()` and spuriously
+    invalidate/rebuild the whole global index on every `daecore use`.
+    """
+    return home() / "last_active.json"
+
+
+def read_active_workspace() -> str | None:
+    """Return the active workspace id, or None when unset / unreadable.
+
+    Tolerant by design — a missing or malformed pointer means "no active
+    workspace" (recall falls back to the all-merged default), never an error.
+    Read FRESH on every call so a `daecore use` from another process is seen by
+    a long-lived daemon immediately (no in-process caching).
+    """
+    path = active_workspace_path()
+    if not path.exists():
+        return None
+    try:
+        with open(path, "rb") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    wsid = data.get("workspace_id") if isinstance(data, dict) else None
+    return str(wsid) if wsid else None
+
+
+def write_active_workspace(workspace_id: str) -> Path:
+    """Atomically set the active-workspace pointer.
+
+    Validation that `workspace_id` is actually registered is the CALLER's
+    responsibility (the `daecore use` CLI and the `set_active_workspace` MCP
+    tool both reject unknown ids); this helper is pure persistence.
+    """
+    path = active_workspace_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(
+        {
+            "workspace_id": str(workspace_id),
+            "set_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        },
+        ensure_ascii=False,
+    )
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(payload, encoding="utf-8")
+    tmp.replace(path)
+    return path
+
+
+def clear_active_workspace() -> None:
+    """Remove the active-workspace pointer (revert to the all-merged default)."""
+    path = active_workspace_path()
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def _toml_str(value: str) -> str:
+    """Emit a TOML basic string with the two mandatory escapes (`\\` and `"`)."""
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _emit_registry(registry: Registry) -> str:
+    lines = [
+        "# daecore global workspace registry. Managed by `daecore absorb`.",
+        "# Presence of this file enables global multi-workspace mode: one",
+        "# ~/.daecore/index.db tagged by workspace_id across every absorbed repo.",
+        "",
+        f"registry_version = {int(registry.registry_version)}",
+        "",
+    ]
+    for p in sorted(registry.workspaces, key=lambda e: e.workspace_id):
+        lines.append("[[workspaces]]")
+        lines.append(f"workspace_id = {_toml_str(p.workspace_id)}")
+        lines.append(f"display_name = {_toml_str(p.display_name)}")
+        # Store root with forward slashes so the value is portable + needs no
+        # backslash escaping on Windows.
+        lines.append(f"root_path = {_toml_str(str(Path(p.root_path)).replace(chr(92), '/'))}")
+        if p.git_remote:
+            lines.append(f"git_remote = {_toml_str(p.git_remote)}")
+        lines.append(f"sources_origin = {_toml_str(p.sources_origin)}")
+        if p.added_at:
+            lines.append(f"added_at = {_toml_str(p.added_at)}")
+        lines.append("")
+    return "\n".join(lines)
+
+
+__all__ = [
+    "WorkspaceEntry",
+    "Registry",
+    "REGISTRY_VERSION",
+    "load_registry",
+    "register_workspace",
+    "registry_exists",
+    "registry_path",
+    "save_registry",
+    "active_workspace_path",
+    "read_active_workspace",
+    "write_active_workspace",
+    "clear_active_workspace",
+]

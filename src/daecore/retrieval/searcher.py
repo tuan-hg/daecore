@@ -215,6 +215,7 @@ class SemanticSearcher:
         self._reranker_failed_at: float | None = None
         self._rowids_cache: dict[str, set[int]] = {}
         self._facet_rowids_cache: dict[tuple, set[int]] = {}
+        self._workspace_rowids_cache: dict[tuple, set[int]] = {}
         self._load()
 
     def _effective_embedder_model(self) -> str:
@@ -277,6 +278,7 @@ class SemanticSearcher:
         self._vocab_cache = None
         self._rowids_cache: dict[str, set[int]] = {}
         self._facet_rowids_cache: dict[tuple, set[int]] = {}
+        self._workspace_rowids_cache: dict[tuple, set[int]] = {}
         self._known_zones_cache = None
 
     def close(self):
@@ -290,6 +292,7 @@ class SemanticSearcher:
         self._vocab_cache = None
         self._rowids_cache: dict[str, set[int]] = {}
         self._facet_rowids_cache: dict[tuple, set[int]] = {}
+        self._workspace_rowids_cache: dict[tuple, set[int]] = {}
         self._known_zones_cache = None
 
     @property
@@ -958,6 +961,7 @@ class SemanticSearcher:
                       expand_if_weak: bool = False,
                       _already_expanded: bool = False,
                       facet_rowids: set[int] | None = None,
+                      workspace_rowids: set[int] | None = None,
                       oci_context: 'oci_ranker.QueryContext | None' = None):
         """BM25 + dense + (RRF or TM2C2) fusion + optional cross-encoder rerank.
 
@@ -995,6 +999,8 @@ class SemanticSearcher:
         allowed_rowids = self._rowids_for_source(source_filter) if source_filter else None
         if facet_rowids is not None:
             allowed_rowids = facet_rowids if allowed_rowids is None else (allowed_rowids & facet_rowids)
+        if workspace_rowids is not None:
+            allowed_rowids = workspace_rowids if allowed_rowids is None else (allowed_rowids & workspace_rowids)
         # An empty allowed_rowids (not None, but empty set) means no chunks can
         # match — return early rather than retrieving the full corpus for nothing.
         if allowed_rowids is not None and len(allowed_rowids) == 0:
@@ -1080,6 +1086,7 @@ class SemanticSearcher:
                 already_expanded=_already_expanded,
                 expand_if_weak=expand_if_weak,
                 facet_rowids=facet_rowids,
+                workspace_rowids=workspace_rowids,
                 hybrid_kwargs={
                     'top_n': top_n,
                     'rrf_k': rrf_k,
@@ -1108,6 +1115,7 @@ class SemanticSearcher:
                 already_expanded=_already_expanded,
                 expand_if_weak=expand_if_weak,
                 facet_rowids=facet_rowids,
+                workspace_rowids=workspace_rowids,
                 hybrid_kwargs={
                     'top_n': top_n,
                     'rrf_k': rrf_k,
@@ -1144,6 +1152,7 @@ class SemanticSearcher:
                 already_expanded=_already_expanded,
                 expand_if_weak=expand_if_weak,
                 facet_rowids=facet_rowids,
+                workspace_rowids=workspace_rowids,
                 hybrid_kwargs={
                     'top_n': top_n,
                     'rrf_k': rrf_k,
@@ -1175,6 +1184,7 @@ class SemanticSearcher:
                 already_expanded=_already_expanded,
                 expand_if_weak=expand_if_weak,
                 facet_rowids=facet_rowids,
+                workspace_rowids=workspace_rowids,
                 hybrid_kwargs={
                     'top_n': top_n,
                     'rrf_k': rrf_k,
@@ -1206,6 +1216,7 @@ class SemanticSearcher:
             already_expanded=_already_expanded,
             expand_if_weak=expand_if_weak,
             facet_rowids=facet_rowids,
+            workspace_rowids=workspace_rowids,
             hybrid_kwargs={
                 'top_n': top_n,
                 'rrf_k': rrf_k,
@@ -1214,6 +1225,7 @@ class SemanticSearcher:
                 'alpha': alpha,
                 'graph_expand_max': graph_expand_max,
                 'query_variants': query_variants,
+                'oci_context': oci_context,
             },
         )
 
@@ -1328,6 +1340,42 @@ class SemanticSearcher:
         ).fetchall()
         result = {int(r['rowid']) for r in rows}
         self._rowids_cache[source] = result
+        return result
+
+    def _rowids_for_workspace(self, workspace_ids) -> set[int]:
+        """Rowids for chunks scoped to the given workspaces.
+
+        Includes rows with NULL workspace_id (memory rows and legacy/single-repo
+        corpus carry NULL by design — see the storage `chunks` DDL): a corpus
+        workspace filter must narrow per-workspace corpus docs WITHOUT dropping
+        workspace-agnostic rows, which are governed by their own scope axis. The
+        filter is composed only into the corpus channel of `hybrid_search`, so
+        the NULL disjunct also keeps single-repo / legacy corpus visible under
+        a scoped query rather than silently hiding it.
+
+        Cached per sorted workspace_id tuple; invalidated alongside
+        `_rowids_cache` in invalidate_caches() and close().
+        """
+        key = tuple(sorted(workspace_ids))
+        cached = self._workspace_rowids_cache.get(key)
+        if cached is not None:
+            return cached
+        if self.conn is None:
+            self._workspace_rowids_cache[key] = set()
+            return set()
+        if key:
+            placeholders = ','.join('?' for _ in key)
+            sql = (
+                f'SELECT rowid FROM chunks WHERE workspace_id IN ({placeholders}) '
+                'OR workspace_id IS NULL'
+            )
+            params = list(key)
+        else:
+            sql = 'SELECT rowid FROM chunks WHERE workspace_id IS NULL'
+            params = []
+        rows = self.conn.execute(sql, params).fetchall()
+        result = {int(r['rowid']) for r in rows}
+        self._workspace_rowids_cache[key] = result
         return result
 
     def _rowids_for_facets(
@@ -1474,6 +1522,7 @@ class SemanticSearcher:
         threshold: float | None = None,
         hybrid_kwargs: dict | None = None,
         facet_rowids: set[int] | None = None,
+        workspace_rowids: set[int] | None = None,
     ) -> 'SearchResults':
         """Evaluate `AdaptiveTopKPolicy` and re-run with an expanded top_k.
 
@@ -1542,6 +1591,7 @@ class SemanticSearcher:
                 expand_if_weak=False,
                 _already_expanded=True,
                 facet_rowids=facet_rowids,
+                workspace_rowids=workspace_rowids,
                 **kwargs,
             )
         if not isinstance(expanded, SearchResults):

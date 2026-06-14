@@ -127,6 +127,11 @@ eval/p5/SUBAGENT-PROMPTS.md
 # eval/golden_set*.jsonl.
 eval/private/
 
+# Root-level eval scratch (GATE pooling / adjudication temp files that land in
+# the repo root instead of eval/). Reference-only; never source for a pipeline.
+/pools_tmp_*.jsonl
+/preliminary_judgments_*.txt
+
 # Private experimental scripts. Most variants
 # were rejected; kept locally as historical record of what was tried.
 # Pair with the rejection rationale in design-canon § retrieval bucket

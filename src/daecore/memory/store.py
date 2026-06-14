@@ -143,13 +143,16 @@ def _resolve_project_dir_for_auto_route(home: Path, config_or_root) -> Path:
     Canonical layout is ``<home>/projects/<id>/store.enc``. Resolution
     order (highest priority first):
 
-    1. ``config_or_root.project_id`` — explicit caller-supplied id.
-    2. ``DAECORE_PROJECT_ID`` environment variable.
-    3. Auto-resolve: walk ``<home>/projects/`` for dirs containing
+    1. An explicit project id: a ``project_id`` attribute on an explicitly-
+       passed object, else the ``DAECORE_PROJECT_ID`` environment variable.
+       (The standard loaded Config no longer carries ``project_id`` — the
+       corpus axis renamed it to ``workspace_id`` — so the env var is the live
+       operator knob for the memory-store ECS project.)
+    2. Auto-resolve: walk ``<home>/projects/`` for dirs containing
        ``store.enc``. Exactly one found → return it. Zero found → lazy
        target ``<home>/projects/<DEFAULT_PROJECT_ID>/``.  More than one
        found → raise :class:`EcsRequiredButUnavailableError`; the caller
-       must supply an explicit project id via option 1 or 2.
+       must supply an explicit project id via option 1.
 
     The bare directory name is what gets fed into HKDF as the salt,
     so the path returned here uniquely determines the project_key
@@ -182,9 +185,8 @@ def _resolve_project_dir_for_auto_route(home: Path, config_or_root) -> Path:
         raise EcsRequiredButUnavailableError(
             f"Multiple per-project stores found under {projects_root} "
             f"({ids}). Auto-routing is ambiguous with more than one "
-            f"store.enc present. Pass an explicit project via "
-            f"config.project_id or the DAECORE_PROJECT_ID environment "
-            f"variable to resolve the ambiguity."
+            f"store.enc present. Pass an explicit project via the "
+            f"DAECORE_PROJECT_ID environment variable to resolve the ambiguity."
         )
 
     # Zero candidates — lazy target: project dir will be created on

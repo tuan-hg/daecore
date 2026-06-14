@@ -53,13 +53,14 @@ def _make_stub_searcher(initial_results: list[dict[str, Any]],
                           fusion='rrf', alpha=0.6,
                           graph_expand_max=0, query_variants=None,
                           expand_if_weak=False, _already_expanded=False,
-                          facet_rowids=None):
+                          facet_rowids=None, workspace_rowids=None):
         calls.append({
             'query_text': query_text,
             'top_k': top_k,
             'top_n': top_n,
             'source_filter': source_filter,
             'facet_rowids': facet_rowids,
+            'workspace_rowids': workspace_rowids,
             'expand_if_weak': expand_if_weak,
             '_already_expanded': _already_expanded,
         })

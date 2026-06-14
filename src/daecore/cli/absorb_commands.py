@@ -2,11 +2,11 @@
 
 Absorb is the cross-repo ingestion verb: point it at any workspace (an
 explicit path, or the current directory) and daecore derives a stable
-`project_id` for it, resolves its sources (the repo's `daecore.toml` if
+`workspace_id` for it, resolves its sources (the repo's `daecore.toml` if
 present, else autodetect), shows a confirm panel, and on confirm registers
-the project in `~/.daecore/config.toml` and rebuilds the shared
-`~/.daecore/index.db` tagged by `project_id`. Recall then spans every
-absorbed project (merged) until per-project scoping lands.
+the workspace in `~/.daecore/config.toml` and rebuilds the shared
+`~/.daecore/index.db` tagged by `workspace_id`. Recall then spans every
+absorbed workspace (merged) until per-workspace scoping lands.
 """
 from __future__ import annotations
 
@@ -35,11 +35,11 @@ def _count_docs(root: Path) -> int:
 def cmd_absorb(args) -> int:
     """Register a workspace and (re)build the shared global index."""
     from daecore import term
-    from daecore.project.identity import identify_project
-    from daecore.project.registry import (
-        ProjectEntry,
+    from daecore.workspace.identity import identify_workspace
+    from daecore.workspace.registry import (
+        WorkspaceEntry,
         load_registry,
-        register_project,
+        register_workspace,
     )
 
     raw_path = getattr(args, 'path', None)
@@ -48,7 +48,7 @@ def cmd_absorb(args) -> int:
         print(f"ERROR: {root} is not a directory", file=sys.stderr)
         return 1
 
-    ident = identify_project(root)
+    ident = identify_workspace(root)
 
     toml_path = root / 'daecore.toml'
     if toml_path.exists():
@@ -74,7 +74,7 @@ def cmd_absorb(args) -> int:
             return 1
 
     existing = load_registry()
-    is_update = bool(existing and existing.get(ident.project_id))
+    is_update = bool(existing and existing.get(ident.workspace_id))
     target_index = home() / 'index.db'
 
     identified_by = ident.derivation
@@ -84,8 +84,8 @@ def cmd_absorb(args) -> int:
     term.render_panel(
         'daecore absorb (update)' if is_update else 'daecore absorb',
         [
-            ('project', ident.display_name),
-            ('project_id', ident.project_id),
+            ('workspace', ident.display_name),
+            ('workspace_id', ident.workspace_id),
             ('root', str(root)),
             ('identified by', identified_by),
             ('sources', f'{n_sources} ({sources_origin})'),
@@ -109,17 +109,17 @@ def cmd_absorb(args) -> int:
         print("Aborted.")
         return 1
 
-    entry = ProjectEntry(
-        project_id=ident.project_id,
+    entry = WorkspaceEntry(
+        workspace_id=ident.workspace_id,
         display_name=ident.display_name,
         root_path=str(root),
         git_remote=ident.git_remote,
         sources_origin=sources_origin,
         added_at=datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
     )
-    registry = register_project(entry)
+    registry = register_workspace(entry)
     print(
-        f"  registered {ident.project_id} ({ident.display_name})",
+        f"  registered {ident.workspace_id} ({ident.display_name})",
         file=sys.stderr,
     )
 
@@ -136,13 +136,13 @@ def cmd_absorb(args) -> int:
         )
         return 1
     print(
-        "  rebuilding the global index across all registered projects...",
+        "  rebuilding the global index across all registered workspaces...",
         file=sys.stderr,
     )
     stats = build_global_index(global_config, registry)
     print(
         f"  done: {stats['chunk_count']} chunks across "
-        f"{stats['projects']} project(s) -> {target_index}",
+        f"{stats['workspaces']} workspace(s) -> {target_index}",
         file=sys.stderr,
     )
     return 0

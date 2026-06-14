@@ -248,9 +248,9 @@ class ScopeConfig:
     """`[scope]` table — recall scope filter behaviour.
 
     Three modes:
-      ``strict``   current project only (scope == current workspace scope)
-      ``relaxed``  current project + records with no scope set
-      ``all``      every opted-in project (no scope filtering)
+      ``strict``   current workspace only (scope == current workspace scope)
+      ``relaxed``  current workspace + records with no scope set
+      ``all``      every opted-in workspace (no scope filtering)
 
     ``mode`` is the active mode.  ``_auto_detected`` records whether the
     mode was set by the toml override (False) or by auto-detect logic
@@ -286,6 +286,29 @@ class SalienceConfig:
     advisory_token_budget: int = 1500
 
 
+VALID_CROSS_WORKSPACE_DEFAULTS = ("all", "active")
+
+
+@dataclass(frozen=True)
+class CrossWorkspaceConfig:
+    """`[recall.cross_workspace]` — default recall scope across absorbed workspaces.
+
+    Only meaningful in global (multi-workspace) mode. ``default``:
+      ``all``     (shipped default) a bare recall spans EVERY registered
+                  workspace — the personal-multi-workspace posture (your own
+                  repos, intentionally merged).
+      ``active``  a bare recall narrows the CORPUS to the active workspace (set
+                  via ``daecore use`` / ``set_active_workspace``).
+
+    A per-call ``workspaces=`` argument on a recall tool always overrides this
+    default. Memory recall is unaffected by this switch in the current release —
+    cross-workspace memory stays visible; per-workspace memory isolation is a
+    future multi-client posture. Query-time only — deliberately NOT part of
+    ``index_signature`` (changing it must never trigger an index rebuild).
+    """
+    default: str = "all"
+
+
 @dataclass(frozen=True)
 class Config:
     repo_root: Path
@@ -305,6 +328,7 @@ class Config:
     scope: ScopeConfig = field(default_factory=ScopeConfig)
     spatial_bias: SpatialBiasConfig = field(default_factory=SpatialBiasConfig)
     salience: SalienceConfig = field(default_factory=SalienceConfig)
+    cross_workspace: CrossWorkspaceConfig = field(default_factory=CrossWorkspaceConfig)
     # Deterministic facet pins (RFC §4 hatch). Parsed from `[[overrides]]`;
     # consumed by the ingest-time facet resolver. Hashed into
     # `index_signature` because a pin change re-stamps chunk facets.
@@ -320,15 +344,15 @@ class Config:
     # back-compat for tests / scripts that construct stores without a
     # full Config).
     memory_root: Path | None = None
-    # Multi-project fields (global-index mode). `is_global` is True when a
+    # Multi-workspace fields (global-index mode). `is_global` is True when a
     # `~/.daecore/config.toml` registry exists — the index lives at
-    # `~/.daecore/index.db` and every chunk is tagged with `project_id`.
-    # `project_id` is the active project's id (set by the global build /
-    # absorb per-project pass; None in single-repo mode). `registry_signature`
+    # `~/.daecore/index.db` and every chunk is tagged with `workspace_id`.
+    # `workspace_id` is the active workspace's id (set by the global build /
+    # absorb per-workspace pass; None in single-repo mode). `registry_signature`
     # is the global index's `config_hash` (registry membership + embedder),
     # used instead of `index_signature()` for stale detection in global mode.
     is_global: bool = False
-    project_id: str | None = None
+    workspace_id: str | None = None
     registry_signature: str | None = None
 
     def index_signature(self) -> str:

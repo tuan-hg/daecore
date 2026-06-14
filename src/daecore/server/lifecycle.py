@@ -582,6 +582,30 @@ def _detect_scope(cwd: Path | None = None) -> str:
     return str(base.resolve())
 
 
+def _resolve_active_workspace() -> str | None:
+    """The active workspace id for ``scope='active'`` corpus recall, or None.
+
+    Reads the ``~/.daecore/last_active.json`` pointer FRESH on every call (never
+    cached into the Config singleton — a long-lived daemon must observe a
+    ``daecore use`` from another process immediately) and validates it against
+    the live registry. An unset or stale pointer (workspace forgotten / renamed
+    away / registry absent) resolves to None, which the recall resolver treats
+    as the all-merged default rather than an error.
+    """
+    from daecore.workspace.registry import load_registry, read_active_workspace
+
+    wsid = read_active_workspace()
+    if not wsid:
+        return None
+    try:
+        reg = load_registry()
+    except ValueError:
+        return None
+    if reg is None or reg.get(wsid) is None:
+        return None
+    return wsid
+
+
 def _warmup() -> None:
     """Pre-load DB + embedder + reranker so first tool call is hot.
 
@@ -878,16 +902,17 @@ def _background_rebuild_and_swap() -> bool:
         t0 = time.perf_counter()
         try:
             if config.is_global:
-                # Global multi-project index: rebuild EVERY registered project
-                # into the temp file. A single-repo build_index_into would swap
-                # in only the active repo and silently drop the others.
+                # Global multi-workspace index: rebuild EVERY registered
+                # workspace into the temp file. A single-repo build_index_into
+                # would swap in only the active repo and silently drop the
+                # others.
                 import dataclasses
 
-                from daecore.project.registry import load_registry
+                from daecore.workspace.registry import load_registry
                 from daecore.retrieval.indexer import _build_global_index_core
                 # Build into the server's temp file (the surrounding swap +
                 # empty-guard own atomicity), warm-caching embeddings from the
-                # live index so a rebuild doesn't cold re-embed every project.
+                # live index so a rebuild doesn't cold re-embed every workspace.
                 result = _build_global_index_core(
                     dataclasses.replace(config, index_path=temp_path),
                     load_registry(),

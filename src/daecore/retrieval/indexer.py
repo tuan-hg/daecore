@@ -152,7 +152,7 @@ def _index_is_stale(config: Config) -> bool:
                 pass
     if index_epoch is None:
         return True
-    # Global multi-project indexes are keyed by the registry signature
+    # Global multi-workspace indexes are keyed by the registry signature
     # (membership + embedder); single-repo indexes by the per-repo
     # index_signature(). The single-repo branch is unchanged.
     expected_hash = (
@@ -1589,12 +1589,12 @@ def build_index(config: Config) -> dict:
     return result
 
 
-def _autodetect_project_config(root: Path):
-    """Build a Config for a project root with no `daecore.toml` via autodetect.
+def _autodetect_workspace_config(root: Path):
+    """Build a Config for a workspace root with no `daecore.toml` via autodetect.
 
     Uses `auto_init.run_auto_init` to infer sources; sparse repos fall back to
     the packaged zero-config default (`docs/**/*.md`). Returns None if a config
-    can't be built (the project contributes no chunks rather than aborting the
+    can't be built (the workspace contributes no chunks rather than aborting the
     whole global build).
     """
     from daecore.auto_init import run_auto_init
@@ -1607,19 +1607,19 @@ def _autodetect_project_config(root: Path):
             import tomllib
             data = tomllib.loads(result.toml_text)
         return _loader._build_config(data, None, root)
-    except Exception as e:  # noqa: BLE001 — one bad project must not kill the build
+    except Exception as e:  # noqa: BLE001 — one bad workspace must not kill the build
         print(
-            f"  daecore: autodetect failed for {root} ({e}); skipping project",
+            f"  daecore: autodetect failed for {root} ({e}); skipping workspace",
             file=sys.stderr,
         )
         return None
 
 
-def _resolve_project_config(entry, *, embedder_model: str):
-    """Resolve one registered project's indexing Config.
+def _resolve_workspace_config(entry, *, embedder_model: str):
+    """Resolve one registered workspace's indexing Config.
 
     Loads the repo's `daecore.toml` when present, else autodetects sources.
-    Stamps `project_id`, pins `repo_root` to the registered root, and aligns
+    Stamps `workspace_id`, pins `repo_root` to the registered root, and aligns
     `embedder_model` with the global model so cached embeddings + the shared
     index agree. Returns None when the root is gone or no config could build.
     """
@@ -1629,7 +1629,7 @@ def _resolve_project_config(entry, *, embedder_model: str):
     root = Path(entry.root_path)
     if not root.is_dir():
         print(
-            f"  daecore: project root missing, skipping: {root}",
+            f"  daecore: workspace root missing, skipping: {root}",
             file=sys.stderr,
         )
         return None
@@ -1642,14 +1642,14 @@ def _resolve_project_config(entry, *, embedder_model: str):
                 f"  daecore: bad daecore.toml at {root} ({e}); autodetecting",
                 file=sys.stderr,
             )
-            cfg = _autodetect_project_config(root)
+            cfg = _autodetect_workspace_config(root)
     else:
-        cfg = _autodetect_project_config(root)
+        cfg = _autodetect_workspace_config(root)
     if cfg is None:
         return None
     return dataclasses.replace(
         cfg,
-        project_id=entry.project_id,
+        workspace_id=entry.workspace_id,
         repo_root=root,
         embedder_model=embedder_model,
         is_global=False,
@@ -1663,32 +1663,34 @@ def _build_global_index_core(
     *,
     cache_source_path: str | None = None,
 ) -> dict:
-    """Build the shared multi-project index at `db_path` (NO snapshot/swap).
+    """Build the shared multi-workspace index at `db_path` (NO snapshot/swap).
 
-    Each registered project's sources are resolved (repo `daecore.toml` or
-    autodetect), facet-stamped with that project's OWN config (so per-project
+    Each registered workspace's sources are resolved (repo `daecore.toml` or
+    autodetect), facet-stamped with that workspace's OWN config (so per-workspace
     `[[overrides]]` / `[[roots]]` apply correctly), and tagged with its
-    `project_id`. Chunk ids are project-scoped so two repos with an identical
+    `workspace_id`. Chunk ids are workspace-scoped so two repos with an identical
     file at the same relative path don't collide.
 
     Reads the warm embedding cache from `cache_source_path` (the live index)
     when set and != `db_path`, so an out-of-place temp build reuses embeddings
-    instead of cold re-embedding every project; in-place builds read the cache
+    instead of cold re-embedding every workspace; in-place builds read the cache
     from `db_path` before the reset.
 
     Callers own atomicity (temp-build + atomic swap) and the empty-rebuild
-    guard — see `build_global_index`. Graph references are out of scope here.
+    guard — see `build_global_index`. Graph references are populated per-workspace
+    after the corpus insert (no-op for workspaces with graph disabled).
     """
     effective_embedder = config.embedder_model
     effective_dim = storage.infer_embed_dim(effective_embedder)
 
-    per_project: list[tuple[str, int]] = []
+    per_workspace: list[tuple[str, int]] = []
     skipped: list[str] = []
     all_chunks: list[dict] = []
-    for entry in registry.projects:
-        pcfg = _resolve_project_config(entry, embedder_model=effective_embedder)
+    cfg_by_wsid: dict[str, Config] = {}
+    for entry in registry.workspaces:
+        pcfg = _resolve_workspace_config(entry, embedder_model=effective_embedder)
         if pcfg is None:
-            skipped.append(entry.project_id)
+            skipped.append(entry.workspace_id)
             continue
         try:
             raw = _collect_chunks(pcfg)
@@ -1699,17 +1701,18 @@ def _build_global_index_core(
             pcfg, raw, classifier=_load_ingest_classifier(pcfg),
         )
         for c in raw:
-            c['project_id'] = entry.project_id
-        per_project.append((entry.project_id, len(raw)))
+            c['workspace_id'] = entry.workspace_id
+        per_workspace.append((entry.workspace_id, len(raw)))
+        cfg_by_wsid[entry.workspace_id] = pcfg
         all_chunks.extend(raw)
         print(
-            f"  project {entry.display_name} ({entry.project_id}): "
+            f"  workspace {entry.display_name} ({entry.workspace_id}): "
             f"{len(raw)} chunks",
             file=sys.stderr,
         )
     if skipped:
         print(
-            f"  WARNING: {len(skipped)} registered project(s) skipped "
+            f"  WARNING: {len(skipped)} registered workspace(s) skipped "
             f"(missing root or unbuildable config): {skipped}",
             file=sys.stderr,
         )
@@ -1717,7 +1720,7 @@ def _build_global_index_core(
     chunk_ids = [
         storage.chunk_id(
             c['content'], c.get('source_path', ''), c.get('section_path'),
-            project_id=c.get('project_id'),
+            workspace_id=c.get('workspace_id'),
         )
         for c in all_chunks
     ]
@@ -1748,9 +1751,9 @@ def _build_global_index_core(
             storage.reset_corpus(conn)
             storage.init_schema(conn, embed_dim=effective_dim)
 
-        # Dedupe by the project-scoped id (first-write-wins, matching
-        # _build_index_core); cross-project collisions are already avoided by
-        # the project_id namespace, so this only collapses intra-project dups.
+        # Dedupe by the workspace-scoped id (first-write-wins, matching
+        # _build_index_core); cross-workspace collisions are already avoided by
+        # the workspace_id namespace, so this only collapses intra-workspace dups.
         seen: set[str] = set()
         ded_chunks: list[dict] = []
         ded_ids: list[str] = []
@@ -1797,12 +1800,32 @@ def _build_global_index_core(
             conn.rollback()
             raise
 
+        # Per-workspace graph references — grouped by workspace_id so refs never
+        # cross a workspace boundary and each workspace's own graph patterns +
+        # repo_root apply. No-op for workspaces with graph disabled.
+        n_refs = 0
+        if any(pc.graph.enabled for pc in cfg_by_wsid.values()):
+            refs_by_pid: dict[str, list[int]] = {}
+            for i, c in enumerate(ded_chunks):
+                refs_by_pid.setdefault(c.get('workspace_id') or '', []).append(i)
+            for pid, idxs in refs_by_pid.items():
+                pcfg = cfg_by_wsid.get(pid)
+                if pcfg is None:
+                    continue
+                n_refs += _populate_references(
+                    conn,
+                    [ded_chunks[i] for i in idxs],
+                    [ded_ids[i] for i in idxs],
+                    pcfg,
+                )
+
         n_memory = _project_memory_records(conn, config)
         n = storage.get_chunk_count(conn)
         return {
             'chunk_count': n,
-            'projects': len(per_project),
+            'workspaces': len(per_workspace),
             'memory_rows': n_memory,
+            'references': n_refs,
             'embedded': len(needs),
             'cached': len(ded_ids) - len(needs),
             'skipped': len(skipped),
@@ -1823,7 +1846,7 @@ def build_global_index(config: Config, registry) -> dict:
     The live index is UNTOUCHED until the swap, so an embed failure mid-build
     (model download, OOM, Ctrl-C) or a registry whose roots all vanished cannot
     wipe an existing corpus. A FULL rebuild reconstructs every registered
-    project, so a previously-absorbed project can never be silently dropped.
+    workspace, so a previously-absorbed workspace can never be silently dropped.
     `DAECORE_ALLOW_EMPTY_REBUILD=1` forces an empty swap.
     """
     import dataclasses
@@ -1856,9 +1879,9 @@ def build_global_index(config: Config, registry) -> dict:
         except OSError:
             pass
         raise EmptyRebuildError(
-            "global rebuild produced 0 chunks across all registered projects "
+            "global rebuild produced 0 chunks across all registered workspaces "
             "but the existing index is non-empty — refusing to wipe it. Check "
-            "the registered project roots for moved/empty repos. Set "
+            "the registered workspace roots for moved/empty repos. Set "
             "DAECORE_ALLOW_EMPTY_REBUILD=1 to force."
         )
 

@@ -195,11 +195,16 @@ class IdempotentOpenMigrateTests(unittest.TestCase):
 class SchemaVersionContractTests(unittest.TestCase):
     """SCHEMA_VERSION constant and verify_schema/SchemaMismatchError contract."""
 
-    def test_schema_version_is_positive_int(self) -> None:
-        """SCHEMA_VERSION must be a positive integer (not None, str, or 0)."""
+    def test_schema_version_is_positive_number(self) -> None:
+        """SCHEMA_VERSION must be a positive number (not None, str, or 0).
+
+        Convention: a major/structural change bumps the integer (12 -> 13); a
+        minor rename/relabel bumps the decimal (13 -> 13.1). So the constant is
+        an int or a float.
+        """
         from daecore import storage
 
-        self.assertIsInstance(storage.SCHEMA_VERSION, int)
+        self.assertIsInstance(storage.SCHEMA_VERSION, (int, float))
         self.assertGreater(storage.SCHEMA_VERSION, 0)
 
     def test_verify_schema_raises_on_version_below_current(self) -> None:

@@ -81,6 +81,7 @@ from daecore.server.lifecycle import (
     _profile_recall,
     _profile_state,
     _recall_path_is_warm,
+    _resolve_active_workspace,
     _resolve_rerank_eager,
     _warmup,
     index_build_in_progress,
@@ -107,9 +108,11 @@ from daecore.server.search import (
     _search_corpus_by_facets,
     _search_corpus_for_profile,
     _search_corpus_timeline,
+    _resolve_workspace_ids,
     _search_source,
     _search_timeline_merged,
     _union_memtable,
+    _workspace_rowids_for,
 )
 
 # Re-export stable-identity primitives only. Locks are never reassigned —
@@ -568,6 +571,7 @@ from daecore.server.tools.admin import (  # noqa: F401
     health,
     refresh_archive,
     resolve_conflict,
+    set_active_workspace,
 )
 from daecore.server.tools.memory import (  # noqa: F401
     brief,

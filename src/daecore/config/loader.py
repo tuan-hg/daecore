@@ -55,10 +55,12 @@ from daecore.config.schema import (
     DEFAULT_FUSION_MODE,
     DEFAULT_RERANKER_MODEL,
     DEFAULT_RRF_K,
+    VALID_CROSS_WORKSPACE_DEFAULTS,
     VALID_FUSION_MODES,
     VALID_GRAPH_REF_TYPES,
     Config,
     ConfigError,
+    CrossWorkspaceConfig,
     DaemonConfig,
     FusionConfig,
     GraphConfig,
@@ -329,6 +331,23 @@ def _parse_salience(d: dict) -> SalienceConfig:
     )
 
 
+def _parse_cross_workspace(d: dict) -> CrossWorkspaceConfig:
+    """Parse `[recall.cross_workspace]` — the default cross-workspace recall posture.
+
+    Single key `default` in {"all", "active"} (default "all"). Validated at load
+    time so a typo fails fast rather than silently flipping the merged-recall
+    default.
+    """
+    default = CrossWorkspaceConfig()
+    raw = d.get("default", default.default)
+    if raw not in VALID_CROSS_WORKSPACE_DEFAULTS:
+        raise ConfigError(
+            "recall.cross_workspace.default must be one of "
+            f"{VALID_CROSS_WORKSPACE_DEFAULTS} (got {raw!r})"
+        )
+    return CrossWorkspaceConfig(default=raw)
+
+
 def _resolve_repo_root(config_path: Path | None, explicit_root: Path | None) -> Path:
     if explicit_root is not None:
         return explicit_root.resolve()
@@ -592,12 +611,12 @@ def _build_config(
             file=sys.stderr,
         )
 
-    # Global multi-project mode: a `~/.daecore/config.toml` registry flips the
-    # index to the shared `~/.daecore/index.db` tagged by project_id. Single-repo
+    # Global multi-workspace mode: a `~/.daecore/config.toml` registry flips the
+    # index to the shared `~/.daecore/index.db` tagged by workspace_id. Single-repo
     # (no registry) is unchanged — `is_global` stays False and `index_signature()`
     # drives stale detection (this branch leaves index_path + signature exactly as
     # before). An explicit DAECORE_INDEX / [index].path override is still honored.
-    from daecore.project import registry as _registry
+    from daecore.workspace import registry as _registry
     _reg = _registry.load_registry()
     is_global = _reg is not None
     registry_signature: str | None = None
@@ -605,8 +624,13 @@ def _build_config(
         if index_path_raw is None:
             index_path = home() / 'index.db'
         import hashlib as _hashlib
+        from daecore.storage import SCHEMA_VERSION as _schema_version
+        # Fold embedder + SCHEMA_VERSION into the global config_hash so a schema
+        # bump (or embedder swap) proactively marks the global index stale and
+        # triggers the normal rebuild — matching the single-repo index_signature
+        # path, which also depends on the schema being current.
         registry_signature = _hashlib.sha256(
-            f"{_reg.signature()}|{embedder_model}".encode('utf-8')
+            f"{_reg.signature()}|{embedder_model}|{_schema_version}".encode('utf-8')
         ).hexdigest()[:16]
 
     fusion = _parse_fusion(data.get("fusion") or {})
@@ -771,6 +795,20 @@ def _build_config(
         else home() / 'memory' / 'records.jsonl'
     )
     scope_cfg = _build_scope_config(data.get("scope") or {}, _records_path_for_scope)
+    # Memory coherence in global (multi-workspace) mode. ScopeConfig auto-detect
+    # returns 'strict' at >=2 distinct scopes — exactly the multi-workspace
+    # absorb case. Left as-is, memory recall would silently narrow to the current
+    # workspace while corpus recall spans all of them, contradicting the locked
+    # all-merged default. When a registry is present AND the mode was
+    # auto-detected (not an explicit operator override), span every workspace's
+    # memory so both axes default to all-merged. Per-workspace memory isolation
+    # is a future multi-client posture.
+    if is_global and getattr(scope_cfg, "_auto_detected", False) and scope_cfg.mode != "all":
+        from dataclasses import replace as _replace
+        scope_cfg = _replace(scope_cfg, mode="all")
+    cross_workspace_cfg = _parse_cross_workspace(
+        (data.get("recall") or {}).get("cross_workspace") or {}
+    )
 
     return Config(
         repo_root=repo_root,
@@ -792,6 +830,7 @@ def _build_config(
         scope=scope_cfg,
         spatial_bias=spatial_bias,
         salience=salience,
+        cross_workspace=cross_workspace_cfg,
         memory_root=memory_root,
         is_global=is_global,
         registry_signature=registry_signature,

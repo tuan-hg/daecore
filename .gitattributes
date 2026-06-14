@@ -1,0 +1,18 @@
+# Cross-platform line-ending policy: store and check out LF everywhere.
+# Kills CRLF churn from Windows editors on this Python codebase.
+* text=auto eol=lf
+
+# Binary artifacts — never line-ending-normalize or text-diff.
+*.onnx   binary
+*.bin    binary
+*.db     binary
+*.sqlite binary
+*.gz     binary
+*.zip    binary
+*.png    binary
+*.jpg    binary
+*.jpeg   binary
+*.gif    binary
+*.ico    binary
+*.woff   binary
+*.woff2  binary

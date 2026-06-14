@@ -101,10 +101,12 @@ def _routing_nudge(current_source_name: str, all_sources) -> str:
 def _make_recall_tool(source, all_sources):
     """Build a `recall_<name>` MCP tool function for one source.
 
-    Note: per-source ``recall_<name>`` tools do not accept a ``scope=``
-    parameter (deferred). Scope filtering is applied automatically from
-    the server-detected current scope. Only ``recall_memory`` and
-    ``remember`` accept an explicit ``scope=`` override.
+    Per-source ``recall_<name>`` tools accept a ``workspaces=`` argument
+    (a workspace id / display-name, ``"active"``, ``"all"``, or a comma-separated
+    list) to scope the CORPUS to specific absorbed workspaces. Omitted, the
+    ``[recall.cross_workspace]`` posture decides (default: all workspaces
+    merged). The memory ``scope=`` axis is separate (``recall_memory`` /
+    ``remember`` only) and unaffected by ``workspaces=``.
     """
     label = source.name.replace('_', ' ').title()
     tool_name = f'recall_{source.name}'
@@ -112,6 +114,7 @@ def _make_recall_tool(source, all_sources):
 
     @mcp_tool_guard(tool_name, breach_check=True)
     def _tool(query: str, threshold: float = 0.20, max_results: int = 20,
+              workspaces: str | None = None,
               ctx: Context | None = None) -> str:
         import daecore.server as _s
         from daecore.observability import query_log
@@ -125,8 +128,12 @@ def _make_recall_tool(source, all_sources):
         threshold = _s._clamp_threshold(threshold)
         max_results = _s._clamp_max_results(max_results)
         agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
+        try:
+            workspace_ids = _s._resolve_workspace_ids(_s._get_config(), workspaces)
+        except ValueError as e:
+            return f"ERROR: {e}"
 
-        cache_key = (tool_name, query, threshold, max_results)
+        cache_key = (tool_name, query, threshold, max_results, workspace_ids)
         cached = _s._cache_get(cache_key)
         if cached is not None:
             body, hits, results = cached
@@ -145,6 +152,7 @@ def _make_recall_tool(source, all_sources):
                 top_n=max(max_results, 20),
                 dense_threshold=threshold,
                 reconstitute=source.reconstitute,
+                workspace_ids=workspace_ids,
             )
             _s._profile_recall('search_total', (time.perf_counter() - t) * 1000)
             t = time.perf_counter()
@@ -276,8 +284,62 @@ def _make_recall_tool(source, all_sources):
     return _tool
 
 
+def _effective_sources(config):
+    """Source set to register `recall_<name>` tools for.
+
+    Single-repo: the active config's `[[sources]]`. Global (multi-workspace):
+    the deduped UNION (by source name) of every registered workspace's sources,
+    so an absorbed workspace's UNIQUE source names each get a dedicated recall
+    tool. The `source` column is workspace-agnostic, so one `recall_<name>` tool
+    already spans every workspace's rows under that name; a `workspaces=`
+    argument narrows it. Per-workspace resolution is fail-soft: a moved or
+    unbuildable workspace is skipped-and-warned, never killing the whole recall
+    surface.
+    """
+    if not getattr(config, 'is_global', False):
+        return config.sources
+
+    import sys
+
+    from daecore.retrieval.indexer import _resolve_workspace_config
+    from daecore.workspace.registry import load_registry
+
+    try:
+        registry = load_registry()
+    except ValueError:
+        registry = None
+    if registry is None:
+        return config.sources
+
+    seen: dict[str, object] = {}
+    # Active config first so its source objects win a name collision.
+    for source in config.sources:
+        seen.setdefault(source.name, source)
+    for entry in registry.workspaces:
+        try:
+            wcfg = _resolve_workspace_config(
+                entry, embedder_model=config.embedder_model,
+            )
+        except Exception as exc:  # noqa: BLE001 - one bad workspace must not kill recall
+            print(
+                f"daecore: skipping workspace {entry.workspace_id} for "
+                f"recall-tool registration: {exc}",
+                file=sys.stderr,
+            )
+            continue
+        if wcfg is None:
+            continue
+        for source in wcfg.sources:
+            seen.setdefault(source.name, source)
+    return tuple(seen.values())
+
+
 def _register_recall_tools(config):
-    """One `recall_<source>` tool per [[sources]] entry.
+    """One `recall_<source>` tool per source.
+
+    Single-repo: one per active `[[sources]]` entry. Global: one per source
+    name across the UNION of all registered workspaces (see `_effective_sources`)
+    so an absorbed workspace's unique sources each get a tool.
 
     Sources whose `recall_<name>` is retired (see server.RETIRED_TOOL_NAMES —
     the same authority the instructions builder consumes, so advertisement
@@ -286,10 +348,11 @@ def _register_recall_tools(config):
     and reachable through recall_learnings.
     """
     from daecore.server import RETIRED_TOOL_NAMES
-    for source in config.sources:
+    sources = _effective_sources(config)
+    for source in sources:
         if f'recall_{source.name}' in RETIRED_TOOL_NAMES:
             continue
-        tool_fn = _make_recall_tool(source, config.sources)
+        tool_fn = _make_recall_tool(source, sources)
         mcp.tool(name=f'recall_{source.name}')(tool_fn)
 
 
@@ -324,6 +387,7 @@ def _make_facet_recall_tool(
         memory_class: str | None = None,
         include_derived: bool = False,
         as_of: str | None = None,  # TODO: recency filtering (accepted, unused)
+        workspaces: str | None = None,
         ctx=None,
     ) -> str:
         import daecore.server as _s
@@ -339,9 +403,13 @@ def _make_facet_recall_tool(
         max_results = _s._clamp_max_results(max_results)
         agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
 
+        try:
+            workspace_ids = _s._resolve_workspace_ids(_s._get_config(), workspaces)
+        except ValueError as e:
+            return f"ERROR: {e}"
         cache_key = (
             tool_name, query, threshold, max_results, lifecycle, authority,
-            memory_class, include_derived,
+            memory_class, include_derived, workspace_ids,
         )
         cached = _s._cache_get(cache_key)
         if cached is not None:
@@ -368,6 +436,7 @@ def _make_facet_recall_tool(
                 top_k=max_results,
                 top_n=max(max_results, 20),
                 dense_threshold=threshold,
+                workspace_ids=workspace_ids,
             )
             _s._profile_recall('search_total', (time.perf_counter() - t) * 1000)
             t = time.perf_counter()

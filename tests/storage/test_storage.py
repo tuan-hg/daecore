@@ -59,8 +59,11 @@ class CountAndMetaTests(unittest.TestCase):
 
 
 class SchemaVersionTests(unittest.TestCase):
-    def test_constant_is_int(self):
-        self.assertIsInstance(storage.SCHEMA_VERSION, int)
+    def test_constant_is_number(self):
+        # Versioning convention: a major/structural change bumps the integer
+        # (e.g. 12 -> 13); a minor rename/relabel bumps the decimal (13 -> 13.1).
+        # So SCHEMA_VERSION may be an int or a float.
+        self.assertIsInstance(storage.SCHEMA_VERSION, (int, float))
         self.assertGreaterEqual(storage.SCHEMA_VERSION, 4)
 
     def test_dim_inference_for_known_models(self):
@@ -397,7 +400,7 @@ class InsertChunkFullRebuildFlagTests(unittest.TestCase):
                 tau_version TEXT,
                 memory_class TEXT NOT NULL DEFAULT 'corpus',
                 memory_id TEXT,
-                project_id TEXT,
+                workspace_id TEXT,
                 zone TEXT,
                 valid_at TEXT,
                 invalid_at TEXT,

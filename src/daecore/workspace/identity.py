@@ -1,6 +1,6 @@
-"""Stable project-identity derivation for the multi-project corpus.
+"""Stable workspace-identity derivation for the multi-workspace corpus.
 
-A `project_id` is a content-stable handle for one absorbed workspace,
+A `workspace_id` is a content-stable handle for one absorbed workspace,
 derived (in priority order) from:
 
   1. the git remote URL (normalized) — stable across clones at different
@@ -9,7 +9,7 @@ derived (in priority order) from:
   3. the normalized absolute root path — last-resort identity for a
      non-git directory.
 
-The id is `proj-<base32>` where the base32 is the lowercased, unpadded
+The id is `ws-<base32>` where the base32 is the lowercased, unpadded
 encoding of the first 16 bytes of a SHA-256 over the chosen material.
 Git is invoked fail-soft: a missing `git`, a non-repo directory, or any
 subprocess error simply falls through to the next derivation tier.
@@ -22,19 +22,19 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-_PREFIX = "proj-"
+_PREFIX = "ws-"
 
 
 @dataclass(frozen=True)
-class ProjectIdentity:
+class WorkspaceIdentity:
     """Resolved identity for a workspace root.
 
     `derivation` records which tier produced the id (`git_remote`,
     `git_first_commit`, or `path`) so the registry + confirm UI can show
-    the operator how the project was identified.
+    the operator how the workspace was identified.
     """
 
-    project_id: str
+    workspace_id: str
     derivation: str
     git_remote: str | None
     display_name: str
@@ -63,7 +63,7 @@ def _normalize_remote(url: str) -> str:
     """Canonicalize a remote URL so clone-form differences hash identically.
 
     `git@github.com:org/repo.git`, `https://github.com/org/repo.git`, and
-    `https://github.com/org/repo/` should all map to one project. Strip the
+    `https://github.com/org/repo/` should all map to one workspace. Strip the
     trailing slash + `.git`, lowercase, and fold the scp-style `host:path`
     into `host/path`.
     """
@@ -119,14 +119,14 @@ def _path_material(root: Path) -> str:
     return "path:" + str(root).replace("\\", "/").lower()
 
 
-def identify_project(root: Path) -> ProjectIdentity:
+def identify_workspace(root: Path) -> WorkspaceIdentity:
     """Resolve the full identity (id + provenance) for the workspace at `root`."""
     root = Path(root).resolve()
     name = root.name or str(root)
     remote = _git_remote_url(root)
     if remote:
-        return ProjectIdentity(
-            project_id=_encode("remote:" + remote),
+        return WorkspaceIdentity(
+            workspace_id=_encode("remote:" + remote),
             derivation="git_remote",
             git_remote=remote,
             display_name=name,
@@ -134,15 +134,15 @@ def identify_project(root: Path) -> ProjectIdentity:
         )
     commit = _git_first_commit(root)
     if commit:
-        return ProjectIdentity(
-            project_id=_encode("commit:" + commit),
+        return WorkspaceIdentity(
+            workspace_id=_encode("commit:" + commit),
             derivation="git_first_commit",
             git_remote=None,
             display_name=name,
             root_path=str(root),
         )
-    return ProjectIdentity(
-        project_id=_encode(_path_material(root)),
+    return WorkspaceIdentity(
+        workspace_id=_encode(_path_material(root)),
         derivation="path",
         git_remote=None,
         display_name=name,
@@ -150,20 +150,20 @@ def identify_project(root: Path) -> ProjectIdentity:
     )
 
 
-def derive_project_id(root: Path) -> str:
-    """Stable `proj-<base32>` id for the workspace at `root`."""
-    return identify_project(root).project_id
+def derive_workspace_id(root: Path) -> str:
+    """Stable `ws-<base32>` id for the workspace at `root`."""
+    return identify_workspace(root).workspace_id
 
 
 def default_display_name(root: Path) -> str:
-    """Default human-readable name for a project (the root directory name)."""
+    """Default human-readable name for a workspace (the root directory name)."""
     resolved = Path(root).resolve()
     return resolved.name or str(resolved)
 
 
 __all__ = [
-    "ProjectIdentity",
+    "WorkspaceIdentity",
     "default_display_name",
-    "derive_project_id",
-    "identify_project",
+    "derive_workspace_id",
+    "identify_workspace",
 ]

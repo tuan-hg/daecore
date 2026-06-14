@@ -1,0 +1,85 @@
+"""`daecore use [workspace]` — set (or show) the active workspace for scoped recall.
+
+The active workspace is the target of `scope='active'` / `workspaces='active'`
+corpus recalls — and of bare recalls when `[recall.cross_workspace] default =
+"active"`. It is stored in `~/.daecore/last_active.json`, deliberately separate
+from the registry so switching it never invalidates the global index.
+
+With no argument, prints the current active workspace and the registered set so
+the operator can see what is available without guessing.
+"""
+from __future__ import annotations
+
+import sys
+
+
+def cmd_use(args) -> int:
+    """Set the active workspace (by id or display name), or show the current one."""
+    from daecore import term
+    from daecore.workspace.registry import (
+        load_registry,
+        read_active_workspace,
+        write_active_workspace,
+    )
+
+    try:
+        registry = load_registry()
+    except ValueError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    if registry is None or not registry.workspaces:
+        print(
+            "No workspaces are registered. Run `daecore absorb <path>` first "
+            "(single-repo installs have nothing to switch).",
+            file=sys.stderr,
+        )
+        return 1
+
+    active = read_active_workspace()
+    target = getattr(args, 'workspace', None)
+
+    # No argument: show the active workspace + the registered set (read live).
+    if not target:
+        rows = [
+            (
+                f"* {w.display_name}" if w.workspace_id == active else w.display_name,
+                w.workspace_id,
+            )
+            for w in sorted(registry.workspaces, key=lambda e: e.display_name.lower())
+        ]
+        term.render_panel('registered workspaces (* = active)', rows)
+        if active is None:
+            print(
+                "No active workspace set — recall spans all workspaces (merged). "
+                "Run `daecore use <id-or-name>` to scope the corpus.",
+                file=sys.stderr,
+            )
+        return 0
+
+    # Resolve by id first, then by display name. The available-set is read from
+    # the live registry, never hardcoded.
+    target = target.strip()
+    entry = registry.get(target)
+    if entry is None:
+        matches = [w for w in registry.workspaces if w.display_name == target]
+        entry = matches[0] if len(matches) == 1 else None
+    if entry is None:
+        available = ", ".join(
+            f"{w.workspace_id} ({w.display_name})" for w in registry.workspaces
+        )
+        print(
+            f"ERROR: unknown workspace {target!r}. Registered: {available}",
+            file=sys.stderr,
+        )
+        return 1
+
+    write_active_workspace(entry.workspace_id)
+    print(
+        f"Active workspace set to {entry.display_name} ({entry.workspace_id}). "
+        "scope='active' recalls now narrow the corpus to this workspace.",
+        file=sys.stderr,
+    )
+    return 0
+
+
+__all__ = ['cmd_use']

@@ -16,6 +16,7 @@ class VisibilityClass(str, Enum):
 _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'refresh': VisibilityClass.OPERATOR,
     'absorb': VisibilityClass.OPERATOR,
+    'use': VisibilityClass.OPERATOR,
     'stats': VisibilityClass.OPERATOR,
     'oci-report': VisibilityClass.OPERATOR,
     'warm': VisibilityClass.OPERATOR,
@@ -182,6 +183,15 @@ def build_parser() -> argparse.ArgumentParser:
         '--yes',
         action='store_true',
         help='Skip the confirmation prompt (non-interactive).',
+    )
+    use_p = sub.add_parser(
+        'use',
+        help='Set (or, with no argument, show) the active workspace for scoped recall',
+    )
+    use_p.add_argument(
+        'workspace',
+        nargs='?',
+        help='Workspace id or display name to make active (omit to show the current one)',
     )
     sub.add_parser('stats', help='Index health and strategy advice')
     oci_report_p = sub.add_parser(
@@ -1232,6 +1242,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
     return {
         'refresh': _cli.cmd_refresh,
         'absorb': _cli.cmd_absorb,
+        'use': _cli.cmd_use,
         'search': _cli.cmd_search,
         'hosts': _cli.cmd_hosts,
         'relocate-home': _cli.cmd_relocate_home,

@@ -347,8 +347,10 @@ def refresh_archive(ctx: Context | None = None) -> str:
     read tools serve the last usable snapshot when stale; they do not trigger
     rebuild work. Manual refresh is the escape hatch for out-of-band edits.
 
-    **Default-off over MCP.** This is the only WRITE tool exposed to the
-    agent. A prompt-injected agent could spam rebuilds (DoS) or coerce a
+    **Default-off over MCP.** This is the only rebuild/DoS-capable write tool
+    exposed to the agent (``set_active_workspace`` also writes, but only flips a
+    reversible, idempotent, non-destructive view pointer, so it is ungated). A
+    prompt-injected agent could spam rebuilds (DoS) or coerce a
     refresh against an attacker-controlled corpus snapshot. Refuse unless
     the user explicitly opted in via `DAECORE_MCP_ALLOW_REFRESH=1`. CLI
     `daecore refresh` is unaffected — that path runs as the user, not the
@@ -416,4 +418,62 @@ def refresh_archive(ctx: Context | None = None) -> str:
         count,
         elapsed_ms,
         count_label=('chunk', 'chunks'),
+    )
+
+
+@mcp.tool()
+@mcp_tool_guard('set_active_workspace')
+def set_active_workspace(workspace_id: str, ctx: Context | None = None) -> str:
+    """Set the active workspace for scoped recall (accepts a workspace id OR display name).
+
+    **Call when:** you are working across several absorbed workspaces and want
+    ``scope='active'`` / ``workspaces='active'`` recalls — and, when the operator
+    set ``[recall.cross_workspace] default = "active"``, bare recalls — to narrow
+    the CORPUS to one workspace. Reversible and idempotent: re-run any time, or
+    pass a different id to switch.
+
+    Memory recall is unaffected by the active workspace in this release
+    (cross-workspace memory stays visible; per-workspace memory isolation is the
+    multi-client track). Single-repo installs have no registry — nothing to set.
+    """
+    import daecore.server as _s
+    from daecore.workspace.registry import load_registry, write_active_workspace
+
+    _s._check_mcp_rate_limit('set_active_workspace', ctx)
+    if not isinstance(workspace_id, str) or not workspace_id.strip():
+        return "ERROR: workspace_id must be a non-empty string"
+    target = workspace_id.strip()
+
+    try:
+        registry = load_registry()
+    except ValueError as e:
+        return f"ERROR: {e}"
+    if registry is None or not registry.workspaces:
+        return (
+            "ERROR: no workspaces are registered — run `daecore absorb <path>` "
+            "first. (Single-repo installs have nothing to switch.)"
+        )
+    # Resolve by id first, then by display name. The available-set is read from
+    # the live registry, never hardcoded.
+    entry = registry.get(target)
+    if entry is None:
+        matches = [w for w in registry.workspaces if w.display_name == target]
+        entry = matches[0] if len(matches) == 1 else None
+    if entry is None:
+        available = ", ".join(
+            f"{w.workspace_id} ({w.display_name})" for w in registry.workspaces
+        )
+        return f"ERROR: unknown workspace {target!r}. Registered: {available}"
+
+    write_active_workspace(entry.workspace_id)
+    body = (
+        f"Active workspace set to {entry.display_name} ({entry.workspace_id}). "
+        "scope='active' recalls now narrow the corpus to this workspace."
+    )
+    return _s._wrap_with_banner(
+        'set_active_workspace',
+        body,
+        hits=1,
+        ms=None,
+        count_label=('workspace', 'workspaces'),
     )
