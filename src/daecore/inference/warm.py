@@ -27,7 +27,10 @@ def warm_embedder(model_id: str) -> None:
         return
 
     from fastembed import TextEmbedding
-    TextEmbedding(model_id)
+    from daecore.inference.model_registry import register_embed_model
+    specific_path = register_embed_model(model_id)
+    kwargs = {'specific_model_path': specific_path} if specific_path else {}
+    TextEmbedding(model_id, **kwargs)
 
 
 def warm_reranker(model_id: str) -> None:

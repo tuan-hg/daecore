@@ -18,6 +18,8 @@ from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
+from daecore.config.schema import DEFAULT_EMBED_MODEL, DEFAULT_RERANKER_MODEL
+
 
 @dataclass(frozen=True)
 class RenderParams:
@@ -80,8 +82,8 @@ def build_render_params(
     daecore_version: str,
     daemon_port: int = 7424,
     daemon_bind_host: str = '127.0.0.1',
-    embed_model: str = 'BAAI/bge-base-en-v1.5',
-    reranker_model: str = 'jinaai/jina-reranker-v1-turbo-en',
+    embed_model: str = DEFAULT_EMBED_MODEL,
+    reranker_model: str = DEFAULT_RERANKER_MODEL,
     lora_onnx_dir: str = '',
     lora_reranker_dir: str = '',
     config_path: str = '',

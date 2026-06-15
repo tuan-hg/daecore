@@ -116,6 +116,43 @@ class SnapshotTests(unittest.TestCase):
                 'not the post-truncate state',
             )
 
+    def test_restore_clears_stale_wal_sidecars(self):
+        """A failed in-place rebuild leaves a -wal that already holds the
+        corpus reset. The restore must remove that sidecar before swapping the
+        snapshot in, else the stale WAL re-attaches to the restored file and
+        surfaces it as empty — the exact failure that stranded a 0-chunk live
+        index after a hung refresh.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / 'index.db'
+            self._build_index_with_chunks(db, n=6)
+            backup = indexer._maybe_snapshot_existing_index(str(db))
+            self.assertIsNotNone(backup)
+
+            # Simulate the failed rebuild's leftovers: a truncated db plus
+            # stale WAL/SHM sidecars that belong to the destructive partial.
+            conn = sqlite3.connect(str(db))
+            try:
+                conn.execute('DELETE FROM chunks')
+                conn.commit()
+            finally:
+                conn.close()
+            wal = Path(str(db) + '-wal')
+            shm = Path(str(db) + '-shm')
+            wal.write_bytes(b'stale-wal-frame')
+            shm.write_bytes(b'stale-shm')
+
+            indexer._restore_index_snapshot(str(db), backup)
+
+            self.assertFalse(wal.exists(), 'restore must clear the stale -wal sidecar')
+            self.assertFalse(shm.exists(), 'restore must clear the stale -shm sidecar')
+            conn = sqlite3.connect(str(db))
+            try:
+                count = conn.execute('SELECT COUNT(*) FROM chunks').fetchone()[0]
+            finally:
+                conn.close()
+            self.assertEqual(count, 6, 'restored index must hold the original chunks')
+
 
 class BuildIndexAtomicityTests(unittest.TestCase):
     """Full `build_index` wrapper integration test.
@@ -429,6 +466,330 @@ class EmptyRebuildGuardTests(unittest.TestCase):
                     indexer.build_index(cfg)
             finally:
                 os.environ.pop('DAECORE_ALLOW_EMPTY_REBUILD', None)
+
+
+class _RecordingEmbedder:
+    """Fake embedder: records the texts it was asked to embed and yields a
+    distinctive vector per text so a swap is observable."""
+
+    def __init__(self, dim: int):
+        self.dim = dim
+        self.seen: list[str] | None = None
+
+    def embed(self, texts, batch_size=None, parallel=None):
+        import numpy as np
+        self.seen = list(texts)
+        for i, _t in enumerate(self.seen):
+            v = np.zeros(self.dim, dtype='float32')
+            v[0] = float(i + 1)
+            yield v
+
+
+class _RaisingEmbedder:
+    def embed(self, texts, batch_size=None, parallel=None):
+        raise RuntimeError('simulated in-process embed failure')
+        yield  # pragma: no cover — make it a generator
+
+
+class ReembedOnlyTests(unittest.TestCase):
+    """`reembed_index` — re-vector existing chunks without re-parse/classify.
+
+    Pins the embedder-swap fast path: chunks + facets + FTS are preserved,
+    only `vec_chunks` + embedder meta change, and the swap is atomic
+    (restored from `.bak` on failure).
+    """
+
+    def _build_minimal_config(self, repo_root: Path, db_path: Path,
+                              model: str = 'BAAI/bge-base-en-v1.5'):
+        from daecore.config import Config, FusionConfig, GraphConfig
+        return Config(
+            repo_root=repo_root,
+            config_path=None,
+            index_path=db_path,
+            embedder_model=model,
+            reranker_model='jinaai/jina-reranker-v1-turbo-en',
+            fusion=FusionConfig(),
+            sources=(),
+            graph=GraphConfig(),
+        )
+
+    def _seed_real_index(self, db: Path, *, dim: int, n: int,
+                         embedder_model: str) -> list[str]:
+        """Build a real index (init_schema + insert_chunk) with N chunks at
+        `dim`, stamp a facet on the first, and set embedder meta. Returns the
+        chunk contents in rowid order."""
+        from daecore import storage
+        contents = [f'chunk body number {i}' for i in range(n)]
+        conn = storage.open_db(str(db))
+        try:
+            storage.init_schema(conn, embed_dim=dim)
+            for i, body in enumerate(contents):
+                storage.insert_chunk(
+                    conn,
+                    chunk={
+                        'id': f'id-{i}', 'source': 'lessons',
+                        'source_path': f'lessons/{i}.md', 'section_path': f'S{i}',
+                        'content': body,
+                    },
+                    embedding=[float(i)] * dim,
+                    now_epoch=0,
+                )
+            # Stamp a facet on the first chunk to prove preservation.
+            # (insert_chunk derives its own id from content+path+section, so
+            # key off the stored source_path, not a synthetic id.)
+            conn.execute(
+                "UPDATE chunks SET content_type='trap', authority='canonical' "
+                "WHERE source_path='lessons/0.md'"
+            )
+            # Mark one chunk as a memory row (memory_class != 'corpus') and add
+            # a graph reference, so the preservation test proves reembed leaves
+            # ALL non-vector state intact, not just the chunks table's facets.
+            conn.execute(
+                "UPDATE chunks SET memory_class='written', memory_id='mem-1' "
+                "WHERE source_path='lessons/1.md'"
+            )
+            first_id = conn.execute(
+                "SELECT id FROM chunks WHERE source_path='lessons/0.md'"
+            ).fetchone()[0]
+            conn.execute(
+                "INSERT INTO chunk_references "
+                "(src_chunk_id, dst_source_path, ref_type, confidence) "
+                "VALUES (?, 'lessons/2.md', 'path', 1.0)",
+                (first_id,),
+            )
+            storage.set_meta(conn, 'embedder_model', embedder_model)
+            storage.set_meta(conn, 'embedder_dim', str(dim))
+            conn.commit()
+        finally:
+            conn.close()
+        return contents
+
+    def test_reembed_falls_back_to_full_when_no_index(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / 'index.db'  # never created
+            cfg = self._build_minimal_config(Path(tmp), db)
+            with patch.object(
+                indexer, 'build_index', return_value={'chunk_count': 0},
+            ) as bi:
+                indexer.reembed_index(cfg)
+            bi.assert_called_once()
+
+    def test_reembed_preserves_chunks_facets_and_swaps_vectors(self):
+        from unittest.mock import patch
+        from daecore import storage
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / 'index.db'
+            # Seed at dim 4 under an OLD embedder; re-embed to bge (dim 768).
+            contents = self._seed_real_index(
+                db, dim=4, n=5, embedder_model='old/model-sentinel',
+            )
+            cfg = self._build_minimal_config(Path(tmp), db)  # bge-base, dim 768
+            fake = _RecordingEmbedder(dim=768)
+
+            with (
+                patch.object(indexer, 'make_embedder', return_value=fake),
+                patch.object(indexer, '_reembed_content_drift', return_value=None),
+            ):
+                result = indexer.reembed_index(cfg)
+
+            self.assertEqual(result['mode'], 'reembed')
+            self.assertEqual(result['embedded'], 5)
+            # The embedder must have re-embedded the STORED chunk content,
+            # in rowid order — proves no re-parse.
+            self.assertEqual(fake.seen, contents)
+
+            conn = storage.open_db(str(db))
+            try:
+                self.assertEqual(storage.get_chunk_count(conn), 5)
+                # Facet stamp survives (no re-classify).
+                row = conn.execute(
+                    "SELECT content_type, authority FROM chunks "
+                    "WHERE source_path='lessons/0.md'"
+                ).fetchone()
+                self.assertEqual((row['content_type'], row['authority']),
+                                 ('trap', 'canonical'))
+                # Memory row + graph reference + FTS rows all survive — reembed
+                # touches ONLY vec_chunks, never the content-derived state.
+                mem = conn.execute(
+                    "SELECT memory_class, memory_id FROM chunks "
+                    "WHERE source_path='lessons/1.md'"
+                ).fetchone()
+                self.assertEqual((mem['memory_class'], mem['memory_id']),
+                                 ('written', 'mem-1'))
+                self.assertEqual(storage.get_reference_count(conn), 1)
+                fts_n = conn.execute('SELECT COUNT(*) FROM chunks_fts').fetchone()[0]
+                self.assertEqual(fts_n, 5)
+                # vec_chunks recreated at the new dim, re-keyed to every chunk.
+                vec_rows = conn.execute(
+                    'SELECT rowid, embedding FROM vec_chunks ORDER BY rowid'
+                ).fetchall()
+                self.assertEqual(len(vec_rows), 5)
+                # Read a vector BACK and confirm it is the NEW embedder's output
+                # (not stale/garbage): the recording embedder set component 0 to
+                # (position-in-rowid-order + 1), so the lowest rowid -> 1.0, and
+                # the stored vector is 768-dim. A reembed that wrote correct-dim
+                # garbage or kept the old vectors would fail here.
+                import numpy as np
+                vec0 = np.frombuffer(vec_rows[0]['embedding'], dtype='<f4')
+                self.assertEqual(vec0.shape, (768,))
+                self.assertAlmostEqual(float(vec0[0]), 1.0, places=5)
+                self.assertAlmostEqual(float(vec0[1]), 0.0, places=5)
+                # Embedder meta now reflects the swap.
+                self.assertEqual(storage.get_meta(conn, 'embedder_model'),
+                                 'BAAI/bge-base-en-v1.5')
+                self.assertEqual(storage.get_meta(conn, 'embedder_dim'), '768')
+            finally:
+                conn.close()
+            # Snapshot consumed on success.
+            self.assertFalse((db.parent / (db.name + '.bak')).exists())
+
+    def test_reembed_restores_on_failure(self):
+        from unittest.mock import patch
+        from daecore import storage
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / 'index.db'
+            self._seed_real_index(
+                db, dim=4, n=6, embedder_model='old/model-sentinel',
+            )
+            cfg = self._build_minimal_config(Path(tmp), db)
+
+            with (
+                patch.object(indexer, 'make_embedder',
+                             return_value=_RaisingEmbedder()),
+                patch.object(indexer, '_reembed_content_drift', return_value=None),
+            ):
+                with self.assertRaises(RuntimeError):
+                    indexer.reembed_index(cfg)
+
+            conn = storage.open_db(str(db))
+            try:
+                # Original index fully intact: count, embedder meta, and dim
+                # are the pre-reembed values (restored from .bak).
+                self.assertEqual(storage.get_chunk_count(conn), 6)
+                self.assertEqual(storage.get_meta(conn, 'embedder_model'),
+                                 'old/model-sentinel')
+                self.assertEqual(storage.get_meta(conn, 'embedder_dim'), '4')
+            finally:
+                conn.close()
+            self.assertFalse((db.parent / (db.name + '.bak')).exists(),
+                             'restore must consume the .bak')
+
+    def test_reembed_inner_transaction_rolls_back_vec_swap(self):
+        # Isolates the vec0-transactional claim that lets reembed skip an
+        # atomic file swap. Call _reembed_core DIRECTLY (no .bak wrapper) and
+        # make set_meta fail AFTER recreate_vec_chunks + the vector inserts have
+        # run inside the single BEGIN. The rollback must undo the DROP+CREATE+
+        # INSERT so the ORIGINAL dim-4 vec_chunks survives — proving in-
+        # transaction crash consistency, not just the outer snapshot net.
+        from unittest.mock import patch
+        from daecore import storage
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / 'index.db'
+            self._seed_real_index(
+                db, dim=4, n=6, embedder_model='old/model-sentinel',
+            )
+            cfg = self._build_minimal_config(Path(tmp), db)  # bge -> dim 768
+            fake = _RecordingEmbedder(dim=768)
+
+            with (
+                patch.object(indexer, 'make_embedder', return_value=fake),
+                patch.object(storage, 'set_meta',
+                             side_effect=RuntimeError('post-swap meta failure')),
+            ):
+                with self.assertRaises(RuntimeError):
+                    indexer._reembed_core(
+                        cfg, str(db), 'BAAI/bge-base-en-v1.5', 768,
+                    )
+
+            conn = storage.open_db(str(db))
+            try:
+                ddl = conn.execute(
+                    "SELECT sql FROM sqlite_master WHERE name='vec_chunks'"
+                ).fetchone()[0]
+                self.assertIn('float[4]', ddl,
+                              'rollback must restore the original dim-4 vec table')
+                vec_n = conn.execute('SELECT COUNT(*) FROM vec_chunks').fetchone()[0]
+                self.assertEqual(vec_n, 6, 'rollback must restore the original vec rows')
+            finally:
+                conn.close()
+
+    def test_reembed_global_index_stamps_registry_signature(self):
+        # The global branch must write registry_signature (what _index_is_stale
+        # reads for is_global), NOT index_signature — else the next global
+        # refresh sees a config-hash mismatch and discards the reembed with a
+        # full rebuild. Mutation guard: an unconditional index_signature() (the
+        # pre-fix form) would fail this assertion.
+        import dataclasses
+        from unittest.mock import patch
+        from daecore import storage
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / 'index.db'
+            self._seed_real_index(
+                db, dim=4, n=4, embedder_model='old/model-sentinel',
+            )
+            base = self._build_minimal_config(Path(tmp), db)
+            cfg = dataclasses.replace(
+                base, is_global=True, registry_signature='REG-SIG-SENTINEL',
+            )
+            with (
+                patch.object(indexer, 'make_embedder',
+                             return_value=_RecordingEmbedder(dim=768)),
+                patch.object(indexer, '_reembed_content_drift', return_value=None),
+            ):
+                indexer.reembed_index(cfg)
+            conn = storage.open_db(str(db))
+            try:
+                self.assertEqual(
+                    storage.get_meta(conn, 'config_hash'), 'REG-SIG-SENTINEL',
+                    'global reembed must stamp registry_signature as config_hash',
+                )
+            finally:
+                conn.close()
+
+    def test_reembed_falls_back_to_full_when_source_modified(self):
+        # Content-drift guard: a modified source means re-vectoring the existing
+        # chunks would stamp stale text as fresh. reembed must fall back to a
+        # full build (re-reads sources + swaps the embedder), NOT re-vector.
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / 'index.db'
+            self._seed_real_index(
+                db, dim=4, n=4, embedder_model='old/model-sentinel',
+            )
+            cfg = self._build_minimal_config(Path(tmp), db)
+            with (
+                patch.object(indexer, 'files_modified_since_indexed',
+                             return_value=[Path('changed.md')]),
+                patch.object(indexer, 'build_index',
+                             return_value={'chunk_count': 99}) as bi,
+                patch.object(indexer, '_reembed_core') as core,
+            ):
+                out = indexer.reembed_index(cfg)
+            bi.assert_called_once()
+            core.assert_not_called()
+            self.assertEqual(out['chunk_count'], 99)
+
+    def test_reembed_falls_back_to_full_when_source_removed(self):
+        # Isolate the removed-source branch: no modified files, but the seeded
+        # corpus source_paths are absent on disk (config sources=()), so the
+        # corpus set-diff flags drift and reembed defers to a full build.
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / 'index.db'
+            self._seed_real_index(
+                db, dim=4, n=4, embedder_model='old/model-sentinel',
+            )
+            cfg = self._build_minimal_config(Path(tmp), db)  # sources=()
+            with (
+                patch.object(indexer, 'files_modified_since_indexed', return_value=[]),
+                patch.object(indexer, 'build_index',
+                             return_value={'chunk_count': 7}) as bi,
+                patch.object(indexer, '_reembed_core') as core,
+            ):
+                indexer.reembed_index(cfg)
+            bi.assert_called_once()
+            core.assert_not_called()
 
 
 class RerankerImportPathTests(unittest.TestCase):

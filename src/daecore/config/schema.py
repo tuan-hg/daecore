@@ -13,7 +13,7 @@ CONFIG_SCHEMA_VERSION = 1
 # `~/.claude/daecore/index.db`) is still supported via `[index].path` in
 # `daecore.toml` or `DAECORE_INDEX=...` for users who explicitly want one
 # index across multiple checkouts of the same repo.
-DEFAULT_EMBED_MODEL = "BAAI/bge-base-en-v1.5"
+DEFAULT_EMBED_MODEL = "Alibaba-NLP/gte-modernbert-base"
 DEFAULT_RERANKER_MODEL = "jinaai/jina-reranker-v1-turbo-en"
 DEFAULT_FUSION_MODE = "rrf"
 DEFAULT_FUSION_ALPHA = 0.6

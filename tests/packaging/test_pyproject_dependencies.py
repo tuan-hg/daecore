@@ -25,6 +25,18 @@ def test_sqlcipher_driver_is_declared_as_base_runtime_dependency() -> None:
     assert any(dep.startswith('sqlcipher3>=') for dep in deps)
 
 
+def test_uv_is_declared_as_base_runtime_dependency() -> None:
+    """uv is a base dep so `daecore update` always has the fast hardlink
+    installer in the venv, even when the operator has no uv on PATH. The CLI
+    resolves a venv-local uv via `_uv_exe`; shipping it guarantees the
+    `incremental · uv` path for every install with zero operator action.
+    """
+    data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
+
+    deps = data['project']['dependencies']
+    assert any(dep.startswith('uv>=') for dep in deps)
+
+
 def test_sqlcipher_extra_is_retired() -> None:
     """The historical ``[sqlcipher]`` extra used to gate the driver
     behind ``pip install daecore[sqlcipher]``; with the driver promoted
@@ -78,5 +90,5 @@ def test_readme_documents_canonical_install_and_language_limit() -> None:
     assert 'pipx install daecore' in text
     assert 'daecore install --yes' in text
     assert 'Language note: v1 defaults are English-focused' in text
-    assert 'BAAI/bge-base-en-v1.5' in text
+    assert 'Alibaba-NLP/gte-modernbert-base' in text
     assert 'jinaai/jina-reranker-v1-turbo-en' in text

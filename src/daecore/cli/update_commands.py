@@ -404,12 +404,25 @@ def _run(cmd: list[str], *, check: bool = True, quiet: bool = False) -> int:
     return proc.returncode
 
 
-def _uv_exe() -> str | None:
-    """Path to a `uv` on PATH, or None. uv installs by hardlinking from a shared
+def _uv_exe(venv_root: Path | None = None) -> str | None:
+    """Path to a usable `uv`, or None. uv installs by hardlinking from a shared
     cache instead of copy+unpack — far less file churn (and far less Defender
-    scanning on Windows) than pip, and it never needs pip inside the venv."""
+    scanning on Windows) than pip, and it never needs pip inside the venv.
+
+    Resolution order:
+      1. a `uv` on PATH (operator-installed), then
+      2. a `uv` in the target venv's Scripts/bin dir — daecore ships `uv` as a
+         dependency, so the fast hardlink path is available even when PATH has
+         no uv. `venv_root` defaults to the venv this CLI runs from; the install
+         path passes the TARGET venv so a handoff re-exec resolves correctly.
+    """
     import shutil
-    return shutil.which('uv')
+    on_path = shutil.which('uv')
+    if on_path:
+        return on_path
+    root = venv_root if venv_root is not None else _venv_root()
+    candidate = _exe(root, 'uv')
+    return str(candidate) if candidate.exists() else None
 
 
 def _prebuild_wheel(install_spec: str) -> str:
@@ -443,7 +456,9 @@ def _install_steps(
     """
     if full:
         return [('reinstall (all deps)', [pipx_exe, 'install', '--force', install_artifact])]
-    uv = _uv_exe()
+    # Look up uv relative to the TARGET venv (where daecore is being installed),
+    # so a uv shipped inside that venv is found even when PATH has none.
+    uv = _uv_exe(_venv_root(venv_python))
     if uv:
         return [
             ('reinstall daecore',
@@ -913,7 +928,10 @@ def _handoff_install(plan: UpdatePlan, args, *, source_hash: str | None = None) 
         'stored_schema_version': plan.stored_schema_version,
         'no_refresh': bool(getattr(args, 'no_refresh', False)),
         'full': bool(getattr(args, 'full', False)),
-        'uv': _uv_exe(),
+        # Resolve uv against the explicit TARGET venv (where the new daecore is
+        # installed), not the ambient sys.executable — the detached child runs
+        # under the base interpreter and consumes this pre-computed value.
+        'uv': _uv_exe(plan.venv_root),
         'color': _color_enabled(),
         'update_lock': str(_update_lock_path()),
         'source_hash': source_hash,

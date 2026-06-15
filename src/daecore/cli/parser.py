@@ -163,12 +163,26 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest='cmd', required=True)
 
     refresh_p = sub.add_parser('refresh', help='Re-index source files')
-    refresh_p.add_argument(
+    refresh_mode = refresh_p.add_mutually_exclusive_group()
+    refresh_mode.add_argument(
         '--incremental',
         action='store_true',
         help=(
             'Apply source-file deltas against the current index; falls back '
             'to a full rebuild when the index is missing or structurally stale'
+        ),
+    )
+    refresh_mode.add_argument(
+        '--reembed-only',
+        action='store_true',
+        help=(
+            're-embed the existing chunks with the configured embedder and '
+            'swap only the dense vectors (skips re-parse + re-classify). Fast '
+            'path for a PURE embedder swap; falls back to a full rebuild when '
+            'no index exists yet. If source CONTENT changed since the last '
+            'full build, run a plain `refresh` instead — this flag does not '
+            're-read sources. A connected MCP host must reconnect afterward to '
+            'load the new embedder'
         ),
     )
     absorb_p = sub.add_parser(

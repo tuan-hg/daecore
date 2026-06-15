@@ -70,6 +70,14 @@ dependencies = [
     # unconditionally, and a default install needs encrypted-storage
     # support reachable without an extras dance.
     "sqlcipher3>=0.6.2",
+    # uv ships as a base dependency so `daecore update`'s incremental dep-sync
+    # always has the fast installer available, even when the operator has no uv
+    # on PATH. uv hardlinks from a shared wheel cache instead of pip's
+    # copy+unpack — on Windows that also avoids the per-file Defender scans that
+    # dominate an update's wall-clock. The CLI resolves a venv-local uv via
+    # `_uv_exe` (cli/update_commands.py) and only falls back to `pipx runpip`
+    # when neither PATH nor the venv has one.
+    "uv>=0.5",
 ]
 # `onnxruntime` is intentionally NOT a base dependency. fastembed pulls
 # the CPU runtime transitively, and listing it here would conflict with

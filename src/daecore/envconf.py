@@ -217,7 +217,7 @@ _REGISTRY: dict[str, EnvVar] = {
         'DAECORE_RERANK_FUNCWORD_THRESHOLD', float, 0.20,
         'Function-word ratio at/above which a query classifies as question-'
         'shape; 0.20 sits between keyword extracts (~6%) and full questions '
-        '(~30%) measured on golden_set_v3_expanded_keyword',
+        '(~30%) measured on internal keyword vs question query samples',
         OwnerCategory.SEARCH,
     ),
     'DAECORE_DISABLE_RERANKER': EnvVar(

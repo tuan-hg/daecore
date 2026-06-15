@@ -73,7 +73,7 @@ pipx install daecore
 daecore install --yes  # config + warm + setup + refresh + doctor
 ```
 
-Language note: v1 defaults are English-focused (`BAAI/bge-base-en-v1.5`
+Language note: v1 defaults are English-focused (`Alibaba-NLP/gte-modernbert-base`
 embedder and `jinaai/jina-reranker-v1-turbo-en` reranker). Non-English
 corpora can be indexed, but semantic recall quality is not a supported
 baseline; configure and evaluate a multilingual model before relying on it.
@@ -271,7 +271,7 @@ See [`docs/ai-workflow-template.md`](docs/ai-workflow-template.md) for optional 
 
 ## Architecture (one-paragraph)
 
-Markdown corpus → parser → SQLite + sqlite-vec + FTS5 single file. Query routes through hybrid BM25 + dense fusion (RRF or TM2C2), with optional cross-encoder rerank when `DAECORE_RERANK_MODE` is set, then MCP response. Default index storage path is per-repo at `<repo_root>/.daecore/index.db` (override via `[index].path` or `DAECORE_INDEX`). Generated memory lives under the Daecore home: legacy plaintext homes use `~/.daecore/memory/`, while encrypted homes use per-project `store.enc` databases. Default embedder: `BAAI/bge-base-en-v1.5`. Default reranker: `jinaai/jina-reranker-v1-turbo-en`. Both defaults are English-focused and swappable per config.
+Markdown corpus → parser → SQLite + sqlite-vec + FTS5 single file. Query routes through hybrid BM25 + dense fusion (RRF or TM2C2), with optional cross-encoder rerank when `DAECORE_RERANK_MODE` is set, then MCP response. Default index storage path is per-repo at `<repo_root>/.daecore/index.db` (override via `[index].path` or `DAECORE_INDEX`). Generated memory lives under the Daecore home: legacy plaintext homes use `~/.daecore/memory/`, while encrypted homes use per-project `store.enc` databases. Default embedder: `Alibaba-NLP/gte-modernbert-base`. Default reranker: `jinaai/jina-reranker-v1-turbo-en`. Both defaults are English-focused and swappable per config.
 
 Full details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 

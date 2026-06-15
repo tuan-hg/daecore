@@ -7,7 +7,7 @@ measured workloads show the simple Tier-1 path is no longer sufficient.
 
 ## Tier 1 (current, shipped)
 
-Single-process indexer, batched embedding (`batch_size=32, parallel=1`),
+Single-process indexer, batched in-process embedding (`batch_size=32, parallel=None`),
 content-hash incremental cache, optional ONNX EP override for GPU
 acceleration. Empirically validated:
 
@@ -111,7 +111,7 @@ def describe_strategy(strategy: str) -> str:
     """Human-readable one-liner about the named strategy."""
     return {
         'tier1_cached_bulk': (
-            "single-process indexer; batched embedding (batch_size=32, parallel=1); "
+            "single-process indexer; batched in-process embedding (batch_size=32, parallel=None); "
             "content-hash cache for incremental rebuilds. Cold rebuild scales "
             "linearly per embedder: bge-base-768 ~7min/2.5K chunks CPU, ~50s GPU; "
             "bge-large-1024 ~85min/1.9K chunks CPU, ~2min DML. "

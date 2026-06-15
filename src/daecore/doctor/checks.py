@@ -1863,7 +1863,17 @@ def _check_codex_cli_config_home(project_root: Path) -> DoctorFinding:
     detail = (err or out or '').strip()
     if override_err:
         detail = f'{detail}; with CODEX_HOME: {override_err}'.strip('; ')
-    if 'EPERM' in detail and 'C:\\Users\\you' in detail:
+    # Detect the space-in-home-path EPERM failure machine-agnostically: a shim
+    # that splits the home path on the first space sees only the prefix (e.g.
+    # `C:\Users\First` of `C:\Users\First Last`) and hits EPERM. Match that
+    # truncated prefix for whatever the current user's home actually is.
+    home = str(Path.home())
+    home_prefix_before_space = home.split(' ', 1)[0] if ' ' in home else ''
+    if (
+        'EPERM' in detail
+        and home_prefix_before_space
+        and home_prefix_before_space in detail
+    ):
         return DoctorFinding(
             'codex-cli-config-home',
             'WARN',

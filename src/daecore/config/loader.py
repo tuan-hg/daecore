@@ -13,7 +13,7 @@ Schema (all sections optional unless marked required):
     path = "{repo_root}/.daecore/index.db"        # default; override here or via DAECORE_INDEX
 
     [embedder]
-    model = "BAAI/bge-base-en-v1.5"             # default
+    model = "Alibaba-NLP/gte-modernbert-base"   # default
     # DAECORE_EMBED_MODEL env var overrides at runtime
 
     [reranker]

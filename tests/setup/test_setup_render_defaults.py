@@ -15,22 +15,26 @@ from __future__ import annotations
 import inspect
 import unittest
 
+from daecore.config.schema import DEFAULT_EMBED_MODEL, DEFAULT_RERANKER_MODEL
 from daecore.setup.render import build_render_params
 
 
 class BuildRenderParamsDefaultsTests(unittest.TestCase):
-    def test_embed_model_default_is_bge_base_en(self):
+    def test_embed_model_default_tracks_canonical_constant(self):
+        # The render default must equal the single-source-of-truth constant so
+        # an embedder swap can never leave setup rendering a stale model.
         sig = inspect.signature(build_render_params)
         self.assertEqual(
             sig.parameters['embed_model'].default,
-            'BAAI/bge-base-en-v1.5',
+            DEFAULT_EMBED_MODEL,
         )
+        self.assertEqual(DEFAULT_EMBED_MODEL, 'Alibaba-NLP/gte-modernbert-base')
 
-    def test_reranker_model_default_is_jina_turbo(self):
+    def test_reranker_model_default_tracks_canonical_constant(self):
         sig = inspect.signature(build_render_params)
         self.assertEqual(
             sig.parameters['reranker_model'].default,
-            'jinaai/jina-reranker-v1-turbo-en',
+            DEFAULT_RERANKER_MODEL,
         )
 
     def test_defaults_do_not_reference_nonexistent_lora_ids(self):

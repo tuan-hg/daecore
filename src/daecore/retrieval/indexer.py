@@ -235,8 +235,13 @@ def make_embedder(providers=None, model_id: str | None = None):
     t = time.perf_counter()
     from fastembed import TextEmbedding
     _emit_embed_init('fastembed_import', (time.perf_counter() - t) * 1000)
+    # Register + stage non-native ONNX encoders (e.g. gte-modernbert-base);
+    # returns a local dir to load from when the model needs staging, else None.
+    from daecore.inference.model_registry import register_embed_model
+    specific_path = register_embed_model(effective)
     t = time.perf_counter()
-    result = TextEmbedding(effective, providers=providers)
+    kwargs = {'specific_model_path': specific_path} if specific_path else {}
+    result = TextEmbedding(effective, providers=providers, **kwargs)
     _emit_embed_init('factory_call', (time.perf_counter() - t) * 1000)
     _emit_embed_init('total', (time.perf_counter() - t_total) * 1000)
     return result
@@ -797,6 +802,48 @@ def _indexed_source_paths(config: Config) -> set[str]:
             pass
 
 
+def _corpus_source_paths_in_index(config: Config) -> set[str]:
+    """Corpus (doc-derived) source paths in the index, EXCLUDING memory rows.
+
+    Memory projections carry their own non-file scope and must not look like a
+    deleted source when compared against the current on-disk source set."""
+    conn = storage.open_db(str(config.index_path))
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT source_path FROM chunks "
+            "WHERE memory_class = 'corpus' AND source_path IS NOT NULL "
+            "AND source_path <> ''"
+        ).fetchall()
+        return {str(row['source_path']) for row in rows}
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def _reembed_content_drift(config: Config) -> str | None:
+    """Reason string when the on-disk corpus differs from what the index was
+    built from, else None. ``--reembed-only`` re-vectors EXISTING chunks and
+    never re-reads sources, so a content change means a re-vector would stamp
+    stale text as fresh — the caller must fall back to a full build instead.
+
+    Coverage: modified/added sources are caught by mtime
+    (``files_modified_since_indexed`` > ``indexed_at``); removed sources by the
+    corpus source-path set diff. Residual: a file restored with a BACKDATED
+    mtime (``cp -p`` / ``rsync -a`` / tar) escapes the mtime check — accepted,
+    since a full ``refresh`` re-parses unconditionally and self-heals it."""
+    modified = files_modified_since_indexed(config)
+    if modified:
+        return f"{len(modified)} source file(s) changed since the last build"
+    removed = _corpus_source_paths_in_index(config) - set(
+        _current_source_file_map(config)
+    )
+    if removed:
+        return f"{len(removed)} indexed source file(s) no longer exist"
+    return None
+
+
 def _source_path_to_abs(config: Config, source_path: str) -> Path:
     stored = Path(source_path)
     if stored.is_absolute():
@@ -1163,7 +1210,10 @@ def delta_update_for_file(
                 )
                 for c in to_insert
             ]
-            for cid, emb in zip(insert_ids, model.embed(texts, batch_size=EMBED_BATCH_SIZE, parallel=1), strict=False):
+            # parallel=None → in-process; fastembed's spawn workers can't see
+            # a runtime-registered custom encoder (gte) and 1 worker gives no
+            # parallelism (see _build_index_core for the full why).
+            for cid, emb in zip(insert_ids, model.embed(texts, batch_size=EMBED_BATCH_SIZE, parallel=None), strict=False):
                 new_embeddings[cid] = emb.tolist()
             del model
 
@@ -1596,6 +1646,159 @@ def build_index(config: Config) -> dict:
     return result
 
 
+def reembed_index(config: Config) -> dict:
+    """Re-embed every existing chunk's stored content with the configured
+    embedder, swapping ONLY the dense vectors + embedder meta.
+
+    Skips re-parse and re-classification: chunks, FTS/BM25, facet stamps, graph
+    references, and memory rows are content-derived and embedder-independent,
+    so they are preserved verbatim. This is the fast path for an embedder swap
+    (an embedder change is not a content change) — it halves a refresh by
+    skipping the parser + classifier passes.
+
+    Falls back to a full ``build_index`` in two cases: (1) no existing
+    populated index (nothing to re-embed from), and (2) the corpus drifted
+    since the last build (``_reembed_content_drift`` — modified/added/removed
+    sources). Case 2 is the safety guard: re-vectoring existing chunks while
+    advancing the freshness markers would otherwise stamp stale text as
+    current, so a full build (which re-reads sources AND swaps the embedder)
+    runs instead.
+
+    Atomicity: same contract as ``build_index``. Snapshots the existing index
+    to ``<db>.bak``; on any failure the snapshot is restored. The vector swap +
+    embedder-meta update run in ONE transaction (vec0 DDL is transactional), so
+    a mid-swap error rolls back to the prior vectors with no empty-vec window.
+
+    Caveat (shared with a plain CLI ``refresh``):
+    - A live daemon caches its searcher + embedder for the process lifetime and
+      does NOT reload after this out-of-process swap; it serves the OLD
+      embedder's vectors until it reconnects/restarts (the CLI prints this
+      reminder). The operator deploy path stops the daemon before refresh, so
+      it is unaffected.
+    """
+    started = time.perf_counter()
+    db_path = str(config.index_path)
+    if not _existing_index_is_populated(db_path):
+        print(
+            "  reembed-only: no populated index to re-embed; running a full "
+            "build instead",
+            file=sys.stderr,
+        )
+        return build_index(config)
+
+    # Content-drift guard: reembed re-vectors the EXISTING chunks and never
+    # re-reads sources. If the corpus changed since the last build, advancing
+    # the freshness markers (config_hash + indexed_at) would stamp stale text
+    # as current — a green refresh hiding wrong recall. A full build is the
+    # right action then (it picks up the content AND the embedder swap), so
+    # fall back to it rather than silently re-vectoring stale content.
+    drift = _reembed_content_drift(config)
+    if drift is not None:
+        print(
+            f"  reembed-only: {drift}; running a full refresh instead "
+            f"(reembed-only does not re-read sources)",
+            file=sys.stderr,
+        )
+        return build_index(config)
+
+    effective_embedder = config.embedder_model
+    effective_dim = storage.infer_embed_dim(effective_embedder)
+    backup_path = _maybe_snapshot_existing_index(db_path)
+    try:
+        result = _reembed_core(config, db_path, effective_embedder, effective_dim)
+    except Exception:
+        if backup_path is not None:
+            _restore_index_snapshot(db_path, backup_path)
+        raise
+
+    duration_ms = (time.perf_counter() - started) * 1000
+    result[LAST_INDEX_DURATION_MS_META] = duration_ms
+    _record_last_index_duration(db_path, duration_ms)
+    if backup_path is not None:
+        try:
+            backup_path.unlink()
+        except OSError:
+            pass
+    return result
+
+
+def _reembed_core(
+    config: Config, db_path: str, effective_embedder: str, effective_dim: int,
+) -> dict:
+    """Re-vector body: read every chunk's content, re-embed in-process, and
+    atomically swap ``vec_chunks`` + embedder meta. Caller (``reembed_index``)
+    owns the snapshot/restore wrapper."""
+    conn = storage.open_db(db_path)
+    try:
+        rows = conn.execute(
+            'SELECT rowid AS rid, content FROM chunks ORDER BY rowid'
+        ).fetchall()
+        rowids = [r['rid'] for r in rows]
+        texts = [r['content'] for r in rows]
+
+        providers = _embedder_providers()
+        if providers:
+            print(f"  embedder providers: {providers}", file=sys.stderr)
+        with _term_task('loading embedder', stream=sys.stderr) as _t:
+            model = make_embedder(providers=providers, model_id=effective_embedder)
+            _t.stop(detail=effective_embedder)
+        vectors: list[list[float]] = []
+        with Progress('  re-embedding', len(texts)) as progress:
+            # parallel=None → in-process (see _build_index_core).
+            for k, emb in enumerate(
+                model.embed(texts, batch_size=EMBED_BATCH_SIZE, parallel=None)
+            ):
+                vectors.append(emb.tolist())
+                progress.update(k + 1)
+        del model
+        if len(vectors) != len(rowids):
+            raise RuntimeError(
+                f"re-embed produced {len(vectors)} vectors for "
+                f"{len(rowids)} chunks; aborting the swap"
+            )
+
+        now_epoch = int(time.time())
+        from uuid import uuid4 as _uuid4
+        cur = conn.cursor()
+        cur.execute('BEGIN')
+        try:
+            storage.recreate_vec_chunks(conn, effective_dim)
+            for rowid, vec in zip(rowids, vectors, strict=True):
+                storage.insert_chunk_vector(conn, rowid, vec)
+            storage.set_meta(conn, 'embedder_model', effective_embedder)
+            storage.set_meta(conn, 'embedder_dim', str(effective_dim))
+            storage.set_meta(conn, 'indexed_at', str(now_epoch))
+            storage.set_meta(conn, 'indexed_at_micro', repr(time.time()))
+            storage.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
+            # Match the full-build hash authority: a global index keys staleness
+            # off registry_signature (see _build_global_index_core), a single
+            # repo off index_signature. Writing the wrong one here makes the
+            # next refresh see a config-hash mismatch and discard the reembed
+            # with a full rebuild.
+            config_sig = (
+                (config.registry_signature or '') if config.is_global
+                else config.index_signature()
+            )
+            storage.set_meta(conn, 'config_hash', config_sig)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+        n = storage.get_chunk_count(conn)
+        return {
+            'chunk_count': n,
+            'cached': 0,
+            'embedded': len(texts),
+            'mode': 'reembed',
+        }
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
 def _autodetect_workspace_config(root: Path):
     """Build a Config for a workspace root with no `daecore.toml` via autodetect.
 
@@ -1784,8 +1987,11 @@ def _build_global_index_core(
                 _t.stop(detail=effective_embedder)
             texts = [ded_chunks[i]['content'] for i in needs]
             with Progress('  embedding', len(texts)) as progress:
+                # parallel=None → in-process; fastembed's spawn workers can't
+                # see a runtime-registered custom encoder (gte) and 1 worker
+                # gives no parallelism (see _build_index_core for the full why).
                 for k, emb in enumerate(
-                    model.embed(texts, batch_size=EMBED_BATCH_SIZE, parallel=1)
+                    model.embed(texts, batch_size=EMBED_BATCH_SIZE, parallel=None)
                 ):
                     new_emb[ded_ids[needs[k]]] = emb.tolist()
                     progress.update(k + 1)
@@ -1981,13 +2187,22 @@ def _existing_index_is_populated(db_path: str) -> bool:
 
 
 def _maybe_snapshot_existing_index(db_path: str) -> Path | None:
-    """Copy db_path to db_path.bak if the existing index has chunks.
+    """Snapshot db_path to db_path.bak if the existing index has chunks.
 
     Returns the backup path on success, None when nothing to snapshot
     (file missing, empty, or unreadable). Best-effort: a snapshot failure
     falls back to "no safety net" rather than blocking the rebuild.
+
+    Uses ``VACUUM INTO`` (not a file copy): it produces a fully-checkpointed,
+    self-contained snapshot even when another process (a live daemon) holds the
+    index open with un-checkpointed ``-wal`` frames. A plain copy of the main
+    ``.db`` would lose those frames — the ``.bak`` then opens as "no such table:
+    chunks", and the restore-on-failure net would swap an EMPTY index over the
+    live one. VACUUM INTO reads a consistent WAL snapshot, so it is correct
+    under a concurrent reader/writer. (sqlite_vec must be loaded for the schema
+    replay to recreate the ``vec_chunks`` vec0 table — ``storage.open_db`` does
+    that.)
     """
-    import shutil
     import sqlite3 as _sqlite3
     p = Path(db_path)
     if not p.exists():
@@ -2011,9 +2226,19 @@ def _maybe_snapshot_existing_index(db_path: str) -> Path | None:
         return None
 
     backup_path = p.with_suffix(p.suffix + '.bak')
+    # VACUUM INTO refuses to overwrite an existing target; clear any stale .bak.
+    if backup_path.exists():
+        try:
+            backup_path.unlink()
+        except OSError:
+            pass
     try:
-        shutil.copy2(p, backup_path)
-    except OSError as e:
+        snap_conn = storage.open_db(db_path)
+        try:
+            snap_conn.execute('VACUUM INTO ?', (str(backup_path),))
+        finally:
+            snap_conn.close()
+    except (_sqlite3.Error, OSError) as e:
         print(
             f"  WARNING: could not snapshot {p.name} -> {backup_path.name}: {e}; "
             f"refresh will proceed without atomic safety",
@@ -2031,6 +2256,12 @@ def _maybe_snapshot_existing_index(db_path: str) -> Path | None:
 def _restore_index_snapshot(db_path: str, backup_path: Path) -> None:
     """Restore db_path from backup. Caller is unwinding an exception.
 
+    Clears the destination's stale WAL/SHM sidecars before swapping the
+    snapshot in. The failed in-place rebuild had already reset the corpus and
+    written into a WAL; a leftover ``-wal`` would re-attach to the restored
+    snapshot on next open and surface the index as empty — the exact mechanism
+    that stranded a 0-chunk live index after a hung refresh.
+
     On Windows the destination may be locked if the conn wasn't closed
     cleanly; in that case the .bak survives and the user is told to
     move it back manually.
@@ -2040,6 +2271,11 @@ def _restore_index_snapshot(db_path: str, backup_path: Path) -> None:
     try:
         if p.exists():
             p.unlink()
+        for suffix in ('-wal', '-shm'):
+            try:
+                Path(str(p) + suffix).unlink()
+            except FileNotFoundError:
+                pass
         shutil.move(str(backup_path), str(p))
     except OSError as e:
         print(
@@ -2160,7 +2396,15 @@ def _build_index_core(
                 model = make_embedder(providers=providers, model_id=effective_embedder)
                 _t.stop(detail=effective_embedder)
             texts_to_embed = [raw[i]['content'] for i in needs_embed_idx]
-            emb_iter = model.embed(texts_to_embed, batch_size=EMBED_BATCH_SIZE, parallel=1)
+            # parallel=None → embed in-process. fastembed's spawn-method worker
+            # pool re-imports fastembed fresh and resolves the model against its
+            # built-in registry, so a runtime add_custom_model (custom encoders
+            # like gte-modernbert) is invisible to the worker and raises "not
+            # supported in OnnxTextEmbedding". A single worker also gives zero
+            # data-parallelism, so in-process is both correct and faster — and
+            # it removes the multiprocessing-pool deadlock when a worker dies
+            # mid-embed (which previously left refresh hung + the index empty).
+            emb_iter = model.embed(texts_to_embed, batch_size=EMBED_BATCH_SIZE, parallel=None)
             with Progress('  embedding', len(texts_to_embed)) as progress:
                 for idx_into_needs, emb in enumerate(emb_iter):
                     i = needs_embed_idx[idx_into_needs]
@@ -2247,8 +2491,11 @@ def _project_memory_records(conn, config: Config) -> int:
         try:
             count = index_projection.project_all_records(
                 conn, records,
+                # parallel=None → in-process (see _build_index_core): the
+                # spawn worker can't see the custom-encoder registration, so
+                # projecting memory records under gte would otherwise crash.
                 lambda texts: model.embed(
-                    texts, batch_size=EMBED_BATCH_SIZE, parallel=1,
+                    texts, batch_size=EMBED_BATCH_SIZE, parallel=None,
                 ),
             )
         finally:

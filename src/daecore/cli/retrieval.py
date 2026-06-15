@@ -77,14 +77,26 @@ def cmd_refresh(args):
     from daecore.retrieval.indexer import build_index, build_index_incremental
     config = _load_config(args)
     incremental = bool(getattr(args, 'incremental', False))
-    sub = 'global' if config.is_global else ('incremental' if incremental else 'full')
+    reembed_only = bool(getattr(args, 'reembed_only', False))
+    sub = (
+        'reembed' if reembed_only
+        else 'global' if config.is_global
+        else ('incremental' if incremental else 'full')
+    )
     term.header('daecore refresh', sub, stream=sys.stdout)
     term.step('info', 'index', detail=str(config.index_path), stream=sys.stdout)
     notice = accelerator_notice()
     if notice:
         term.step('info', 'accelerator', detail=notice, stream=sys.stdout)
     t0 = time.perf_counter()
-    if config.is_global:
+    if reembed_only:
+        # Embedder-swap fast path: re-vector the existing chunks in place,
+        # skipping the parser + classifier. Works on the resolved index
+        # (single-repo or the global multi-workspace index alike) since it
+        # re-embeds every chunk row regardless of workspace.
+        from daecore.retrieval.indexer import reembed_index
+        result = reembed_index(config)
+    elif config.is_global:
         # Global multi-workspace index: refresh rebuilds every registered
         # workspace from the registry (the incremental delta path is
         # single-repo only).
@@ -132,6 +144,19 @@ def cmd_refresh(args):
                 f"glob={s.glob!r} recursive={s.recursive}",
                 file=sys.stderr,
             )
+    if reembed_only and chunk_count > 0:
+        # A running daemon caches its searcher + embedder for the process
+        # lifetime and does NOT reload after an out-of-process vector swap
+        # (same contract as a CLI `refresh`). Until it reloads it serves the
+        # OLD embedder's query vectors against the new index — a hard
+        # dim-mismatch error on a dim change, or silently wrong cosines on a
+        # same-dim model swap. Tell the operator to refresh the connection.
+        term.step(
+            'info', 'daemon',
+            detail='vectors swapped in place — reconnect a connected MCP host '
+                   '(/mcp) or restart the daemon so it loads the new embedder',
+            stream=sys.stdout,
+        )
     term.summary(
         f"indexed {chunk_count} chunks",
         elapsed=f"{elapsed:.1f}s",

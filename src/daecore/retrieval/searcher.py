@@ -115,9 +115,9 @@ _VOCAB_PREFLIGHT_MAX_TOKENS = 5
 # zone where `_build_results` would filter out the result anyway.
 _RERANKER_EARLY_EXIT_THRESHOLD = 0.30
 
-# Adaptive paraphrase router thresholds (Win #2). Empirically calibrated
-# against `golden_set_v3_expanded_with_paraphrase.jsonl` BM25 / dense
-# distributions: paraphrase queries cluster at BM25 top-1 ~ -17 (median)
+# Adaptive paraphrase-router thresholds. Empirically calibrated on the
+# paraphrase-augmented evaluation set's BM25 / dense distributions:
+# paraphrase queries cluster at BM25 top-1 ~ -17 (median)
 # while typed queries (decision_rationale, factual_lookup, error_resolution,
 # multi_hop, pattern_recognition) cluster at -20 to -30. Threshold at -15
 # catches the worst-BM25 paraphrase tail while keeping false-positive rate
@@ -126,6 +126,37 @@ _RERANKER_EARLY_EXIT_THRESHOLD = 0.30
 # where they have nothing to recover.
 _PARAPHRASE_BM25_WEAK_THRESHOLD = -15.0
 _PARAPHRASE_DENSE_MIN = 0.30
+
+# Dense-cosine floors are EMBEDDER-SPECIFIC: a model's cosine distribution sets
+# where "weak dense" begins. gte-modernbert relevant-hit cosines run ~0.64-0.84
+# (min 0.64 / p1 0.66 / p50 0.75 on the held-out evaluation set) vs bge's ~0.3-0.6 — so the
+# bge floors are inert under gte. Map (early_exit_floor, paraphrase_dense_min)
+# per model prefix; the default keeps the bge-calibrated floors so a non-default
+# embedder override is never silently mis-floored (e.g. a 0.64 early-exit
+# dropping bge's legitimately-lower cosines).
+#   - early-exit 0.64 sits just below gte's p1, so it short-circuits only
+#     genuinely-hopeless queries, never a real hit.
+#   - paraphrase floor 0.75 (gte's median has-relevant top-1): route dense-only
+#     only when dense is clearly confident. A lower floor (0.55, also tested)
+#     routed more weak-BM25 queries dense-only and was marginally
+#     WORSE overall (over-routing drops useful BM25) WITHOUT recovering
+#     paraphrase — gte's paraphrase regression (−0.167, n=30) is inherent to the
+#     off-the-shelf model, not a routing artifact, and is recoverable only by a
+#     domain fine-tune of the embedder, so the conservative floor is right.
+_DEFAULT_DENSE_THRESHOLDS = (_RERANKER_EARLY_EXIT_THRESHOLD, _PARAPHRASE_DENSE_MIN)
+_DENSE_THRESHOLDS_BY_PREFIX = {
+    'Alibaba-NLP/gte-modernbert': (0.64, 0.75),
+}
+
+
+def _dense_thresholds_for(model_id: str) -> tuple[float, float]:
+    """(early_exit_floor, paraphrase_dense_min) calibrated to the embedder's
+    cosine distribution; bge-safe defaults for anything unmapped."""
+    for prefix, vals in _DENSE_THRESHOLDS_BY_PREFIX.items():
+        if model_id.startswith(prefix):
+            return vals
+    return _DEFAULT_DENSE_THRESHOLDS
+
 
 _QUERY_VARIANT_MAX = 4
 _SQLITE_VEC_KNN_LIMIT = 4096
@@ -196,6 +227,12 @@ class SemanticSearcher:
     # permanently disable reranking for the process lifetime.
     _RERANKER_RETRY_SECONDS = 60.0
 
+    # Class-level dense floors so a searcher built without __init__ (test
+    # doubles via __new__) still has safe values; __init__ overrides these
+    # with the embedder-calibrated floors.
+    _early_exit_threshold = _RERANKER_EARLY_EXIT_THRESHOLD
+    _paraphrase_dense_min = _PARAPHRASE_DENSE_MIN
+
     def __init__(
         self,
         db_path,
@@ -216,6 +253,9 @@ class SemanticSearcher:
         self._rowids_cache: dict[str, set[int]] = {}
         self._facet_rowids_cache: dict[tuple, set[int]] = {}
         self._workspace_rowids_cache: dict[tuple, set[int]] = {}
+        # Dense floors calibrated to the configured embedder's cosine range.
+        self._early_exit_threshold, self._paraphrase_dense_min = _dense_thresholds_for(
+            self._effective_embedder_model())
         self._load()
 
     def _effective_embedder_model(self) -> str:
@@ -1258,7 +1298,7 @@ class SemanticSearcher:
             and primary_bm25_pairs
             and primary_dense_pairs
             and primary_bm25_pairs[0][1] > _PARAPHRASE_BM25_WEAK_THRESHOLD
-            and primary_dense_pairs[0][1] > _PARAPHRASE_DENSE_MIN
+            and primary_dense_pairs[0][1] > self._paraphrase_dense_min
         ):
             return None
         dense_order = [r for r, _ in primary_dense_pairs]
@@ -1315,7 +1355,7 @@ class SemanticSearcher:
             (dense_score_by_rowid.get(r, 0.0) for r in fused[:3]),
             reverse=True,
         )
-        if top_dense and all(s < _RERANKER_EARLY_EXIT_THRESHOLD for s in top_dense):
+        if top_dense and all(s < self._early_exit_threshold for s in top_dense):
             return []
         t = time.perf_counter()
         reranked = self._rerank(query_text, fused)

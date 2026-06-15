@@ -359,7 +359,11 @@ def embed_records(
         return {}
     texts = [record.content for record in records]
     vectors: dict[str, list[float]] = {}
-    iterator = embedder.embed(texts, batch_size=max(1, min(len(texts), 32)), parallel=1)
+    # parallel=None → in-process. The batch_size cap (== len or 32) keeps
+    # len(texts) >= batch_size, so fastembed would otherwise always spawn a
+    # worker — which can't see a runtime-registered custom encoder (gte) and
+    # would raise "not supported". A single worker gives no parallelism anyway.
+    iterator = embedder.embed(texts, batch_size=max(1, min(len(texts), 32)), parallel=None)
     for record, vector in zip(records, iterator, strict=False):
         vectors[record.id] = list(vector)
     return vectors

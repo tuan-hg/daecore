@@ -246,7 +246,12 @@ def _project_record_into_index(record) -> None:
     db_path = str(cfg.index_path)
     if not Path(db_path).exists():
         return  # no index yet — the first full build projects all records
-    embedding = _get_model().embed([record.content], batch_size=1, parallel=1)
+    # parallel=None → embed in-process on the drainer thread, reusing the
+    # daemon's already-loaded model. parallel=1 spawned a fastembed worker
+    # PER record (subprocess + ONNX reload each time) and — fatally for custom
+    # encoders like gte — the worker can't see the runtime add_custom_model
+    # registration, so every remember() under gte would raise "not supported".
+    embedding = _get_model().embed([record.content], batch_size=1, parallel=None)
     vec = next(iter(embedding))
     vec = vec.tolist() if hasattr(vec, 'tolist') else list(vec)
     conn = storage.open_db(db_path)
@@ -264,13 +269,24 @@ def _project_record_into_index(record) -> None:
 
 
 def _get_model():
+    cfg = _get_config()
+    # Stage the model (first-run ~150MB download/copy for non-native ONNX
+    # encoders) OUTSIDE the singleton lock. Staging is idempotent and slow;
+    # holding the lock across it would stall every other lock holder — the
+    # daemon's bind/readiness path included — until the download finished.
+    # make_embedder re-checks and finds it staged, so the locked construct
+    # below stays fast. No-op for native/cached models.
+    try:
+        from daecore.inference.model_registry import register_embed_model
+        register_embed_model(cfg.embedder_model)
+    except Exception:  # noqa: BLE001 — staging errors resurface in construction
+        pass
     with _state._singleton_lock:
         if _state._model is None:
             # The query-time embedder must use the same resolved
             # (config-or-env) model as the indexer; otherwise queries
             # vectorize with bge-base while the index was built with a
             # LoRA (or vice-versa) and recall collapses.
-            cfg = _get_config()
             _state._model = make_embedder(
                 providers=query_path_providers(),
                 model_id=cfg.embedder_model,
@@ -882,6 +898,17 @@ def _background_rebuild_and_swap() -> bool:
     config = _get_config()
     src_path = Path(config.index_path)
     temp_path = src_path.with_suffix(src_path.suffix + '.rebuild')
+
+    # Stage the embedder (first-run ~150MB download for non-native ONNX
+    # encoders) BEFORE acquiring _rebuild_lock. The build below also constructs
+    # the embedder, but _get_searcher takes _rebuild_lock on the request path —
+    # holding it across a cold model download would stall foreground recalls.
+    # Idempotent + serialized by its own lock; no-op for native/cached models.
+    try:
+        from daecore.inference.model_registry import register_embed_model
+        register_embed_model(config.embedder_model)
+    except Exception:  # noqa: BLE001 — staging errors resurface in the build
+        pass
 
     # Hold the rebuild lock for build + swap so a concurrent refresh_archive
     # cannot race the file replace (lock ordering: _rebuild_lock then

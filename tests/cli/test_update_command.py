@@ -23,6 +23,31 @@ class VenvDetectionTests(unittest.TestCase):
         self.assertEqual(up._venv_root(exe), Path('C:/x/pipx/venvs/daecore'))
 
 
+class UvResolutionTests(unittest.TestCase):
+    """`_uv_exe` prefers a PATH uv, else a venv-local uv (daecore ships uv),
+    else None. The venv-local lookup is what makes the fast hardlink dep-sync
+    path reachable for an operator with no uv on PATH."""
+
+    def test_path_uv_wins_over_venv(self):
+        with mock.patch('shutil.which', return_value='/usr/bin/uv'):
+            # A PATH hit short-circuits — the (nonexistent) venv is never read.
+            self.assertEqual(up._uv_exe(Path('C:/nope/venv')), '/usr/bin/uv')
+
+    def test_venv_local_uv_found_when_path_has_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            venv = Path(tmp)
+            uv_path = up._exe(venv, 'uv')  # Scripts/uv.exe or bin/uv
+            uv_path.parent.mkdir(parents=True, exist_ok=True)
+            uv_path.write_text('', encoding='utf-8')
+            with mock.patch('shutil.which', return_value=None):
+                self.assertEqual(up._uv_exe(venv), str(uv_path))
+
+    def test_none_when_no_uv_on_path_or_in_venv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch('shutil.which', return_value=None):
+                self.assertIsNone(up._uv_exe(Path(tmp)))  # empty venv
+
+
 class ResolveSourceTests(unittest.TestCase):
     def test_default_is_published_package(self):
         self.assertEqual(up.resolve_source(None), 'daecore')

@@ -35,9 +35,9 @@ import json
 
 # Single source of truth for the embedder.
 #
-# Default ships a fastembed-downloadable model so a fresh checkout works
-# without any local LoRA bundle: `BAAI/bge-base-en-v1.5` (768-dim, MIT,
-# v1.5 release notes confirm prefix-free retrieval).
+# Default ships a fastembed-servable model so a fresh checkout works without
+# any local bundle: `Alibaba-NLP/gte-modernbert-base` (768-dim, Apache-2.0,
+# prefix-free CLS encoder; registered + staged by `inference.model_registry`).
 #
 # To opt-in to a custom LoRA fine-tune produced outside the shipped CLI:
 #   DAECORE_EMBED_MODEL=daecore/<your-bundle-name>
@@ -53,17 +53,18 @@ import sqlite_vec
 
 from daecore import envconf
 
-DEFAULT_EMBED_MODEL = 'BAAI/bge-base-en-v1.5'
+DEFAULT_EMBED_MODEL = 'Alibaba-NLP/gte-modernbert-base'
 # Env override > package default. envconf returns None for unset env so the
 # env-overrides-toml chain in :func:`config.loader._build_config` works; the
 # module-level constant here needs a concrete fallback for ``infer_embed_dim``.
 EMBED_MODEL = envconf.get('DAECORE_EMBED_MODEL') or DEFAULT_EMBED_MODEL
 
 
-# Both the LoRA and the fastembed default are bge-base (768d). bge-large
-# variants are 1024d. bge-small is 384d. Keep this map in sync if the
-# default ever changes.
+# The default (gte-modernbert-base) and the bge-base family are 768d. bge-large
+# variants are 1024d. bge-small is 384d. Keep this map in sync with the embedder
+# specs in ``inference.model_registry`` (drift-guarded by its tests).
 _DIM_BY_MODEL_PREFIX = {
+    'Alibaba-NLP/gte-modernbert-base': 768,
     'daecore/bge-base-': 768,
     'BAAI/bge-base-': 768,
     'BAAI/bge-large-': 1024,
@@ -90,7 +91,7 @@ def infer_embed_dim(model: str) -> int:
 _infer_embed_dim = infer_embed_dim
 
 EMBED_DIM = infer_embed_dim(EMBED_MODEL)
-EMBED_QUERY_PREFIX = ''  # bge-base/large v1.5 are both prefix-free
+EMBED_QUERY_PREFIX = ''  # gte-modernbert-base (default) and bge v1.5 are prefix-free
 
 # Cross-encoder reranker.
 #
@@ -113,6 +114,7 @@ RERANKER_MODEL = envconf.get('DAECORE_RERANKER') or DEFAULT_RERANKER_MODEL
 # through `LoraOnnxEmbedder` / `LoraOnnxReranker` and load from a local
 # `DAECORE_LORA_*_DIR` — no remote download path.
 ALLOWED_EMBEDDER_MODELS = frozenset({
+    'Alibaba-NLP/gte-modernbert-base',
     'BAAI/bge-base-en-v1.5',
     'BAAI/bge-large-en-v1.5',
     'BAAI/bge-small-en-v1.5',
@@ -473,6 +475,16 @@ def verify_schema(
 
 
 
+def _vec_chunks_ddl(embed_dim: int) -> str:
+    """The `vec_chunks` CREATE statement at a given dim — single source of
+    truth so `init_schema` and `recreate_vec_chunks` can't drift. vec0 needs
+    an explicit dim; cosine metric so distance == 1 - cos_sim."""
+    return (
+        f"CREATE VIRTUAL TABLE IF NOT EXISTS vec_chunks USING vec0("
+        f"embedding float[{embed_dim}] distance_metric=cosine)"
+    )
+
+
 def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
     """Create all tables idempotently. **Destructive** on schema drift —
     indexer / write paths only. Readers call `verify_schema`.
@@ -604,11 +616,7 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
     CREATE INDEX IF NOT EXISTS idx_refs_dst ON chunk_references(dst_source_path);
     """)
 
-    # vec0 needs explicit dim; cosine metric so distance == 1 - cos_sim.
-    cur.execute(
-        f"CREATE VIRTUAL TABLE IF NOT EXISTS vec_chunks USING vec0("
-        f"embedding float[{embed_dim}] distance_metric=cosine)"
-    )
+    cur.execute(_vec_chunks_ddl(embed_dim))
 
     cur.execute(
         "CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5("
@@ -621,6 +629,35 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
     # set_meta's INSERT opens an implicit tx (Python sqlite3 default mode);
     # close it so callers can open their own explicit BEGIN later.
     conn.commit()
+
+
+def recreate_vec_chunks(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
+    """DROP + CREATE the dense-vector table at ``embed_dim``, leaving chunks /
+    FTS / references untouched.
+
+    The portable way to re-vector an index in place: vec0 has no reliable
+    bulk-DELETE, so a full re-embed (or a dimension change) recreates the
+    table; callers then re-insert ``vec_chunks`` rows keyed by the existing
+    ``chunks.rowid``. Does NOT commit — vec0 DDL is transactional, so the
+    caller can wrap DROP + CREATE + re-insert + meta in one transaction for an
+    all-or-nothing swap.
+    """
+    cur = conn.cursor()
+    cur.execute('DROP TABLE IF EXISTS vec_chunks')
+    cur.execute(_vec_chunks_ddl(embed_dim))
+
+
+def insert_chunk_vector(conn: sqlite3.Connection, rowid: int, embedding: list[float]) -> None:
+    """Insert one dense vector keyed by an existing ``chunks.rowid``.
+
+    The re-embed path recreates ``vec_chunks`` and re-vectors the existing
+    chunks in place (content + FTS + facets untouched), so it needs to write a
+    vec row without going through ``insert_chunk`` (which also writes chunks +
+    FTS). Keeps sqlite_vec serialization inside storage."""
+    conn.execute(
+        'INSERT INTO vec_chunks(rowid, embedding) VALUES (?, ?)',
+        (rowid, sqlite_vec.serialize_float32(embedding)),
+    )
 
 
 def reset_corpus(conn: sqlite3.Connection) -> None:

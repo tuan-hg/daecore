@@ -672,7 +672,7 @@ def _print_banner(opts: InstallOptions) -> None:
     term.step(
         'info',
         'language: English-focused retrieval by default',
-        detail='BAAI/bge-base-en-v1.5 + jina-reranker-v1-turbo-en · '
+        detail='Alibaba-NLP/gte-modernbert-base + jina-reranker-v1-turbo-en · '
                'set a multilingual model config for non-English corpora',
         stream=sys.stdout,
     )
