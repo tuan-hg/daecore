@@ -38,6 +38,7 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'enable': VisibilityClass.OPERATOR,
     'status': VisibilityClass.OPERATOR,
     'doctor': VisibilityClass.OPERATOR,
+    'info': VisibilityClass.OPERATOR,
     'migrate-to-encrypted': VisibilityClass.OPERATOR,
     'migrate-schema': VisibilityClass.OPERATOR,
     'verify-events': VisibilityClass.OPERATOR,
@@ -597,6 +598,21 @@ def build_parser() -> argparse.ArgumentParser:
         '--dry-run',
         action='store_true',
         help='Report what --fix would do without touching disk.',
+    )
+
+    info_p = sub.add_parser(
+        'info',
+        help='Show version, resolved models, index state, and active retrieval '
+             'feature flags (oci rank, rerank, paraphrase route)',
+    )
+    info_p.add_argument(
+        '--json',
+        action='store_true',
+        help='Emit a machine-readable inventory',
+    )
+    info_p.add_argument(
+        '--config',
+        help='Path to daecore.toml (defaults to ./daecore.toml).',
     )
     doctor_p.add_argument(
         '--project-root',
@@ -1284,6 +1300,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'restart': _cli.cmd_restart,
         'status': _cli.cmd_status,
         'doctor': _cli.cmd_doctor,
+        'info': _cli.cmd_info,
         'verify-events': _cli.cmd_verify_events,
         'verify-chain': _cli.cmd_verify_chain,
         'verify-inclusion': _cli.cmd_verify_inclusion,

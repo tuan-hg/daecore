@@ -50,6 +50,7 @@ from daecore.cli.daemon_commands import (
 from daecore.cli.demo_commands import cmd_demo
 from daecore.cli.event_commands import cmd_verify_events
 from daecore.cli.forget_commands import cmd_forget, cmd_recover
+from daecore.cli.info_commands import cmd_info
 from daecore.cli.inspect_commands import cmd_inspect
 from daecore.cli.memory_commands import (
     _memory_store,

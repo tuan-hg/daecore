@@ -301,7 +301,12 @@ def cmd_warm(args):
     # defaults — otherwise users with a TOML LoRA config would download
     # bge-base unnecessarily and never download their LoRA.
     from daecore import storage, term
-    from daecore.inference.warm import warm_embedder, warm_reranker
+    from daecore.inference.warm import (
+        models_already_warm,
+        record_warm,
+        warm_embedder,
+        warm_reranker,
+    )
     config = _load_config(args)
     embedder = config.embedder_model
     reranker = config.reranker_model
@@ -321,6 +326,14 @@ def cmd_warm(args):
         term.step('fail', 'model not allowed', detail=str(e), stream=sys.stdout)
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
+    # Skip the cold load entirely when these exact models were already warmed
+    # and their bundles are still cached — the configured model id is the
+    # version key, so a model change re-warms.
+    if models_already_warm(embedder, reranker):
+        term.step('skip', 'embedder', detail=f'{embedder} (cached)', stream=sys.stdout)
+        term.step('skip', 'reranker', detail=f'{reranker} (cached)', stream=sys.stdout)
+        term.summary('models already warm — nothing to download', stream=sys.stdout)
+        return 0
     t0 = time.perf_counter()
     # A cold first warm downloads the model bundle over the network and then
     # cold-loads it — seconds to minutes with nothing to show. Spin a live
@@ -342,6 +355,7 @@ def cmd_warm(args):
     except Exception as e:
         print(f"  reranker download failed: {e}", file=sys.stderr)
         return 1
+    record_warm(embedder, reranker)
     term.summary('models cached — first query will be fast',
                  elapsed=f"{time.perf_counter() - t0:.1f}s", stream=sys.stdout)
     return 0

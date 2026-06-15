@@ -30,7 +30,6 @@ from __future__ import annotations
 import dataclasses
 import json
 import sys
-import tempfile
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -194,26 +193,10 @@ def _check_reranker_cache(config) -> DoctorFinding:
 
 
 def _model_cache_candidates(name: str) -> list[Path]:
-    import os as _os
-    name_dash = name.replace('/', '--')
-    name_path = name.replace('/', _os.sep)
-    hf_home = _os.environ.get('HF_HOME') or _os.environ.get('HUGGINGFACE_HUB_CACHE')
-    hf_cache = Path(hf_home).expanduser() if hf_home else Path.home() / '.cache' / 'huggingface'
-    fastembed_env = _os.environ.get('FASTEMBED_CACHE_PATH')
-    fastembed_cache = (
-        Path(fastembed_env).expanduser()
-        if fastembed_env
-        else Path(tempfile.gettempdir()) / 'fastembed_cache'
-    )
-    leaf = name.rsplit('/', 1)[-1]
-    return [
-        hf_cache / 'hub' / f'models--{name_dash}',
-        hf_cache / 'fastembed_cache' / name_path,
-        hf_cache / name_path,
-        fastembed_cache / f'models--{name_dash}',
-        fastembed_cache / name_path,
-        fastembed_cache / f'fast-{leaf}',
-    ]
+    # Single source of truth lives in the low-level warm helper; doctor consumes
+    # it so the probe can't drift between the health check and the warm-skip.
+    from daecore.inference.warm import model_cache_candidates
+    return model_cache_candidates(name)
 
 
 def _check_index(config) -> DoctorFinding:

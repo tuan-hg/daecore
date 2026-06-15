@@ -232,6 +232,67 @@ class CmdUpdateFlowTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertFalse(any('onnxruntime-directml' in c for c in calls))
 
+    def test_host_step_renders_setup_not_install_bootstrap(self):
+        # The host-config step must call `setup --host all --yes` (templates
+        # only) — NOT the 5-verb `install` bootstrap that warms models + runs a
+        # full re-embed. The latter was the 7m45s "host templates" regression.
+        rc, calls, _, _ = self._run_full(migrate_code=0)
+        self.assertEqual(rc, 0)
+        self.assertTrue(any(c[-4:] == ['setup', '--host', 'all', '--yes'] for c in calls), calls)
+        self.assertFalse(any(len(c) == 2 and c[1] == 'install' for c in calls), calls)
+
+    def test_up_to_date_short_circuits_before_daemon_stop(self):
+        with mock.patch.object(up, '_venv_root', return_value=Path('C:/u/pipx/venvs/daecore')), \
+             mock.patch.object(up, '_stored_index_schema_version', return_value='13'), \
+             mock.patch.object(up, '_is_up_to_date', return_value=True), \
+             mock.patch.object(up, '_stop_daemon') as stop, \
+             mock.patch.object(up, '_run') as run:
+            rc = up.cmd_update(self._args())
+        self.assertEqual(rc, 0)
+        stop.assert_not_called()   # nothing stale -> never even stop the daemon
+        run.assert_not_called()    # ...nor reinstall
+
+    def test_check_mode_reports_up_to_date(self):
+        with mock.patch.object(up, '_venv_root', return_value=Path('C:/u/pipx/venvs/daecore')), \
+             mock.patch.object(up, '_stored_index_schema_version', return_value='13'), \
+             mock.patch.object(up, '_is_up_to_date', return_value=True), \
+             mock.patch.object(up, '_stop_daemon') as stop, \
+             mock.patch.object(up, '_run') as run:
+            rc = up.cmd_update(self._args(check=True))
+        self.assertEqual(rc, 0)
+        stop.assert_not_called()
+        run.assert_not_called()
+
+    def test_setup_failure_blocks_success_and_marker(self):
+        # A failed `setup --host all --yes` must make the update exit nonzero and
+        # NOT write the no-op marker — otherwise the next run would short-circuit
+        # over stale host wiring (Codex F2, in-process path).
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            (ws / 'daecore.toml').write_text('', encoding='utf-8')
+
+            def _run_side(cmd, **_kw):
+                return 9 if (len(cmd) >= 2 and cmd[1] == 'setup') else 0
+
+            with mock.patch.object(up, '_venv_root', return_value=Path('C:/u/pipx/venvs/daecore')), \
+                 mock.patch.object(up, '_stored_index_schema_version', return_value='13'), \
+                 mock.patch.object(up, '_stop_daemon', return_value=True), \
+                 mock.patch.object(up, '_needs_detached_handoff', return_value=False), \
+                 mock.patch.object(up, '_update_lock_path', return_value=ws / 'update.lock'), \
+                 mock.patch.object(up, '_accelerated_gpu_package', return_value=None), \
+                 mock.patch.object(up, '_uv_exe', return_value=None), \
+                 mock.patch.object(up, '_source_tree_hash', return_value='H'), \
+                 mock.patch.object(up, '_is_up_to_date', return_value=False), \
+                 mock.patch.object(up, '_reconcile_schema', return_value=(0, 'current')), \
+                 mock.patch.object(up, '_installed_version', return_value='0.2.0'), \
+                 mock.patch.object(up, '_write_update_marker') as wm, \
+                 mock.patch('shutil.which', return_value='pipx'), \
+                 mock.patch.object(up.Path, 'cwd', return_value=ws), \
+                 mock.patch.object(up, '_run', side_effect=_run_side):
+                rc = up.cmd_update(self._args())
+            self.assertNotEqual(rc, 0)   # setup failure -> nonzero exit
+            wm.assert_not_called()       # ...and NO marker over a failed setup
+
 
 class DetachedHandoffTests(unittest.TestCase):
     """The Windows path: the install phase must leave this process."""
@@ -277,7 +338,7 @@ class DetachedHandoffTests(unittest.TestCase):
         self.assertIn("'runpip', 'daecore', 'install', '--force-reinstall', '--no-deps'", src)
         self.assertIn("'--reinstall', '--no-deps'", src)  # uv code-only path
         self.assertIn("'migrate-schema'", src)
-        self.assertIn('raise SystemExit(reconcile_rc)', src)  # handoff propagates a schema failure
+        self.assertIn('raise SystemExit(overall)', src)  # handoff propagates schema OR setup failure
 
     def test_rendered_script_round_trips_config(self):
         import json as _json
@@ -285,6 +346,17 @@ class DetachedHandoffTests(unittest.TestCase):
         src = up._render_handoff_script(cfg)
         embedded = src.split("r'''", 1)[1].split("'''", 1)[0]
         self.assertEqual(_json.loads(embedded), cfg)
+
+    def test_rendered_script_renders_setup_for_host_configs(self):
+        # The detached (Windows) path is a string with no typechecker — pin the
+        # install->setup swap and the post-flight marker/panel wiring here too.
+        src = up._render_handoff_script(self._cfg())
+        self.assertIn("'setup', '--host', 'all', '--yes'", src)
+        self.assertIn("'host configs'", src)
+        self.assertIn('write_marker', src)
+        self.assertIn('changed_panel', src)
+        # The old 5-verb bootstrap call must be gone from the host-config step.
+        self.assertNotIn("[CFG['daecore'], 'install']", src)
 
     def test_sweep_uses_prefix_match_not_wildcard_like(self):
         # `-like` treats [ ] ? * as wildcard metacharacters; a bracketed venv
@@ -449,10 +521,174 @@ class HandoffBehaviorTests(unittest.TestCase):
         run = self._fake_run(calls, lambda cmd: 1 if 'migrate-schema' in cmd else 0)
         buf = io.StringIO()
         with mock.patch('subprocess.run', side_effect=run), contextlib.redirect_stdout(buf):
-            rc = ns['reconcile_schema'](r'C:\ws')
+            rc, action = ns['reconcile_schema'](r'C:\ws')     # (rc, action) contract
         self.assertEqual(rc, 1)                               # unresolved error signalled
+        self.assertEqual(action, 'error')
         self.assertFalse(any('refresh' in c for c in calls))  # rebuild still deferred
         self.assertIn('failed', buf.getvalue())               # but the error is NOT masked
+
+    def test_changed_panel_renders_version_transition(self):
+        import contextlib
+        import io
+        ns = self._ns()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            ns['changed_panel']('0.1.0', '0.2.0', 'incremental', True, 'current')
+        out = buf.getvalue()
+        self.assertIn('0.1.0', out)
+        self.assertIn('0.2.0', out)
+        self.assertIn('schema', out)
+
+    def test_write_marker_persists_and_skips_without_hash(self):
+        import json as _json
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / 'm.json'
+            ns = self._ns(source_hash='H', marker_path=str(marker), venv_root='C:/v/dc')
+            ns['write_marker']('0.2.0')
+            self.assertEqual(
+                _json.loads(marker.read_text(encoding='utf-8')),
+                {'source_hash': 'H', 'version': '0.2.0', 'venv': 'C:/v/dc'},
+            )
+            marker.unlink()
+            # No fingerprint (published spec) -> nothing recorded.
+            ns2 = self._ns(source_hash=None, marker_path=str(marker))
+            ns2['write_marker']('0.3.0')
+            self.assertFalse(marker.exists())
+
+    def test_failed_setup_does_not_report_success(self):
+        # The detached path: a nonzero `setup` step must surface as a failure
+        # that blocks the success summary + marker (Codex F2). Driven via the
+        # handoff's reconcile path is separate; here we assert the step rc that
+        # main() folds into `overall` is propagated by `step`.
+        ns = self._ns()
+        calls = []
+        run = self._fake_run(calls, lambda cmd: 7 if ('setup' in cmd) else 0)
+        with mock.patch('subprocess.run', side_effect=run):
+            rc = ns['step']('host configs', [r'C:\v\daecore.exe', 'setup', '--host', 'all', '--yes'])
+        self.assertEqual(rc, 7)  # nonzero rc returned (not swallowed) -> main folds into `overall`
+
+    def test_failed_rebuild_does_not_report_success(self):
+        # A `daecore refresh` that exits nonzero must surface as (rc, 'error') —
+        # never (0, 'rebuilt'), which would print a green summary and write the
+        # marker over a broken index. (Matches the in-process check=True contract.)
+        ns = self._ns()
+        calls = []
+        run = self._fake_run(
+            calls,
+            lambda cmd: 3 if 'migrate-schema' in cmd else (2 if 'refresh' in cmd else 0),
+        )
+        with mock.patch('subprocess.run', side_effect=run):
+            rc, action = ns['reconcile_schema'](r'C:\ws')
+        self.assertEqual(rc, 2)
+        self.assertEqual(action, 'error')
+        self.assertTrue(any('refresh' in c for c in calls))  # the rebuild WAS attempted
+
+
+class SourceHashAndMarkerTests(unittest.TestCase):
+    def test_source_hash_none_for_published_spec(self):
+        self.assertIsNone(up._source_tree_hash('daecore'))  # not a local tree
+
+    def test_source_hash_stable_then_content_and_rename_sensitive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'src' / 'daecore').mkdir(parents=True)
+            leaf = root / 'src' / 'daecore' / 'a.py'
+            leaf.write_text('x = 1\n', encoding='utf-8')
+            (root / 'pyproject.toml').write_text('[project]\n', encoding='utf-8')
+            h1 = up._source_tree_hash(str(root))
+            self.assertEqual(h1, up._source_tree_hash(str(root)))      # deterministic
+            leaf.write_text('x = 2\n', encoding='utf-8')
+            self.assertNotEqual(h1, up._source_tree_hash(str(root)))   # content folded in
+            leaf.write_text('x = 1\n', encoding='utf-8')
+            restored = up._source_tree_hash(str(root))
+            self.assertEqual(h1, restored)
+            leaf.rename(root / 'src' / 'daecore' / 'b.py')
+            self.assertNotEqual(restored, up._source_tree_hash(str(root)))  # path folded in
+
+    def test_marker_round_trip_and_none_never_writes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / 'update-state.json'
+            with mock.patch.object(up, '_update_marker_path', return_value=marker):
+                up._write_update_marker('abc123', '0.2.0', 'C:/v/daecore')
+                self.assertEqual(
+                    up._read_update_marker(),
+                    {'source_hash': 'abc123', 'version': '0.2.0', 'venv': 'C:/v/daecore'},
+                )
+                marker.unlink()
+                up._write_update_marker(None, '0.3.0', 'C:/v/daecore')  # published -> no-op
+                self.assertFalse(marker.exists())
+                self.assertEqual(up._read_update_marker(), {})  # absent reads as {}
+
+    def test_source_hash_covers_non_python_package_data(self):
+        # A template/json/asset-only change MUST move the fingerprint, or the
+        # no-op path would skip shipping it (Codex F1).
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'src' / 'daecore' / 'setup' / 'templates').mkdir(parents=True)
+            (root / 'src' / 'daecore' / '__init__.py').write_text('x = 1\n', encoding='utf-8')
+            tpl = root / 'src' / 'daecore' / 'setup' / 'templates' / 'AGENTS.md'
+            tpl.write_text('v1\n', encoding='utf-8')
+            (root / 'pyproject.toml').write_text('[project]\n', encoding='utf-8')
+            before = up._source_tree_hash(str(root))
+            tpl.write_text('v2\n', encoding='utf-8')   # data-only edit, no *.py change
+            self.assertNotEqual(before, up._source_tree_hash(str(root)))
+
+
+class IsUpToDateTests(unittest.TestCase):
+    def _plan(self, **kw):
+        base = dict(
+            venv_root=Path('C:/u/pipx/venvs/daecore'),
+            install_spec='C:/src',
+            current_version='0.1.0',
+            workspace=Path('C:/ws'),
+            stored_schema_version=None,
+        )
+        base.update(kw)
+        return up.UpdatePlan(**base)
+
+    def _marker(self, plan, **over):
+        m = {'source_hash': 'HASH', 'venv': str(plan.venv_root)}
+        m.update(over)
+        return m
+
+    def test_published_spec_never_current(self):
+        self.assertFalse(up._is_up_to_date(self._plan(), 'dc', None))
+
+    def test_hash_mismatch_not_current(self):
+        plan = self._plan()
+        with mock.patch.object(up, '_read_update_marker', return_value=self._marker(plan, source_hash='OTHER')):
+            self.assertFalse(up._is_up_to_date(plan, 'dc', 'HASH'))
+
+    def test_marker_from_other_venv_not_current(self):
+        plan = self._plan()
+        with mock.patch.object(up, '_read_update_marker',
+                               return_value={'source_hash': 'HASH', 'venv': 'C:/some/other/venv'}):
+            self.assertFalse(up._is_up_to_date(plan, 'dc', 'HASH'))
+
+    def test_all_current_true(self):
+        from daecore import storage
+        plan = self._plan(stored_schema_version=str(storage.SCHEMA_VERSION))
+        with mock.patch.object(up, '_read_update_marker', return_value=self._marker(plan)), \
+             mock.patch.object(up, '_templates_current', return_value=True):
+            self.assertTrue(up._is_up_to_date(plan, 'dc', 'HASH'))
+
+    def test_schema_drift_not_current(self):
+        plan = self._plan(stored_schema_version='0.0-stale')
+        with mock.patch.object(up, '_read_update_marker', return_value=self._marker(plan)), \
+             mock.patch.object(up, '_templates_current', return_value=True):
+            self.assertFalse(up._is_up_to_date(plan, 'dc', 'HASH'))
+
+    def test_stale_templates_not_current(self):
+        from daecore import storage
+        plan = self._plan(stored_schema_version=str(storage.SCHEMA_VERSION))
+        with mock.patch.object(up, '_read_update_marker', return_value=self._marker(plan)), \
+             mock.patch.object(up, '_templates_current', return_value=False):
+            self.assertFalse(up._is_up_to_date(plan, 'dc', 'HASH'))
+
+    def test_no_workspace_skips_workspace_checks(self):
+        plan = self._plan(workspace=None)
+        with mock.patch.object(up, '_read_update_marker', return_value=self._marker(plan)):
+            self.assertTrue(up._is_up_to_date(plan, 'dc', 'HASH'))
 
 
 if __name__ == '__main__':

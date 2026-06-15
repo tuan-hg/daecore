@@ -99,6 +99,11 @@ class _Step:
     def skip(self, note: str) -> None:
         self._task.stop('skip', detail=note)
 
+    def fail(self, note: str = '') -> None:
+        """Render a ``✗`` result for a non-exceptional failure (e.g. a subprocess
+        that returned nonzero under ``check=False``). Idempotent with __exit__."""
+        self._task.stop('fail', detail=(note or 'failed'))
+
     def __exit__(self, exc_type, exc, tb) -> None:
         # Idempotent: a no-op if done()/skip() already rendered the result.
         self._task.stop('fail' if exc_type is not None else 'ok',
@@ -190,6 +195,168 @@ def _stored_index_schema_version() -> str | None:
             conn.close()
     except Exception:  # noqa: BLE001 — absence of a readable index is a valid state
         return None
+
+
+def _update_marker_path() -> Path:
+    """Where the last installed source fingerprint is recorded so a re-run with
+    no source change short-circuits to a clean 'already up to date' result."""
+    from daecore.paths import home
+    return home() / 'update-state.json'
+
+
+_HASH_SKIP_DIRS = {'__pycache__'}
+_HASH_SKIP_SUFFIXES = {'.pyc', '.pyo'}
+_HASH_SKIP_NAMES = {'.DS_Store'}
+
+
+def _source_tree_hash(install_spec: str) -> str | None:
+    """Stable content hash of a LOCAL source tree, or None for a published spec.
+
+    Fingerprints EVERY file the wheel ships from ``src/`` — not just ``*.py``.
+    The Hatch wheel sets ``packages = ["src/daecore"]``, so it carries package
+    data (setup templates, ``canonical_source_paths.json``, ``templates/
+    default.toml``, the built UI assets, ...) alongside the modules. Hashing only
+    ``*.py`` would let a template- or asset-only fix share a fingerprint with the
+    installed build, so the no-op fast path would wrongly skip shipping it. Build
+    noise (``__pycache__``/``*.pyc``/``.DS_Store``) is excluded so the hash is
+    deterministic. ``pyproject.toml`` is folded in (it drives the build itself).
+    Each file's repo-relative path is hashed too, so a rename alone changes it.
+
+    A published install carries no inspectable tree → None → never short-circuits.
+    """
+    if not os.path.isdir(install_spec):
+        return None
+    import hashlib
+    root = Path(install_spec)
+    src = root / 'src'
+    if not src.is_dir():
+        return None
+    files: list[Path] = []
+    for path in src.rglob('*'):
+        if not path.is_file():
+            continue
+        if _HASH_SKIP_DIRS.intersection(path.parts):
+            continue
+        if path.suffix in _HASH_SKIP_SUFFIXES or path.name in _HASH_SKIP_NAMES:
+            continue
+        files.append(path)
+    pyproject = root / 'pyproject.toml'
+    if pyproject.exists():
+        files.append(pyproject)
+    files.sort()
+    digest = hashlib.sha256()
+    for path in files:
+        digest.update(str(path.relative_to(root)).replace(os.sep, '/').encode('utf-8'))
+        digest.update(b'\0')
+        digest.update(path.read_bytes())
+        digest.update(b'\0')
+    return digest.hexdigest()
+
+
+def _read_update_marker() -> dict:
+    try:
+        return json.loads(_update_marker_path().read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_update_marker(source_hash: str | None, version: str | None, venv: str) -> None:
+    """Persist the installed source fingerprint, bound to the venv it was
+    installed INTO. Best-effort: a marker write failure must never fail an
+    otherwise-successful update — it only forfeits the next run's short-circuit.
+
+    The marker lives under DAECORE_HOME (per-home, not per-venv); recording the
+    venv lets ``_is_up_to_date`` refuse a no-op when a *different* venv (sharing
+    the same home, installed from the same source) reads it."""
+    if not source_hash:
+        return
+    try:
+        path = _update_marker_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps({'source_hash': source_hash, 'version': version, 'venv': venv}),
+            encoding='utf-8',
+        )
+    except OSError:
+        pass
+
+
+def _installed_version(venv_root: Path) -> str | None:
+    """daecore version reported BY the target venv, queried out of process so a
+    stale in-memory import (this process predates the install) can't answer for
+    the freshly installed build. Best-effort: a missing/failed interpreter only
+    forfeits the version line in the summary, never fails the update."""
+    try:
+        proc = subprocess.run(
+            [str(_exe(venv_root, 'python')), '-c',
+             'import importlib.metadata as m; print(m.version("daecore"))'],
+            capture_output=True, text=True,
+        )
+    except OSError:
+        return None
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def _changed_panel(
+    version_before: str | None,
+    version_after: str | None,
+    mode: str,
+    *,
+    had_workspace: bool,
+    schema_action: str,
+) -> None:
+    """Post-flight 'what changed' summary for the in-process (POSIX) flow.
+
+    The detached Windows updater renders its own (stdlib) equivalent — see
+    ``changed_panel`` inside the handoff body — because the parent has exited by
+    the time that install lands."""
+    if version_before and version_after and version_before != version_after:
+        ver = f'{version_before} {term.arrow(sys.stdout)} {version_after}'
+    else:
+        ver = version_after or version_before or 'unknown'
+    rows = [('version', ver), ('mode', mode)]
+    if had_workspace:
+        rows.append(('host configs', 'refreshed'))
+        rows.append(('schema', schema_action))
+    term.panel('changed', rows, stream=sys.stdout)
+
+
+def _templates_current(daecore_exe: str, workspace: Path) -> bool:
+    """True when ``daecore setup --check`` reports no stale host templates.
+
+    Runs the CURRENTLY installed executable — sound for the no-op probe, which
+    only consults it when the source hash already proved the code unchanged.
+    """
+    proc = subprocess.run(
+        [daecore_exe, 'setup', '--host', 'all', '--check'],
+        cwd=str(workspace), capture_output=True, text=True,
+    )
+    return proc.returncode == 0
+
+
+def _is_up_to_date(plan: UpdatePlan, daecore_exe: str, source_hash: str | None) -> bool:
+    """True when nothing an update would do is pending: the installed source
+    matches the recorded fingerprint AND (when a workspace is present) the index
+    schema is current AND host templates are current.
+
+    Fail-safe toward DOING the update: any unknown (published spec, missing
+    marker, marker from a different venv, unreadable index, stale templates)
+    returns False, so the only path that short-circuits is a provably-current
+    one."""
+    if source_hash is None:
+        return False
+    marker = _read_update_marker()
+    if marker.get('source_hash') != source_hash:
+        return False
+    if marker.get('venv') != str(plan.venv_root):
+        return False
+    if plan.workspace is not None:
+        from daecore import storage
+        if plan.stored_schema_version != str(storage.SCHEMA_VERSION):
+            return False
+        if not _templates_current(daecore_exe, plan.workspace):
+            return False
+    return True
 
 
 def _stop_daemon() -> bool:
@@ -302,19 +469,21 @@ def _run_migrate_schema(daecore_exe: str) -> tuple[int, str]:
     return proc.returncode, (proc.stdout or '') + (proc.stderr or '')
 
 
-def _reconcile_schema(daecore_exe: str, args) -> int:
+def _reconcile_schema(daecore_exe: str, args) -> tuple[int, str]:
     """Migrate the index in place when possible; rebuild only when required.
 
-    Returns 0 when the schema is reconciled — migrated (exit 0), rebuilt, or a
-    needs-rebuild the operator chose to defer with ``--no-refresh``. Returns
-    nonzero when a real migration ERROR is left unresolved (``--no-refresh``
-    deferred the rebuild that would have fixed it), so `cmd_update` can exit
-    nonzero instead of reporting a false success over a broken index."""
+    Returns ``(rc, action)``. ``rc`` is 0 when the schema is reconciled —
+    migrated (exit 0), rebuilt, or a needs-rebuild the operator chose to defer
+    with ``--no-refresh`` — and nonzero when a real migration ERROR is left
+    unresolved (``--no-refresh`` deferred the rebuild that would have fixed it),
+    so `cmd_update` can exit nonzero instead of reporting a false success over a
+    broken index. ``action`` is a one-word label for the post-flight summary
+    (``current`` | ``rebuilt`` | ``deferred`` | ``error``)."""
     code, output = _run_migrate_schema(daecore_exe)
     tail = output.strip().splitlines()[-1] if output.strip() else ''
     if code == 0:
         term.step('ok', f'schema {tail or "current"}', stream=sys.stdout)
-        return 0
+        return 0, 'current'
     errored = code != 3  # 3 == schema_commands.NEEDS_REBUILD; anything else is an error
     if errored:
         # Surface the diagnostic BEFORE the --no-refresh defer — a genuine
@@ -328,12 +497,12 @@ def _reconcile_schema(daecore_exe: str, args) -> int:
         term.step('skip', 'rebuild index', detail='deferred (--no-refresh)', stream=sys.stdout)
         # A deferred rebuild after a real error leaves the index mismatched/unbuilt
         # — that is an UNRESOLVED failure, not a benign deferral.
-        return 1 if errored else 0
+        return (1, 'error') if errored else (0, 'deferred')
     t0 = time.monotonic()
     _run([daecore_exe, 'refresh'])  # streamed: this is the long one (also builds a missing index)
     term.step('ok', 'index rebuilt', detail='re-embed',
               elapsed=_fmt_secs(time.monotonic() - t0), stream=sys.stdout)
-    return 0
+    return 0, 'rebuilt'
 
 
 def _needs_detached_handoff() -> bool:
@@ -543,7 +712,7 @@ def reconcile_schema(workspace):
     if code == 0:
         last = out.strip().splitlines()[-1] if out.strip() else 'schema current'
         print('  ' + _c('32', '✓') + ' ' + last, flush=True)
-        return 0
+        return 0, 'current'
     errored = code != 3
     if errored:
         # Surface the diagnostic BEFORE the --no-refresh defer — a genuine
@@ -555,9 +724,60 @@ def reconcile_schema(workspace):
     if CFG.get('no_refresh'):
         print('  ' + _c('33', '‒') + ' index rebuild deferred (--no-refresh)', flush=True)
         # Deferred rebuild after a real error = unresolved failure.
-        return 1 if errored else 0
-    step('rebuild index (re-embed)', [CFG['daecore'], 'refresh'], cwd=workspace, stream=True)
-    return 0
+        return (1, 'error') if errored else (0, 'deferred')
+    rc = step('rebuild index (re-embed)', [CFG['daecore'], 'refresh'], cwd=workspace, stream=True)
+    # A failed rebuild must NOT report success: mirror the in-process contract so
+    # the Windows path never prints a green summary or writes the marker over a
+    # broken/unbuilt index.
+    return (0, 'rebuilt') if rc == 0 else (rc, 'error')
+
+
+def installed_version():
+    """daecore version reported by the freshly-installed venv (queried out of
+    process — this script runs under the base interpreter where daecore is not
+    importable). Best-effort: failure only forfeits the version line."""
+    try:
+        proc = subprocess.run(
+            [CFG['python'], '-c', 'import importlib.metadata as m; print(m.version("daecore"))'],
+            capture_output=True, text=True)
+    except OSError:
+        return None
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def write_marker(version):
+    """Record the installed source fingerprint so the next `daecore update` with
+    no source change short-circuits. Best-effort; never fails the update."""
+    sh = CFG.get('source_hash')
+    path = CFG.get('marker_path')
+    if not sh or not path:
+        return
+    try:
+        with open(path, 'w', encoding='utf-8') as handle:
+            json.dump(
+                {'source_hash': sh, 'version': version, 'venv': CFG.get('venv_root')},
+                handle,
+            )
+    except OSError:
+        pass
+
+
+def changed_panel(before, after, mode, had_workspace, schema_action):
+    """Append-only 'what changed' summary. Stdlib rendering (no term module
+    here): a labelled list, dimmed keys, matching the step lines above."""
+    if before and after and before != after:
+        ver = before + ' ' + _c('2', '->') + ' ' + after
+    else:
+        ver = after or before or 'unknown'
+    rows = [('version', ver), ('mode', mode)]
+    if had_workspace:
+        rows.append(('host configs', 'refreshed'))
+        rows.append(('schema', schema_action))
+    label_w = max(len(k) for k, _ in rows)
+    print('', flush=True)
+    print('  ' + _c('1', 'changed'), flush=True)
+    for key, value in rows:
+        print('  ' + _c('2', key.rjust(label_w)) + '  ' + value, flush=True)
 
 
 def main():
@@ -570,8 +790,11 @@ def main():
     with open(CFG['update_lock'], 'w', encoding='utf-8') as handle:
         json.dump({'pid': os.getpid()}, handle)
     reconcile_rc = 0
+    host_rc = 0
+    schema_action = 'current'
     try:
         wait_for_parent_exit(CFG['parent_pid'])
+        version_before = CFG.get('version_before')
         mode = 'full reinstall' if CFG.get('full') else ('incremental, uv' if CFG.get('uv') else 'incremental')
         print(_c('1;36', 'daecore update') + _c('2', '  ' + mode), flush=True)
         gpu_package = accelerated_gpu_package(CFG['python'])
@@ -585,11 +808,24 @@ def main():
                  [CFG['python'], '-m', 'pip', 'install', '--force-reinstall', '--no-deps', gpu_package])
         workspace = CFG.get('workspace')
         if workspace:
-            step('host templates', [CFG['daecore'], 'install'], cwd=workspace)
-            reconcile_rc = reconcile_schema(workspace)
-        if reconcile_rc == 0:
+            # Render host configs only — the index is owned by the schema-aware
+            # reconcile below, NOT by a full `install` bootstrap (warm + re-embed).
+            # `step` prints ✗ on nonzero; a failed setup must also block the
+            # success summary + marker, so its rc feeds `overall` below.
+            host_rc = step('host configs', [CFG['daecore'], 'setup', '--host', 'all', '--yes'],
+                           cwd=workspace)
+            reconcile_rc, schema_action = reconcile_schema(workspace)
+        overall = reconcile_rc or host_rc
+        version_after = installed_version()
+        if overall == 0:
+            write_marker(version_after)
+            changed_panel(version_before, version_after, mode, bool(workspace), schema_action)
             print(_c('32;1', '✔ update complete')
                   + _c('2', ' — reconnect the daecore MCP server to load the new code'),
+                  flush=True)
+        elif host_rc and not reconcile_rc:
+            print(_c('31;1', '✖ update finished with errors')
+                  + _c('2', ' — host config refresh failed; re-run `daecore setup`'),
                   flush=True)
         else:
             print(_c('31;1', '✖ update finished with an unresolved schema error')
@@ -600,8 +836,9 @@ def main():
             os.remove(CFG['update_lock'])
         except OSError:
             pass
-    if reconcile_rc != 0:
-        raise SystemExit(reconcile_rc)
+    overall = reconcile_rc or host_rc
+    if overall != 0:
+        raise SystemExit(overall)
 
 
 if __name__ == '__main__':
@@ -645,10 +882,15 @@ def _accelerated_gpu_package(python_exe: str) -> str | None:
     return None
 
 
-def _handoff_install(plan: UpdatePlan, args) -> int:
+def _handoff_install(plan: UpdatePlan, args, *, source_hash: str | None = None) -> int:
     """Spawn the generated updater under the venv's base interpreter and
     exit, releasing every executable lock this process holds. The child
-    inherits the console, so its output continues in the same window."""
+    inherits the console, so its output continues in the same window.
+
+    ``source_hash`` (the parent-computed source fingerprint) and the current
+    version ride into the detached process so it can record the post-install
+    marker and render the version transition — facts the child can't recompute
+    once the parent that holds the pre-install state has exited."""
     import shutil
     import tempfile
 
@@ -674,6 +916,9 @@ def _handoff_install(plan: UpdatePlan, args) -> int:
         'uv': _uv_exe(),
         'color': _color_enabled(),
         'update_lock': str(_update_lock_path()),
+        'source_hash': source_hash,
+        'marker_path': str(_update_marker_path()),
+        'version_before': plan.current_version,
     }
     with _Step('hand off to detached updater') as step:
         script = Path(tempfile.gettempdir()) / 'daecore-update-handoff.py'
@@ -734,15 +979,33 @@ def cmd_update(args) -> int:
         else ('incremental · uv' if _uv_exe() else 'incremental')
     )
     term.header('daecore update', mode, stream=sys.stdout)
-    term.panel('context', [
+    term.panel('target', [
         ('version', plan.current_version or 'unknown'),
         ('source', plan.install_spec),
         ('workspace', str(plan.workspace) if plan.workspace else 'none (no daecore.toml in cwd)'),
         ('index', f'schema v{plan.stored_schema_version}' if plan.stored_schema_version else 'no index'),
     ], stream=sys.stdout)
+    if not getattr(args, 'full', False) and _uv_exe() is None:
+        term.step('info', 'tip', detail='install `uv` for near-instant dependency sync',
+                  stream=sys.stdout)
+
+    # Currency probe BEFORE stopping the daemon: when the installed source, host
+    # templates, and index schema all already match, there is nothing to do —
+    # short-circuit to a clean result instead of reinstalling identical code.
+    daecore_exe_pre = str(_exe(plan.venv_root, 'daecore'))
+    source_hash = _source_tree_hash(plan.install_spec)
+    up_to_date = _is_up_to_date(plan, daecore_exe_pre, source_hash)
 
     if getattr(args, 'check', False):
-        term.step('info', 'check mode', detail='no changes made', stream=sys.stdout)
+        if up_to_date:
+            term.summary('already up to date', stream=sys.stdout)
+        else:
+            term.step('info', 'update available',
+                      detail='run `daecore update` to apply', stream=sys.stdout)
+        return 0
+
+    if up_to_date:
+        term.summary('already up to date — nothing to install', stream=sys.stdout)
         return 0
 
     t_start = time.monotonic()
@@ -751,7 +1014,7 @@ def cmd_update(args) -> int:
         step.done() if _stop_daemon() else step.skip('not running')
 
     if _needs_detached_handoff():
-        return _handoff_install(plan, args)
+        return _handoff_install(plan, args, source_hash=source_hash)
 
     import shutil
     pipx_exe = shutil.which('pipx')
@@ -797,11 +1060,19 @@ def cmd_update(args) -> int:
 
         # Workspace reconciliation runs through the NEW executable only.
         reconcile_rc = 0
+        host_rc = 0
+        schema_action = 'current'
         if plan.workspace is not None:
-            with _Step('host templates') as step:
-                _run([daecore_exe, 'install'], check=False, quiet=True)
-                step.done()
-            reconcile_rc = _reconcile_schema(daecore_exe, args)
+            # Render host configs only — the index is owned by the schema-aware
+            # reconcile below, NOT by a full `install` bootstrap (warm + re-embed).
+            # A nonzero setup is a real failure (host wiring left stale), NOT a
+            # benign step: it must block the success summary + marker below.
+            with _Step('host configs') as step:
+                host_rc = _run([daecore_exe, 'setup', '--host', 'all', '--yes'],
+                               check=False, quiet=True)
+                step.done() if host_rc == 0 else step.fail(
+                    f'setup exit {host_rc} — host configs may be stale')
+            reconcile_rc, schema_action = _reconcile_schema(daecore_exe, args)
     finally:
         try:
             update_lock.unlink()
@@ -809,18 +1080,27 @@ def cmd_update(args) -> int:
             pass
 
     total = _fmt_secs(time.monotonic() - t_start)
-    if reconcile_rc == 0:
+    final_rc = reconcile_rc or host_rc
+    if final_rc == 0:
+        version_after = _installed_version(plan.venv_root)
+        _write_update_marker(source_hash, version_after, str(plan.venv_root))
+        _changed_panel(plan.current_version, version_after, mode,
+                       had_workspace=plan.workspace is not None, schema_action=schema_action)
         term.summary('update complete', elapsed=total, stream=sys.stdout)
         print(term.style('  reconnect the daecore MCP server to load the new code',
                          'dim', stream=sys.stdout))
     else:
-        # Don't report success over an unresolved schema error — exit nonzero so
-        # CI/scripts see the failure (the diagnostic was printed above).
-        term.summary('update finished with an unresolved schema error', elapsed=total,
-                     ok=False, stream=sys.stdout)
-        print(term.style('  run `daecore refresh` to rebuild the index',
-                         'dim', stream=sys.stdout))
-    return reconcile_rc
+        # Don't report success — and don't write the no-op marker — over an
+        # unresolved failure; exit nonzero so CI/scripts see it (diagnostics
+        # were printed above).
+        term.summary('update finished with errors', elapsed=total, ok=False, stream=sys.stdout)
+        if host_rc:
+            print(term.style('  host config refresh failed — re-run `daecore setup` '
+                             '(see output above)', 'dim', stream=sys.stdout))
+        if reconcile_rc:
+            print(term.style('  run `daecore refresh` to rebuild the index',
+                             'dim', stream=sys.stdout))
+    return final_rc
 
 
 __all__ = [
