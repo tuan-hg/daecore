@@ -392,8 +392,19 @@ def _process_executable(pid: int) -> str | None:
         return None
 
 
-def _pidfile_claims_daemon(host: str, port: int) -> bool:
-    """Verify that the pidfile describes the daemon bound on `host:port`."""
+def _pidfile_claims_daemon(host: str, port: int, *, adopt_compatible: bool = False) -> bool:
+    """Verify that the pidfile describes the daemon bound on `host:port`.
+
+    ``adopt_compatible`` (reconnect/adoption path) skips ONLY the exact
+    install-fingerprint clause: a post-update daemon legitimately has a new
+    fingerprint, and `_current_runtime_fingerprint()` is lru-cached to the OLD
+    value in the long-lived relay — so without this the adoption would reject
+    the very daemon it must adopt. Ownership is still proven by the pid being
+    alive, the host/port match, the same Python environment, and the config
+    match; wire-protocol compatibility is enforced separately by
+    `_health_claims_compatible_runtime`. On the default path the fingerprint
+    check stays exact (and is also independently enforced by
+    `_health_claims_current_runtime`)."""
     pidfile = _read_pidfile()
     if not pidfile:
         return False
@@ -416,7 +427,9 @@ def _pidfile_claims_daemon(host: str, port: int) -> bool:
     if expected_config:
         if not claimed_config or not _paths_match(str(claimed_config), expected_config):
             return False
-    if not _runtime_fingerprint_matches(pidfile.get("runtime_fingerprint")):
+    if not adopt_compatible and not _runtime_fingerprint_matches(
+        pidfile.get("runtime_fingerprint")
+    ):
         return False
     return True
 
@@ -609,13 +622,29 @@ def _daemon_spawn_env(daemon_python: str) -> dict[str, str]:
     return env
 
 
-def _daemon_alive_and_trusted(host: str, port: int, *, explicit_url: bool) -> bool:
-    """TCP liveness, ownership, and HTTP health checks for daemon routing."""
+def _daemon_alive_and_trusted(
+    host: str, port: int, *, explicit_url: bool, adopt_compatible: bool = False,
+) -> bool:
+    """TCP liveness, ownership, and HTTP health checks for daemon routing.
+
+    ``adopt_compatible`` switches the runtime-identity gate from exact-install
+    (``_health_claims_current_runtime``) to wire-protocol compatibility
+    (``_health_claims_compatible_runtime``). It is True ONLY on the
+    reconnect/adoption path, so an old relay can adopt a post-update daemon of
+    the same protocol; the initial route + replacement decision keep the
+    exact-install check so a fresh relay still evicts a stale cross-version
+    daemon. Ownership (``_pidfile_claims_daemon``) is enforced either way."""
     if not _tcp_alive(host, port):
         return False
     if explicit_url:
         return True
-    return _pidfile_claims_daemon(host, port) and _health_claims_current_runtime(
+    health_ok = (
+        _health_claims_compatible_runtime if adopt_compatible
+        else _health_claims_current_runtime
+    )
+    return _pidfile_claims_daemon(
+        host, port, adopt_compatible=adopt_compatible,
+    ) and health_ok(
         _read_daemon_health(host, port)
     )
 
@@ -652,6 +681,45 @@ def _health_claims_daecore(payload: dict | None) -> bool:
 def _health_claims_current_runtime(payload: dict | None) -> bool:
     """True when daemon health is Daecore and from this installed runtime."""
     return _health_claims_daecore(payload) and _runtime_fingerprint_matches(
+        payload.get("runtime_fingerprint") if isinstance(payload, dict) else None
+    )
+
+
+def _current_protocol_version() -> int | None:
+    """This relay's wire-protocol version, or None if unavailable."""
+    try:
+        from daecore.daemon.identity import RELAY_PROTOCOL_VERSION
+        return RELAY_PROTOCOL_VERSION
+    except Exception:
+        return None
+
+
+def _protocol_version_matches(value) -> bool:
+    """True when ``value`` is this relay's wire-protocol version."""
+    expected = _current_protocol_version()
+    return expected is not None and isinstance(value, int) and value == expected
+
+
+def _health_claims_compatible_runtime(payload: dict | None) -> bool:
+    """True when a daemon is safe to ADOPT on reconnect: a Daecore daemon whose
+    relay ``protocol_version`` matches ours.
+
+    Unlike ``_health_claims_current_runtime`` (exact install fingerprint, used
+    for the initial route + the replacement decision), this accepts a DIFFERENT
+    install of the SAME wire protocol, so an old relay can adopt a post-update
+    daemon in place — the relay is a transport-only proxy (tools live in the
+    daemon), and the existing reconnect path already replays the handshake and
+    nudges the host to re-list tools. Falls back to the exact fingerprint when
+    the daemon omits ``protocol_version`` (a pre-enhancement daemon), so
+    adoption never widens trust beyond the original behavior on an older
+    daemon. Ownership (``_pidfile_claims_daemon``) is enforced separately by
+    the caller — this only governs the runtime-identity half."""
+    if not _health_claims_daecore(payload):
+        return False
+    pv = payload.get("protocol_version") if isinstance(payload, dict) else None
+    if pv is not None:
+        return _protocol_version_matches(pv)
+    return _runtime_fingerprint_matches(
         payload.get("runtime_fingerprint") if isinstance(payload, dict) else None
     )
 
@@ -812,19 +880,26 @@ def _wait_for_daemon(
     timeout_sec: float,
     *,
     explicit_url: bool = False,
+    adopt_compatible: bool = False,
 ) -> bool:
     """Poll until TCP is bound, ownership is trusted, and health responds.
 
     TCP can bind before the daemon's pidfile writer replaces stale state.
     Waiting for the same trust predicate used before proxying prevents a
     false ownership failure immediately after a successful spawn.
+
+    ``adopt_compatible`` is forwarded to ``_daemon_alive_and_trusted``: True on
+    the reconnect/adoption path so a post-update daemon of the same protocol is
+    accepted; False (default) keeps the exact-install check for fresh spawns.
     """
     deadline = time.monotonic() + timeout_sec
     tcp_seen = False
     while time.monotonic() < deadline:
         if not tcp_seen and _tcp_alive(host, port, timeout=1.0):
             tcp_seen = True
-        if tcp_seen and _daemon_alive_and_trusted(host, port, explicit_url=explicit_url):
+        if tcp_seen and _daemon_alive_and_trusted(
+            host, port, explicit_url=explicit_url, adopt_compatible=adopt_compatible,
+        ):
             return True
         time.sleep(0.25)
     return False
@@ -1018,6 +1093,13 @@ async def _proxy_daemon_liveness_watchdog(
 
 _PROXY_RECONNECT_WINDOW_SEC_DEFAULT = 30.0
 _PROXY_HEALTHY_SESSION_SEC = 10.0
+# While `daecore update` is in flight the daemon is intentionally down until the
+# install finishes (pip/uv + Windows Defender easily exceeds the 30s default
+# window). The relay extends its reconnect window to this while update.lock is
+# held, so it waits out the update and adopts the new-version daemon instead of
+# giving up and forcing the host to /mcp. Bounded so a stale lock can't hang the
+# relay forever (_update_in_progress also self-clears a stale lock by age).
+_UPDATE_RECONNECT_WINDOW_SEC = 300.0
 
 # Replay policy is FAIL-CLOSED: after a daemon swap, only protocol-level
 # requests (tools/list, prompts/list, ping, ...) are replayed. Every
@@ -1146,9 +1228,17 @@ def _ensure_daemon_for_reconnect(
 ) -> bool:
     """Bring a trusted daemon back for a mid-session reconnect (sync; runs in
     a worker thread). Mirrors `_route_and_run`'s spawn discipline, scaled to
-    the reconnect window."""
+    the reconnect window.
+
+    Adoption path: ``adopt_compatible=True`` so the relay accepts a post-update
+    daemon of the SAME wire protocol (different install) instead of rejecting it
+    on a fingerprint mismatch — that, plus the existing handshake replay +
+    tools/list_changed nudge, is what makes a `daecore update` reconnect
+    transparently without the host re-running `/mcp`."""
     if _tcp_alive(host, port):
-        return _daemon_alive_and_trusted(host, port, explicit_url=explicit_url)
+        return _daemon_alive_and_trusted(
+            host, port, explicit_url=explicit_url, adopt_compatible=True,
+        )
     lock_fd = _acquire_spawn_lock(timeout_sec=5.0)
     if lock_fd is None:
         return _wait_for_daemon(
@@ -1156,12 +1246,14 @@ def _ensure_daemon_for_reconnect(
             port,
             timeout_sec=min(timeout_sec, _peer_spawn_wait_timeout()),
             explicit_url=explicit_url,
+            adopt_compatible=True,
         )
     try:
         if not _tcp_alive(host, port):
             _spawn_daemon_detached(host, port)
         return _wait_for_daemon(
             host, port, timeout_sec=timeout_sec, explicit_url=explicit_url,
+            adopt_compatible=True,
         )
     finally:
         _release_spawn_lock(lock_fd)
@@ -1408,9 +1500,16 @@ async def _run_proxy_resilient(url: str, explicit_url: bool = False) -> None:
                 )
             if outage_started is None:
                 outage_started = now
-            if now - outage_started > window_sec:
+            # An in-flight `daecore update` deliberately keeps the daemon down
+            # until the install finishes; extend the window so the relay waits
+            # it out and adopts the new daemon rather than giving up (-> /mcp).
+            effective_window = (
+                max(window_sec, _UPDATE_RECONNECT_WINDOW_SEC)
+                if _update_in_progress() else window_sec
+            )
+            if now - outage_started > effective_window:
                 raise RuntimeError(
-                    f"daemon unreachable for {window_sec:.0f}s ({reason}); giving up"
+                    f"daemon unreachable for {effective_window:.0f}s ({reason}); giving up"
                 )
             print(
                 f"daecore launcher: daemon connection lost ({reason}); reconnecting...",
@@ -1418,7 +1517,7 @@ async def _run_proxy_resilient(url: str, explicit_url: bool = False) -> None:
             )
             await anyio.sleep(backoff)
             backoff = min(backoff * 2, 5.0)
-            remaining = max(2.0, window_sec - (time.monotonic() - outage_started))
+            remaining = max(2.0, effective_window - (time.monotonic() - outage_started))
             daemon_ready = await anyio.to_thread.run_sync(
                 _ensure_daemon_for_reconnect, host, port, explicit_url, remaining,
             )

@@ -192,7 +192,7 @@ def test_daemon_alive_and_trusted_requires_responsive_health(monkeypatch, tmp_pa
     launcher = load_launcher(monkeypatch, tmp_path)
 
     monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port, timeout=1.0: True)
-    monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port: True)
+    monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port, adopt_compatible=False: True)
     monkeypatch.setattr(launcher, "_read_daemon_health", lambda host, port: None)
 
     assert not launcher._daemon_alive_and_trusted("127.0.0.1", 7424, explicit_url=False)
@@ -202,7 +202,7 @@ def test_daemon_alive_and_trusted_accepts_healthy_pidfile_daemon(monkeypatch, tm
     launcher = load_launcher(monkeypatch, tmp_path)
 
     monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port, timeout=1.0: True)
-    monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port: True)
+    monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port, adopt_compatible=False: True)
     monkeypatch.setattr(launcher, "_current_runtime_fingerprint", lambda: "current")
     monkeypatch.setattr(
         launcher,
@@ -221,7 +221,7 @@ def test_daemon_alive_and_trusted_rejects_stale_runtime_fingerprint(monkeypatch,
     launcher = load_launcher(monkeypatch, tmp_path)
 
     monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port, timeout=1.0: True)
-    monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port: True)
+    monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port, adopt_compatible=False: True)
     monkeypatch.setattr(launcher, "_current_runtime_fingerprint", lambda: "current")
     monkeypatch.setattr(
         launcher,
@@ -240,7 +240,7 @@ def test_daemon_alive_and_trusted_rejects_missing_runtime_fingerprint(monkeypatc
     launcher = load_launcher(monkeypatch, tmp_path)
 
     monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port, timeout=1.0: True)
-    monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port: True)
+    monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port, adopt_compatible=False: True)
     monkeypatch.setattr(launcher, "_current_runtime_fingerprint", lambda: "current")
     monkeypatch.setattr(
         launcher,
@@ -249,6 +249,140 @@ def test_daemon_alive_and_trusted_rejects_missing_runtime_fingerprint(monkeypatc
     )
 
     assert not launcher._daemon_alive_and_trusted("127.0.0.1", 7424, explicit_url=False)
+
+
+def test_adopt_accepts_compatible_protocol_across_fingerprint(monkeypatch, tmp_path):
+    # Reconnect/adoption: a post-update daemon has a DIFFERENT install
+    # fingerprint but the SAME wire protocol. adopt_compatible=True must accept
+    # it (the relay is a transport proxy; a fingerprint mismatch must not block
+    # the reconnect). The DEFAULT path still rejects it, so a fresh relay keeps
+    # evicting a stale cross-version daemon.
+    launcher = load_launcher(monkeypatch, tmp_path)
+    monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port, timeout=1.0: True)
+    monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port, adopt_compatible=False: True)
+    monkeypatch.setattr(launcher, "_current_runtime_fingerprint", lambda: "relay-old")
+    monkeypatch.setattr(launcher, "_current_protocol_version", lambda: 7)
+    monkeypatch.setattr(
+        launcher,
+        "_read_daemon_health",
+        lambda host, port: {
+            "version": "0.1.0",
+            "runtime_fingerprint": "daemon-new",   # different install
+            "protocol_version": 7,                  # same wire protocol
+            "drain": {"state": "active"},
+        },
+    )
+
+    assert launcher._daemon_alive_and_trusted(
+        "127.0.0.1", 7424, explicit_url=False, adopt_compatible=True)
+    # Default (initial route / replacement) stays exact-fingerprint → rejects.
+    assert not launcher._daemon_alive_and_trusted(
+        "127.0.0.1", 7424, explicit_url=False)
+
+
+def test_adopt_rejects_mismatched_protocol(monkeypatch, tmp_path):
+    # A daemon on an INCOMPATIBLE wire protocol must not be adopted even on the
+    # reconnect path — that is the one case that legitimately needs /mcp.
+    launcher = load_launcher(monkeypatch, tmp_path)
+    monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port, timeout=1.0: True)
+    monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port, adopt_compatible=False: True)
+    monkeypatch.setattr(launcher, "_current_runtime_fingerprint", lambda: "relay-old")
+    monkeypatch.setattr(launcher, "_current_protocol_version", lambda: 7)
+    monkeypatch.setattr(
+        launcher,
+        "_read_daemon_health",
+        lambda host, port: {
+            "version": "0.1.0",
+            "runtime_fingerprint": "daemon-new",
+            "protocol_version": 8,                  # incompatible
+            "drain": {"state": "active"},
+        },
+    )
+
+    assert not launcher._daemon_alive_and_trusted(
+        "127.0.0.1", 7424, explicit_url=False, adopt_compatible=True)
+
+
+def test_adopt_falls_back_to_fingerprint_when_protocol_absent(monkeypatch, tmp_path):
+    # A pre-enhancement daemon omits protocol_version: adoption must require the
+    # EXACT fingerprint (never widen trust on an older daemon).
+    launcher = load_launcher(monkeypatch, tmp_path)
+    monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port, timeout=1.0: True)
+    monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port, adopt_compatible=False: True)
+    monkeypatch.setattr(launcher, "_current_runtime_fingerprint", lambda: "current")
+    monkeypatch.setattr(launcher, "_current_protocol_version", lambda: 7)
+
+    matching = {
+        "version": "0.1.0", "runtime_fingerprint": "current",
+        "drain": {"state": "active"},  # no protocol_version
+    }
+    monkeypatch.setattr(launcher, "_read_daemon_health", lambda host, port: matching)
+    assert launcher._daemon_alive_and_trusted(
+        "127.0.0.1", 7424, explicit_url=False, adopt_compatible=True)
+
+    stale = {**matching, "runtime_fingerprint": "stale"}
+    monkeypatch.setattr(launcher, "_read_daemon_health", lambda host, port: stale)
+    assert not launcher._daemon_alive_and_trusted(
+        "127.0.0.1", 7424, explicit_url=False, adopt_compatible=True)
+
+
+def test_end_to_end_adoption_through_real_pidfile_gate(monkeypatch, tmp_path):
+    # Exercises the FULL gate (real _pidfile_claims_daemon + health), NOT a
+    # mocked pidfile. After `daecore update` the daemon's pidfile carries a NEW
+    # install fingerprint, while _current_runtime_fingerprint is lru-frozen to
+    # the OLD value in the long-lived relay. Adoption must still succeed —
+    # ownership is proven by alive pid + host/port + same python env; protocol
+    # compatibility by /health. Pre-fix the pidfile fingerprint clause rejected
+    # this and the whole feature was dead, so this is the load-bearing test the
+    # health-half unit tests above could not provide.
+    monkeypatch.delenv("DAECORE_CONFIG", raising=False)
+    launcher = load_launcher(monkeypatch, tmp_path)
+    monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port, timeout=1.0: True)
+    monkeypatch.setattr(launcher, "_process_alive", lambda pid: True)
+    monkeypatch.setattr(launcher, "_same_python_environment", lambda exe: True)
+    monkeypatch.setattr(launcher, "_current_runtime_fingerprint", lambda: "relay-OLD")
+    monkeypatch.setattr(launcher, "_current_protocol_version", lambda: 7)
+    monkeypatch.setattr(
+        launcher,
+        "_read_pidfile",
+        lambda: {
+            "pid": 4321, "port": 7424, "host": "127.0.0.1",
+            "python_executable": "/venv/bin/python",
+            "runtime_fingerprint": "daemon-NEW",   # post-update install
+        },
+    )
+    monkeypatch.setattr(
+        launcher,
+        "_read_daemon_health",
+        lambda host, port: {
+            "version": "0.1.0",
+            "runtime_fingerprint": "daemon-NEW",
+            "protocol_version": 7,                  # same wire protocol
+            "drain": {"state": "active"},
+        },
+    )
+
+    # Adoption: the full gate accepts the post-update daemon end-to-end.
+    assert launcher._daemon_alive_and_trusted(
+        "127.0.0.1", 7424, explicit_url=False, adopt_compatible=True)
+    # Default: the exact-fingerprint pidfile clause still rejects it, so a fresh
+    # relay keeps evicting a stale cross-version daemon.
+    assert not launcher._daemon_alive_and_trusted(
+        "127.0.0.1", 7424, explicit_url=False)
+
+
+def test_launcher_dual_copy_stays_in_sync():
+    # The launcher ships from src/daecore/scripts/ (entry point daecore-mcp) but
+    # the suite loads repo-root scripts/. They must stay content-identical or the
+    # tests validate a different file than ships. Compared EOL-normalized so a
+    # CRLF/LF working-tree difference isn't a false failure.
+    root = (ROOT / "scripts" / "mcp_launcher.py").read_text(encoding="utf-8")
+    shipped = (ROOT / "src" / "daecore" / "scripts" / "mcp_launcher.py").read_text(
+        encoding="utf-8")
+    assert root.replace("\r\n", "\n") == shipped.replace("\r\n", "\n"), (
+        "scripts/mcp_launcher.py and src/daecore/scripts/mcp_launcher.py drifted "
+        "— sync them (the tests load root; the wheel ships src)"
+    )
 
 
 def test_pidfile_claim_rejects_stale_runtime_fingerprint(monkeypatch, tmp_path):
@@ -282,7 +416,7 @@ def test_wait_for_daemon_waits_for_trusted_and_healthy_daemon(monkeypatch, tmp_p
     monkeypatch.setattr(
         launcher,
         "_daemon_alive_and_trusted",
-        lambda host, port, explicit_url: next(attempts),
+        lambda host, port, explicit_url, adopt_compatible=False: next(attempts),
     )
     monkeypatch.setattr(launcher.time, "sleep", lambda seconds: None)
 
@@ -296,7 +430,8 @@ def test_wait_for_daemon_trusts_explicit_url_after_tcp_bind(monkeypatch, tmp_pat
     monkeypatch.setattr(
         launcher,
         "_pidfile_claims_daemon",
-        lambda host, port: pytest.fail("explicit daemon URL should not require pidfile ownership"),
+        lambda host, port, adopt_compatible=False: pytest.fail(
+            "explicit daemon URL should not require pidfile ownership"),
     )
 
     assert launcher._wait_for_daemon(
@@ -324,7 +459,7 @@ def test_auto_mode_exits_when_untrusted_tcp_listener_cannot_be_replaced(monkeypa
         "_daemon_alive_and_trusted",
         lambda host, port, explicit_url: False,
     )
-    monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port: False)
+    monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port, adopt_compatible=False: False)
     monkeypatch.setattr(launcher, "_recover_untrusted_daemon", lambda host, port: False)
     monkeypatch.setattr(
         launcher,
@@ -359,7 +494,7 @@ def test_route_replaces_untrusted_daecore_daemon_then_spawns(monkeypatch, tmp_pa
         "_daemon_alive_and_trusted",
         lambda host, port, explicit_url: False,
     )
-    monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port: False)
+    monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port, adopt_compatible=False: False)
     monkeypatch.setattr(
         launcher,
         "_recover_untrusted_daemon",
@@ -562,7 +697,7 @@ def test_recover_untrusted_daemon_terminates_trusted_unhealthy_daemon(monkeypatc
     calls = []
 
     monkeypatch.setattr(launcher, "_read_daemon_health", lambda host, port: None)
-    monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port: True)
+    monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port, adopt_compatible=False: True)
     monkeypatch.setattr(launcher, "_pidfile_daemon_pid", lambda host, port: 4321)
     monkeypatch.setattr(
         launcher,
@@ -598,7 +733,7 @@ def test_route_trusts_explicit_daemon_url(monkeypatch, tmp_path):
         lambda: ("http://127.0.0.1:7424/mcp", "127.0.0.1", 7424, True),
     )
     monkeypatch.setattr(launcher, "_tcp_alive", lambda host, port: True)
-    monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port: False)
+    monkeypatch.setattr(launcher, "_pidfile_claims_daemon", lambda host, port, adopt_compatible=False: False)
     monkeypatch.setattr(launcher, "_run_in_process_stdio", lambda: pytest.fail("explicit URL should proxy"))
     monkeypatch.setattr(launcher, "_run_proxy_hard", lambda url, explicit_url=False: calls.append(url))
 

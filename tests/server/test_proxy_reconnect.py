@@ -241,6 +241,27 @@ class TestResilientLoop:
         with pytest.raises(RuntimeError, match="giving up"):
             anyio.run(launcher._run_proxy_resilient, "http://127.0.0.1:7424/mcp", False)
 
+    def test_update_in_progress_extends_the_reconnect_window(self, monkeypatch, tmp_path):
+        # During `daecore update` the daemon is intentionally down until the
+        # install finishes; the relay must wait out the extended window instead
+        # of giving up at the short normal window and forcing the host to /mcp.
+        launcher = load_launcher(monkeypatch, tmp_path)
+        self._fake_stdio(monkeypatch, launcher)
+        monkeypatch.setenv("DAECORE_PROXY_RECONNECT_WINDOW_SEC", "0.1")
+        monkeypatch.setattr(launcher, "_UPDATE_RECONNECT_WINDOW_SEC", 1.0)
+        monkeypatch.setattr(launcher, "_update_in_progress", lambda: True)
+        monkeypatch.setattr(launcher, "_ensure_daemon_for_reconnect", lambda *a: False)
+
+        async def fake_session(url, down_read, down_write, state):
+            return "proxy_failed", 0.0
+
+        monkeypatch.setattr(launcher, "_run_proxy_session", fake_session)
+        # Gives up only after the EXTENDED window (1s), not the 0.1s normal one
+        # — without the extension the message would read "for 0s" and give up
+        # almost immediately.
+        with pytest.raises(RuntimeError, match="unreachable for 1s"):
+            anyio.run(launcher._run_proxy_resilient, "http://127.0.0.1:7424/mcp", False)
+
     def test_long_handshake_does_not_reset_the_outage_window(self, monkeypatch, tmp_path):
         # A daemon that burns the handshake replay before dying reports a
         # ZERO pump duration — it must keep consuming the outage window, not

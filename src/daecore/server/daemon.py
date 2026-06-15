@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 
 from daecore import envconf
-from daecore.daemon.identity import runtime_fingerprint
+from daecore.daemon.identity import RELAY_PROTOCOL_VERSION, runtime_fingerprint
 
 # ---------------------------------------------------------------------------
 # Internal helpers — access server-owned state at call time via sys.modules
@@ -435,6 +435,10 @@ def _build_health_snapshot() -> dict:
     return {
         'version': _daecore_version_inline(),
         'runtime_fingerprint': runtime_fingerprint(),
+        # Relay <-> daemon wire-protocol version. The launcher relay adopts a
+        # post-update daemon of the SAME protocol without the host re-spawning
+        # it; a bump signals an incompatible relay that must be replaced.
+        'protocol_version': RELAY_PROTOCOL_VERSION,
         'daecore_home': str(_daecore_home_path()),
         'started_at': started_wall,
         'uptime_sec': uptime,

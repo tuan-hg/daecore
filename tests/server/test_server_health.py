@@ -35,6 +35,15 @@ class TestHealthSnapshot:
             'last_request_at', 'drain', 'last_upgrade',
         }
 
+    def test_snapshot_exposes_relay_protocol_version(self, monkeypatch, tmp_path):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        from daecore.daemon.identity import RELAY_PROTOCOL_VERSION
+        snap = server._build_health_snapshot()
+        # The launcher relay reads this to decide it can ADOPT a post-update
+        # daemon of the same wire protocol without the host re-spawning it.
+        assert snap['protocol_version'] == RELAY_PROTOCOL_VERSION
+        assert isinstance(snap['protocol_version'], int)
+
     def test_snapshot_reports_last_index_duration(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         from daecore.server import daemon as server_daemon

@@ -6,6 +6,17 @@ from functools import lru_cache
 from importlib import metadata
 from pathlib import Path
 
+# Wire-protocol version of the relay <-> daemon contract (the stdio<->HTTP MCP
+# proxy framing + the /health and /admin shapes the relay depends on). BUMP
+# THIS ONLY when that contract changes in a way an older relay cannot proxy —
+# NOT on ordinary daecore releases. It is intentionally decoupled from the
+# package version/fingerprint: the relay is a transport-only proxy (tools live
+# in the daemon), so a relay may safely adopt a DIFFERENT install of the same
+# protocol across an in-place update without the host re-spawning it. A bump
+# means an old relay must be replaced (the host reconnects via /mcp); leaving
+# it unbumped lets post-update daemon adoption be transparent.
+RELAY_PROTOCOL_VERSION = 1
+
 
 @lru_cache(maxsize=1)
 def runtime_fingerprint() -> str:
@@ -57,4 +68,4 @@ def _source_tree_snapshot(package_root: Path) -> str:
     return "\n".join(rows)
 
 
-__all__ = ["runtime_fingerprint"]
+__all__ = ["runtime_fingerprint", "RELAY_PROTOCOL_VERSION"]
