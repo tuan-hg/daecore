@@ -17,6 +17,7 @@ default (progress and prompts).
 from __future__ import annotations
 
 import os
+import re
 import sys
 import threading
 import time
@@ -319,13 +320,47 @@ def render_panel(title: str, rows, *, stream=None) -> None:
     out.flush()
 
 
-class Progress:
-    """Render ``label [#####....] 62% (3601/5815)`` on ``stream``.
+# Progress-bar glyphs. The leading partial cell gives eighth-of-a-cell
+# resolution so the bar advances smoothly instead of in whole-block jumps.
+_BAR_FULL = '█'
+_BAR_EMPTY = '░'
+_BAR_EIGHTHS = ' ▏▎▍▌▋▊▉'  # index 1..7 = 1/8..7/8 of a cell (0 = none)
+_ANSI_RE = re.compile('\x1b\\[[0-9;]*m')  # strip SGR codes when measuring width
 
-    ``update(done)`` is throttled to ``min_interval`` seconds on TTYs; on
-    non-TTY streams a line is emitted only when progress crosses the next
-    ``milestone_pct`` boundary. ``close()`` always prints a final line with
-    the elapsed time so both modes leave a durable completion record.
+
+def _bar(done: int, total: int, width: int, *, stream=None) -> str:
+    """A proportional bar of visible width ``width``.
+
+    Capable UTF-8 terminals get block glyphs with eighth-cell resolution —
+    green fill, dim remainder, inside thin ``▕ ▏`` caps. Everything else
+    (legacy code page, pipe, captured stream) degrades to ``[####....]`` with
+    no color, so the width is stable and nothing leaks escape codes."""
+    frac = max(0.0, min(1.0, (done / total) if total > 0 else 0.0))
+    if use_unicode(stream):
+        cells = frac * width
+        whole = int(cells)
+        eighths = int(round((cells - whole) * 8))
+        if eighths == 8:
+            whole, eighths = whole + 1, 0
+        whole = min(whole, width)
+        lead = _BAR_EIGHTHS[eighths] if (eighths and whole < width) else ''
+        empties = width - whole - (1 if lead else 0)
+        filled = style(_BAR_FULL * whole + lead, 'green', stream=stream)
+        rest = style(_BAR_EMPTY * max(0, empties), 'dim', stream=stream)
+        return f'▕{filled}{rest}▏'
+    filled = int(frac * width)
+    return f"[{'#' * filled}{'.' * (width - filled)}]"
+
+
+class Progress:
+    """Render a live progress bar on ``stream``.
+
+    Capable TTYs get an in-place bar — ``label ▕████░░░▏ 62% 3601/5815 240/s
+    ETA 9s`` — refreshed in place (carriage return), throttled to
+    ``min_interval`` seconds, with rate and ETA once enough samples exist.
+    Non-TTY streams stay machine-friendly: one sparse line per ``milestone_pct``
+    boundary (``label: 25% (250/1000)``), no carriage returns. ``close()``
+    always prints a final ``label: done/total in elapsed`` record.
 
     A zero ``total`` renders nothing — callers may construct unconditionally
     and let empty work pass silently.
@@ -358,6 +393,26 @@ class Progress:
         except Exception:  # noqa: BLE001 — a stream without isatty is non-interactive
             self._tty = False
 
+    def _rate_eta(self, elapsed: float) -> tuple[str, str]:
+        """``(rate, eta)`` display strings, or empties until a sample exists."""
+        if elapsed <= 0 or self._done <= 0:
+            return '', ''
+        rate = self._done / elapsed
+        rate_s = f'{rate:.0f}/s' if rate >= 10 else f'{rate:.1f}/s'
+        remaining = self.total - self._done
+        eta = _fmt_secs(remaining / rate) if (rate > 0 and remaining > 0) else ''
+        return rate_s, eta
+
+    def _render_line(self, elapsed: float, pct: int) -> str:
+        bar = _bar(self._done, self.total, self.width, stream=self.stream)
+        parts = [self.label, bar, f'{pct:3d}%', f'{self._done}/{self.total}']
+        rate_s, eta = self._rate_eta(elapsed)
+        if rate_s:
+            parts.append(rate_s)
+        if eta:
+            parts.append(f'ETA {eta}')
+        return '  '.join(parts)
+
     def update(self, done: int) -> None:
         if self._closed or self.total <= 0:
             return
@@ -368,11 +423,12 @@ class Progress:
             if self._done < self.total and now - self._last_render < self.min_interval:
                 return
             self._last_render = now
-            filled = self.width * self._done // self.total
-            bar = '#' * filled + '.' * (self.width - filled)
-            line = f'{self.label} [{bar}] {pct:3d}% ({self._done}/{self.total})'
-            pad = ' ' * max(0, self._last_line_len - len(line))
-            self._last_line_len = len(line)
+            line = self._render_line(now - self._start, pct)
+            # Measure VISIBLE width (ANSI-stripped) so the pad that erases a
+            # longer previous frame isn't thrown off by color escape codes.
+            visible = len(_ANSI_RE.sub('', line))
+            pad = ' ' * max(0, self._last_line_len - visible)
+            self._last_line_len = visible
             self.stream.write(f'\r{line}{pad}')
             self.stream.flush()
         elif pct >= self._next_milestone or self._done == self.total:

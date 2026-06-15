@@ -212,7 +212,16 @@ def format_runtime_install_hint(
     if plan is None:
         return "No accelerated ONNX Runtime install plan is available for this machine."
     py = python_executable or sys.executable
+    # Preferred path is the maintained auto-remediation; the manual fallback
+    # mirrors it exactly. Order matters: `onnxruntime` and `{plan.package}` share
+    # the `onnxruntime` import namespace, so whichever is installed LAST wins.
+    # Uninstall any stale accelerated build first (a newer plain `onnxruntime`
+    # pulled in by a later dep bump is what shadows DirectML/CUDA and silently
+    # drops back to CPU), install `onnxruntime` for the dist metadata `fastembed`
+    # pins, then overlay the accelerated wheel last so its provider binaries load.
     return (
+        f"run `daecore doctor --fix --yes` (recommended), or manually: "
+        f"{py} -m pip uninstall -y onnxruntime-directml onnxruntime-gpu; "
         f"{py} -m pip install onnxruntime; "
         f"{py} -m pip install --force-reinstall --no-deps {plan.package}; "
         f"set DAECORE_USE_GPU={plan.provider_mode} before cold refresh"

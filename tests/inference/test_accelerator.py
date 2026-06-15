@@ -88,6 +88,30 @@ def test_install_hint_uses_current_interpreter_and_runtime_package():
     assert "DAECORE_USE_GPU=dml" in hint
 
 
+def test_install_hint_is_order_robust_and_points_at_auto_fix():
+    # Hardening: recommend the maintained auto-remediation, and make the manual
+    # fallback order-safe by uninstalling stale accelerated builds FIRST so a
+    # newer plain onnxruntime can't shadow DirectML/CUDA and silently drop to CPU.
+    from daecore.inference.accelerator import (
+        AcceleratorStatus,
+        choose_runtime_install,
+        format_runtime_install_hint,
+    )
+
+    status = AcceleratorStatus(
+        providers=("CPUExecutionProvider",),
+        gpu_hardware_detected=True,
+        gpu_hardware_detail="NVIDIA GeForce RTX 3060 Ti",
+        platform="win32",
+    )
+    hint = format_runtime_install_hint(choose_runtime_install(status), python_executable="python")
+
+    assert "daecore doctor --fix" in hint  # preferred, maintained path
+    # uninstall precedes the install so a stale accelerated build can't shadow it
+    assert "pip uninstall -y onnxruntime-directml onnxruntime-gpu" in hint
+    assert hint.index("uninstall") < hint.index("--force-reinstall --no-deps onnxruntime-directml")
+
+
 def test_azure_stub_provider_is_not_counted_as_acceleration():
     # ONNX Runtime >=1.20 ships AzureExecutionProvider in the default list; it
     # is a cloud-endpoint stub, not local GPU compute. It must NOT register as
