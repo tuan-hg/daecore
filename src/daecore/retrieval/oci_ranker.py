@@ -28,6 +28,7 @@ features — a dot product per row, no model artifacts on the query path.
 """
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -101,6 +102,17 @@ class Coefficients:
     no-regression eval rather than a hard cap that would forbid earned
     magnitudes."""
     fused: float = 1.0
+    # facet_match was not exercised by the original OCI coefficient calibration:
+    # the axis was inert then — rows reached the ranker as raw JSON-string
+    # facet_posteriors, so it resolved to a null axis until the decode below was
+    # added — so this magnitude was never under that eval. It was validated
+    # separately by a paired facet-on vs facet-off retrieval eval over a
+    # classifier-stamped index (n=1386, bootstrap CIs): pooled hit@5 / hit@20 /
+    # MRR gains all clear a CI-excludes-0 bar with no significant regression.
+    # Unlike authority/recency this magnitude DOES perturb the top-5
+    # (0.15*posterior can exceed the rank 3-5 anchor gaps); that eval shows the
+    # perturbation is net-beneficial. Revisit the magnitude if a CI-backed
+    # re-tune is run.
     facet_match: float = 0.15
     # Authority and recency magnitudes are paired-eval-calibrated against the
     # reciprocal anchor's tail gaps: 0.02 engages cross-class lift only from
@@ -185,11 +197,29 @@ def extract_features(row, *, position: int, pool_size: int,
 
     facet = context.facet or _TOOL_FACET_AFFINITY.get(context.tool or '')
     posteriors = _row_get(row, 'facet_posteriors')
+    # The corpus retrieval seam hands rows straight from SQLite, where
+    # facet_posteriors is the raw JSON string; decode it so the facet axis fires
+    # on the live path and not only on pre-decoded in-memory rows (unit fixtures
+    # pass dicts, which silently hid this — the axis was inert on every recall).
+    # Mirrors storage.decode_posteriors but is inlined deliberately to keep the
+    # ranker a pure scoring function with no storage-layer import.
+    if isinstance(posteriors, str):
+        try:
+            posteriors = json.loads(posteriors)
+        except (ValueError, TypeError):
+            posteriors = None
     if facet and isinstance(posteriors, dict) and facet in posteriors:
         try:
-            features['facet_match'] = max(0.0, min(1.0, float(posteriors[facet])))
+            value = float(posteriors[facet])
         except (TypeError, ValueError):
-            features['facet_match'] = None
+            value = None
+        # json.loads accepts Infinity/NaN, so a corrupt stored posterior could
+        # otherwise clamp to a confident 1.0 max boost — null the axis instead.
+        features['facet_match'] = (
+            max(0.0, min(1.0, value))
+            if value is not None and math.isfinite(value)
+            else None
+        )
     else:
         features['facet_match'] = None
 

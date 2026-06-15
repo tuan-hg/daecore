@@ -180,6 +180,66 @@ class TestFeatures:
         )
         assert features['facet_match'] == 0.8
 
+    def test_json_string_posteriors_decoded_at_seam(self):
+        # The corpus retrieval seam (_fetch_rows) hands the ranker rows straight
+        # from SQLite, where facet_posteriors is a raw JSON string — not a dict.
+        # The axis must decode and fire; without this the facet-conditioned
+        # ranking is inert on every live recall, which the dict-only fixtures
+        # above silently hid.
+        features = extract_features(
+            _row(0, facet_posteriors='{"rule": 0.8, "decision": 0.1}'),
+            position=0, pool_size=2,
+            context=QueryContext(facet='rule'), now=NOW,
+        )
+        assert features['facet_match'] == 0.8
+
+    def test_malformed_string_posteriors_null_the_axis(self):
+        # Robustness guard (NOT proof the fix works — a raw string nulls the axis
+        # both before and after the fix). It pins the try/except so a future
+        # naive decode that drops the guard would raise on garbage-on-disk and
+        # regress loudly here.
+        features = extract_features(
+            _row(0, facet_posteriors='not json'),
+            position=0, pool_size=2,
+            context=QueryContext(facet='rule'), now=NOW,
+        )
+        assert features['facet_match'] is None
+
+    def test_non_finite_string_posterior_nulls_the_axis(self):
+        # json.loads accepts Infinity/NaN; a non-finite stored posterior must NOT
+        # become a clamped max boost — it nulls the axis. Mutation-resistant:
+        # without the isfinite guard these clamp to 1.0 and this fails.
+        for raw in ('{"rule": Infinity}', '{"rule": NaN}'):
+            features = extract_features(
+                _row(0, facet_posteriors=raw), position=0, pool_size=2,
+                context=QueryContext(facet='rule'), now=NOW,
+            )
+            assert features['facet_match'] is None, raw
+
+    def test_string_posteriors_reorder_through_rank_default_config(self):
+        # Integration of the seam fix at the rank() level — the function
+        # _build_results calls on the live recall path. A strong-posterior TAIL
+        # row carrying a raw JSON-STRING facet_posteriors must climb under the
+        # default facet_match=0.15; the facet_match=0.0 counterfactual must not
+        # reorder. Pins the default-ON ranking behaviour, not just extraction —
+        # fails if the str-decode is reverted (null axis → no climb) or if the
+        # coefficient is zeroed.
+        rows = [
+            _row(0, facet_posteriors='{"rule": 0.0}'),
+            _row(1, facet_posteriors='{"rule": 0.0}'),
+            _row(2, facet_posteriors='{"rule": 0.0}'),
+            _row(3, facet_posteriors='{"rule": 0.99}'),  # tail, strong match
+        ]
+        on, _ = rank(rows, config=OciRankConfig(mode='on'),
+                     context=QueryContext(facet='rule'), now=NOW)
+        off, _ = rank(rows, config=OciRankConfig(mode='on'),
+                      context=QueryContext(), now=NOW)
+        assert on.index(rows[3]) < off.index(rows[3])
+        zero = OciRankConfig(mode='on', default=Coefficients(facet_match=0.0))
+        on_zero, _ = rank(rows, config=zero,
+                          context=QueryContext(facet='rule'), now=NOW)
+        assert [id(r) for r in on_zero] == [id(r) for r in off]
+
     def test_layers_align_to_returned_order(self):
         rows = [_row(0, authority='generated'), _row(1, authority='canonical')]
         config = OciRankConfig(mode='on', default=Coefficients(fused=0.0))
