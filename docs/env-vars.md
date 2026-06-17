@@ -62,6 +62,13 @@ applies. Deprecated entries are kept until a future release and emit a
 | `DAECORE_HOME` | Path | _(unset)_ | Override for ~/.daecore |
 | `DAECORE_ROOT` _(deprecated)_ | Path | _(unset)_ | Alias for DAECORE_HOME used by some legacy scripts — deprecated since 2026-05-09 |
 
+## salience
+
+| Name | Type | Default | Description |
+|---|---|---|---|
+| `DAECORE_ADVISORY_TOKEN_BUDGET` | int | `1500` | Per-session advisory token budget for pre-attentive Salience reminders |
+| `DAECORE_SALIENCE_ENABLED` | bool | `True` | Enable the Salience efferent firing engine + /salience/evaluate route |
+
 ## search
 
 | Name | Type | Default | Description |
@@ -73,21 +80,23 @@ applies. Deprecated entries are kept until a future release and emit a
 | `DAECORE_BUNDLE_CACHE` | Path | _(unset)_ | Override bundle download cache dir |
 | `DAECORE_BUNDLE_REGISTRY_OWNER` | str | `tuan-hg` | GitHub namespace for bundle distribution |
 | `DAECORE_BUNDLE_REGISTRY_REPO` | str | `daecore` | GitHub repo name for bundle distribution |
+| `DAECORE_COMPREHENSION_CLASSIFIER_DIR` | Path | _(unset)_ | Comprehension-classifier model directory (opt-in). When unset or missing, facet stamping is deterministic-only (frontmatter/override seeds) and free-form remember() stamps observation |
 | `DAECORE_DISABLE_RERANKER` | bool | `False` | Hard-disable reranker entirely |
 | `DAECORE_EAGER_LOAD` | bool | `False` | Pre-load models at startup instead of lazy |
 | `DAECORE_EMBED_BATCH_SIZE` | int | `64` | Embedder batch size |
 | `DAECORE_EMBED_MODEL` | str | _(unset)_ | Embedder model ID (env overrides daecore.toml when set) |
 | `DAECORE_LORA_ONNX_DIR` | Path | _(unset)_ | Local LoRA embedder bundle directory (opt-in) |
 | `DAECORE_LORA_RERANKER_DIR` | Path | _(unset)_ | Local LoRA reranker bundle directory (opt-in) |
+| `DAECORE_OCI_RANK_MODE` | str | `''` | Coordinate-conditioned ranking over the fused pool: "" (unset / on) \| off \| shadow \| on; shadow computes per-row feature layers for telemetry without reordering |
 | `DAECORE_PARAPHRASE_ROUTE` | bool | `True` | Enable paraphrase router (default ON) |
 | `DAECORE_RERANKER` | str | _(unset)_ | Reranker model ID (env overrides daecore.toml when set) |
-| `DAECORE_RERANK_CAP` | int | `20` | Max docs to rerank per query (0 = no cap); evaluated operating point |
+| `DAECORE_RERANK_CAP` | int | `0` | Fixed cross-encoder score-depth override (eval / escape hatch). 0 (default) selects the K-relative depth max(2*top_k, 50), which always exceeds the cut so rerank can promote into the visible window |
 | `DAECORE_RERANK_DECISION_CACHE_SEC` | int | `60` | GPU/CPU decision cache TTL |
-| `DAECORE_RERANK_FUNCWORD_THRESHOLD` | float | `0.20` | Function-word ratio at/above which a query classifies as question-shape |
+| `DAECORE_RERANK_FUNCWORD_THRESHOLD` | float | `0.2` | Function-word ratio at/above which a query classifies as question-shape; 0.20 sits between keyword extracts (~6%) and full questions (~30%) measured on internal keyword vs question query samples |
 | `DAECORE_RERANK_GPU_THRESHOLD` | int | `5` | Min docs to trigger GPU rerank |
 | `DAECORE_RERANK_KEYWORD_CAP` | int | `10` | Max keyword-shape rerank docs (0 = no cap); evaluated operating point |
-| `DAECORE_RERANK_KEYWORD_MODE` | str | `cap` | Keyword-shape rerank gate: skip \| cap \| off |
-| `DAECORE_RERANK_MODE` | str | `''` | Rerank mode: "" (unset / inherit) \| off \| cross-encoder |
+| `DAECORE_RERANK_KEYWORD_MODE` | str | `cap` | Keyword-shape rerank gate: skip \| cap \| off; cap preserves the rerank lane keyword MRR lift while bounding fused-order disruption |
+| `DAECORE_RERANK_MODE` | str | `replace` | Rerank mode: replace (default; cross-encoder reorder) \| off (disable) |
 | `DAECORE_RERANK_STICKY_CPU_SECONDS` | int | `300` | Sticky-CPU window after GPU failure |
 | `DAECORE_RESULT_CACHE` | bool | `True` | Enable in-memory recall result cache |
 | `DAECORE_SPREADING_ACTIVATION` | str | `off` | Opt-in 1-hop generated-memory spreading activation: on \| off |
@@ -98,7 +107,7 @@ applies. Deprecated entries are kept until a future release and emit a
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `DAECORE_ENCRYPT_AT_REST` | str | `''` | Override SQLCipher encryption for the active process (loaded configs default on for fresh homes). Truthy values: 1/true/yes/on; falsey values force plaintext/legacy mode. |
+| `DAECORE_ENCRYPT_AT_REST` | str | `''` | Enable SQLCipher encryption (requires keystore). Truthy values: 1/true/yes/on. |
 | `DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK` | bool | `False` | Explicitly allow machine-derived encryption key fallback for development only. |
 
 ## server

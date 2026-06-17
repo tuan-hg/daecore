@@ -138,8 +138,14 @@ class LoraOnnxEmbedder:
         self.tokenizer.enable_padding(pad_id=pad_id, pad_token=pad_token)
         _emit_init('tokenizer', (_time.perf_counter() - t) * 1000)
         t = _time.perf_counter()
+        # Prefer the int8 quantized weights when present — 4x smaller, ~2x faster
+        # on CPU, with negligible retrieval accuracy loss (mirroring lora_reranker).
+        int8_path = Path(self.onnx_dir) / "model_int8.onnx"
+        fp32_path = Path(self.onnx_dir) / "model.onnx"
+        weights_path = int8_path if int8_path.exists() else fp32_path
+        self.weights_path = str(weights_path)
         self.session = ort.InferenceSession(
-            f"{self.onnx_dir}/model.onnx",
+            self.weights_path,
             providers=providers or ["CPUExecutionProvider"],
         )
         _emit_init('session_create', (_time.perf_counter() - t) * 1000)

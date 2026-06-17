@@ -60,8 +60,6 @@ _TOOL_FACET_AFFINITY = {
     'recall_decisions': 'decision',
     'recall_rules': 'rule',
     'recall_learnings': 'trap',
-    'recall_lessons': 'trap',
-    'recall_errors': 'trap',
     'recall_design': 'design',
 }
 

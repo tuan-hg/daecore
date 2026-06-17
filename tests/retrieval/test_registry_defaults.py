@@ -8,8 +8,10 @@ from __future__ import annotations
 # update BOTH the registry and this pin, citing the new evaluation.
 
 EVALUATED_OPERATING_POINTS = {
-    # paired n=270: mrr@10/ndcg@10 within CI of uncapped, 88% latency cut
-    'DAECORE_RERANK_CAP': 20,
+    # 0 = K-relative score depth max(2*top_k, 50); the fixed-cap operating
+    # point was retired when rerank depth was decoupled from the cut so the
+    # cross-encoder always scores wider than K (else hit@k is tautological)
+    'DAECORE_RERANK_CAP': 0,
     # keyword-shape cap: preserves +0.24pp keyword MRR@10 vs skip while
     # bounding fused-order disruption (paired covers_all@10 F-E -3.40pp)
     'DAECORE_RERANK_KEYWORD_CAP': 10,

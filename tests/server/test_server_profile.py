@@ -190,8 +190,9 @@ class ProfileRecallInstrumentationTests(unittest.TestCase):
 
 
 class RerankerEagerLoadGateTests(unittest.TestCase):
-    """Win #1 default-flipped rerank to opt-in (`DAECORE_RERANK_MODE` ∈
-    {'replace','merge'} required), but warmup was still eagerly loading
+    """Rerank is default-on (`DAECORE_RERANK_MODE` defaults to 'replace';
+    `off` disables). The eager-load gate must skip warmup when disabled;
+    the bug it guards: warmup was still eagerly loading
     the reranker model — cold-start tracing caught this costing ~7
     minutes on cold disk Windows + DirectML while a concurrent recall's
     `_embed` blocked ~295s on shared compute. Gate eager load on the
@@ -209,16 +210,19 @@ class RerankerEagerLoadGateTests(unittest.TestCase):
         else:
             os.environ['DAECORE_RERANK_MODE'] = self._orig_mode
 
-    def test_unset_env_skips_eager_load(self):
+    def test_unset_env_defaults_to_replace_and_eager_loads(self):
+        # Rerank is default-on: unset DAECORE_RERANK_MODE resolves to 'replace',
+        # so warmup eager-loads the reranker.
         server, _ = _load_server_with_config(_BASIC_TOML)
         mode, eager = server._resolve_rerank_eager()
-        self.assertEqual(mode, '')
-        self.assertFalse(eager)
+        self.assertEqual(mode, 'replace')
+        self.assertTrue(eager)
 
-    def test_empty_env_skips_eager_load(self):
-        os.environ['DAECORE_RERANK_MODE'] = ''
+    def test_off_env_skips_eager_load(self):
+        os.environ['DAECORE_RERANK_MODE'] = 'off'
         server, _ = _load_server_with_config(_BASIC_TOML)
         mode, eager = server._resolve_rerank_eager()
+        self.assertEqual(mode, 'off')
         self.assertFalse(eager)
 
     def test_replace_mode_triggers_eager_load(self):
@@ -228,16 +232,19 @@ class RerankerEagerLoadGateTests(unittest.TestCase):
         self.assertEqual(mode, 'replace')
         self.assertTrue(eager)
 
-    def test_merge_mode_triggers_eager_load(self):
+    def test_merge_mode_removed_no_eager_load(self):
+        # The weighted-RRF 'merge' mode was removed (paired eval showed it
+        # strictly dominated by replace); it is now an unknown mode → no
+        # rerank at recall time and therefore no eager load.
         os.environ['DAECORE_RERANK_MODE'] = 'merge'
         server, _ = _load_server_with_config(_BASIC_TOML)
         mode, eager = server._resolve_rerank_eager()
         self.assertEqual(mode, 'merge')
-        self.assertTrue(eager)
+        self.assertFalse(eager)
 
     def test_uppercase_mode_normalized_to_lower(self):
-        # The recall path at searcher.py:937-938 lowercases before the
-        # set-membership check; warmup must match the same contract or
+        # _apply_rerank_path lowercases DAECORE_RERANK_MODE before the
+        # 'replace' equality check; warmup must match the same contract or
         # mode='REPLACE' would silently disable eager load while still
         # triggering rerank at recall time (worst of both worlds).
         os.environ['DAECORE_RERANK_MODE'] = 'REPLACE'
@@ -247,7 +254,7 @@ class RerankerEagerLoadGateTests(unittest.TestCase):
         self.assertTrue(eager)
 
     def test_unknown_mode_skips_eager_load(self):
-        # Anything outside {replace, merge} is a no-op at recall time;
+        # Anything other than 'replace' is a no-op at recall time;
         # warmup must agree.
         os.environ['DAECORE_RERANK_MODE'] = 'off'
         server, _ = _load_server_with_config(_BASIC_TOML)

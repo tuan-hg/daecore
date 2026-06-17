@@ -107,7 +107,7 @@ _VOCAB_PREFLIGHT_MAX_TOKENS = 5
 
 # Reranker early-exit threshold. After fusion (BM25+dense), BEFORE the
 # cross-encoder rerank step, if the top-3 dense scores are ALL below
-# this floor, skip rerank and return []. The cross-encoder is the
+# this floor, skip rerank and keep the fused order. The cross-encoder is the
 # dominant cost in the pipeline (~50-200ms vs ~5-30ms for everything
 # else); when no candidate has reasonable dense affinity to the query
 # the rerank can't manufacture a good answer. 0.30 mirrors the default
@@ -586,7 +586,7 @@ class SemanticSearcher:
 
         return sorted(fused.keys(), key=lambda r: fused[r], reverse=True)
 
-    def _rerank(self, query_text, candidate_rowids):
+    def _rerank(self, query_text, candidate_rowids, top_k=None):
         # Honor DAECORE_DISABLE_RERANKER to skip the rerank step at query
         # time without rebuilding. The rerank model isn't part of the
         # index signature (rerank is purely a reordering of fused
@@ -611,24 +611,35 @@ class SemanticSearcher:
         shape = _classify_query_shape(query_text)
         if shape == 'keyword' and keyword_mode == 'skip':
             return candidate_rowids
-        # Cap rerank input. Cross-encoder cost is linear in candidate
-        # count and ~quadratic in passage length, so passing the full
-        # fused list (~80 candidates from variants × 2 retrievers ×
-        # top_n=20) costs 7-10x more than capping at 20 with no quality
-        # loss (paired n=270: mrr@10/ndcg@10 within CI, 88% latency cut
-        # on DML). DAECORE_RERANK_CAP=0 disables the cap.
-        # The envconf registry is the single source of truth for cap
-        # values (evaluated operating points live there); 0 or negative
-        # means "no cap".
+        # Rerank *score depth* — how many fused candidates the cross-encoder
+        # scores. Cost is linear in this count, so score a bounded head and
+        # leave the tail in fused order (appended untouched below) instead of
+        # dropping it. The depth must EXCEED the caller's cut `top_k`: scoring
+        # only `top_k` candidates reorders them but can never promote a
+        # rank-(k+1) candidate into the top-k, so hit@k stays tautological with
+        # fusion. Question shape scores `_oci_window(top_k)` = max(2*top_k, 50)
+        # so the window always exceeds the cut, floored at the evaluated 50.
+        # Keyword shape keeps the tight, deliberate keyword cap (the
+        # cross-encoder hurts keyword coverage, so limit how far it disrupts
+        # fusion). DAECORE_RERANK_CAP > 0 forces a fixed depth (eval / escape
+        # hatch); 0 (default) selects the K-relative depth.
         if shape == 'keyword' and keyword_mode == 'cap':
             cap = envconf.get('DAECORE_RERANK_KEYWORD_CAP')
+            if not isinstance(cap, int) or cap < 0:
+                cap = 0
         else:
-            cap = envconf.get('DAECORE_RERANK_CAP')
-        if not isinstance(cap, int) or cap < 0:
-            cap = 0
+            env_cap = envconf.get('DAECORE_RERANK_CAP')
+            if isinstance(env_cap, int) and env_cap > 0:
+                cap = env_cap
+            else:
+                cap = self._oci_window(top_k)
         if cap and len(candidate_rowids) > cap:
-            candidate_rowids = candidate_rowids[:cap]
-        rows = self._fetch_rows(candidate_rowids)
+            head = candidate_rowids[:cap]
+            tail = candidate_rowids[cap:]
+        else:
+            head = list(candidate_rowids)
+            tail = []
+        rows = self._fetch_rows(head)
         passages = [r['content'] for r in rows]
         # An empty `passages` means `_fetch_rows` filtered everything
         # out (legacy rowids that no longer exist). Skip rerank entirely
@@ -659,14 +670,16 @@ class SemanticSearcher:
         )
         rerank_order = [i for i, _ in paired]
 
-        # Cross-encoder ranking replaces the fused order for the
-        # candidates it scored; unscored candidates trail. Paired
-        # evaluation showed weighted-RRF merge variants were strictly
-        # dominated by replace on adversarial paraphrase.
+        # Cross-encoder ranking replaces the fused order for the head it
+        # scored. Head candidates whose content _fetch_rows filtered trail the
+        # scored order; then the untouched tail (fused order, never dropped) so
+        # @k beyond the score depth keeps fusion recall and the result is never
+        # silently truncated to the cap.
         ranked = list(rerank_order)
-        for rid in candidate_rowids:
+        for rid in head:
             if rid not in kept_rowids:
                 ranked.append(rid)
+        ranked.extend(tail)
         return ranked
 
     # ------------------------------------------------------------------
@@ -854,8 +867,17 @@ class SemanticSearcher:
             mode = 'on'
         return oci_ranker.OciRankConfig(mode=mode)
 
+    @staticmethod
+    def _oci_window(top_k):
+        """Working-window depth shared by rerank scoring and OCI promotion:
+        always wider than the caller's cut `top_k` so the cross-encoder and the
+        coordinate ranker can lift a candidate into the visible window, floored
+        at 50 (the evaluated operating point). `top_k` None (direct _rerank
+        callers) falls back to the floor."""
+        return max(2 * top_k, 50) if top_k else 50
+
     def _build_results(self, rowids, dense_score_by_rowid, *, top_k,
-                       dense_threshold, oci_context=None):
+                       dense_threshold, oci_context=None, oci_limit=None):
         """Filter by `dense_threshold` first, then slice to top_k.
 
         Earlier versions sliced `rowids[:top_k]` before filtering, so a caller
@@ -863,13 +885,25 @@ class SemanticSearcher:
         even when more above-threshold candidates existed downstream. The
         threshold drops weak candidates; the slice trims the survivors to N.
 
-        Coordinate-conditioned ranking runs on the FULL fetched pool before
-        the threshold/slice mechanics: it reorders candidates (a permutation,
-        never a membership change) so coordinate-strong rows can enter the
-        visible top_k window. Each emitted result carries its feature layer
-        under 'oci' for telemetry; shadow mode keeps the order untouched.
+        Coordinate-conditioned ranking runs as a permutation (never a
+        membership change) so coordinate-strong rows can enter the visible
+        top_k window. `oci_limit` bounds that permutation to the top-N working
+        window: OCI reorders only `rowids[:oci_limit]` (the cross-encoder-
+        vetted / fused-strong head), and `rowids[oci_limit:]` follow in
+        incoming order without coordinate promotion. Once the retrieval pool is
+        over-fetched this stops a deep strong-facet row from leapfrogging the
+        visible window past fused-stronger candidates — a regime the facet
+        coefficient (0.15, reaches the top-5) was never calibrated for. None
+        permutes the whole pool (legacy / unbounded callers). Each emitted
+        result carries its feature layer under 'oci'; shadow mode keeps order.
         """
-        rows = self._fetch_rows(rowids)
+        if oci_limit is not None and 0 <= oci_limit < len(rowids):
+            head_ids = rowids[:oci_limit]
+            tail_ids = rowids[oci_limit:]
+        else:
+            head_ids = list(rowids)
+            tail_ids = []
+        rows = self._fetch_rows(head_ids)
         oci_layers = None
         if rows:
             rows, oci_layers = oci_ranker.rank(
@@ -886,6 +920,16 @@ class SemanticSearcher:
             if oci_layers is not None:
                 result['oci'] = oci_layers[index]
             results.append(result)
+            if len(results) >= top_k:
+                return results
+        # Tail beyond the OCI window: incoming (fused) order, no coordinate
+        # promotion. Only fetched when the ranked head underfills top_k after
+        # the dense-threshold filter (oci_limit >= 2*top_k makes this rare).
+        for row in self._fetch_rows(tail_ids):
+            score = dense_score_by_rowid.get(int(row['rowid']))
+            if dense_threshold is not None and score is not None and score < dense_threshold:
+                continue
+            results.append(self._to_result(row, score=score))
             if len(results) >= top_k:
                 break
         return results
@@ -1244,6 +1288,7 @@ class SemanticSearcher:
             top_k=top_k,
             dense_threshold=dense_threshold,
             oci_context=oci_context,
+            oci_limit=self._oci_window(top_k),
         )
         _profile_recall('search_build', (time.perf_counter() - t) * 1000)
         return self._maybe_adaptive_expand(
@@ -1311,6 +1356,7 @@ class SemanticSearcher:
             top_k=top_k,
             dense_threshold=dense_threshold,
             oci_context=oci_context,
+            oci_limit=self._oci_window(top_k),
         )
         _profile_recall('search_build', (time.perf_counter() - t) * 1000)
         return built
@@ -1325,21 +1371,20 @@ class SemanticSearcher:
         dense_threshold,
         oci_context=None,
     ):
-        """Return reranked results when DAECORE_RERANK_MODE opts in."""
-        # Rerank is opt-in. Paired bootstrap on the augmented golden set
-        # (n=309) shows hybrid vs hybrid_rerank Δ at hit@5 = +0.013 [-0.032,
-        # +0.058] and hit@10 = +0.010 [-0.026, +0.045] — both CIs include 0.
-        # At hit@20 (the MCP `max_results` default) the two pipelines are
-        # mathematically tautological when rerank cap == K. The cross-encoder's
-        # only durable non-noise benefit is MRR ranking inside top-K — agents
-        # consuming the full top-K don't feel it; CLI / `max_results <= 10`
-        # callers do, and opt in via DAECORE_RERANK_MODE.
-        # Latency: skipping rerank drops retrieve p50 ~196ms → ~17ms (11×).
-        # Modes: 'replace' = full cross-encoder reorder (legacy default);
-        # 'merge' = weighted RRF of fused order + rerank order. Anything
-        # else (incl. unset) keeps the agent-friendly fused order.
+        """Return reranked results unless DAECORE_RERANK_MODE is disabled."""
+        # Rerank is default-on (mode 'replace'); set DAECORE_RERANK_MODE=off
+        # to fall back to the cheap fused order.
+        # Mode 'replace' runs the cross-encoder over a score-depth window WIDER
+        # than the cut (see _rerank) so it can promote a rank-(k+1) candidate
+        # into the top-k instead of only reordering the cut — the earlier
+        # cap==K design left hit@k tautological with fusion. The reranked head
+        # then feeds _build_results with oci_limit = the same window, so the
+        # coordinate ranker conditions exactly the cross-encoder-vetted head.
+        # Anything other than 'replace' (incl. unset) keeps the cheap fused
+        # order. The weighted-RRF 'merge' mode was removed: paired eval showed
+        # it strictly dominated by 'replace' on adversarial paraphrase.
         rerank_mode = envconf.get('DAECORE_RERANK_MODE').lower()
-        if rerank_mode not in ('replace', 'merge'):
+        if rerank_mode != 'replace':
             return None
         # Reranker early-exit (§6.3). If the top-3 dense scores are all
         # below the early-exit floor, the cross-encoder has nothing
@@ -1356,9 +1401,15 @@ class SemanticSearcher:
             reverse=True,
         )
         if top_dense and all(s < self._early_exit_threshold for s in top_dense):
-            return []
+            # Skip the cross-encoder but fall through to the fused order (return
+            # None, NOT []). Under default-on rerank this runs on every query; a
+            # weak-dense query whose top fused candidates came from BM25 has
+            # dense_score 0.0 for them, so returning [] would emit EMPTY results
+            # even when BM25 found the answer. None = "rerank not worth it here,
+            # keep the cheap fusion order" — a latency optimization, never a drop.
+            return None
         t = time.perf_counter()
-        reranked = self._rerank(query_text, fused)
+        reranked = self._rerank(query_text, fused, top_k=top_k)
         _profile_recall('search_rerank', (time.perf_counter() - t) * 1000)
         t = time.perf_counter()
         built = self._build_results(
@@ -1367,6 +1418,7 @@ class SemanticSearcher:
             top_k=top_k,
             dense_threshold=dense_threshold,
             oci_context=oci_context,
+            oci_limit=self._oci_window(top_k),
         )
         _profile_recall('search_build', (time.perf_counter() - t) * 1000)
         return built

@@ -34,11 +34,11 @@ class ResolveModesTests(unittest.TestCase):
     def test_explicit_overrides(self):
         m = self._modes({
             'DAECORE_OCI_RANK_MODE': 'shadow',
-            'DAECORE_RERANK_MODE': 'merge',
+            'DAECORE_RERANK_MODE': 'replace',
             'DAECORE_PARAPHRASE_ROUTE': False,
         })
         self.assertEqual(m['oci_rank'], 'shadow')
-        self.assertEqual(m['rerank'], 'merge')
+        self.assertEqual(m['rerank'], 'replace')
         self.assertFalse(m['paraphrase_route'])
 
     def test_invalid_oci_mode_falls_back_to_on(self):

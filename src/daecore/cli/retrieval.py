@@ -469,3 +469,24 @@ def cmd_oci_report(args):
 
     print(out)
     return 0
+
+
+def cmd_routing_report(args):
+    """Render the routing / adoption report from the query log."""
+    from datetime import datetime, timedelta, timezone
+
+    from daecore.observability.query_log import read_entries
+    from daecore.observability.routing_report import (
+        build_routing_report,
+        render_routing_report,
+    )
+
+    days = max(0, int(getattr(args, 'days', 0) or 0))
+    since = None
+    label = 'all logged'
+    if days > 0:
+        since = datetime.now(timezone.utc) - timedelta(days=days)
+        label = f'last {days}d'
+    entries, _total = read_entries(since=since)
+    print(render_routing_report(build_routing_report(entries), window_label=label))
+    return 0

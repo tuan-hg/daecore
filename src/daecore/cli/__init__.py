@@ -87,6 +87,7 @@ from daecore.cli.retrieval import (
     cmd_explain,
     cmd_oci_report,
     cmd_refresh,
+    cmd_routing_report,
     cmd_search,
     cmd_stats,
     cmd_warm,

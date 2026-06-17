@@ -17,20 +17,25 @@ max_length=N, return_tensors='np')` when padding/truncation are read
 from the bundle's `tokenizer.json` metadata. RoBERTa-style bundles
 (jina-reranker family) correctly omit `token_type_ids`.
 """
-# Status: DORMANT — no active LoRA reranker bundles ship by default.
-# Wiring is retained for opt-in via ``DAECORE_RERANKER=daecore/<name>``;
-# the default install routes through fastembed
-# (``jinaai/jina-reranker-v1-turbo-en``). The ``AdaptiveReranker`` GPU↔CPU
-# routing path is also dead on the default fastembed path; it only fires
-# when a LoRA reranker bundle is opted in.
+# This path serves int8 ONNX cross-encoders torch-free. It backs both private
+# LoRA bundles (bring-your-own via ``DAECORE_LORA_RERANKER_DIR``) AND the
+# off-the-shelf ``daecore/gte-reranker-modernbert`` bundle, which is staged on
+# first use (``RERANK_BUNDLE_SPECS``) and selected via
+# ``DAECORE_RERANKER=daecore/gte-reranker-modernbert``. ``AdaptiveReranker``
+# GPU↔CPU routing fires whenever a ``daecore/`` reranker is active. The default
+# install still routes through fastembed (``jinaai/jina-reranker-v1-turbo-en``)
+# until the reranker upgrade is promoted.
 from __future__ import annotations
 
 # Default location of the exported reranker ONNX bundle. Same resolution
 # rules as lora_embedder.DEFAULT_ONNX_DIR: env override first, then the
 # runtime model dir, then the source checkout's `<repo_root>/models/`.
 import json as _json
+import shutil as _shutil
 import sys as _sys
+import threading as _threading
 import time as _time
+from dataclasses import dataclass
 from pathlib import Path
 
 from daecore import envconf
@@ -288,6 +293,131 @@ def _bundle_dir_for_model_id(model_id: str) -> Path:
     return _source_tree_models_dir() / model_id[len("daecore/"):]
 
 
+@dataclass(frozen=True)
+class RerankBundleSpec:
+    """What to download to stand up a `daecore/<name>` reranker bundle on first
+    use. The ONNX graph is flattened from the HF repo's `onnx/` subdir to the
+    bundle root, where `LoraOnnxReranker` expects `model_int8.onnx`."""
+
+    bundle_id: str
+    hf_repo: str
+    onnx_file: str  # path within the HF repo; flattened to model_int8.onnx
+    revision: str   # immutable HF commit pin — never stage from a mutable `main`
+    files: tuple = (
+        "tokenizer.json", "config.json", "tokenizer_config.json",
+        "special_tokens_map.json",
+    )
+    max_seq_len: int = 512
+
+
+# Reranker bundles daecore stages on first use (download-on-demand keeps the
+# wheel small). A `daecore/<name>` id NOT listed here must be supplied on disk
+# (e.g. a private LoRA bundle via DAECORE_LORA_RERANKER_DIR). The default
+# off-the-shelf cross-encoder is served int8 + torch-free through the same
+# LoraOnnxReranker path the LoRA bundles use.
+RERANK_BUNDLE_SPECS: dict[str, RerankBundleSpec] = {
+    "daecore/gte-reranker-modernbert": RerankBundleSpec(
+        bundle_id="daecore/gte-reranker-modernbert",
+        hf_repo="Alibaba-NLP/gte-reranker-modernbert-base",
+        onnx_file="onnx/model_int8.onnx",
+        revision="f7481e6055501a30fb19d090657df9ec1f79ab2c",
+    ),
+}
+
+_RERANK_STAGE_SENTINEL = ".staged-ok"
+# Dedicated lock so a warmup thread and a first-search thread racing the same
+# cold bundle can't write the dir concurrently. Never the daemon's locks.
+_RERANK_STAGE_LOCK = _threading.Lock()
+
+
+def _sha256(path: Path) -> str:
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _bundle_staged_ok(dest: Path, spec: RerankBundleSpec) -> bool:
+    """True only when `dest` holds a COMPLETE bundle at the spec's cap AND pinned
+    revision. The sentinel (written LAST) records `max_seq_len` + the staged
+    commit; a sentinel from a different — or pre-pin, revision-less — stage is
+    rejected so the bundle re-stages. The file set proves the bundle is whole: a
+    partial snapshot that wrote the ONNX + sentinel but dropped a tokenizer file
+    must not be trusted forever."""
+    sentinel = dest / _RERANK_STAGE_SENTINEL
+    if not sentinel.is_file():
+        return False
+    parts = sentinel.read_text(encoding="utf-8").splitlines()
+    if (len(parts) < 2 or parts[0].strip() != str(spec.max_seq_len)
+            or parts[1].strip() != spec.revision):
+        return False
+    return all((dest / f).is_file() for f in ("model_int8.onnx", *spec.files))
+
+
+def _stage_rerank_bundle(spec: RerankBundleSpec, dest: Path) -> Path:
+    """Download the spec's int8 ONNX + tokenizer/config into `dest` (flat
+    layout), pinned to spec.revision (an immutable commit) so the staged bundle
+    can't drift with upstream `main`. hf_hub_download verifies each blob against
+    that revision on download; the copy is then re-hashed against its source
+    before the bundle is marked ready, so a corrupt copy is never trusted.
+    Idempotent + concurrency-safe (sentinel + lock), mirroring the embedder's
+    model_registry staging."""
+    if _bundle_staged_ok(dest, spec):
+        return dest
+    with _RERANK_STAGE_LOCK:
+        if _bundle_staged_ok(dest, spec):  # double-checked under the lock
+            return dest
+        if not spec.revision:
+            raise RuntimeError(
+                f"reranker bundle {spec.bundle_id} has no pinned revision; "
+                "refusing to stage from a mutable ref"
+            )
+        try:
+            from huggingface_hub import hf_hub_download
+        except ImportError as e:  # pragma: no cover - hf_hub is a fastembed dep
+            raise RuntimeError(
+                "huggingface_hub is required to stage the reranker bundle"
+            ) from e
+        import os as _os
+        _os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+        _os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+        dest.mkdir(parents=True, exist_ok=True)
+        for repo_file, local_name in (
+            (spec.onnx_file, "model_int8.onnx"), *((f, f) for f in spec.files)
+        ):
+            src = hf_hub_download(spec.hf_repo, repo_file, revision=spec.revision)
+            out = dest / local_name
+            _shutil.copy2(src, out)
+            if _sha256(out) != _sha256(src):
+                raise RuntimeError(
+                    f"staging reranker {spec.bundle_id}: checksum mismatch on "
+                    f"{local_name}; refusing to mark the bundle ready"
+                )
+        # Validate the FULL set landed before writing the sentinel — an
+        # unguarded sentinel on a partial download caches an unusable bundle.
+        missing = [f for f in ("model_int8.onnx", *spec.files) if not (dest / f).is_file()]
+        if missing:
+            raise RuntimeError(
+                f"staging reranker {spec.bundle_id} is incomplete — missing {missing}; "
+                "refusing to mark the bundle ready"
+            )
+        (dest / _RERANK_STAGE_SENTINEL).write_text(
+            f"{spec.max_seq_len}\n{spec.revision}", encoding="utf-8")
+    return dest
+
+
+def _ensure_bundle_staged(model_id: str, onnx_dir: Path) -> Path:
+    """Stage a known `daecore/` reranker bundle on first use. An unknown bundle
+    id passes through unchanged — `LoraOnnxReranker` errors clearly if the dir
+    is absent, preserving the bring-your-own-bundle contract."""
+    spec = RERANK_BUNDLE_SPECS.get(model_id)
+    if spec is None:
+        return Path(onnx_dir)
+    return _stage_rerank_bundle(spec, Path(onnx_dir))
+
+
 def make_reranker(providers=None, model_id: str | None = None):
     """Return a reranker for `model_id` (defaults to `storage.RERANKER_MODEL`).
 
@@ -320,9 +450,13 @@ def make_reranker(providers=None, model_id: str | None = None):
     if effective.startswith("daecore/"):
         env_dir = envconf.get('DAECORE_LORA_RERANKER_DIR')
         if env_dir:
+            # User-provided bundle path — trust it, don't stage over it.
             onnx_dir: Path | str = env_dir
         else:
-            onnx_dir = _bundle_dir_for_model_id(effective)
+            # Auto-resolved bundle: stage a known off-the-shelf bundle on first
+            # use (download-on-demand) so a fresh install can serve it without a
+            # pre-placed 140 MB binary. Unknown ids pass through untouched.
+            onnx_dir = _ensure_bundle_staged(effective, _bundle_dir_for_model_id(effective))
         def factory(p):
             return LoraOnnxReranker(onnx_dir=onnx_dir, providers=p)
     else:

@@ -14,7 +14,7 @@ CONFIG_SCHEMA_VERSION = 1
 # `daecore.toml` or `DAECORE_INDEX=...` for users who explicitly want one
 # index across multiple checkouts of the same repo.
 DEFAULT_EMBED_MODEL = "Alibaba-NLP/gte-modernbert-base"
-DEFAULT_RERANKER_MODEL = "jinaai/jina-reranker-v1-turbo-en"
+DEFAULT_RERANKER_MODEL = "daecore/gte-reranker-modernbert"
 DEFAULT_FUSION_MODE = "rrf"
 DEFAULT_FUSION_ALPHA = 0.6
 DEFAULT_RRF_K = 60
@@ -64,6 +64,13 @@ class SourceConfig:
     # workspace only a cheap availability check. Part of index_signature
     # (a change re-stamps facets).
     embedding_eligible: bool = True
+    # Whether this source mints a per-source `recall_<name>` MCP tool. Default
+    # True. Set False for a source reached through a facet-routed recall
+    # (lessons/errors -> recall_learnings): the source still parses + indexes,
+    # but no dedicated tool is registered or advertised, so the agent is never
+    # pointed at a tool `list_tools` does not expose. Query-time only; not part
+    # of index_signature.
+    recall_tool: bool = True
 
 
 @dataclass(frozen=True)

@@ -37,6 +37,11 @@ tmpdaecore-*/
 # `queries.jsonl` are also generated artifacts.
 .daecore/
 
+# Operator-generated workspace config (`daecore init --auto`); points at the
+# operator's private corpus layout. The public repo ships templates, not a
+# generated config.
+/daecore.toml
+
 # Maintainer-private codebase audit artifacts (working notes, finding lists,
 # remediation drafts). Never published; reproducible from src/ + tests/.
 .audit/

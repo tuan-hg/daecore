@@ -19,6 +19,7 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'use': VisibilityClass.OPERATOR,
     'stats': VisibilityClass.OPERATOR,
     'oci-report': VisibilityClass.OPERATOR,
+    'routing-report': VisibilityClass.OPERATOR,
     'warm': VisibilityClass.OPERATOR,
     'export': VisibilityClass.OPERATOR,
     'import': VisibilityClass.OPERATOR,
@@ -216,6 +217,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     oci_report_p.add_argument('--days', type=int, default=7, help='Window in days (default 7)')
     oci_report_p.add_argument('--tool', help='Filter to one recall tool')
+    routing_report_p = sub.add_parser(
+        'routing-report',
+        help='How agents route recalls — composer vs facet-specific (from the query log)',
+    )
+    routing_report_p.add_argument('--days', type=int, default=0, help='Window in days (0 = all)')
     sub.add_parser(
         'warm',
         help='Warm the local cache with the embedder + reranker model bundles',
@@ -1295,6 +1301,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'demo': _cli.cmd_demo,
         'stats': _cli.cmd_stats,
         'oci-report': _cli.cmd_oci_report,
+        'routing-report': _cli.cmd_routing_report,
         'warm': _cli.cmd_warm,
         'export': _cli.cmd_export,
         'import': _cli.cmd_import,

@@ -79,11 +79,9 @@ def _routing_nudge(current_source_name: str, all_sources) -> str:
     plain text — no chunk content from other sources leaks across (the
     semantic guarantee of "this source answers <intent>" stays intact).
     """
-    from daecore.server import RETIRED_TOOL_NAMES
     other = [
         s for s in all_sources
-        if s.name != current_source_name and s.purpose
-        and f"recall_{s.name}" not in RETIRED_TOOL_NAMES
+        if s.name != current_source_name and s.purpose and s.recall_tool
     ]
     if not other:
         return ""
@@ -109,6 +107,8 @@ def _make_recall_tool(source, all_sources):
     ``remember`` only) and unaffected by ``workspaces=``.
     """
     label = source.name.replace('_', ' ').title()
+    # Per-source recalls route by source, not content_type — no query facet.
+    query_facet = None
     tool_name = f'recall_{source.name}'
     routing_nudge = _routing_nudge(source.name, all_sources)
 
@@ -149,7 +149,7 @@ def _make_recall_tool(source, all_sources):
                 query, q,
                 source_filter=source.name,
                 top_k=max_results,
-                top_n=max(max_results, 20),
+                top_n=min(max(max_results * 5, 50), _s._MCP_MAX_RESULTS),
                 dense_threshold=threshold,
                 reconstitute=source.reconstitute,
                 workspace_ids=workspace_ids,
@@ -212,6 +212,7 @@ def _make_recall_tool(source, all_sources):
             max_results=max_results,
             agent_runtime=agent_runtime,
             agent_session=agent_session,
+            query_facet=query_facet,
             expansion=getattr(results, 'expansion_metadata', None),
         )
         try:
@@ -341,16 +342,14 @@ def _register_recall_tools(config):
     name across the UNION of all registered workspaces (see `_effective_sources`)
     so an absorbed workspace's unique sources each get a tool.
 
-    Sources whose `recall_<name>` is retired (see server.RETIRED_TOOL_NAMES —
-    the same authority the instructions builder consumes, so advertisement
-    and registration cannot drift) are skipped: a resolved error and a
-    generalized lesson are the same learning intent, trap-stamped at ingest
-    and reachable through recall_learnings.
+    Sources with `recall_tool=False` are skipped: their content is parsed and
+    indexed but reached through a facet-routed recall (lessons/errors are
+    trap-stamped at ingest and surface through recall_learnings), so no
+    per-source tool is registered or advertised.
     """
-    from daecore.server import RETIRED_TOOL_NAMES
     sources = _effective_sources(config)
     for source in sources:
-        if f'recall_{source.name}' in RETIRED_TOOL_NAMES:
+        if not source.recall_tool:
             continue
         tool_fn = _make_recall_tool(source, sources)
         mcp.tool(name=f'recall_{source.name}')(tool_fn)
@@ -376,6 +375,9 @@ def _make_facet_recall_tool(
     is accepted for forward-compatibility but currently unused.
     """
     label = tool_name.replace('recall_', '').replace('_', ' ').title()
+    # The facet this tool declares (single content_type): the production-faithful
+    # query facet, logged without a labeling pass.
+    query_facet = content_types[0] if content_types and len(content_types) == 1 else None
 
     @mcp_tool_guard(tool_name, breach_check=True)
     def _tool(
@@ -434,7 +436,7 @@ def _make_facet_recall_tool(
                 include_derived=include_derived,
                 reconstitute=reconstitute,
                 top_k=max_results,
-                top_n=max(max_results, 20),
+                top_n=min(max(max_results * 5, 50), _s._MCP_MAX_RESULTS),
                 dense_threshold=threshold,
                 workspace_ids=workspace_ids,
             )
@@ -485,6 +487,7 @@ def _make_facet_recall_tool(
             max_results=max_results,
             agent_runtime=agent_runtime,
             agent_session=agent_session,
+            query_facet=query_facet,
             expansion=getattr(results, 'expansion_metadata', None),
         )
         try:
@@ -553,6 +556,7 @@ def _make_timeline_recall_tool():
     """
     tool_name = 'recall_timeline'
     label = 'Timeline'
+    query_facet = None
 
     @mcp_tool_guard(tool_name, breach_check=True)
     def _tool(
@@ -642,6 +646,7 @@ def _make_timeline_recall_tool():
             max_results=max_results,
             agent_runtime=agent_runtime,
             agent_session=agent_session,
+            query_facet=query_facet,
             expansion=getattr(results, 'expansion_metadata', None),
         )
         try:
@@ -713,10 +718,10 @@ def _register_facet_recall_tools():
     See: docs/daecore/rfcs/semantic-routing.md
     """
     # (tool_name, content_types, reconstitute) — content_types is the single
-    # routing axis, matched by set-membership. recall_learnings (set ∋ trap)
-    # replaces the retired recall_errors + recall_lessons pair: a resolved
-    # error and a generalized lesson are both learnings, and reconstitution
-    # of multi-chunk error entries is a property of how the source was parsed
+    # routing axis, matched by set-membership. recall_learnings (set ∋ trap) is
+    # the unified trap recall: a resolved error and a generalized lesson are
+    # both learnings, and reconstitution of multi-chunk error entries is a
+    # property of how the source was parsed
     # (only bullet-errors entries split into sibling chunks), so it runs for
     # recall_learnings and is a no-op on hits without siblings.
     _tool_specs = [

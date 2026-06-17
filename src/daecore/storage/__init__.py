@@ -95,24 +95,27 @@ EMBED_QUERY_PREFIX = ''  # gte-modernbert-base (default) and bge v1.5 are prefix
 
 # Cross-encoder reranker.
 #
-# Default ships the publicly available Jina turbo (~137 MB,
-# fastembed-downloadable) so a fresh checkout works zero-config.
+# Default ships the gte-reranker-modernbert base (int8 ONNX, torch-free),
+# staged on first use from a pinned, checksum-verified HF revision so a
+# fresh checkout works zero-config. A fine-tuned bundle hot-swaps in via
+# DAECORE_LORA_RERANKER_DIR (or a `daecore/<name>` id) with no code change.
 #
-# Opt-in to a custom reranker LoRA produced outside the shipped CLI:
+# Override with your own reranker:
 #   DAECORE_RERANKER=daecore/<your-bundle-name>
 # The bundle must live at `<repo_root>/models/<your-bundle-name>/` or at
 # the path in `DAECORE_LORA_RERANKER_DIR`. `daecore/`-prefixed ids route
 # through `LoraOnnxReranker`; everything else through
 # `fastembed.TextCrossEncoder`.
-DEFAULT_RERANKER_MODEL = 'jinaai/jina-reranker-v1-turbo-en'
+DEFAULT_RERANKER_MODEL = 'daecore/gte-reranker-modernbert'
 RERANKER_MODEL = envconf.get('DAECORE_RERANKER') or DEFAULT_RERANKER_MODEL
 
 # Vetted-by-default model id allow-list. Anything outside this list
 # requires `DAECORE_ALLOW_ARBITRARY_MODELS=1`. A typo'd or typo-squatted
 # HF repo id would otherwise silently download a malicious ONNX bundle
 # and run it. `daecore/*` ids are always allowed because they route
-# through `LoraOnnxEmbedder` / `LoraOnnxReranker` and load from a local
-# `DAECORE_LORA_*_DIR` — no remote download path.
+# through `LoraOnnxEmbedder` / `LoraOnnxReranker`: either a local
+# `DAECORE_LORA_*_DIR` bundle, or an off-the-shelf bundle staged on first
+# use from a pinned, checksum-verified HF revision (see lora_reranker).
 ALLOWED_EMBEDDER_MODELS = frozenset({
     'Alibaba-NLP/gte-modernbert-base',
     'BAAI/bge-base-en-v1.5',

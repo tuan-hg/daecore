@@ -354,6 +354,17 @@ LOG_SCHEMAS: dict[str, LogSchema] = {
             'cache_hit': BOOL,
             'chunks': LIST,
         },
+        base_optional={
+            'max_results': INT,
+            'agent_runtime': STR,
+            'agent_session': STR,
+            'expansion': DICT,
+            # Resolved query facet for facet-routed recalls (recall_decisions /
+            # _rules / _design / _learnings); absent on composer / non-facet
+            # calls. Feeds the routing report's facet-fire rate and the OCI
+            # calibration set (the declared-intent label, no labeling pass).
+            'query_facet': STR,
+        },
         events={'query_recorded': _schema()},
         event_field=None,
         synthetic_event='query_recorded',

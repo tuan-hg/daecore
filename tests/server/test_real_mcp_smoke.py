@@ -222,7 +222,10 @@ anyio.run(main)
             capture_output=True,
             text=True,
             timeout=90,
-            env={k: v for k, v in os.environ.items() if k != "DAECORE_CONFIG"},
+            env={**{k: v for k, v in os.environ.items() if k != "DAECORE_CONFIG"},
+                 # Rerank is default-on; a smoke test must not stage/download the
+                 # reranker bundle in its bounded daemon subprocess.
+                 "DAECORE_RERANK_MODE": "off"},
         )
 
         assert result.returncode == 0, (

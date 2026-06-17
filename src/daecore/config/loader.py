@@ -179,6 +179,7 @@ def _parse_source(d: dict, idx: int) -> SourceConfig:
         purpose=raw_purpose,
         examples=tuple(raw_examples),
         embedding_eligible=bool(d.get("embedding_eligible", True)),
+        recall_tool=bool(d.get("recall_tool", True)),
     )
 
 

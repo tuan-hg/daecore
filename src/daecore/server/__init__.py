@@ -224,29 +224,20 @@ _watcher_started_lock = _state._watcher_started_lock
 # Generic MCP tools
 # ---------------------------------------------------------------------------
 
-# Tool names retired from the public surface — their intents are covered by
-# the facet-routed recall_learnings. The SINGLE authority consumed by BOTH
-# tool registration (tools/recall.py) and the instructions builder below: a
-# source named `lessons` or `errors` must neither register nor be ADVERTISED
-# under the retired name, or agents are told to call tools that list_tools
-# does not expose.
-RETIRED_TOOL_NAMES = frozenset({'recall_lessons', 'recall_errors'})
-
-
 def _build_instructions(config: Config) -> str:
     """Compose MCP `instructions` from the loaded config.
 
     Each source contributes one row to the intent-routing table — agents
     read this once at MCP init and pattern-match queries to tools by
     intent rather than reaching for `recall_learnings` by reflex (the
-    routing failure-mode the 2026-05-06 audit surfaced). Sources whose
-    `recall_<name>` is retired are excluded — their content reaches agents
-    through `recall_learnings`, listed below.
+    routing failure-mode the 2026-05-06 audit surfaced). Sources with
+    `recall_tool=False` are excluded — their content reaches agents through
+    the facet-routed `recall_learnings`, listed below.
     """
     rows = "\n".join(
         f"  - recall_{s.name:<18s} {s.purpose}"
         for s in config.sources
-        if s.purpose and f"recall_{s.name}" not in RETIRED_TOOL_NAMES
+        if s.purpose and s.recall_tool
     )
     return f"""\
 Daecore is the workspace's long-term memory. Each `recall_<source>` tool answers a
@@ -304,15 +295,17 @@ the rolling adoption rate. Don't skip it because "the user didn't ask"; the
 write contract is what makes the memory layer work cross-session.
 
 WHEN to write (during the session, not at the end):
-  - You debug a non-obvious failure -> write a TRAP with [signal]/[cause]/[fix]
+  - You debug a non-obvious failure -> write a TRAP
   - You discover a reusable approach -> write a PATTERN
   - You make a non-trivial design choice -> write a DECISION with rejected alternatives
   - You confirm an invariant that must hold -> write a CONSTRAINT
   - You notice a surprising behaviour -> write an OBSERVATION
   - You leave work mid-flight -> write a STATE entry for the next session
 
-WHAT to write — body shape (`remember(content=..., types=[...])`):
-  [signal] What you'd see again | [cause] mechanism | [fix] action | [ref] file:symbol
+WHAT to write — free-form prose, no fixed template or section markers. The
+classifier stamps the facets from content, so write the insight plainly: what you
+would see again, why it happens, and what to do about it; add a file:symbol
+reference when one anchors the point. Set `types=[...]` to the kinds above.
 
 DEFAULT AGENT LOOP. Treat Daecore as the active memory layer, not as a passive
 search server:

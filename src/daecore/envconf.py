@@ -173,14 +173,15 @@ _REGISTRY: dict[str, EnvVar] = {
         OwnerCategory.SEARCH,
     ),
     'DAECORE_RERANK_MODE': EnvVar(
-        'DAECORE_RERANK_MODE', str, '',
-        'Rerank mode: "" (unset / inherit) | off | cross-encoder',
+        'DAECORE_RERANK_MODE', str, 'replace',
+        'Rerank mode: replace (default; cross-encoder reorder) | off (disable)',
         OwnerCategory.SEARCH,
     ),
     'DAECORE_RERANK_CAP': EnvVar(
-        'DAECORE_RERANK_CAP', int, 20,
-        'Max docs to rerank per query (0 = no cap); 20 is the evaluated '
-        'operating point (paired n=270: quality within CI, 88% latency cut)',
+        'DAECORE_RERANK_CAP', int, 0,
+        'Fixed cross-encoder score-depth override (eval / escape hatch). '
+        '0 (default) selects the K-relative depth max(2*top_k, 50), which '
+        'always exceeds the cut so rerank can promote into the visible window',
         OwnerCategory.SEARCH,
     ),
     'DAECORE_RERANK_KEYWORD_CAP': EnvVar(

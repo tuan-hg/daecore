@@ -34,7 +34,7 @@ def _resolve_modes() -> dict:
     if oci not in oci_ranker.MODES:
         oci = 'on'
     rerank_raw = (envconf.get('DAECORE_RERANK_MODE') or '').lower()
-    rerank = rerank_raw if rerank_raw in ('replace', 'merge') else 'off'
+    rerank = 'replace' if rerank_raw == 'replace' else 'off'
     return {
         'oci_rank': oci,
         'facet_weight': oci_ranker.Coefficients().facet_match,

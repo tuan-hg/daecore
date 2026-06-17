@@ -117,6 +117,7 @@ def append_recall(
     max_results: int | None = None,
     agent_runtime: str | None = None,
     agent_session: str | None = None,
+    query_facet: str | None = None,
     expansion: dict[str, Any] | None = None,
 ) -> str | None:
     """Append one entry. Returns the entry id, or None if disabled / failed.
@@ -154,6 +155,7 @@ def append_recall(
             max_results=max_results,
             agent_runtime=agent_runtime,
             agent_session=agent_session,
+            query_facet=query_facet,
         )
         if expansion:
             entry['expansion'] = expansion
@@ -189,6 +191,7 @@ def _build_entry(
     max_results: int | None = None,
     agent_runtime: str | None = None,
     agent_session: str | None = None,
+    query_facet: str | None = None,
 ) -> dict[str, Any]:
     now = datetime.now(UTC)
     iso_ts = now.strftime('%Y-%m-%dT%H:%M:%S.') + f'{now.microsecond // 1000:03d}Z'
@@ -217,6 +220,8 @@ def _build_entry(
         entry['agent_runtime'] = agent_runtime
     if agent_session is not None:
         entry['agent_session'] = agent_session
+    if query_facet is not None:
+        entry['query_facet'] = query_facet
     return entry
 
 

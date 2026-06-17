@@ -215,9 +215,13 @@ class RerankerEarlyExitTests(unittest.TestCase):
     independently.
     """
     def test_threshold_below_typical_dense_floor(self):
-        """If the early-exit threshold ever rises above the dense
-        threshold callers commonly pass (0.30), it would start dropping
-        candidates the user explicitly wanted to see."""
+        """The DEFAULT early-exit floor stays at/under the dense threshold
+        callers commonly pass (0.30). Since the early-exit now returns None
+        (skip rerank, keep the fused order) instead of [], a higher floor no
+        longer DROPS candidates — it only skips the cross-encoder more often —
+        but the default stays conservative so rerank still fires on borderline
+        queries under the bge-calibrated default. (Per-embedder floors live in
+        `_DENSE_THRESHOLDS_BY_PREFIX` and may exceed this, e.g. gte at 0.64.)"""
         self.assertLessEqual(searcher._RERANKER_EARLY_EXIT_THRESHOLD, 0.30)
         self.assertGreater(searcher._RERANKER_EARLY_EXIT_THRESHOLD, 0.0)
 
@@ -226,6 +230,45 @@ class RerankerEarlyExitTests(unittest.TestCase):
         shouldn't gate retrieval. Tightening below 5 risks blocking
         normal `recall_*` MCP queries that average 4-8 tokens."""
         self.assertGreaterEqual(searcher._VOCAB_PREFLIGHT_MAX_TOKENS, 5)
+
+    def test_early_exit_falls_through_to_fusion_never_empty(self):
+        """Regression (default-on rerank): when the top-3 fused candidates
+        all sit below the early-exit floor — e.g. a strong-BM25/weak-dense
+        query whose top candidates are BM25-driven and carry no dense score
+        (0.0) — `_apply_rerank_path` SKIPS the cross-encoder and returns None
+        (fall through to the fused order), NEVER [] (which `hybrid_search`
+        would surface as EMPTY results, dropping a real BM25 hit)."""
+        import os
+        s = searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
+        s._early_exit_threshold = 0.64
+        reranked = []
+        s._rerank = lambda q, fused, top_k=None: (reranked.append(1), list(fused))[1]
+        s._build_results = lambda rowids, scores, *, top_k, dense_threshold, oci_context=None, oci_limit=None: [
+            {"rowid": r} for r in rowids[:top_k]
+        ]
+        prev = os.environ.get('DAECORE_RERANK_MODE')
+        os.environ['DAECORE_RERANK_MODE'] = 'replace'
+        try:
+            # top-3 fused carry NO dense score -> .get(.,0.0)=0.0, all < 0.64.
+            weak = s._apply_rerank_path(
+                query_text='q', fused=[1, 2, 3], dense_score_by_rowid={},
+                top_k=5, dense_threshold=0.0,
+            )
+            self.assertIsNone(weak)          # fall through to fusion, NOT []
+            self.assertEqual(reranked, [])   # cross-encoder skipped
+            # A strong-dense query DOES reach the reranker.
+            strong = s._apply_rerank_path(
+                query_text='q', fused=[1, 2, 3],
+                dense_score_by_rowid={1: 0.9, 2: 0.9, 3: 0.9},
+                top_k=5, dense_threshold=0.0,
+            )
+            self.assertIsNotNone(strong)
+            self.assertEqual(reranked, [1])  # reranker fired exactly once
+        finally:
+            if prev is None:
+                os.environ.pop('DAECORE_RERANK_MODE', None)
+            else:
+                os.environ['DAECORE_RERANK_MODE'] = prev
 
 
 class FtsQueryTests(unittest.TestCase):
@@ -337,12 +380,12 @@ class MultiQueryHybridSearchTests(unittest.TestCase):
 
         rerank_calls = []
 
-        def _rerank(q, rowids):
+        def _rerank(q, rowids, top_k=None):
             rerank_calls.append((q, list(rowids)))
             return list(rowids)
 
         s._rerank = _rerank
-        s._build_results = lambda rowids, scores, *, top_k, dense_threshold, oci_context=None: [
+        s._build_results = lambda rowids, scores, *, top_k, dense_threshold, oci_context=None, oci_limit=None: [
             {"rowid": rid, "score": round(scores[rid], 4)}
             for rid in rowids[:top_k]
         ]
@@ -385,11 +428,11 @@ class HybridSearchRerankTests(unittest.TestCase):
         s._dense_retrieve = lambda emb, top_n: [(1, 0.91), (2, 0.5)]
         s._bm25_retrieve_scored = lambda q, top_n: [(2, -1.0)]
         self.rerank_calls = []
-        def _rerank(q, rowids):
+        def _rerank(q, rowids, top_k=None):
             self.rerank_calls.append((q, list(rowids)))
             return list(reversed(list(rowids)))
         s._rerank = _rerank
-        s._build_results = lambda rowids, scores, *, top_k, dense_threshold, oci_context=None: [
+        s._build_results = lambda rowids, scores, *, top_k, dense_threshold, oci_context=None, oci_limit=None: [
             {"rowid": rid} for rid in rowids[:top_k]
         ]
         return s
@@ -397,8 +440,8 @@ class HybridSearchRerankTests(unittest.TestCase):
     def setUp(self):
         import os
         os.environ.pop('DAECORE_DISABLE_RERANKER', None)
-        # Rerank is opt-in as of the 2026-05-08 K=20 / agent-consumption
-        # default-flip. Tests asserting rerank fires must opt in.
+        # Rerank is default-on (mode 'replace'); set it explicitly so this
+        # class stays robust to any future default change.
         self._prev_mode = os.environ.get('DAECORE_RERANK_MODE')
         os.environ['DAECORE_RERANK_MODE'] = 'replace'
         # Stub BM25 scores are synthetic and look "weak" by the paraphrase
@@ -426,17 +469,14 @@ class HybridSearchRerankTests(unittest.TestCase):
         self.assertEqual(len(self.rerank_calls), 1)
         self.assertEqual(self.rerank_calls[0][0], 'q')
 
-    def test_hybrid_search_skips_rerank_by_default(self):
-        # Regression pin: with DAECORE_RERANK_MODE unset, hybrid_search
-        # returns the fused order unchanged. The 2026-05-08 evaluation
-        # showed rerank's only durable benefit is MRR inside top-K,
-        # which agents reading top-20 do not feel — latency win
-        # justifies opt-in default.
+    def test_hybrid_search_off_mode_skips_rerank(self):
+        # Rerank is default-on; DAECORE_RERANK_MODE=off falls back to the cheap
+        # fused order (no cross-encoder call). Pins the disable path.
         import os
-        prev = os.environ.pop('DAECORE_RERANK_MODE', None)
-        # Disable paraphrase router too — stub BM25 scores trip it,
-        # which would short-circuit before the rerank gate this test
-        # is verifying.
+        prev = os.environ.get('DAECORE_RERANK_MODE')
+        os.environ['DAECORE_RERANK_MODE'] = 'off'
+        # Disable the paraphrase router too — stub BM25 scores trip it, which
+        # would short-circuit before the rerank gate this test is verifying.
         prev_route = os.environ.get('DAECORE_PARAPHRASE_ROUTE')
         os.environ['DAECORE_PARAPHRASE_ROUTE'] = '0'
         try:
@@ -445,7 +485,9 @@ class HybridSearchRerankTests(unittest.TestCase):
             s.hybrid_search('q', 'full-emb', top_k=2, top_n=5, dense_threshold=0.0)
             self.assertEqual(len(self.rerank_calls), 0)
         finally:
-            if prev is not None:
+            if prev is None:
+                os.environ.pop('DAECORE_RERANK_MODE', None)
+            else:
                 os.environ['DAECORE_RERANK_MODE'] = prev
             if prev_route is None:
                 os.environ.pop('DAECORE_PARAPHRASE_ROUTE', None)
@@ -475,18 +517,29 @@ class ParaphraseRouterTests(unittest.TestCase):
         ]
         s._filter_pairs_by_allowed = lambda pairs, _allowed: pairs
         s._filter_rowids = lambda rowids, _allowed: rowids
-        s._build_results = lambda rowids, _scores, *, top_k, dense_threshold, oci_context=None: [
+        s._build_results = lambda rowids, _scores, *, top_k, dense_threshold, oci_context=None, oci_limit=None: [
             {"rowid": rid} for rid in rowids[:top_k]
         ]
         # Sentinel: rerank should NOT fire when router catches the query.
         self.rerank_calls = []
-        s._rerank = lambda q, rowids: (self.rerank_calls.append((q, rowids)) or list(rowids))
+        s._rerank = lambda q, rowids, top_k=None: (self.rerank_calls.append((q, rowids)) or list(rowids))
         return s
 
     def setUp(self):
         import os
         os.environ.pop('DAECORE_PARAPHRASE_ROUTE', None)
-        os.environ.pop('DAECORE_RERANK_MODE', None)
+        # Rerank is default-on; disable it here so these tests isolate the
+        # router decision — the rerank_calls==[] assertions verify the router
+        # path, not the cross-encoder.
+        self._prev_mode = os.environ.get('DAECORE_RERANK_MODE')
+        os.environ['DAECORE_RERANK_MODE'] = 'off'
+
+    def tearDown(self):
+        import os
+        if self._prev_mode is None:
+            os.environ.pop('DAECORE_RERANK_MODE', None)
+        else:
+            os.environ['DAECORE_RERANK_MODE'] = self._prev_mode
 
     def test_router_fires_on_paraphrase_signal_returns_dense_order(self):
         # bm25_top1 = -5.0 > -15.0 (weak); dense_top1 = 0.55 > 0.30.
@@ -498,7 +551,7 @@ class ParaphraseRouterTests(unittest.TestCase):
 
     def test_router_skipped_when_bm25_strong(self):
         # bm25_top1 = -25.0 < -15.0 (strong lexical match); router skips.
-        # Test reaches the fused path; rerank is opt-in default-off, so no
+        # Test reaches the fused path; rerank disabled in setUp, so no
         # rerank either. Returns RRF fusion order.
         s = self._build_searcher(dense_top1_score=0.55, bm25_top1_score=-25.0)
         results = s.hybrid_search('q', 'emb', top_k=2, top_n=5, dense_threshold=0.0)
@@ -596,8 +649,8 @@ class VocabPreflightLaneTests(unittest.TestCase):
 
             s._dense_retrieve = lambda emb, top_n: [(7, 0.93)]
             s._bm25_retrieve_scored = _bm25_must_not_run
-            s._rerank = lambda q, rowids: list(rowids)
-            s._build_results = lambda rowids, scores, *, top_k, dense_threshold, oci_context=None: [
+            s._rerank = lambda q, rowids, top_k=None: list(rowids)
+            s._build_results = lambda rowids, scores, *, top_k, dense_threshold, oci_context=None, oci_limit=None: [
                 {"rowid": rid, "score": round(scores[rid], 4)}
                 for rid in rowids[:top_k]
             ]

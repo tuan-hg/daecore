@@ -87,7 +87,7 @@ def _resolve_rerank_eager() -> tuple[str, bool]:
     lazy-load via ``searcher._init_reranker`` at point of use.
     """
     mode = envconf.get('DAECORE_RERANK_MODE').lower()
-    return mode, mode in ('replace', 'merge')
+    return mode, mode == 'replace'
 
 
 def _profile_recall(stage: str, dt_ms: float | None = None) -> None:
