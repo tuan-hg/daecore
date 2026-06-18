@@ -388,6 +388,7 @@ def _make_facet_recall_tool(
         authority: str | None = None,
         memory_class: str | None = None,
         include_derived: bool = False,
+        include_memory: bool = True,
         as_of: str | None = None,  # TODO: recency filtering (accepted, unused)
         workspaces: str | None = None,
         ctx=None,
@@ -409,13 +410,30 @@ def _make_facet_recall_tool(
             workspace_ids = _s._resolve_workspace_ids(_s._get_config(), workspaces)
         except ValueError as e:
             return f"ERROR: {e}"
+        # Generated-memory federation must not widen past the caller's explicit
+        # narrowing. Generated memory is authority='generated_memory' (a 'written'
+        # memory class) with its own lifecycle gating; an explicit authority /
+        # memory_class / lifecycle that excludes or cannot map onto it disables
+        # the memory channel, so the requested filters stay the trust boundary of
+        # the result set (corpus-only calls then keep using the result cache).
+        federate_memory = bool(
+            include_memory
+            and query_facet is not None
+            and authority in (None, 'generated_memory')
+            and memory_class in (None, 'written')
+            and lifecycle is None
+        )
         cache_key = (
             tool_name, query, threshold, max_results, lifecycle, authority,
             memory_class, include_derived, workspace_ids,
         )
-        cached = _s._cache_get(cache_key)
+        # Query-time memory federation reads the mutable store and activates
+        # recalled memories — same reasons recall_memory / recall_timeline /
+        # brief bypass the result cache. Corpus-only calls keep caching.
+        cached = _s._cache_get(cache_key) if not federate_memory else None
         if cached is not None:
             body, hits, results = cached
+            memory_items: list[dict] = []
             cache_hit = True
             _s._profile_recall('cache_hit')
         else:
@@ -441,14 +459,48 @@ def _make_facet_recall_tool(
                 workspace_ids=workspace_ids,
             )
             _s._profile_recall('search_total', (time.perf_counter() - t) * 1000)
+            memory_items = []
+            if federate_memory:
+                from pathlib import Path
+
+                from daecore.memory import MemoryStore
+                from daecore.retrieval.context_composer import retrieve_memory_context
+                try:
+                    config = _s._get_config()
+                    scope_config = getattr(config, 'scope', None)
+                    scope_mode = getattr(scope_config, 'mode', 'all')
+                    memory_scope = (
+                        _s._detect_scope(Path(config.repo_root))
+                        if scope_mode == 'strict'
+                        else None
+                    )
+                    memory_context = retrieve_memory_context(
+                        MemoryStore(config),
+                        query,
+                        limit=max_results,
+                        scope=memory_scope,
+                        searcher=_s._get_searcher(),
+                        query_embedding=q,
+                    )
+                    memory_items = [
+                        item for item in memory_context.get('items', [])
+                        if query_facet in (item.get('content_types') or [])
+                    ]
+                except Exception:  # noqa: BLE001 — memory channel must never break corpus recall
+                    memory_items = []
             t = time.perf_counter()
 
             from daecore.server.formatting import (
+                format_memory_results as _format_memory_results,
                 format_simple_results as _format_simple_results,
             )
-            parts = _format_simple_results(label, results)
-            if parts:
-                body = '\n'.join(parts)
+            corpus_parts = _format_simple_results(label, results)
+            memory_parts = (
+                _format_memory_results('Generated Memory (evidence)', memory_items)
+                if memory_items else []
+            )
+            if corpus_parts or memory_parts:
+                body = '\n'.join([*corpus_parts, *memory_parts])
             else:
                 no_match_msg = f'No matching {label.lower()} found above threshold.'
                 metadata = empty_result_metadata(
@@ -462,8 +514,9 @@ def _make_facet_recall_tool(
                 )
                 body = f'{no_match_msg}{metadata_block}'
             _s._profile_recall('format', (time.perf_counter() - t) * 1000)
-            hits = len(results)
-            _s._cache_put(cache_key, body, hits, results)
+            hits = len(results) + len(memory_items)
+            if not federate_memory:
+                _s._cache_put(cache_key, body, hits, results)
             cache_hit = False
 
         elapsed_ms = (time.perf_counter() - t0) * 1000
@@ -537,6 +590,9 @@ def _make_facet_recall_tool(
         f"(corpus | written | imported | derived).\n"
         f"    include_derived: admit derived (shelf-class) memories "
         f"(default False).\n"
+        f"    include_memory: also surface facet-matching generated memory "
+        f"from store.enc at query time (default True). Corpus-only when "
+        f"False; memory is lower-authority evidence.\n"
         f"    as_of: accepted for forward-compatibility; currently unused."
     )
     return _tool

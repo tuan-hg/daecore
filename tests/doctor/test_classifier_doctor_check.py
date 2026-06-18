@@ -1,0 +1,113 @@
+"""Doctor coverage for the classifier check + the reranker no-false-warn fix."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[2]
+SRC = ROOT / 'src'
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from daecore.doctor import checks  # noqa: E402
+from daecore.doctor.checks import (  # noqa: E402
+    _check_classifier_cache,
+    _check_reranker_cache,
+)
+from daecore.inference import comprehension_classifier as cc  # noqa: E402
+
+
+class ClassifierCacheCheckTests:
+    def test_warn_when_unstaged_and_no_env(self, monkeypatch, tmp_path):
+        # No env override AND no staged bundle -> the LOUD-ish degraded WARN
+        # that would have caught the latent leak.
+        monkeypatch.delenv('DAECORE_COMPREHENSION_CLASSIFIER_DIR', raising=False)
+        monkeypatch.setattr(cc, '_classifier_bundle_dir', lambda: tmp_path / 'missing')
+        finding = _check_classifier_cache(SimpleNamespace())
+        assert finding.name == 'classifier'
+        assert finding.status == 'WARN'
+        assert 'not staged' in finding.message
+        assert 'daecore warm' in finding.message
+        assert 'degraded' in finding.message
+
+    def test_ok_when_staged_bundle_present(self, monkeypatch, tmp_path):
+        monkeypatch.delenv('DAECORE_COMPREHENSION_CLASSIFIER_DIR', raising=False)
+        staged = tmp_path / 'comprehension-classifier'
+        monkeypatch.setattr(cc, '_classifier_bundle_dir', lambda: staged)
+        monkeypatch.setattr(cc, '_classifier_staged_ok', lambda d, spec: True)
+        finding = _check_classifier_cache(SimpleNamespace())
+        assert finding.status == 'OK'
+        assert str(staged) in finding.message
+
+    def test_ok_when_env_override_dir_exists(self, monkeypatch, tmp_path):
+        env_dir = tmp_path / 'my-classifier'
+        env_dir.mkdir()
+        monkeypatch.setenv('DAECORE_COMPREHENSION_CLASSIFIER_DIR', str(env_dir))
+        finding = _check_classifier_cache(SimpleNamespace())
+        assert finding.status == 'OK'
+        assert str(env_dir) in finding.message
+        assert 'env override' in finding.message
+
+    def test_warn_when_env_override_is_not_a_dir(self, monkeypatch, tmp_path):
+        monkeypatch.setenv(
+            'DAECORE_COMPREHENSION_CLASSIFIER_DIR', str(tmp_path / 'nope'),
+        )
+        finding = _check_classifier_cache(SimpleNamespace())
+        assert finding.status == 'WARN'
+        assert 'not a directory' in finding.message
+
+    def test_registered_in_check_registry(self):
+        names = [n for n, _fn, _arg in checks.CHECK_REGISTRY]
+        assert 'classifier' in names
+        assert checks.find_check('classifier') is _check_classifier_cache
+
+
+class RerankerNoFalseWarnTests:
+    """The fix: a correctly auto-staged default reranker reports OK instead of
+    a spurious 'set DAECORE_LORA_RERANKER_DIR' WARN."""
+
+    def test_ok_when_auto_staged_bundle_present(self, monkeypatch, tmp_path):
+        monkeypatch.delenv('DAECORE_LORA_RERANKER_DIR', raising=False)
+        from daecore.inference import lora_reranker as lr
+
+        name = 'daecore/gte-reranker-modernbert'
+        staged_dir = tmp_path / 'gte-reranker-modernbert'
+        monkeypatch.setattr(lr, '_bundle_dir_for_model_id', lambda m: staged_dir)
+        monkeypatch.setattr(lr, '_bundle_staged_ok', lambda d, spec: True)
+
+        cfg = SimpleNamespace(reranker_model=name)
+        finding = _check_reranker_cache(cfg)
+        assert finding.status == 'OK'
+        assert str(staged_dir) in finding.message
+
+    def test_warn_when_auto_bundle_not_staged(self, monkeypatch, tmp_path):
+        monkeypatch.delenv('DAECORE_LORA_RERANKER_DIR', raising=False)
+        from daecore.inference import lora_reranker as lr
+
+        name = 'daecore/gte-reranker-modernbert'
+        staged_dir = tmp_path / 'gte-reranker-modernbert'
+        monkeypatch.setattr(lr, '_bundle_dir_for_model_id', lambda m: staged_dir)
+        monkeypatch.setattr(lr, '_bundle_staged_ok', lambda d, spec: False)
+
+        cfg = SimpleNamespace(reranker_model=name)
+        finding = _check_reranker_cache(cfg)
+        assert finding.status == 'WARN'
+        assert 'daecore warm' in finding.message
+
+    def test_explicit_env_dir_still_honored(self, monkeypatch, tmp_path):
+        bundle = tmp_path / 'byo-bundle'
+        bundle.mkdir()
+        monkeypatch.setenv('DAECORE_LORA_RERANKER_DIR', str(bundle))
+        cfg = SimpleNamespace(reranker_model='daecore/gte-reranker-modernbert')
+        finding = _check_reranker_cache(cfg)
+        assert finding.status == 'OK'
+        assert str(bundle) in finding.message
+
+    def test_unknown_daecore_id_without_env_warns(self, monkeypatch):
+        monkeypatch.delenv('DAECORE_LORA_RERANKER_DIR', raising=False)
+        cfg = SimpleNamespace(reranker_model='daecore/not-a-known-bundle')
+        finding = _check_reranker_cache(cfg)
+        assert finding.status == 'WARN'
+        assert 'unknown bundle id' in finding.message

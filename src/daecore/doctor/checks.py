@@ -19,7 +19,7 @@ Public surface:
   - :func:`status_summary`, :func:`report`, :func:`safe_run_check`,
     :func:`run_fix` — rendering + dispatch helpers used by ``cmd_doctor``.
 
-The 41 ``_check_*`` functions stay underscored: callers go through
+The ``_check_*`` functions stay underscored: callers go through
 :func:`run_all_checks` or :data:`CHECK_REGISTRY` rather than naming the
 individual checks. Test files that need to exercise one check in
 isolation may import the underscored symbol directly; that is an
@@ -177,18 +177,85 @@ def _check_embedder_cache(config) -> DoctorFinding:
 def _check_reranker_cache(config) -> DoctorFinding:
     name = config.reranker_model
     if name.startswith('daecore/'):
+        # Explicit bring-your-own bundle path wins; trust the operator's dir.
         bundle_dir = envconf.get('DAECORE_LORA_RERANKER_DIR')
-        if not bundle_dir:
-            return DoctorFinding('reranker', 'WARN', f'{name} (set DAECORE_LORA_RERANKER_DIR)')
-        if not Path(bundle_dir).exists():
-            return DoctorFinding('reranker', 'FAIL', f'{name} bundle missing at {bundle_dir}')
-        return DoctorFinding('reranker', 'OK', f'{name} at {bundle_dir}')
+        if bundle_dir:
+            if not Path(bundle_dir).exists():
+                return DoctorFinding('reranker', 'FAIL', f'{name} bundle missing at {bundle_dir}')
+            return DoctorFinding('reranker', 'OK', f'{name} at {bundle_dir}')
+        # No env override: probe the AUTO-STAGED bundle dir the runtime resolves
+        # via `make_reranker`, so a correctly download-on-demand-staged default
+        # reranker reports OK instead of a spurious "set DAECORE_LORA_RERANKER_DIR"
+        # WARN. Only WARN when the bundle is genuinely not staged yet.
+        try:
+            from daecore.inference.lora_reranker import (
+                RERANK_BUNDLE_SPECS,
+                _bundle_dir_for_model_id,
+                _bundle_staged_ok,
+            )
+            staged_dir = _bundle_dir_for_model_id(name)
+            spec = RERANK_BUNDLE_SPECS.get(name)
+        except Exception as exc:  # noqa: BLE001 — doctor reports, never crashes
+            return DoctorFinding(
+                'reranker', 'WARN',
+                f'{name} (bundle path unresolvable: {type(exc).__name__}; '
+                'set DAECORE_LORA_RERANKER_DIR)',
+            )
+        if spec is not None and _bundle_staged_ok(staged_dir, spec):
+            return DoctorFinding('reranker', 'OK', f'{name} staged at {staged_dir}')
+        if spec is None:
+            # Unknown daecore/ id with no env override: a bring-your-own bundle
+            # that hasn't been placed on disk.
+            return DoctorFinding(
+                'reranker', 'WARN',
+                f'{name} (unknown bundle id; set DAECORE_LORA_RERANKER_DIR)',
+            )
+        return DoctorFinding(
+            'reranker', 'WARN',
+            f'{name} not staged at {staged_dir} — run `daecore warm`',
+        )
     for candidate in _model_cache_candidates(name):
         if candidate.exists():
             return DoctorFinding('reranker', 'OK', f'{name} cached at {candidate}')
     return DoctorFinding(
         'reranker', 'WARN',
         f'{name} not found in local model caches — run `daecore setup`',
+    )
+
+
+def _check_classifier_cache(config) -> DoctorFinding:  # noqa: ARG001 — config unused; symmetry with siblings
+    """Surface the comprehension-classifier staging state.
+
+    The classifier is opt-in and fail-soft: when neither an explicit
+    ``DAECORE_COMPREHENSION_CLASSIFIER_DIR`` nor a staged bundle resolves, facet
+    stamping degrades silently to deterministic/observation mode. That silent
+    degradation is exactly the latent leak this check exists to catch — so the
+    unstaged case is a LOUD-ish WARN, not a SKIP.
+
+    Outcomes:
+      - OK   — an env-override dir or a staged bundle resolves.
+      - WARN — nothing resolves; stamping is degraded. Tells the operator to
+               run ``daecore warm`` (which stages the public HF bundle).
+    """
+    from daecore.inference import comprehension_classifier as cc
+
+    override = envconf.get('DAECORE_COMPREHENSION_CLASSIFIER_DIR')
+    if override:
+        path = Path(str(override))
+        if path.is_dir():
+            return DoctorFinding('classifier', 'OK', f'classifier dir at {path} (env override)')
+        return DoctorFinding(
+            'classifier', 'WARN',
+            f'DAECORE_COMPREHENSION_CLASSIFIER_DIR={path} is not a directory — '
+            'facet stamping degraded to deterministic/observation',
+        )
+    staged = cc._classifier_bundle_dir()
+    if cc._classifier_staged_ok(staged, cc.CLASSIFIER_BUNDLE):
+        return DoctorFinding('classifier', 'OK', f'comprehension classifier staged at {staged}')
+    return DoctorFinding(
+        'classifier', 'WARN',
+        'comprehension classifier not staged — facet stamping degraded to '
+        'deterministic/observation; run `daecore warm`',
     )
 
 
@@ -2740,6 +2807,7 @@ CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
     ('env-shadow', _check_env_shadow, ARG_CONFIG),
     ('embedder', _check_embedder_cache, ARG_CONFIG),
     ('reranker', _check_reranker_cache, ARG_CONFIG),
+    ('classifier', _check_classifier_cache, ARG_CONFIG),
     ('gpu', _check_gpu, ARG_NONE),
     ('index', _check_index, ARG_CONFIG),
     ('schema', _check_schema, ARG_CONFIG),

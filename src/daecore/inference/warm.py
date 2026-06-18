@@ -45,8 +45,28 @@ def warm_reranker(model_id: str) -> None:
     TextCrossEncoder(model_id)
 
 
+def warm_classifier(config) -> None:  # noqa: ARG001 — config kept for symmetry/future use
+    """Stage the comprehension-classifier bundle from its public HF repo.
+
+    Best-effort and self-contained: a network or checksum failure quiets and
+    returns rather than raising, so a classifier that cannot be staged simply
+    leaves callers in the pre-classifier deterministic-stamping mode (the
+    classifier is opt-in/fail-soft by design). Mirrors `warm_reranker`'s shape;
+    `_ensure_classifier_staged` already quiets HF hub noise and writes no
+    sentinel on failure, so re-running `warm` retries cleanly."""
+    _quiet_hub_noise()
+    try:
+        from daecore.inference.comprehension_classifier import (
+            _ensure_classifier_staged,
+        )
+        _ensure_classifier_staged()
+    except Exception:  # noqa: BLE001 — staging is best-effort; never fail warm
+        return
+
+
 def warm_models(config) -> None:
-    """Warm the resolved embedder and reranker from a loaded config."""
+    """Warm the resolved embedder and reranker from a loaded config, then
+    best-effort stage the comprehension-classifier bundle."""
     from daecore import storage
 
     embedder = config.embedder_model
@@ -59,6 +79,7 @@ def warm_models(config) -> None:
     )
     warm_embedder(embedder)
     warm_reranker(reranker)
+    warm_classifier(config)
 
 
 def model_cache_candidates(name: str) -> list[Path]:

@@ -259,6 +259,18 @@ def _fmt_secs(seconds: float) -> str:
     return f'{seconds:.1f}s'
 
 
+def _fmt_eta_coarse(seconds: float) -> str:
+    if seconds < 5:
+        return ''
+    if seconds < 60:
+        return f'~{int(round(seconds / 5) * 5)}s'
+    if seconds < 3600:
+        return f'~{max(1, int(round(seconds / 60)))} min'
+    total_minutes = int(round(seconds / 60))
+    hours, minutes = divmod(total_minutes, 60)
+    return f'~{hours}h {minutes}m'
+
+
 def confirm(
     prompt: str,
     *,
@@ -352,15 +364,25 @@ def _bar(done: int, total: int, width: int, *, stream=None) -> str:
     return f"[{'#' * filled}{'.' * (width - filled)}]"
 
 
+# Spinner re-draw cadence for the animated (color-TTY) progress tier: ~10 fps
+# keeps the bar visibly alive even when the work rate stalls a phase, so a slow
+# stretch never reads as "finished".
+_PROGRESS_ANIM_INTERVAL = 0.1
+
+
 class Progress:
     """Render a live progress bar on ``stream``.
 
-    Capable TTYs get an in-place bar — ``label ▕████░░░▏ 62% 3601/5815 240/s
-    ETA 9s`` — refreshed in place (carriage return), throttled to
-    ``min_interval`` seconds, with rate and ETA once enough samples exist.
-    Non-TTY streams stay machine-friendly: one sparse line per ``milestone_pct``
-    boundary (``label: 25% (250/1000)``), no carriage returns. ``close()``
-    always prints a final ``label: done/total in elapsed`` record.
+    A color-capable UTF-8 TTY gets a continuously-animated single line —
+    ``⠹ label ▕████░░░▏ 62%  ~2 min`` — driven by a background thread that
+    advances a spinner ~10x/second so the bar stays visibly alive even when a
+    phase stalls (a frozen line reads as "done"). Bar and ETA reflect real
+    progress fed through ``update``. A plain TTY gets an in-place bar refreshed
+    on change (throttled by ``min_interval``, no spinner). Non-TTY streams stay
+    machine-friendly: one sparse line per ``milestone_pct`` boundary
+    (``label: 25% (250/1000)``), no carriage returns. ``close()`` stops the
+    animation, prints a step-style ``✓`` result line on TTYs, and preserves the
+    old ``label: done/total in elapsed`` record for non-TTY streams.
 
     A zero ``total`` renders nothing — callers may construct unconditionally
     and let empty work pass silently.
@@ -374,7 +396,7 @@ class Progress:
         stream=None,
         width: int = 24,
         milestone_pct: int = 10,
-        min_interval: float = 0.1,
+        min_interval: float = 0.2,
     ) -> None:
         self.label = label
         self.total = max(0, int(total))
@@ -386,46 +408,104 @@ class Progress:
         self._last_render = 0.0
         self._next_milestone = self.milestone_pct
         self._last_line_len = 0
+        self._last_frame_key: tuple[int, str] | None = None
         self._done = 0
         self._closed = False
+        self._cursor_hidden = False
         try:
             self._tty = bool(self.stream.isatty())
         except Exception:  # noqa: BLE001 — a stream without isatty is non-interactive
             self._tty = False
+        self._color_tty = self._tty and use_color(self.stream) and use_unicode(self.stream)
+        self._spin_frames = _SPIN_UNICODE if use_unicode(self.stream) else _SPIN_ASCII
+        self._spin_i = 0
+        self._anim_stop = threading.Event()
+        self._anim_thread: threading.Thread | None = None
 
-    def _rate_eta(self, elapsed: float) -> tuple[str, str]:
-        """``(rate, eta)`` display strings, or empties until a sample exists."""
+    def _eta(self, elapsed: float) -> str:
+        """A coarse ETA string, or empty until a useful sample exists."""
         if elapsed <= 0 or self._done <= 0:
-            return '', ''
+            return ''
         rate = self._done / elapsed
-        rate_s = f'{rate:.0f}/s' if rate >= 10 else f'{rate:.1f}/s'
         remaining = self.total - self._done
-        eta = _fmt_secs(remaining / rate) if (rate > 0 and remaining > 0) else ''
-        return rate_s, eta
+        return _fmt_eta_coarse(remaining / rate) if (rate > 0 and remaining > 0) else ''
 
-    def _render_line(self, elapsed: float, pct: int) -> str:
+    def _render_line(self, pct: int, eta: str) -> str:
+        """Static (plain-TTY) frame: ``label  ▕bar▏  62%  ~2 min`` (no spinner)."""
         bar = _bar(self._done, self.total, self.width, stream=self.stream)
-        parts = [self.label, bar, f'{pct:3d}%', f'{self._done}/{self.total}']
-        rate_s, eta = self._rate_eta(elapsed)
-        if rate_s:
-            parts.append(rate_s)
+        parts = [self.label, bar, f'{pct:3d}%']
         if eta:
-            parts.append(f'ETA {eta}')
+            parts.append(eta)
         return '  '.join(parts)
+
+    def _compose_live_line(self, spinner: str) -> str:
+        """Animated frame: ``  ⠹ label  ▕bar▏  62%  ~2 min`` (color-TTY tier).
+
+        The spinner advances on a timer independent of the work rate, so the
+        line keeps moving through a stalled phase instead of reading as done.
+        """
+        pct = self._done * 100 // self.total if self.total > 0 else 0
+        eta = self._eta(time.monotonic() - self._start)
+        bar = _bar(self._done, self.total, self.width, stream=self.stream)
+        spin = style(spinner, 'cyan', stream=self.stream)
+        parts = [f'  {spin} {self.label.strip()}', bar, f'{pct:3d}%']
+        if eta:
+            parts.append(eta)
+        return '  '.join(parts)
+
+    def _ensure_anim(self) -> None:
+        """Start the animation thread once; hide the cursor synchronously first."""
+        if self._anim_thread is not None or self._closed:
+            return
+        self.stream.write('\x1b[?25l')
+        self._cursor_hidden = True
+        self.stream.flush()
+        self._anim_thread = threading.Thread(target=self._animate, daemon=True)
+        self._anim_thread.start()
+
+    def _animate(self) -> None:
+        """Re-draw the one bar line in place each tick with a moving spinner."""
+        while not self._anim_stop.is_set():
+            frame = self._spin_frames[self._spin_i % len(self._spin_frames)]
+            self._spin_i += 1
+            try:
+                line = self._compose_live_line(frame)
+                # Measure VISIBLE width (ANSI-stripped) so the erase-pad isn't
+                # thrown off by color escape codes.
+                visible = len(_ANSI_RE.sub('', line))
+                pad = ' ' * max(0, self._last_line_len - visible)
+                self._last_line_len = visible
+                self.stream.write(f'\r{line}{pad}')
+                self.stream.flush()
+            except Exception:  # noqa: BLE001 — a stream hiccup must not kill the thread
+                break
+            self._anim_stop.wait(_PROGRESS_ANIM_INTERVAL)
 
     def update(self, done: int) -> None:
         if self._closed or self.total <= 0:
             return
         self._done = min(int(done), self.total)
+        if self._color_tty:
+            # The background thread owns rendering; update() only advances state.
+            self._ensure_anim()
+            return
         pct = self._done * 100 // self.total
         if self._tty:
             now = time.monotonic()
-            if self._done < self.total and now - self._last_render < self.min_interval:
+            eta = self._eta(now - self._start)
+            frame_key = (pct, eta)
+            is_final = self._done == self.total
+            if (
+                not is_final
+                and (
+                    frame_key == self._last_frame_key
+                    or now - self._last_render < self.min_interval
+                )
+            ):
                 return
             self._last_render = now
-            line = self._render_line(now - self._start, pct)
-            # Measure VISIBLE width (ANSI-stripped) so the pad that erases a
-            # longer previous frame isn't thrown off by color escape codes.
+            self._last_frame_key = frame_key
+            line = self._render_line(pct, eta)
             visible = len(_ANSI_RE.sub('', line))
             pad = ' ' * max(0, self._last_line_len - visible)
             self._last_line_len = visible
@@ -439,22 +519,37 @@ class Progress:
             )
             self.stream.flush()
 
-    def close(self) -> None:
+    def close(self, status: str = 'ok') -> None:
         if self._closed or self.total <= 0:
             self._closed = True
             return
         self._closed = True
+        if self._anim_thread is not None:
+            self._anim_stop.set()
+            self._anim_thread.join()
         elapsed = _fmt_secs(time.monotonic() - self._start)
-        line = f'{self.label}: {self._done}/{self.total} in {elapsed}'
         if self._tty:
-            pad = ' ' * max(0, self._last_line_len - len(line))
-            self.stream.write(f'\r{line}{pad}\n')
+            if self._color_tty:
+                self.stream.write('\r\x1b[K')
+                if self._cursor_hidden:
+                    self.stream.write('\x1b[?25h')
+                    self._cursor_hidden = False
+                self.stream.flush()
+            elif self._last_line_len:
+                self.stream.write('\r' + (' ' * self._last_line_len) + '\r')
+                self.stream.flush()
+            step(status, self.label.strip(),
+                 detail=('failed' if status == 'fail' else None),
+                 elapsed=elapsed, stream=self.stream)
         else:
-            self.stream.write(f'{line}\n')
-        self.stream.flush()
+            state = 'failed' if status == 'fail' else f'{self._done}/{self.total}'
+            self.stream.write(f'{self.label}: {state} in {elapsed}\n')
+            self.stream.flush()
 
     def __enter__(self) -> 'Progress':
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:
-        self.close()
+        # A non-null exc_type means the wrapped work raised — render failure, not
+        # a green success line, so a failed embed/classify can't read as done.
+        self.close('fail' if exc_type is not None else 'ok')

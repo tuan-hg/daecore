@@ -97,6 +97,7 @@ def _memory_item(hit: MemorySearchHit) -> dict[str, Any]:
         'lifecycle_score': lifecycle_score,
         'tags': list(record.tags),
         'linked_memory_ids': list(record.linked_memory_ids),
+        'content_types': list(record.types or []),
         'evidence': {
             'retrieval_pipeline': 'generated_memory_lifecycle',
             'memory_id': record.id,

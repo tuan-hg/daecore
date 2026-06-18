@@ -241,6 +241,37 @@ def _remediate_warm_reranker(ctx: RemediationContext) -> RemediationOutcome:
         return RemediationOutcome(status='error', detail=f'warm failed: {exc}')
 
 
+def _remediate_warm_classifier(ctx: RemediationContext) -> RemediationOutcome:
+    """Stage the comprehension-classifier bundle by replaying the warm step.
+
+    Mirrors :func:`_remediate_warm_reranker`. ``warm_classifier`` is best-effort
+    and never raises, so success is confirmed by re-running the check rather
+    than by the staging call returning."""
+    if ctx.dry_run:
+        return RemediationOutcome(
+            status='fixed',
+            detail='dry-run: would run `daecore warm` to stage classifier bundle',
+        )
+    try:
+        from daecore.doctor.checks import _check_classifier_cache
+        from daecore.inference.warm import warm_models
+        warm_models(ctx.config)
+        finding = _check_classifier_cache(ctx.config)
+        if finding.status != 'OK':
+            return RemediationOutcome(
+                status='error',
+                detail=f'warm completed but classifier check is still {finding.status}: {finding.message}',
+            )
+        return RemediationOutcome(status='fixed', detail='classifier bundle staged')
+    except ImportError:
+        return RemediationOutcome(
+            status='error',
+            detail='daecore.inference.warm.warm_models not importable in this build',
+        )
+    except Exception as exc:  # noqa: BLE001
+        return RemediationOutcome(status='error', detail=f'warm failed: {exc}')
+
+
 def _remediate_gpu_runtime(ctx: RemediationContext) -> RemediationOutcome:
     """Replace CPU-only ONNX Runtime with the recommended GPU runtime.
 
@@ -870,6 +901,12 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         tier=SafetyTier.PROMPT,
         fn=_remediate_warm_reranker,
         description='Re-download the reranker bundle; touches HF cache on disk.',
+    ),
+    'classifier': RemediationEntry(
+        tier=SafetyTier.PROMPT,
+        fn=_remediate_warm_classifier,
+        description='Stage the comprehension-classifier bundle from its public '
+                    'Hugging Face repo; touches HF cache on disk.',
     ),
     'gpu': RemediationEntry(
         tier=SafetyTier.PROMPT,

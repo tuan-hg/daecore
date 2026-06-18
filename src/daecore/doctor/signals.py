@@ -43,6 +43,7 @@ SignalName = Literal[
     'env-shadow',
     'embedder',
     'reranker',
+    'classifier',
     'gpu',
     'index',
     'schema',

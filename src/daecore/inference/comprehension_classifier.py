@@ -29,16 +29,26 @@ uses the recall-leaning τ table; sub-threshold facets stay on the shelf
 (present in posteriors, absent from the stamped set) and are admitted only by
 expansion or explicit ask.
 
-The model is OPT-IN: `DAECORE_COMPREHENSION_CLASSIFIER_DIR` must point at a
-trained model directory. When the directory is unset/missing, or neither
-engine's dependencies import, `load_default()` returns None and callers
-degrade to deterministic stamping — fail-soft, never fail-broken.
+Resolution is layered. The fine-tuned bundle ships from a PUBLIC Hugging Face
+repo and is staged on first `warm` exactly like the reranker bundle
+(`_stage_classifier_bundle`, mirroring `lora_reranker._stage_rerank_bundle`).
+`load_default()` then RESOLVES — never downloads — the model directory in
+precedence order: an explicit `DAECORE_COMPREHENSION_CLASSIFIER_DIR` env
+override wins; else the staged bundle directory when it passes
+`_classifier_staged_ok`; else None. When nothing resolves, or the matching
+engine's dependencies fail to import, `load_default()` returns None and callers
+degrade to deterministic stamping — fail-soft, never fail-broken. So a fresh
+install with the bundle staged serves a working classifier with no env var set,
+and a machine that never ran `warm` simply stays in the pre-classifier
+deterministic mode.
 """
 from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+import shutil
+import threading
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from daecore import envconf
@@ -113,6 +123,169 @@ def _detect_backend(model_dir: Path) -> str:
     if (model_dir / 'model.onnx').exists() and (model_dir / 'tokenizer.json').exists():
         return 'onnx'
     return 'torch'
+
+
+# === Bundle staging (stage-on-first-warm from a PUBLIC HF repo) ===
+#
+# The fine-tuned classifier ships from a public Hugging Face repo and is staged
+# on first `warm` exactly like the off-the-shelf reranker bundle
+# (`lora_reranker._stage_rerank_bundle`). The wheel stays small; the binary is
+# pulled on demand, pinned to an immutable commit, and checksum-verified before
+# the directory is trusted. `load_default()` only RESOLVES an already-staged
+# bundle — it never downloads — so the cheap/offline guarantee holds.
+
+
+@dataclass(frozen=True)
+class ClassifierBundleSpec:
+    """What to download to stand up the comprehension-classifier bundle on
+    first use. The ONNX engine hardcodes `model.onnx`; the DebertaV2 SPM
+    tokenizer is self-contained (no `special_tokens_map.json`)."""
+
+    bundle_id: str
+    hf_repo: str
+    revision: str          # immutable HF commit pin — never stage from a mutable `main`
+    onnx_file: str         # name within the HF repo; copied flat to model.onnx
+    files: tuple[tuple[str, str], ...] = field(default_factory=tuple)  # (name, sha256)
+    classifier_version: str = ''
+
+
+# The single bundle daecore stages for the comprehension classifier. Pins are
+# immutable: the revision is a commit SHA (not `main`), and every file carries
+# its expected sha256 so a corrupt copy is never trusted.
+CLASSIFIER_BUNDLE = ClassifierBundleSpec(
+    bundle_id='daecore/comprehension-classifier',
+    hf_repo='Daecore/comprehension-classifier',
+    revision='47d45d4837e51043cf7f020d0ccd0e6343f1a803',
+    onnx_file='model.onnx',
+    files=(
+        ('model.onnx', '57db5269b52db9f4efd2837d3d55c53db0b14f640868a644dc551a0889fe577c'),
+        ('tokenizer.json', 'a49ab6e58b3e9e395f773916d0231f07311ecf9b481696211fa66a4be553ebc3'),
+        ('config.json', '6fa2824e42d7e8be6ad6a867e7635975c526fdbdca2a6f635c1e3ffddb155e3c'),
+        ('tokenizer_config.json', 'db7ae64b149bac2f452c1edc605217aa52a251cc16296094465fd18d83b6df1d'),
+    ),
+    classifier_version='crossenc4_ship_v2',
+)
+
+_CLASSIFIER_STAGE_SENTINEL = '.staged-ok'
+# Dedicated lock so a warmup thread and a first-classify thread racing the same
+# cold bundle can't write the dir concurrently. Never the daemon's locks.
+_CLASSIFIER_STAGE_LOCK = threading.Lock()
+
+
+def _sha256(path: Path) -> str:
+    """SHA-256 of a file, streamed in 1 MiB blocks. Mirrors the reranker's
+    `lora_reranker._sha256` so the two staging paths verify identically."""
+    h = hashlib.sha256()
+    with open(path, 'rb') as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _source_tree_models_dir() -> Path:
+    """`<repo>/models` for a source checkout, else `~/.daecore/models`.
+
+    Mirrors `lora_reranker._source_tree_models_dir`; replicated rather than
+    imported so the classifier staging path stays self-contained and does not
+    pull the reranker module's (heavier) import graph on a cheap availability
+    check."""
+    from daecore.paths import home
+    for parent in Path(__file__).resolve().parents:
+        if (parent / 'pyproject.toml').is_file() and (parent / 'src' / 'daecore').is_dir():
+            return parent / 'models'
+    return home() / 'models'
+
+
+def _classifier_bundle_dir() -> Path:
+    """Staged-bundle directory: `<models>/comprehension-classifier`."""
+    return _source_tree_models_dir() / 'comprehension-classifier'
+
+
+def _classifier_staged_ok(dest: Path, spec: ClassifierBundleSpec) -> bool:
+    """True only when `dest` holds a COMPLETE bundle at the spec's pinned
+    revision. The sentinel (written LAST) records the staged commit; a sentinel
+    from a different — or revision-less — stage is rejected so the bundle
+    re-stages. The file set is then re-checked so a snapshot that wrote the
+    sentinel but dropped a file is never trusted forever."""
+    sentinel = dest / _CLASSIFIER_STAGE_SENTINEL
+    if not sentinel.is_file():
+        return False
+    if sentinel.read_text(encoding='utf-8').strip() != spec.revision:
+        return False
+    return all((dest / name).is_file() for name, _sha in spec.files)
+
+
+def _quiet_hub_noise() -> None:
+    """Silence huggingface_hub progress bars + telemetry during staging.
+    `setdefault` keeps any explicit operator override. Mirrors the reranker."""
+    import os
+    os.environ.setdefault('HF_HUB_DISABLE_PROGRESS_BARS', '1')
+    os.environ.setdefault('HF_HUB_DISABLE_TELEMETRY', '1')
+    os.environ.setdefault('HF_HUB_DISABLE_SYMLINKS_WARNING', '1')
+
+
+def _stage_classifier_bundle(spec: ClassifierBundleSpec, dest: Path) -> Path:
+    """Download the spec's ONNX + tokenizer/config into `dest` (flat layout),
+    pinned to spec.revision (an immutable commit). The repo is PUBLIC, so the
+    anonymous `hf_hub_download` works with no token logic; it verifies each blob
+    against that revision on download. The copy is then re-hashed against the
+    spec's recorded sha256 BEFORE the bundle is marked ready, so a corrupt copy
+    is never trusted. Idempotent + concurrency-safe (sentinel + dedicated lock),
+    mirroring `lora_reranker._stage_rerank_bundle`."""
+    if _classifier_staged_ok(dest, spec):
+        return dest
+    with _CLASSIFIER_STAGE_LOCK:
+        if _classifier_staged_ok(dest, spec):  # double-checked under the lock
+            return dest
+        if not spec.revision:
+            raise RuntimeError(
+                f'classifier bundle {spec.bundle_id} has no pinned revision; '
+                'refusing to stage from a mutable ref'
+            )
+        try:
+            from huggingface_hub import hf_hub_download
+        except ImportError as e:  # pragma: no cover - hf_hub is a fastembed dep
+            raise RuntimeError(
+                'huggingface_hub is required to stage the classifier bundle'
+            ) from e
+        _quiet_hub_noise()
+        expected = {name: sha for name, sha in spec.files}
+        dest.mkdir(parents=True, exist_ok=True)
+        for name, want_sha in spec.files:
+            repo_file = spec.onnx_file if name == 'model.onnx' else name
+            src = hf_hub_download(spec.hf_repo, repo_file, revision=spec.revision)
+            out = dest / name
+            shutil.copy2(src, out)
+            got_sha = _sha256(out)
+            if got_sha != want_sha:
+                # Drop the corrupt copy so a retry re-downloads cleanly, and
+                # never write the sentinel — a mismatched file must not cache.
+                out.unlink(missing_ok=True)
+                raise RuntimeError(
+                    f'staging classifier {spec.bundle_id}: checksum mismatch on '
+                    f'{name} (got {got_sha[:12]}, want {want_sha[:12]}); '
+                    'refusing to mark the bundle ready'
+                )
+        # Confirm the FULL set landed before writing the sentinel — an unguarded
+        # sentinel on a partial download caches an unusable bundle.
+        missing = [name for name in expected if not (dest / name).is_file()]
+        if missing:
+            raise RuntimeError(
+                f'staging classifier {spec.bundle_id} is incomplete — missing '
+                f'{missing}; refusing to mark the bundle ready'
+            )
+        (dest / _CLASSIFIER_STAGE_SENTINEL).write_text(spec.revision, encoding='utf-8')
+    return dest
+
+
+def _ensure_classifier_staged(dest: Path | None = None) -> Path:
+    """Stage the classifier bundle on first use; return the staged dir.
+
+    `dest` defaults to `_classifier_bundle_dir()`. On a staging failure
+    (network / checksum) the sentinel is NOT written, so a later call re-stages
+    — and `_classifier_staged_ok` keeps reporting unstaged in the meantime."""
+    target = Path(dest) if dest is not None else _classifier_bundle_dir()
+    return _stage_classifier_bundle(CLASSIFIER_BUNDLE, target)
 
 
 def stamps_from_posteriors(
@@ -319,15 +492,39 @@ class ComprehensionClassifier:
         ]
 
 
+def _resolve_model_dir() -> Path | None:
+    """Resolve the classifier model directory WITHOUT any network download.
+
+    Precedence:
+      1. `DAECORE_COMPREHENSION_CLASSIFIER_DIR` env override (must be an
+         existing directory) — wins, preserving the bring-your-own-bundle
+         contract.
+      2. the staged bundle dir, but only when `_classifier_staged_ok` — a fresh
+         install that ran `warm` lands here with no env var set.
+      3. None — degrade to deterministic/observation stamping (unchanged).
+
+    This stays cheap + offline-safe: it never calls `_ensure_classifier_staged`
+    (which would download). Staging happens in `warm`, resolution happens here."""
+    override = envconf.get('DAECORE_COMPREHENSION_CLASSIFIER_DIR')
+    if override:
+        path = Path(str(override))
+        return path if path.is_dir() else None
+    staged = _classifier_bundle_dir()
+    if _classifier_staged_ok(staged, CLASSIFIER_BUNDLE):
+        return staged
+    return None
+
+
 def available() -> bool:
-    """True when a model directory is configured, exists, and the matching
-    engine's dependencies import. The ONNX bundle needs only onnxruntime +
-    tokenizers (present with the base install); unexported checkpoints need
-    torch + transformers. Cheap enough for doctor/status paths."""
-    model_dir = envconf.get('DAECORE_COMPREHENSION_CLASSIFIER_DIR')
-    if not model_dir or not Path(str(model_dir)).is_dir():
+    """True when a model directory RESOLVES (env override or staged bundle) and
+    the matching engine's dependencies import. The ONNX bundle needs only
+    onnxruntime + tokenizers (present with the base install); unexported
+    checkpoints need torch + transformers. Cheap enough for doctor/status paths
+    — never downloads."""
+    model_dir = _resolve_model_dir()
+    if model_dir is None:
         return False
-    if _detect_backend(Path(str(model_dir))) == 'onnx':
+    if _detect_backend(model_dir) == 'onnx':
         try:
             import onnxruntime  # noqa: F401
             import tokenizers  # noqa: F401
@@ -343,17 +540,22 @@ def available() -> bool:
 
 
 def load_default() -> ComprehensionClassifier | None:
-    """The configured classifier, or None when unavailable (unset directory,
-    missing path, or missing inference dependencies). Callers treat None as
+    """The resolved classifier, or None when unavailable (no env override AND no
+    staged bundle, or missing inference dependencies). Callers treat None as
     'stamp deterministically only' — the degraded mode is the pre-classifier
-    behavior, never an error."""
+    behavior, never an error. Resolution is offline: staging the bundle is a
+    `warm`-time concern, never paid on the load path."""
     if not available():
         return None
-    return ComprehensionClassifier(str(envconf.get('DAECORE_COMPREHENSION_CLASSIFIER_DIR')))
+    model_dir = _resolve_model_dir()
+    if model_dir is None:  # pragma: no cover - available() already gated this
+        return None
+    return ComprehensionClassifier(str(model_dir))
 
 
 __all__ = [
-    'BATCH_SIZE', 'ComprehensionClassifier', 'FACETS', 'FACET_HYPOTHESES',
+    'BATCH_SIZE', 'CLASSIFIER_BUNDLE', 'ClassifierBundleSpec',
+    'ComprehensionClassifier', 'FACETS', 'FACET_HYPOTHESES',
     'FacetStamps', 'MAX_LEN', 'PREMISE_CHARS',
     'TAU_CONTRACT', 'TAU_RECALL_LEANING',
     'TAU_VERSION_CONTRACT', 'TAU_VERSION_RECALL_LEANING',

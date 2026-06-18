@@ -650,7 +650,13 @@ def _classify_and_stamp_facets(
                 [_section_text(groups[i]) for i in clf_idx],
                 on_progress=_on_progress,
             )
-        finally:
+        except BaseException:
+            # A failed classify pass must render the bar as failed, not green —
+            # the direct close() (no context manager here) needs the status.
+            if _bar:
+                _bar[0].close('fail')
+            raise
+        else:
             if _bar:
                 _bar[0].close()
         clf_stamps = dict(zip(clf_idx, results))

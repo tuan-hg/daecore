@@ -159,7 +159,7 @@ def cmd_refresh(args):
         )
     term.summary(
         f"indexed {chunk_count} chunks",
-        elapsed=f"{elapsed:.1f}s",
+        elapsed=term._fmt_secs(elapsed),
         ok=chunk_count > 0,
         stream=sys.stdout,
     )
@@ -326,9 +326,15 @@ def cmd_warm(args):
     # defaults — otherwise users with a TOML LoRA config would download
     # bge-base unnecessarily and never download their LoRA.
     from daecore import storage, term
+    from daecore.inference.comprehension_classifier import (
+        CLASSIFIER_BUNDLE,
+        _classifier_bundle_dir,
+        _classifier_staged_ok,
+    )
     from daecore.inference.warm import (
         models_already_warm,
         record_warm,
+        warm_classifier,
         warm_embedder,
         warm_reranker,
     )
@@ -351,12 +357,24 @@ def cmd_warm(args):
         term.step('fail', 'model not allowed', detail=str(e), stream=sys.stdout)
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
-    # Skip the cold load entirely when these exact models were already warmed
-    # and their bundles are still cached — the configured model id is the
-    # version key, so a model change re-warms.
-    if models_already_warm(embedder, reranker):
+    def _classifier_staged() -> bool:
+        try:
+            return _classifier_staged_ok(_classifier_bundle_dir(), CLASSIFIER_BUNDLE)
+        except Exception:  # noqa: BLE001 — an unresolvable bundle dir means "not staged"
+            return False
+
+    # Skip the cold load entirely only when ALL bundles are present. The
+    # classifier is part of "warm" now (the doctor remediation points users
+    # here), so its staged state gates the skip alongside the embedder/reranker
+    # cache — the configured model id is the version key, so a model change
+    # re-warms.
+    emb_rer_warm = models_already_warm(embedder, reranker)
+    clf_staged = _classifier_staged()
+    if emb_rer_warm and clf_staged:
         term.step('skip', 'embedder', detail=f'{embedder} (cached)', stream=sys.stdout)
         term.step('skip', 'reranker', detail=f'{reranker} (cached)', stream=sys.stdout)
+        term.step('skip', 'classifier',
+                  detail='comprehension-classifier (cached)', stream=sys.stdout)
         term.summary('models already warm — nothing to download', stream=sys.stdout)
         return 0
     t0 = time.perf_counter()
@@ -364,25 +382,45 @@ def cmd_warm(args):
     # cold-loads it — seconds to minutes with nothing to show. Spin a live
     # indicator so the wait never reads as a hang; term.task renders the
     # ✓/✗ result line itself (no separate term.step needed).
-    try:
-        with term.task('embedder', stream=sys.stdout) as t:
-            warm_embedder(embedder)
-            t.stop(detail=str(embedder))
-    except Exception as e:
-        # term.task already rendered the ✗ line on the raised exception;
-        # surface the actionable error detail on stderr.
-        print(f"  embedder download failed: {e}", file=sys.stderr)
-        return 1
-    try:
-        with term.task('reranker', stream=sys.stdout) as t:
-            warm_reranker(reranker)
-            t.stop(detail=str(reranker))
-    except Exception as e:
-        print(f"  reranker download failed: {e}", file=sys.stderr)
-        return 1
-    record_warm(embedder, reranker)
+    if emb_rer_warm:
+        term.step('skip', 'embedder', detail=f'{embedder} (cached)', stream=sys.stdout)
+        term.step('skip', 'reranker', detail=f'{reranker} (cached)', stream=sys.stdout)
+    else:
+        try:
+            with term.task('embedder', stream=sys.stdout) as t:
+                warm_embedder(embedder)
+                t.stop(detail=str(embedder))
+        except Exception as e:
+            # term.task already rendered the ✗ line on the raised exception;
+            # surface the actionable error detail on stderr.
+            print(f"  embedder download failed: {e}", file=sys.stderr)
+            return 1
+        try:
+            with term.task('reranker', stream=sys.stdout) as t:
+                warm_reranker(reranker)
+                t.stop(detail=str(reranker))
+        except Exception as e:
+            print(f"  reranker download failed: {e}", file=sys.stderr)
+            return 1
+        record_warm(embedder, reranker)
+    # The classifier stages even when embedder/reranker were already cached, and
+    # it is fail-soft (degrades to deterministic stamping) — a staging failure is
+    # a visible WARN, never a hard warm failure.
+    if clf_staged:
+        term.step('skip', 'classifier',
+                  detail='comprehension-classifier (cached)', stream=sys.stdout)
+    else:
+        with term.task('classifier', stream=sys.stdout) as t:
+            warm_classifier(config)
+            if _classifier_staged():
+                t.stop(detail='comprehension-classifier')
+            else:
+                t.stop('fail', detail='staging failed (facet stamping degraded)')
+                print("  classifier staging failed — facet stamping will be "
+                      "degraded until `daecore warm` succeeds with network access",
+                      file=sys.stderr)
     term.summary('models cached — first query will be fast',
-                 elapsed=f"{time.perf_counter() - t0:.1f}s", stream=sys.stdout)
+                 elapsed=term._fmt_secs(time.perf_counter() - t0), stream=sys.stdout)
     return 0
 
 def cmd_explain(args):

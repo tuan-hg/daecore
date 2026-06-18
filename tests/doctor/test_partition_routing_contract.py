@@ -74,6 +74,7 @@ EXPECTED_BUCKET: dict[str, str] = {
     # --- model cache ---
     'embedder':             'upstream_patch_required',
     'reranker':             'upstream_patch_required',
+    'classifier':           'upstream_patch_required',
     'gpu':                  'upstream_patch_required',
     # --- index / query ---
     'index':                'upstream_patch_required',
