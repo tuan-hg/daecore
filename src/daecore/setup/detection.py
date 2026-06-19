@@ -250,7 +250,6 @@ def detect_project_scope_artefacts(project_root: Path) -> list[Path]:
         project_root / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js',
         project_root / '.claude' / 'hooks' / 'session' / 'session-start-daecore-daemon.js',
         project_root / '.claude' / 'hooks' / 'prompt' / 'prompt-lessons-injector.js',
-        project_root / '.claude' / 'hooks' / 'prompt' / 'prompt-daecore-intent-hint.js',
         project_root / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js',
         project_root / '.claude' / 'hooks' / 'pre' / 'pre-daecore-subagent-reminder.js',
         project_root / '.claude' / 'hooks' / 'lib' / 'daecore-client.js',

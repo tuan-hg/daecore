@@ -35,7 +35,7 @@ mode = "rrf"                          # "rrf" (default) | "tm2c2"
 alpha = 0.6                           # only used by tm2c2
 
 [[sources]]                           # ≥1 required
-name = "docs"                         # required; becomes recall_<name> MCP tool
+name = "docs"                         # required; may become a recall_<name> MCP tool
 path = "docs"                         # required (or path_glob)
 recursive = true                      # walk subdirectories
 glob = "*.md"                         # pattern within `path` directory
@@ -128,7 +128,7 @@ One block per logical corpus. Order matters only for display
 
 | Field | Type | Required | Purpose |
 |---|---|---|---|
-| `name` | string | yes | MCP tool name `recall_<name>`. Must match `^[a-z][a-z0-9_]{0,31}$` — lowercase letters/digits/underscores, starting with a letter. |
+| `name` | string | yes | Source identifier and, for non-facet sources, MCP tool name `recall_<name>`. Facet-covered names/intents (`lessons`, `errors`, `decisions`, `rules`, `design`, or bullet lesson/error parsers) route through fixed facet tools instead. Must match `^[a-z][a-z0-9_]{0,31}$` — lowercase letters/digits/underscores, starting with a letter. |
 | `path` | string | one of | Single file or directory under repo root. |
 | `path_glob` | string | one of | Posix-style glob from repo root (e.g. `"packages/*/README.md"`). |
 | `glob` | string | no | Pattern within `path` directory (e.g. `"*.md"`). Ignored if `path` is a single file. |

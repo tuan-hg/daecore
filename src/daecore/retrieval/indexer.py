@@ -27,6 +27,11 @@ from daecore.inference.providers import (
 from daecore.observability import profile_io as _profile_io
 from daecore.parsers import expand_paths
 from daecore.parsers.builtin import collect_for_source
+from daecore.recall_policy import (
+    TRAP_BASE_SHAPES as _TRAP_BASE_SHAPES,
+    TRAP_SOURCE_NAMES as _TRAP_SOURCE_NAMES,
+    TRAP_SOURCE_PARSERS as _TRAP_SOURCE_PARSERS,
+)
 from daecore.term import Progress, task as _term_task
 
 # Reverses `parsers.builtin._build_section_chunks`'s `(part N/M)` split so the
@@ -552,6 +557,19 @@ def _load_ingest_classifier(config: Config):
     return cc.load_default()
 
 
+def _chunk_base_shape(chunk: dict) -> str | None:
+    """The auto parser's detected `base_shape` for a chunk, if recorded.
+
+    The auto path stamps `metadata.parser_trace.base_shape` on every chunk it
+    emits (even with no induced-rules sidecar), so a renamed or archived bullet
+    log -- parser='auto', not name-matched -- is recognised as trap by shape
+    without enumerating its source name.
+    """
+    meta = chunk.get('metadata') or {}
+    trace = meta.get('parser_trace') or {}
+    return trace.get('base_shape')
+
+
 def _classify_and_stamp_facets(
     config: Config,
     chunks: list[dict],
@@ -563,8 +581,8 @@ def _classify_and_stamp_facets(
     classifier_version / tau_version / zone / corpus_date) on `chunks` in
     place — the ingest classify pass.
 
-    Deterministic facets (override > frontmatter `type:`)
-    always apply and yield a single-element content_types set with NULL
+    Deterministic facets (override > frontmatter `type:` > retired trap source
+    shapes) always apply and yield a single-element content_types set with NULL
     posteriors/versions/confidence — `facet_confidence IS NULL` remains the
     deterministic-stamp marker. Sections with no deterministic signal are
     classified by the comprehension classifier (`classifier`, when supplied)
@@ -593,6 +611,14 @@ def _classify_and_stamp_facets(
     eligible_sources = {
         s.name for s in config.sources if getattr(s, 'embedding_eligible', False)
     }
+    # Source-level trap shapes: a canonical trap-log NAME (lessons/errors, whose
+    # bullet shape isn't known when parser='auto') or a pinned bullet_* parser.
+    # Per-chunk auto-detected bullet shapes are matched separately below, so a
+    # renamed/archived bullet log is stamped by shape without naming it.
+    trap_source_shapes = {
+        s.name for s in config.sources
+        if s.name in _TRAP_SOURCE_NAMES or s.parser in _TRAP_SOURCE_PARSERS
+    }
 
     from daecore.retrieval.corpus_date import resolve_corpus_date
 
@@ -604,14 +630,25 @@ def _classify_and_stamp_facets(
         first = group[0]
         sp = first.get('source_path')
         doc_fm, doc_head = _doc_frontmatter(config, sp, fm_cache)
-        det.append(_fc.resolve_deterministic_facets(
+        resolved = _fc.resolve_deterministic_facets(
             sp,
             first.get('section_path'),
             first.get('content') or '',
             doc_fm,
             config.overrides,
             config.roots,
-        ))
+        )
+        if resolved.content_type is None and (
+            first.get('source') in trap_source_shapes
+            or _chunk_base_shape(first) in _TRAP_BASE_SHAPES
+        ):
+            resolved = _fc.DeterministicFacets(
+                content_type='trap',
+                lifecycle=resolved.lifecycle,
+                authority=resolved.authority,
+                source='source_parser',
+            )
+        det.append(resolved)
         # Resolve from the file HEAD (not the parsed section body) so the
         # frontmatter + in-body marker tiers see real markers; the git tier is
         # fail-soft. Cached per source_path because a document spans many

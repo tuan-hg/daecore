@@ -66,7 +66,8 @@ def _build_isolated(cfg) -> None:
     machine may point DAECORE_COMPREHENSION_CLASSIFIER_DIR at a real bundle,
     and a unit build must never load a real model from ambient state."""
     with mock.patch.dict(os.environ), \
-         mock.patch.object(indexer, "make_embedder", return_value=_FakeEmbedder()):
+         mock.patch.object(indexer, "make_embedder", return_value=_FakeEmbedder()), \
+         mock.patch.object(indexer, "_load_ingest_classifier", return_value=None):
         os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
         indexer.build_index(cfg)
 
@@ -194,6 +195,176 @@ class FacetIngestCompositionTests(unittest.TestCase):
             # Facets may honestly abstain; authority never does — corpus
             # provenance is a contract, not a classification.
             self.assertEqual(row["authority"], "canonical", rel)
+
+    def test_bullet_lessons_parser_labels_are_trap_stamped_without_classifier(self) -> None:
+        lessons = self.repo / "docs" / "lessons.md"
+        lessons.write_text(
+            "\n".join([
+                "- TRAP (2026-01-01): retry storm caused duplicate ledger writes.",
+                "- PATTERN (2026-01-02): use idempotency keys for external retries.",
+                "- REVIEW_PATTERN (2026-01-03): reviewers should check retry idempotency.",
+            ]),
+            encoding="utf-8",
+        )
+        cfg = replace(
+            self.cfg,
+            sources=(
+                SourceConfig(
+                    name="lessons",
+                    path="docs/lessons.md",
+                    parser="bullet_lessons",
+                    embedding_eligible=True,
+                ),
+            ),
+        )
+
+        _build_isolated(cfg)
+
+        conn = sqlite3.connect(str(cfg.index_path))
+        conn.row_factory = sqlite3.Row
+        try:
+            rows = conn.execute(
+                "SELECT type, content_type, content_types FROM chunks "
+                "WHERE source = 'lessons'"
+            ).fetchall()
+        finally:
+            conn.close()
+
+        self.assertEqual({row["type"] for row in rows}, {"TRAP", "PATTERN", "REVIEW_PATTERN"})
+        for row in rows:
+            self.assertEqual(row["content_type"], "trap")
+            self.assertEqual(row["content_types"], '["trap"]')
+
+    def test_default_lessons_source_auto_parser_stamps_trap_by_name(self) -> None:
+        # The default config ships `lessons`/`errors` with parser='auto' (the
+        # bullet shape is not known at config level), so the deterministic trap
+        # stamp is keyed by the canonical source NAME, not the parser. Guards the
+        # default-config shape after the archive source-name removal — the NAME
+        # branch the shape-pinned tests above do not exercise.
+        lessons = self.repo / "docs" / "lessons.md"
+        lessons.write_text(
+            "\n".join([
+                "- TRAP (2026-01-01): retry storm caused duplicate ledger writes.",
+                "- PATTERN (2026-01-02): use idempotency keys for external retries.",
+                "- REVIEW_PATTERN (2026-01-03): reviewers should check retry idempotency.",
+            ]),
+            encoding="utf-8",
+        )
+        cfg = replace(
+            self.cfg,
+            sources=(
+                SourceConfig(
+                    name="lessons",
+                    path="docs/lessons.md",
+                    parser="auto",
+                    embedding_eligible=True,
+                ),
+            ),
+        )
+
+        _build_isolated(cfg)
+
+        conn = sqlite3.connect(str(cfg.index_path))
+        conn.row_factory = sqlite3.Row
+        try:
+            rows = conn.execute(
+                "SELECT type, content_type, content_types FROM chunks "
+                "WHERE source = 'lessons'"
+            ).fetchall()
+        finally:
+            conn.close()
+
+        self.assertEqual({row["type"] for row in rows}, {"TRAP", "PATTERN", "REVIEW_PATTERN"})
+        for row in rows:
+            self.assertEqual(row["content_type"], "trap")
+            self.assertEqual(row["content_types"], '["trap"]')
+
+    def test_renamed_auto_parser_bullet_log_stamps_trap_without_classifier(self) -> None:
+        # Codex F1: a renamed/archived lesson log with parser='auto' (NOT named
+        # lessons/errors, NOT a pinned bullet_* parser) must still trap-stamp by
+        # its parsed base_shape, so its content stays reachable through
+        # recall_learnings when no classifier bundle is staged.
+        log = self.repo / "notes" / "q1-2026.md"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(
+            "\n".join([
+                "- TRAP (2026-01-01): rotated log still records retry storms.",
+                "- PATTERN (2026-01-02): archived patterns route through learnings.",
+                "- REVIEW_PATTERN (2026-01-03): reviewers check archived idempotency.",
+            ]),
+            encoding="utf-8",
+        )
+        cfg = replace(
+            self.cfg,
+            sources=(
+                SourceConfig(
+                    name="rolled_off_notes",
+                    path="notes/q1-2026.md",
+                    parser="auto",
+                    embedding_eligible=True,
+                ),
+            ),
+        )
+
+        _build_isolated(cfg)
+
+        conn = sqlite3.connect(str(cfg.index_path))
+        conn.row_factory = sqlite3.Row
+        try:
+            rows = conn.execute(
+                "SELECT type, content_type, content_types FROM chunks "
+                "WHERE source = 'rolled_off_notes'"
+            ).fetchall()
+        finally:
+            conn.close()
+
+        self.assertEqual({row["type"] for row in rows}, {"TRAP", "PATTERN", "REVIEW_PATTERN"})
+        for row in rows:
+            self.assertEqual(row["content_type"], "trap")
+            self.assertEqual(row["content_types"], '["trap"]')
+
+    def test_bullet_shaped_source_stamps_trap_regardless_of_name(self) -> None:
+        # An archived / arbitrarily-named log routes to trap by its bullet SHAPE
+        # (the pinned parser), not by an enumerated source name — so a rotated
+        # `*_archive` or any renamed log reaches recall_learnings with no
+        # name-specific special-casing.
+        archive = self.repo / "archive" / "lessons-2026-q1.md"
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        archive.write_text(
+            "\n".join([
+                "- TRAP (2026-01-01): rotated archive still records retry storms.",
+                "- PATTERN (2026-01-02): archive patterns must route through learnings.",
+            ]),
+            encoding="utf-8",
+        )
+        cfg = replace(
+            self.cfg,
+            sources=(
+                SourceConfig(
+                    name="rotated_logs",
+                    path="archive/lessons-2026-q1.md",
+                    parser="bullet_lessons",
+                    embedding_eligible=True,
+                ),
+            ),
+        )
+
+        _build_isolated(cfg)
+
+        conn = sqlite3.connect(str(cfg.index_path))
+        conn.row_factory = sqlite3.Row
+        try:
+            rows = conn.execute(
+                "SELECT type, content_type, content_types FROM chunks "
+                "WHERE source = 'rotated_logs'"
+            ).fetchall()
+        finally:
+            conn.close()
+
+        self.assertEqual({row["type"] for row in rows}, {"TRAP", "PATTERN"})
+        for row in rows:
+            self.assertEqual(row["content_type"], "trap")
+            self.assertEqual(row["content_types"], '["trap"]')
 
     def test_override_pins_facet_over_classifier(self) -> None:
         # Pin the orthogonal note (which otherwise abstains) to a constraint.

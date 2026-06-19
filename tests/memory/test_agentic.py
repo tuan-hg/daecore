@@ -112,7 +112,7 @@ class MaintenanceReportTests(unittest.TestCase):
                 'ts': now,
                 'last_seen': now,
                 'fingerprint': 'fp-1',
-                'tool': 'recall_lessons',
+                'tool': 'recall_learnings',
                 'confidence': 0.75,
                 'occurrence_count': 2,
                 'signals': [{'reason': 'zero_results'}],

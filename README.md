@@ -32,7 +32,7 @@ search box.
 ## What's in the box
 
 - **Hybrid retrieval pipeline** — BM25 (FTS5) + dense (sqlite-vec) + RRF / TM2C2 fusion, with optional cross-encoder rerank via `DAECORE_RERANK_MODE`, all local. SQLite single-file index. Full refreshes reuse unchanged embeddings through a content-hash cache; `daecore refresh --incremental` applies source-file deltas when you want a fast opt-in update. No cloud, no API keys, no recurring cost at query time.
-- **Per-source MCP tools** — `recall_lessons`, `recall_decisions`, `recall_runbooks`, … auto-generated from your `[[sources]]` blocks. The agent calls the tool whose name matches the question's shape, not a generic `search()`. `parser = "auto"` is the normal default, so users do not need to pre-format docs before indexing.
+- **Intent-routed MCP tools** — fixed facet tools such as `recall_learnings`, `recall_decisions`, `recall_rules`, and `recall_design`, plus source-routed tools for non-facet `[[sources]]` such as handoffs or custom runbooks. The agent calls the tool whose intent matches the question's shape, not a generic `search()`. `parser = "auto"` is the normal default, so users do not need to pre-format docs before indexing.
 - **Daecore Console** — localhost FastAPI + React UI. 3D graph visualization of the corpus, recent activations as the agent retrieves, drag-to-pin layout, UMAP-3D embedding-space toggle, and read-only operational stats. Launch with `daecore ui`.
 - **Latency layer** — vocabulary preflight short-circuits short queries with no corpus-term overlap (saves the full ~100-250ms pipeline); reranker early-exit skips the cross-encoder when no candidate has reasonable dense affinity. Both fail open.
 - **Agentic maintenance + evidence** — `daecore maintain` gives MCP-aware agents a report-only memory health check; it is dev-only in default help and `--apply-safe` writes generated artifacts only. `daecore explain` returns retrieval provenance for queries and W3C PROV-style generated-memory provenance for `mem_*` ids, so agents and operators can verify context before relying on it.
@@ -196,7 +196,7 @@ Add to your project's `.mcp.json`:
 }
 ```
 
-Restart your MCP host. The MCP tools `recall_<source>` (one per `[[sources]]` block in your `daecore.toml`) plus `recall_memory`, `remember`, `brief`, `health`, guarded maintenance tools, and read-only `daecore://...` inventory resources are now available.
+Restart your MCP host. The MCP tools include fixed facet recalls (`recall_learnings`, `recall_decisions`, `recall_rules`, `recall_design`), source-routed `recall_<source>` tools for non-facet sources such as handoffs/custom corpus blocks, plus `recall_memory`, `remember`, `brief`, `health`, guarded maintenance tools, and read-only `daecore://...` inventory resources.
 
 The MCP write surface is intentionally narrow. `remember` writes generated memory to the portable user-home store; conflict tools write lifecycle events; `refresh_archive` rebuilds the corpus index and defaults to refusing the call unless `DAECORE_MCP_ALLOW_REFRESH=1` is set in the environment that launches the MCP server. CLI `daecore refresh` is unaffected — that path runs as the user, not the agent.
 

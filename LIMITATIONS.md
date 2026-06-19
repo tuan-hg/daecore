@@ -27,7 +27,7 @@ That means a multi-project deployment with strict scope:
 
 - `recall_memory(query, scope="projectA")` correctly filters to
   `projectA`'s generated memory only.
-- `recall_lessons(query)` (and every other `recall_<source>` tool)
+- `recall_handoffs(query)` (and every other source-routed `recall_<source>` tool)
   returns matches from EVERY indexed source regardless of current
   scope.
 

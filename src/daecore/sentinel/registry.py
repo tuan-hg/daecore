@@ -14,7 +14,6 @@ _KNOWN_KEYS: Mapping[str, str] = {
     'claude.hooks.stop-write-nudge': '1',
     'claude.hooks.salience-budget-reset': '1',
     'claude.hooks.lib-daecore-client': '1',
-    'claude.hooks.lib.risk-domains': '1',
     'claude.hooks.lib-daecore-write-outbox': '1',
     'claude.hooks.lib-daecore-dedup': '1',
     'claude.hooks.lib-daecore-telemetry': '1',

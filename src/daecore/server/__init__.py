@@ -88,6 +88,7 @@ from daecore.server.lifecycle import (
 )
 from daecore.server.prompts import register_agentic_prompts
 from daecore.server.rate_limit import check_mcp_rate_limit as _check_mcp_rate_limit
+from daecore.server.recall_surface import source_recall_tool_enabled
 from daecore.server.search import (
     _MCP_DEFAULT_THRESHOLD,
     _MCP_MAX_QUERY_CHARS,
@@ -227,31 +228,31 @@ _watcher_started_lock = _state._watcher_started_lock
 def _build_instructions(config: Config) -> str:
     """Compose MCP `instructions` from the loaded config.
 
-    Each source contributes one row to the intent-routing table — agents
-    read this once at MCP init and pattern-match queries to tools by
-    intent rather than reaching for `recall_learnings` by reflex (the
-    routing failure-mode the 2026-05-06 audit surfaced). Sources with
-    `recall_tool=False` are excluded — their content reaches agents through
-    the facet-routed `recall_learnings`, listed below.
+    Sources whose public surface remains source-routed contribute one row to
+    the intent-routing table. Facet-covered sources are excluded even if a
+    custom config leaves `recall_tool=True`: their content reaches agents
+    through the fixed facet tools listed below.
     """
     rows = "\n".join(
         f"  - recall_{s.name:<18s} {s.purpose}"
         for s in config.sources
-        if s.purpose and s.recall_tool
+        if s.purpose and source_recall_tool_enabled(s)
     )
     return f"""\
 Daecore is the workspace's long-term memory. Each `recall_<source>` tool answers a
 DIFFERENT QUESTION INTENT — they are not interchangeable. Pick by intent, not by
 reflex. `recall_learnings` is for past failures only; design rationale, current
 rules, recipes, session state, and adaptive memory each live in their own
-source.
+surface.
 
 INTENT-TO-TOOL TABLE:
 {rows}
-  - recall_learnings(query)     past failures (TRAPs), resolved errors with root
-                                cause + fix, and reusable patterns
+  - recall_decisions(query)     ADRs and design rationale.
+  - recall_rules(query)         active conventions and invariants.
   - recall_design(query)        design rationale and structure — how a system,
-                                schema, or mechanism is built
+                                schema, or mechanism is built.
+  - recall_learnings(query)     past failures (TRAPs), resolved errors with root
+                                cause + fix, and reusable patterns.
   - recall_memory(query)        introspect generated adaptive memory (lower
                                 authority than canonical recalls); for "what
                                 has been remembered about X?" / "is there an

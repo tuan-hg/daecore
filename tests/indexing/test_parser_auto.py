@@ -44,7 +44,7 @@ class ShapeDetectorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / filename
             p.write_text(content, encoding='utf-8')
-            return auto.detect_shape(p, content)
+            return auto.detect_shape(p, content).shape
 
     def test_bullet_lessons_with_trap(self):
         c = (
@@ -380,7 +380,7 @@ class ShapeDetectorExtensionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / name
             p.write_text(content, encoding='utf-8')
-            return auto.detect_shape(p, content)
+            return auto.detect_shape(p, content).shape
 
     def test_jsonl_extension(self):
         self.assertEqual(self._detect('events.jsonl', '{}\n'), 'jsonl_records')
@@ -440,6 +440,96 @@ class JsonlPlaintextDispatchTests(unittest.TestCase):
             via_auto = auto.parse_auto(f, 'stream', {}, Path(tmp))
             direct = builtin.parse_jsonl_records(f, 'stream', {}, Path(tmp))
         self.assertEqual(self._strip_parser_trace(via_auto), direct)
+
+
+class ShapeVerdictContractTests(unittest.TestCase):
+    """Shape-detection verdict: detect_shape returns a ShapeVerdict; parse_auto
+    stamps it into parser_trace and fail-loud-dispatches an ABSTAIN file to the
+    safe-superset.
+    """
+
+    def _write(self, tmp, name, content):
+        p = Path(tmp) / name
+        p.write_text(content, encoding='utf-8')
+        return p
+
+    def test_detect_returns_verdict(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._write(tmp, 'doc.md', '# Title\n\n## H2\nbody text here\n')
+            v = auto.detect_shape(p, p.read_text(encoding='utf-8'))
+        self.assertIsInstance(v, auto.ShapeVerdict)
+        self.assertEqual(v.shape, 'sections')
+        self.assertEqual(v.band, 'CONFIDENT')
+        self.assertIn('h2', v.evidence)
+
+    def test_score_margin_runnerup_none_in_sda(self):
+        # Ordered first-match wrap: no numeric margin exists yet (future scorer).
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._write(tmp, 'doc.md', '## H2\nbody\n')
+            v = auto.detect_shape(p, p.read_text(encoding='utf-8'))
+        self.assertIsNone(v.score)
+        self.assertIsNone(v.margin)
+        self.assertIsNone(v.runner_up)
+
+    def test_abstain_on_no_signal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._write(tmp, 'plain.md',
+                            'Just a paragraph of prose with no headers, no '
+                            'bullets, and no frontmatter at all.\n')
+            v = auto.detect_shape(p, p.read_text(encoding='utf-8'))
+        self.assertEqual(v.shape, 'unknown')
+        self.assertEqual(v.band, 'ABSTAIN')
+        self.assertEqual(v.evidence, ('no_shape_signal',))
+
+    def test_parse_auto_stamps_band_in_parser_trace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._write(tmp, 'doc.md',
+                            '# Title\n\n## Overview\nA reasonably long overview '
+                            'paragraph describing the section so it clears the '
+                            'chunk floor.\n')
+            chunks = auto.parse_auto(p, 'docs', {}, Path(tmp))
+        self.assertTrue(chunks)
+        trace = chunks[0]['metadata']['parser_trace']
+        self.assertEqual(trace['band'], 'CONFIDENT')
+        self.assertEqual(trace['base_shape'], 'sections')
+        self.assertEqual(trace['evidence'], ['h2'])
+
+    def test_abstain_file_dispatches_to_safe_superset_nonempty(self):
+        # The fail-loud path: an ABSTAIN file is still chunked (safe-superset
+        # sections), never dropped, and parser_trace records the abstain.
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._write(tmp, 'plain.md',
+                            'Just a paragraph of prose with no headers, no '
+                            'bullets, and no frontmatter at all.\n')
+            chunks = auto.parse_auto(p, 'docs', {}, Path(tmp))
+            direct = builtin.parse_markdown_section(p, 'docs', {}, Path(tmp))
+        self.assertTrue(chunks)  # not dropped
+        trace = chunks[0]['metadata']['parser_trace']
+        self.assertEqual(trace['band'], 'ABSTAIN')
+        self.assertEqual(trace['base_shape'], 'unknown')
+        # Still byte-equivalent to the safe-superset extractor (modulo trace).
+        self.assertEqual(_strip_parser_trace(chunks), direct)
+
+
+class VerdictCarryForwardTests(unittest.TestCase):
+    """The induction re-apply path (no verdict) must not wipe a band stamped
+    at parse time."""
+
+    def test_reapply_without_verdict_preserves_band(self):
+        from daecore.parsers import induced_rules
+        chunks = [{'content': 'x', 'metadata': {}}]
+        empty = induced_rules.LoadedRules()
+        v = auto.ShapeVerdict('sections', 'CONFIDENT', evidence=('h2',))
+        # Parse-time apply stamps the verdict.
+        induced_rules.apply(chunks, empty, base_shape='sections',
+                            source_name='docs', verdict=v)
+        self.assertEqual(chunks[0]['metadata']['parser_trace']['band'], 'CONFIDENT')
+        # Reindex re-apply passes no verdict → band must survive.
+        induced_rules.apply(chunks, empty, base_shape='sections',
+                            source_name='docs')
+        trace = chunks[0]['metadata']['parser_trace']
+        self.assertEqual(trace['band'], 'CONFIDENT')
+        self.assertEqual(trace['evidence'], ['h2'])
 
 
 if __name__ == '__main__':

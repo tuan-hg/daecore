@@ -33,7 +33,7 @@ ACTION_SYMBOL = {
     MergeAction.CREATE: 'CREATE',
     MergeAction.MERGE_SECTION: 'MERGE',
     MergeAction.MERGE_KEYS: 'MERGE',
-    MergeAction.STALE_UPGRADE: 'UPDATE',
+    MergeAction.STALE_REFRESH: 'UPDATE',
     MergeAction.CUSTOMIZED: 'CUSTOM',
     MergeAction.NOOP: 'NOOP',
     MergeAction.ORPHAN_FILE_NO_MARKER: 'ORPHAN',
@@ -45,7 +45,7 @@ _ACTION_STATUS = {
     MergeAction.CREATE: 'ok',
     MergeAction.MERGE_SECTION: 'ok',
     MergeAction.MERGE_KEYS: 'ok',
-    MergeAction.STALE_UPGRADE: 'ok',
+    MergeAction.STALE_REFRESH: 'ok',
     MergeAction.CUSTOMIZED: 'info',
     MergeAction.NOOP: 'skip',
     MergeAction.ORPHAN_FILE_NO_MARKER: 'info',
@@ -61,10 +61,9 @@ class CliOptions:
     dry_run: bool
     yes: bool
     force: bool
-    upgrade: bool
+    refresh_templates: bool
     check: bool
     emit_plan: bool
-    refresh_config: bool
     scope: str | None
     project_root: Path
     config_path: Path | None
@@ -95,13 +94,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument('--dry-run', action='store_true', help='Compute writes; never touch disk.')
     p.add_argument('--yes', action='store_true', help='Skip the confirmation prompt.')
     p.add_argument('--force', action='store_true', help='Re-write even when versions match.')
-    p.add_argument('--upgrade', action='store_true', help='Refresh stale templates.')
-    p.add_argument('--check', action='store_true', help='Exit 0 if current, 1 if stale.')
     p.add_argument(
-        '--refresh-config',
+        '--refresh-templates',
         action='store_true',
-        help='Re-derive the Claude risk-domains JSON from daecore.toml.',
+        help='Refresh stale Daecore-managed host templates/config blocks.',
     )
+    p.add_argument('--check', action='store_true', help='Exit 0 if current, 1 if stale.')
     p.add_argument(
         '--scope',
         choices=['project', 'user'],
@@ -148,10 +146,9 @@ def main(argv: list[str] | None = None) -> int:
         dry_run=bool(args.dry_run),
         yes=bool(args.yes),
         force=bool(args.force),
-        upgrade=bool(args.upgrade),
+        refresh_templates=bool(args.refresh_templates),
         check=bool(args.check),
         emit_plan=False,
-        refresh_config=bool(args.refresh_config),
         scope=args.scope,
         project_root=args.project_root.resolve(),
         config_path=args.config,
@@ -161,8 +158,6 @@ def main(argv: list[str] | None = None) -> int:
         allow_editable_runtime=bool(args.allow_editable_runtime),
     )
 
-    if options.refresh_config:
-        return _refresh_risk_domains(options)
     try:
         return _run(options)
     except ValueError as exc:
@@ -201,8 +196,8 @@ def _run(opts: CliOptions) -> int:
     elif opts.hosts:
         enabled = _enabled_from_flags(opts.hosts, signals)
         strategy = 'prefer-plural'
-    elif opts.upgrade or opts.check:
-        # `--upgrade` / `--check` without explicit hosts walks every
+    elif opts.refresh_templates or opts.check:
+        # `--refresh-templates` / `--check` without explicit hosts walks every
         # host that has Daecore artifacts on disk OR a positive detection
         # signal, so re-running setup after install doesn't drop hosts.
         enabled = {h: signals[h].detected for h in HOST_NAMES}
@@ -216,7 +211,8 @@ def _run(opts: CliOptions) -> int:
         strategy = 'prefer-plural'
     else:
         print(
-            'ERROR: not running interactively; pass --host, --plan, --check, --upgrade, '
+            'ERROR: not running interactively; pass --host, --plan, --check, '
+            '--refresh-templates, '
             'or --emit-plan to specify what to do.',
             file=sys.stderr,
         )
@@ -302,14 +298,14 @@ def _run(opts: CliOptions) -> int:
         term.summary('Setup is current — nothing to do.', stream=sys.stdout)
         return 0
 
-    # Upgrade prompt fires on any TTY (regardless of --host), because
+    # Template-refresh prompt fires on any TTY (regardless of --host), because
     # the prompt is about CUSTOMIZED files, not host picking.
-    if opts.upgrade and opts.prompt_on_tty:
-        _interactive_upgrade_prompt(plans)
+    if opts.refresh_templates and opts.prompt_on_tty:
+        _interactive_refresh_templates_prompt(plans)
 
     # Non-interactive CI safety: any CUSTOMIZED items still require
     # explicit --yes or --force, otherwise abort with a clear error.
-    if opts.upgrade and not opts.prompt_on_tty and not opts.yes and not opts.force:
+    if opts.refresh_templates and not opts.prompt_on_tty and not opts.yes and not opts.force:
         from .merge import MergeAction as _MA  # local alias to avoid shadowing
         customized = [
             (hp.host, item)
@@ -317,26 +313,26 @@ def _run(opts: CliOptions) -> int:
             for item in hp.items if item.merge_plan.action == _MA.CUSTOMIZED
         ]
         if customized:
-            print('\nERROR: --upgrade in non-TTY mode requires --yes or --force '
+            print('\nERROR: --refresh-templates in non-TTY mode requires --yes or --force '
                   'to overwrite customized files:', file=sys.stderr)
             for host, item in customized:
                 print(f'  [{host}] {_shorten_path(item.target_path)}',
                       file=sys.stderr)
             return 2
 
-    if not opts.yes and not opts.dry_run and opts.interactive and not opts.upgrade:
+    if not opts.yes and not opts.dry_run and opts.interactive and not opts.refresh_templates:
         if not _confirm('\nProceed?'):
             print('aborted.', file=sys.stderr)
             return 1
 
-    skip_customized = not opts.upgrade and not opts.force
-    # `--upgrade` refuses to overwrite CUSTOMIZED files; a `<target>.new`
+    skip_customized = not opts.refresh_templates and not opts.force
+    # `--refresh-templates` refuses to overwrite CUSTOMIZED files; a `<target>.new`
     # sidecar lands next to each one so the operator can diff and merge
     # by hand.  `--force` is the explicit escape hatch that re-enables
     # the overwrite path.
-    sidecar_customized = opts.upgrade and not opts.force
+    sidecar_customized = opts.refresh_templates and not opts.force
     # Disk writes (or dry-run accounting) for every planned host action. The
-    # interactive upgrade/confirm prompts already ran above, so this region is
+    # interactive refresh/confirm prompts already ran above, so this region is
     # prompt-free and the spinner is guaranteed to reach .stop().
     apply_label = 'compute writes (dry-run)' if opts.dry_run else 'apply host configs'
     with term.task(apply_label, stream=sys.stdout) as _t:
@@ -354,8 +350,8 @@ def _run(opts: CliOptions) -> int:
     return 0 if report.all_ok else 1
 
 
-def _interactive_upgrade_prompt(plans: list[HostPlan]) -> None:
-    """Per-file `[y/n/a/q]` prompt for `--upgrade`.
+def _interactive_refresh_templates_prompt(plans: list[HostPlan]) -> None:
+    """Per-file `[y/n/a/q]` prompt for `--refresh-templates`.
 
     `[a]ll` flips every remaining item's plan to action-effective
     (leave action intact; the caller's `skip_customized=False` already
@@ -394,13 +390,13 @@ def _interactive_upgrade_prompt(plans: list[HostPlan]) -> None:
                 accept_all = True
             elif ans.startswith('q'):
                 item.merge_plan.action = MergeAction.NOOP
-                item.merge_plan.rationale = 'user quit upgrade loop'
+                item.merge_plan.rationale = 'user quit refresh-templates loop'
                 # Mark the rest as NOOP too.
                 _flag_remaining_noop(plans, host_plan, item)
                 return
             elif not ans.startswith('y'):
                 item.merge_plan.action = MergeAction.NOOP
-                item.merge_plan.rationale = 'user declined upgrade for this file'
+                item.merge_plan.rationale = 'user declined refresh-templates for this file'
 
 
 def _flag_remaining_noop(plans: list[HostPlan], current_host: HostPlan, current_item: PlanItem) -> None:
@@ -415,32 +411,7 @@ def _flag_remaining_noop(plans: list[HostPlan], current_host: HostPlan, current_
                     seen_current = True
                 continue
             item.merge_plan.action = MergeAction.NOOP
-            item.merge_plan.rationale = 'user quit upgrade loop'
-
-
-def _refresh_risk_domains(opts: CliOptions) -> int:
-    """Regenerate `.claude/hooks/lib/daecore-risk-domains.json` from `daecore.toml`.
-
-    Standalone path so adopters can rebuild the derived JSON after
-    editing `[setup.risk_domains]` without re-running the full setup
-    flow. The JSON is always project-scoped (it's per-workspace
-    content derived from each project's daecore.toml).
-    """
-    from .plan import _render_risk_domains_json
-    setup_config = load_setup_config(opts.config_path)
-    render_params = build_render_params(daecore_version=_version.__version__)
-    target = opts.project_root / '.claude' / 'hooks' / 'lib' / 'daecore-risk-domains.json'
-    payload = _render_risk_domains_json(setup_config, render_params)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    existing = target.read_text(encoding='utf-8') if target.exists() else None
-    if existing == payload:
-        print(f'  risk-domains JSON already current: {target}')
-        return 0
-    tmp = target.with_suffix(target.suffix + '.daecore-tmp')
-    tmp.write_text(payload, encoding='utf-8', newline='\n')
-    tmp.replace(target)
-    print(f'  refreshed: {target}')
-    return 0
+            item.merge_plan.rationale = 'user quit refresh-templates loop'
 
 
 def _validate_runtime_isolation(enabled: dict[str, bool], opts: CliOptions) -> None:
@@ -592,7 +563,7 @@ def _do_check(plans: list[HostPlan], *, project_root: Path | None = None) -> int
             continue
         for item in host_plan.items:
             action = item.merge_plan.action
-            if action in (MergeAction.CREATE, MergeAction.STALE_UPGRADE,
+            if action in (MergeAction.CREATE, MergeAction.STALE_REFRESH,
                           MergeAction.MERGE_SECTION, MergeAction.MERGE_KEYS,
                           MergeAction.CUSTOMIZED):
                 stale += 1
@@ -600,7 +571,6 @@ def _do_check(plans: list[HostPlan], *, project_root: Path | None = None) -> int
                           f'STALE [{ACTION_SYMBOL[action]}] {_shorten_path(item.target_path)}',
                           detail=item.merge_plan.rationale, stream=sys.stdout)
     project_artefacts: list = []
-    stale_risk_json = False
     if project_root is not None:
         planned_project_paths = {
             item.target_path.resolve()
@@ -616,27 +586,19 @@ def _do_check(plans: list[HostPlan], *, project_root: Path | None = None) -> int
         for p in project_artefacts:
             term.step('info', f'PROJECT-SCOPE [auto-repair]  {p}',
                       detail='pre-existing project-scope artefact', stream=sys.stdout)
-        # Risk-domains JSON drift check: regenerate when daecore.toml is
-        # newer than the cached JSON.
-        risk_json = project_root / '.claude' / 'hooks' / 'lib' / 'daecore-risk-domains.json'
-        config_toml = project_root / 'daecore.toml'
-        if risk_json.exists() and config_toml.exists():
-            if config_toml.stat().st_mtime > risk_json.stat().st_mtime:
-                stale_risk_json = True
-                term.step('info', 'STALE [refresh]   daecore-risk-domains.json',
-                          detail='older than daecore.toml', stream=sys.stdout)
-    issues = stale + len(project_artefacts) + (1 if stale_risk_json else 0)
+    issues = stale + len(project_artefacts)
     if issues:
         msg = []
         if stale:
-            msg.append(f'{stale} file(s) need update (run `daecore setup --upgrade`)')
+            msg.append(
+                f'{stale} file(s) need update '
+                '(run `daecore setup --refresh-templates`)'
+            )
         if project_artefacts:
             msg.append(
                 f'{len(project_artefacts)} project-scope file(s) '
                 '(remove them or keep project mode with `daecore setup --scope project`)'
             )
-        if stale_risk_json:
-            msg.append('risk-domains JSON stale (run `daecore setup --refresh-config`)')
         term.summary('; '.join(msg) + '.', ok=False, stream=sys.stdout)
         return 1
     term.summary('All Daecore setup artifacts are current.', stream=sys.stdout)

@@ -107,7 +107,6 @@ _DAECORE_HOOK_FILES: tuple[tuple[str, str], ...] = (
     ('session', 'session-daecore-first-banner.js'),
     ('session', 'session-start-daecore-daemon.js'),
     ('prompt', 'prompt-lessons-injector.js'),
-    ('prompt', 'prompt-daecore-intent-hint.js'),
     ('stop', 'stop-daecore-write-nudge.js'),
     ('pre', 'pre-daecore-subagent-reminder.js'),
     ('precompact', 'precompact-salience-budget-reset.js'),
@@ -139,7 +138,6 @@ def _user_scope_targets() -> list[UninstallItem]:
         ('session', 'session-daecore-first-banner.js', 'claude.hooks.session-start-banner@1'),
         ('session', 'session-start-daecore-daemon.js', 'claude.hooks.session-daemon-autostart@1'),
         ('prompt', 'prompt-lessons-injector.js', 'claude.hooks.user-prompt-intent-hint@1'),
-        ('prompt', 'prompt-daecore-intent-hint.js', 'claude.hooks.user-prompt-intent-hint@1'),
         ('stop', 'stop-daecore-write-nudge.js', 'claude.hooks.stop-write-nudge@1'),
         ('pre', 'pre-daecore-subagent-reminder.js', 'claude.hooks.pre-agent-daecore-reminder@1'),
         ('precompact', 'precompact-salience-budget-reset.js', 'claude.hooks.salience-budget-reset@1'),
@@ -220,7 +218,6 @@ def _project_scope_targets(project_root: Path) -> list[UninstallItem]:
         ('session', 'session-daecore-first-banner.js'),
         ('session', 'session-start-daecore-daemon.js'),
         ('prompt', 'prompt-lessons-injector.js'),
-        ('prompt', 'prompt-daecore-intent-hint.js'),
         ('stop', 'stop-daecore-write-nudge.js'),
         ('pre', 'pre-daecore-subagent-reminder.js'),
         ('precompact', 'precompact-salience-budget-reset.js'),
@@ -260,14 +257,6 @@ def _project_scope_targets(project_root: Path) -> list[UninstallItem]:
             '/hooks/PreCompact',
         ],
         rationale='Daecore hook entries in project Claude settings.json',
-    ))
-
-    # Derived risk-domains JSON.
-    out.append(UninstallItem(
-        target_path=project_root / '.claude' / 'hooks' / 'lib' / 'daecore-risk-domains.json',
-        kind='delete-file',
-        sentinel_substring='claude.hooks.lib.risk-domains@1',
-        rationale='Daecore risk-domains JSON (derived from daecore.toml)',
     ))
 
     # `.mcp.json` — remove only the daecore key.

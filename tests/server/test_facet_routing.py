@@ -711,6 +711,76 @@ class SearchCorpusByFacetsNamespaceTests(unittest.TestCase):
         self.assertIn("docs/trap.md", out)
         self.assertNotIn("docs/decision.md", out)
 
+    def test_recall_learnings_covers_retired_lessons_source_content(self) -> None:
+        """A trap from the legacy `lessons` source remains reachable through
+        recall_learnings, which is now the sole public trap recall surface.
+        """
+        from types import SimpleNamespace as _NS
+
+        from daecore import storage
+        from daecore.config import FusionConfig
+        from daecore.server.tools import recall as _recall
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        db2 = Path(tmp.name) / "lessons_trap.db"
+        conn = storage.open_db(str(db2))
+        try:
+            storage.init_schema(conn, embed_dim=_DIM)
+            storage.set_meta(conn, "embedder_model", _EMBEDDER_LABEL)
+            storage.set_meta(conn, "embedder_dim", str(_DIM))
+            storage.set_meta(conn, "schema_version", str(storage.SCHEMA_VERSION))
+            now = int(time.time())
+            for source, path, ct in (
+                ("lessons", "docs/agents/logs/lessons.md", "trap"),
+                ("decisions", "docs/decisions/0001.md", "decision"),
+            ):
+                storage.insert_chunk(
+                    conn,
+                    chunk={
+                        "source": source,
+                        "source_path": path,
+                        "section_path": None,
+                        "content": "TRAP: retry storm caused duplicate ledger writes.",
+                        "date": None,
+                        "type": "TRAP" if ct == "trap" else "ADR",
+                        "title": path,
+                        "content_type": ct,
+                        "content_types": [ct],
+                        "lifecycle_state": "active",
+                        "authority": None,
+                    },
+                    embedding=_vec_for("retry storm duplicate ledger writes"),
+                    now_epoch=now,
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+        searcher2 = _open_searcher(db2)
+        self.addCleanup(searcher2.close)
+        self._server._get_searcher = lambda: searcher2
+        self._real_embed = self._server._embed
+        self._server._embed = lambda text: _vec_for(text)
+        self.addCleanup(
+            lambda: setattr(self._server, "_embed", self._real_embed)
+        )
+        self._server._get_model = lambda: _NS(embed=lambda texts: iter([]))
+        self._server._get_config = lambda: _NS(
+            fusion=FusionConfig(),
+            index_path=str(db2),
+            index_signature=lambda: "facet-sig",
+            scope=_NS(mode="all", _auto_detected=False),
+        )
+
+        tool = _recall._make_facet_recall_tool(
+            "recall_learnings", ["trap"], reconstitute=True,
+        )
+        out = tool("retry storm duplicate ledger writes", threshold=-1.0, ctx=None)
+
+        self.assertIn("docs/agents/logs/lessons.md", out)
+        self.assertNotIn("docs/decisions/0001.md", out)
+
 
 def _build_timeline_db(db_path: Path) -> None:
     """Schema-v10 DB with dated chunks (+ one undated) for timeline ordering.

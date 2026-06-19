@@ -121,7 +121,7 @@ class MdcEngine:
                 diff_preview=_unified_diff(existing_text, rendered),
                 rationale=(
                     'Cursor MDC body has been edited since install. '
-                    '--upgrade will prompt for resolution.'
+                    '--refresh-templates will prompt for resolution.'
                 ),
                 metadata={
                     'installed_hash_recorded': marker.installed_hash,
@@ -130,7 +130,7 @@ class MdcEngine:
             )
 
         return MergePlan(
-            action=MergeAction.STALE_UPGRADE,
+            action=MergeAction.STALE_REFRESH,
             target_path=Path('<unbound>'),
             payload=rendered,
             diff_preview=_unified_diff(existing_text, rendered),

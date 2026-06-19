@@ -25,7 +25,7 @@ Schema (all sections optional unless marked required):
     alpha = 0.6                                 # only when mode = "tm2c2"
 
     [[sources]]                                 # one or more
-    name = "lessons"                            # required, used as `recall_<name>` MCP tool
+    name = "lessons"                            # required; may mint `recall_<name>` MCP tool
     path = "docs/lessons.md"                    # required (or `path_glob`)
     parser = "auto"                             # optional; auto is the default
     reconstitute = false                        # optional, parser-specific (bullet_errors)
@@ -421,6 +421,7 @@ def _default_config_from_companion_paths(paths: dict) -> dict:
                 "path": agents["lessons"],
                 "parser": "auto",
                 "purpose": "Past failures (TRAPs) and reusable approaches (PATTERNs).",
+                "recall_tool": False,
             },
             {
                 "name": "errors",
@@ -428,6 +429,7 @@ def _default_config_from_companion_paths(paths: dict) -> dict:
                 "parser": "auto",
                 "reconstitute": True,
                 "purpose": "Resolved errors with root cause and fix.",
+                "recall_tool": False,
             },
             {
                 "name": "decisions",
@@ -435,6 +437,7 @@ def _default_config_from_companion_paths(paths: dict) -> dict:
                 "glob": "*.md",
                 "parser": "auto",
                 "purpose": "ADRs and design rationale.",
+                "recall_tool": False,
             },
             {
                 "name": "handoffs",

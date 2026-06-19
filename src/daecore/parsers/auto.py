@@ -12,16 +12,55 @@ replace the regex implementation behind the same dispatcher contract.
 """
 from __future__ import annotations
 
+import logging
 import re
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
 from daecore.parsers import ChunkDict, builtin, induced_rules, register
 
+logger = logging.getLogger(__name__)
+
 Shape = Literal[
     'dated_entries', 'dated_incidents', 'titled_sections', 'sections',
     'jsonl_records', 'plaintext_blocks', 'unknown',
 ]
+
+# Confidence bands by detection margin. The detector is currently ordered
+# first-match, so only the two structurally-derivable bands are emitted:
+# CONFIDENT (a shape signal fired) and ABSTAIN (no signal → `unknown`). LOW
+# is reserved for a future weighted scorer that computes a real top-2 margin;
+# until then `score`/`margin`/`runner_up` stay None.
+Band = Literal['CONFIDENT', 'LOW', 'ABSTAIN']
+
+# `sections` is the safe-superset shape an ABSTAIN file dispatches to: its
+# extractor (`parse_markdown_section` → `_build_section_chunks` →
+# `_split_long_body`) splits any over-cap body into `part N/M` chunks, so it
+# never emits an oversized blob. This is already `parse_auto`'s `else`-branch
+# fallback for `unknown`, so routing ABSTAIN here is no behaviour change.
+SAFE_SUPERSET_SHAPE: Shape = 'sections'
+
+
+@dataclass(frozen=True)
+class ShapeVerdict:
+    """Confidence-bearing, operator-reviewable result of shape detection.
+
+    `shape` is the verbatim argmax (including `unknown`) — dispatch reads it
+    exactly where it read the bare `Shape` before, and `induced_rules` keys
+    `base_shape` on it. The remaining fields are provenance that rides in
+    `metadata.parser_trace` (parity-safe: never embedded / FTS / BM25-scored).
+
+    `score`/`margin`/`runner_up` are populated by a future weighted scorer;
+    today they are None because ordered first-match yields no numeric margin.
+    """
+
+    shape: Shape
+    band: Band
+    score: float | None = None
+    margin: float | None = None
+    runner_up: Shape | None = None
+    evidence: tuple[str, ...] = field(default_factory=tuple)
 
 # Detectors run on the file's head (first ~8KB) so shape classification stays
 # O(1) regardless of file size. Order matters: stricter shapes are checked
@@ -54,45 +93,58 @@ _H2 = re.compile(r'^## ', re.M)
 # the default label set).
 
 
-def detect_shape(path: Path, content: str) -> Shape:
+def detect_shape(path: Path, content: str) -> ShapeVerdict:
     """Classify a file's shape from filename + first 8KB of content.
 
     Deterministic and fast: file-extension dispatch first (cheap), regex
-    pattern matching second. No MDAST parse, no embedding. Output drives
-    `parse_auto`'s dispatch. The contract is stable even when the
-    per-shape extractors change.
+    pattern matching second. No MDAST parse, no embedding. Returns a
+    `ShapeVerdict` whose `.shape` drives `parse_auto`'s dispatch — the
+    contract is stable even when the per-shape extractors change.
+
+    This keeps the historical ordered first-match pick verbatim (no chunk
+    output changes); it only wraps the result in a verdict, recording which
+    signal fired (`evidence`) and a band (CONFIDENT when a shape signal fired,
+    ABSTAIN when nothing matched → `unknown`). A future pass replaces this body
+    with a weighted multi-signal scorer that computes a real margin and can flip picks.
     """
     # Non-markdown shapes dispatch by file extension first — cheaper than
     # content sniffing and impossible to false-match. `.ndjson` is a JSONL
     # alias seen in some pipelines.
     suffix = path.suffix.lower()
     if suffix in ('.jsonl', '.ndjson'):
-        return 'jsonl_records'
+        return ShapeVerdict('jsonl_records', 'CONFIDENT', evidence=(f'ext:{suffix}',))
     if suffix == '.txt':
-        return 'plaintext_blocks'
+        return ShapeVerdict('plaintext_blocks', 'CONFIDENT', evidence=('ext:.txt',))
 
     head = content[:8192]
 
     # dated_incidents is the strictest pattern (specific bullet body shape +
     # date-Title header on the same file); check first.
     if _BULLET_ERROR_HEADER.search(head) and _BULLET_ERROR_BODY.search(head):
-        return 'dated_incidents'
+        return ShapeVerdict(
+            'dated_incidents', 'CONFIDENT',
+            evidence=('bullet_error_header', 'bullet_error_body'),
+        )
 
     # dated_entries next: presence of any TRAP/PATTERN/REVIEW_PATTERN bullet
     # with embedded date is enough; the per-bullet date header (`## YYYY-MM-DD`)
     # is optional in the canonical format.
     if _BULLET_LESSON_BODY.search(head):
-        return 'dated_entries'
+        return ShapeVerdict('dated_entries', 'CONFIDENT', evidence=('bullet_lesson_body',))
 
     # titled_sections: YAML frontmatter at file top OR filename starts with date.
-    if _YAML_FRONTMATTER.match(content) or _FILENAME_DATE.match(path.name):
-        return 'titled_sections'
+    if _YAML_FRONTMATTER.match(content):
+        return ShapeVerdict('titled_sections', 'CONFIDENT', evidence=('yaml_frontmatter',))
+    if _FILENAME_DATE.match(path.name):
+        return ShapeVerdict('titled_sections', 'CONFIDENT', evidence=('filename_date',))
 
     # Generic markdown with H2 section breaks.
     if _H2.search(head):
-        return 'sections'
+        return ShapeVerdict('sections', 'CONFIDENT', evidence=('h2',))
 
-    return 'unknown'
+    # No shape signal fired: ABSTAIN. The verbatim argmax is `unknown`;
+    # `parse_auto` dispatches it to the safe-superset extractor and flags loud.
+    return ShapeVerdict('unknown', 'ABSTAIN', evidence=('no_shape_signal',))
 
 
 @register('auto')
@@ -118,7 +170,8 @@ def parse_auto(
     if not content.strip():
         return []
 
-    shape = detect_shape(filepath, content)
+    verdict = detect_shape(filepath, content)
+    shape = verdict.shape
 
     if shape == 'dated_entries':
         chunks = builtin.parse_bullet_lessons(filepath, source_name, options, repo_root)
@@ -133,19 +186,31 @@ def parse_auto(
     elif shape == 'plaintext_blocks':
         chunks = builtin.parse_plaintext_blocks(filepath, source_name, options, repo_root)
     else:
-        # Unknown shape: generic sections parser is the safe fallback. It emits
-        # one chunk for the whole body (no H2 to split on), which is better
-        # than dropping the file entirely. Auto-induction can improve
-        # this case by inducing structure from sloppy / partly-structured input.
+        # ABSTAIN (verdict.shape == 'unknown'): no shape signal fired. Dispatch
+        # to the safe-superset `sections` extractor — it splits any over-cap
+        # body into `part N/M` chunks, so it never emits an oversized blob, and
+        # this is a strictly better outcome than dropping the file. The verdict
+        # records band=ABSTAIN so doctor + the loud log below surface it.
         chunks = builtin.parse_markdown_section(
             filepath, source_name, options, repo_root,
+        )
+
+    # Fail-loud: an admitted file chunked under a non-confident verdict is
+    # surfaced immediately (operator-reviewable), never silently. The durable
+    # surface is doctor's source-quality band arm (reads parser_trace.band);
+    # this log is the index-time mirror.
+    if verdict.band != 'CONFIDENT':
+        logger.warning(
+            'shape-detection %s for %s -> dispatched %r (evidence=%s)',
+            verdict.band, filepath, shape, ','.join(verdict.evidence) or '-',
         )
 
     # Induced-rule application layer: read `.daecore/induced-rules.json` and enrich
     # chunks with rule-extracted fields + `parser_trace` provenance. Parity
     # is preserved by construction when the sidecar is missing — the loader
     # returns an empty LoadedRules and `apply` adds only parser_trace, which
-    # downstream storage ignores unless it explicitly reads the key.
+    # downstream storage ignores unless it explicitly reads the key. The
+    # detection verdict rides in the same parser_trace (parity-safe).
     loaded = induced_rules.load_sidecar(repo_root)
     induced_rules.apply(
         chunks,
@@ -153,5 +218,6 @@ def parse_auto(
         base_shape=shape,
         source_name=source_name,
         parser_name='auto',
+        verdict=verdict,
     )
     return chunks

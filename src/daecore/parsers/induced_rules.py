@@ -53,9 +53,18 @@ import logging
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from daecore.parsers import ChunkDict
+
+if TYPE_CHECKING:
+    # Type-only import: `auto` imports this module at runtime, so a runtime
+    # import here would be a cycle. `apply` reads the verdict by attribute.
+    from daecore.parsers.auto import ShapeVerdict
+
+# parser_trace keys that carry the shape-detection verdict. Listed once so the
+# re-apply carry-forward path and the write path stay in sync.
+_VERDICT_TRACE_KEYS = ('band', 'score', 'margin', 'runner_up', 'evidence')
 
 logger = logging.getLogger(__name__)
 
@@ -273,6 +282,7 @@ def apply(
     base_shape: str,
     source_name: str,
     parser_name: str = 'auto',
+    verdict: ShapeVerdict | None = None,
 ) -> list[ChunkDict]:
     """Enrich chunks with rule-extracted fields and `parser_trace` provenance.
 
@@ -287,6 +297,13 @@ def apply(
     `base_shape` is the shape `detect_shape` returned (carried through so
     parser_trace is grep-able). `source_name` lets per-source rules opt in
     only to their own source.
+
+    `verdict` (when provided by `parse_auto`) records the shape-detection
+    band/margin/evidence into `parser_trace`. These keys are parity-safe —
+    `parser_trace` is never embedded / FTS-indexed / BM25-scored. When
+    `verdict` is None (the reindex induction re-apply path, which re-stamps
+    without re-detecting) the existing verdict keys are carried forward so the
+    band survives reindex rather than being wiped.
     """
     candidate_rules = loaded.rules_by_shape.get(base_shape, [])
     # Filter per-source rules once (not per chunk).
@@ -331,10 +348,25 @@ def apply(
                     else:
                         meta[target_field] = value
             rules_applied.append(entry)
-        meta['parser_trace'] = {
+        trace: dict[str, Any] = {
             'parser': parser_name,
             'base_shape': base_shape,
             'rules_applied': rules_applied,
         }
+        if verdict is not None:
+            trace['band'] = verdict.band
+            trace['score'] = verdict.score
+            trace['margin'] = verdict.margin
+            trace['runner_up'] = verdict.runner_up
+            trace['evidence'] = list(verdict.evidence)
+        else:
+            # Carry-forward: preserve any verdict stamped at parse time so the
+            # induction re-apply pass (which passes no verdict) doesn't wipe it.
+            prev = meta.get('parser_trace')
+            if isinstance(prev, dict):
+                for k in _VERDICT_TRACE_KEYS:
+                    if k in prev:
+                        trace[k] = prev[k]
+        meta['parser_trace'] = trace
         chunk['metadata'] = meta
     return chunks

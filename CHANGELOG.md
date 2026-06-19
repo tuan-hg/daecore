@@ -6,6 +6,13 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Retire legacy `risk_domains` keyword prompt-injector.**
+  Removes the `[setup.risk_domains]` taxonomy, derived
+  `.claude/hooks/lib/daecore-risk-domains.json`, `daecore setup
+  --refresh-config`, the legacy `prompt-daecore-intent-hint.js` hook, and
+  `daecore salience seed` (keyword-seeding arm). Fresh installs stay day-0
+  quiet until salience activation supplies procedural rules — no thin
+  cold-start replacement.
 - **`daecore update` is incremental by default (2026-06-14).** Instead of a
   `pipx install --force` that force-reinstalls every dependency on each run,
   the update now reinstalls only daecore's own code and lets the resolver skip
@@ -138,7 +145,7 @@ over-surfacing). Raw JSONL logs retain full history for manual audit.
 
 The UserPromptSubmit hint hooks pointed the agent at `mcp__daecore__recall_*`
 even when the daemon was unreachable: `prompt-lessons-injector.js` fell back to
-the static `[DAECORE HINT] … call recall_lessons` string on `daemon_down` /
+the static `[DAECORE HINT]` lessons-recall string on `daemon_down` /
 `timeout` / `transport_error` (and re-emitted it ungated when the reflex was
 disabled), and the legacy `prompt-daecore-intent-hint.js` emitted it with no
 liveness check at all. Pointing the agent at an unreachable tool trains the
@@ -1572,7 +1579,7 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
   line-comment line near the top of the file using the comment style
   matching the suffix (`//` for `.js`/`.mjs`/`.cjs`/`.ts`; `#` for
   `.py`/`.toml`). Implements the full plan/apply protocol with the
-  five action paths: `CREATE`, `NOOP`, `STALE_UPGRADE`, `CUSTOMIZED`,
+  five action paths: `CREATE`, `NOOP`, `STALE_REFRESH`, `CUSTOMIZED`,
   and a new `ORPHAN_FILE_NO_MARKER` action that refuses to overwrite
   a sentinel-missing target so sibling hooks still install. Closes the
   `MarkdownSectionEngine.MERGE_SECTION` corruption path that would
@@ -1583,7 +1590,7 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
   `prompt/prompt-daecore-intent-hint.js`, `stop/stop-daecore-write-nudge.js`,
   `pre/pre-daecore-subagent-reminder.js`); replaces the markdown-section
   whole-file piggyback. 7 new tests in `WholeFileSentinelJsTests`
-  (CREATE, NOOP, STALE_UPGRADE, CUSTOMIZED, ORPHAN_FILE_NO_MARKER,
+  (CREATE, NOOP, STALE_REFRESH, CUSTOMIZED, ORPHAN_FILE_NO_MARKER,
   unsupported-suffix construction guard, Python-suffix comment style).
   Sweep: 806/1 (was 799/1).
 
@@ -1606,7 +1613,7 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
   files; a new {{claude_hooks_root}} render placeholder resolves to
   the absolute user-home path under user-scope and to
   ${CLAUDE_PROJECT_DIR} under --scope project. (2) daecore setup
-  --host X --upgrade no longer silently overwrites customized files
+  --host X --refresh-templates no longer silently overwrites customized files
   in non-interactive mode; non-TTY runs without --yes/--force abort
   with exit 2 listing the customized targets. (3) --plan setup.yaml
   honors per-host scope: from the plan file (was previously parsed
@@ -1639,7 +1646,7 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
   a fresh adopter goes from `pip install daecore` to a working,
   agent-wired, indexed workspace in one step. Idempotent — re-running
   re-checks each step. `--skip <step>` (repeatable) selectively skips;
-  `--yes` for CI; `--upgrade` runs setup with `--upgrade` semantics.
+  `--yes` for CI; `--refresh-templates` runs setup template-refresh semantics.
   Individual verbs stay callable for power users + scripting.
 
 ### Added
@@ -1656,12 +1663,12 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
   don't duplicate entries. Includes:
   - Interactive `questionary` TUI plus non-interactive
     `--host`, `--plan setup.yaml`, `--dry-run`, `--yes`, `--force`.
-  - Update flow: `--check` (CI-friendly exit 0/1) and `--upgrade`
+  - Update flow: `--check` (CI-friendly exit 0/1) and `--refresh-templates`
     (per-file `[y/n/a/q]` prompt with diff preview).
   - `--refresh-config` re-derives the Claude risk-domain JSON from
     `daecore.toml [setup.risk_domains]`.
   - `--emit-plan` writes a sample plan YAML to stdout for CI editing.
-  - Customisation detection via `content_hash:` markers — `--upgrade`
+  - Customisation detection via `content_hash:` markers — `--refresh-templates`
     never silently clobbers Daecore-owned sections you've edited.
   Adds runtime deps `tomlkit`, `pyyaml`, `questionary`. Bundles
   template assets under `daecore.setup.templates` (wheel package data).
@@ -2239,7 +2246,7 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
     warmup `total` 1.88s, overall (import + warmup) 2.51s on warm
     cache; cold-disk run 7.45s warmup, 8.19s overall. **Both well
     under the 3s p95 acceptance criterion.** Cold-start is NOT the
-    adoption blocker. The 766s `recall_lessons` hang in
+    adoption blocker. The 766s legacy lessons-recall hang in
     `mcp-logs-daecore/2026-05-09T20-50-16-420Z.jsonl:13-39` (called
     22:46:11Z, user-cancelled 22:58:57Z) lives in the recall path,
     not warmup — the connection completed in 798ms at 22:44:16Z,
@@ -2430,13 +2437,12 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
     commit; cross-agent producer attribution is captured on every recall.
 
 - **MCP `recall_X` default threshold lowered 0.35 → 0.20 (2026-05-08).**
-  Affects all `_make_recall_tool` factory tools (recall_lessons,
-  recall_errors, recall_decisions, recall_rules, recall_skills,
-  recall_research, recall_implementations, recall_handoffs,
-  recall_docs_general, recall_lessons_archive, recall_errors_archive).
+  Affects all `_make_recall_tool` factory tools (the then-active lessons,
+  errors, decisions, rules, skills, research, implementations, handoffs,
+  docs-general, lessons-archive, and errors-archive recall tools).
   `recall_memory` and `prepare_brief` are on separate code paths,
   unchanged. Symmetric with `prepare_agent_context` (already 0.20).
-  Score-probe diagnosis on the 11 organic zero-result `recall_lessons`
+  Score-probe diagnosis on the 11 organic zero-result lessons-recall
   queries from `~/.daecore/queries.jsonl` (n=22 organic of 126 total
   entries; rest are test-harness fixtures) found the genuine
   threshold-mistune band sits at cosine 0.22-0.28 — top-1 scores on

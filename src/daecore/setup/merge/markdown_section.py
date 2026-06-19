@@ -11,7 +11,7 @@ The Daecore-owned block is delimited by paired HTML comments:
 
 Content outside those markers is never modified. The template-version
 marker (separate single-line comment) carries the SHA pair used by
-`--upgrade` to detect both template churn and user edits inside the
+`--refresh-templates` to detect both template churn and user edits inside the
 managed section.
 """
 from __future__ import annotations
@@ -144,7 +144,7 @@ class MarkdownSectionEngine:
                 rationale='Daecore section absent; appending after existing content.',
             )
 
-        # Section present — decide between NOOP, STALE_UPGRADE, CUSTOMIZED.
+        # Section present — decide between NOOP, STALE_REFRESH, CUSTOMIZED.
         installed_inner = existing[span[1]:span[2]].strip('\n')
         current_inner_hash = hash_content(installed_inner)
         marker_match = TEMPLATE_MARKER_RE.search(existing[: span[0]]) or TEMPLATE_MARKER_RE.search(existing)
@@ -173,7 +173,7 @@ class MarkdownSectionEngine:
                 diff_preview=_unified_diff(existing, new_payload),
                 rationale=(
                     'Section content has been edited since install. '
-                    '--upgrade will prompt for 3-way merge resolution.'
+                    '--refresh-templates will prompt for 3-way merge resolution.'
                 ),
                 metadata={
                     'installed_hash_recorded': recorded_installed_hash,
@@ -183,7 +183,7 @@ class MarkdownSectionEngine:
 
         new_payload = self._replace_section(existing, span, marker_line, rendered_inner)
         return MergePlan(
-            action=MergeAction.STALE_UPGRADE,
+            action=MergeAction.STALE_REFRESH,
             target_path=Path('<unbound>'),
             payload=new_payload,
             diff_preview=_unified_diff(existing, new_payload),

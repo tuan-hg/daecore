@@ -1,9 +1,8 @@
-"""`daecore salience seed` + `daecore inspect salience`.
+"""`daecore inspect salience`.
 
-Seeded rules are GLOBAL, manual-source, confirmed procedural rules — the
-acceptance test proves one fires end-to-end through the real engine (floor +
-scope + trigger all correct). Also pins the subagent-write-refusal invariant:
-no MCP tool path can author a procedural rule.
+Procedural rules are operator-authored only — no MCP tool can create one.
+Tests seed rules directly via `MemoryStore.remember` to exercise inspect and
+engine paths without the retired keyword-seeding CLI.
 """
 from __future__ import annotations
 
@@ -11,7 +10,7 @@ import types
 from pathlib import Path
 
 import daecore
-from daecore.cli.salience_commands import cmd_inspect_salience, seed_salience_rules
+from daecore.cli.salience_commands import cmd_inspect_salience
 from daecore.config import load_config
 from daecore.memory import MemoryStore
 from daecore.memory.coordinates import EpistemicClass, MemoryKind
@@ -34,53 +33,38 @@ def _store(tmp_path, monkeypatch) -> MemoryStore:
     return MemoryStore(load_config(toml))
 
 
+def _remember_procedural_rule(store, *, domain: str, keyword: str) -> None:
+    store.remember(
+        content=(
+            f"Touches {domain.replace('_', ' ')} ('{keyword}'): recall prior "
+            f'lessons and resolved errors for known traps before editing.'
+        ),
+        memory_kind=MemoryKind.PROCEDURAL.value,
+        trigger_condition={
+            'content_pattern': keyword,
+            'cooldown_seconds': 600,
+            'max_fires_per_session': 3,
+        },
+        epistemic_class=EpistemicClass.CONFIRMED.value,
+        action_vector='recommend',
+        source='manual-source',
+        scope=None,
+        confidence=1.0,
+        metadata={'salience_seed_domain': domain, 'salience_seed_keyword': keyword},
+    )
+
+
 def _procedural(store):
     return [r for r in store.list_records() if r.memory_kind == MemoryKind.PROCEDURAL.value]
 
 
-def test_seed_creates_global_confirmed_procedural_rules(tmp_path, monkeypatch):
+def test_procedural_rule_fires_through_engine(tmp_path, monkeypatch):
     store = _store(tmp_path, monkeypatch)
-    domains = {'money_movement': ['ledger', 'payout'], 'auth_session': ['jwt', 'oauth']}
-    res = seed_salience_rules(store, domains)
-    assert res == {'created': 4, 'skipped': 0}  # one rule per (domain, keyword)
-    rules = _procedural(store)
-    assert len(rules) == 4
-    for r in rules:
-        assert r.epistemic_class == EpistemicClass.CONFIRMED.value  # clears the floor
-        assert r.source == 'manual-source'
-        assert r.scope is None  # global — applies in every project
-        assert r.action_vector == 'recommend'
-        # content_pattern is a literal keyword (matcher does substring, not regex)
-        meta = r.metadata or {}
-        domain, keyword = meta.get('salience_seed_domain'), meta.get('salience_seed_keyword')
-        assert domain in domains and keyword in domains[domain]
-        assert r.trigger_condition.get('content_pattern') == keyword
-
-
-def test_seed_is_idempotent(tmp_path, monkeypatch):
-    store = _store(tmp_path, monkeypatch)
-    domains = {'money_movement': ['ledger']}
-    assert seed_salience_rules(store, domains)['created'] == 1
-    second = seed_salience_rules(store, domains)
-    assert second == {'created': 0, 'skipped': 1}
-    assert len(_procedural(store)) == 1
-
-
-def test_seed_skips_empty_keyword_domains(tmp_path, monkeypatch):
-    store = _store(tmp_path, monkeypatch)
-    res = seed_salience_rules(store, {'good': ['ledger'], 'empty': [], 'bad': [None, '']})
-    assert res['created'] == 1 and res['skipped'] == 2
-
-
-def test_seeded_rule_fires_through_engine(tmp_path, monkeypatch):
-    # ACCEPTANCE: a seeded rule is fire-eligible end-to-end (floor + scope +
-    # trigger). The engine scope differs from the rule's None (global) scope, so
-    # this also proves global rules fire in any project.
-    store = _store(tmp_path, monkeypatch)
-    seed_salience_rules(store, {'money_movement': ['ledger', 'payout']})
+    _remember_procedural_rule(store, domain='money_movement', keyword='ledger')
+    _remember_procedural_rule(store, domain='money_movement', keyword='payout')
     rules = _procedural(store)
 
-    class _Backend:  # empty retrieval — only the explicit seeded rule can fire
+    class _Backend:
         def memory_items(self, query, *, limit):
             return []
 
@@ -102,7 +86,7 @@ def test_seeded_rule_fires_through_engine(tmp_path, monkeypatch):
 
 def test_inspect_salience_renders_rules_and_flags(tmp_path, monkeypatch, capsys):
     store = _store(tmp_path, monkeypatch)
-    seed_salience_rules(store, {'money_movement': ['ledger']})
+    _remember_procedural_rule(store, domain='money_movement', keyword='ledger')
     args = types.SimpleNamespace(
         config=str(tmp_path / 'daecore.toml'), format='markdown',
         home=str(tmp_path / 'home'),
@@ -111,11 +95,9 @@ def test_inspect_salience_renders_rules_and_flags(tmp_path, monkeypatch, capsys)
     assert cmd_inspect_salience(args) == 0
     out = capsys.readouterr().out
     assert 'Salience rules' in out and 'money_movement' in out
-    # under-firing: the seeded rule has 0 lifetime fires → listed.
     args.under_firing = True
     cmd_inspect_salience(args)
     assert 'money_movement' in capsys.readouterr().out
-    # proposer-driven view is empty in v1.
     args.under_firing = False
     args.proposed = True
     cmd_inspect_salience(args)
@@ -123,9 +105,6 @@ def test_inspect_salience_renders_rules_and_flags(tmp_path, monkeypatch, capsys)
 
 
 def test_no_mcp_tool_can_author_procedural_rules():
-    # The remember MCP tool exposes no memory_kind / trigger_condition,
-    # so no MCP caller (subagent or not) can
-    # author a fire-eligible procedural rule. Rules are seed/operator-only.
     tools_dir = Path(daecore.__file__).resolve().parent / 'server' / 'tools'
     for f in sorted(tools_dir.glob('*.py')):
         src = f.read_text(encoding='utf-8')

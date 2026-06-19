@@ -15,7 +15,7 @@ Three fields:
 - `VERSION`        — Daecore package version that wrote the file.
 - `TEMPLATE_HASH`  — SHA-256/8 of the template text as it shipped.
 - `INSTALLED_HASH` — SHA-256/8 of the rendered between-markers text
-                     at install time. Used by `--upgrade` to detect
+                     at install time. Used by `--refresh-templates` to detect
                      user customisation: current-on-disk hash != this
                      means the user edited the section since install.
 

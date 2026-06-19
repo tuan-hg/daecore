@@ -4,7 +4,7 @@ Covers:
   - daemon-pidfile: skipped when no daemon, skipped when pidfile reappears,
     prompt-required when PID discovery fails, dry-run returns fixed without
     writing, writes pidfile with observed PID and _recovered=True flag.
-  - mcp-json-paths: returns prompt-required with setup --upgrade hint.
+  - mcp-json-paths: returns prompt-required with setup --refresh-templates hint.
   - mcp-json-template-hash: returns prompt-required with setup hint.
 """
 from __future__ import annotations
@@ -157,10 +157,10 @@ class RemediateDaemonPidfileTests(unittest.TestCase):
 class RemediateMcpJsonPathsTests(unittest.TestCase):
     """Tests for ``_remediate_mcp_json_paths``."""
 
-    def test_returns_prompt_required_with_setup_upgrade_hint(self):
+    def test_returns_prompt_required_with_setup_refresh_templates_hint(self):
         outcome = _remediate_mcp_json_paths(_ctx(Path('/tmp')))
         self.assertEqual(outcome.status, 'prompt-required')
-        self.assertIn('daecore setup --upgrade', outcome.detail)
+        self.assertIn('daecore setup --refresh-templates', outcome.detail)
         self.assertIn('.mcp.json', outcome.detail)
 
     def test_also_mentions_setup_check(self):
@@ -178,7 +178,7 @@ class RemediateMcpJsonTemplateHashTests(unittest.TestCase):
     def test_returns_prompt_required_with_setup_hint(self):
         outcome = _remediate_mcp_json_template_hash(_ctx(Path('/tmp')))
         self.assertEqual(outcome.status, 'prompt-required')
-        self.assertIn('daecore setup --upgrade', outcome.detail)
+        self.assertIn('daecore setup --refresh-templates', outcome.detail)
 
     def test_mentions_force_flag_for_hand_edits(self):
         outcome = _remediate_mcp_json_template_hash(_ctx(Path('/tmp')))
@@ -216,9 +216,9 @@ class RegistryIntegrationTests(unittest.TestCase):
         from daecore.doctor.remediation import dispatch
         ctx = RemediationContext(project_root=Path('/tmp'), yes=True)
         outcome = dispatch('mcp-json-paths', 'FAIL', ctx=ctx)
-        # fn returns prompt-required (user must run setup --upgrade)
+        # fn returns prompt-required (user must run setup --refresh-templates)
         self.assertEqual(outcome.status, 'prompt-required')
-        self.assertIn('daecore setup --upgrade', outcome.detail)
+        self.assertIn('daecore setup --refresh-templates', outcome.detail)
 
     def test_mcp_json_template_hash_prompt_tier_requires_yes(self):
         from daecore.doctor.remediation import dispatch

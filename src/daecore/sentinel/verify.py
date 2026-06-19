@@ -163,7 +163,7 @@ def verify_owned_block(
             observed=block.version,
             expected=expected_version,
             remediation_hint=(
-                'run `daecore setup --upgrade`.'
+                'run `daecore setup --refresh-templates`.'
                 if breach_kind is BreachKind.VERSION_DRIFT
                 else 'upgrade this Daecore runtime before reading the file.'
             ),

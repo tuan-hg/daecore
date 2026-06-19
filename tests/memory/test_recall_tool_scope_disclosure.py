@@ -42,14 +42,14 @@ def _fake_source(name: str) -> object:
 
 
 class TestScopeDisclosureInDocstring(unittest.TestCase):
-    def test_recall_lessons_docstring_mentions_scope_and_limitations_doc(self):
-        tool = _make_recall_tool(_fake_source('lessons'), all_sources=())
+    def test_recall_handoffs_docstring_mentions_scope_and_limitations_doc(self):
+        tool = _make_recall_tool(_fake_source('handoffs'), all_sources=())
         ds = tool.__doc__ or ''
         self.assertIn('scope', ds.lower())
         self.assertIn('LIMITATIONS.md', ds)
 
-    def test_recall_errors_docstring_mentions_scope_and_limitations_doc(self):
-        tool = _make_recall_tool(_fake_source('errors'), all_sources=())
+    def test_custom_source_docstring_mentions_scope_and_limitations_doc(self):
+        tool = _make_recall_tool(_fake_source('project_notes'), all_sources=())
         ds = tool.__doc__ or ''
         self.assertIn('scope', ds.lower())
         self.assertIn('LIMITATIONS.md', ds)

@@ -45,6 +45,17 @@ class CliParserTests:
         args = build_parser().parse_args(['--confirm-detected'])
         assert args.confirm_detected is True
 
+    def test_refresh_templates_flag_is_exposed(self):
+        from daecore.setup.install import build_parser
+        args = build_parser().parse_args(['--refresh-templates'])
+        assert args.refresh_templates is True
+
+    def test_upgrade_flag_is_removed(self):
+        from daecore.setup.install import build_parser
+        with pytest.raises(SystemExit) as exc:
+            build_parser().parse_args(['--upgrade'])
+        assert exc.value.code == 2
+
 
 class OrchestratorTests:
     """`run_install` walks steps in order, honours `--skip`, summarises results."""
@@ -64,7 +75,7 @@ class OrchestratorTests:
         opts = install.InstallOptions(
             skip=frozenset({'init', 'warm', 'refresh', 'doctor'}),
             yes=True,
-            upgrade=False,
+            refresh_templates=False,
             project_root=tmp_path,
             config_path=None,
             host=('all',),
@@ -106,7 +117,7 @@ class OrchestratorTests:
         opts = install.InstallOptions(
             skip=frozenset({'init', 'warm', 'setup', 'refresh', 'doctor'}),
             yes=True,
-            upgrade=False,
+            refresh_templates=False,
             project_root=tmp_path,
             config_path=None,
             host=('all',),
@@ -150,7 +161,7 @@ class OrchestratorTests:
         opts = install.InstallOptions(
             skip=frozenset({'init', 'warm', 'setup', 'refresh', 'doctor'}),
             yes=True,
-            upgrade=False,
+            refresh_templates=False,
             project_root=tmp_path,
             config_path=None,
             host=('all',),
@@ -190,7 +201,7 @@ class OrchestratorTests:
         opts = install.InstallOptions(
             skip=frozenset({'init', 'warm', 'refresh', 'doctor'}),
             yes=True,
-            upgrade=False,
+            refresh_templates=False,
             project_root=tmp_path,
             config_path=None,
             host=('all',),
@@ -221,7 +232,7 @@ class OrchestratorTests:
         opts = install.InstallOptions(
             skip=frozenset({'init', 'warm', 'refresh', 'doctor'}),
             yes=True,
-            upgrade=False,
+            refresh_templates=False,
             project_root=bogus,
             config_path=None,
             host=('all',),
@@ -253,7 +264,7 @@ class OrchestratorTests:
         opts = install.InstallOptions(
             skip=frozenset({'init', 'warm', 'refresh', 'doctor'}),
             yes=True,
-            upgrade=False,
+            refresh_templates=False,
             project_root=tmp_path,
             config_path=None,
             host=('all',),
@@ -330,7 +341,7 @@ class OrchestratorTests:
         opts = install.InstallOptions(
             skip=frozenset({'init', 'warm', 'setup', 'refresh', 'doctor'}),
             yes=True,
-            upgrade=False,
+            refresh_templates=False,
             project_root=project,
             config_path=None,
             host=('all',),
@@ -377,7 +388,7 @@ class OrchestratorTests:
         opts = install.InstallOptions(
             skip=frozenset(),
             yes=True,
-            upgrade=False,
+            refresh_templates=False,
             project_root=workspace,
             config_path=None,
             host=('all',),
@@ -411,7 +422,7 @@ class OrchestratorTests:
         opts = install.InstallOptions(
             skip=frozenset(),
             yes=True,
-            upgrade=False,
+            refresh_templates=False,
             project_root=workspace,
             config_path=None,
             host=('all',),
@@ -450,7 +461,7 @@ class OrchestratorTests:
         opts = install.InstallOptions(
             skip=frozenset(),
             yes=True,
-            upgrade=False,
+            refresh_templates=False,
             project_root=workspace,
             config_path=None,
             host=('all',),
@@ -508,7 +519,7 @@ class OrchestratorTests:
         opts = install.InstallOptions(
             skip=frozenset(),
             yes=True,
-            upgrade=False,
+            refresh_templates=False,
             project_root=workspace,
             config_path=None,
             host=('all',),
@@ -535,7 +546,7 @@ class AcceleratorPreflightTests:
         return install.InstallOptions(
             skip=frozenset(),
             yes=yes,
-            upgrade=False,
+            refresh_templates=False,
             project_root=project,
             config_path=None,
             host=('all',),
@@ -716,7 +727,7 @@ class AcceleratorPreflightTests:
         opts = install.InstallOptions(
             skip=frozenset({'warm'}),
             yes=True,
-            upgrade=False,
+            refresh_templates=False,
             project_root=tmp_path,
             config_path=None,
             host=('all',),
@@ -738,7 +749,7 @@ class FsVirtualizationInstallTests:
         return install.InstallOptions(
             skip=frozenset(install.STEP_NAMES),
             yes=True,
-            upgrade=False,
+            refresh_templates=False,
             project_root=project,
             config_path=None,
             host=('all',),

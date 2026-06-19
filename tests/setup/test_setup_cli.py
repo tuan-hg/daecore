@@ -305,10 +305,10 @@ class CliTests:
         assert command == 'C:/bin/daecore-mcp.exe'
         assert cursor_mcp_doc['mcpServers']['daecore']['args'] == []
         assert cursor_mcp_doc['mcpServers']['daecore']['_daecore_owned'] == 'cursor.mcp.daecore@1'
-        # Project still owns AGENTS.md, copilot, and the risk-domains JSON.
+        # Project still owns AGENTS.md and copilot instructions.
         assert (scaffolded / 'AGENTS.md').exists()
         assert (scaffolded / '.github' / 'copilot-instructions.md').exists()
-        assert (scaffolded / '.claude' / 'hooks' / 'lib' / 'daecore-risk-domains.json').exists()
+        assert not (scaffolded / '.claude' / 'hooks' / 'lib' / 'daecore-risk-domains.json').exists()
         # Project Claude dirs should NOT carry hook scripts under user-scope default.
         assert not (scaffolded / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js').exists()
         # `.mcp.json` is project-scoped (Claude reads it from project root)
@@ -588,9 +588,9 @@ class PlanFileTests:
 class ScopeAndDelegationRegressionTests:
     """Pin behaviours that regressed under the user-scope flip + install rollup.
 
-    Each test pins one of the 5 defects surfaced 2026-05-12: scope-aware
-    settings paths, TTY-decoupled upgrade prompt, plan-file scope honoring,
-    --refresh-config standalone path, and package-data launcher resolution.
+    Each test pins one of the scope/regression defects surfaced 2026-05-12:
+    scope-aware settings paths, TTY-decoupled refresh prompt, plan-file scope
+    honoring, and package-data launcher resolution.
     """
 
     def test_user_scope_settings_invoke_absolute_hook_paths(self, scaffolded):
@@ -726,7 +726,7 @@ class ScopeAndDelegationRegressionTests:
         )
         assert proc.returncode == 0, proc.stderr
 
-    def test_explicit_host_upgrade_does_not_clobber_customized(self, scaffolded):
+    def test_explicit_host_refresh_templates_does_not_clobber_customized(self, scaffolded):
         import json
 
         from daecore.setup import cli
@@ -740,12 +740,20 @@ class ScopeAndDelegationRegressionTests:
             if entry.get('_daecore_owned') == 'claude.hooks.session-start-banner@1':
                 entry['hooks'][0]['command'] = 'node "/USER/EDITED/path.js"'
         settings_path.write_text(json.dumps(data, indent=2), encoding='utf-8')
-        rc2 = cli.main(['--host', 'claude', '--upgrade',
+        rc2 = cli.main(['--host', 'claude', '--refresh-templates',
                         '--project-root', str(scaffolded)])
         assert rc2 == 2, f'expected exit 2, got {rc2}'
         post = json.loads(settings_path.read_text(encoding='utf-8'))
         cmd = post['hooks']['SessionStart'][0]['hooks'][0]['command']
-        assert '/USER/EDITED/path.js' in cmd, 'upgrade clobbered user edit'
+        assert '/USER/EDITED/path.js' in cmd, 'refresh-templates clobbered user edit'
+
+    def test_setup_upgrade_flag_is_removed(self):
+        from daecore.setup import cli
+
+        with pytest.raises(SystemExit) as exc:
+            cli.build_parser().parse_args(['--upgrade'])
+
+        assert exc.value.code == 2
 
     def test_plan_file_scope_project_routes_writes_to_repo(self, scaffolded):
         from daecore.setup import cli
@@ -773,17 +781,37 @@ class ScopeAndDelegationRegressionTests:
                 / '00-daecore-memory-layer.mdc').exists()
         assert (scaffolded / '.cursor' / 'mcp.json').exists()
 
-    def test_refresh_config_regenerates_risk_domains_only(self, scaffolded):
+    def test_install_plan_excludes_retired_risk_domain_artefacts(self, scaffolded):
+        """Composition-seam regression: plan must not emit retired keyword-injector files."""
+        import daecore
+        from daecore.setup.config import SetupConfig
+        from daecore.setup.detection import detect_all
+        from daecore.setup.plan import build_plan
+        from daecore.setup.render import build_render_params
+
+        signals = detect_all(scaffolded)
+        params = build_render_params(daecore_version=daecore.__version__)
+        plans = build_plan(
+            signals=signals,
+            enabled_hosts={'claude': True, 'agents_md': False, 'claude_md': False,
+                           'codex': False, 'cursor': False, 'copilot': False},
+            setup_config=SetupConfig(),
+            render_params=params,
+            project_root=scaffolded,
+        )
+        target_paths = [
+            str(item.target_path).replace('\\', '/')
+            for host_plan in plans
+            if host_plan.enabled
+            for item in host_plan.items
+        ]
+        assert not any('daecore-risk-domains.json' in p for p in target_paths)
+        assert not any('prompt-daecore-intent-hint.js' in p for p in target_paths)
+
         from daecore.setup import cli
-        rc = cli.main(['--refresh-config',
+        rc = cli.main(['--dry-run', '--host', 'claude', '--yes',
                        '--project-root', str(scaffolded)])
         assert rc == 0
-        target = (scaffolded / '.claude' / 'hooks' / 'lib'
-                  / 'daecore-risk-domains.json')
-        assert target.exists()
-        text = target.read_text(encoding='utf-8')
-        assert '_daecore_owned' in text
-        assert 'money_movement' in text
 
     def test_launcher_resolves_from_package_data(self):
         from importlib import resources

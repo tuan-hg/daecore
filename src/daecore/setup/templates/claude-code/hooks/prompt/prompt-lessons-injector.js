@@ -12,10 +12,8 @@
  * harness to inject. The hook does no client-side intent classification or
  * rendering — the gate owns relevance, dedup, budget, and pedigree.
  *
- * Salience-only: the former keyword-classifier reflex (classifyIntent /
- * detectRiskDomains / fetchDaecoreContext) was removed — the risk-domain
- * taxonomy now lives in operator-seeded procedural rules (`daecore salience
- * seed`), so there are no firing rules until the operator seeds them.
+ * Salience-only: the former keyword-classifier reflex was removed. Day-0
+ * installs stay quiet until salience activation supplies procedural rules.
  *
  * On a down/cold daemon the relay emits nothing. The MCP launcher owns daemon
  * autostart; prompt hooks must not create a second spawn path.

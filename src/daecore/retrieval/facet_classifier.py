@@ -1,19 +1,20 @@
 """Deterministic facet resolution for corpus ingest.
 
 Resolution order for a section's content type: config override (path pin) >
-frontmatter `type:` > the comprehension classifier
+frontmatter `type:` > retired trap source shape > the comprehension classifier
 (`inference/comprehension_classifier.py`, gated per-source by
 `embedding_eligible`) > unstamped. The deterministic tiers live here as pure
 functions so the precedence policy is unit-testable without a model or a
 corpus; the learned tier lives in its own serving module.
 
-content_type is seeded only from EXPLICIT declarations — an operator's path
-pin or a document's own frontmatter `type:`. File-path shape is deliberately
-NOT a content_type signal: where a file lives is hardcoded per repo and does
-not travel, so a doc's facet is left to the content-based comprehension
-classifier (portable) over a path guess. (authority and lifecycle still read
-structural signals — roots-prefix and the section heading — because those are
-provenance and status, not a content_type claim.)
+content_type is seeded from explicit declarations — an operator's path pin or a
+document's own frontmatter `type:` — plus the retired lesson/error source shapes
+whose public recall path is now the trap facet. Other file-path shapes are
+deliberately NOT a content_type signal: where a file lives is hardcoded per repo
+and does not travel, so a doc's facet is left to the content-based
+comprehension classifier (portable) over a path guess. (authority and lifecycle
+still read structural signals — roots-prefix and the section heading — because
+those are provenance and status, not a content_type claim.)
 """
 from __future__ import annotations
 
@@ -127,12 +128,12 @@ def _match_root_authority(source_path: str | None, roots: Sequence) -> str | Non
 class DeterministicFacets:
     """Facets resolved from non-embedding signals. A None content_type means
     'no deterministic signal — fall through to the classifier'. `source` names
-    the winning content_type tier (override | frontmatter).
+    the winning content_type tier (override | frontmatter | source_parser).
     """
     content_type: str | None
     lifecycle: str | None
     authority: str | None
-    source: str | None  # winning content_type tier: override | frontmatter
+    source: str | None  # winning content_type tier: override | frontmatter | source_parser
 
 
 def resolve_deterministic_facets(

@@ -371,6 +371,11 @@ def _check_source_quality(config) -> DoctorFinding:
       - chunk_count == 0          → FAIL  (parser produced no output)
       - >80% chunks <50 chars     → WARN  (parser fragmenting or stub content)
       - chunk_count == 1          → WARN  (parser collapsed everything; likely shape mismatch)
+      - parser_trace.band LOW/ABSTAIN → WARN  (shape detector was not confident;
+                                              file dispatched to safe-superset)
+      - facet-suppressed source w/ NULL content_types → WARN  (source-routed tool
+                                              suppressed but chunks unstamped, so
+                                              unreachable via its facet tool)
 
     Skipped silently when the config has no ``[[sources]]`` (default-template
     install) or when the index doesn't exist yet (``daecore refresh`` not run).
@@ -399,6 +404,47 @@ def _check_source_quality(config) -> DoctorFinding:
             return DoctorFinding('source-quality', 'FAIL', f'query failed: {e}')
         per_source = {row[0]: (row[1], row[2] or 0) for row in rows}
 
+        # Shape-detection band arm: files whose detection verdict fell below the
+        # confidence bar (parser_trace.band in LOW/ABSTAIN) were dispatched to
+        # the safe-superset shape — surface them so the operator can review a
+        # possibly mis-detected file. parser_trace is JSON in `metadata`;
+        # NULL/absent band is excluded by the IN filter (pinned-parser chunks
+        # have no parser_trace). Degrades to no-op if JSON1 is unavailable.
+        low_abstain: dict[str, int] = {}
+        try:
+            for src_name, n_files in cur.execute(
+                "SELECT source, COUNT(DISTINCT source_path) "
+                "FROM chunks "
+                "WHERE json_extract(metadata, '$.parser_trace.band') "
+                "IN ('LOW', 'ABSTAIN') "
+                "GROUP BY source"
+            ).fetchall():
+                low_abstain[src_name] = n_files
+        except Exception:  # noqa: BLE001 — JSON1 missing / legacy index; arm is additive
+            low_abstain = {}
+
+        # Facet-suppression coverage arm: a source whose source-routed recall
+        # tool is suppressed (decisions/rules/design facet names, or trap
+        # names/parsers) relies ENTIRELY on its facet tool, which matches on
+        # `content_types`. Chunks left with NULL content_types (no override /
+        # frontmatter AND no classifier — e.g. a partial warm where the
+        # classifier bundle failed to download) are unreachable: no source tool,
+        # no facet match. Surface them so the operator can add [[overrides]]
+        # pins, `type:` frontmatter, or repair the classifier.
+        from daecore.server.recall_surface import source_has_facet_recall
+        suppressed = {s.name for s in config.sources if source_has_facet_recall(s)}
+        stranded: dict[str, int] = {}
+        if suppressed:
+            try:
+                for src_name, n in cur.execute(
+                    "SELECT source, COUNT(*) FROM chunks "
+                    "WHERE content_types IS NULL GROUP BY source"
+                ).fetchall():
+                    if src_name in suppressed and n:
+                        stranded[src_name] = n
+            except Exception:  # noqa: BLE001 — column missing / legacy index; arm is additive
+                stranded = {}
+
         zero_chunks: list[str] = []
         short_dominant: list[str] = []
         single_chunk: list[str] = []
@@ -420,6 +466,25 @@ def _check_source_quality(config) -> DoctorFinding:
             problems.append(f"{len(single_chunk)} single-chunk: {', '.join(single_chunk)}")
         if short_dominant:
             problems.append(f"{len(short_dominant)} short-dominant: {', '.join(short_dominant)}")
+        if low_abstain:
+            flagged = [
+                f'{name} ({cnt} file{"" if cnt == 1 else "s"})'
+                for name, cnt in sorted(low_abstain.items())
+            ]
+            problems.append(
+                f"{len(low_abstain)} low-confidence shape detection: "
+                f"{', '.join(flagged)}"
+            )
+        if stranded:
+            flagged_s = [
+                f'{name} ({n} chunk{"" if n == 1 else "s"})'
+                for name, n in sorted(stranded.items())
+            ]
+            problems.append(
+                f"{len(stranded)} facet-suppressed source(s) with unreachable "
+                f"unstamped chunks (classifier missing? add [[overrides]] pins "
+                f"or `type:` frontmatter): {', '.join(flagged_s)}"
+            )
 
         if zero_chunks:
             return DoctorFinding('source-quality', 'FAIL', '; '.join(problems))
@@ -822,7 +887,7 @@ def _check_setup_ledger_writer() -> DoctorFinding:
         return DoctorFinding(
             'setup-ledger-writer', 'WARN',
             f'{stop_hook} lacks ledger-writing code. '
-            f'Re-run `daecore setup --upgrade` to refresh.',
+            f'Re-run `daecore setup --refresh-templates` to refresh.',
         )
     if not ledger.exists():
         return DoctorFinding(
@@ -1789,7 +1854,7 @@ def _check_mcp_json_paths(project_root: Path) -> DoctorFinding:
         return DoctorFinding(
             'mcp-json-paths', 'FAIL',
             f'{mcp_json} references missing files: {"; ".join(missing)}. '
-            'Run `daecore setup --upgrade` to refresh the template.',
+            'Run `daecore setup --refresh-templates` to refresh the template.',
         )
     return DoctorFinding('mcp-json-paths', 'OK', f'all paths in {mcp_json.name} resolve')
 
@@ -1842,7 +1907,7 @@ def _check_mcp_json_template_hash(project_root: Path) -> DoctorFinding:
             'mcp-json-template-hash', 'WARN',
             f'.mcp.json template hash drift '
             f'(recorded={recorded_template_hash}, expected={expected_template_hash}). '
-            'Run `daecore setup --upgrade` to refresh the daecore env block.',
+            'Run `daecore setup --refresh-templates` to refresh the daecore env block.',
         )
 
     # Template hash matches. Now check whether the daecore-owned section
@@ -1864,7 +1929,8 @@ def _check_mcp_json_template_hash(project_root: Path) -> DoctorFinding:
                 'mcp-json-template-hash', 'WARN',
                 '.mcp.json daecore-owned section has been hand-edited since install '
                 '(content hash drift). Run `daecore setup --check` to review the diff, '
-                'then `--upgrade` to reset to the template or `--upgrade --force` to '
+                'then `--refresh-templates` to reset to the template or '
+                '`--refresh-templates --force` to '
                 're-stamp the hash while keeping your edits.',
             )
 
@@ -1954,7 +2020,7 @@ def _check_codex_cli_config_home(project_root: Path) -> DoctorFinding:
         'codex-cli-config-home',
         'WARN',
         f'Daecore Codex config exists at {codex_config}, but Codex CLI did '
-        f'not list Daecore. Run `daecore setup --host codex --upgrade --yes` '
+        f'not list Daecore. Run `daecore setup --host codex --refresh-templates --yes` '
         f'and restart Codex. Detail: {detail[:240]}',
     )
 

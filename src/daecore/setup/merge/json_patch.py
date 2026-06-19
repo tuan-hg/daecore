@@ -150,13 +150,13 @@ class JsonPatchEngine:
             action = MergeAction.CUSTOMIZED
             rationale = (
                 'Daecore-owned settings.json entries have been edited since install. '
-                '--upgrade will prompt for resolution.'
+                '--refresh-templates will prompt for resolution.'
             )
         elif base.get(SETUP_VERSION_KEY) is None:
             action = MergeAction.MERGE_KEYS
             rationale = 'Daecore patches absent; inserting alongside existing entries.'
         else:
-            action = MergeAction.STALE_UPGRADE
+            action = MergeAction.STALE_REFRESH
             rationale = 'Older Daecore template recorded; refreshing patches in place.'
 
         return MergePlan(

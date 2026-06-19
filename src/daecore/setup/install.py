@@ -60,7 +60,7 @@ class InstallOptions:
 
     skip: frozenset[str]
     yes: bool
-    upgrade: bool
+    refresh_templates: bool
     project_root: Path
     config_path: Path | None
     host: tuple[str, ...]
@@ -106,8 +106,11 @@ def build_parser() -> argparse.ArgumentParser:
             'non-interactive install. Required with --yes in CI to import them.'
         ),
     )
-    p.add_argument('--upgrade', action='store_true',
-                   help='Run setup with --upgrade (refresh stale templates).')
+    p.add_argument(
+        '--refresh-templates',
+        action='store_true',
+        help='Run setup with --refresh-templates.',
+    )
     p.add_argument(
         '--host',
         action='append',
@@ -263,7 +266,7 @@ def main(argv: list[str] | None = None) -> int:
     opts = InstallOptions(
         skip=frozenset(args.skip),
         yes=bool(args.yes),
-        upgrade=bool(args.upgrade),
+        refresh_templates=bool(args.refresh_templates),
         project_root=args.project_root.resolve(),
         config_path=args.config,
         host=tuple(args.host) or ('all',),
@@ -563,7 +566,15 @@ def _drift_audit(project_root: Path) -> None:
 def _orphan_target_filenames(project_root: Path) -> list[str]:
     """Discover hook-file basenames referenced by sentinel-owned blocks /
     dispatcher entries whose target no longer exists on disk."""
-    referenced: set[str] = set()
+    # Names referenced by a sentinel-bearing settings block are owned by that
+    # `_daecore_owned` sentinel — the durable ownership anchor that SURVIVES a
+    # hook being retired from the canonical filename list. Names seen only in a
+    # chain dispatcher carry no sentinel, so they fall back to the
+    # filename-convention heuristic. Anchoring settings-sourced names on the
+    # sentinel (rather than the live filename list) is what lets the audit clean
+    # up a *retired* hook's orphan block instead of skipping it.
+    sentinel_owned: set[str] = set()
+    convention_named: set[str] = set()
     settings_path = project_root / '.claude' / 'settings.json'
     if settings_path.is_file():
         try:
@@ -583,7 +594,7 @@ def _orphan_target_filenames(project_root: Path) -> list[str]:
                             for token in command.split('"'):
                                 stem = token.strip().rsplit('/', 1)[-1].rsplit('\\', 1)[-1]
                                 if stem.endswith('.js'):
-                                    referenced.add(stem)
+                                    sentinel_owned.add(stem)
         except (OSError, json.JSONDecodeError):
             pass
     chains_dir = project_root / '.claude' / 'hooks' / 'chains'
@@ -595,7 +606,7 @@ def _orphan_target_filenames(project_root: Path) -> list[str]:
                     if token.startswith('../') and '/' in token:
                         stem = token.rsplit('/', 1)[-1]
                         if stem:
-                            referenced.add(stem if stem.endswith('.js') else stem + '.js')
+                            convention_named.add(stem if stem.endswith('.js') else stem + '.js')
         except OSError:
             pass
 
@@ -607,9 +618,12 @@ def _orphan_target_filenames(project_root: Path) -> list[str]:
     from daecore.setup.uninstall import is_daecore_owned_hook
 
     orphans: list[str] = []
-    for name in referenced:
-        if not is_daecore_owned_hook(name):
-            continue  # only audit Daecore-owned filenames
+    for name in sentinel_owned | convention_named:
+        # Sentinel-owned names need no filename check (the block sentinel proves
+        # ownership even for a retired hook); sentinel-less chain refs fall back
+        # to the naming-convention heuristic.
+        if name not in sentinel_owned and not is_daecore_owned_hook(name):
+            continue
         candidates = [
             project_root / '.claude' / 'hooks' / sub / name
             for sub in ('session', 'prompt', 'stop', 'pre')
@@ -783,8 +797,8 @@ def _rerun_install_after_accelerator_fix(opts: InstallOptions) -> int:
         argv.extend(['--skip', step])
     if opts.yes:
         argv.append('--yes')
-    if opts.upgrade:
-        argv.append('--upgrade')
+    if opts.refresh_templates:
+        argv.append('--refresh-templates')
     for host in opts.host:
         argv.extend(['--host', host])
     if opts.scope:
@@ -946,8 +960,8 @@ def _run_setup(opts: InstallOptions) -> int:
     from daecore.setup.cli import main as setup_main
     argv: list[str] = ['--yes' if opts.yes else None]
     argv = [a for a in argv if a is not None]
-    if opts.upgrade:
-        argv.append('--upgrade')
+    if opts.refresh_templates:
+        argv.append('--refresh-templates')
     if opts.scope:
         argv.extend(['--scope', opts.scope])
     if opts.allow_editable_runtime:

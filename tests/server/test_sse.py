@@ -72,7 +72,7 @@ class WatcherPipelineTests(unittest.TestCase):
             # as a fresh event on first poll).
             self._append_entry(path, {
                 'id': 'q-historical', 'ts': '2026-04-30T10:00:00.000Z',
-                'tool': 'recall_lessons', 'query': 'old', 'chunks': [],
+                'tool': 'recall_learnings', 'query': 'old', 'chunks': [],
                 'chunk_count': 0, 'duration_ms': 5, 'cache_hit': False,
             })
             broadcaster = EventBroadcaster()
@@ -82,7 +82,7 @@ class WatcherPipelineTests(unittest.TestCase):
             # Append a new line — watcher should pick this one up.
             self._append_entry(path, {
                 'id': 'q-new', 'ts': '2026-04-30T10:01:00.000Z',
-                'tool': 'recall_lessons', 'query': 'fresh',
+                'tool': 'recall_learnings', 'query': 'fresh',
                 'chunks': [{'chunk_id': 'abc', 'source': 'lessons',
                             'source_path': 'docs/x.md',
                             'section_path': '## a', 'score': 0.9}],
@@ -95,7 +95,7 @@ class WatcherPipelineTests(unittest.TestCase):
             self.assertEqual(msg['event'], 'query_recorded')
             data = msg['data']
             self.assertEqual(data['id'], 'q-new')
-            self.assertEqual(data['tool'], 'recall_lessons')
+            self.assertEqual(data['tool'], 'recall_learnings')
             self.assertEqual(data['chunk_ids'], ['abc'])
             self.assertEqual(data['chunk_count'], 1)
             # No further events queued.
@@ -140,7 +140,7 @@ class WatcherPipelineTests(unittest.TestCase):
 
             self._append_entry(path, {
                 'id': 'q-fanout', 'ts': '2026-04-30T10:00:00.000Z',
-                'tool': 'recall_lessons', 'query': 'q', 'chunks': [],
+                'tool': 'recall_learnings', 'query': 'q', 'chunks': [],
                 'chunk_count': 0, 'duration_ms': 1, 'cache_hit': False,
             })
             await broadcaster._poll_log_once()

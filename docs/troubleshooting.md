@@ -236,7 +236,7 @@ which daecore-mcp
 ```
 
 If not, `pip install daecore` likely installed into a venv your host
-isn't using. Either run `daecore setup --upgrade` from the installed
+isn't using. Either run `daecore setup --refresh-templates` from the installed
 runtime or use a full path to the installed console script in
 `.mcp.json`:
 

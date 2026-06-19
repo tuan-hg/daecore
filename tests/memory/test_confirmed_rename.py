@@ -94,7 +94,7 @@ class TestSelfReinforcementGuard:
     """
 
     def test_manual_source_seed_uses_confirmed_and_is_floor_eligible(self, tmp_path, monkeypatch):
-        """seed_salience_rules assigns EpistemicClass.CONFIRMED; seeded records clear the floor."""
+        """Operator-authored procedural rules use EpistemicClass.CONFIRMED and clear the floor."""
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
         monkeypatch.setenv('DAECORE_MEMORY_HOME', str(tmp_path / 'mem'))
         (tmp_path / 'docs').mkdir(exist_ok=True)
@@ -109,10 +109,18 @@ class TestSelfReinforcementGuard:
         from daecore.config import load_config
         from daecore.memory import MemoryStore
         from daecore.memory.coordinates import MemoryKind
-        from daecore.cli.salience_commands import seed_salience_rules
 
         store = MemoryStore(load_config(toml))
-        seed_salience_rules(store, {'money_movement': ['ledger']})
+        store.remember(
+            content="Touches money movement ('ledger'): recall prior lessons before editing.",
+            memory_kind=MemoryKind.PROCEDURAL.value,
+            trigger_condition={'content_pattern': 'ledger'},
+            epistemic_class=EpistemicClass.CONFIRMED.value,
+            action_vector='recommend',
+            source='manual-source',
+            scope=None,
+            confidence=1.0,
+        )
         rules = [r for r in store.list_records() if r.memory_kind == MemoryKind.PROCEDURAL.value]
         assert len(rules) == 1
 

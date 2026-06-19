@@ -139,8 +139,8 @@ eval/private/
 
 # Private experimental scripts. Most variants
 # were rejected; kept locally as historical record of what was tried.
-# Pair with the rejection rationale in design-canon § retrieval bucket
-# closures + `recall_lessons` TRAPs.
+# Pair with the rejection rationale in design-canon retrieval-bucket
+# closures plus the active recall-learnings TRAP records.
 eval/phase*.py
 eval/threshold_sweep*.py
 eval/zero_result*.py

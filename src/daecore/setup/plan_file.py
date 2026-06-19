@@ -19,12 +19,11 @@ except ImportError as exc:  # pragma: no cover — package extra not installed
     ) from exc
 
 
-KNOWN_TOP_LEVEL = {'version', 'hosts', 'agents_md', 'daemon', 'risk_domains', 'post_install'}
+KNOWN_TOP_LEVEL = {'version', 'hosts', 'agents_md', 'daemon', 'post_install'}
 KNOWN_HOST_KEYS = {'enabled', 'scope'}
 KNOWN_HOSTS = {'claude', 'codex', 'cursor', 'copilot'}
 KNOWN_AGENTS_MD = {'preferred_filename', 'on_singular_conflict'}
 KNOWN_DAEMON = {'port', 'bind_host'}
-KNOWN_RISK = {'source', 'inline'}
 KNOWN_POST = {'start_daemon_check'}
 
 
@@ -38,8 +37,6 @@ class ParsedPlan:
     agents_md_strategy: str = 'prefer-plural'
     daemon_port: int = 7424
     daemon_bind_host: str = '127.0.0.1'
-    risk_source: str = 'daecore.toml'
-    inline_risk_domains: dict[str, list[str]] | None = None
     start_daemon_check: bool = True
 
 
@@ -66,9 +63,6 @@ agents_md:
 daemon:
   port: 7424
   bind_host: 127.0.0.1
-
-risk_domains:
-  source: daecore.toml
 
 post_install:
   start_daemon_check: true
@@ -128,25 +122,6 @@ def _parse_plan_text(text: str) -> ParsedPlan:
         _reject_unknown_keys(daemon, KNOWN_DAEMON, where='daemon')
         plan.daemon_port = int(daemon.get('port', 7424))
         plan.daemon_bind_host = str(daemon.get('bind_host', '127.0.0.1'))
-
-    risk = data.get('risk_domains', {})
-    if risk:
-        _reject_unknown_keys(risk, KNOWN_RISK, where='risk_domains')
-        source = str(risk.get('source', 'daecore.toml'))
-        if source not in {'daecore.toml', 'inline'}:
-            raise ValueError(
-                f'`risk_domains.source` must be `daecore.toml` or `inline`; got {source!r}.'
-            )
-        plan.risk_source = source
-        if source == 'inline':
-            inline = risk.get('inline', {})
-            if not isinstance(inline, dict):
-                raise ValueError('`risk_domains.inline` must be a mapping when source=inline.')
-            plan.inline_risk_domains = {
-                str(k): [str(x) for x in v]
-                for k, v in inline.items()
-                if isinstance(v, list)
-            }
 
     post = data.get('post_install', {})
     if post:

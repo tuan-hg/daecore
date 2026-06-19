@@ -40,7 +40,7 @@ class MergeAction(str, enum.Enum):
     MERGE_KEYS = 'merge-keys'
     """Structured-format upsert by sentinel keys (JSON / TOML)."""
 
-    STALE_UPGRADE = 'stale-upgrade'
+    STALE_REFRESH = 'stale-refresh'
     """Daecore-owned content present at an older version; `apply` replaces it."""
 
     CUSTOMIZED = 'customized'
@@ -72,7 +72,7 @@ class DetectionResult:
     installed_version: str | None = None
     installed_hash: str | None = None
     template_hash_recorded: str | None = None
-    """Template hash the marker claims was installed; used to spot template upgrades."""
+    """Template hash the marker claims was installed; used to spot template refreshes."""
     notes: tuple[str, ...] = field(default_factory=tuple)
 
 
@@ -81,7 +81,7 @@ class MergePlan:
     """What `apply` will do, fully resolved at plan time.
 
     `payload` carries the full new file content for `CREATE` / `MERGE_SECTION`
-    / `STALE_UPGRADE` actions. For `MERGE_KEYS`, engines that prefer
+    / `STALE_REFRESH` actions. For `MERGE_KEYS`, engines that prefer
     structured mutations may stash an intermediate representation in
     `metadata` and ignore `payload`; the `apply` method is the contract.
     """

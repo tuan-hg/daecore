@@ -26,11 +26,8 @@ daecore setup --host all --yes
 # Just check whether installed artefacts are current
 daecore setup --check         # exit 0 if current, 1 if stale
 
-# Refresh stale templates after `pip install --upgrade daecore`
-daecore setup --upgrade
-
-# Re-derive the Claude risk-domain JSON after editing daecore.toml
-daecore setup --refresh-config
+# Refresh stale templates after `daecore update`
+daecore setup --refresh-templates
 ```
 
 ## Native memory import during `daecore install`
@@ -110,13 +107,11 @@ agent discipline — install once per machine) and **project-scope**
 | Claude Code | `~/.claude/hooks/session/session-daecore-first-banner.js` | **user** | wholly owned |
 | Claude Code | `~/.claude/hooks/session/session-start-daecore-daemon.js` | **user** | wholly owned |
 | Claude Code | `~/.claude/hooks/prompt/prompt-lessons-injector.js` | **user** | wholly owned |
-| Claude Code | `~/.claude/hooks/prompt/prompt-daecore-intent-hint.js` | **user** | wholly owned legacy compatibility |
 | Claude Code | `~/.claude/hooks/stop/stop-daecore-write-nudge.js` | **user** | wholly owned |
 | Claude Code | `~/.claude/hooks/pre/pre-daecore-subagent-reminder.js` | **user** | wholly owned |
 | Claude Code | `~/.claude/hooks/lib/daecore-*.js` | **user** | wholly owned shared helpers |
 | Claude Code | `~/.claude/settings.json` | **user** | sentinel-aware JSON patch |
 | Claude Code | `~/.claude/CLAUDE.md` | **user** | section-marker merge |
-| Claude Code | `.claude/hooks/lib/daecore-risk-domains.json` | project | derived from `daecore.toml` |
 | Codex CLI | `~/.codex/config.toml` | user | sentinel-aware TOML block |
 | Cursor | `~/.cursor/rules/00-daecore-memory-layer.mdc` | **user** | whole-file (frontmatter-owned) |
 | Cursor | `~/.cursor/mcp.json` | **user** | sentinel-aware JSON patch |
@@ -136,10 +131,6 @@ agent discipline — install once per machine) and **project-scope**
 - **Project-scope** for AGENTS.md and copilot-instructions.md: these
   files are committed by convention so teammates inherit them via the
   repo.
-- **Project-scope** for `daecore-risk-domains.json`: derived from each
-  project's `daecore.toml` `[setup.risk_domains]` block, so it can't be
-  shared globally. The user-scope hook reads this file via
-  `${CLAUDE_PROJECT_DIR}` at hook-fire time.
 
 ### Overriding scope
 
@@ -165,19 +156,6 @@ template rename across versions doesn't duplicate entries.
 ## Adopter configuration — `daecore.toml`
 
 ```toml
-[setup.risk_domains]
-# Keyword lists that trigger Claude UserPromptSubmit Reflex injection or,
-# when Reflex is disabled/unavailable, the compact hint fallback. Add domains
-# your repo cares about so per-prompt reinforcement fires on relevant work,
-# not random words.
-money_movement = ["webhook", "ledger", "payout", "refund", "settlement"]
-auth_session   = ["auth", "session", "jwt", "cookie", "csrf"]
-data_schema    = ["migration", "schema", "rls", "trigger", "partition"]
-
-[setup.injector]
-fire_on_planning = true       # fire on questions / debug prompts too
-fire_on_actionable = true
-
 [setup.daemon]
 port = 7424                   # changes propagate to Codex config.toml
 bind_host = "127.0.0.1"       # do not expose remotely without auth
@@ -185,14 +163,9 @@ bind_host = "127.0.0.1"       # do not expose remotely without auth
 
 Prompt-time Claude behavior has two independent environment opt-outs:
 
-- `DAECORE_REFLEX=0` disables daemon-backed context injection and keeps the
-  compact hint fallback.
+- `DAECORE_SALIENCE_ENABLED=0` disables daemon-backed salience relay injection.
 - `DAECORE_OUTBOX=0` disables failed-write outbox recovery. Leave this on
   unless diagnosing the outbox path; it is separate from prompt verbosity.
-
-`daecore setup --refresh-config` re-derives the Claude hook's JSON cache
-from this file. The single source of truth is `daecore.toml`; the JSON is
-cache-only.
 
 ## Non-interactive (CI) workflow
 
@@ -207,25 +180,25 @@ silently disable a host.
 
 ## Update flow
 
-1. `pip install --upgrade daecore`
+1. `daecore update`
 2. `daecore setup --check`
    - Exit 0 → setup is current; nothing to do.
    - Exit 1 → one or more files are stale or customised.
-3. `daecore setup --upgrade`
+3. `daecore setup --refresh-templates`
    - Walks every stale file.
    - For each, shows a diff and prompts `[y]es / [n]o / [a]ll / [q]uit`.
    - `[a]ll` accepts the rest without prompting; `[q]uit` stops cleanly.
 
 Customisation detection compares an on-disk content hash against the
 hash recorded at install. If you edited a Daecore-owned section, the
-upgrade prompt surfaces the conflict so changes aren't clobbered.
+refresh prompt surfaces the conflict so changes aren't clobbered.
 
 MCP host configs prefer the installed `daecore-mcp` console script from
 the active runtime, not a checked-out `scripts/mcp_launcher.py` path and
-not an arbitrary Python executable. Upgrading the installed Daecore
+not an arbitrary Python executable. Updating the installed Daecore
 package is therefore the boundary between development work in the OSS
 checkout and the runtime used by Codex, Claude Code, or Cursor. A source
-checkout should not affect those hosts until you install or upgrade that
+checkout should not affect those hosts until you install or update that
 runtime.
 
 ## Section markers — anatomy
@@ -293,7 +266,6 @@ Manual removal is also safe when you preserve sibling user entries:
 |---|---|
 | AGENTS.md / copilot-instructions.md section | Delete content between begin/end markers (or remove the markers + content together). |
 | `.claude/hooks/**/*.js` | Delete Daecore-owned hook files under `session/`, `prompt/`, `stop/`, `pre/`, and `lib/`. |
-| `.claude/hooks/lib/daecore-risk-domains.json` | Delete the file. |
 | `.claude/settings.json` Daecore entries | Delete every object with a `_daecore_owned: claude.*` key. |
 | `~/.claude/CLAUDE.md` section | Delete the Daecore section between begin/end markers; keep surrounding user instructions. |
 | `~/.codex/config.toml` `[mcp_servers.daecore*]` | Delete every block preceded by `# _daecore_owned: codex.*`. |

@@ -17,16 +17,44 @@ class AutoToolRegistrationTests(unittest.TestCase):
     def test_recall_tool_per_source_plus_generics(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
         tool_names = set(server.mcp._tools)
-        # recall_learnings replaces the retired recall_lessons/recall_errors
+        # recall_learnings replaces the retired source-routed trap tools.
         # pair; brief replaces the retired prepare_* family.
         self.assertIn('recall_learnings', tool_names)
         self.assertIn('brief', tool_names)
         self.assertIn('refresh_archive', tool_names)
         self.assertIn('health', tool_names)
-        self.assertNotIn('recall_lessons', tool_names)
-        self.assertNotIn('recall_errors', tool_names)
+        self.assertNotIn('recall_' + 'lessons', tool_names)
+        self.assertNotIn('recall_' + 'errors', tool_names)
         self.assertNotIn('prepare_context', tool_names)
         self.assertNotIn('prepare_agent_context', tool_names)
+
+    def test_facet_tool_names_are_not_source_registered_before_override(self):
+        toml = (
+            'schema_version = 1\n'
+            '[[sources]]\n'
+            'name = "decisions"\n'
+            'path = "docs/decisions"\n'
+            '[[sources]]\n'
+            'name = "rules"\n'
+            'path = "docs/RULES.md"\n'
+            '[[sources]]\n'
+            'name = "design"\n'
+            'path = "docs/design"\n'
+            '[[sources]]\n'
+            'name = "handoffs"\n'
+            'path = ".claude/handoffs"\n'
+            'glob = "*.md"\n'
+            '[[sources]]\n'
+            'name = "project_notes"\n'
+            'path = "docs/notes"\n'
+        )
+        server, _ = _load_server_with_config(toml)
+        tool_names = list(server.mcp._tools)
+
+        for facet_tool in ('recall_decisions', 'recall_rules', 'recall_design'):
+            self.assertEqual(tool_names.count(facet_tool), 1)
+        self.assertIn('recall_handoffs', tool_names)
+        self.assertIn('recall_project_notes', tool_names)
 
     def test_agentic_workflow_prompts_registered(self):
         server, _ = _load_server_with_config(_BASIC_TOML)

@@ -254,7 +254,7 @@ class LedgerWriterTests:
     def test_warn_when_hook_lacks_ledger_code(self, fake_home):
         """A stop-hook that neither calls ``appendLedger`` nor mentions the
         adoption-ledger path is the pre-ledger silent-fail case — surface
-        a WARN that points the operator at ``daecore setup --upgrade``."""
+        a WARN that points the operator at ``daecore setup --refresh-templates``."""
         stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
         stop_hook.parent.mkdir(parents=True)
         # Critically: this stub must contain NEITHER `appendLedger` nor
@@ -269,7 +269,7 @@ class LedgerWriterTests:
         _name, status, msg = _finding_13.name, _finding_13.status, _finding_13.message
         assert status == 'WARN'
         assert 'lacks ledger-writing code' in msg
-        assert 'daecore setup --upgrade' in msg
+        assert 'daecore setup --refresh-templates' in msg
 
     def test_warn_when_hook_current_but_ledger_missing(self, fake_home):
         stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'

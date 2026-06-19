@@ -1,7 +1,7 @@
 """Unit coverage for the four merge engines under `daecore.setup.merge`.
 
 Every engine is tested across the six setup-merge action paths:
-CREATE, MERGE_SECTION / MERGE_KEYS, NOOP, STALE_UPGRADE, CUSTOMIZED.
+CREATE, MERGE_SECTION / MERGE_KEYS, NOOP, STALE_REFRESH, CUSTOMIZED.
 """
 from __future__ import annotations
 
@@ -70,14 +70,14 @@ class MarkdownSectionTests:
         plan2 = eng.plan(edited, MD_TEMPLATE, '1.0.0', template_hash='aa11bb22')
         assert plan2.action == MergeAction.CUSTOMIZED
 
-    def test_stale_upgrade_on_new_template_hash(self, tmp_path):
+    def test_STALE_REFRESH_on_new_template_hash(self, tmp_path):
         eng = MarkdownSectionEngine()
         plan = eng.plan(None, MD_TEMPLATE, '1.0.0', template_hash='aa11bb22')
         target = tmp_path / 'AGENTS.md'
         eng.apply(target, plan)
         plan2 = eng.plan(target.read_text(encoding='utf-8'),
                          MD_TEMPLATE, '1.0.1', template_hash='NEWHASH1')
-        assert plan2.action == MergeAction.STALE_UPGRADE
+        assert plan2.action == MergeAction.STALE_REFRESH
 
 
 JSON_PATCH = json.dumps({
@@ -207,7 +207,7 @@ class JsonPatchTests:
         eng.apply(target, plan)
         plan2 = eng.plan(target.read_text(encoding='utf-8'),
                          JSON_PATCH, '1.0.1', template_hash='NEWHASH1')
-        assert plan2.action == MergeAction.STALE_UPGRADE
+        assert plan2.action == MergeAction.STALE_REFRESH
 
 
 MCP_KEY_PATCH = json.dumps({
@@ -386,7 +386,7 @@ class TomlBlockTests:
         eng.apply(target, plan)
         plan2 = eng.plan(target.read_text(encoding='utf-8'),
                          TOML_TEMPLATE, '1.0.1', template_hash='NEWHASH1')
-        assert plan2.action == MergeAction.STALE_UPGRADE
+        assert plan2.action == MergeAction.STALE_REFRESH
 
 
 MDC_TEMPLATE = (
@@ -453,7 +453,7 @@ class MdcTests:
         eng.apply(target, plan)
         plan2 = eng.plan(target.read_text(encoding='utf-8'),
                          MDC_TEMPLATE, '1.0.1', template_hash='NEWHASH1')
-        assert plan2.action == MergeAction.STALE_UPGRADE
+        assert plan2.action == MergeAction.STALE_REFRESH
 
 
 JS_TEMPLATE = (
@@ -494,7 +494,7 @@ class WholeFileSentinelJsTests:
         assert plan2.action == MergeAction.NOOP
         assert plan2.payload is None  # NOOP never writes
 
-    def test_stale_upgrade_on_template_hash_change(self, tmp_path):
+    def test_STALE_REFRESH_on_template_hash_change(self, tmp_path):
         eng = WholeFileSentinelEngine('.js')
         plan = eng.plan(None, JS_TEMPLATE, '1.0.0', template_hash='aa11bb22')
         target = tmp_path / 'stop-daecore-write-nudge.js'
@@ -503,7 +503,7 @@ class WholeFileSentinelJsTests:
             target.read_text(encoding='utf-8'),
             JS_TEMPLATE, '1.0.1', template_hash='NEWHASH1',
         )
-        assert plan2.action == MergeAction.STALE_UPGRADE
+        assert plan2.action == MergeAction.STALE_REFRESH
         assert plan2.payload is not None
         assert 'daecore-setup-template: v1.0.1 sha:NEWHASH1' in plan2.payload
 

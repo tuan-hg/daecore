@@ -16,7 +16,7 @@ single install applies to every workspace.
 ```
 
 The file carries `_daecore_owned: cursor.rules.memory-layer@1` in its
-YAML frontmatter so the upgrade engine identifies it without filename
+YAML frontmatter so the refresh engine identifies it without filename
 matching. Other rule files in `~/.cursor/rules/` (and any project
 `.cursor/rules/`) are never touched.
 
@@ -38,14 +38,14 @@ The rule applies on every Cursor turn (`alwaysApply: true`, `globs: ["**/*"]`):
 - Spells out write policy + conflict handling.
 - Restates the trust boundary on `<corpus-excerpt>` fences.
 
-## Upgrade
+## Refresh Templates
 
-`daecore setup --upgrade` compares the rule file's `content_hash:`
+`daecore setup --refresh-templates` compares the rule file's `content_hash:`
 marker and the MCP JSON setup hashes to their current on-disk state. If
 they match, the files are refreshed from the current templates. If they
-differ (you edited them), `--upgrade` prompts before clobbering.
+differ (you edited them), `--refresh-templates` prompts before clobbering.
 
-To customise: edit between the section markers; `--upgrade` will
+To customise: edit between the section markers; `--refresh-templates` will
 prompt rather than silently overwrite.
 
 ## Removing

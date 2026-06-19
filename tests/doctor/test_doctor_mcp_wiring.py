@@ -407,7 +407,7 @@ class CheckMcpJsonTemplateHashTests(unittest.TestCase):
         self.assertIn(expected, msg)
 
     def test_drift_template_hash_returns_warn(self):
-        """Stale template hash → WARN with upgrade hint."""
+        """Stale template hash -> WARN with refresh-templates hint."""
         data = {
             '_daecore_setup_template_hash': 'deadbeef',
         }
@@ -417,7 +417,7 @@ class CheckMcpJsonTemplateHashTests(unittest.TestCase):
         self.assertEqual(name, 'mcp-json-template-hash')
         self.assertEqual(status, 'WARN')
         self.assertIn('deadbeef', msg)
-        self.assertIn('--upgrade', msg)
+        self.assertIn('--refresh-templates', msg)
 
     def test_unparseable_mcp_json_returns_skip(self):
         """Corrupt JSON → SKIP (covered by mcp-json-paths already)."""

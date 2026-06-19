@@ -158,7 +158,7 @@ class TomlBlockEngine:
                     diff_preview=_unified_diff(existing_text, new_text),
                     rationale=(
                         'Daecore-owned TOML blocks have been edited since install. '
-                        '--upgrade will prompt for resolution.'
+                        '--refresh-templates will prompt for resolution.'
                     ),
                 )
 
@@ -166,7 +166,7 @@ class TomlBlockEngine:
             action = MergeAction.MERGE_KEYS
             rationale = 'No Daecore blocks present; inserting alongside existing tables.'
         else:
-            action = MergeAction.STALE_UPGRADE
+            action = MergeAction.STALE_REFRESH
             rationale = 'Older Daecore template recorded; refreshing TOML blocks.'
 
         return MergePlan(
@@ -382,7 +382,7 @@ def _replace_legacy_table_collisions(
     lines: list[str],
     template_blocks: list[SentinelBlock],
 ) -> list[str]:
-    """Upgrade pre-sentinel Daecore TOML tables in place.
+    """Migrate pre-sentinel Daecore TOML tables in place.
 
     Old setup builds and hand-written examples created
     `[mcp_servers.daecore]` without an ownership comment. Appending the

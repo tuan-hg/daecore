@@ -26,7 +26,7 @@ Optional shadow repair:
 Codex uses the installed `daecore-mcp` console script from the active
 runtime so a single shared daemon serves every subagent rather than each
 subagent launching its own MCP server. A source checkout does
-not affect Codex until that checkout is installed or upgraded into the
+not affect Codex until that checkout is installed or updated into the
 local Daecore runtime.
 
 ## Block shape (after `daecore setup`)
@@ -69,9 +69,9 @@ is local-only with lifecycle gating — both are safe candidates for
 
 If `~/.codex/config.toml` already has a hand-written `[mcp_servers.daecore]`
 table without the `# _daecore_owned: codex.mcp_servers.daecore@1` comment,
-`daecore setup` upgrades the matching Daecore tables in place. Unrelated
-MCP server entries are preserved, and the upgraded Daecore tables receive
-the sentinel comments required for future idempotent upgrades.
+`daecore setup` migrates the matching Daecore tables in place. Unrelated
+MCP server entries are preserved, and the migrated Daecore tables receive
+the sentinel comments required for future idempotent refreshes.
 
 This repair covers older setup output and hand-written Daecore examples
 that used the right table name but did not yet carry ownership markers.
@@ -94,7 +94,7 @@ It does not rename or remove unrelated MCP servers.
   exact mismatch.
 - **Daecore appears in `codex mcp list` but tools are absent in the
   current chat** — MCP tools are loaded when Codex starts. Re-run
-  `daecore setup --host codex --upgrade`, confirm `codex mcp list`
+  `daecore setup --host codex --refresh-templates`, confirm `codex mcp list`
   shows the installed Daecore MCP launcher, then restart Codex. On
   Windows, current launchers tolerate `OpenProcess` access denial from
   sandboxed clients as long as the daemon pidfile's interpreter and
@@ -104,11 +104,11 @@ It does not rename or remove unrelated MCP servers.
 - **`daecore setup` refuses an editable runtime** — this is intentional
   for Codex, Claude Code, and Cursor MCP wiring. A global MCP config
   pointed at an editable/source checkout would change behavior whenever
-  that checkout is edited. Install or upgrade Daecore as a non-editable
+  that checkout is edited. Install or update Daecore as a non-editable
   wheel/pipx runtime for normal use. Use `--allow-editable-runtime` only
   when deliberately developing Daecore itself.
 - **`KeyAlreadyPresent` planning error** — run `daecore setup --host codex
-  --yes` with the current Daecore release. Current setup upgrades legacy
+  --yes` with the current Daecore release. Current setup migrates legacy
   Daecore tables in place; a remaining duplicate-key error means the file
   has a malformed or non-standard TOML shape that needs manual cleanup.
 - **Daemon never starts** — Codex calls the launcher on first MCP
@@ -116,4 +116,4 @@ It does not rename or remove unrelated MCP servers.
   daemon is healthy; then a Codex restart picks it up via TCP probe.
 - **`InvalidUnicodeValueError` during validation** — your config has
   a Daecore block with basic-string paths instead of literal-string;
-  re-run `daecore setup --host codex --upgrade` to refresh.
+  re-run `daecore setup --host codex --refresh-templates` to refresh.

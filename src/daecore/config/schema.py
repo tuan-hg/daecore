@@ -64,12 +64,12 @@ class SourceConfig:
     # workspace only a cheap availability check. Part of index_signature
     # (a change re-stamps facets).
     embedding_eligible: bool = True
-    # Whether this source mints a per-source `recall_<name>` MCP tool. Default
-    # True. Set False for a source reached through a facet-routed recall
-    # (lessons/errors -> recall_learnings): the source still parses + indexes,
-    # but no dedicated tool is registered or advertised, so the agent is never
-    # pointed at a tool `list_tools` does not expose. Query-time only; not part
-    # of index_signature.
+    # Whether this source may mint a per-source `recall_<name>` MCP tool.
+    # Default True, but server.recall_surface also suppresses facet-covered
+    # intents (lessons/errors -> recall_learnings; decisions/rules/design ->
+    # fixed facet tools) even when custom configs leave this enabled. The source
+    # still parses + indexes; only the public source-routed tool is skipped.
+    # Query-time only; not part of index_signature.
     recall_tool: bool = True
 
 

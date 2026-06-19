@@ -1,7 +1,7 @@
 """Daecore setup — wire Daecore into agent hosts.
 
 This package implements `daecore setup` (and its CLI siblings:
-`--check`, `--upgrade`, `--refresh-config`, `--emit-plan`).
+`--check`, `--refresh-templates`, `--emit-plan`).
 
 Setup architecture is summarised here so the package has a self-contained
 map:

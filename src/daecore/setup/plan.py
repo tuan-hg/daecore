@@ -21,7 +21,6 @@ from .merge import (
     JsonPatchEngine,
     MarkdownSectionEngine,
     MdcEngine,
-    MergeAction,
     MergeEngine,
     MergePlan,
     SetupError,
@@ -42,8 +41,7 @@ DEFAULT_HOST_SCOPE: dict[str, str] = {
 
 Universal-discipline files (hooks, MDC rules, Codex MCP wiring) default
 to user-scope so a fresh workspace inherits agent framing without
-re-running setup; per-project content (AGENTS.md, copilot
-instructions, risk-domains JSON) stays project-scope.
+re-running setup; per-project content (AGENTS.md, copilot instructions) stays project-scope.
 """
 
 
@@ -113,7 +111,7 @@ def build_plan(
 
     if enabled_hosts.get('claude', False):
         plans.append(safely('claude', lambda: _plan_claude(
-            signals['claude'], render_params, setup_config, project_root,
+            signals['claude'], render_params, project_root,
             scope=scopes.get('claude', 'user'),
         )))
     else:
@@ -252,18 +250,16 @@ def _plan_claude_md(
 def _plan_claude(
     signal: HostSignal,
     params: RenderParams,
-    setup_config: SetupConfig,
     project_root: Path,
     *,
     scope: str = 'user',
 ) -> HostPlan:
-    """Hooks + settings honor `scope`; risk-domains JSON stays per-project.
+    """Hooks + settings honor `scope`.
 
     Universal-discipline files (hook scripts, settings patches) default
     to `~/.claude/` so a fresh workspace inherits Daecore framing without
     re-running setup. `--scope project` reverts to the legacy in-repo
-    install. The risk-domains JSON is ALWAYS project-scoped because it
-    is derived from the per-project `daecore.toml`.
+    install.
     """
     items: list[PlanItem] = []
     base = template_root() / 'claude-code'
@@ -278,8 +274,6 @@ def _plan_claude(
          'hooks/session/session-start-daecore-daemon.js'),
         ('hooks/prompt/prompt-lessons-injector.js',
          'hooks/prompt/prompt-lessons-injector.js'),
-        ('hooks/prompt/prompt-daecore-intent-hint.js',
-         'hooks/prompt/prompt-daecore-intent-hint.js'),
         ('hooks/stop/stop-daecore-write-nudge.js',
          'hooks/stop/stop-daecore-write-nudge.js'),
         ('hooks/pre/pre-daecore-subagent-reminder.js',
@@ -308,10 +302,6 @@ def _plan_claude(
                 strip_render=True,
             )
         )
-
-    risk_domains_target = project_claude / 'hooks' / 'lib' / 'daecore-risk-domains.json'
-    risk_payload = _render_risk_domains_json(setup_config, params)
-    items.append(_raw_file_item(risk_payload, risk_domains_target, params, scope='project'))
 
     settings_target = discipline_root / 'settings.json'
     settings_patch_tmpl = base / 'settings.json.patch'
@@ -386,9 +376,8 @@ def _plan_claude(
 
     # `.mcp.json` MCP server registration. Always project-scoped because
     # Claude Code reads `.mcp.json` from the project root for per-project
-    # MCP wiring (mirrors how `daecore-risk-domains.json` stays project-
-    # scoped regardless of `--scope`). Closes the MCP registration packaging gap that
-    # left fresh installs missing an operational Claude→Daecore MCP path.
+    # MCP wiring regardless of `--scope`. Closes the MCP registration packaging
+    # gap that left fresh installs missing an operational Claude→Daecore MCP path.
     mcp_target = project_root / '.mcp.json'
     mcp_patch_tmpl = base / 'mcp.json.patch'
     raw_mcp = mcp_patch_tmpl.read_text(encoding='utf-8')
@@ -417,25 +406,6 @@ def _plan_claude(
     )
 
     return HostPlan(host='claude', enabled=True, items=items)
-
-
-def _render_risk_domains_json(setup_config: SetupConfig, params: RenderParams) -> str:
-    """Derived JSON the Claude hook reads — single source of truth is `daecore.toml`.
-
-    Payload is deterministic per (setup_config, version) so apply→check
-    round-trips cleanly under `--check` idempotency.
-    """
-    payload = {
-        '_daecore_owned': 'claude.hooks.lib.risk-domains@1',
-        'generated_from': 'daecore.toml [setup.risk_domains]',
-        'daecore_version': params.daecore_version,
-        'domains': dict(setup_config.risk_domains),
-        'injector': {
-            'fire_on_planning': setup_config.injector.fire_on_planning,
-            'fire_on_actionable': setup_config.injector.fire_on_actionable,
-        },
-    }
-    return json.dumps(payload, indent=2, sort_keys=True) + '\n'
 
 
 def _plan_codex(
@@ -656,59 +626,3 @@ def _plain_file_item(
         merge_plan=plan,
         scope=scope,
     )
-
-
-def _raw_file_item(
-    payload: str,
-    target: Path,
-    params: RenderParams,
-    *,
-    scope: str,
-) -> PlanItem:
-    """Build a `PlanItem` for a derived JSON file with no merge engine.
-
-    The risk-domain JSON is regenerated wholesale from `daecore.toml` on
-    every `setup` / `--refresh-config` run; merging would mask drift
-    between the JSON cache and the TOML source-of-truth.
-    """
-    existing = target.read_text(encoding='utf-8') if target.exists() else None
-    action = MergeAction.NOOP if existing == payload else (
-        MergeAction.CREATE if existing is None else MergeAction.STALE_UPGRADE
-    )
-    plan = MergePlan(
-        action=action,
-        target_path=target,
-        payload=payload if action != MergeAction.NOOP else None,
-        rationale='Derived JSON; regenerated from daecore.toml.',
-    )
-    return PlanItem(
-        target_path=target,
-        engine=_RawFileEngine(),
-        template_text=payload,
-        template_hash=hash_content(payload),
-        merge_plan=plan,
-        scope=scope,
-    )
-
-
-class _RawFileEngine:
-    """Trivial engine for whole-file derived payloads (e.g. the risk-domains JSON).
-
-    The plan is computed upstream; this engine just writes the payload.
-    """
-
-    name = 'raw-file'
-
-    def detect(self, path: Path):  # pragma: no cover — not used by raw path
-        raise NotImplementedError
-
-    def plan(self, *args, **kwargs):  # pragma: no cover — not used by raw path
-        raise NotImplementedError
-
-    def apply(self, path: Path, plan: MergePlan) -> None:
-        if plan.action == MergeAction.NOOP or plan.payload is None:
-            return
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + '.daecore-tmp')
-        tmp.write_text(plan.payload, encoding='utf-8', newline='\n')
-        tmp.replace(path)

@@ -36,7 +36,7 @@ def normalise_newlines(text: str) -> str:
     Engines that hash between-markers content MUST normalise first;
     a CRLF checkout on Windows would otherwise compute a different
     installed-content hash than the same content on POSIX, triggering
-    spurious "customised" detection on ``--upgrade``.
+    spurious "customised" detection on ``--refresh-templates``.
     """
     return text.replace('\r\n', '\n').replace('\r', '\n')
 

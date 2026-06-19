@@ -162,7 +162,7 @@ class DispatcherTests:
 
 
 class SetupDriftRemediationTests:
-    def test_setup_drift_reruns_upgrade_migrate_for_project(self, monkeypatch, tmp_path):
+    def test_setup_drift_reruns_refresh_templates_migrate_for_project(self, monkeypatch, tmp_path):
         from daecore.setup import cli as setup_cli
 
         calls: list[list[str]] = []
@@ -179,7 +179,7 @@ class SetupDriftRemediationTests:
         assert outcome.detail == 'setup re-render succeeded'
         assert calls == [[
             '--host', 'all',
-            '--upgrade',
+            '--refresh-templates',
             '--migrate',
             '--yes',
             '--project-root', str(tmp_path),
@@ -239,7 +239,7 @@ class SetupSentinelOrphanRemediationTests:
         assert backup.read_text(encoding='utf-8').startswith('#!/usr/bin/env node')
         assert calls == [[
             '--host', 'all',
-            '--upgrade',
+            '--refresh-templates',
             '--migrate',
             '--yes',
             '--project-root', str(tmp_path),

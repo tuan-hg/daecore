@@ -12,6 +12,7 @@ import time
 from mcp.server.fastmcp import Context
 
 from daecore.server import mcp  # mcp is bound before tools is imported
+from daecore.server.recall_surface import source_recall_tool_enabled
 from daecore.server.tool_runtime import mcp_tool_guard
 
 
@@ -81,7 +82,11 @@ def _routing_nudge(current_source_name: str, all_sources) -> str:
     """
     other = [
         s for s in all_sources
-        if s.name != current_source_name and s.purpose and s.recall_tool
+        if (
+            s.name != current_source_name
+            and s.purpose
+            and source_recall_tool_enabled(s)
+        )
     ]
     if not other:
         return ""
@@ -342,14 +347,15 @@ def _register_recall_tools(config):
     name across the UNION of all registered workspaces (see `_effective_sources`)
     so an absorbed workspace's unique sources each get a tool.
 
-    Sources with `recall_tool=False` are skipped: their content is parsed and
-    indexed but reached through a facet-routed recall (lessons/errors are
-    trap-stamped at ingest and surface through recall_learnings), so no
-    per-source tool is registered or advertised.
+    Sources with `recall_tool=False` are skipped. Sources whose intent is
+    covered by a fixed facet recall (decisions/rules/design, plus trap-shaped
+    lessons/errors through recall_learnings) are also skipped even if a custom
+    config leaves `recall_tool=True`; their content is still parsed and indexed,
+    but the facet tool is the sole public recall surface.
     """
     sources = _effective_sources(config)
     for source in sources:
-        if not source.recall_tool:
+        if not source_recall_tool_enabled(source):
             continue
         tool_fn = _make_recall_tool(source, sources)
         mcp.tool(name=f'recall_{source.name}')(tool_fn)
@@ -758,7 +764,6 @@ def _make_timeline_recall_tool():
         "Honest degradation: corpus `corpus_date` is empty until the schema-v10 "
         "refresh stamps it, so the stream is memory-only against a freshly-built "
         "index and fills in corpus dates after refresh.\n"
-        "See: docs/daecore/rfcs/semantic-routing.md"
     )
     return _tool
 
@@ -766,12 +771,9 @@ def _make_timeline_recall_tool():
 def _register_facet_recall_tools():
     """Register the facet-routed recall tools + the timeline tool.
 
-    Runs after (not replacing) _register_recall_tools. Because FastMCP uses
-    last-write-wins for duplicate tool names, the 4 facet registrations override
-    the source-routing tools of the same names. `recall_timeline` is a new name
-    (no override). This is the built-in default.
-
-    See: docs/daecore/rfcs/semantic-routing.md
+    Runs after _register_recall_tools, but facet-covered source tools are not
+    registered in the first place. `recall_timeline` is a new meaning-routed
+    surface. This is the built-in default.
     """
     # (tool_name, content_types, reconstitute) — content_types is the single
     # routing axis, matched by set-membership. recall_learnings (set ∋ trap) is
@@ -801,8 +803,8 @@ import daecore.server as _parent_server  # noqa: E402 -- after mcp is bound
 
 _register_recall_tools(_parent_server._get_config())
 
-# Facet-routed tools registered AFTER the per-source tools so shared names
-# (recall_decisions/rules) are overridden by the facet versions. Facet routing
-# is the built-in default: validated at parity with source routing on the
-# golden set, so the source-routing fallback for these intents is retired.
+# Facet-routed tools register after per-source tools, but facet-covered sources
+# are skipped above so there is no register-then-clobber fallback. Facet routing
+# is the built-in default: validated at parity with source routing on the golden
+# set, so the source-routing fallback for these intents is retired.
 _register_facet_recall_tools()

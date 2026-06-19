@@ -95,7 +95,6 @@ from daecore.cli.retrieval import (
 from daecore.cli.restart_commands import (
     cmd_restart,
 )
-from daecore.cli.salience_commands import cmd_salience
 from daecore.cli.setup_commands import (
     _MCP_JSON_SNIPPET,
     _delegated_argv,

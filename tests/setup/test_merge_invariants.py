@@ -436,7 +436,7 @@ class MarkdownSectionIdempotencyTests(unittest.TestCase):
     def test_new_template_hash_yields_stale_not_noop(
         self, inner: str, v1: str, v2: str, h1: str, h2: str
     ) -> None:
-        """Changing the template hash must shift action to STALE_UPGRADE."""
+        """Changing the template hash must shift action to STALE_REFRESH."""
         if h1 == h2:
             return
         tpl = _md_template(inner)
@@ -445,7 +445,7 @@ class MarkdownSectionIdempotencyTests(unittest.TestCase):
         plan1 = eng.plan(None, tpl, v1, template_hash=h1)
         plan2 = eng.plan(plan1.payload, tpl, v2, template_hash=h2)
         self.assertNotEqual(plan2.action, MergeAction.NOOP)
-        self.assertEqual(plan2.action, MergeAction.STALE_UPGRADE)
+        self.assertEqual(plan2.action, MergeAction.STALE_REFRESH)
 
 
 if __name__ == '__main__':  # pragma: no cover

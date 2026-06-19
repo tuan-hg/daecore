@@ -32,7 +32,7 @@ def test_every_recall_emits_read_audit(tmp_path, monkeypatch):
     append_mcp_event(
         "read_audit",
         "info",
-        tool="recall_lessons",
+        tool="recall_learnings",
         records_read=3,
         scores=[0.85, 0.72, 0.60],
         scope={"mode": "relaxed", "auto_detected": True},
@@ -44,7 +44,7 @@ def test_every_recall_emits_read_audit(tmp_path, monkeypatch):
     assert len(events) == 1
     ev = events[0]
     assert ev["kind"] == "read_audit"
-    assert ev["tool"] == "recall_lessons"
+    assert ev["tool"] == "recall_learnings"
     assert ev["records_read"] == 3
     assert ev["requester"] == "claude-code"
 

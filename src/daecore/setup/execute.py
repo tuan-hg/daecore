@@ -70,7 +70,7 @@ def apply_plans(
     the diff manually after the sidecar lands.  Takes precedence over
     `skip_customized` when both are set.
 
-    `skip_customized=True` (the default for non-`--upgrade` paths)
+    `skip_customized=True` (the default for non-`--refresh-templates` paths)
     leaves CUSTOMIZED files in place with a status='skipped' record.
     """
     report = ApplyReport()
@@ -101,7 +101,10 @@ def apply_plans(
                         ApplyOutcome(
                             item=item,
                             status='skipped',
-                            error='customised since install; re-run with --upgrade to resolve.',
+                            error=(
+                                'customised since install; re-run with '
+                                '--refresh-templates to resolve.'
+                            ),
                         )
                     )
                     continue
