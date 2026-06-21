@@ -50,8 +50,6 @@ def _render_header(now: datetime) -> list[str]:
         f'# Generated {now.strftime("%Y-%m-%d %H:%M:%S")} UTC.',
         '#',
         '# Each [[sources]] block carries its inference rationale as a comment.',
-        '# parser = "auto" is intentional: Daecore detects Markdown variants,',
-        '# JSONL, and plain text per file at index time.',
         '# Edit freely. Re-run `daecore init --auto --preview` to compare against',
         '# current detection without overwriting this file.',
     ]
@@ -87,7 +85,6 @@ def _render_source(ns: NamedSource) -> list[str]:
         lines.append(f'glob = "{src.glob}"')
     if src.recursive:
         lines.append('recursive = true')
-    lines.append('parser = "auto"')
     if src.reconstitute:
         lines.append('reconstitute = true')
     lines.extend(_render_inference_comment(ns))
@@ -104,14 +101,14 @@ def _render_inference_comment(ns: NamedSource) -> list[str]:
     """Add the inline rationale comment after the [[sources]] block body.
 
     Format mirrors the §6.1 example:
-        # auto-detected: confidence=high (62.3% lines match bullet_lessons regex)
+        # auto-detected: confidence=high (62.3% lines match dated_entries pattern)
     """
     src = ns.source
     parts = [f'confidence={src.confidence}']
     if src.kind == 'single_file' and src.line_match_pct is not None:
-        if src.parser == 'bullet_lessons':
-            parts.append(f'{src.line_match_pct}% lines match bullet_lessons regex')
-        elif src.parser == 'bullet_errors':
+        if src.parser == 'dated_entries':
+            parts.append(f'{src.line_match_pct}% lines match dated_entries pattern')
+        elif src.parser == 'dated_incidents':
             parts.append(f'{src.line_match_pct} bullets/header avg')
     elif src.kind == 'directory_glob':
         parts.append(f'{len(src.files)} files, {src.parser} dominant')

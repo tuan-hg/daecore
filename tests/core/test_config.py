@@ -36,6 +36,8 @@ class LoadConfigTests(unittest.TestCase):
         return f
 
     def test_minimal_config(self):
+        # FLAGGED (Rule C): parser = "markdown_section" in TOML is ignored
+        # post-cutover (forced to "auto"); expected value updated accordingly.
         f = self._write(
             'schema_version = 1\n'
             '[[sources]]\n'
@@ -46,7 +48,7 @@ class LoadConfigTests(unittest.TestCase):
         cfg = config.load_config(f)
         self.assertEqual(len(cfg.sources), 1)
         self.assertEqual(cfg.sources[0].name, 'docs')
-        self.assertEqual(cfg.sources[0].parser, 'markdown_section')
+        self.assertEqual(cfg.sources[0].parser, 'auto')
         self.assertEqual(cfg.fusion.mode, 'rrf')
 
     def test_schema_version_mismatch_raises(self):
@@ -380,7 +382,7 @@ class IndexSignatureTests(unittest.TestCase):
             f'[fusion]\nmode = "{overrides.get("fusion_mode", "rrf")}"\n'
             f'[[sources]]\nname = "{overrides.get("source_name", "docs")}"\n'
             f'path = "{overrides.get("source_path", "docs")}"\n'
-            f'parser = "{overrides.get("parser", "markdown_section")}"\n'
+            f'parser = "{overrides.get("parser", "auto")}"\n'
         )
         fd, fname = tempfile.mkstemp(suffix='.toml')
         os.close(fd)
@@ -409,10 +411,13 @@ class IndexSignatureTests(unittest.TestCase):
         b = self._build(source_path='different-docs')
         self.assertNotEqual(a.index_signature(), b.index_signature())
 
-    def test_signature_changes_when_parser_changes(self):
+    def test_signature_stable_when_toml_parser_value_differs(self):
+        # FLAGGED (Rule C/H): post-cutover the loader forces parser='auto' regardless
+        # of the TOML value; two configs with different TOML parser strings both
+        # resolve to 'auto' and therefore produce the same signature.
         a = self._build()
         b = self._build(parser='markdown_h1_h2')
-        self.assertNotEqual(a.index_signature(), b.index_signature())
+        self.assertEqual(a.index_signature(), b.index_signature())
 
     def test_signature_unchanged_when_reranker_changes(self):
         # Reranker is query-time only — swapping it doesn't invalidate the index.
@@ -455,7 +460,7 @@ class IndexSignatureInduceTests(unittest.TestCase):
     ) -> 'config.Config':
         toml = (
             'schema_version = 1\n'
-            '[[sources]]\nname = "docs"\npath = "docs"\nparser = "markdown_section"\n'
+            '[[sources]]\nname = "docs"\npath = "docs"\n'
         ) + induce_block
         fd, fname = tempfile.mkstemp(suffix='.toml')
         os.close(fd)

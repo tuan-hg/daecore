@@ -1,5 +1,10 @@
 .venv/
+
+# Action-integrity-gate artifacts — internal dev/review process, never shipped.
+# `.claude/integrity-gate/` is runtime state (heartbeat, review findings);
+# `.agent/integrity-gate/` holds evidence matrices + repo-local review config.
 .claude/integrity-gate
+.agent/integrity-gate/
 
 # Python tooling caches + build artifacts.
 __pycache__/

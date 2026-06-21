@@ -166,3 +166,125 @@ class TestHealthSnapshot:
         monkeypatch.setattr(server, '_daemon_started_wall', None)
         snap = server._build_health_snapshot()
         assert isinstance(snap['version'], str)
+
+
+class TestHealthSnapshotVisibilityFields:
+    """_build_health_snapshot exposes models_warm, accelerator, idle_timeout_sec."""
+
+    def _reset(self, monkeypatch, tmp_path):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        monkeypatch.setattr(server, '_daemon_started_mono', None)
+        monkeypatch.setattr(server, '_daemon_started_wall', None)
+        # The accelerator probe is memoized per process; reset it (on the module
+        # where the cache globals live) so each test exercises a cold detection
+        # and the monkeypatched raise/counter actually fires.
+        from daecore.server import daemon as _daemon_mod
+        monkeypatch.setattr(_daemon_mod, '_ACCEL_INFO_DONE', False, raising=False)
+        monkeypatch.setattr(_daemon_mod, '_ACCEL_INFO_CACHE', None, raising=False)
+
+    def test_snapshot_includes_three_visibility_keys(self, monkeypatch, tmp_path):
+        self._reset(monkeypatch, tmp_path)
+        from daecore.server import daemon as server_daemon
+        snap = server_daemon._build_health_snapshot()
+        assert 'models_warm' in snap
+        assert 'accelerator' in snap
+        assert 'idle_timeout_sec' in snap
+
+    def test_models_warm_is_bool(self, monkeypatch, tmp_path):
+        self._reset(monkeypatch, tmp_path)
+        from daecore.server import daemon as server_daemon
+        snap = server_daemon._build_health_snapshot()
+        assert isinstance(snap['models_warm'], bool)
+
+    def test_models_warm_false_when_warm_predicate_raises(self, monkeypatch, tmp_path):
+        self._reset(monkeypatch, tmp_path)
+        from daecore.server import daemon as server_daemon
+
+        def _boom():
+            raise RuntimeError('warm predicate exploded')
+
+        monkeypatch.setattr(
+            'daecore.server.lifecycle._recall_path_is_warm',
+            _boom,
+            raising=False,
+        )
+        snap = server_daemon._build_health_snapshot()
+        assert snap['models_warm'] is False
+
+    def test_accelerator_none_when_detect_raises(self, monkeypatch, tmp_path):
+        self._reset(monkeypatch, tmp_path)
+        from daecore.server import daemon as server_daemon
+
+        def _boom():
+            raise OSError('onnxruntime probe failed')
+
+        monkeypatch.setattr(
+            'daecore.inference.accelerator.detect_accelerator_status',
+            _boom,
+            raising=False,
+        )
+        snap = server_daemon._build_health_snapshot()
+        assert snap['accelerator'] is None
+
+    def test_accelerator_detection_is_memoized(self, monkeypatch, tmp_path):
+        # /health must NOT re-run the (subprocess-spawning) GPU detection on
+        # every request — it is detected once per process and cached.
+        self._reset(monkeypatch, tmp_path)
+        from daecore.server import daemon as server_daemon
+
+        calls = []
+
+        class _Status:
+            accelerated_providers = ['DmlExecutionProvider']
+
+        def _counting():
+            calls.append(1)
+            return _Status()
+
+        monkeypatch.setattr(
+            'daecore.inference.accelerator.detect_accelerator_status',
+            _counting,
+            raising=False,
+        )
+        first = server_daemon._build_health_snapshot()['accelerator']
+        second = server_daemon._build_health_snapshot()['accelerator']
+        assert len(calls) == 1  # detected once, cached for the second call
+        assert first == second == {'providers': ['DmlExecutionProvider'], 'label': 'DirectML'}
+
+    def test_accelerator_is_dict_with_label_and_providers_on_success(self, monkeypatch, tmp_path):
+        self._reset(monkeypatch, tmp_path)
+        from daecore.server import daemon as server_daemon
+        snap = server_daemon._build_health_snapshot()
+        # accelerator may be None if the probe fails in CI (no GPU), but when
+        # it IS set it must have the documented shape.
+        if snap['accelerator'] is not None:
+            assert 'label' in snap['accelerator']
+            assert 'providers' in snap['accelerator']
+            assert isinstance(snap['accelerator']['providers'], list)
+
+    def test_idle_timeout_sec_none_when_no_pidfile(self, monkeypatch, tmp_path):
+        # tmp_path has no daemon.pid — expect graceful None.
+        self._reset(monkeypatch, tmp_path)
+        from daecore.server import daemon as server_daemon
+        snap = server_daemon._build_health_snapshot()
+        assert snap['idle_timeout_sec'] is None
+
+    def test_idle_timeout_sec_read_from_pidfile(self, monkeypatch, tmp_path):
+        self._reset(monkeypatch, tmp_path)
+        import json as _json
+        (tmp_path / 'daemon.pid').write_text(
+            _json.dumps({'pid': 999, 'idle_timeout_sec': 3600}), encoding='utf-8'
+        )
+        from daecore.server import daemon as server_daemon
+        snap = server_daemon._build_health_snapshot()
+        assert snap['idle_timeout_sec'] == 3600
+
+    def test_idle_timeout_sec_none_when_pidfile_missing_key(self, monkeypatch, tmp_path):
+        self._reset(monkeypatch, tmp_path)
+        import json as _json
+        (tmp_path / 'daemon.pid').write_text(
+            _json.dumps({'pid': 999}), encoding='utf-8'
+        )
+        from daecore.server import daemon as server_daemon
+        snap = server_daemon._build_health_snapshot()
+        assert snap['idle_timeout_sec'] is None

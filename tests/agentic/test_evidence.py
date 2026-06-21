@@ -70,12 +70,6 @@ class EvidenceForResultTests(unittest.TestCase):
         ev = evidence_for_result(_result(), object(), pipeline='dense')
         self.assertIsNone(ev['index_signature'])
 
-    def test_source_path_falls_back_to_file_key(self) -> None:
-        ev = evidence_for_result(
-            _result(source_path=None, file='legacy/file.md'), object(), pipeline='dense'
-        )
-        self.assertEqual(ev['source_path'], 'legacy/file.md')
-
 
 class AttachAndFormatTests(unittest.TestCase):
     def test_attach_assigns_one_based_rank(self) -> None:

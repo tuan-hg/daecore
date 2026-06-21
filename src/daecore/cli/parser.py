@@ -165,14 +165,6 @@ def build_parser() -> argparse.ArgumentParser:
     refresh_p = sub.add_parser('refresh', help='Re-index source files')
     refresh_mode = refresh_p.add_mutually_exclusive_group()
     refresh_mode.add_argument(
-        '--incremental',
-        action='store_true',
-        help=(
-            'Apply source-file deltas against the current index; falls back '
-            'to a full rebuild when the index is missing or structurally stale'
-        ),
-    )
-    refresh_mode.add_argument(
         '--reembed-only',
         action='store_true',
         help=(
@@ -183,6 +175,17 @@ def build_parser() -> argparse.ArgumentParser:
             'full build, run a plain `refresh` instead — this flag does not '
             're-read sources. A connected MCP host must reconnect afterward to '
             'load the new embedder'
+        ),
+    )
+    refresh_p.add_argument(
+        '--rebuild-global',
+        dest='rebuild_global',
+        action='store_true',
+        help=(
+            'rebuild the full index across all registered workspaces, skipping '
+            'the per-workspace intake confirmation. Without this flag, `refresh` '
+            'in a workspace that has not been absorbed refuses and points you at '
+            '`daecore absorb`'
         ),
     )
     absorb_p = sub.add_parser(

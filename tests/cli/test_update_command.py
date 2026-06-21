@@ -136,7 +136,8 @@ class CmdUpdateFlowTests(unittest.TestCase):
                   workspace=True, gpu_probes=(None, None), full=False, uv=None):
         """Drive the in-process update flow. ``migrate_code`` is the exit code of
         the migrate-schema seam: 0 = migrated/current, 3 = needs rebuild,
-        anything else = error (must fail safe to a rebuild)."""
+        anything else = error. update never rebuilds the index — a non-current
+        schema HINTS `daecore refresh` (it does not run or reject a rebuild)."""
         calls = []
         lock_present_during_install = []
         with tempfile.TemporaryDirectory() as tmp:
@@ -194,42 +195,44 @@ class CmdUpdateFlowTests(unittest.TestCase):
     def test_in_place_migration_skips_refresh(self):
         rc, calls, _, _ = self._run_full(migrate_code=0)
         self.assertEqual(rc, 0)
-        self.assertFalse(any(c[-1] == 'refresh' for c in calls))
+        self.assertFalse(any('refresh' in c for c in calls))
 
-    def test_schema_needs_rebuild_triggers_refresh(self):
-        rc, calls, _, _ = self._run_full(migrate_code=3)
-        self.assertEqual(rc, 0)
-        self.assertTrue(any(c[-1] == 'refresh' for c in calls))
-
-    def test_no_refresh_flag_defers_rebuild(self):
-        rc, calls, _, _ = self._run_full(migrate_code=3, no_refresh=True)
-        self.assertEqual(rc, 0)
-        self.assertFalse(any(c[-1] == 'refresh' for c in calls))
-
-    def test_unexpected_migrate_exit_fails_safe_to_rebuild(self):
-        # exit 1/2 (error / argparse "unknown subcommand" on a stale exe) must
-        # rebuild, never silently skip the index.
-        rc, calls, _, _ = self._run_full(migrate_code=1)
-        self.assertEqual(rc, 0)
-        self.assertTrue(any(c[-1] == 'refresh' for c in calls))
-
-    def test_error_under_no_refresh_surfaces_and_exits_nonzero(self):
-        # A migration ERROR (exit 1) under --no-refresh must surface the
-        # diagnostic AND make `daecore update` exit nonzero — never report a
-        # false success over an index left mismatched/unbuilt.
+    def test_schema_needs_rebuild_hints_refresh_not_run(self):
+        # update pulls CODE; a schema that needs a rebuild HINTS `daecore refresh`
+        # — update never runs (or rejects) a rebuild.
         import contextlib
         import io
         buf = io.StringIO()
-        with contextlib.redirect_stderr(buf):
-            rc, calls, _, _ = self._run_full(migrate_code=1, no_refresh=True)
-        self.assertNotEqual(rc, 0)  # unresolved error -> nonzero exit
-        self.assertFalse(any(c[-1] == 'refresh' for c in calls))  # rebuild deferred
-        self.assertIn('schema note', buf.getvalue())  # the error IS surfaced
+        with contextlib.redirect_stdout(buf):
+            rc, calls, _, _ = self._run_full(migrate_code=3)
+        self.assertEqual(rc, 0)
+        self.assertFalse(any('refresh' in c for c in calls))  # never auto-rebuilds
+        self.assertIn('daecore refresh', buf.getvalue())       # hints it instead
+
+    def test_no_refresh_flag_is_a_noop(self):
+        # --no-refresh is vestigial now (update never rebuilds); behaviour is the
+        # same with or without it — no refresh call, rc 0.
+        rc, calls, _, _ = self._run_full(migrate_code=3, no_refresh=True)
+        self.assertEqual(rc, 0)
+        self.assertFalse(any('refresh' in c for c in calls))
+
+    def test_migrate_error_surfaces_and_hints_refresh(self):
+        # A migrate ERROR (exit 1) is surfaced, but update still succeeds (the
+        # code pull is its job) and HINTS refresh — never rebuilds, never rejects.
+        import contextlib
+        import io
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc, calls, _, _ = self._run_full(migrate_code=1)
+        self.assertEqual(rc, 0)
+        self.assertFalse(any('refresh' in c for c in calls))
+        self.assertIn('schema note', err.getvalue())     # the error IS surfaced
+        self.assertIn('daecore refresh', out.getvalue())  # and refresh hinted
 
     def test_no_workspace_skips_workspace_steps(self):
         rc, calls, _, _ = self._run_full(migrate_code=0, workspace=False)
         self.assertEqual(rc, 0)
-        self.assertNotIn('refresh', [c[-1] for c in calls])
+        self.assertFalse(any('refresh' in c for c in calls))
 
     def test_update_lock_held_during_install_and_released_after(self):
         # The launcher refuses relay spawns while the lock exists — it must
@@ -517,15 +520,23 @@ class HandoffBehaviorTests(unittest.TestCase):
             ns['reconcile_schema'](r'C:\ws')
         self.assertFalse(any('refresh' in c for c in calls))
 
-    def test_reconcile_needs_rebuild_runs_refresh(self):
+    def test_reconcile_needs_rebuild_hints_refresh(self):
+        # update pulls CODE; a needs-rebuild schema HINTS refresh, never rebuilds.
+        import contextlib
+        import io
         ns = self._ns()
         calls = []
         run = self._fake_run(calls, lambda cmd: 3 if 'migrate-schema' in cmd else 0)
-        with mock.patch('subprocess.run', side_effect=run):
-            ns['reconcile_schema'](r'C:\ws')
-        self.assertTrue(any('refresh' in c for c in calls))
+        buf = io.StringIO()
+        with mock.patch('subprocess.run', side_effect=run), contextlib.redirect_stdout(buf):
+            rc, action = ns['reconcile_schema'](r'C:\ws')
+        self.assertEqual((rc, action), (0, 'refresh-needed'))
+        self.assertFalse(any('refresh' in c for c in calls))  # never auto-rebuilds
+        self.assertIn('daecore refresh', buf.getvalue())       # hints it instead
 
-    def test_reconcile_error_rebuilds_and_surfaces(self):
+    def test_reconcile_error_surfaces_and_hints_refresh(self):
+        # A migrate ERROR does not rebuild or reject: update succeeds (code
+        # pulled) and hints refresh (which rebuilds from scratch, fixing it).
         import contextlib
         import io
         ns = self._ns()
@@ -533,24 +544,10 @@ class HandoffBehaviorTests(unittest.TestCase):
         run = self._fake_run(calls, lambda cmd: 1 if 'migrate-schema' in cmd else 0)
         buf = io.StringIO()
         with mock.patch('subprocess.run', side_effect=run), contextlib.redirect_stdout(buf):
-            ns['reconcile_schema'](r'C:\ws')
-        self.assertTrue(any('refresh' in c for c in calls))  # fail-safe rebuild
-        self.assertIn('failed', buf.getvalue())              # error surfaced
-
-    def test_reconcile_error_under_no_refresh_still_surfaces(self):
-        # The fix: --no-refresh defers the rebuild but must NOT mask an error.
-        import contextlib
-        import io
-        ns = self._ns(no_refresh=True)
-        calls = []
-        run = self._fake_run(calls, lambda cmd: 1 if 'migrate-schema' in cmd else 0)
-        buf = io.StringIO()
-        with mock.patch('subprocess.run', side_effect=run), contextlib.redirect_stdout(buf):
-            rc, action = ns['reconcile_schema'](r'C:\ws')     # (rc, action) contract
-        self.assertEqual(rc, 1)                               # unresolved error signalled
-        self.assertEqual(action, 'error')
-        self.assertFalse(any('refresh' in c for c in calls))  # rebuild still deferred
-        self.assertIn('failed', buf.getvalue())               # but the error is NOT masked
+            rc, action = ns['reconcile_schema'](r'C:\ws')
+        self.assertEqual(rc, 0)                               # code pull succeeded
+        self.assertFalse(any('refresh' in c for c in calls))  # never rebuilds
+        self.assertIn('daecore refresh', buf.getvalue())       # hints refresh
 
     def test_changed_panel_renders_version_transition(self):
         import contextlib
@@ -591,23 +588,6 @@ class HandoffBehaviorTests(unittest.TestCase):
         with mock.patch('subprocess.run', side_effect=run):
             rc = ns['step']('host configs', [r'C:\v\daecore.exe', 'setup', '--host', 'all', '--yes'])
         self.assertEqual(rc, 7)  # nonzero rc returned (not swallowed) -> main folds into `overall`
-
-    def test_failed_rebuild_does_not_report_success(self):
-        # A `daecore refresh` that exits nonzero must surface as (rc, 'error') —
-        # never (0, 'rebuilt'), which would print a green summary and write the
-        # marker over a broken index. (Matches the in-process check=True contract.)
-        ns = self._ns()
-        calls = []
-        run = self._fake_run(
-            calls,
-            lambda cmd: 3 if 'migrate-schema' in cmd else (2 if 'refresh' in cmd else 0),
-        )
-        with mock.patch('subprocess.run', side_effect=run):
-            rc, action = ns['reconcile_schema'](r'C:\ws')
-        self.assertEqual(rc, 2)
-        self.assertEqual(action, 'error')
-        self.assertTrue(any('refresh' in c for c in calls))  # the rebuild WAS attempted
-
 
 class SourceHashAndMarkerTests(unittest.TestCase):
     def test_source_hash_none_for_published_spec(self):

@@ -8,14 +8,19 @@ from __future__ import annotations
 
 import json
 
+from daecore.parsers.builtin import MAX_SECTION_CHARS
+
 _LONG = "sufficiently long chunk content that clears the fifty character short floor easily"
+_OVERSIZED = "x" * (MAX_SECTION_CHARS + 1)  # one char past the body-split threshold
 
 
 def _make_index(tmp_path, rows):
-    """rows: (source, source_path, content, metadata_dict | None[, content_types]).
+    """rows: (source, source_path, content, metadata_dict | None[, content_types[, section_path]]).
 
     `content_types` (optional 5th element) is a JSON-string facet set (the facet
-    routing authority) or None for an unstamped chunk. Returns db path.
+    routing authority) or None for an unstamped chunk. `section_path` (optional
+    6th element) carries the parser's `_split_long_body` suffix when present.
+    Returns db path.
     """
     from daecore import storage
 
@@ -25,17 +30,18 @@ def _make_index(tmp_path, rows):
         conn.execute(
             "CREATE TABLE IF NOT EXISTS chunks ("
             "id TEXT PRIMARY KEY, source TEXT, source_path TEXT, "
-            "content TEXT, metadata TEXT, content_types TEXT)"
+            "content TEXT, metadata TEXT, content_types TEXT, section_path TEXT)"
         )
         for i, row in enumerate(rows):
             source, sp, content, meta = row[:4]
             content_types = row[4] if len(row) > 4 else None
+            section_path = row[5] if len(row) > 5 else None
             conn.execute(
                 "INSERT INTO chunks "
-                "(id, source, source_path, content, metadata, content_types) "
-                "VALUES (?,?,?,?,?,?)",
+                "(id, source, source_path, content, metadata, content_types, section_path) "
+                "VALUES (?,?,?,?,?,?,?)",
                 (f"c{i}", source, sp, content,
-                 json.dumps(meta) if meta else None, content_types),
+                 json.dumps(meta) if meta else None, content_types, section_path),
             )
         conn.commit()
     finally:
@@ -150,3 +156,44 @@ def test_non_suppressed_source_with_null_content_types_not_flagged(tmp_path):
     f = checks._check_source_quality(_cfg(db, "docs"))
     assert f.status == "OK"
     assert "facet-suppressed" not in f.message
+
+
+def test_oversized_unsplit_blob_warns(tmp_path):
+    # A bullet longer than MAX_SECTION_CHARS whose section_path carries no
+    # split-suffix is an unsplit blob (the bullet/jsonl paths don't run through
+    # `_split_long_body`); it truncates at the embedder window.
+    from daecore.doctor import checks
+
+    db = _make_index(tmp_path, [
+        ("ops_log", "ops_log/a.md", _OVERSIZED, None, None, "## 2026-01-01 — Outage :: Issue"),
+        ("ops_log", "ops_log/a.md", _LONG, None, None, "## 2026-01-01 — Outage :: Fix"),
+    ])
+    f = checks._check_source_quality(_cfg(db, "ops_log"))
+    assert f.status == "WARN"
+    assert "oversized-unsplit" in f.message
+    assert "ops_log" in f.message
+
+
+def test_split_chunk_is_not_flagged_as_blob(tmp_path):
+    # An oversized chunk that WAS split carries a `(part N/M)` suffix → not a blob.
+    from daecore.doctor import checks
+
+    db = _make_index(tmp_path, [
+        ("docs", "docs/a.md", _OVERSIZED, None, None, "## Big section (part 1/2)"),
+        ("docs", "docs/a.md", _OVERSIZED, None, None, "## Big section (part 2/2)"),
+    ])
+    f = checks._check_source_quality(_cfg(db, "docs"))
+    assert f.status == "OK"
+    assert "oversized" not in f.message
+
+
+def test_under_threshold_oversized_is_ok(tmp_path):
+    # 1 oversized chunk out of 20 (5%) is below the 10% WARN threshold.
+    from daecore.doctor import checks
+
+    rows = [("bulk", "bulk/a.md", _LONG, None, None, f"## entry {i}") for i in range(19)]
+    rows.append(("bulk", "bulk/a.md", _OVERSIZED, None, None, "## giant entry"))
+    db = _make_index(tmp_path, rows)
+    f = checks._check_source_quality(_cfg(db, "bulk"))
+    assert f.status == "OK"
+    assert "oversized" not in f.message

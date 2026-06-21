@@ -2,7 +2,7 @@
 
 Uses a file-walking, content-aware detector that infers source shape per
 file, groups files into sources by directory + detected-shape agreement,
-and emits a self-documenting `daecore.toml` with `parser = "auto"`.
+and emits a self-documenting `daecore.toml`.
 
 Public API:
     run_auto_init(target_dir, *, preview=False, no_prompt=False, force=False)
@@ -10,7 +10,7 @@ Public API:
 
 Pipeline:
     1. walker.discover_candidates  — find markdown worth indexing
-    2. inference.infer_parser      — per-file parser detection
+    2. inference.infer_parser      — per-file shape detection
     3. group_into_sources          — single-file / dir-glob / catch-all
     4. naming.assign_names         — collision-safe source names
     5. emitter.emit_toml           — annotated TOML output
@@ -77,7 +77,9 @@ class GroupedSource:
     """
     kind: SourceKind
     path: str                          # POSIX, repo-relative
-    parser: str
+    parser: str                        # detected shape name used internally for grouping/
+                                       # reconstitute/reporting; NOT the emitted TOML parser
+                                       # key (which is always the internal `auto`)
     confidence: str                    # 'high' | 'medium' | 'low' | 'catch-all'
     parser_options: dict = field(default_factory=dict)
     glob: str | None = None
@@ -103,9 +105,9 @@ class AutoInitResult:
 
 
 # Specialized detected shapes worth carving into single-file sources at high confidence.
-# `markdown_section` and `markdown_h1_h2` aren't here because they're the
+# `sections` and `titled_sections` aren't here because they're the
 # default fallbacks; file-grain isolation has no benefit over a dir glob.
-_SPECIALIZED_PARSERS = frozenset({'bullet_lessons', 'bullet_errors'})
+_SPECIALIZED_SHAPES = frozenset({'dated_entries', 'dated_incidents'})
 
 # Below this count of markdown files the auto-detect bails out and the
 # caller should fall back to the seed/scaffold flow. Aligned with the
@@ -189,8 +191,8 @@ def _group_into_sources(
 
     Three-pass grouping:
       1. Specialized + high-confidence files → own single_file source
-         (bullet_lessons/bullet_errors with confidence='high')
-      2. Same-directory files with ≥70% parser agreement → directory_glob
+         (dated_entries/dated_incidents with confidence='high')
+      2. Same-directory files with ≥70% shape agreement → directory_glob
       3. Anything left → catch_all (docs_general or repo-root .md)
 
     The catch_all's `exclude_globs` is populated to drop files already
@@ -201,18 +203,18 @@ def _group_into_sources(
 
     # Pass 1: specialized single-file sources.
     # Only carve a file into its own source when it's the SOLE specialized
-    # file (with the same parser) in its directory. When a directory holds
+    # file (with the same shape) in its directory. When a directory holds
     # multiple specialized files of the same shape — e.g. monthly journal
-    # entries all matching bullet_lessons — they should group into one
+    # entries all matching dated_entries — they should group into one
     # directory_glob source instead of N individual sources.
     spec_per_dir: dict[tuple[Path, str], int] = defaultdict(int)
     for inf in inferred:
-        if inf.parser in _SPECIALIZED_PARSERS and inf.confidence == 'high':
+        if inf.parser in _SPECIALIZED_SHAPES and inf.confidence == 'high':
             spec_per_dir[(inf.path.parent, inf.parser)] += 1
 
     for inf in inferred:
         if (
-            inf.parser in _SPECIALIZED_PARSERS
+            inf.parser in _SPECIALIZED_SHAPES
             and inf.confidence == 'high'
             and spec_per_dir[(inf.path.parent, inf.parser)] == 1
         ):
@@ -222,7 +224,7 @@ def _group_into_sources(
                 parser=inf.parser,
                 confidence=inf.confidence,
                 parser_options=inf.parser_options,
-                reconstitute=(inf.parser == 'bullet_errors'),
+                reconstitute=(inf.parser == 'dated_incidents'),
                 files=(inf,),
                 line_match_pct=inf.line_match_pct,
             ))
@@ -271,19 +273,19 @@ def _group_into_sources(
         except ValueError:
             # Symlink or weirdness — treat as catch-all candidate.
             continue
-        # Bullet-shaped files carry config (labels for lessons,
-        # reconstitute=True for resolved errors). When
-        # grouping multiple specialized files of the same shape into one
-        # directory_glob source, propagate that config from the
-        # constituent file with the highest line_match_pct (best signal).
+        # Specialized shapes carry config (labels for dated_entries,
+        # reconstitute=True for dated_incidents). When grouping multiple
+        # specialized files of the same shape into one directory_glob source,
+        # propagate that config from the constituent file with the highest
+        # line_match_pct (best signal).
         merged_options: dict = {}
-        if dominant in _SPECIALIZED_PARSERS:
+        if dominant in _SPECIALIZED_SHAPES:
             best_file = max(
                 (f for f in files if f.parser == dominant),
                 key=lambda f: f.line_match_pct or 0,
             )
             merged_options = dict(best_file.parser_options)
-        reconstitute = (dominant == 'bullet_errors')
+        reconstitute = (dominant == 'dated_incidents')
 
         sources.append(GroupedSource(
             kind='directory_glob',
@@ -359,13 +361,12 @@ def _build_catch_all(
         prior_sources=exclude_from,
     )
 
-    # Catch-all keeps the generic markdown-section shape internally for
-    # grouping. The emitted TOML still uses parser=auto, so index-time
-    # parsing can dispatch per file.
+    # Catch-all uses the generic sections shape internally for grouping;
+    # index-time parsing dispatches per file via the universal auto parser.
     return GroupedSource(
         kind='catch_all',
         path=common_str,
-        parser='markdown_section',
+        parser='sections',
         confidence='catch-all',
         glob='*.md',
         recursive=recursive,

@@ -16,10 +16,9 @@ name = "docs"
 path = "docs"
 recursive = true
 glob = "*.md"
-parser = "auto"
-# `auto` detects shape per file and dispatches internally. Pin a named
-# parser (e.g. `markdown_section`, `bullet_lessons`) only when shape
-# detection misclassifies; defaults handle markdown / JSONL / plain text.
+# Shape detection is automatic — Daecore's universal parser detects each file's
+# shape (markdown variants / JSONL / plain text) and chunks it accordingly.
+# There is no `parser =` field to set.
 
 [graph]
 enabled = false

@@ -228,19 +228,13 @@ class UniversalParserDefaultTests(unittest.TestCase):
         cfg = load_config(toml)
         self.assertEqual(cfg.sources[0].parser, 'auto')
 
-    def test_named_parsers_remain_registered(self):
-        # The universal parser dispatches to the named parsers
-        # internally on shape detection. Removing them breaks
-        # universal extraction. This test pins them in the registry.
+    def test_only_auto_is_registered(self):
+        # `auto` is the only registered parser. The per-shape extractors are
+        # auto's internal dispatch targets, not registry entries a user selects.
         from daecore.parsers import names as parser_names
         registered = set(parser_names())
-        for required in (
-            'auto',
-            'markdown_section', 'markdown_h1_h2',
-            'bullet_lessons', 'bullet_errors',
-            'jsonl_records', 'plaintext_blocks',
-        ):
-            self.assertIn(required, registered)
+        self.assertIn('auto', registered)
+        self.assertEqual(registered, {'auto'})
 
 
 if __name__ == '__main__':

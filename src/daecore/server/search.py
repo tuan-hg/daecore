@@ -264,7 +264,10 @@ def _resolve_workspace_ids(config, workspaces):
     # Omitted -> posture default. The default path merge-falls-back so a bare
     # recall never errors; only EXPLICIT narrowing fails loud.
     if not workspaces:
-        posture = getattr(getattr(config, 'cross_workspace', None), 'default', 'all')
+        # Fallback mirrors the shipped CrossWorkspaceConfig.default ('active');
+        # unreachable for a schema-built Config (cross_workspace is never None),
+        # but a hand-built mock must not silently restore the pre-flip 'all'.
+        posture = getattr(getattr(config, 'cross_workspace', None), 'default', 'active')
         if posture == 'active':
             active = _s._resolve_active_workspace()
             return (active,) if active else None

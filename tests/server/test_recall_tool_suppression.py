@@ -91,11 +91,15 @@ class RecallToolSuppressionTests(unittest.TestCase):
         self.assertFalse(SourceConfig(name='x', recall_tool=False).recall_tool)
 
     def test_facet_covered_sources_do_not_register_even_when_enabled(self):
+        # Suppression keys on TRAP_SOURCE_NAMES (canonical names lessons/errors)
+        # + TRAP_BASE_SHAPES (base_shape in {dated_entries, dated_incidents}); every
+        # source uses the auto parser, so the canonical lessons/errors names are
+        # what suppress here.
         from daecore.server.tools import recall as recall_mod
 
         cfg = self._config_with_sources(
-            ('lessons', True, 'bullet_lessons'),
-            ('errors', True, 'bullet_errors'),
+            ('lessons', True, 'auto'),
+            ('errors', True, 'auto'),
             ('decisions', True),
             ('rules', True),
             ('design', True),
@@ -150,11 +154,13 @@ class RecallToolSuppressionTests(unittest.TestCase):
         self.assertEqual(registered, ['recall_handoffs'])
 
     def test_instructions_and_nudge_omit_facet_covered_enabled_sources(self):
+        # FLAGGED (Rule D): parser values changed to 'auto'; suppression still fires
+        # via TRAP_SOURCE_NAMES for the canonical lessons/errors names.
         from daecore.server.tools.recall import _routing_nudge
 
         cfg = self._config_with_sources(
-            ('lessons', True, 'bullet_lessons'),
-            ('errors', True, 'bullet_errors'),
+            ('lessons', True, 'auto'),
+            ('errors', True, 'auto'),
             ('decisions', True),
             ('rules', True),
             ('design', True),

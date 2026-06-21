@@ -11,10 +11,7 @@ clean and the failure modes those conventions exist to prevent. The
 `daecore.toml` in an engineering knowledge-base corpus typically wires
 these conventions; this doc explains the reasoning behind them.
 
-You do not need to adopt this layout before using Daecore. The default
-`parser = "auto"` path detects common Markdown shapes, JSONL records,
-and plain text. Treat this page as maintenance guidance for teams that
-want a corpus to stay easy for humans and agents to curate over time.
+You do not need to adopt this layout before using Daecore. The universal parser automatically detects common Markdown shapes, JSONL records, and plain text — no configuration required. Treat this page as maintenance guidance for teams that want a corpus to stay easy for humans and agents to curate over time.
 
 A `daecore.toml` scoped to this layout can be created manually using
 the `[[sources]]` format in [`configuring.md`](configuring.md). Read
@@ -27,19 +24,20 @@ A corpus that an agent can usefully recall against tends to converge
 on four logical shapes. They differ in *write cadence*, *recall query
 shape*, and *where they came from*:
 
-| Shape | Cadence | Query shape | Usually detected as |
+| Shape | Cadence | Query shape | Auto-detected as |
 |---|---|---|---|
-| **Live notes** — short rules + reasons accreted as you work | many entries per week, append-only stream | "what's the rule for X?" / "why did Y break before?" | `bullet_lessons` |
-| **Resolved errors** — dated post-mortems with `Issue:` + `Fix:` | episodic, one entry per incident | "how was the X bug fixed?" / "what caused the Y outage?" | `bullet_errors` |
-| **Decisions** — ADRs / IDRs with rationale | rare, one file per decision | "why was X chosen over Y?" | `markdown_h1_h2` |
-| **Operational rules** — process / governance / coding rules | slow-moving, edited in-place | "what's the policy on Z?" | `markdown_section` |
+| **Live notes** — short rules + reasons accreted as you work | many entries per week, append-only stream | "what's the rule for X?" / "why did Y break before?" | `dated_entries` |
+| **Resolved errors** — dated post-mortems with `Issue:` + `Fix:` | episodic, one entry per incident | "how was the X bug fixed?" / "what caused the Y outage?" | `dated_incidents` |
+| **Decisions** — ADRs / IDRs with rationale | rare, one file per decision | "why was X chosen over Y?" | `titled_sections` |
+| **Operational rules** — process / governance / coding rules | slow-moving, edited in-place | "what's the policy on Z?" | `sections` |
 
 Each shape has a *different best-fit chunk boundary*. Mixing them into
 one giant `notes.md` blurs all four boundaries and ranks worse on
 every shape's query. Splitting them along the cadence axis is the
 single highest-leverage structural choice in this template. Daecore's
-universal parser can detect these shapes automatically; the names in
-the table are useful for diagnostics or advanced parser pinning.
+universal parser detects these shapes automatically — the identifiers
+in the "Auto-detected as" column appear in `daecore doctor` output and
+parser traces, not in `daecore.toml`.
 
 ---
 
@@ -295,7 +293,6 @@ recall_tool = false   # trap-shaped: reached through recall_learnings, never a p
 [[sources]]
 name = "lessons_archive"
 path_glob = "docs/agents/logs/archive/lessons-*.md"
-parser = "bullet_lessons"   # pin the shape: archived entries trap-stamp deterministically and route via recall_learnings
 recall_tool = false   # never a recall_lessons_archive tool — same intent as `lessons`
 ```
 

@@ -16,7 +16,7 @@ Steps:
 1. Call `health()` to inspect index path, chunk count, source coverage, and model state.
 2. In the terminal, run `daecore maintain --json` for the structured maintenance report.
 3. For task context, call `brief()` instead of manually flattening corpus and generated memory; treat generated memory as lower authority when it conflicts with canonical corpus evidence. For evals, call `brief(..., format="json")` and score the saved bundle with `daecore memory eval-context`.
-4. If maintenance discovers a durable trap, pattern, decision, constraint, observation, or handoff state that future agents should recall, call `remember(...)`. Do not write secrets, raw PII, or transient scratch notes.
+4. Whenever maintenance surfaces something a future session would benefit from knowing -- a trap, pattern, decision, constraint, observation, or anything durable -- call `remember(content)` right then. Content is free-form; the classifier stamps the facets. Do not write secrets, raw PII, or transient scratch notes.
 5. Run `daecore memory decay` first to preview adaptive forgetting; use `daecore memory decay --apply` only for generated memory.
 6. Run `daecore memory budget --format json` to inspect active caps, byte pressure, overload effects, and archive candidates.
 7. Run `daecore memory graph --format json` to inspect durable coactivation edges and clusters that can drive synthesis.

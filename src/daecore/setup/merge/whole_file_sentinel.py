@@ -6,7 +6,7 @@ markdown-section engine's "append section to existing body" path would
 corrupt the file by injecting HTML comment markers into non-markdown
 syntax.
 
-Marker format mirrors the markdown engine's `version_marker` shape, but
+Marker format mirrors the markdown engine's sentinel-marker shape, but
 the wrapping comment style is selected per-suffix:
 
 - `.js`, `.mjs`, `.cjs`, `.ts` → `// daecore-setup-template: v<X> sha:<Y> content_hash:<Z>`
@@ -34,7 +34,7 @@ import difflib
 import re
 from pathlib import Path
 
-from daecore.sentinel.hashing import compute_content_hash as hash_content
+from daecore.sentinel.hashing import compute_content_hash
 from daecore.sentinel.hashing import normalise_newlines
 from daecore.sentinel.marker import parse_marker, render_marker
 from daecore.sentinel.ownership import parse_ownership_line
@@ -103,7 +103,7 @@ class WholeFileSentinelEngine:
         return DetectionResult(
             present=True,
             installed_version=marker.version if marker else None,
-            installed_hash=hash_content(self._canonical_body(text)),
+            installed_hash=compute_content_hash(self._canonical_body(text)),
             template_hash_recorded=marker.template_hash if marker else None,
         )
 
@@ -117,7 +117,7 @@ class WholeFileSentinelEngine:
     ) -> MergePlan:
         template = normalise_newlines(template).rstrip('\n') + '\n'
         expected_key = self._expected_key_from_template(template)
-        body_hash = hash_content(self._canonical_body(template))
+        body_hash = compute_content_hash(self._canonical_body(template))
         rendered = self._stamp_marker(template, version, template_hash, body_hash)
 
         if existing is None:
@@ -166,7 +166,7 @@ class WholeFileSentinelEngine:
 
         marker_match = self._marker_re.search(existing_text)
         marker = parse_marker(marker_match.group('body')) if marker_match else None
-        current_body_hash = hash_content(self._canonical_body(existing_text))
+        current_body_hash = compute_content_hash(self._canonical_body(existing_text))
 
         if (
             marker is not None

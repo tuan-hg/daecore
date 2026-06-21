@@ -60,6 +60,7 @@ SignalName = Literal[
     'daecore-on-path',
     'event-log-errors',
     'scope-default',
+    'cwd-workspace-absorbed',
     'scanner-flagged',
     'env-vars',
     'mcp-rate-limit',

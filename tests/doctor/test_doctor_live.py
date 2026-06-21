@@ -72,8 +72,8 @@ class OverlappingSourcesDoctorTests(unittest.TestCase):
             (repo / 'a' / 'x.md').write_text('x')
             (repo / 'b' / 'y.md').write_text('y')
             cfg = _cfg(repo, (
-                SourceConfig(name='aa', path_glob='a/**/*.md', parser='markdown_section'),
-                SourceConfig(name='bb', path_glob='b/**/*.md', parser='markdown_section'),
+                SourceConfig(name='aa', path_glob='a/**/*.md', parser='auto'),
+                SourceConfig(name='bb', path_glob='b/**/*.md', parser='auto'),
             ))
             _finding_3 = _doctor_check_overlapping_sources(cfg)
             _name, status, _msg = _finding_3.name, _finding_3.status, _finding_3.message
@@ -87,8 +87,8 @@ class OverlappingSourcesDoctorTests(unittest.TestCase):
             (repo / 'docs' / 'other.md').write_text('y')
             cfg = _cfg(repo, (
                 # Two sources whose globs both resolve to docs/lessons.md
-                SourceConfig(name='broad', path_glob='docs/**/*.md', parser='markdown_section'),
-                SourceConfig(name='narrow', path='docs/lessons.md', parser='markdown_section'),
+                SourceConfig(name='broad', path_glob='docs/**/*.md', parser='auto'),
+                SourceConfig(name='narrow', path='docs/lessons.md', parser='auto'),
             ))
             _finding_4 = _doctor_check_overlapping_sources(cfg)
             _name, status, msg = _finding_4.name, _finding_4.status, _finding_4.message
@@ -104,7 +104,7 @@ class FilesModifiedSinceIndexedTests(unittest.TestCase):
             (repo / 'docs').mkdir()
             cfg = _cfg(repo, (
                 SourceConfig(name='docs', path_glob='docs/**/*.md',
-                             parser='markdown_section'),
+                             parser='auto'),
             ))
             self.assertEqual(indexer.files_modified_since_indexed(cfg), [])
 

@@ -95,6 +95,7 @@ EXPECTED_BUCKET: dict[str, str] = {
     'daecore-on-path':      'upstream_patch_required',
     'event-log-errors':     'upstream_patch_required',
     'scope-default':        'upstream_patch_required',
+    'cwd-workspace-absorbed': 'internal_handling',
     'scanner-flagged':      'upstream_patch_required',
     'env-vars':             'upstream_patch_required',
     'mcp-rate-limit':       'upstream_patch_required',

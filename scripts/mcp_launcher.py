@@ -423,7 +423,17 @@ def _pidfile_claims_daemon(host: str, port: int, *, adopt_compatible: bool = Fal
         return False
 
     claimed_config = pidfile.get("config")
-    expected_config = _env_get('DAECORE_CONFIG')
+    # Global multi-workspace daemon: the singleton serves ONE shared global index
+    # for every workspace, so its config identity is the global registry, not the
+    # per-workspace DAECORE_CONFIG. Normalize both sides to it (cheap is_file probe
+    # only — no config loader on the adoption hot path) so workspace B adopts the
+    # daemon workspace A spawned instead of treating it as untrusted and replacing
+    # it. Single-repo (no registry) keeps the DAECORE_CONFIG guard.
+    _global_registry = _daecore_home() / 'config.toml'
+    expected_config = (
+        str(_global_registry) if _global_registry.is_file()
+        else _env_get('DAECORE_CONFIG')
+    )
     if expected_config:
         if not claimed_config or not _paths_match(str(claimed_config), expected_config):
             return False

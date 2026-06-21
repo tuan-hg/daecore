@@ -52,7 +52,7 @@ def test_classifier_stages_when_embedder_reranker_already_cached(capsys):
     warm_clf.assert_called_once()
     assert 'classifier' in out
     # Must NOT take the skip-all fast path when the classifier wasn't staged.
-    assert 'already warm — nothing to download' not in out
+    assert 'already warm -- nothing to download' not in out
 
 
 def test_all_cached_including_classifier_skips_everything(capsys):
@@ -64,7 +64,7 @@ def test_all_cached_including_classifier_skips_everything(capsys):
     out = capsys.readouterr().out
     assert rc == 0
     warm_clf.assert_not_called()
-    assert 'already warm — nothing to download' in out
+    assert 'already warm -- nothing to download' in out
 
 
 def test_classifier_staging_failure_is_warn_not_fatal(capsys):

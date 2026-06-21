@@ -141,8 +141,7 @@ class RealMcpImportTests:
             "mode = 'rrf'\n"
             "[[sources]]\n"
             "name = 'lessons'\n"
-            "path = 'docs/lessons.md'\n"
-            "parser = 'bullet_lessons'\n",
+            "path = 'docs/lessons.md'\n",
             encoding="utf-8",
         )
 

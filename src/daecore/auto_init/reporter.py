@@ -101,7 +101,7 @@ def _summarize_exclusions(excluded: list[ExcludedPath]) -> str:
 def _render_source_row(ns: NamedSource) -> str:
     """One row in the inferred-sources block.
 
-    Format: `[<conf>]  <name>  (<n> file(s), parser=<p>, <pct>% match)`
+    Format: `[<conf>]  <name>  (<n> file(s), shape=<s>, <pct>% match)`
     Aligned via fixed-width fields so columns scan cleanly even for
     long names / paths.
     """
@@ -114,11 +114,11 @@ def _render_source_row(ns: NamedSource) -> str:
         detail_parts.append('1 file')
     else:
         detail_parts.append(f'{len(src.files)} file{"s" if len(src.files) != 1 else ""}')
-    detail_parts.append(f'parser={src.parser}')
+    detail_parts.append(f'shape={src.parser}')
     if src.line_match_pct is not None:
-        if src.parser == 'bullet_lessons':
+        if src.parser == 'dated_entries':
             detail_parts.append(f'{src.line_match_pct}% line match')
-        elif src.parser == 'bullet_errors':
+        elif src.parser == 'dated_incidents':
             detail_parts.append(f'{src.line_match_pct} bullets/header')
     if src.reconstitute:
         detail_parts.append('reconstitute=true')

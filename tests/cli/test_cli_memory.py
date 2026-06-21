@@ -217,11 +217,13 @@ def test_delegated_subcommand_config_overrides_global_config(
             },
         ),
         (
-            ['daecore', 'refresh', '--incremental'],
+            # The --incremental command-mode is retired (refresh = always a full
+            # deliberate rebuild; the live per-chunk delta is the watcher's job).
+            # A bare `refresh` dispatches to cmd_refresh.
+            ['daecore', 'refresh'],
             'cmd_refresh',
             {
                 'cmd': 'refresh',
-                'incremental': True,
             },
         ),
     ],

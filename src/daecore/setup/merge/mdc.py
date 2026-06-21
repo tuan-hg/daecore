@@ -12,7 +12,7 @@ import difflib
 import re
 from pathlib import Path
 
-from daecore.sentinel.hashing import compute_content_hash as hash_content
+from daecore.sentinel.hashing import compute_content_hash
 from daecore.sentinel.hashing import normalise_newlines
 from daecore.sentinel.marker import parse_marker
 
@@ -56,7 +56,7 @@ class MdcEngine:
             )
         marker_match = TEMPLATE_MARKER_RE.search(text)
         marker = parse_marker(marker_match.group('body')) if marker_match else None
-        installed_hash = hash_content(_canonical_body(text))
+        installed_hash = compute_content_hash(_canonical_body(text))
         return DetectionResult(
             present=True,
             installed_version=marker.version if marker else frontmatter.get(VERSION_FIELD),
@@ -73,7 +73,7 @@ class MdcEngine:
         template_hash: str,
     ) -> MergePlan:
         template = normalise_newlines(template).rstrip('\n') + '\n'
-        body_hash = hash_content(_canonical_body(template))
+        body_hash = compute_content_hash(_canonical_body(template))
         rendered = _stamp_marker(template, version, template_hash, body_hash)
 
         if existing is None:
@@ -95,7 +95,7 @@ class MdcEngine:
 
         marker_match = TEMPLATE_MARKER_RE.search(existing_text)
         marker = parse_marker(marker_match.group('body')) if marker_match else None
-        current_body_hash = hash_content(_canonical_body(existing_text))
+        current_body_hash = compute_content_hash(_canonical_body(existing_text))
 
         if (
             marker is not None

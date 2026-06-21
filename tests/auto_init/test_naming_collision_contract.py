@@ -30,7 +30,7 @@ from daecore.auto_init import GroupedSource  # noqa: E402
 from daecore.auto_init.naming import _NAME_RE, assign_names  # noqa: E402
 
 
-def _src(path: str, *, kind: str = 'single_file', parser: str = 'bullet_lessons') -> GroupedSource:
+def _src(path: str, *, kind: str = 'single_file', parser: str = 'dated_entries') -> GroupedSource:
     return GroupedSource(kind=kind, path=path, parser=parser, confidence='high')
 
 

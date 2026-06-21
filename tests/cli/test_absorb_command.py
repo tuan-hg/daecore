@@ -39,7 +39,7 @@ def _make_workspace(root: Path, *, doc_name: str, body: str) -> None:
     root.mkdir(parents=True, exist_ok=True)
     (root / "daecore.toml").write_text(
         'schema_version = 1\n\n[[sources]]\nname = "docs"\npath = "docs"\n'
-        'recursive = true\nglob = "*.md"\nparser = "markdown_section"\n',
+        'recursive = true\nglob = "*.md"\n',
         encoding="utf-8",
     )
     docs = root / "docs"
@@ -84,10 +84,11 @@ def test_absorb_emits_loading_states(tmp_path, capsys):
     err = capsys.readouterr().err
 
     # Source resolution is wrapped in a term.task spinner; off a TTY it prints
-    # the label once. The counted embedding loop surfaces a term.Progress bar.
-    # Both must reach the operator, plus the two result lines.
+    # the label once. The counted embed loop surfaces a term.Progress bar under
+    # the unified `ingesting` banner. Both must reach the operator, plus the
+    # two result lines.
     assert "resolving sources" in err
-    assert "embedding" in err
+    assert "ingesting" in err
     assert "registered workspace" in err
     assert "global index rebuilt" in err
     # capsys is not a TTY -> the plain/ASCII term tier; never raw ANSI.
@@ -115,3 +116,77 @@ def test_absorb_not_a_directory(tmp_path, capsys):
     assert rc == 1
     assert "not a directory" in capsys.readouterr().err
     assert read_active_workspace() is None
+
+
+def test_absorb_empty_toml_sources_rejects_without_registering(tmp_path, capsys):
+    # A daecore.toml with zero [[sources]] has nothing to index: reject, do NOT
+    # register an empty workspace. `load_config` enforces "at least one
+    # [[sources]]", so this rejects via the invalid-toml branch — either way the
+    # contract holds: rc 1 and nothing registered.
+    root = tmp_path / "repo-empty-toml"
+    root.mkdir()
+    (root / "daecore.toml").write_text("schema_version = 1\n", encoding="utf-8")
+
+    rc = _absorb(root)
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "ERROR" in err
+    assert "sources" in err
+    assert load_registry() is None
+
+
+def test_absorb_no_indexable_docs_rejects_without_registering(tmp_path, capsys):
+    # No daecore.toml and an empty tree → autodetect discovers zero candidates →
+    # reject + hint, never register an empty workspace.
+    root = tmp_path / "repo-empty"
+    root.mkdir()
+
+    rc = _absorb(root)
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "nothing to index" in err
+    assert load_registry() is None
+
+
+def test_absorb_sparse_repo_still_indexes(tmp_path, capsys):
+    # A sparse repo (fewer docs than the autodetect seed threshold) yields zero
+    # named sources but non-zero candidates — the build core indexes it via the
+    # packaged default glob, so absorb must NOT reject it as empty. Emptiness
+    # keys on candidate count, not source count.
+    root = tmp_path / "repo-sparse"
+    docs = root / "docs"
+    docs.mkdir(parents=True)
+    # One markdown doc: below SEED_MODE_THRESHOLD (5), so run_auto_init returns
+    # sources=() but candidates=(one,).
+    (docs / "only.md").write_text(
+        "# Solo\n\nThe single documentation file in this sparse workspace, with "
+        "enough body content for the parser to index a real chunk.\n",
+        encoding="utf-8",
+    )
+
+    rc = _absorb(root)
+    assert rc == 0
+    registry = load_registry()
+    assert registry is not None and len(registry.workspaces) == 1
+
+
+def test_absorb_path_derived_identity_warns_but_proceeds(tmp_path, capsys):
+    # A non-git directory derives identity from its path (not portable). Absorb
+    # still proceeds — it IS the deliberate intake verb — but warns the operator.
+    root = tmp_path / "repo-nogit"
+    _make_workspace(
+        root, doc_name="a.md",
+        body="# Alpha\n\nThe alpha workspace documentation, with enough body "
+             "content for the section parser to index it as a real chunk.\n",
+    )
+    # Ensure no git identity (the absorb fixture root is not a git repo, but be
+    # explicit that derivation is path-based).
+    from daecore.workspace.identity import identify_workspace
+    assert identify_workspace(root).derivation == "path"
+
+    rc = _absorb(root)
+    assert rc == 0
+    err = capsys.readouterr().err
+    assert "path-derived" in err
+    assert "not portable" in err
+    assert load_registry() is not None

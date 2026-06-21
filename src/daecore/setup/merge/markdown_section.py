@@ -20,7 +20,7 @@ import difflib
 import re
 from pathlib import Path
 
-from daecore.sentinel.hashing import compute_content_hash as hash_content
+from daecore.sentinel.hashing import compute_content_hash
 from daecore.sentinel.hashing import normalise_newlines
 from daecore.sentinel.marker import parse_marker
 
@@ -92,7 +92,7 @@ class MarkdownSectionEngine:
 
         # Section present — extract installed hash + version marker.
         inner = text[span[1]:span[2]].strip('\n')
-        installed_hash = hash_content(inner)
+        installed_hash = compute_content_hash(inner)
         marker_match = TEMPLATE_MARKER_RE.search(text[: span[0]])
         if marker_match is None:
             # Search for template marker AFTER the end too (some files
@@ -116,7 +116,7 @@ class MarkdownSectionEngine:
     ) -> MergePlan:
         template = normalise_newlines(template)
         rendered_inner = self._extract_template_inner(template)
-        installed_hash = hash_content(rendered_inner)
+        installed_hash = compute_content_hash(rendered_inner)
         marker_line = self._render_marker_line(version, template_hash, installed_hash)
         rendered_block = self._compose_block(marker_line, rendered_inner)
 
@@ -146,7 +146,7 @@ class MarkdownSectionEngine:
 
         # Section present — decide between NOOP, STALE_REFRESH, CUSTOMIZED.
         installed_inner = existing[span[1]:span[2]].strip('\n')
-        current_inner_hash = hash_content(installed_inner)
+        current_inner_hash = compute_content_hash(installed_inner)
         marker_match = TEMPLATE_MARKER_RE.search(existing[: span[0]]) or TEMPLATE_MARKER_RE.search(existing)
         marker = parse_marker(marker_match.group('body')) if marker_match else None
 

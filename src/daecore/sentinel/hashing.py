@@ -6,9 +6,7 @@ through this module. Centralising the truncation length here prevents
 each consumer from picking its own and producing mismatched marker
 strings on the same content.
 
-``compute_content_hash`` is the canonical name. ``hash_content`` is
-kept as a deprecation alias so the setup/merge engines that already
-imported it stay working while their import paths migrate.
+``compute_content_hash`` is the canonical name used by every consumer.
 """
 from __future__ import annotations
 
@@ -39,9 +37,3 @@ def normalise_newlines(text: str) -> str:
     spurious "customised" detection on ``--refresh-templates``.
     """
     return text.replace('\r\n', '\n').replace('\r', '\n')
-
-
-# Deprecation alias for callers still on the old name. The setup/merge
-# engines reach for ``hash_content`` historically; this keeps them
-# working through the migration window.
-hash_content = compute_content_hash

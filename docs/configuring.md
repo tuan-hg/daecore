@@ -39,11 +39,10 @@ name = "docs"                         # required; may become a recall_<name> MCP
 path = "docs"                         # required (or path_glob)
 recursive = true                      # walk subdirectories
 glob = "*.md"                         # pattern within `path` directory
-parser = "auto"                       # optional; default universal parser
-reconstitute = false                  # bullet_errors-specific; default false
+reconstitute = false                  # for dated-incident sources; default false
 
 [sources.parser_options]              # parser-specific dict; see per-parser tables
-labels = ["TRAP", "PATTERN"]          # bullet_lessons example
+labels = ["TRAP", "PATTERN"]          # restricts dated-entry indexing to these TYPE values
 
 [graph]
 enabled = false                        # default
@@ -133,8 +132,7 @@ One block per logical corpus. Order matters only for display
 | `path_glob` | string | one of | Posix-style glob from repo root (e.g. `"packages/*/README.md"`). |
 | `glob` | string | no | Pattern within `path` directory (e.g. `"*.md"`). Ignored if `path` is a single file. |
 | `recursive` | bool | no | Walk subdirectories of `path`. Default `false`. |
-| `parser` | string | no | Parser-registry name. Default: `auto`. Advanced overrides: `markdown_section`, `markdown_h1_h2`, `bullet_lessons`, `bullet_errors`, `jsonl_records`, `plaintext_blocks`. |
-| `reconstitute` | bool | no | `bullet_errors`-specific. When `true`, sibling Issue/Fix bullets merge into one chunk at retrieval time. |
+| `reconstitute` | bool | no | For dated-incident sources (`dated_incidents` shape). When `true`, sibling Issue/Fix/Root-Cause bullets merge into one chunk at retrieval time. |
 | `parser_options` | table | no | Parser-specific dict; see per-parser tables. |
 
 **Containment.** Source paths must resolve inside `repo_root`. Setting
@@ -144,52 +142,32 @@ anything indexed becomes recallable via MCP).
 **Duplicate names rejected.** `daecore.toml` with two sources sharing
 `name = "lessons"` fails at config-load.
 
-Most users should keep `parser = "auto"` or omit the field. The universal parser detects common Markdown shapes, JSONL records, and plain text at index time. Pin a named parser only when you have a repeatable misclassification or want a strict legacy contract.
+The parser is automatic — there is no `parser =` field for users to set. Shape detection runs at index time; the universal parser classifies each file and emits parser-trace metadata so `daecore doctor` can explain what shape was detected.
 
-#### Parser: `auto`
+#### Per-source tunables
 
-Universal dispatcher. It classifies each indexed file and emits parser-trace metadata so downstream induction and diagnostics can explain what shape was detected.
+Two optional fields affect how detected shapes are chunked:
 
-| Option | Type | Default | Purpose |
-|---|---|---|---|
-| (none) | | | No options. |
+**`reconstitute`** (bool, default `false`) — applies to sources whose files use the `dated_incidents` shape (`## YYYY-MM-DD - Title` headings with `- **Label:**` sub-bullets). When `true`, sibling bullets (Issue, Root Cause, Fix, Verification, Test Added) merge into one chunk at retrieval time rather than being returned individually.
 
-#### Parser: `markdown_section`
+**`[sources.parser_options] labels`** (list[str], default `["TRAP", "PATTERN", "REVIEW_PATTERN"]`) — applies to sources whose files use the `dated_entries` shape (`- TYPE (YYYY-MM-DD): body` bullet lists). Bullets whose `TYPE` value is not in this list are skipped at index time.
 
-Generic `## H2` chunker. Each H2 section becomes one chunk; preamble
-before the first H2 becomes one chunk.
+Example:
 
-| Option | Type | Default | Purpose |
-|---|---|---|---|
-| (none) | | | No options. |
+```toml
+[[sources]]
+name = "lessons"
+path = "docs/agents/logs/lessons.md"
+reconstitute = false
 
-#### Parser: `markdown_h1_h2`
+[sources.parser_options]
+labels = ["TRAP", "PATTERN", "REVIEW_PATTERN"]
 
-H1 doc-title + H2 section + optional YAML frontmatter. All chunks in a
-file inherit the H1 doc-title and the frontmatter `date:` field if
-present. Better for ADR-style docs where the title matters.
-
-| Option | Type | Default | Purpose |
-|---|---|---|---|
-| (none) | | | No options. |
-
-#### Parser: `bullet_lessons`
-
-`- TYPE (YYYY-MM-DD): body` bullet list. Each bullet becomes one chunk.
-
-| Option | Type | Default | Purpose |
-|---|---|---|---|
-| `labels` | list[str] | `["TRAP", "PATTERN", "REVIEW_PATTERN"]` | Allowed `TYPE` values. Bullets with other prefixes are skipped. |
-
-#### Parser: `bullet_errors`
-
-`## YYYY-MM-DD - Title` heading + `- **Label:**` bullets per error
-write-up. With `reconstitute = true`, sibling bullets (Issue, Root Cause,
-Fix, Verification, Test Added) merge into one chunk at retrieval time.
-
-| Option | Type | Default | Purpose |
-|---|---|---|---|
-| (none) | | | No options. |
+[[sources]]
+name = "errors"
+path = "docs/agents/logs/errors-resolved.md"
+reconstitute = true
+```
 
 ### `[graph]`
 

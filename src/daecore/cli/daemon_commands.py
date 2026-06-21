@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from daecore import envconf, term
-from daecore.cli.common import _load_config
+from daecore.cli.common import _load_config, _load_daemon_config
 from daecore.daemon.identity import runtime_fingerprint
 
 
@@ -136,9 +136,29 @@ def cmd_status(args):
     project_root = Path(getattr(args, 'project_root', None) or Path.cwd()).resolve()
     report = lifecycle_status(project_root=project_root)
 
+    # --- Daemon visibility panel ---
+    from daecore.doctor.live_status import build_snapshot as _build_snap
+    _snap = _build_snap()
+    _daemon_alive = bool(_snap.get('alive'))
+    _d_host = _snap.get('host') or '127.0.0.1'
+    _d_port = _snap.get('port') or 7424
+    _d_accel = _snap.get('accelerator') or {}
+    _d_accel_label = _d_accel.get('label') or 'CPU'
+    _d_models_warm = _snap.get('models_warm')
+    _d_models_str = 'warm' if _d_models_warm else ('cold' if _d_models_warm is not None else '-')
+    _d_countdown = _snap.get('idle_countdown_sec')
+
     if getattr(args, 'json', False):
         import json as _json
         payload = {
+            'daemon': {
+                'alive': _daemon_alive,
+                'host': _d_host if _daemon_alive else None,
+                'port': _d_port if _daemon_alive else None,
+                'accelerator': _d_accel_label if _daemon_alive else None,
+                'models_warm': _d_models_warm if _daemon_alive else None,
+                'idle_countdown_sec': _d_countdown if _daemon_alive else None,
+            },
             'user': {
                 'disabled': report.user_disabled,
                 'sentinel_path': str(report.user_sentinel),
@@ -156,6 +176,19 @@ def cmd_status(args):
         return 0
 
     term.header('daecore status', stream=sys.stdout)
+
+    if _daemon_alive:
+        from daecore.doctor.live_status import _fmt_duration as _dfmt
+        term.panel('daemon', [
+            ('state', 'running'),
+            ('bind', f'{_d_host}:{_d_port}'),
+            ('accelerator', _d_accel_label),
+            ('models', _d_models_str),
+            ('idle shutdown in', _dfmt(_d_countdown)),
+        ], stream=sys.stdout)
+    else:
+        term.step('skip', 'daemon', detail='not running', stream=sys.stdout)
+
     term.panel('environment', [
         ('home', str(report.daecore_home)),
         ('memory store', 'present' if report.memory_store_present else 'absent'),
@@ -401,10 +434,23 @@ def cmd_serve(args):
             # start with the operator-visible
             # F-encstore-keychain-unreachable-at-startup error before
             # any pidfile or socket allocation.
+            # Load daecore's OWN config once (global config + index + index-
+            # matched embedder in global mode; the cwd workspace config in
+            # single-repo mode). Used for the master key, the serving-config
+            # seed, the scheduler, and the reconciler home so they all agree.
             try:
-                _bootstrap_cfg = _load_config(args)
-            except Exception:
-                _bootstrap_cfg = None
+                _daemon_cfg = _load_daemon_config()
+            except Exception as exc:  # noqa: BLE001
+                # Surface the failure — a silent None here would quietly revert
+                # the served config + scheduler + reconciler to the launch-context
+                # config with no operator signal as to why.
+                print(
+                    f"daecore daemon: could not load the daemon config ({exc}); "
+                    "falling back to the launch-context config",
+                    file=sys.stderr,
+                )
+                _daemon_cfg = None
+            _bootstrap_cfg = _daemon_cfg
             from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
             try:
                 _master_key = bootstrap_master_key(_bootstrap_cfg)
@@ -418,6 +464,12 @@ def cmd_serve(args):
             # access. None master means encryption-at-rest is OFF; the
             # daemon stays on the JSONL backend.
             _PROJECT_KEY_CACHE.set_master(_master_key)
+            # NOTE: the serving config (searcher, embedder, recall tools, and the
+            # intent instructions) is resolved by server.lifecycle._get_config(),
+            # which now loads daecore's own global config via _load_daemon_config.
+            # No explicit _state._config seed is needed here — and importing
+            # daecore.server this early would pull the heavy server package in
+            # before the bind/warmup path.
 
             if host not in ('127.0.0.1', 'localhost', '::1'):
                 if not getattr(args, 'allow_remote', False):
@@ -484,7 +536,7 @@ def cmd_serve(args):
             last_seen_path.parent.mkdir(parents=True, exist_ok=True)
             _start_heartbeat(last_seen_path)
             try:
-                _start_scheduler(config=_load_config(args))
+                _start_scheduler(config=_daemon_cfg or _load_config(args))
             except Exception as exc:  # noqa: BLE001 — background tasks must not block serve
                 print(
                     f"daecore daemon: scheduler startup skipped ({exc})",
@@ -501,7 +553,7 @@ def cmd_serve(args):
             try:
                 from daecore.paths import home as _resolve_daecore_home
                 _reconciler_home = (
-                    _resolve_doctor_home(_load_config(args))
+                    _resolve_doctor_home(_daemon_cfg or _load_config(args))
                     or _resolve_daecore_home()
                 )
                 _start_reconciler_loop(
@@ -518,12 +570,10 @@ def cmd_serve(args):
             # actually bound. This ensures the launcher never reads a pidfile pointing
             # at a daemon that hasn't finished booting — the ownership check in
             # `_daemon_alive_and_trusted` only succeeds after the port is live.
-            # All values must be JSON-serializable. `envconf.get('DAECORE_CONFIG')`
-            # returns a Path (registry type=Path), which json.dumps cannot encode —
-            # stringify at construction time. The `default=str` on the dumps call
-            # below is belt-and-suspenders for any future Path-typed fields, but
-            # explicit conversion here keeps the pidfile schema stable.
-            _config_path = envconf.get('DAECORE_CONFIG')
+            # `config` records the daemon's effective config IDENTITY (the global
+            # registry path in global mode, else DAECORE_CONFIG) as a string — the
+            # singleton-attach key both this daemon and the launcher compare against.
+            _config_path = _effective_config_identity()
             _runtime_python = _os.environ.get('__PYVENV_LAUNCHER__') or sys.executable
             pidfile_data = {
                 'pid': _os.getpid(),
@@ -534,7 +584,7 @@ def cmd_serve(args):
                 'version': _daecore_version(),
                 'runtime_fingerprint': runtime_fingerprint(),
                 'python_executable': _runtime_python,
-                'config': str(_config_path) if _config_path is not None else None,
+                'config': _config_path,
             }
             if _runtime_python != sys.executable:
                 pidfile_data['process_executable'] = sys.executable
@@ -599,6 +649,26 @@ def _default_last_seen_path():
     """Heartbeat file: $DAECORE_HOME/daemon.last_seen or ~/.daecore/daemon.last_seen."""
     from daecore.paths import home
     return home() / 'daemon.last_seen'
+
+
+def _effective_config_identity():
+    """Config identity for the daemon pidfile + singleton-attach check.
+
+    In GLOBAL multi-workspace mode (a `~/.daecore/config.toml` registry exists)
+    every workspace's daemon is the SAME singleton serving the shared global
+    index — so the identity is the global registry path, NOT each workspace's
+    launch `DAECORE_CONFIG`. Stamping this into the pidfile AND comparing against
+    it on both the daemon (`_check_singleton`) and launcher adoption sides lets
+    workspace B reuse the daemon workspace A spawned instead of thrashing on
+    differing `DAECORE_CONFIG`. Single-repo mode keeps the launch-config guard
+    (returns `DAECORE_CONFIG`), so a stray config leak is still refused there.
+    """
+    from daecore.paths import home
+    registry = home() / 'config.toml'
+    if registry.is_file():
+        return str(registry)
+    cfg = envconf.get('DAECORE_CONFIG')
+    return str(cfg) if cfg is not None else None
 
 
 def _check_singleton(host: str, port: int, pidfile: Path) -> int | None:
@@ -672,9 +742,11 @@ def _check_singleton(host: str, port: int, pidfile: Path) -> int | None:
     else:
         same_env = True  # no executable recorded — treat as match
 
-    # Check config match
+    # Check config match — against the effective identity (global registry in
+    # global mode) so two workspaces sharing one global daemon don't read as
+    # "different config" and refuse to reuse it.
     claimed_config = data.get('config')
-    expected_config = envconf.get('DAECORE_CONFIG')
+    expected_config = _effective_config_identity()
     if expected_config and claimed_config:
         try:
             config_match = (

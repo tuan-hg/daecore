@@ -59,19 +59,24 @@ matching the schema above (`docs/**/*.md`, parser auto-detection).
 
 When no `daecore.toml` is present, `daecore install` uses the built-in
 `default.toml` fallback, which indexes `docs/**/*.md` with auto-detection.
-Add a `daecore.toml` at the repo root to pin sources, parsers, or scope.
+Add a `daecore.toml` at the repo root to pin sources or scope.
 
-## Built-in parsers
+## Universal parser
 
-| Name | Recognizes | Emits |
+The parser is fully automatic — there is no `parser =` field for users to configure. At index time, each file is classified by shape and chunked by the appropriate internal handler. Parser-trace metadata is recorded so `daecore doctor` and diagnostics can explain what shape was detected.
+
+The internal detected shapes are:
+
+| Detected shape | Recognised structure | Emits |
 |---|---|---|
-| `auto` | Markdown variants, JSONL records, and plain text blocks | dispatches to the best-fit built-in parser and records parser trace metadata |
-| `bullet_lessons` | `- TYPE (date): body` bullets, configurable label set | one chunk per bullet |
-| `bullet_errors` | `## YYYY-MM-DD - Title` + `- **Label:**` bullets | one chunk per bullet; `reconstitute = true` merges siblings at retrieval |
-| `markdown_section` | Generic `## H2` chunker | one chunk per section + preamble |
-| `markdown_h1_h2` | H1 doc-title + H2 sections + optional YAML frontmatter | one chunk per section, all carry doc title + date |
+| `dated_entries` | `- TYPE (YYYY-MM-DD): body` bullet lists | one chunk per bullet |
+| `dated_incidents` | `## YYYY-MM-DD - Title` headings + `- **Label:**` sub-bullets | one chunk per bullet; `reconstitute = true` merges siblings at retrieval |
+| `titled_sections` | H1 doc-title + H2 sections + optional YAML frontmatter | one chunk per section, all carrying the doc title and frontmatter date |
+| `sections` | Generic `## H2` markdown | one chunk per section + preamble |
+| `jsonl_records` | `.jsonl` files | one chunk per record |
+| `plaintext_blocks` | `.txt` and unrecognised formats | paragraph-split blocks |
 
-Add parsers via `@register("name")` in `daecore/parsers/`; use named parsers directly only for advanced overrides.
+These shape identifiers are informational — they surface in diagnostics and parser traces, not in `daecore.toml`. Custom shape handlers can be added via `@register("name")` in `daecore/parsers/`.
 
 ## MCP tool surface
 

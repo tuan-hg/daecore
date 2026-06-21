@@ -72,6 +72,9 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
     last_index_duration_ms = None
     health = None
     health_error = None
+    models_warm = None
+    accelerator = None
+    idle_countdown_sec = None
 
     uptime_sec: float | None = None
     if started_at is not None:
@@ -107,6 +110,19 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
         last_index_duration_ms = health.get('last_index_duration_ms')
         if isinstance(health.get('last_upgrade'), dict):
             last_upgrade = health['last_upgrade']
+        # Visibility fields — present in daemon builds that support them.
+        _models_warm_raw = health.get('models_warm')
+        if _models_warm_raw is not None:
+            models_warm = bool(_models_warm_raw)
+        _accel_raw = health.get('accelerator')
+        if isinstance(_accel_raw, dict):
+            accelerator = _accel_raw
+        _idle_timeout = health.get('idle_timeout_sec')
+        if _idle_timeout is not None and last_request_at is not None:
+            try:
+                idle_countdown_sec = max(0, int(_idle_timeout) - int(now - float(last_request_at)))
+            except (TypeError, ValueError):
+                idle_countdown_sec = None
 
     return {
         'version': version,
@@ -129,6 +145,9 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
         'event_summary': event_summary,
         'scope_state': scope_state,
         'daecore_home': str(home),
+        'models_warm': models_warm,
+        'accelerator': accelerator,
+        'idle_countdown_sec': idle_countdown_sec,
     }
 
 
@@ -309,6 +328,11 @@ def render_snapshot(snapshot: dict) -> Any:
     table.add_row('last request', _fmt_str(snapshot.get('last_request_at')))
     table.add_row('last index duration', _fmt_duration_ms(snapshot.get('last_index_duration_ms')))
 
+    _mw = snapshot.get('models_warm')
+    table.add_row('models', 'warm' if _mw else ('cold' if _mw is not None else '-'))
+    table.add_row('accelerator', _fmt_accelerator(snapshot.get('accelerator')))
+    table.add_row('idle shutdown in', _fmt_duration(snapshot.get('idle_countdown_sec')))
+
     health_error = snapshot.get('health_error')
     if health_error:
         from rich.markup import escape
@@ -330,6 +354,23 @@ def render_snapshot(snapshot: dict) -> Any:
 
 def _fmt_str(value: Any) -> str:
     return str(value) if value is not None else '—'
+
+
+def _fmt_accelerator(accel: Any) -> str:
+    """Format the accelerator dict from /health into a short label.
+
+    Returns the label field when present (e.g. 'DirectML', 'CUDA'),
+    falls back to joining provider names, and returns '-' when absent.
+    """
+    if not isinstance(accel, dict):
+        return '-'
+    label = accel.get('label')
+    if label:
+        return str(label)
+    providers = accel.get('providers')
+    if isinstance(providers, list) and providers:
+        return ', '.join(str(p) for p in providers)
+    return 'CPU'
 
 
 def _fmt_int(value: Any) -> str:

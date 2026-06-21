@@ -341,7 +341,14 @@ def _register_admin_routes_once() -> None:
             })
 
         async def _health(request):
-            return JSONResponse(_build_health_snapshot())
+            # Build the snapshot OFF the event loop (like the admin/salience
+            # routes): even with the accelerator detection cached, the pidfile
+            # read + drain/upgrade lookups are blocking I/O, and /health must
+            # stay responsive for concurrent /mcp requests + the drain gate.
+            import asyncio as _asyncio
+            loop = _asyncio.get_running_loop()
+            snap = await loop.run_in_executor(None, _build_health_snapshot)
+            return JSONResponse(snap)
 
         app.routes.append(
             Route('/admin/replace', _admin_replace, methods=['POST']),
@@ -386,6 +393,44 @@ def _register_admin_routes_once() -> None:
 # ---------------------------------------------------------------------------
 # Health snapshot — /health endpoint payload builder
 # ---------------------------------------------------------------------------
+
+_ACCEL_INFO_CACHE: dict | None = None
+_ACCEL_INFO_DONE = False
+_ACCEL_LABELS = {
+    'DmlExecutionProvider': 'DirectML',
+    'CUDAExecutionProvider': 'CUDA',
+    'ROCMExecutionProvider': 'ROCm',
+    'CoreMLExecutionProvider': 'CoreML',
+}
+
+
+def _accelerator_info_cached() -> dict | None:
+    """Accelerator providers/label, detected ONCE per process and cached.
+
+    The accelerated-provider set + GPU hardware are static for a daemon's
+    lifetime, but `detect_accelerator_status()` spawns blocking subprocesses
+    (nvidia-smi, PowerShell Get-CimInstance, an onnxruntime probe). Re-running
+    it on every `/health` GET would stall the asyncio event loop — and the
+    `/health` route is exactly what the visibility surfaces (status, the refresh
+    notice) poll on a 1s budget. Detect once, reuse.
+    """
+    global _ACCEL_INFO_CACHE, _ACCEL_INFO_DONE
+    if _ACCEL_INFO_DONE:
+        return _ACCEL_INFO_CACHE
+    try:
+        from daecore.inference.accelerator import (
+            detect_accelerator_status as _detect_accel,
+        )
+        provs = list(_detect_accel().accelerated_providers)
+        label = (
+            ', '.join(_ACCEL_LABELS.get(p, p) for p in provs) if provs else 'CPU'
+        )
+        _ACCEL_INFO_CACHE = {'providers': provs, 'label': label}
+    except Exception:  # noqa: BLE001
+        _ACCEL_INFO_CACHE = None
+    _ACCEL_INFO_DONE = True
+    return _ACCEL_INFO_CACHE
+
 
 def _build_health_snapshot() -> dict:
     """Compose the /health response payload.
@@ -432,6 +477,33 @@ def _build_health_snapshot() -> dict:
     # bound to the right port but the wrong DAECORE_HOME, this field makes
     # the mismatch detectable without admin-route access.
     from daecore.paths import home as _daecore_home_path
+
+    # --- fail-soft visibility fields ---
+    # Each wrapped independently so /health stays JSON-serializable even
+    # when one subsystem is broken.
+
+    models_warm: bool
+    try:
+        from daecore.server.lifecycle import _recall_path_is_warm as _warm_pred
+        models_warm = bool(_warm_pred())
+    except Exception:  # noqa: BLE001
+        models_warm = False
+
+    # Static per process — detected once + cached so /health never re-spawns the
+    # GPU-detection subprocesses on the event loop.
+    accelerator_info = _accelerator_info_cached()
+
+    idle_timeout_sec: int | None
+    try:
+        from daecore.paths import home as _ph
+        import json as _json_idle
+        _pid_path = _ph() / 'daemon.pid'
+        _pid_data = _json_idle.loads(_pid_path.read_text(encoding='utf-8'))
+        _raw_timeout = _pid_data.get('idle_timeout_sec')
+        idle_timeout_sec = int(_raw_timeout) if _raw_timeout is not None else None
+    except Exception:  # noqa: BLE001
+        idle_timeout_sec = None
+
     return {
         'version': _daecore_version_inline(),
         'runtime_fingerprint': runtime_fingerprint(),
@@ -447,6 +519,9 @@ def _build_health_snapshot() -> dict:
         'drain': drain_block,
         'last_upgrade': last_upgrade,
         'last_index_duration_ms': _read_last_index_duration_ms(),
+        'models_warm': models_warm,
+        'accelerator': accelerator_info,
+        'idle_timeout_sec': idle_timeout_sec,
     }
 
 

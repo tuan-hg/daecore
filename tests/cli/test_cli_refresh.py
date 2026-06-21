@@ -1,53 +1,455 @@
-"""CLI tests for `daecore refresh` mode selection."""
+"""CLI tests for `daecore refresh`: the unregistered-workspace intake gate and
+builder-mode selection.
+
+`refresh` is global-by-default: it re-indexes a workspace that has been intaken
+via `absorb`. Run in a workspace daecore has never absorbed, it refuses and
+points the operator at `absorb` rather than silently building a throwaway
+per-repo index or rebuilding other registered workspaces.
+"""
 
 from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from daecore.cli import retrieval
 
 
-def test_cmd_refresh_uses_incremental_builder_when_requested(
+@pytest.fixture(autouse=True)
+def _home(tmp_path, monkeypatch):
+    """Isolate DAECORE_HOME so the registry read/write never touches real home."""
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "daecore-home"))
+    return tmp_path
+
+
+def _register_cwd(root):
+    """Register `root` as a workspace so the refresh intake gate passes."""
+    from daecore.workspace.identity import identify_workspace
+    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+
+    ident = identify_workspace(root)
+    register_workspace(
+        WorkspaceEntry(
+            workspace_id=ident.workspace_id,
+            display_name=ident.display_name,
+            root_path=ident.root_path,
+            git_remote=ident.git_remote,
+            sources_origin="autodetect",
+            added_at="2026-06-19T00:00:00Z",
+        )
+    )
+    return ident
+
+
+def test_refresh_workspace_root_honors_daecore_config_env(monkeypatch, tmp_path):
+    # The gate must resolve the same root load_config will: --config > env > cwd.
+    cfg = tmp_path / "elsewhere" / "daecore.toml"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text("schema_version = 1\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DAECORE_CONFIG", str(cfg))
+    assert retrieval._refresh_workspace_root(SimpleNamespace(config=None)) == cfg.parent.resolve()
+    # An explicit --config still wins over the env.
+    other = tmp_path / "explicit" / "daecore.toml"
+    other.parent.mkdir(parents=True)
+    assert retrieval._refresh_workspace_root(
+        SimpleNamespace(config=str(other))
+    ) == other.parent.resolve()
+
+
+def test_refresh_refuses_when_registry_exists_but_workspace_absent(
+    monkeypatch, tmp_path, capsys
+):
+    # The real intake case: a populated global registry that does NOT contain
+    # cwd -> refuse, point at absorb, index nothing, and never even load the
+    # config (the gate runs first). Registering a DIFFERENT workspace makes the
+    # registry non-null without registering cwd.
+    other = tmp_path / "other-repo"
+    other.mkdir()
+    _register_cwd(other)
+    repo = tmp_path / "fresh-repo"
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+
+    def _boom(*_a, **_k):
+        raise AssertionError("_load_config reached past the intake gate")
+
+    monkeypatch.setattr(retrieval, "_load_config", _boom)
+
+    rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False, reembed_only=False))
+
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "absorb" in err
+    assert "not registered" in err.lower()
+
+
+def test_refresh_refuses_when_no_registry_at_all(monkeypatch, tmp_path, capsys):
+    # No registry file (empty registry) = nothing has been absorbed: a bare
+    # `daecore refresh` must REFUSE and point at the deliberate intake verb,
+    # NOT silently build a throwaway per-repo index (§25 operator decision —
+    # absorb/install are the only intake paths). Regression-inverts the prior
+    # single-repo passthrough.
+    repo = tmp_path / "solo-repo"
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(
+        "daecore.inference.accelerator.accelerator_notice", lambda: None
+    )
+
+    def _boom(*_a, **_k):
+        raise AssertionError("_load_config reached past the intake gate")
+
+    monkeypatch.setattr(retrieval, "_load_config", _boom)
+
+    rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False, reembed_only=False))
+
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "No workspace registered" in err
+    assert "absorb" in err
+
+
+def test_refresh_proceeds_to_global_when_registered(monkeypatch, tmp_path):
+    # Registered workspace -> gate passes; registry presence makes is_global True
+    # so refresh rebuilds the shared global index (build_global_index).
+    repo = tmp_path / "registered-repo"
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+    _register_cwd(repo)
+
+    monkeypatch.setattr(
+        "daecore.inference.accelerator.accelerator_notice", lambda: None
+    )
+    calls: list[str] = []
+    from daecore.retrieval import indexer
+
+    monkeypatch.setattr(
+        indexer,
+        "build_global_index",
+        lambda _cfg, _reg: calls.append("global")
+        or {"chunk_count": 3, "cached": 0, "embedded": 3, "workspaces": 1},
+        raising=False,
+    )
+
+    rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False, reembed_only=False))
+
+    assert rc == 0
+    assert calls == ["global"]
+
+
+def test_refresh_rebuild_global_bypasses_cwd_gate_when_registry_nonempty(
+    monkeypatch, tmp_path
+):
+    # `--rebuild-global` (set by update/import/install, which mean "rebuild the
+    # index" not "intake cwd") skips the per-workspace CWD gate even in an
+    # unregistered cwd — but only when the registry is non-empty (there is
+    # something to rebuild). A populated registry makes is_global True, so the
+    # rebuild routes to build_global_index.
+    other = tmp_path / "other-repo"
+    other.mkdir()
+    _register_cwd(other)
+    repo = tmp_path / "fresh-repo"
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+
+    monkeypatch.setattr(
+        "daecore.inference.accelerator.accelerator_notice", lambda: None
+    )
+    cfg = SimpleNamespace(index_path=tmp_path / "index.db", sources=(), is_global=True)
+    monkeypatch.setattr(retrieval, "_load_config", lambda _a: cfg)
+    calls: list[str] = []
+    from daecore.retrieval import indexer
+
+    monkeypatch.setattr(
+        indexer,
+        "build_global_index",
+        lambda _cfg, _reg: calls.append("global")
+        or {"chunk_count": 1, "cached": 0, "embedded": 1, "workspaces": 1},
+        raising=False,
+    )
+
+    rc = retrieval.cmd_refresh(
+        SimpleNamespace(incremental=False, reembed_only=False, rebuild_global=True)
+    )
+
+    assert rc == 0
+    assert calls == ["global"]
+
+
+def test_refresh_reembed_only_bypasses_cwd_gate_when_registry_nonempty(
+    monkeypatch, tmp_path
+):
+    # `--reembed-only` (embedder swap) re-vectors EXISTING rows in the resolved
+    # global index and intakes nothing, so -- like `--rebuild-global` -- it skips
+    # the per-workspace CWD gate and needs only a non-empty registry. It must run
+    # from ~ or any unregistered cwd (the natural place for an index-maintenance
+    # op such as migrating to a new embedder).
+    other = tmp_path / "other-repo"
+    other.mkdir()
+    _register_cwd(other)
+    repo = tmp_path / "fresh-repo"
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+
+    monkeypatch.setattr(
+        "daecore.inference.accelerator.accelerator_notice", lambda: None
+    )
+    cfg = SimpleNamespace(index_path=tmp_path / "index.db", sources=(), is_global=True)
+    monkeypatch.setattr(retrieval, "_load_config", lambda _a: cfg)
+    calls: list[str] = []
+    from daecore.retrieval import indexer
+
+    monkeypatch.setattr(
+        indexer,
+        "reembed_index",
+        lambda _cfg: calls.append("reembed")
+        or {"chunk_count": 2, "cached": 0, "embedded": 2, "mode": "reembed"},
+        raising=False,
+    )
+
+    rc = retrieval.cmd_refresh(
+        SimpleNamespace(incremental=False, reembed_only=True)
+    )
+
+    assert rc == 0
+    assert calls == ["reembed"]
+
+
+def test_refresh_rebuild_global_refuses_when_registry_empty(
+    monkeypatch, tmp_path, capsys
+):
+    # `--rebuild-global` skips the per-workspace CWD gate but NOT the empty
+    # registry check: with nothing absorbed, there is no index to rebuild, so
+    # even the maintenance rebuild path refuses + hints (matches the bare path).
+    repo = tmp_path / "fresh-repo"
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+
+    def _boom(*_a, **_k):
+        raise AssertionError("_load_config reached past the empty-registry gate")
+
+    monkeypatch.setattr(retrieval, "_load_config", _boom)
+
+    rc = retrieval.cmd_refresh(
+        SimpleNamespace(incremental=False, reembed_only=False, rebuild_global=True)
+    )
+
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "No workspace registered" in err
+
+
+def test_cmd_refresh_always_full_rebuilds_no_incremental_mode(
     monkeypatch,
     tmp_path,
     capsys,
 ) -> None:
+    # The --incremental command-mode is RETIRED (§25 operator decision): refresh
+    # is always a full deliberate rebuild through the SOLE global core
+    # (build_global_index). A stray `incremental=True` on args is ignored, never
+    # routed to a now-deleted incremental builder. The live per-chunk delta is
+    # owned by the watcher, not a refresh mode.
     calls: list[str] = []
-    cfg = SimpleNamespace(index_path=tmp_path / "index.db", sources=(), is_global=False)
-    args = SimpleNamespace(incremental=True)
+    cfg = SimpleNamespace(index_path=tmp_path / "index.db", sources=())
+    # Even if a caller passes the old flag, it must not change behavior.
+    args = SimpleNamespace(incremental=True, reembed_only=False)
 
+    monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _args: True)
     monkeypatch.setattr(retrieval, "_load_config", lambda _args: cfg)
     monkeypatch.setattr(
         "daecore.inference.accelerator.accelerator_notice",
         lambda: None,
+    )
+    monkeypatch.setattr(
+        "daecore.workspace.registry.load_registry", lambda: object(), raising=False
     )
 
     from daecore.retrieval import indexer
 
     monkeypatch.setattr(
         indexer,
-        "build_index",
-        lambda _cfg: calls.append("full")
-        or {"chunk_count": 0, "cached": 0, "embedded": 0},
-    )
-    monkeypatch.setattr(
-        indexer,
-        "build_index_incremental",
-        lambda _cfg: calls.append("incremental")
-        or {
-            "chunk_count": 4,
-            "cached": 3,
-            "embedded": 1,
-            "updated_files": 1,
-            "deleted_files": 0,
-            "mode": "incremental",
-        },
+        "build_global_index",
+        lambda _cfg, _reg: calls.append("full")
+        or {"chunk_count": 0, "cached": 0, "embedded": 0, "workspaces": 1},
         raising=False,
     )
+    # The incremental builder no longer exists; assert no attribute lookup of it.
+    assert not hasattr(indexer, "build_index_incremental")
+    # And the deleted single-repo build core is gone.
+    assert not hasattr(indexer, "_build_index_core")
 
     assert retrieval.cmd_refresh(args) == 0
 
     captured = capsys.readouterr()
-    assert calls == ["incremental"]
-    assert "updated_files=1" in captured.out
-    assert "mode=incremental" in captured.out
+    assert calls == ["full"]
+    assert "mode=full" in captured.out
+    # The retired incremental detail fields must not surface.
+    assert "updated_files" not in captured.out
+
+
+def test_refresh_skips_registered_workspace_with_missing_root(
+    monkeypatch, tmp_path, capsys
+):
+    # A registered workspace whose root has been deleted/moved must be WARNED +
+    # SKIPPED by the global rebuild, never crash the whole refresh. The global
+    # core's `_resolve_workspace_config` returns None for a missing root and the
+    # build appends it to `skipped`. Register the cwd (so the gate passes) plus a
+    # second workspace whose root does not exist; the rebuild must still succeed.
+    repo = tmp_path / "registered-repo"
+    (repo / "docs").mkdir(parents=True)
+    (repo / "daecore.toml").write_text(
+        'schema_version = 1\n\n[[sources]]\nname = "docs"\npath = "docs"\n'
+        'recursive = true\nglob = "*.md"\n',
+        encoding="utf-8",
+    )
+    (repo / "docs" / "a.md").write_text(
+        "# Alpha\n\nEnough body content for the section parser to index a real "
+        "chunk into the shared global index.\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(repo)
+    _register_cwd(repo)
+
+    # Register a SECOND workspace whose root does not exist on disk.
+    from daecore.workspace.identity import identify_workspace
+    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+
+    ghost_root = tmp_path / "deleted-repo"  # never created
+    register_workspace(
+        WorkspaceEntry(
+            workspace_id="ws-ghost",
+            display_name="ghost",
+            root_path=str(ghost_root),
+            git_remote=None,
+            sources_origin="autodetect",
+            added_at="2026-06-19T00:00:00Z",
+        )
+    )
+    assert not ghost_root.exists()
+
+    monkeypatch.setattr(
+        "daecore.inference.accelerator.accelerator_notice", lambda: None
+    )
+    import numpy as np
+
+    from daecore.retrieval import indexer
+
+    class _FakeEmbedder:
+        def embed(self, texts, batch_size=None, parallel=None):
+            return [np.ones(768, dtype=np.float32) for _ in texts]
+
+    monkeypatch.setattr(indexer, "make_embedder", lambda **_kw: _FakeEmbedder())
+    monkeypatch.delenv("DAECORE_COMPREHENSION_CLASSIFIER_DIR", raising=False)
+
+    # Must NOT raise; the present workspace builds, the ghost is skipped.
+    rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False, reembed_only=False))
+
+    assert rc == 0
+    err = capsys.readouterr().err
+    assert "workspace root missing, skipping" in err
+    assert str(ghost_root) in err
+
+
+# ---------------------------------------------------------------------------
+# Daemon notice tests (Edit 1: tail of cmd_refresh)
+# ---------------------------------------------------------------------------
+
+def _make_alive_snap(accel_label: str = 'DirectML', port: int = 7424) -> dict:
+    """Minimal build_snapshot return dict with alive=True."""
+    return {
+        'alive': True,
+        'port': port,
+        'accelerator': {'label': accel_label, 'providers': ['DmlExecutionProvider']},
+        'models_warm': True,
+        'idle_countdown_sec': 60,
+        # other keys are not read by cmd_refresh tail
+    }
+
+
+def _make_full_cfg(tmp_path):
+    return SimpleNamespace(index_path=tmp_path / "index.db", sources=())
+
+
+def _patch_build_global(monkeypatch, result=None):
+    # cmd_refresh always routes through the SOLE global core; patch it (and a
+    # non-empty registry) so the daemon-notice tail is exercised model-free.
+    from daecore.retrieval import indexer
+    if result is None:
+        result = {"chunk_count": 1, "cached": 0, "embedded": 1, "workspaces": 1}
+    monkeypatch.setattr(
+        "daecore.workspace.registry.load_registry", lambda: object(), raising=False
+    )
+    monkeypatch.setattr(
+        indexer,
+        "build_global_index",
+        lambda _c, _reg: result,
+        raising=False,
+    )
+
+
+def test_cmd_refresh_prints_daemon_notice_when_alive(monkeypatch, tmp_path, capsys):
+    """When build_snapshot reports alive=True, a one-line ASCII daemon notice is printed."""
+    monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _a: True)
+    monkeypatch.setattr(retrieval, "_load_config", lambda _a: _make_full_cfg(tmp_path))
+    monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
+    _patch_build_global(monkeypatch)
+
+    monkeypatch.setattr(
+        "daecore.doctor.live_status.build_snapshot",
+        lambda **_kw: _make_alive_snap(accel_label='DirectML', port=7424),
+    )
+
+    rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False, reembed_only=False))
+    assert rc == 0
+
+    out = capsys.readouterr().out
+    assert "daemon" in out
+    assert "DirectML" in out
+    assert "7424" in out
+    assert "daecore status --live" in out
+    # The detail argument itself must be cp1252-encodable (plain ASCII hyphens,
+    # no em-dash or smart-quotes).  Extract the detail portion between the known
+    # fixed anchors so term's own bullet characters don't pollute the check.
+    detail_start = out.find("daecore daemon running on")
+    assert detail_start >= 0, "daemon notice detail not found in output"
+    detail_line = out[detail_start: out.find("\n", detail_start)]
+    detail_line.encode("cp1252")
+
+
+def test_cmd_refresh_silent_when_daemon_not_alive(monkeypatch, tmp_path, capsys):
+    """When build_snapshot reports alive=False, no daemon notice is printed."""
+    monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _a: True)
+    monkeypatch.setattr(retrieval, "_load_config", lambda _a: _make_full_cfg(tmp_path))
+    monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
+    _patch_build_global(monkeypatch)
+
+    monkeypatch.setattr(
+        "daecore.doctor.live_status.build_snapshot",
+        lambda **_kw: {'alive': False},
+    )
+
+    rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False, reembed_only=False))
+    assert rc == 0
+
+    out = capsys.readouterr().out
+    # No daemon notice — but no crash either
+    # The summary line will mention "chunks"; "daemon running on" must NOT appear
+    assert "daemon running on" not in out
+
+
+def test_cmd_refresh_never_raises_when_build_snapshot_raises(monkeypatch, tmp_path):
+    """A crash in build_snapshot must never propagate — cmd_refresh always returns 0."""
+    monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _a: True)
+    monkeypatch.setattr(retrieval, "_load_config", lambda _a: _make_full_cfg(tmp_path))
+    monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
+    _patch_build_global(monkeypatch)
+
+    def _boom(**_kw):
+        raise ConnectionRefusedError("daemon unreachable")
+
+    monkeypatch.setattr("daecore.doctor.live_status.build_snapshot", _boom)
+
+    rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False, reembed_only=False))
+    assert rc == 0

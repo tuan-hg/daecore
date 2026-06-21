@@ -56,39 +56,6 @@ def format_simple_results(label: str, results: list[dict]) -> list[str]:
     return parts
 
 
-def format_lessons_style(label: str, results: list[dict]) -> list[str]:
-    """Bullet-list rendering used by lessons-shaped sources."""
-    if not results:
-        return []
-    parts = [f"## Relevant {label} ({len(results)} matches)\n"]
-    for r in results:
-        parts.append(
-            f"- [{score_str(r)}] ({r.get('type', '?')}, {r.get('date', '?')}): "
-            f"{wrap_excerpt(r['text'], r.get('source_path'))}"
-        )
-        evidence = format_evidence_line(r)
-        if evidence:
-            parts.append(f"  `{evidence}`")
-    return parts
-
-
-def format_errors_style(label: str, results: list[dict]) -> list[str]:
-    """Compact rendering for reconstituted errors entries."""
-    if not results:
-        return []
-    parts = [f"## Relevant {label} ({len(results)} matches)\n"]
-    for r in results:
-        preview = r['text'][:300]
-        parts.append(
-            f"- [{score_str(r)}] ({r.get('date', '?')} -- {r.get('title', '?')}): "
-            f"{wrap_excerpt(preview + '...', r.get('source_path'))}"
-        )
-        evidence = format_evidence_line(r)
-        if evidence:
-            parts.append(f"  `{evidence}`")
-    return parts
-
-
 def format_memory_results(label: str, items: list[dict]) -> list[str]:
     """Render generated-memory items returned by `retrieve_memory_context`.
 

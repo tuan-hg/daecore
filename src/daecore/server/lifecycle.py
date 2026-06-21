@@ -206,7 +206,15 @@ def _restore_populated_backup_if_active_empty(config: Config) -> bool:
 def _get_config() -> Config:
     with _state._singleton_lock:
         if _state._config is None:
-            _state._config = load_config()
+            # Resolve the SERVER's config: in global multi-workspace mode this is
+            # daecore's own global config + index + index-matched embedder, not
+            # the workspace that launched the daemon. Because this runs at server
+            # import time (it backs `_INSTRUCTIONS` + `_register_recall_tools`),
+            # the registered recall tools and the intent instructions reflect the
+            # GLOBAL config — not just the lazily-built searcher. Single-repo mode
+            # (no registry) is identical to `load_config()`.
+            from daecore.config import _load_daemon_config
+            _state._config = _load_daemon_config()
         return _state._config
 
 
@@ -607,19 +615,14 @@ def _resolve_active_workspace() -> str | None:
     the live registry. An unset or stale pointer (workspace forgotten / renamed
     away / registry absent) resolves to None, which the recall resolver treats
     as the all-merged default rather than an error.
-    """
-    from daecore.workspace.registry import load_registry, read_active_workspace
 
-    wsid = read_active_workspace()
-    if not wsid:
-        return None
-    try:
-        reg = load_registry()
-    except ValueError:
-        return None
-    if reg is None or reg.get(wsid) is None:
-        return None
-    return wsid
+    Delegates to the shared `registry.resolve_active_workspace` so the daemon
+    recall path and the `remember` write-stamp path resolve the active workspace
+    through one validated implementation.
+    """
+    from daecore.workspace.registry import resolve_active_workspace
+
+    return resolve_active_workspace()
 
 
 def _warmup() -> None:
@@ -928,26 +931,13 @@ def _background_rebuild_and_swap() -> bool:
 
         t0 = time.perf_counter()
         try:
-            if config.is_global:
-                # Global multi-workspace index: rebuild EVERY registered
-                # workspace into the temp file. A single-repo build_index_into
-                # would swap in only the active repo and silently drop the
-                # others.
-                import dataclasses
-
-                from daecore.workspace.registry import load_registry
-                from daecore.retrieval.indexer import _build_global_index_core
-                # Build into the server's temp file (the surrounding swap +
-                # empty-guard own atomicity), warm-caching embeddings from the
-                # live index so a rebuild doesn't cold re-embed every workspace.
-                result = _build_global_index_core(
-                    dataclasses.replace(config, index_path=temp_path),
-                    load_registry(),
-                    str(temp_path),
-                    cache_source_path=str(src_path),
-                )
-            else:
-                result = build_index_into(config, str(temp_path))
+            # Rebuild EVERY registered workspace into the temp file through the
+            # SOLE build core (via build_index_into). A single-repo user is the
+            # N=1 workspace, so there is no separate single-repo build path. The
+            # surrounding swap + empty-guard own atomicity; build_index_into
+            # warm-caches embeddings from the live index so a rebuild doesn't
+            # cold re-embed every workspace.
+            result = build_index_into(config, str(temp_path))
         except Exception as e:  # noqa: BLE001
             print(
                 f"daecore: background rebuild failed ({e}); "

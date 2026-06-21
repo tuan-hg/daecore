@@ -537,6 +537,208 @@ class OrchestratorTests:
         )
 
 
+class AbsorbStepTests:
+    """`daecore install` runs a confirm-gated absorb that registers the current
+    workspace as #1 before refresh builds its index."""
+
+    def _opts(self, project, *, yes, config_path=None):
+        from daecore.setup import install
+        return install.InstallOptions(
+            skip=frozenset(),
+            yes=yes,
+            refresh_templates=False,
+            project_root=project,
+            config_path=config_path,
+            host=('all',),
+            scope=None,
+        )
+
+    def _seed_toml(self, root):
+        # Seed a genuinely-indexable workspace: a [[sources]] declaration AND a
+        # real doc under it, because absorb now gates on RESOLVED files (not the
+        # declared source count). exist_ok so callers that pre-create docs/ are fine.
+        docs = root / 'docs'
+        docs.mkdir(parents=True, exist_ok=True)
+        (docs / 'note.md').write_text(
+            '# Note\n\nDurable seed content so the [[sources]] resolve to a real '
+            'indexable file.\n',
+            encoding='utf-8',
+        )
+        (root / 'daecore.toml').write_text(
+            'schema_version = 1\n\n[[sources]]\nname = "docs"\npath = "docs"\n'
+            'recursive = true\nglob = "*.md"\n',
+            encoding='utf-8',
+        )
+
+    def test_absorb_step_skips_without_daecore_toml(self, tmp_path, capsys, monkeypatch):
+        from daecore.setup import install
+        from daecore.workspace.registry import load_registry
+
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+        project = tmp_path / 'ws'
+        project.mkdir()
+
+        rc = install._run_absorb(self._opts(project, yes=True))
+        out = capsys.readouterr().out
+
+        assert rc == 0
+        assert 'skipping workspace intake' in out
+        assert load_registry() is None
+
+    def test_absorb_step_skips_when_sources_resolve_to_no_files(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        # Parity with cmd_absorb: a daecore.toml declaring [[sources]] over an
+        # existing-but-empty dir resolves to zero files -> install must NOT
+        # register a dead workspace (which would build a 0-chunk global index).
+        from daecore.setup import install
+        from daecore.workspace.registry import load_registry
+
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+        project = tmp_path / 'ws'
+        (project / 'docs').mkdir(parents=True)  # source dir exists but is EMPTY
+        (project / 'daecore.toml').write_text(
+            'schema_version = 1\n\n[[sources]]\nname = "docs"\npath = "docs"\n'
+            'recursive = true\nglob = "*.md"\n',
+            encoding='utf-8',
+        )
+
+        rc = install._run_absorb(self._opts(project, yes=True))
+        out = capsys.readouterr().out
+
+        assert rc == 0
+        assert 'no indexable files' in out
+        assert load_registry() is None
+
+    def test_absorb_step_yes_registers_workspace(self, tmp_path, capsys, monkeypatch):
+        from daecore.setup import install
+        from daecore.workspace.identity import identify_workspace
+        from daecore.workspace.registry import load_registry
+
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+        project = tmp_path / 'ws'
+        project.mkdir()
+        self._seed_toml(project)
+
+        rc = install._run_absorb(self._opts(project, yes=True))
+        out = capsys.readouterr().out
+
+        assert rc == 0
+        assert 'registered workspace' in out
+        reg = load_registry()
+        assert reg is not None and len(reg.workspaces) == 1
+        assert reg.get(identify_workspace(project).workspace_id) is not None
+
+    def test_absorb_step_non_interactive_without_yes_skips(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        from daecore.setup import install
+        from daecore.workspace.registry import load_registry
+
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+        project = tmp_path / 'ws'
+        project.mkdir()
+        self._seed_toml(project)
+
+        # Non-interactive stdin (not a TTY) + no --yes -> skip with a hint, never
+        # hang, never register.
+        class _NoTTY:
+            def isatty(self):
+                return False
+
+        monkeypatch.setattr(sys, 'stdin', _NoTTY())
+
+        rc = install._run_absorb(self._opts(project, yes=False))
+        out = capsys.readouterr().out
+
+        assert rc == 0
+        assert 'non-interactive terminal' in out
+        assert load_registry() is None
+
+    def test_absorb_step_is_idempotent_on_already_registered(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        from daecore.setup import install
+        from daecore.workspace.registry import load_registry
+
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+        project = tmp_path / 'ws'
+        project.mkdir()
+        self._seed_toml(project)
+
+        assert install._run_absorb(self._opts(project, yes=True)) == 0
+        capsys.readouterr()
+        # Second run: already registered -> no re-prompt, no duplicate row.
+        rc = install._run_absorb(self._opts(project, yes=True))
+        out = capsys.readouterr().out
+
+        assert rc == 0
+        assert 'already registered' in out
+        reg = load_registry()
+        assert reg is not None and len(reg.workspaces) == 1
+
+    def test_refresh_step_skips_gracefully_when_absorb_declined(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        # The coupling: absorb declined -> empty registry -> refresh must skip
+        # with rc 0 (not fail the install). The new cmd_refresh gate would reject
+        # an empty-registry --rebuild-global, so _run_refresh must pre-check and
+        # return 0 before delegating.
+        from daecore.setup import install
+
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+        project = tmp_path / 'ws'
+        project.mkdir()
+        self._seed_toml(project)
+
+        def _boom(_args):
+            raise AssertionError('cmd_refresh must not run with an empty registry')
+
+        import daecore.cli as topcli
+        monkeypatch.setattr(topcli, 'cmd_refresh', _boom)
+
+        rc = install._run_refresh(self._opts(project, yes=True))
+        out = capsys.readouterr().out
+
+        assert rc == 0
+        assert 'no workspace registered' in out.lower()
+
+    def test_absorb_then_refresh_chain_registers_and_builds(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        # End-to-end coupling: --yes absorb registers, then refresh routes through
+        # the global build (registry non-empty -> is_global True). Stub the actual
+        # index build to keep the test fast + hermetic, but exercise the real
+        # registry-state hand-off between the two steps.
+        from daecore.retrieval import indexer
+        from daecore.setup import install
+
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+        project = tmp_path / 'ws'
+        (project / 'docs').mkdir(parents=True)
+        self._seed_toml(project)
+        (project / 'docs' / 'a.md').write_text(
+            '# Alpha\n\nEnough body content for the parser to index a real chunk.\n',
+            encoding='utf-8',
+        )
+        monkeypatch.setattr(
+            'daecore.inference.accelerator.accelerator_notice', lambda: None
+        )
+        calls: list[str] = []
+        monkeypatch.setattr(
+            indexer,
+            'build_global_index',
+            lambda _cfg, _reg: calls.append('global')
+            or {'chunk_count': 1, 'cached': 0, 'embedded': 1, 'workspaces': 1},
+            raising=False,
+        )
+
+        opts = self._opts(project, yes=True)
+        assert install._run_absorb(opts) == 0
+        assert install._run_refresh(opts) == 0
+        assert calls == ['global']
+
+
 class AcceleratorPreflightTests:
     """`daecore install` refuses or repairs CPU-only refresh on GPU hosts."""
 
@@ -677,6 +879,9 @@ class AcceleratorPreflightTests:
         runtime switch is impossible from this process."""
         from daecore.setup import install
 
+        # Isolate DAECORE_HOME defensively: the preflight short-circuits at warm
+        # (before absorb) here, but pin it anyway so no run can reach real home.
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
         monkeypatch.setenv('DAECORE_MEMORY_HOME', str(tmp_path / 'memory'))
         (tmp_path / 'memory').mkdir()
         (tmp_path / 'daecore.toml').write_text('[sources]\n', encoding='utf-8')
@@ -707,6 +912,10 @@ class AcceleratorPreflightTests:
     ):
         from daecore.setup import install
 
+        # `absorb` runs BEFORE refresh (where the preflight short-circuits), so a
+        # daecore.toml + yes=True would register a workspace. Isolate DAECORE_HOME
+        # so that write can never reach the operator's real ~/.daecore.
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
         monkeypatch.setenv('DAECORE_MEMORY_HOME', str(tmp_path / 'memory'))
         (tmp_path / 'memory').mkdir()
         (tmp_path / 'daecore.toml').write_text('[sources]\n', encoding='utf-8')

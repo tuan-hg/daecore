@@ -1,11 +1,11 @@
 # Mixed fixture
 
-This fixture exercises ALL parser arms in one repo:
+This fixture exercises ALL detected shapes in one repo:
 
-- `docs/lessons.md`         → bullet_lessons (TRAP/PATTERN bullets)
-- `docs/errors.md`          → bullet_errors  (`## YYYY-MM-DD - Title` + bullets)
-- `docs/decisions/*.md`     → markdown_h1_h2 (frontmatter + H1 + H2)
-- `docs/runbooks/*.md`      → markdown_section (no frontmatter, H1 + H2)
+- `docs/lessons.md`         → dated_entries (TRAP/PATTERN bullets)
+- `docs/errors.md`          → dated_incidents (`## YYYY-MM-DD - Title` + bullets)
+- `docs/decisions/*.md`     → titled_sections (frontmatter + H1 + H2)
+- `docs/runbooks/*.md`      → sections (no frontmatter, H1 + H2)
 - root `README.md` (this)   → catch-all `top_level_md`
 
 Used to verify that `daecore init --auto` correctly identifies and groups

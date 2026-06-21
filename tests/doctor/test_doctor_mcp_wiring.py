@@ -369,12 +369,12 @@ class CheckMcpJsonTemplateHashTests(unittest.TestCase):
 
     def _current_template_hash(self) -> str:
         """Compute the current expected template hash the same way plan.py does."""
-        from daecore.sentinel.hashing import compute_content_hash as hash_content
+        from daecore.sentinel.hashing import compute_content_hash
         from daecore.sentinel.hashing import normalise_newlines
         from daecore.setup import template_root
 
         tmpl = template_root() / 'claude-code' / 'mcp.json.patch'
-        return hash_content(normalise_newlines(tmpl.read_text(encoding='utf-8')))
+        return compute_content_hash(normalise_newlines(tmpl.read_text(encoding='utf-8')))
 
     def test_no_mcp_json_returns_ok(self):
         _finding_20 = _check_mcp_json_template_hash(self.tmp)

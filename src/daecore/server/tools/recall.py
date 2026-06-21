@@ -107,9 +107,10 @@ def _make_recall_tool(source, all_sources):
     Per-source ``recall_<name>`` tools accept a ``workspaces=`` argument
     (a workspace id / display-name, ``"active"``, ``"all"``, or a comma-separated
     list) to scope the CORPUS to specific absorbed workspaces. Omitted, the
-    ``[recall.cross_workspace]`` posture decides (default: all workspaces
-    merged). The memory ``scope=`` axis is separate (``recall_memory`` /
-    ``remember`` only) and unaffected by ``workspaces=``.
+    ``[recall.cross_workspace]`` posture decides (shipped default ``active``:
+    the active workspace, falling back to all-merged when none is set). The
+    memory ``scope=`` axis is separate (``recall_memory`` / ``remember`` only)
+    and unaffected by ``workspaces=``.
     """
     label = source.name.replace('_', ' ').title()
     # Per-source recalls route by source, not content_type — no query facet.
@@ -162,20 +163,13 @@ def _make_recall_tool(source, all_sources):
             _s._profile_recall('search_total', (time.perf_counter() - t) * 1000)
             t = time.perf_counter()
             from daecore.server.formatting import (
-                format_errors_style as _format_errors_style,
-            )
-            from daecore.server.formatting import (
-                format_lessons_style as _format_lessons_style,
-            )
-            from daecore.server.formatting import (
                 format_simple_results as _format_simple_results,
             )
-            if source.parser == 'bullet_lessons':
-                parts = _format_lessons_style(label, results)
-            elif source.parser == 'bullet_errors':
-                parts = _format_errors_style(label, results)
-            else:
-                parts = _format_simple_results(label, results)
+            # Source-routed tools only ever serve non-trap sources: trap-shaped
+            # lessons/errors are suppressed from this surface and reached through
+            # recall_learnings (see recall_surface), so simple rendering is the
+            # only reachable style here.
+            parts = _format_simple_results(label, results)
             if parts:
                 body = '\n'.join(parts)
             else:

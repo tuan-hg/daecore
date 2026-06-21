@@ -235,7 +235,7 @@ def _chunk_summary(result: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {
         'chunk_id': result.get('chunk_id') or result.get('id') or '',
         'source': result.get('source', '?'),
-        'source_path': result.get('source_path') or result.get('file') or '',
+        'source_path': result.get('source_path') or '',
         'section_path': result.get('section_path'),
         'score': round(float(score), 4) if score is not None else None,
     }

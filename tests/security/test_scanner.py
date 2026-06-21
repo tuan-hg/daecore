@@ -141,7 +141,7 @@ def test_install_banner_discloses_layer4(capsys):
     opts = InstallOptions(
         skip=frozenset(),
         yes=True,
-        upgrade=False,
+        refresh_templates=False,
         project_root=Path("/tmp/fake"),
         config_path=None,
         host=("all",),

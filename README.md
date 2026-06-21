@@ -255,19 +255,24 @@ Recommended agent loop: before non-trivial planning, review, debugging, or imple
 
 The checked-in context-composition baseline lives in `eval/fixtures/memory_context/golden.jsonl`, `eval/fixtures/memory_context/bundles.baseline.json`, and `eval/fixtures/memory_context/baseline.json`. Treat it as a small regression fixture for the composer, not as a broad model-quality benchmark. To get live metrics from the current index/store, run `daecore memory capture-context --golden eval/fixtures/memory_context/golden.jsonl --output eval/memory_context_live.json`, then `daecore memory eval-context --golden eval/fixtures/memory_context/golden.jsonl --bundle eval/memory_context_live.json`.
 
-## Built-in parser
+## Universal parser
 
-Most users can omit `parser` or leave `parser = "auto"`. Daecore detects Markdown variants, JSONL, and plain text at index time. Named parsers remain available as advanced overrides when you need to pin behavior.
+Daecore's parser is fully automatic. There is no `parser =` field for users to set — shape detection runs at index time and requires no configuration. Each file's structure is classified and chunked accordingly.
 
-| Parser | Recognises |
+The detected shapes (informational; not user-configurable) are:
+
+| Detected shape | What it looks like |
 |---|---|
-| `auto` | Universal dispatcher for common Markdown shapes, JSONL records, and plain text blocks. Default. |
-| `markdown_section` | Generic `## H2` chunker. |
-| `markdown_h1_h2` | `# title` + `## section` chunker. ADR-style frontmatter optional. |
-| `bullet_lessons` | `- TRAP/PATTERN/REVIEW_PATTERN (date): …` form (configurable label set). |
-| `bullet_errors` | `## YYYY-MM-DD - Title` + `- **Label:**` bullets. Auto-reconstitutes sibling bullets at retrieval time. |
+| `dated_entries` | Date-stamped bullet logs: `- TYPE (YYYY-MM-DD): body` (e.g. lessons files) |
+| `dated_incidents` | Dated `## YYYY-MM-DD - Title` headings with `- **Label:**` sub-bullets (e.g. error/incident logs) |
+| `titled_sections` | H1 doc-title + H2 sections, with optional YAML frontmatter (e.g. ADRs) |
+| `sections` | Generic `## H2` markdown (e.g. operational runbooks) |
+| `jsonl_records` | `.jsonl` files — one record per line |
+| `plaintext_blocks` | `.txt` and unrecognised formats — paragraph-chunked |
 
-See [`docs/ai-workflow-template.md`](docs/ai-workflow-template.md) for optional corpus-layout patterns: the four logical shapes a maintained AI knowledge corpus often contains, why those shapes help retrieval, and when pinning a named parser is worth it.
+The only per-source tunables that affect chunking behaviour are `reconstitute` (merges sibling bullets of a dated-incident entry into one chunk at retrieval) and `[sources.parser_options] labels = [...]` (restricts which `TYPE` values are indexed for dated-entry files). See [`docs/configuring.md`](docs/configuring.md) for details.
+
+See [`docs/ai-workflow-template.md`](docs/ai-workflow-template.md) for optional corpus-layout patterns: the four logical shapes a maintained AI knowledge corpus often contains and why splitting them improves retrieval quality.
 
 ## Architecture (one-paragraph)
 

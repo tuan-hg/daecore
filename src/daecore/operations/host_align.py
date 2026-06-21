@@ -287,13 +287,13 @@ def _restamp_json_content_hash(data: dict[str, Any]) -> bool:
     if "_daecore_setup_content_hash" not in data:
         return False
     try:
-        from daecore.sentinel.hashing import compute_content_hash as hash_content
+        from daecore.sentinel.hashing import compute_content_hash
         from daecore.setup.merge.json_patch import _canonical_json, _collect_owned_payload
     except Exception:  # noqa: BLE001
         return False
     owned = _collect_owned_payload(data)
     if owned:
-        current = hash_content(_canonical_json(owned))
+        current = compute_content_hash(_canonical_json(owned))
         if data["_daecore_setup_content_hash"] != current:
             data["_daecore_setup_content_hash"] = current
             return True

@@ -1,8 +1,7 @@
 """Tests for :mod:`daecore.sentinel` — the top-level ownership primitive.
 
-Pins the hash truncation length, the marker round-trip, the
-newline-normalisation invariant, and the deprecation-alias surface
-``hash_content`` (kept for setup/merge engines mid-migration).
+Pins the hash truncation length, the marker round-trip, and the
+newline-normalisation invariant.
 """
 from __future__ import annotations
 
@@ -311,16 +310,6 @@ class OwnedBlockVerifyTests(unittest.TestCase):
         )
         self.assertIsInstance(report, BreachReport)
         self.assertEqual(report.breach_kind, BreachKind.CONTENT_HASH_MISMATCH)
-
-
-class CompatShimTests(unittest.TestCase):
-    def test_setup_merge_version_marker_reexports_canonical(self):
-        from daecore.setup.merge import version_marker as shim
-
-        self.assertEqual(shim.hash_content('x'), compute_content_hash('x'))
-        self.assertEqual(shim.HASH_PREFIX_LEN, HASH_PREFIX_LEN)
-        self.assertTrue(callable(shim.parse_marker))
-        self.assertTrue(callable(shim.render_marker))
 
 
 if __name__ == '__main__':

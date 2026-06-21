@@ -322,10 +322,7 @@ In rough order of effectiveness for typical corpora:
    indexed from every source.
 2. **Try `mode = "tm2c2"` with `alpha = 0.7-0.8`.** If the corpus has
    well-titled chunks, dense-leaning fusion often outperforms RRF.
-3. **Audit parser traces and source layout.** Keep `parser = "auto"` unless a
-   repeatable misclassification shows up. If lesson bullets are being
-   indexed as generic sections, tighten the bullet shape or pin
-   `bullet_lessons` as an advanced override.
+3. **Audit parser traces and source layout.** The shape detector emits trace metadata for every indexed file. Run `daecore doctor` — it surfaces low-confidence or misclassified files. If a file is being assigned the wrong shape, the doctor output shows the detected shape and the evidence that drove the classification; adjusting the file's structure (e.g. ensuring dated-entry bullets follow the expected `- TYPE (YYYY-MM-DD): body` format) is the recommended fix.
 4. **Run `daecore stats`** and check the per-source chunk count. If one
    source dominates 10:1 over others, queries get crowded out by the
    dominant source.

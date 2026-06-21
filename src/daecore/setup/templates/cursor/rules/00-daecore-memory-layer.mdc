@@ -28,14 +28,12 @@ Before non-trivial planning, review, debugging, or implementation:
   - `recall_implementations` — how-to recipes
   - `recall_handoffs` — where the previous session left off
 
-After discovering a durable trap, pattern, decision, constraint,
-observation, or handoff state:
-
-- Call `mcp__daecore__remember(content)`. Content is free-form;
-  the classifier stamps the facets (trap / decision / rule / design).
-  Do not wait for the user to ask. Generated memories start as
-  lower-trust candidates; lifecycle gates promote useful ones and
-  decay noisy ones.
+Write side -- call `mcp__daecore__remember(content)` proactively,
+throughout the session, not just at the end. Whenever something durable
+surfaces that a future session would benefit from knowing, write it --
+that is far broader than failures. Content is free-form; the classifier
+stamps the facets. Do not wait for the user to ask. Over-write rather
+than under-write -- noisy writes decay, useful ones earn visibility.
 
 ## Query style
 

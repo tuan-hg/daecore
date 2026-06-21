@@ -6,6 +6,20 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **`auto` is the sole parser; per-source `parser` selection is retired
+  (2026-06-19).** Every source is chunked by the universal `auto` parser, which
+  detects each file's shape and dispatches to the matching extractor internally.
+  The four named markdown parsers (`bullet_lessons`, `bullet_errors`,
+  `markdown_section`, `markdown_h1_h2`) and the JSONL / plain-text parsers are no
+  longer registry-selectable — they survive only as `auto`'s internal per-shape
+  extractors. `parser =` is no longer a `daecore.toml` field: it is fixed to
+  `auto` internally, and a stray `parser =` key is ignored with a one-line notice
+  (it can no longer break indexing by pinning a removed name). The detected
+  shapes (`dated_entries`, `dated_incidents`, `sections`, `titled_sections`,
+  `jsonl_records`, `plaintext_blocks`) surface in diagnostics, not in config.
+  Chunk output is unchanged — a committed chunk-equivalence gate
+  (`eval/parser/equivalence_corpus.py`) pins that `auto` reproduces each shape
+  extractor's output before the named parsers were removed.
 - **Retire legacy `risk_domains` keyword prompt-injector.**
   Removes the `[setup.risk_domains]` taxonomy, derived
   `.claude/hooks/lib/daecore-risk-domains.json`, `daecore setup

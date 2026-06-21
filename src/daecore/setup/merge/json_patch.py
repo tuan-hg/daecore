@@ -30,7 +30,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from daecore.sentinel.hashing import compute_content_hash as hash_content
+from daecore.sentinel.hashing import compute_content_hash
 
 from .types import DetectionResult, MergeAction, MergePlan, SetupError
 
@@ -70,7 +70,7 @@ class JsonPatchEngine:
 
         installed_version = data.get(SETUP_VERSION_KEY) if isinstance(data, dict) else None
         owned_payload = _collect_owned_payload(data) if isinstance(data, dict) else {}
-        content_hash = hash_content(_canonical_json(owned_payload)) if owned_payload else None
+        content_hash = compute_content_hash(_canonical_json(owned_payload)) if owned_payload else None
         recorded_template_hash = data.get(SETUP_TEMPLATE_HASH_KEY) if isinstance(data, dict) else None
         return DetectionResult(
             present=True,
@@ -110,7 +110,7 @@ class JsonPatchEngine:
         # otherwise reapplying the patch silently undoes the user edit.
         current_owned_payload = _collect_owned_payload(base)
         current_owned_hash = (
-            hash_content(_canonical_json(current_owned_payload)) if current_owned_payload else None
+            compute_content_hash(_canonical_json(current_owned_payload)) if current_owned_payload else None
         )
 
         new_doc = copy.deepcopy(base)
@@ -120,7 +120,7 @@ class JsonPatchEngine:
         new_doc[SETUP_VERSION_KEY] = version
         new_doc[SETUP_TEMPLATE_HASH_KEY] = template_hash
         owned_payload = _collect_owned_payload(new_doc)
-        installed_hash = hash_content(_canonical_json(owned_payload))
+        installed_hash = compute_content_hash(_canonical_json(owned_payload))
         new_doc[SETUP_CONTENT_HASH_KEY] = installed_hash
 
         new_text = _canonical_json(new_doc, indent=2) + '\n'

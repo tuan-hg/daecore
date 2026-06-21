@@ -80,3 +80,13 @@ _watcher_started_lock: threading.Lock = threading.Lock()
 # later filesystem event arrives.
 _native_memory_sync_thread_started: bool = False
 _native_memory_sync_thread_started_lock: threading.Lock = threading.Lock()
+
+# Global multi-workspace watcher: cached {workspace_id: Config} resolved once at
+# watcher start (each Config pinned to the SHARED global index_path + tagged
+# workspace_id). A live file event resolves its workspace via the registry
+# (containment) and runs the per-chunk delta against that workspace's config so
+# the edit touches only the right workspace's rows. None in single-repo mode.
+# Reused rather than per-event-resolved (per-event would re-run git/autodetect on
+# every keystroke). A newly-absorbed workspace needs a daemon reload to be
+# watched — absorb already disrupts the daemon, so this boundary is acceptable.
+_watcher_workspace_configs: dict[str, object] | None = None

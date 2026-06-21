@@ -52,6 +52,7 @@ _INTERNAL_HANDLING_SIGNALS: frozenset[str] = frozenset({
     'feedback-processing-backlog',
     'archon-blocked-repair',
     'bi-temporal-skew-detected',
+    'cwd-workspace-absorbed',
 })
 
 _OPERATOR_HARDWARE_SIGNALS: frozenset[str] = frozenset({

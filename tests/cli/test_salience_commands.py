@@ -27,7 +27,7 @@ def _store(tmp_path, monkeypatch) -> MemoryStore:
     toml.write_text(
         'schema_version = 1\n'
         '[security]\nencrypt_at_rest = false\n'
-        '[[sources]]\nname = "lessons"\npath = "docs/lessons.md"\nparser = "markdown_section"\n',
+        '[[sources]]\nname = "lessons"\npath = "docs/lessons.md"\n',
         encoding='utf-8',
     )
     return MemoryStore(load_config(toml))

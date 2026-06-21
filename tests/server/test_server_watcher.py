@@ -676,5 +676,299 @@ class ApplyDeltaEventTests(unittest.TestCase):
         self.assertIn('db locked', err.get('error', ''))
 
 
+class GlobalWatcherDispatchTests(unittest.TestCase):
+    """The live watcher must be WORKSPACE-AWARE in global multi-workspace mode.
+
+    In global mode the daemon config is daecore's OWN config (repo_root=
+    ~/.daecore). A file event under an absorbed workspace's root must resolve to
+    THAT workspace's config (right repo_root + sources + workspace_id) so the
+    per-chunk delta scopes to the correct workspace's rows in the shared index —
+    not be misattributed to daecore's own corpus or silently dropped.
+    """
+
+    def setUp(self):
+        self.tmpdir = Path(tempfile.mkdtemp())
+        self.home = self.tmpdir / 'home'
+        self.home.mkdir()
+        # Two absorbed workspaces, each with a docs/ source dir.
+        self.repo_a = self.tmpdir / 'alpha'
+        self.repo_b = self.tmpdir / 'beta'
+        for repo in (self.repo_a, self.repo_b):
+            (repo / 'docs').mkdir(parents=True)
+            (repo / 'daecore.toml').write_text(
+                'schema_version = 1\n\n[[sources]]\nname = "docs"\n'
+                'path = "docs"\nrecursive = true\nglob = "*.md"\n',
+                encoding='utf-8',
+            )
+        self.server, self.toml_path = _load_server_with_config(
+            'schema_version = 1\n[[sources]]\nname = "docs"\npath = "docs"\n'
+        )
+        # Reset the per-process workspace-config cache between tests.
+        with self.server._state._singleton_lock:
+            self.server._state._watcher_workspace_configs = None
+
+    def tearDown(self):
+        _cancel_debounce(self.server)
+        with self.server._state._singleton_lock:
+            self.server._state._config = None
+            self.server._state._watcher_workspace_configs = None
+        try:
+            os.unlink(self.toml_path)
+        except OSError:
+            pass
+        import shutil
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def _register_workspaces(self):
+        from daecore.workspace.identity import identify_workspace
+        from daecore.workspace.registry import WorkspaceEntry, register_workspace
+        ids = {}
+        for repo in (self.repo_a, self.repo_b):
+            ident = identify_workspace(repo)
+            register_workspace(WorkspaceEntry(
+                workspace_id=ident.workspace_id,
+                display_name=ident.display_name,
+                root_path=ident.root_path,
+                git_remote=ident.git_remote,
+                sources_origin='toml',
+                added_at='2026-06-20T00:00:00Z',
+            ))
+            ids[repo] = ident.workspace_id
+        return ids
+
+    def _global_daemon_cfg(self):
+        """A daemon-style GLOBAL config: daecore's own repo_root + shared index."""
+        from daecore.config import (
+            DEFAULT_EMBED_MODEL,
+            DEFAULT_RERANKER_MODEL,
+            Config,
+            FusionConfig,
+            GraphConfig,
+            LiveReindexConfig,
+        )
+        return Config(
+            repo_root=self.home,
+            config_path=None,
+            index_path=self.home / 'index.db',
+            embedder_model=DEFAULT_EMBED_MODEL,
+            reranker_model=DEFAULT_RERANKER_MODEL,
+            sources=(),
+            fusion=FusionConfig(),
+            graph=GraphConfig(),
+            live_reindex=LiveReindexConfig(enabled=True),
+            is_global=True,
+        )
+
+    def test_config_for_event_path_resolves_owning_workspace(self):
+        """A file under workspace A resolves to A's config: A's repo_root +
+        A's workspace_id + the SHARED global index path."""
+        from unittest.mock import patch
+        ids = None
+        with patch.dict(os.environ, {'DAECORE_HOME': str(self.home)}):
+            ids = self._register_workspaces()
+            global_cfg = self._global_daemon_cfg()
+            with self.server._state._singleton_lock:
+                self.server._state._config = global_cfg
+                self.server._state._watcher_workspace_configs = None
+            file_a = self.repo_a / 'docs' / 'notes.md'
+            file_a.write_text('# A')
+            cfg_a = self.server._config_for_event_path(file_a)
+
+        self.assertIsNotNone(cfg_a)
+        self.assertEqual(cfg_a.workspace_id, ids[self.repo_a])
+        # Pinned to the SHARED global index, not the repo-local one.
+        self.assertEqual(Path(cfg_a.index_path), self.home / 'index.db')
+        self.assertEqual(Path(cfg_a.repo_root).resolve(), self.repo_a.resolve())
+        self.assertTrue(cfg_a.is_global)
+
+    def test_config_for_event_path_distinguishes_two_workspaces(self):
+        """Same-relative-path files in A and B resolve to DIFFERENT workspace
+        configs (different workspace_id + repo_root)."""
+        from unittest.mock import patch
+        with patch.dict(os.environ, {'DAECORE_HOME': str(self.home)}):
+            ids = self._register_workspaces()
+            with self.server._state._singleton_lock:
+                self.server._state._config = self._global_daemon_cfg()
+                self.server._state._watcher_workspace_configs = None
+            cfg_a = self.server._config_for_event_path(
+                self.repo_a / 'docs' / 'notes.md'
+            )
+            cfg_b = self.server._config_for_event_path(
+                self.repo_b / 'docs' / 'notes.md'
+            )
+        self.assertEqual(cfg_a.workspace_id, ids[self.repo_a])
+        self.assertEqual(cfg_b.workspace_id, ids[self.repo_b])
+        self.assertNotEqual(cfg_a.workspace_id, cfg_b.workspace_id)
+
+    def test_config_for_event_path_unowned_path_returns_none(self):
+        """A path under no registered workspace resolves to None (skip), never
+        misattributed to daecore's own corpus."""
+        from unittest.mock import patch
+        with patch.dict(os.environ, {'DAECORE_HOME': str(self.home)}):
+            self._register_workspaces()
+            with self.server._state._singleton_lock:
+                self.server._state._config = self._global_daemon_cfg()
+                self.server._state._watcher_workspace_configs = None
+            stray = self.tmpdir / 'unrelated' / 'x.md'
+            stray.parent.mkdir(parents=True)
+            stray.write_text('# stray')
+            cfg = self.server._config_for_event_path(stray)
+        self.assertIsNone(cfg)
+
+    def test_resolve_watch_specs_enumerates_all_workspaces(self):
+        """In global mode the watch specs must cover EVERY registered
+        workspace's source dir, not just daecore's own."""
+        from unittest.mock import patch
+        with patch.dict(os.environ, {'DAECORE_HOME': str(self.home)}):
+            self._register_workspaces()
+            with self.server._state._singleton_lock:
+                self.server._state._config = self._global_daemon_cfg()
+                self.server._state._watcher_workspace_configs = None
+            specs = self.server._resolve_watch_specs(self._global_daemon_cfg())
+        watched = {p.resolve() for p, _r in specs}
+        self.assertIn((self.repo_a / 'docs').resolve(), watched)
+        self.assertIn((self.repo_b / 'docs').resolve(), watched)
+
+    def test_apply_delta_event_scopes_edit_to_owning_workspace(self):
+        """END-TO-END: a live file event under workspace A re-indexes ONLY A's
+        rows in the shared global index — B's same-relative-path chunk survives.
+
+        This closes the glue between resolution (_config_for_event_path) and the
+        workspace-aware delta (delta_update_for_file) on the real watcher entry
+        point. A revert of _apply_delta_event to the daemon _get_config() would
+        clobber B's chunk and fail here.
+        """
+        from unittest.mock import patch
+
+        import numpy as np
+
+        from daecore import storage
+        from daecore.retrieval import indexer
+
+        class _FakeEmb:
+            def tolist(self):
+                return [0.0] * 768
+
+        class _FakeEmbedder:
+            def embed(self, texts, batch_size=None, parallel=None):  # noqa: ARG002
+                for _ in texts:
+                    yield _FakeEmb()
+
+        with patch.dict(os.environ, {'DAECORE_HOME': str(self.home)}):
+            ids = self._register_workspaces()
+            global_cfg = self._global_daemon_cfg()
+            shared_index = self.home / 'index.db'
+            global_cfg = global_cfg.__class__(
+                **{**global_cfg.__dict__, 'index_path': shared_index}
+            )
+            with self.server._state._singleton_lock:
+                self.server._state._config = global_cfg
+                self.server._state._watcher_workspace_configs = None
+
+            # Seed the shared index: one chunk per workspace at docs/notes.md,
+            # each workspace-namespaced + workspace_id-tagged.
+            conn = storage.open_db(str(shared_index))
+            try:
+                storage.init_schema(conn, embed_dim=768)
+                for repo, wsid, head in (
+                    (self.repo_a, ids[self.repo_a], 'Alpha'),
+                    (self.repo_b, ids[self.repo_b], 'Beta'),
+                ):
+                    content = (
+                        f"## {head}\n\nSection body long enough to clear the "
+                        f"chunking threshold for {head}."
+                    )
+                    (repo / 'docs' / 'notes.md').write_text(content)
+                    storage.insert_chunk(
+                        conn,
+                        chunk={
+                            'content': content,
+                            'source_path': 'docs/notes.md',
+                            'section_path': head,
+                            'source': 'docs',
+                            'workspace_id': wsid,
+                        },
+                        embedding=[0.0] * 768,
+                        now_epoch=1_700_000_000,
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+
+            def _b_row():
+                c = __import__('sqlite3').connect(str(shared_index))
+                try:
+                    return c.execute(
+                        "SELECT id, content FROM chunks "
+                        "WHERE source_path = ? AND workspace_id = ?",
+                        ('docs/notes.md', ids[self.repo_b]),
+                    ).fetchall()
+                finally:
+                    c.close()
+
+            b_before = _b_row()
+            self.assertEqual(len(b_before), 1)
+
+            # Edit A's file and fire the real watcher entry point.
+            file_a = self.repo_a / 'docs' / 'notes.md'
+            file_a.write_text(
+                "## Alpha2\n\nReplacement body content long enough to clear the "
+                "chunking threshold after the edit."
+            )
+            with patch.object(
+                indexer, '_embedder_providers',
+                return_value=['CPUExecutionProvider'],
+            ), patch.object(
+                indexer, 'make_embedder', return_value=_FakeEmbedder(),
+            ), patch.object(
+                indexer, '_load_ingest_classifier', return_value=None,
+            ), patch.object(self.server, '_cache_clear'), patch(
+                'daecore.server.watcher._append_reindex_event'
+            ):
+                self.server._apply_delta_event(file_a)
+
+            # A's chunk was replaced (new content present); B is byte-identical.
+            c = __import__('sqlite3').connect(str(shared_index))
+            try:
+                a_rows = c.execute(
+                    "SELECT content FROM chunks "
+                    "WHERE source_path = ? AND workspace_id = ?",
+                    ('docs/notes.md', ids[self.repo_a]),
+                ).fetchall()
+            finally:
+                c.close()
+            self.assertTrue(any('Alpha2' in r[0] for r in a_rows))
+            self.assertEqual(_b_row(), b_before)
+
+    def test_single_repo_mode_unchanged(self):
+        """Non-global daemon config: _config_for_event_path returns the daemon
+        config unchanged (workspace-blind, single-repo path preserved)."""
+        from daecore.config import (
+            DEFAULT_EMBED_MODEL,
+            DEFAULT_RERANKER_MODEL,
+            Config,
+            FusionConfig,
+            GraphConfig,
+            LiveReindexConfig,
+        )
+        single = Config(
+            repo_root=self.repo_a,
+            config_path=None,
+            index_path=self.repo_a / '.daecore' / 'index.db',
+            embedder_model=DEFAULT_EMBED_MODEL,
+            reranker_model=DEFAULT_RERANKER_MODEL,
+            sources=(),
+            fusion=FusionConfig(),
+            graph=GraphConfig(),
+            live_reindex=LiveReindexConfig(),
+            is_global=False,
+        )
+        with self.server._state._singleton_lock:
+            self.server._state._config = single
+            self.server._state._watcher_workspace_configs = None
+        cfg = self.server._config_for_event_path(self.repo_a / 'docs' / 'x.md')
+        self.assertIs(cfg, single)
+
+
 if __name__ == '__main__':
     unittest.main()

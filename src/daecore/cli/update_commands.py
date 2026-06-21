@@ -485,39 +485,35 @@ def _run_migrate_schema(daecore_exe: str) -> tuple[int, str]:
 
 
 def _reconcile_schema(daecore_exe: str, args) -> tuple[int, str]:
-    """Migrate the index in place when possible; rebuild only when required.
+    """Reconcile the index schema after a code pull — WITHOUT rebuilding.
 
-    Returns ``(rc, action)``. ``rc`` is 0 when the schema is reconciled —
-    migrated (exit 0), rebuilt, or a needs-rebuild the operator chose to defer
-    with ``--no-refresh`` — and nonzero when a real migration ERROR is left
-    unresolved (``--no-refresh`` deferred the rebuild that would have fixed it),
-    so `cmd_update` can exit nonzero instead of reporting a false success over a
-    broken index. ``action`` is a one-word label for the post-flight summary
-    (``current`` | ``rebuilt`` | ``deferred`` | ``error``)."""
+    `update` pulls CODE; it never rebuilds the index. The cheap in-place
+    migration keeps an existing index loadable across an additive schema bump,
+    but a full rebuild is `refresh`'s deliberate, registry-driven job (the
+    unified core rebuilds from absorbed workspaces, so a rebuild here would have
+    nothing to build — and would reject — before any `absorb`). When the index
+    needs a rebuild (the in-place migration can't bring it current, or the
+    migrate seam errors), HINT `daecore refresh` rather than running it. update
+    still succeeds — pulling the code, its actual job, is done.
+
+    Returns ``(rc, action)``; ``action`` is ``current`` | ``refresh-needed``.
+    `args` (incl. the now-vestigial ``--no-refresh``) is accepted for signature
+    stability; update no longer auto-rebuilds, so there is nothing to defer."""
     code, output = _run_migrate_schema(daecore_exe)
     tail = output.strip().splitlines()[-1] if output.strip() else ''
     if code == 0:
         term.step('ok', f'schema {tail or "current"}', stream=sys.stdout)
         return 0, 'current'
-    errored = code != 3  # 3 == schema_commands.NEEDS_REBUILD; anything else is an error
-    if errored:
-        # Surface the diagnostic BEFORE the --no-refresh defer — a genuine
-        # migration error must never be masked as a benign "deferred" skip.
-        term.step('fail', 'schema migration failed', detail=(tail or f'exit {code}'),
-                  stream=sys.stdout)
-        if output.strip():
-            sys.stderr.write(output if output.endswith('\n') else output + '\n')
-            sys.stderr.flush()
-    if getattr(args, 'no_refresh', False):
-        term.step('skip', 'rebuild index', detail='deferred (--no-refresh)', stream=sys.stdout)
-        # A deferred rebuild after a real error leaves the index mismatched/unbuilt
-        # — that is an UNRESOLVED failure, not a benign deferral.
-        return (1, 'error') if errored else (0, 'deferred')
-    t0 = time.monotonic()
-    _run([daecore_exe, 'refresh'])  # streamed: this is the long one (also builds a missing index)
-    term.step('ok', 'index rebuilt', detail='re-embed',
-              elapsed=_fmt_secs(time.monotonic() - t0), stream=sys.stdout)
-    return 0, 'rebuilt'
+    # In-place migration couldn't bring the index current (3 == NEEDS_REBUILD;
+    # any other non-zero is a migrate error). Surface a genuine error, then HINT
+    # refresh — update does not rebuild and must not reject.
+    if code != 3 and output.strip():
+        sys.stderr.write(output if output.endswith('\n') else output + '\n')
+        sys.stderr.flush()
+    term.step('skip', 'rebuild index',
+              detail='schema changed -- run `daecore refresh` to rebuild the index',
+              stream=sys.stdout)
+    return 0, 'refresh-needed'
 
 
 def _needs_detached_handoff() -> bool:
@@ -717,9 +713,10 @@ def install(spec):
 
 
 def reconcile_schema(workspace):
-    """Migrate the index in place when a path exists (no re-embed); rebuild only
-    when required. --no-refresh defers the expensive rebuild, never the cheap
-    migration. migrate-schema exit: 0 current/migrated, 3 needs rebuild."""
+    """Detached-handoff twin of `_reconcile_schema`: migrate in place if cheap,
+    else HINT `daecore refresh` — update never rebuilds the index (that is
+    `refresh`'s registry-driven job). migrate-schema exit: 0 current/migrated,
+    3 needs rebuild, other = error. Returns (rc, action)."""
     proc = subprocess.run([CFG['daecore'], 'migrate-schema'], cwd=workspace,
                           capture_output=True, text=True)
     out = (proc.stdout or '') + (proc.stderr or '')
@@ -728,23 +725,14 @@ def reconcile_schema(workspace):
         last = out.strip().splitlines()[-1] if out.strip() else 'schema current'
         print('  ' + _c('32', '✓') + ' ' + last, flush=True)
         return 0, 'current'
-    errored = code != 3
-    if errored:
-        # Surface the diagnostic BEFORE the --no-refresh defer — a genuine
-        # migration error must never be masked as a benign "deferred" skip.
-        print('  ' + _c('31', '✗') + ' schema migration failed (exit %d)' % code, flush=True)
-        if out.strip():
-            sys.stdout.write(out if out.endswith(chr(10)) else out + chr(10))
-            sys.stdout.flush()
-    if CFG.get('no_refresh'):
-        print('  ' + _c('33', '‒') + ' index rebuild deferred (--no-refresh)', flush=True)
-        # Deferred rebuild after a real error = unresolved failure.
-        return (1, 'error') if errored else (0, 'deferred')
-    rc = step('rebuild index (re-embed)', [CFG['daecore'], 'refresh'], cwd=workspace, stream=True)
-    # A failed rebuild must NOT report success: mirror the in-process contract so
-    # the Windows path never prints a green summary or writes the marker over a
-    # broken/unbuilt index.
-    return (0, 'rebuilt') if rc == 0 else (rc, 'error')
+    # Needs a rebuild (3) or the migrate errored: surface a genuine error, then
+    # hint refresh. update pulls code; it does not rebuild and must not reject.
+    if code != 3 and out.strip():
+        sys.stdout.write(out if out.endswith(chr(10)) else out + chr(10))
+        sys.stdout.flush()
+    print('  ' + _c('33', '‒')
+          + ' schema changed -- run `daecore refresh` to rebuild the index', flush=True)
+    return 0, 'refresh-needed'
 
 
 def installed_version():

@@ -23,7 +23,6 @@ from daecore.observability import profile_io as _profile_io
 from daecore.observability import query_log
 from daecore.retrieval.indexer import (
     LAST_INDEX_DURATION_MS_META,
-    _index_is_stale,
     make_embedder,
     query_path_providers,
 )
@@ -192,6 +191,7 @@ def _cache_clear() -> None:
 from daecore.server.watcher import (
     _append_reindex_event,
     _apply_delta_event,
+    _config_for_event_path,
     _drain_pending_events,
     _enqueue_event,
     _is_excluded_by_globs,
@@ -200,6 +200,7 @@ from daecore.server.watcher import (
     _start_file_watcher,
     _start_periodic_native_memory_sync,
     _watcher_supervisor,
+    _workspace_config_map,
 )
 
 # Identity-stable watcher state re-exports. Dict and Lock objects are
@@ -213,11 +214,6 @@ _watcher_started_lock = _state._watcher_started_lock
 # NOT re-exported here. Access them via _state.<name> directly; the snapshot
 # would stay at the initial value and diverge from live state after the first
 # assignment in watcher.py.
-
-
-# `_index_is_stale` is shared with the CLI (`daecore search`) and lives in
-# `daecore.retrieval.indexer`. Imported above; re-exposed here as a module-level
-# name for back-compat with any external consumer that imported it.
 
 
 
@@ -258,11 +254,15 @@ INTENT-TO-TOOL TABLE:
                                 has been remembered about X?" / "is there an
                                 active note on Y?" — not a substitute for
                                 canonical evidence on the same topic
-  - remember(content, types, tier?, scope?, tags?, confidence?)
-                                write durable agent memory; use for reusable
-                                traps, patterns, decisions, constraints,
-                                observations, and handoff state that future
-                                MCP-aware agents should recall
+  - recall_timeline(query)      unified date-ordered stream (memories + corpus)
+                                — chronological context for "what changed around
+                                <when>?", ordered by time, not best-match
+                                relevance.
+  - remember(content, scope?, tags?, confidence?)
+                                write durable agent memory — free-form prose, no
+                                type labels (the classifier stamps the facets).
+                                Anything a future session would benefit from
+                                knowing belongs here, not just failures.
   - flag_conflict(...)    flag generated-memory vs canonical-corpus
                                 disagreement without deleting either side
   - resolve_conflict(...) resolve a flagged memory/canonical conflict
@@ -295,18 +295,16 @@ any `remember` call gets a [DAECORE FINDING] line at Stop time and lowers
 the rolling adoption rate. Don't skip it because "the user didn't ask"; the
 write contract is what makes the memory layer work cross-session.
 
-WHEN to write (during the session, not at the end):
-  - You debug a non-obvious failure -> write a TRAP
-  - You discover a reusable approach -> write a PATTERN
-  - You make a non-trivial design choice -> write a DECISION with rejected alternatives
-  - You confirm an invariant that must hold -> write a CONSTRAINT
-  - You notice a surprising behaviour -> write an OBSERVATION
-  - You leave work mid-flight -> write a STATE entry for the next session
+WHEN to write — proactively, throughout the session, not at the end. Whenever
+something durable surfaces that a future session would be better off knowing,
+write it — and that is FAR broader than failures. Don't pre-filter to "is this a
+bug", don't wait to be asked; useful writes are cheap and noisy ones decay on
+their own, so lean toward writing more often, not less.
 
-WHAT to write — free-form prose, no fixed template or section markers. The
-classifier stamps the facets from content, so write the insight plainly: what you
-would see again, why it happens, and what to do about it; add a file:symbol
-reference when one anchors the point. Set `types=[...]` to the kinds above.
+WHAT to write — free-form prose; you do NOT label or categorise it. Write the
+insight plainly: what you would want to see again, why it happens, and what to do
+about it; add a file:symbol reference when one anchors the point. The classifier
+reads the content and stamps the facets for you.
 
 DEFAULT AGENT LOOP. Treat Daecore as the active memory layer, not as a passive
 search server:

@@ -33,7 +33,7 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-# Round-3 distillation sets: graded-teacher train/dev built by
+# Graded-teacher distillation sets: train/dev built by
 # eval/scripts/retrieval/build_distill_trainset.py. Train and dev are SEPARATE
 # files (the builder holds out a seeded dev split) — the trainer never splits
 # internally, so dev-checkpoint selection is honest.
@@ -118,11 +118,13 @@ def cmd_train(args) -> None:
     lr = getattr(args, 'lr', LR)
     batch = getattr(args, 'batch', TRAIN_BATCH)
     temp = getattr(args, 'temp', TEMP)
+    loss_mode = getattr(args, 'loss', 'gain')   # 'gain' = relevance-weighted (default); 'flat' = unweighted
+    print(f"loss mode: {loss_mode}", file=sys.stderr)
 
     # Train and dev are SEPARATE files (the builder holds out a seeded dev
-    # split). No internal shuffle/split — keeping dev honest is the whole point
-    # of round-3 vs round-2, whose dev was a slice of the same base-mined pool
-    # and saturated at hit@1=1.0 by construction.
+    # split). No internal shuffle/split — a held-out dev avoids the trap of a
+    # dev sliced from the same pool as train, which saturates at hit@1=1.0 by
+    # construction and gives a useless checkpoint signal.
     train_rows = [json.loads(line) for line in train_file.open(encoding="utf-8") if line.strip()]
     dev_rows = [json.loads(line) for line in dev_file.open(encoding="utf-8") if line.strip()]
     print(f"training on {len(train_rows)} rows from {train_file}; "
@@ -176,7 +178,7 @@ def cmd_train(args) -> None:
     # candidate) pairs jointly and match the student's softmax over candidates
     # to the teacher's softmax over teacher_score (both temperature-softened).
     # This teaches the full graded shape (3 vs 2 vs 1) rather than only "rank
-    # the designated positive first" — the round-2 objective that overfit a
+    # the designated positive first" — an objective that overfits a
     # base-anchored positive/negative split.
     #
     # Processed one row at a time to handle variable candidate counts without
@@ -228,7 +230,19 @@ def cmd_train(args) -> None:
                 s_logp = F.log_softmax(logits / temp, dim=0)     # student log-probs
                 # T^2 keeps the gradient scale ~constant across T; /batch folds
                 # the grad-accumulation window into the loss.
-                loss = -(t_prob * s_logp).sum() * (temp * temp) / batch
+                if loss_mode == "flat":
+                    # Unweighted listwise soft-CE: every candidate term weighs
+                    # equally. Kept as an ablation control for the gain weighting.
+                    loss = -(t_prob * s_logp).sum() * (temp * temp) / batch
+                else:
+                    # Gain-weighted (default): scale each candidate's term by its
+                    # graded GAIN (2**score-1 -> 3:7, 2:3, 1:1, 0:0). The target is
+                    # RELEVANCE, not a fixed top-k cut: because the served top_k is
+                    # adaptive, capacity concentrates on lifting answer-bearing
+                    # (high-gain) chunks rather than deep positional ordering.
+                    # Per-row loss scales with the row's gains.
+                    gains = 2.0 ** teacher - 1.0
+                    loss = -(gains * t_prob * s_logp).sum() * (temp * temp) / batch
 
             scaler.scale(loss).backward()
             total_loss += float(loss) * batch
@@ -248,8 +262,9 @@ def cmd_train(args) -> None:
             opt.zero_grad()
 
         # Dev pass: graded NDCG@10 of the student ranking against teacher_score
-        # gains (NOT hit@1-on-positive — that metric saturated in round-2). For
-        # each dev row, score every candidate, rank by score, score the ranking.
+        # gains (NOT hit@1-on-positive — that metric saturates when the dev is
+        # sliced from the train pool). For each dev row, score every candidate,
+        # rank by score, score the ranking.
         model.eval()
         ndcg_sum = 0.0
         with torch.no_grad():
@@ -372,6 +387,8 @@ def main() -> None:
                          help="gradient-accumulation step count (not tokeniser batch)")
     p_train.add_argument("--temp", type=float, default=TEMP,
                          help="distillation temperature for the soft-CE loss")
+    p_train.add_argument("--loss", choices=("gain", "flat"), default="gain",
+                         help="gain=relevance-weighted (default); flat=unweighted soft-CE")
 
     sp.add_parser("export", help="Export merged model to ONNX + int8").set_defaults(
         func=cmd_export
@@ -385,6 +402,7 @@ def main() -> None:
     p_all.add_argument("--lr", type=float, default=LR)
     p_all.add_argument("--batch", type=int, default=TRAIN_BATCH)
     p_all.add_argument("--temp", type=float, default=TEMP)
+    p_all.add_argument("--loss", choices=("gain", "flat"), default="gain")
 
     args = ap.parse_args()
     args.func(args)

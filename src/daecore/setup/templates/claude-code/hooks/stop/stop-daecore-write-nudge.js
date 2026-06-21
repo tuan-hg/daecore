@@ -165,13 +165,12 @@ function buildFinding(stats) {
     '\n[DAECORE FINDING] Session did substantive work: ' +
     `${stats.total_tool_calls} tool calls, ${stats.edits} edits, ` +
     `${recall} daecore recall_* calls, ${writes} remember calls. ` +
-    'Zero writes for a session this long is anomalous. If a durable trap, pattern, ' +
-    'decision, constraint, or handoff state surfaced, write it BEFORE the session ends: ' +
-    'mcp__daecore__remember(content) — facets are classified from the content; ' +
-    'no types= argument needed. ' +
-    'Writes land in candidate state and decay if not surfaced under 2+ distinct queries — ' +
-    'no risk in over-writing. Per-session adoption is recorded at ~/.daecore/adoption-ledger.jsonl ' +
-    'and quoted in the next session\'s banner.\n'
+    'Zero remember calls for a session this size is low. ' +
+    'Call mcp__daecore__remember(content) now -- memory is for durable insights of all kinds, ' +
+    'not just failures; the classifier reads the content and stamps the facets, no labels needed. ' +
+    'Writes land in candidate state and decay if not surfaced under 2+ distinct queries -- ' +
+    'over-write rather than under-write. Per-session adoption is recorded at ' +
+    '~/.daecore/adoption-ledger.jsonl and quoted in the next session\'s banner.\n'
   );
 }
 

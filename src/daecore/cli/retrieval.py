@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import sys
 import time
+from pathlib import Path
 
 from daecore import envconf, term
 from daecore.cli.common import _load_config
@@ -61,7 +62,7 @@ def _format_search_hit(r: dict) -> str:
     title = r.get('title') or ''
     section = r.get('section_path') or ''
     if title and section and title != section:
-        label = f"{title} — {section}"
+        label = f"{title} -- {section}"
     else:
         label = title or section or '?'
     snippet = _truncate_at_sentence_boundary(r.get('text') or '')
@@ -71,18 +72,96 @@ def _format_search_hit(r: dict) -> str:
         f"  {snippet}"
     )
 
+def _refresh_workspace_root(args) -> Path:
+    """Resolve the workspace root `refresh` acts on, mirroring `load_config`'s
+    repo-root resolution exactly: the `--config` file's parent if given, else
+    `$DAECORE_CONFIG`'s parent, else cwd. Tracking all three branches keeps the
+    intake gate validating the SAME workspace `load_config` will index — an
+    operator with `DAECORE_CONFIG` exported outside cwd must not have the gate
+    check cwd while the build targets the env-pointed workspace."""
+    cfg_arg = getattr(args, 'config', None) or envconf.get('DAECORE_CONFIG')
+    if cfg_arg:
+        return Path(cfg_arg).expanduser().resolve().parent
+    return Path.cwd().resolve()
+
+
+def _print_no_workspace_registered(*, stream) -> None:
+    """Print the empty-registry hint shared by the bare and --rebuild-global
+    refresh paths. ASCII-only (cp1252-safe)."""
+    print(
+        "No workspace registered. Run `daecore absorb <path>` "
+        "(or `daecore install`) first.",
+        file=stream,
+    )
+
+
+def _require_registered_workspace(args) -> bool:
+    """Intake gate for `refresh`: refuse an unregistered workspace and point the
+    operator at `absorb`.
+
+    A workspace daecore has never absorbed is not silently intaken into the
+    shared global memory — nor built into a throwaway per-repo index — just
+    because `refresh` ran in it. `absorb` is the deliberate, trust-gated intake
+    verb (its confirm panel is the trust gate); `refresh` only re-indexes what
+    has already been intaken. Returns False (after printing guidance) to abort.
+    """
+    from daecore.workspace.identity import identify_workspace
+    from daecore.workspace.registry import load_registry
+
+    root = _refresh_workspace_root(args)
+    ident = identify_workspace(root)
+    reg = load_registry()
+    if reg is None or not reg.workspaces:
+        # No registered workspace at all. `refresh` re-indexes what `absorb` (or
+        # the confirm-gated `install`) has deliberately intaken; it does NOT
+        # silently absorb the current directory. Refuse and point the operator
+        # at the intake verb rather than building a throwaway per-repo index.
+        _print_no_workspace_registered(stream=sys.stderr)
+        return False
+    if reg.get(ident.workspace_id) is not None:
+        return True
+
+    term.panel(
+        'workspace not registered',
+        [
+            ('workspace', ident.display_name),
+            ('workspace_id', ident.workspace_id),
+            ('root', str(root)),
+        ],
+        stream=sys.stderr,
+    )
+    print(
+        "\nThis workspace has not been intaken into your daecore.\n"
+        "  Run `daecore absorb` here first to register it and build the shared\n"
+        "  global index; `daecore refresh` then re-indexes it on demand.\n",
+        file=sys.stderr,
+    )
+    return False
+
+
 def cmd_refresh(args):
     from daecore import term
     from daecore.inference.accelerator import accelerator_notice
-    from daecore.retrieval.indexer import build_index, build_index_incremental
+    # `--rebuild-global` and `--reembed-only` are maintenance ops on the resolved
+    # (global) index used by update/import/install/embedder-swap: they rebuild or
+    # re-vector EXISTING rows and intake nothing, so they skip the per-workspace
+    # cwd gate ("rebuild the index", not "intake this directory") and require only
+    # a NON-EMPTY registry — there is nothing to rebuild before any workspace has
+    # been absorbed. A bare `refresh` additionally requires the cwd workspace to
+    # be registered (it is the per-workspace re-index path). reembed-only must NOT
+    # be cwd-gated: an embedder swap is naturally run from ~ or any directory.
+    if getattr(args, 'rebuild_global', False) or bool(getattr(args, 'reembed_only', False)):
+        from daecore.workspace.registry import load_registry
+        reg = load_registry()
+        if reg is None or not reg.workspaces:
+            _print_no_workspace_registered(stream=sys.stderr)
+            return 1
+    else:
+        if not _require_registered_workspace(args):
+            return 1
     config = _load_config(args)
-    incremental = bool(getattr(args, 'incremental', False))
     reembed_only = bool(getattr(args, 'reembed_only', False))
-    sub = (
-        'reembed' if reembed_only
-        else 'global' if config.is_global
-        else ('incremental' if incremental else 'full')
-    )
+    sub = 'reembed' if reembed_only else 'full'
     term.header('daecore refresh', sub, stream=sys.stdout)
     term.step('info', 'index', detail=str(config.index_path), stream=sys.stdout)
     notice = accelerator_notice()
@@ -91,32 +170,26 @@ def cmd_refresh(args):
     t0 = time.perf_counter()
     if reembed_only:
         # Embedder-swap fast path: re-vector the existing chunks in place,
-        # skipping the parser + classifier. Works on the resolved index
-        # (single-repo or the global multi-workspace index alike) since it
-        # re-embeds every chunk row regardless of workspace.
+        # skipping the parser + classifier. Re-embeds every chunk row regardless
+        # of workspace.
         from daecore.retrieval.indexer import reembed_index
         result = reembed_index(config)
-    elif config.is_global:
-        # Global multi-workspace index: refresh rebuilds every registered
-        # workspace from the registry (the incremental delta path is
-        # single-repo only).
+    else:
+        # Refresh ALWAYS rebuilds every registered workspace from the registry
+        # through the SOLE build core. A single-repo user is the N=1 workspace,
+        # so there is no separate single-repo build path. `refresh` is the
+        # deliberate heavyweight full rebuild; the lightweight per-chunk delta is
+        # owned by the live file-watcher (server._apply_delta_event), not a
+        # refresh command-mode. The intake gate above guarantees a non-empty
+        # registry here, so `config.is_global` is True and `config.index_path`
+        # resolves to the shared index.
         from daecore.workspace.registry import load_registry
         from daecore.retrieval.indexer import build_global_index
         result = build_global_index(config, load_registry())
-    else:
-        result = (
-            build_index_incremental(config) if incremental
-            else build_index(config)
-        )
     elapsed = time.perf_counter() - t0
     chunk_count = result.get('chunk_count', 0)
-    mode = result.get('mode', 'incremental' if incremental else 'full')
+    mode = result.get('mode', 'full')
     detail = f"mode={mode}"
-    if incremental:
-        detail += (
-            f", updated_files={result.get('updated_files', 0)}, "
-            f"deleted_files={result.get('deleted_files', 0)}"
-        )
     term.step(
         'ok', 'chunks',
         detail=(
@@ -130,7 +203,7 @@ def cmd_refresh(args):
     # the user spot a typo without hunting through daecore.toml.
     if chunk_count == 0:
         print(
-            "\n  (no chunks indexed — common causes:)\n"
+            "\n  (no chunks indexed -- common causes:)\n"
             "    - source path doesn't exist or is empty\n"
             "    - `glob` pattern excludes every file (try `glob = \"*.md\"` for a directory walk)\n"
             "    - `recursive = false` skips nested files\n"
@@ -153,7 +226,7 @@ def cmd_refresh(args):
         # same-dim model swap. Tell the operator to refresh the connection.
         term.step(
             'info', 'daemon',
-            detail='vectors swapped in place — reconnect a connected MCP host '
+            detail='vectors swapped in place -- reconnect a connected MCP host '
                    '(/mcp) or restart the daemon so it loads the new embedder',
             stream=sys.stdout,
         )
@@ -163,6 +236,25 @@ def cmd_refresh(args):
         ok=chunk_count > 0,
         stream=sys.stdout,
     )
+    try:
+        from daecore.doctor.live_status import build_snapshot as _build_snap
+        _snap = _build_snap()
+        if _snap.get('alive'):
+            _accel = _snap.get('accelerator') or {}
+            _accel_label = _accel.get('label') or 'CPU'
+            _port = _snap.get('port') or 7424
+            term.step(
+                'info', 'daemon',
+                detail=(
+                    f"daecore daemon running on {_accel_label} port {_port}"
+                    " -- 'daecore status --live' to watch,"
+                    " 'daecore restart' to restart,"
+                    " 'daecore disable' to stop"
+                ),
+                stream=sys.stdout,
+            )
+    except Exception:  # noqa: BLE001 — best-effort notice, must never block or raise
+        pass
     return 0
 
 
@@ -375,7 +467,7 @@ def cmd_warm(args):
         term.step('skip', 'reranker', detail=f'{reranker} (cached)', stream=sys.stdout)
         term.step('skip', 'classifier',
                   detail='comprehension-classifier (cached)', stream=sys.stdout)
-        term.summary('models already warm — nothing to download', stream=sys.stdout)
+        term.summary('models already warm -- nothing to download', stream=sys.stdout)
         return 0
     t0 = time.perf_counter()
     # A cold first warm downloads the model bundle over the network and then
@@ -416,10 +508,10 @@ def cmd_warm(args):
                 t.stop(detail='comprehension-classifier')
             else:
                 t.stop('fail', detail='staging failed (facet stamping degraded)')
-                print("  classifier staging failed — facet stamping will be "
+                print("  classifier staging failed -- facet stamping will be "
                       "degraded until `daecore warm` succeeds with network access",
                       file=sys.stderr)
-    term.summary('models cached — first query will be fast',
+    term.summary('models cached -- first query will be fast',
                  elapsed=term._fmt_secs(time.perf_counter() - t0), stream=sys.stdout)
     return 0
 

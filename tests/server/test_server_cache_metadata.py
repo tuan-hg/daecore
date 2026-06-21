@@ -254,14 +254,14 @@ class MetadataPropagationTests(unittest.TestCase):
         from daecore.config import SourceConfig
         src = SourceConfig(
             name='lessons',
-            parser='bullet_lessons',
+            parser='auto',
             path='x.md',
             purpose='Past failures and patterns.',
             examples=('what gotcha exists for X?',),
         )
         other = SourceConfig(
             name='decisions',
-            parser='markdown_section',
+            parser='auto',
             path='d',
             purpose='Design rationale.',
         )
@@ -277,7 +277,7 @@ class MetadataPropagationTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         src = SourceConfig(
             name='lessons',
-            parser='bullet_lessons',
+            parser='auto',
             path='x.md',
             purpose='Past failures and patterns.',
         )

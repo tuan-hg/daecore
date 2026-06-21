@@ -1026,6 +1026,12 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         fn=_remediate_unfixable,
         description='Scope mode is operator-configured via [scope] in daecore.toml.',
     ),
+    'cwd-workspace-absorbed': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Run `daecore absorb <path>` to index this workspace into the global corpus; '
+                    'the index/schema checks reflect your other absorbed workspaces.',
+    ),
     # Encrypted Canonical Storage — operator-action remediations for the
     # F-encstore-* doctor signals. All UNFIXABLE because the failures
     # require operator intervention against keystore / TPM / store

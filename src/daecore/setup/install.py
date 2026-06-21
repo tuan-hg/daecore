@@ -32,9 +32,11 @@ from daecore.setup.fs_probe import (
 
 # Steps and their default skip flags. Ordering matters — earlier steps
 # create state that later steps consume (init → daecore.toml; warm →
-# embedder cache; setup → host hooks; refresh → index; doctor reads
-# everything above to verify).
-STEP_NAMES = ('init', 'warm', 'setup', 'refresh', 'doctor')
+# embedder cache; setup → host hooks; absorb → register cwd as workspace #1;
+# refresh → build the registered workspace's index; doctor reads everything
+# above to verify). `absorb` must precede `refresh`: registration is what makes
+# the --rebuild-global refresh have a workspace to build.
+STEP_NAMES = ('init', 'warm', 'setup', 'absorb', 'refresh', 'doctor')
 _ACCELERATOR_PREFLIGHT_ENV = 'DAECORE_INSTALL_ACCELERATOR_PREFLIGHT_DONE'
 
 _CMD_INIT_REQUIRED_ATTRS = (
@@ -85,8 +87,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog='daecore install',
         description=(
-            'Bootstrap a working Daecore install in one shot — '
-            'init, warm, setup, refresh, doctor.'
+            'Bootstrap a working Daecore install in one shot -- '
+            'init, warm, setup, absorb, refresh, doctor.'
         ),
     )
     p.add_argument(
@@ -279,7 +281,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def run_install(opts: InstallOptions) -> int:
-    """Walk the five steps in order; return non-zero if any required step failed.
+    """Walk the six steps in order; return non-zero if any required step failed.
 
     Before walking the steps, run the memory-store schema auto-detect
     so a `daecore uninstall && daecore install` round-trip is lossless and
@@ -974,11 +976,119 @@ def _run_setup(opts: InstallOptions) -> int:
     return setup_main(argv)
 
 
+def _confirm_absorb_workspace(opts: InstallOptions, root: Path) -> bool:
+    """Trust gate for the install-time workspace intake.
+
+    `install` is the one place absorb is auto-driven, so it asks first. Mirrors
+    `_confirm_native_memory_sources`' resolution order: `--yes` auto-confirms
+    (CI-friendly), a non-interactive terminal without `--yes` skips with a
+    printed hint (never hangs on dead stdin), and a TTY prompts.
+    """
+    prompt = f'  Trust and index this workspace ({root})? [y/N] '
+    if opts.yes:
+        print(f'  install: --yes accepted; absorbing this workspace ({root}).')
+        return True
+    if not sys.stdin.isatty():
+        print(
+            '  install: non-interactive terminal; pass --yes to absorb and '
+            'index this workspace, or run `daecore absorb` later.'
+        )
+        return False
+    try:
+        answer = input(prompt).strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        return False
+    return answer in {'y', 'yes'}
+
+
+def _run_absorb(opts: InstallOptions) -> int:
+    """Confirm-gated intake of the current workspace as registered workspace #1.
+
+    Registers the project root in the global registry so the subsequent refresh
+    step rebuilds its index. Registration alone is performed here (the
+    lightweight, idempotent registry write) — the actual index build is the
+    refresh step's job, so we never build twice. A declined or skipped confirm
+    leaves the registry untouched; `_run_refresh` then skips gracefully.
+
+    Skips (rc 0, not a failure) when there is no daecore.toml — `init`/`refresh`
+    already skip a source-less workspace, and an unconfigured workspace has
+    nothing to intake.
+    """
+    config_path = opts.config_path or (opts.project_root / 'daecore.toml')
+    if not config_path.exists():
+        print('  no daecore.toml -- skipping workspace intake.')
+        return 0
+
+    # Parity with `cmd_absorb`: a daecore.toml whose [[sources]] resolve to zero
+    # files must not register a dead workspace -- it would build a 0-chunk global
+    # index the EmptyRebuildError guard cannot catch on a fresh N=1 install. Gate
+    # on resolved files (the same expand_paths the build uses) before prompting.
+    from daecore.config import load_config
+    from daecore.retrieval.indexer import _collect_source_files
+    try:
+        _cfg = load_config(config_path, repo_root=opts.project_root)
+        _n_resolved = len(_collect_source_files(_cfg)) if _cfg.sources else 0
+    except Exception as e:  # noqa: BLE001
+        print(f'  daecore.toml is present but invalid ({e}) -- skipping workspace intake.')
+        return 0
+    if _n_resolved == 0:
+        print('  daecore.toml resolves to no indexable files -- skipping workspace intake.')
+        return 0
+
+    from daecore.workspace.identity import identify_workspace
+    from daecore.workspace.registry import (
+        WorkspaceEntry,
+        load_registry,
+        register_workspace,
+    )
+
+    root = opts.project_root
+    ident = identify_workspace(root)
+
+    # Idempotent: an already-registered workspace needs no re-prompt and no
+    # re-write (re-running install must not nag).
+    existing = load_registry()
+    if existing is not None and existing.get(ident.workspace_id) is not None:
+        print(f'  workspace already registered ({ident.display_name}) -- skipping intake.')
+        return 0
+
+    if not _confirm_absorb_workspace(opts, root):
+        print('  workspace not absorbed -- refresh will be skipped.')
+        return 0
+
+    register_workspace(
+        WorkspaceEntry(
+            workspace_id=ident.workspace_id,
+            display_name=ident.display_name,
+            root_path=ident.root_path,
+            git_remote=ident.git_remote,
+            sources_origin=('toml' if config_path.exists() else 'autodetect'),
+            added_at=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+        )
+    )
+    print(f'  registered workspace: {ident.workspace_id} ({ident.display_name})')
+    return 0
+
+
 def _run_refresh(opts: InstallOptions) -> int:
     """Index the corpus. Skips silently if daecore.toml has no `[sources]` blocks."""
     config_path = opts.config_path or (opts.project_root / 'daecore.toml')
     if not config_path.exists():
-        print('  no daecore.toml — skipping refresh.')
+        print('  no daecore.toml -- skipping refresh.')
+        return 0
+    # The refresh step rebuilds the registered workspaces' shared index
+    # (--rebuild-global). When the absorb step did not register a workspace —
+    # the operator declined the trust prompt, or a non-interactive install
+    # without --yes skipped it — the registry is empty and the rebuild gate would
+    # reject. That is not an install FAILURE: the workspace was simply not
+    # intaken. Skip gracefully and point the operator at `daecore absorb`.
+    from daecore.workspace.registry import load_registry
+    registry = load_registry()
+    if registry is None or not registry.workspaces:
+        print(
+            '  no workspace registered (absorb declined or skipped) -- '
+            'skipping refresh. Run `daecore absorb` to index this workspace.'
+        )
         return 0
     from daecore import cli as topcli
     # cmd_refresh signature: needs full / dry_run / verbose / config attrs
@@ -989,6 +1099,9 @@ def _run_refresh(opts: InstallOptions) -> int:
         config=str(config_path),
         delta=False,
         sources=None,
+        # Install indexes the project being set up via an explicit --config; it is
+        # not an interactive cwd intake, so it bypasses the per-workspace gate.
+        rebuild_global=True,
     )
     return _safe_call(
         topcli.cmd_refresh,
@@ -1053,6 +1166,7 @@ _STEP_RUNNERS = {
     'init': _run_init,
     'warm': _run_warm,
     'setup': _run_setup,
+    'absorb': _run_absorb,
     'refresh': _run_refresh,
     'doctor': _run_doctor,
 }

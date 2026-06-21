@@ -1,25 +1,25 @@
-"""Per-file parser inference for `daecore init --auto`.
+"""Per-file shape inference for `daecore init --auto`.
 
-For each candidate markdown file, decide which built-in parser
-(bullet_lessons, bullet_errors, markdown_h1_h2, markdown_section) is
+For each candidate markdown file, decide which content shape
+(dated_entries, dated_incidents, titled_sections, sections) is
 the best fit, with a confidence label that surfaces in the CLI report.
 
 Cascade:
-  1. bullet_lessons  — `^- LABEL (YYYY-MM-DD):` bullets, ≥30% line match
-  2. bullet_errors   — `## YYYY-MM-DD - Title` headers + `- **Label:**` bullets,
+  1. dated_entries   — `^- LABEL (YYYY-MM-DD):` bullets, ≥30% line match
+  2. dated_incidents — `## YYYY-MM-DD - Title` headers + `- **Label:**` bullets,
                        ≥1 header AND ≥3 bullets-per-header avg
-  3. markdown_h1_h2  — frontmatter OR 1 H1 + 2+ H2
-  4. markdown_section — default fallback
+  3. titled_sections — frontmatter OR 1 H1 + 2+ H2
+  4. sections        — default fallback
 
 Confidence labels:
   high      — structural pattern hits cleanly (≥ 30% line match for bullets,
-              full structural fit for h1_h2)
+              full structural fit for titled_sections)
   medium    — partial signal (15-30% bullet-line match, or weak structural hit)
-  low       — no specialized pattern; markdown_section default
+  low       — no specialized pattern; sections default
 
 Reads up to MAX_PROBE_BYTES per file. Larger files truncated for the
 inference pass — full file is still indexed; the inference probe just
-needs the head to decide parser.
+needs the head to decide shape.
 """
 from __future__ import annotations
 
@@ -29,21 +29,21 @@ from pathlib import Path
 
 from daecore.auto_init.walker import Candidate
 
-# Cap on bytes read per file when probing for parser shape. Most
-# bullet_lessons/bullet_errors files reveal their structure inside the
+# Cap on bytes read per file when probing for content shape. Most
+# dated_entries/dated_incidents files reveal their structure inside the
 # first 32 KB; reading more is overhead that doesn't change the verdict.
 # Files larger than this still get fully indexed downstream — this cap
 # only applies to the inference probe.
 MAX_PROBE_BYTES: int = 32_000
 
-# Lessons-style label set. The parser_options.labels emitted in the
+# dated_entries label set. The parser_options.labels emitted in the
 # generated daecore.toml is the intersection of observed labels with this
 # set, plus custom labels that appear on enough lines to be load-bearing.
 DEFAULT_LESSON_LABELS: tuple[str, ...] = (
     'TRAP', 'PATTERN', 'REVIEW_PATTERN', 'TIP', 'FIX', 'NOTE', 'WARN', 'GOTCHA',
 )
 
-# Errors-style label set; the bullet_errors parser anchors on these as
+# dated_incidents label set; the dated_incidents shape anchors on these as
 # the bullet labels under each `## YYYY-MM-DD - Title` header.
 DEFAULT_ERROR_LABELS: tuple[str, ...] = (
     'Issue', 'Root Cause', 'Fix', 'Verification', 'Resolution',
@@ -51,14 +51,14 @@ DEFAULT_ERROR_LABELS: tuple[str, ...] = (
 )
 
 # Thresholds — tuned per §6.1.
-BULLET_LESSONS_HIGH_THRESHOLD: float = 0.30   # ≥ 30% of non-empty lines
-BULLET_LESSONS_MEDIUM_THRESHOLD: float = 0.15  # 15-30% → medium confidence
+DATED_ENTRIES_HIGH_THRESHOLD: float = 0.30   # ≥ 30% of non-empty lines
+DATED_ENTRIES_MEDIUM_THRESHOLD: float = 0.15  # 15-30% → medium confidence
 
-BULLET_ERRORS_MIN_HEADERS: int = 1
-BULLET_ERRORS_MIN_BULLETS_PER_HEADER: float = 3.0
+DATED_INCIDENTS_MIN_HEADERS: int = 1
+DATED_INCIDENTS_MIN_BULLETS_PER_HEADER: float = 3.0
 # When headers exist but bullet-per-header average is low, flag medium —
 # might be in-progress or a different shape.
-BULLET_ERRORS_MEDIUM_BULLETS_PER_HEADER: float = 1.5
+DATED_INCIDENTS_MEDIUM_BULLETS_PER_HEADER: float = 1.5
 
 H1_H2_MIN_H2_SECTIONS: int = 2
 
@@ -66,15 +66,15 @@ H1_H2_MIN_H2_SECTIONS: int = 2
 _FRONTMATTER_RE = re.compile(r'^---\s*\n(?:.*?\n)*?---\s*$', re.MULTILINE | re.DOTALL)
 _H1_RE = re.compile(r'^# (.+)$', re.MULTILINE)
 _H2_RE = re.compile(r'^## (.+)$', re.MULTILINE)
-_BULLET_LESSONS_RE = re.compile(
+_DATED_ENTRIES_RE = re.compile(
     r'^-\s+(?P<label>[A-Z][A-Z0-9_]{1,30})\s*\((?P<date>\d{4}-\d{2}-\d{2})\)',
     re.MULTILINE,
 )
-_BULLET_ERRORS_HEADER_RE = re.compile(
+_DATED_INCIDENTS_HEADER_RE = re.compile(
     r'^##\s+(?P<date>\d{4}-\d{2}-\d{2})\s*[-–—]',
     re.MULTILINE,
 )
-_BULLET_ERRORS_BULLET_RE = re.compile(
+_DATED_INCIDENTS_BULLET_RE = re.compile(
     r'^-\s+\*\*(?P<label>[^*:]+):\*\*',
     re.MULTILINE,
 )
@@ -82,18 +82,20 @@ _BULLET_ERRORS_BULLET_RE = re.compile(
 
 @dataclass(frozen=True)
 class InferredFile:
-    """Result of inferring a parser for one candidate file."""
+    """Result of inferring a content shape for one candidate file."""
     path: Path
     rel_path: str
-    parser: str
+    parser: str        # detected shape name (e.g. 'dated_entries'); used internally for
+                       # grouping/reconstitute/reporting, NOT the emitted TOML parser key
+                       # (which is always the internal `auto`)
     confidence: str   # 'high' | 'medium' | 'low'
     parser_options: dict = field(default_factory=dict)
-    line_match_pct: float | None = None  # for bullet_* parsers, surfaces in the report
+    line_match_pct: float | None = None  # for dated_entries/dated_incidents shapes, surfaces in the report
     notes: tuple[str, ...] = ()
 
 
 def infer_parser(candidate: Candidate, repo_root: Path) -> InferredFile:
-    """Infer the best parser for one candidate file.
+    """Infer the best content shape for one candidate file.
 
     Pure function; only filesystem touch is the file read. Reads at most
     MAX_PROBE_BYTES and decodes utf-8 with errors='replace' so a stray
@@ -102,9 +104,9 @@ def infer_parser(candidate: Candidate, repo_root: Path) -> InferredFile:
     text = _read_probe(candidate.path)
 
     # Cascade — first arm to commit wins.
-    lessons = _try_bullet_lessons(text)
-    if lessons is not None:
-        parser, confidence, opts, match_pct, notes = lessons
+    entries = _try_dated_entries(text)
+    if entries is not None:
+        parser, confidence, opts, match_pct, notes = entries
         return InferredFile(
             path=candidate.path,
             rel_path=candidate.rel_path,
@@ -115,9 +117,9 @@ def infer_parser(candidate: Candidate, repo_root: Path) -> InferredFile:
             notes=notes,
         )
 
-    errors = _try_bullet_errors(text)
-    if errors is not None:
-        parser, confidence, opts, match_pct, notes = errors
+    incidents = _try_dated_incidents(text)
+    if incidents is not None:
+        parser, confidence, opts, match_pct, notes = incidents
         return InferredFile(
             path=candidate.path,
             rel_path=candidate.rel_path,
@@ -128,9 +130,9 @@ def infer_parser(candidate: Candidate, repo_root: Path) -> InferredFile:
             notes=notes,
         )
 
-    h1_h2 = _try_markdown_h1_h2(text)
-    if h1_h2 is not None:
-        parser, confidence, opts, notes = h1_h2
+    titled = _try_titled_sections(text)
+    if titled is not None:
+        parser, confidence, opts, notes = titled
         return InferredFile(
             path=candidate.path,
             rel_path=candidate.rel_path,
@@ -145,7 +147,7 @@ def infer_parser(candidate: Candidate, repo_root: Path) -> InferredFile:
     return InferredFile(
         path=candidate.path,
         rel_path=candidate.rel_path,
-        parser='markdown_section',
+        parser='sections',
         confidence='low',
         parser_options={},
         notes=('no specialized pattern matched',),
@@ -167,8 +169,8 @@ def _non_empty_lines(text: str) -> list[str]:
     return [ln for ln in text.splitlines() if ln.strip()]
 
 
-def _try_bullet_lessons(text: str):
-    """Probe for bullet_lessons shape. Returns None if not a fit.
+def _try_dated_entries(text: str):
+    """Probe for dated_entries shape. Returns None if not a fit.
 
     Match shape: `- LABEL (YYYY-MM-DD): body` on ≥ 15% of non-empty lines.
     Stricter cut (≥ 30%) earns 'high' confidence; 15-30% earns 'medium'.
@@ -177,11 +179,11 @@ def _try_bullet_lessons(text: str):
     if not lines:
         return None
     # Compute match-rate against non-empty lines.
-    matches = list(_BULLET_LESSONS_RE.finditer(text))
+    matches = list(_DATED_ENTRIES_RE.finditer(text))
     if not matches:
         return None
     pct = len(matches) / max(len(lines), 1)
-    if pct < BULLET_LESSONS_MEDIUM_THRESHOLD:
+    if pct < DATED_ENTRIES_MEDIUM_THRESHOLD:
         return None
 
     # Derive observed labels — keep only those that appear ≥ 2× to avoid
@@ -207,43 +209,43 @@ def _try_bullet_lessons(text: str):
         # to derive a tight label set yet.
         derived_labels = list(DEFAULT_LESSON_LABELS[:3])
 
-    confidence = 'high' if pct >= BULLET_LESSONS_HIGH_THRESHOLD else 'medium'
+    confidence = 'high' if pct >= DATED_ENTRIES_HIGH_THRESHOLD else 'medium'
     opts = {'labels': derived_labels}
     notes: list[str] = []
     if custom_labels and confidence == 'high':
         notes.append(f"custom labels: {', '.join(custom_labels)}")
-    return ('bullet_lessons', confidence, opts, round(pct * 100, 1), tuple(notes))
+    return ('dated_entries', confidence, opts, round(pct * 100, 1), tuple(notes))
 
 
-def _try_bullet_errors(text: str):
-    """Probe for bullet_errors shape. Returns None if not a fit.
+def _try_dated_incidents(text: str):
+    """Probe for dated_incidents shape. Returns None if not a fit.
 
     Match shape: ≥ 1 `## YYYY-MM-DD - Title` header AND average bullets-
-    per-header ≥ 3. Errors files reconstitute=True downstream so the
-    parser groups all bullets of one entry under a stable section_path.
+    per-header ≥ 3. Dated-incidents files reconstitute=True downstream so
+    the parser groups all bullets of one entry under a stable section_path.
     """
-    headers = list(_BULLET_ERRORS_HEADER_RE.finditer(text))
-    if len(headers) < BULLET_ERRORS_MIN_HEADERS:
+    headers = list(_DATED_INCIDENTS_HEADER_RE.finditer(text))
+    if len(headers) < DATED_INCIDENTS_MIN_HEADERS:
         return None
-    bullets = list(_BULLET_ERRORS_BULLET_RE.finditer(text))
+    bullets = list(_DATED_INCIDENTS_BULLET_RE.finditer(text))
     if not bullets:
         return None
     bullets_per_header = len(bullets) / len(headers)
-    if bullets_per_header < BULLET_ERRORS_MEDIUM_BULLETS_PER_HEADER:
+    if bullets_per_header < DATED_INCIDENTS_MEDIUM_BULLETS_PER_HEADER:
         return None
     confidence = (
-        'high' if bullets_per_header >= BULLET_ERRORS_MIN_BULLETS_PER_HEADER
+        'high' if bullets_per_header >= DATED_INCIDENTS_MIN_BULLETS_PER_HEADER
         else 'medium'
     )
     notes = (
         f'{len(headers)} headers, {len(bullets)} bullets '
         f'({bullets_per_header:.1f}/header)',
     )
-    return ('bullet_errors', confidence, {}, round(bullets_per_header, 1), notes)
+    return ('dated_incidents', confidence, {}, round(bullets_per_header, 1), notes)
 
 
-def _try_markdown_h1_h2(text: str):
-    """Probe for markdown_h1_h2 shape. Returns None if not a fit.
+def _try_titled_sections(text: str):
+    """Probe for titled_sections shape. Returns None if not a fit.
 
     Match shape: file starts with a YAML frontmatter block, OR has
     exactly 1 H1 followed by 2+ H2 sections. Frontmatter alone (no H2s)
@@ -259,13 +261,13 @@ def _try_markdown_h1_h2(text: str):
         notes = (f'1 H1, {len(h2s)} H2 sections',)
         if has_frontmatter:
             notes = notes + ('frontmatter present',)
-        return ('markdown_h1_h2', 'high', {}, notes)
+        return ('titled_sections', 'high', {}, notes)
 
     # Frontmatter alone (with or without sections) is a weaker signal —
     # ADR-template fingerprint without enough body yet.
     if has_frontmatter:
         notes = ('frontmatter present', f'{len(h2s)} H2 sections')
         confidence = 'high' if len(h2s) >= H1_H2_MIN_H2_SECTIONS else 'medium'
-        return ('markdown_h1_h2', confidence, {}, notes)
+        return ('titled_sections', confidence, {}, notes)
 
     return None

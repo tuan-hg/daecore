@@ -427,8 +427,8 @@ def set_active_workspace(workspace_id: str, ctx: Context | None = None) -> str:
     """Set the active workspace for scoped recall (accepts a workspace id OR display name).
 
     **Call when:** you are working across several absorbed workspaces and want
-    ``scope='active'`` / ``workspaces='active'`` recalls — and, when the operator
-    set ``[recall.cross_workspace] default = "active"``, bare recalls — to narrow
+    ``scope='active'`` / ``workspaces='active'`` recalls — and, under the shipped
+    ``[recall.cross_workspace] default = "active"``, bare recalls too — to narrow
     the CORPUS to one workspace. Reversible and idempotent: re-run any time, or
     pass a different id to switch.
 

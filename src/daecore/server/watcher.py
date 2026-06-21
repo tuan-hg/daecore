@@ -78,6 +78,73 @@ def _is_excluded_by_globs(rel_posix_path: str, exclude_globs: tuple[str, ...]) -
     return any(_fnmatch.fnmatchcase(rel_posix_path, g) for g in exclude_globs)
 
 
+def _workspace_config_map() -> dict[str, Config] | None:
+    """Cached ``{workspace_id: Config}`` for the global watcher, or None.
+
+    In global multi-workspace mode each registered workspace's indexing Config
+    is resolved ONCE (repo ``daecore.toml`` or autodetect) and pinned to the
+    SHARED global index path + tagged with its ``workspace_id`` — the same shape
+    ``_resolve_workspace_config`` produces for the global build core. A live file
+    event maps to its workspace by containment and runs the per-chunk delta
+    against that workspace's config so only the right workspace's rows move.
+
+    None in single-repo mode (no registry) — the watcher keeps using the daemon
+    config unchanged. Per-event resolution is deliberately avoided: it would
+    re-run git/autodetect on every keystroke.
+    """
+    daemon_cfg = _get_config()
+    if not getattr(daemon_cfg, 'is_global', False):
+        return None
+    with _state._singleton_lock:
+        cached = _state._watcher_workspace_configs
+        if cached is not None:
+            return cached
+    from dataclasses import replace as _replace
+
+    from daecore.retrieval.indexer import _resolve_workspace_config
+    from daecore.workspace.registry import load_registry
+    reg = load_registry()
+    resolved: dict[str, Config] = {}
+    if reg is not None:
+        for entry in reg.workspaces:
+            cfg = _resolve_workspace_config(
+                entry, embedder_model=daemon_cfg.embedder_model,
+            )
+            if cfg is None:
+                continue
+            # Pin to the SHARED global index (the per-workspace resolve returns
+            # the repo-local index_path); is_global stays True so the delta
+            # reads config.workspace_id and the shared rows.
+            resolved[entry.workspace_id] = _replace(
+                cfg, index_path=daemon_cfg.index_path, is_global=True,
+            )
+    with _state._singleton_lock:
+        _state._watcher_workspace_configs = resolved
+    return resolved
+
+
+def _config_for_event_path(abs_path: Path) -> Config | None:
+    """Resolve the indexing Config for a watched file event.
+
+    Single-repo: the daemon config (workspace-unaware, unchanged path). Global:
+    the registered workspace CONTAINING the file (longest-root-wins), looked up
+    in the cached map. Returns None in global mode when no registered workspace
+    owns the path (a stray event for a dir we no longer track) so the caller can
+    skip rather than misattribute the edit to daecore's own corpus.
+    """
+    ws_map = _workspace_config_map()
+    if ws_map is None:
+        return _get_config()  # single-repo: unchanged
+    from daecore.workspace.registry import load_registry
+    reg = load_registry()
+    if reg is None:
+        return None
+    entry = reg.workspace_for_path(abs_path)
+    if entry is None:
+        return None
+    return ws_map.get(entry.workspace_id)
+
+
 def _apply_delta_event(abs_path: Path) -> None:
     """Worker entry: normalize, delta, log, invalidate caches.
 
@@ -85,7 +152,25 @@ def _apply_delta_event(abs_path: Path) -> None:
     background-rebuild + swap cannot interleave with the per-file write.
     """
     from daecore.retrieval.indexer import delta_update_for_file
-    config = _get_config()
+    # Resolve the OWNING workspace's config (global) or the daemon config
+    # (single-repo). In global mode this carries the right repo_root, sources,
+    # and workspace_id so the delta is scoped to that workspace's rows in the
+    # shared index. None means no registered workspace owns this path -> skip.
+    # Guarded symmetrically with `_Handler._accept`: load_registry() fails LOUD on
+    # an unreadable/legacy registry, and this runs on the unsupervised drain
+    # thread AFTER the pending buffer is cleared -- an uncaught raise would kill
+    # the drain thread and silently drop the debounced edits. Skip the event.
+    try:
+        config = _config_for_event_path(abs_path)
+    except Exception as e:  # noqa: BLE001 — never crash the watcher drain thread
+        print(
+            f"daecore live-reindex: skipped {abs_path} "
+            f"(workspace resolution failed: {e})",
+            file=sys.stderr,
+        )
+        return
+    if config is None:
+        return
     t0 = time.perf_counter()
     if envconf.get('DAECORE_LIVE_REINDEX_DEBUG'):
         print(f"  APPLY: {abs_path}", file=sys.stderr)
@@ -302,10 +387,16 @@ def _make_watcher_handler():
             if not path.lower().endswith('.md'):
                 return False
             # Match check: only enqueue if a [[sources]] block covers the file.
-            # Cheap (O(sources)); avoids burning the worker thread on noise.
+            # Cheap (O(sources)); avoids burning the worker thread on noise. In
+            # global mode the owning workspace's config (resolved by containment)
+            # supplies the right sources + repo_root; single-repo uses the daemon
+            # config. A path no registered workspace owns resolves to None -> skip.
             try:
                 from daecore.retrieval.indexer import _matching_source
-                return _matching_source(config, Path(path)) is not None
+                match_cfg = _config_for_event_path(Path(path))
+                if match_cfg is None:
+                    return False
+                return _matching_source(match_cfg, Path(path)) is not None
             except Exception:  # noqa: BLE001
                 return False
 
@@ -364,25 +455,33 @@ def _resolve_watch_specs(config: Config) -> list[tuple[Path, bool]]:
     same directory.
     """
     specs: list[tuple[Path, bool]] = []
-    for source in config.sources:
-        if source.path:
-            p = (config.repo_root / source.path).resolve()
-            if p.is_file():
-                specs.append((p.parent, False))
-            elif p.is_dir():
-                specs.append((p, bool(source.recursive)))
-        if source.path_glob:
-            wild = next(
-                (i for i, ch in enumerate(source.path_glob) if ch in '*?['),
-                len(source.path_glob),
-            )
-            prefix = source.path_glob[:wild].rstrip('/')
-            base = (
-                (config.repo_root / prefix).resolve()
-                if prefix else config.repo_root.resolve()
-            )
-            recursive = '**' in source.path_glob or bool(source.recursive)
-            specs.append((base, recursive))
+    # In global multi-workspace mode the daemon config is daecore's OWN config
+    # (repo_root=~/.daecore), so iterating only its sources would watch nothing
+    # in the absorbed workspaces. Expand to EVERY registered workspace's sources
+    # (each resolved against its own repo_root) so a live edit anywhere reaches
+    # the delta path. Single-repo mode resolves to just the daemon config.
+    ws_map = _workspace_config_map()
+    configs = list(ws_map.values()) if ws_map is not None else [config]
+    for cfg in configs:
+        for source in cfg.sources:
+            if source.path:
+                p = (cfg.repo_root / source.path).resolve()
+                if p.is_file():
+                    specs.append((p.parent, False))
+                elif p.is_dir():
+                    specs.append((p, bool(source.recursive)))
+            if source.path_glob:
+                wild = next(
+                    (i for i, ch in enumerate(source.path_glob) if ch in '*?['),
+                    len(source.path_glob),
+                )
+                prefix = source.path_glob[:wild].rstrip('/')
+                base = (
+                    (cfg.repo_root / prefix).resolve()
+                    if prefix else cfg.repo_root.resolve()
+                )
+                recursive = '**' in source.path_glob or bool(source.recursive)
+                specs.append((base, recursive))
     if config.live_reindex.enabled:
         for source in _consented_native_memory_sources(config):
             try:

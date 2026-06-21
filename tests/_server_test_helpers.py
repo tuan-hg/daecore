@@ -310,12 +310,10 @@ _BASIC_TOML = (
     '[[sources]]\n'
     'name = "lessons"\n'
     'path = "docs/lessons.md"\n'
-    'parser = "bullet_lessons"\n'
     'recall_tool = false\n'
     '[[sources]]\n'
     'name = "errors"\n'
     'path = "docs/errors.md"\n'
-    'parser = "bullet_errors"\n'
     'reconstitute = true\n'
     'recall_tool = false\n'
 )

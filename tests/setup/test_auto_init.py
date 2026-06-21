@@ -2,7 +2,7 @@
 
 Covers:
   - walker.discover_candidates: skip rules, depth cap, oversize CHANGELOG
-  - inference.infer_parser: bullet_lessons / bullet_errors / markdown_h1_h2 / fallback
+  - inference.infer_parser: dated_entries / dated_incidents / titled_sections / fallback
   - naming.assign_names: sanitization, collision resolution policies
   - emitter.emit_toml: TOML round-trip through load_config
   - run_auto_init end-to-end on the 5 fixture repos under
@@ -165,7 +165,7 @@ class InferenceTests(unittest.TestCase):
             size_bytes=len(body.encode('utf-8')),
         )
 
-    def test_bullet_lessons_high_confidence(self):
+    def test_dated_entries_high_confidence(self):
         body = '\n'.join(
             f'- TRAP (2026-04-{i:02d}): pitfall {i}'
             for i in range(1, 21)
@@ -174,11 +174,11 @@ class InferenceTests(unittest.TestCase):
             root = Path(tmp)
             cand = self._make_candidate(root, 'lessons.md', body)
             result = infer_parser(cand, root)
-            self.assertEqual(result.parser, 'bullet_lessons')
+            self.assertEqual(result.parser, 'dated_entries')
             self.assertEqual(result.confidence, 'high')
             self.assertIn('TRAP', result.parser_options['labels'])
 
-    def test_bullet_lessons_medium_confidence(self):
+    def test_dated_entries_medium_confidence(self):
         # 4 bullet-shaped lines out of ~20 non-empty → ~20% match → medium
         body = '\n'.join([
             '- TRAP (2026-04-01): one',
@@ -191,10 +191,10 @@ class InferenceTests(unittest.TestCase):
             root = Path(tmp)
             cand = self._make_candidate(root, 'mixed.md', body)
             result = infer_parser(cand, root)
-            self.assertEqual(result.parser, 'bullet_lessons')
+            self.assertEqual(result.parser, 'dated_entries')
             self.assertEqual(result.confidence, 'medium')
 
-    def test_bullet_errors_high_confidence(self):
+    def test_dated_incidents_high_confidence(self):
         body = (
             '## 2026-04-12 - Stripe webhook signature mismatch\n'
             '\n'
@@ -214,10 +214,10 @@ class InferenceTests(unittest.TestCase):
             root = Path(tmp)
             cand = self._make_candidate(root, 'errors.md', body)
             result = infer_parser(cand, root)
-            self.assertEqual(result.parser, 'bullet_errors')
+            self.assertEqual(result.parser, 'dated_incidents')
             self.assertEqual(result.confidence, 'high')
 
-    def test_markdown_h1_h2_with_frontmatter(self):
+    def test_titled_sections_with_frontmatter(self):
         body = (
             '---\n'
             'title: Test ADR\n'
@@ -236,10 +236,10 @@ class InferenceTests(unittest.TestCase):
             root = Path(tmp)
             cand = self._make_candidate(root, 'adr.md', body)
             result = infer_parser(cand, root)
-            self.assertEqual(result.parser, 'markdown_h1_h2')
+            self.assertEqual(result.parser, 'titled_sections')
             self.assertEqual(result.confidence, 'high')
 
-    def test_markdown_h1_h2_without_frontmatter(self):
+    def test_titled_sections_without_frontmatter(self):
         body = (
             '# Title\n\n'
             '## Section A\n\nfoo\n\n'
@@ -249,10 +249,10 @@ class InferenceTests(unittest.TestCase):
             root = Path(tmp)
             cand = self._make_candidate(root, 'doc.md', body)
             result = infer_parser(cand, root)
-            self.assertEqual(result.parser, 'markdown_h1_h2')
+            self.assertEqual(result.parser, 'titled_sections')
             self.assertEqual(result.confidence, 'high')
 
-    def test_markdown_section_default_fallback(self):
+    def test_sections_default_fallback(self):
         # Plain prose with one H2, no H1, no frontmatter, no bullets.
         body = (
             'Some intro paragraph.\n\n'
@@ -263,7 +263,7 @@ class InferenceTests(unittest.TestCase):
             root = Path(tmp)
             cand = self._make_candidate(root, 'plain.md', body)
             result = infer_parser(cand, root)
-            self.assertEqual(result.parser, 'markdown_section')
+            self.assertEqual(result.parser, 'sections')
             self.assertEqual(result.confidence, 'low')
 
 
@@ -290,7 +290,7 @@ class NamingTests(unittest.TestCase):
         self.assertEqual(_ancestor_prefix(path, depth=1), 'examples')
         self.assertEqual(_ancestor_prefix(path, depth=2), 'audit_docs_examples')
 
-    def _make_grouped(self, kind: str, path: str, parser: str = 'markdown_section') -> GroupedSource:
+    def _make_grouped(self, kind: str, path: str, parser: str = 'sections') -> GroupedSource:
         return GroupedSource(
             kind=kind,
             path=path,
@@ -390,7 +390,7 @@ class EmitterRoundTripTests(unittest.TestCase):
 
     def test_single_source_round_trip(self):
         gs = self._make(
-            'single_file', 'docs/lessons.md', 'bullet_lessons',
+            'single_file', 'docs/lessons.md', 'dated_entries',
             confidence='high',
             parser_options={'labels': ['TRAP', 'PATTERN']},
             line_match_pct=62.0,
@@ -407,7 +407,7 @@ class EmitterRoundTripTests(unittest.TestCase):
 
     def test_catch_all_with_excludes(self):
         gs = self._make(
-            'catch_all', 'docs', 'markdown_section',
+            'catch_all', 'docs', 'sections',
             confidence='catch-all',
             glob='*.md',
             recursive=True,
@@ -452,19 +452,19 @@ class FixtureRunTests(unittest.TestCase):
         self.assertEqual(len(result.sources), 1)
         ns = result.sources[0]
         self.assertEqual(ns.source.kind, 'directory_glob')
-        self.assertEqual(ns.source.parser, 'markdown_h1_h2')
+        self.assertEqual(ns.source.parser, 'titled_sections')
         self.assertEqual(ns.source.confidence, 'high')
         self.assertEqual(len(ns.source.files), 5)
         # Source name = directory basename
         self.assertEqual(ns.name, 'adr')
 
-    def test_journal_style_detects_bullet_lessons(self):
+    def test_journal_style_detects_dated_entries(self):
         result = self._run('journal-style')
         self.assertFalse(result.seed_mode_triggered)
         self.assertEqual(len(result.sources), 1)
         ns = result.sources[0]
         self.assertEqual(ns.source.kind, 'directory_glob')
-        self.assertEqual(ns.source.parser, 'bullet_lessons')
+        self.assertEqual(ns.source.parser, 'dated_entries')
         self.assertEqual(ns.source.confidence, 'high')
         self.assertEqual(ns.name, 'journal')
 
@@ -494,17 +494,17 @@ class FixtureRunTests(unittest.TestCase):
         result = self._run('mixed')
         self.assertFalse(result.seed_mode_triggered)
         parsers = [ns.source.parser for ns in result.sources]
-        # All four parser arms exercised at least once
-        self.assertIn('bullet_lessons', parsers)
-        self.assertIn('bullet_errors', parsers)
-        self.assertIn('markdown_h1_h2', parsers)
-        # markdown_section either as a directory_glob (runbooks/) or catch-all
-        self.assertIn('markdown_section', parsers)
+        # All four shape arms exercised at least once
+        self.assertIn('dated_entries', parsers)
+        self.assertIn('dated_incidents', parsers)
+        self.assertIn('titled_sections', parsers)
+        # sections either as a directory_glob (runbooks/) or catch-all
+        self.assertIn('sections', parsers)
         # The catch-all (top-level README.md) is the only catch_all kind
         kinds = [ns.source.kind for ns in result.sources]
         self.assertEqual(kinds.count('catch_all'), 1)
-        # bullet_errors source has reconstitute=True
-        errors_ns = next(ns for ns in result.sources if ns.source.parser == 'bullet_errors')
+        # dated_incidents source has reconstitute=True
+        errors_ns = next(ns for ns in result.sources if ns.source.parser == 'dated_incidents')
         self.assertTrue(errors_ns.source.reconstitute)
 
 
@@ -694,7 +694,8 @@ class CliAutoFlowTests(unittest.TestCase):
             self.assertTrue((tmp / 'daecore.toml').exists())
             content = (tmp / 'daecore.toml').read_text(encoding='utf-8')
             self.assertIn('[[sources]]', content)
-            self.assertIn('parser = "auto"', content)
+            # No `parser = "..."` TOML key is emitted; the loader always uses auto.
+            self.assertNotIn('parser = "', content)
             self.assertIn('auto-detected', content)
 
     def test_existing_daecore_toml_blocks_without_force(self):
@@ -741,7 +742,9 @@ class CliAutoFlowTests(unittest.TestCase):
             toml_path = tmp / 'daecore.toml'
             self.assertTrue(toml_path.exists())
             content = toml_path.read_text(encoding='utf-8')
-            self.assertIn('parser = "auto"', content)
+            # The zero-config default.toml has no `parser = "..."` TOML key
+            # (only a comment explaining there is no such field).
+            self.assertNotIn('parser = "', content)
             self.assertIn('docs', content)
 
 

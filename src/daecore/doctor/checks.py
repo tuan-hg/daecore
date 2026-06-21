@@ -376,6 +376,10 @@ def _check_source_quality(config) -> DoctorFinding:
       - facet-suppressed source w/ NULL content_types → WARN  (source-routed tool
                                               suppressed but chunks unstamped, so
                                               unreachable via its facet tool)
+      - >10% chunks oversized + unsplit → WARN  (a bullet/record longer than
+                                              MAX_SECTION_CHARS not run through the
+                                              body splitter — truncates silently
+                                              at the embedder window)
 
     Skipped silently when the config has no ``[[sources]]`` (default-template
     install) or when the index doesn't exist yet (``daecore refresh`` not run).
@@ -445,6 +449,30 @@ def _check_source_quality(config) -> DoctorFinding:
             except Exception:  # noqa: BLE001 — column missing / legacy index; arm is additive
                 stranded = {}
 
+        # Oversized-blob arm: a chunk longer than MAX_SECTION_CHARS that carries
+        # no split-suffix is an unsplit blob that truncates at the embedder
+        # window. The `sections` / plaintext paths split via `_split_long_body`
+        # (section_path suffix `(part N/M)` / `part N/M` / `block N/M`), so this
+        # targets the bullet / jsonl paths, where one oversized bullet or record
+        # is NOT run through the splitter. Degrades to no-op on a legacy index
+        # with no section_path column.
+        from daecore.parsers.builtin import MAX_SECTION_CHARS
+        oversized: dict[str, int] = {}
+        try:
+            for src_name, n_blob in cur.execute(
+                "SELECT source, COUNT(*) FROM chunks "
+                "WHERE length(content) > ? AND (section_path IS NULL OR ("
+                "section_path NOT LIKE '%(part %/%' "
+                "AND section_path NOT LIKE 'part %/%' "
+                "AND section_path NOT LIKE 'block %/%')) "
+                "GROUP BY source",
+                (MAX_SECTION_CHARS,),
+            ).fetchall():
+                if n_blob:
+                    oversized[src_name] = n_blob
+        except Exception:  # noqa: BLE001 — section_path column missing / legacy index; arm is additive
+            oversized = {}
+
         zero_chunks: list[str] = []
         short_dominant: list[str] = []
         single_chunk: list[str] = []
@@ -484,6 +512,18 @@ def _check_source_quality(config) -> DoctorFinding:
                 f"{len(stranded)} facet-suppressed source(s) with unreachable "
                 f"unstamped chunks (classifier missing? add [[overrides]] pins "
                 f"or `type:` frontmatter): {', '.join(flagged_s)}"
+            )
+        blob_dominant = [
+            f'{name} ({100 * n_blob // per_source[name][0]}% oversized)'
+            for name, n_blob in sorted(oversized.items())
+            if per_source.get(name, (0, 0))[0]
+            and n_blob / per_source[name][0] > 0.10
+        ]
+        if blob_dominant:
+            problems.append(
+                f"{len(blob_dominant)} oversized-unsplit "
+                f"(>{MAX_SECTION_CHARS}-char chunks, not split): "
+                f"{', '.join(blob_dominant)}"
             )
 
         if zero_chunks:
@@ -1444,6 +1484,91 @@ def _check_scope_default(config) -> DoctorFinding:
     return DoctorFinding('scope-default', 'OK', f'scope.mode={mode} (auto_detected={auto})')
 
 
+def _check_cwd_workspace_absorbed(config) -> DoctorFinding:
+    """Advisory INFO when running in global mode and the cwd workspace is not absorbed.
+
+    In global multi-workspace mode the index/schema checks above see the shared
+    ~/.daecore/index.db which may be populated by other absorbed workspaces. When
+    the current working directory's workspace has never been absorbed those checks
+    will green-flag a healthy global store that does not contain THIS project. This
+    check surfaces that gap as a non-blocking INFO so the operator knows to run
+    `daecore absorb`.
+
+    Skips silently in single-repo mode (is_global=False) — the registry concept
+    does not apply there.
+    """
+    from pathlib import Path as _Path
+
+    from daecore.workspace import registry as _registry
+    from daecore.workspace.identity import identify_workspace
+
+    if not getattr(config, 'is_global', False):
+        return DoctorFinding(
+            'cwd-workspace-absorbed', 'SKIP', 'single-repo mode (no global registry)',
+        )
+
+    try:
+        reg = _registry.load_registry()
+    except ValueError:
+        return DoctorFinding(
+            'cwd-workspace-absorbed', 'SKIP', 'registry not loadable',
+        )
+
+    if reg is None:
+        return DoctorFinding(
+            'cwd-workspace-absorbed', 'SKIP', 'no global registry',
+        )
+
+    try:
+        ident = identify_workspace(_Path(config.repo_root))
+    except Exception:  # noqa: BLE001
+        return DoctorFinding(
+            'cwd-workspace-absorbed', 'SKIP', 'could not derive workspace identity',
+        )
+
+    entry = reg.get(ident.workspace_id)
+    if entry is not None:
+        return DoctorFinding(
+            'cwd-workspace-absorbed',
+            'OK',
+            f'workspace {ident.workspace_id} ({ident.display_name}) is absorbed',
+        )
+
+    # Not registered -- optionally enrich with chunk count from the global index.
+    chunk_count: int | None = None
+    try:
+        import sqlite3 as _sqlite3
+        from daecore.paths import home as _home
+        idx = _home() / 'index.db'
+        if idx.exists():
+            with _sqlite3.connect(str(idx), timeout=2) as _con:
+                row = _con.execute(
+                    'SELECT COUNT(*) FROM chunks WHERE workspace_id = ?',
+                    (ident.workspace_id,),
+                ).fetchone()
+                if row is not None:
+                    chunk_count = int(row[0])
+    except Exception:  # noqa: BLE001
+        pass
+
+    suffix = (
+        f' ({chunk_count} chunks already indexed)' if chunk_count else ''
+    )
+    return DoctorFinding(
+        'cwd-workspace-absorbed',
+        'INFO',
+        'this workspace ('
+        + ident.workspace_id
+        + ' at '
+        + str(config.repo_root)
+        + ') is not absorbed into daecore'
+        + suffix
+        + ' -- run `daecore absorb` to index it.'
+        ' The index/schema checks above reflect your OTHER absorbed workspaces,'
+        ' not this directory.',
+    )
+
+
 def _check_read_audit_rate(n_lines: int = 1000) -> DoctorFinding:
     """Surface ``read_audit_rate_anomaly`` when any per-minute bucket exceeds 100 calls.
 
@@ -1888,12 +2013,12 @@ def _check_mcp_json_template_hash(project_root: Path) -> DoctorFinding:
 
     # Compute the expected template hash from the bundled patch template.
     try:
-        from daecore.sentinel.hashing import compute_content_hash as hash_content
+        from daecore.sentinel.hashing import compute_content_hash
         from daecore.sentinel.hashing import normalise_newlines
         from daecore.setup import template_root as _template_root
 
         tmpl_path = _template_root() / 'claude-code' / 'mcp.json.patch'
-        expected_template_hash = hash_content(normalise_newlines(
+        expected_template_hash = compute_content_hash(normalise_newlines(
             tmpl_path.read_text(encoding='utf-8')
         ))
     except Exception as exc:  # noqa: BLE001 — fail-soft; don't break doctor
@@ -1920,7 +2045,7 @@ def _check_mcp_json_template_hash(project_root: Path) -> DoctorFinding:
                 _collect_owned_payload,
             )
             owned = _collect_owned_payload(data)
-            current_content_hash = hash_content(_canonical_json(owned)) if owned else None
+            current_content_hash = compute_content_hash(_canonical_json(owned)) if owned else None
         except Exception:  # noqa: BLE001
             current_content_hash = None
 
@@ -2890,6 +3015,7 @@ CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
     ('daecore-on-path', _check_daecore_on_path, ARG_NONE),
     ('event-log-errors', _check_event_log_errors, ARG_NONE),
     ('scope-default', _check_scope_default, ARG_CONFIG),
+    ('cwd-workspace-absorbed', _check_cwd_workspace_absorbed, ARG_CONFIG),
     ('scanner-flagged', _check_scanner_flagged, ARG_NONE),
     ('env-vars', _check_unknown_env_vars, ARG_NONE),
     ('mcp-rate-limit', _check_mcp_rate_limit_anomaly, ARG_NONE),

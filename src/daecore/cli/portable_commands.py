@@ -130,6 +130,32 @@ def cmd_export(args) -> int:
     return 0
 
 
+def _post_import_refresh(args) -> int:
+    """Project just-imported records into the index.
+
+    With a workspace registered, rebuild the global index (corpus + the memory
+    projection). With NONE registered yet -- a fresh restore on a machine that
+    has not absorbed any repo -- there is nothing to rebuild and
+    `refresh --rebuild-global` would reject; the records are safely in the store
+    (recall falls back to the lexical scorer) and get dense-projected on the next
+    `absorb`/`refresh`, so report success and skip the rebuild rather than
+    failing a clean import with imported-but-unprojected records.
+    """
+    from daecore.workspace.registry import load_registry
+    reg = load_registry()
+    if reg is None or not reg.workspaces:
+        term.step(
+            'info', 'no workspace registered yet',
+            detail='restored records project on your next `daecore absorb` / '
+                   '`daecore refresh` (recall uses the lexical fallback until then)',
+            stream=sys.stdout,
+        )
+        return 0
+    term.step('info', 'refreshing index', stream=sys.stdout)
+    args.rebuild_global = True
+    return int(cmd_refresh(args))
+
+
 def cmd_import(args) -> int:
     config = _load_config(args)
     daecore_home = _daecore_home_dir(config)
@@ -150,9 +176,9 @@ def cmd_import(args) -> int:
     except PortableImportError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
-    term.step('info', 'refreshing index', stream=sys.stdout)
     term.summary(f'imported from {result.archive}', stream=sys.stdout)
-    return int(cmd_refresh(args))
+    # Post-import projection of the global index, not an intake of cwd.
+    return _post_import_refresh(args)
 
 
 # ---------------------------------------------------------------------------
@@ -722,9 +748,9 @@ def _cmd_import_encrypted(args, config) -> int:
         shutil.rmtree(staging, ignore_errors=True)
         _cleanup_import_snapshot(snapshot)
 
-    term.step('info', 'refreshing index', stream=sys.stdout)
     term.summary(f'imported from {archive_path}', stream=sys.stdout)
-    return int(cmd_refresh(args))
+    # Post-import projection of the global index, not an intake of cwd.
+    return _post_import_refresh(args)
 
 
 def _has_existing_projects(daecore_home: Path) -> bool:

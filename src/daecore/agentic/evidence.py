@@ -27,7 +27,7 @@ def evidence_for_result(
         'schema_version': EVIDENCE_SCHEMA_VERSION,
         'chunk_id': result.get('chunk_id'),
         'source': result.get('source'),
-        'source_path': result.get('source_path') or result.get('file'),
+        'source_path': result.get('source_path'),
         'section_path': result.get('section_path'),
         'content_hash': content_hash(result.get('text') or result.get('content')),
         'index_signature': index_signature,

@@ -63,13 +63,27 @@ def cmd_absorb(args) -> int:
     # work that emits no output of its own, so it gets a live spinner. The result
     # line carries the resolved counts the context panel then displays.
     toml_path = root / 'daecore.toml'
+    # `indexable` is the deliberate emptiness signal: a `daecore.toml` with zero
+    # `[[sources]]`, or an autodetect run that discovered zero candidate docs. A
+    # sparse autodetect (fewer than the seed threshold, so `sources` is empty but
+    # candidates exist) is NOT empty — the build core indexes it via the packaged
+    # default glob — so emptiness keys on candidate COUNT, not the source count.
+    indexable = False
     with term.task('resolving sources', stream=sys.stderr) as t:
         if toml_path.exists():
             sources_origin = 'toml'
             from daecore.config import load_config
+            from daecore.retrieval.indexer import _collect_source_files
             try:
                 cfg = load_config(toml_path, repo_root=root)
                 n_sources = len(cfg.sources)
+                # Indexability keys on RESOLVED files, not declared source count:
+                # a `[[sources]]` over an existing-but-empty dir resolves to zero
+                # files and would otherwise register a dead workspace that builds
+                # a 0-chunk index (the EmptyRebuildError guard never fires on a
+                # fresh N=1 absorb). Expanding the sources here -- the same
+                # `expand_paths` the build uses -- rejects that at the gate.
+                n_resolved = len(_collect_source_files(cfg))
             except Exception as e:  # noqa: BLE001
                 t.stop('fail', detail=f'{toml_path.name} invalid')
                 print(
@@ -77,17 +91,37 @@ def cmd_absorb(args) -> int:
                     file=sys.stderr,
                 )
                 return 1
+            indexable = n_sources > 0 and n_resolved > 0
         else:
             sources_origin = 'autodetect'
             from daecore.auto_init import run_auto_init
             try:
                 result = run_auto_init(root, no_prompt=True)
                 n_sources = len(result.sources)
+                indexable = len(result.candidates) > 0
             except Exception as e:  # noqa: BLE001
                 t.stop('fail', detail='autodetect failed')
                 print(f"ERROR: autodetect failed for {root}: {e}", file=sys.stderr)
                 return 1
         n_docs = _count_docs(root)
+        if not indexable:
+            t.stop('fail', detail='nothing to index')
+            if toml_path.exists():
+                why = (
+                    'no [[sources]] in daecore.toml' if n_sources == 0
+                    else 'the configured [[sources]] resolve to no files '
+                         '(check path / glob / recursive)'
+                )
+            else:
+                why = 'no indexable docs found'
+            print(
+                f"ERROR: {root} has nothing to index ({why}).\n"
+                "  Check the path or add a docs/ folder with markdown files, "
+                "then re-run `daecore absorb`.\n"
+                "  Nothing was registered.",
+                file=sys.stderr,
+            )
+            return 1
         t.stop(detail=f'{n_sources} source(s) ({sources_origin}) · {n_docs} docs')
 
     identified_by = ident.derivation
@@ -107,6 +141,19 @@ def cmd_absorb(args) -> int:
         ],
         stream=sys.stderr,
     )
+
+    if ident.derivation == 'path':
+        # No git remote and no first commit: identity falls back to the absolute
+        # path. Absorb still proceeds (it IS the deliberate intake verb), but the
+        # id is not portable — it changes if the directory moves, so a moved repo
+        # re-absorbs as a fresh workspace rather than updating in place.
+        term.step(
+            'skip',
+            'WARNING: workspace id is path-derived (not portable)',
+            detail='no git remote or commit history; the id changes if the '
+                   'directory moves. Init a git repo for a stable id.',
+            stream=sys.stderr,
+        )
 
     assume_yes = bool(getattr(args, 'yes', False))
     verb = 'Re-absorb' if is_update else 'Absorb'

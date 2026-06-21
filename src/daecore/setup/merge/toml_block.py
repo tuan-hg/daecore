@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore.sentinel.hashing import compute_content_hash as hash_content
+from daecore.sentinel.hashing import compute_content_hash
 from daecore.sentinel.hashing import normalise_newlines
 from daecore.sentinel.marker import parse_marker
 
@@ -78,7 +78,7 @@ class TomlBlockEngine:
         return DetectionResult(
             present=True,
             installed_version=marker.version if marker else None,
-            installed_hash=hash_content(owned_text),
+            installed_hash=compute_content_hash(owned_text),
             template_hash_recorded=marker.template_hash if marker else None,
         )
 
@@ -99,7 +99,7 @@ class TomlBlockEngine:
             )
 
         rendered_owned = ''.join(block.text for block in template_blocks)
-        installed_hash = hash_content(rendered_owned)
+        installed_hash = compute_content_hash(rendered_owned)
         marker_line = self._render_marker_line(version, template_hash, installed_hash)
 
         if existing is None:
@@ -120,7 +120,7 @@ class TomlBlockEngine:
         new_text, spliced_block_text = _splice_blocks(
             existing_text, template_blocks, marker_line
         )
-        new_owned_hash = hash_content(spliced_block_text)
+        new_owned_hash = compute_content_hash(spliced_block_text)
 
         self._validate_toml(new_text)
 
@@ -128,7 +128,7 @@ class TomlBlockEngine:
             existing_marker is not None
             and existing_marker.matches_template(template_hash)
             and existing_marker.installed_hash == new_owned_hash
-            and existing_marker.installed_hash == hash_content(
+            and existing_marker.installed_hash == compute_content_hash(
                 ''.join(existing_blocks[b.sentinel].text for b in template_blocks
                         if b.sentinel in existing_blocks)
             )
@@ -143,7 +143,7 @@ class TomlBlockEngine:
         # CUSTOMIZED detection: recorded INSTALLED_HASH does not match
         # the current concatenated owned-block hash → user edited.
         if existing_marker is not None and existing_marker.installed_hash is not None:
-            current_owned_hash = hash_content(
+            current_owned_hash = compute_content_hash(
                 ''.join(existing_blocks[b.sentinel].text for b in template_blocks
                         if b.sentinel in existing_blocks)
             ) if existing_blocks else ''

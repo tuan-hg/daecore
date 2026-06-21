@@ -11,7 +11,7 @@ import json
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from daecore.sentinel.hashing import compute_content_hash as hash_content
+from daecore.sentinel.hashing import compute_content_hash
 from daecore.sentinel.hashing import normalise_newlines
 
 from . import template_root
@@ -151,7 +151,7 @@ def _plan_agents_md(
 ) -> HostPlan:
     template_path = template_root() / 'AGENTS.md.tmpl'
     template_text = render(template_path.read_text(encoding='utf-8'), params)
-    template_hash = hash_content(normalise_newlines(template_path.read_text(encoding='utf-8')))
+    template_hash = compute_content_hash(normalise_newlines(template_path.read_text(encoding='utf-8')))
 
     target = _resolve_agents_md_target(signal, project_root, strategy=strategy)
     existing = target.read_text(encoding='utf-8') if target.exists() else None
@@ -221,7 +221,7 @@ def _plan_claude_md(
     template_path = template_root() / 'CLAUDE.md.tmpl'
     raw_template = template_path.read_text(encoding='utf-8')
     template_text = render(raw_template, params)
-    template_hash = hash_content(normalise_newlines(raw_template))
+    template_hash = compute_content_hash(normalise_newlines(raw_template))
 
     items: list[PlanItem] = []
     for target in signal.project_paths:
@@ -321,7 +321,7 @@ def _plan_claude(
     # Hash the template AS SHIPPED (post-{{render}}-resolution but
     # before scope-specific path substitution) so re-runs with the same
     # scope round-trip cleanly under --check.
-    settings_hash = hash_content(normalise_newlines(raw_settings))
+    settings_hash = compute_content_hash(normalise_newlines(raw_settings))
     json_engine = JsonPatchEngine()
     existing_settings = (
         settings_target.read_text(encoding='utf-8') if settings_target.exists() else None
@@ -348,7 +348,7 @@ def _plan_claude(
         instructions_tmpl = template_root() / 'CLAUDE.md.tmpl'
         raw_instructions = instructions_tmpl.read_text(encoding='utf-8')
         instructions_text = render(raw_instructions, params)
-        instructions_hash = hash_content(normalise_newlines(raw_instructions))
+        instructions_hash = compute_content_hash(normalise_newlines(raw_instructions))
         instructions_target = user_claude / 'CLAUDE.md'
         instructions_engine = MarkdownSectionEngine()
         existing_instructions = (
@@ -382,7 +382,7 @@ def _plan_claude(
     mcp_patch_tmpl = base / 'mcp.json.patch'
     raw_mcp = mcp_patch_tmpl.read_text(encoding='utf-8')
     mcp_text = render(raw_mcp, params)
-    mcp_hash = hash_content(normalise_newlines(raw_mcp))
+    mcp_hash = compute_content_hash(normalise_newlines(raw_mcp))
     mcp_engine = JsonPatchEngine()
     existing_mcp = (
         mcp_target.read_text(encoding='utf-8') if mcp_target.exists() else None
@@ -425,7 +425,7 @@ def _plan_codex(
     """
     tmpl_path = template_root() / 'codex' / 'config.toml.patch'
     tmpl = render(tmpl_path.read_text(encoding='utf-8'), params)
-    tmpl_hash = hash_content(normalise_newlines(tmpl_path.read_text(encoding='utf-8')))
+    tmpl_hash = compute_content_hash(normalise_newlines(tmpl_path.read_text(encoding='utf-8')))
     engine = TomlBlockEngine()
 
     targets: list[tuple[Path, str]] = [(signal.user_paths[0], 'user')]
@@ -492,7 +492,7 @@ def _plan_cursor(
         target = signal.project_paths[0]
     tmpl_path = template_root() / 'cursor' / 'rules' / '00-daecore-memory-layer.mdc'
     tmpl = render(tmpl_path.read_text(encoding='utf-8'), params)
-    tmpl_hash = hash_content(normalise_newlines(tmpl_path.read_text(encoding='utf-8')))
+    tmpl_hash = compute_content_hash(normalise_newlines(tmpl_path.read_text(encoding='utf-8')))
     engine = MdcEngine()
     existing = target.read_text(encoding='utf-8') if target.exists() else None
     plan = engine.plan(existing, tmpl, params.daecore_version, template_hash=tmpl_hash)
@@ -525,7 +525,7 @@ def _plan_cursor(
     mcp_tmpl_path = template_root() / 'cursor' / 'mcp.json.patch'
     mcp_tmpl_raw = mcp_tmpl_path.read_text(encoding='utf-8')
     mcp_tmpl = render(mcp_tmpl_raw, params)
-    mcp_tmpl_hash = hash_content(normalise_newlines(mcp_tmpl_raw))
+    mcp_tmpl_hash = compute_content_hash(normalise_newlines(mcp_tmpl_raw))
     mcp_engine = JsonPatchEngine()
     for mcp_target, item_scope in mcp_targets:
         existing_mcp = (
@@ -574,7 +574,7 @@ def _plan_copilot(signal: HostSignal, params: RenderParams, project_root: Path) 
     target = signal.project_paths[0]
     tmpl_path = template_root() / 'copilot' / 'instructions-section.md'
     tmpl = render(tmpl_path.read_text(encoding='utf-8'), params)
-    tmpl_hash = hash_content(normalise_newlines(tmpl_path.read_text(encoding='utf-8')))
+    tmpl_hash = compute_content_hash(normalise_newlines(tmpl_path.read_text(encoding='utf-8')))
     engine = MarkdownSectionEngine()
     existing = target.read_text(encoding='utf-8') if target.exists() else None
     plan = engine.plan(existing, tmpl, params.daecore_version, template_hash=tmpl_hash)
@@ -614,7 +614,7 @@ def _plain_file_item(
     """
     raw = template_path.read_text(encoding='utf-8')
     rendered = render(raw, params) if strip_render else raw
-    tmpl_hash = hash_content(normalise_newlines(raw))
+    tmpl_hash = compute_content_hash(normalise_newlines(raw))
     existing = target.read_text(encoding='utf-8') if target.exists() else None
     plan = engine.plan(existing, rendered, params.daecore_version, template_hash=tmpl_hash)
     plan.target_path = target

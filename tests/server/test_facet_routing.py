@@ -78,13 +78,16 @@ def _make_config(repo: Path) -> Config:
             SourceConfig(
                 name="docs",
                 path_glob="docs/**/*.md",
-                parser="markdown_section",
+                parser="auto",
                 recursive=True,
             ),
         ),
         graph=GraphConfig(),
         live_reindex=LiveReindexConfig(),
         overrides=(),
+        # The composition test seeds via the SOLE global core (§25), which tags
+        # chunks with this id; the facet/source readers are workspace-agnostic.
+        workspace_id="ws-a",
     )
 
 
@@ -494,8 +497,28 @@ class FacetIngestAndSearchCompositionTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def _build(self) -> None:
-        with mock.patch.object(indexer, "make_embedder", return_value=_FakeEmbedder()):
-            indexer.build_index(self.cfg)
+        # Seed via the SOLE global build core (plan-phase-15.9 §25): register one
+        # workspace and patch the resolver to return this in-memory cfg, so the
+        # core collects the test's real on-disk fixtures and builds into
+        # cfg.index_path. Chunks carry workspace_id; the facet readers ignore it.
+        from daecore.workspace.registry import (
+            WorkspaceEntry,
+            load_registry,
+            register_workspace,
+        )
+        if load_registry() is None or load_registry().get(self.cfg.workspace_id) is None:
+            register_workspace(
+                WorkspaceEntry(
+                    workspace_id=self.cfg.workspace_id,
+                    display_name=self.cfg.workspace_id,
+                    root_path=str(self.cfg.repo_root),
+                    sources_origin="toml",
+                    added_at="2026-06-20T00:00:00Z",
+                )
+            )
+        with mock.patch.object(indexer, "make_embedder", return_value=_FakeEmbedder()), \
+                mock.patch.object(indexer, "_resolve_workspace_config", return_value=self.cfg):
+            indexer.build_global_index(self.cfg, load_registry())
 
     def test_rowids_for_facets_after_build(self) -> None:
         self._build()
