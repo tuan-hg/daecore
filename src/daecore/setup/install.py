@@ -39,11 +39,6 @@ from daecore.setup.fs_probe import (
 STEP_NAMES = ('init', 'warm', 'setup', 'absorb', 'refresh', 'doctor')
 _ACCELERATOR_PREFLIGHT_ENV = 'DAECORE_INSTALL_ACCELERATOR_PREFLIGHT_DONE'
 
-_CMD_INIT_REQUIRED_ATTRS = (
-    'dir',
-    'force',
-    'no_prompt',
-)
 _CMD_WARM_REQUIRED_ATTRS = ('config',)
 _CMD_REFRESH_REQUIRED_ATTRS = (
     'full',
@@ -892,58 +887,62 @@ def _run_fs_virtualization_preflight(opts: InstallOptions) -> int | None:
 
 
 def _run_init(opts: InstallOptions) -> int:
-    """Skip if daecore.toml exists and is valid; else autodetect + write one.
+    """Acknowledge the workspace config; NEVER write a daecore.toml.
 
-    Delegates to the internal `cmd_init` autodetect-scaffold helper (the `init`
-    verb itself was removed). When daecore.toml exists but is malformed
-    (zero-byte, invalid TOML, unreadable), a WARN is printed and execution
-    falls through to regenerate it rather than leaving _run_refresh to fail
-    with a misleading error.
+    Daecore no longer emits a daecore.toml at install. Indexing is driven by
+    pure convention discovery -- the corpus-admission cascade walks the repo,
+    admits its knowledge docs, and the registry records the workspace. A
+    daecore.toml is now an OPTIONAL power-user override: when present and valid
+    it still wins (the indexer loads it first), so this step only has to leave a
+    valid one in place and clear a malformed one out of the way.
+
+    Outcomes:
+      - valid daecore.toml present -> kept as the power-user override; note it.
+      - malformed daecore.toml present -> backed up (renamed) so it stops
+        shadowing convention discovery; the operator can recover the original.
+        If the rename fails, the malformed file is left in place and the
+        indexer's own bad-toml->autodetect fallback handles it on refresh.
+      - no daecore.toml -> nothing to do; convention discovery governs.
     """
     import tomllib
 
     config_path = opts.config_path or (opts.project_root / 'daecore.toml')
-    recovering_from_malformed = False
-    if config_path.exists():
+    if not config_path.exists():
+        print(
+            f'  no daecore.toml at {config_path} -- using convention discovery '
+            f'(admission cascade); no file written.'
+        )
+        return 0
+    try:
+        config_path.read_bytes()  # ensure readable before parse
+        tomllib.loads(config_path.read_text(encoding='utf-8'))
+        print(
+            f'  daecore.toml present at {config_path} -- kept as the power-user '
+            f'override; convention discovery is bypassed for this workspace.'
+        )
+        return 0
+    except Exception as exc:
+        # Back up the malformed file so it stops shadowing convention discovery
+        # (the indexer reads daecore.toml first; a corrupt one would otherwise
+        # fall back per-build with a misleading warning). The operator can
+        # recover the original from the backup.
+        backup = config_path.with_suffix(f'.toml.malformed.{int(time.time())}')
         try:
-            config_path.read_bytes()  # ensure readable before parse
-            tomllib.loads(config_path.read_text(encoding='utf-8'))
-            print(f'  daecore.toml present at {config_path} — skipping init.')
-            return 0
-        except Exception as exc:
-            # Back up the malformed file before letting init overwrite it so
-            # the operator can recover the original content if needed.
-            backup = config_path.with_suffix(
-                f'.toml.malformed.{int(time.time())}'
+            config_path.rename(backup)
+            print(
+                f'  WARN: daecore.toml at {config_path} exists but is malformed'
+                f' ({type(exc).__name__}: {exc}); renamed to {backup.name}.'
+                f' Convention discovery (admission cascade) now governs this'
+                f' workspace; no daecore.toml was written.'
             )
-            try:
-                config_path.rename(backup)
-                print(
-                    f'  WARN: daecore.toml at {config_path} exists but is malformed'
-                    f' ({type(exc).__name__}: {exc});'
-                    f' renamed to {backup.name} and re-running init.'
-                )
-            except OSError as rename_err:
-                # Rename failed (e.g. locked file, permission denied). Fall
-                # through with force=True so cmd_init can overwrite in place.
-                print(
-                    f'  WARN: daecore.toml at {config_path} exists but is malformed'
-                    f' ({type(exc).__name__}: {exc});'
-                    f' could not rename ({rename_err}); will overwrite in place.'
-                )
-            recovering_from_malformed = True
-    from daecore import cli as topcli  # late import to dodge circular load
-    init_args = argparse.Namespace(
-        dir=str(opts.project_root),
-        force=recovering_from_malformed,
-        no_prompt=True,
-        config=str(opts.config_path) if opts.config_path else None,
-    )
-    return _safe_call(
-        topcli.cmd_init,
-        init_args,
-        required_attrs=_CMD_INIT_REQUIRED_ATTRS,
-    )
+        except OSError as rename_err:
+            print(
+                f'  WARN: daecore.toml at {config_path} exists but is malformed'
+                f' ({type(exc).__name__}: {exc}); could not rename'
+                f' ({rename_err}). Left in place; the indexer will fall back to'
+                f' convention discovery on refresh.'
+            )
+        return 0
 
 
 def _run_warm(opts: InstallOptions) -> int:

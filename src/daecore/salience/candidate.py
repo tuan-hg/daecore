@@ -25,7 +25,7 @@ class SalienceCandidate:
     id: str
     content: str
     score: float
-    source: str  # 'generated_memory' | 'canonical_corpus' | 'explicit'
+    source: str  # 'generated_memory' | 'canonical_corpus'
     epistemic_class: str | None
     validation_status: str | None
     action_vector: str | None
@@ -36,9 +36,6 @@ class SalienceCandidate:
     evidence: dict[str, Any] = field(default_factory=dict)
     linked_memory_ids: tuple[str, ...] = ()
     project_id: str | None = None
-    matched_trigger: str | None = None  # set for explicit-rule fires
-    cooldown_seconds: int = 0  # explicit-rule re-fire cooldown (seconds); 0 = none
-    max_fires_per_session: int = 0  # explicit-rule per-session fire cap; 0 = unlimited
 
     @classmethod
     def from_record(
@@ -47,9 +44,6 @@ class SalienceCandidate:
         *,
         score: float,
         source: str = 'generated_memory',
-        matched_trigger: str | None = None,
-        cooldown_seconds: int = 0,
-        max_fires_per_session: int = 0,
     ) -> SalienceCandidate:
         return cls(
             id=record.id,
@@ -66,9 +60,6 @@ class SalienceCandidate:
             evidence=dict(record.evidence or {}),
             linked_memory_ids=tuple(record.linked_memory_ids or ()),
             project_id=record.scope,
-            matched_trigger=matched_trigger,
-            cooldown_seconds=int(cooldown_seconds),
-            max_fires_per_session=int(max_fires_per_session),
         )
 
     @classmethod

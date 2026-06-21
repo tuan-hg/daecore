@@ -53,6 +53,13 @@ _INTERNAL_HANDLING_SIGNALS: frozenset[str] = frozenset({
     'archon-blocked-repair',
     'bi-temporal-skew-detected',
     'cwd-workspace-absorbed',
+    # reconciler-readback emits ACTIVATION (status-routed first) on a loud
+    # BREACH_SIGNAL/REPAIR_BLOCKED_EXTERNAL state; its only non-loud emission is
+    # an advisory WARN (DRIFT_DETECTED or a malformed snapshot). Routing that
+    # WARN here keeps it out of the three-state exit gate (internal_handling is
+    # excluded), so transient drift never fails install or a standalone doctor
+    # run — matching the JSON/flat paths and the check's documented contract.
+    'reconciler-readback',
 })
 
 _OPERATOR_HARDWARE_SIGNALS: frozenset[str] = frozenset({
@@ -92,6 +99,12 @@ def _canonical_signal_name(name: str) -> str:
 class ThreeStateView:
     """Partitioned + rendered view of the current findings set."""
 
+    # ACTIVATION findings (a feature applicable-but-INACTIVE/DEGRADED) are
+    # routed here by STATUS, not by name — the same check (e.g. 'classifier')
+    # emits OK when active and ACTIVATION when applicable-but-off, so the name
+    # cannot be pinned to a bucket. Rendered loud, at the TOP, ahead of every
+    # other band.
+    activation: tuple[DoctorFinding, ...] = field(default_factory=tuple)
     internal_handling: tuple[DoctorFinding, ...] = field(default_factory=tuple)
     upstream_patch_required: tuple[DoctorFinding, ...] = field(default_factory=tuple)
     operator_hardware_action: tuple[DoctorFinding, ...] = field(default_factory=tuple)
@@ -101,7 +114,8 @@ class ThreeStateView:
     @property
     def is_silent(self) -> bool:
         return (
-            not self.internal_handling
+            not self.activation
+            and not self.internal_handling
             and not self.upstream_patch_required
             and not self.operator_hardware_action
             and not self.breach_signals
@@ -110,7 +124,8 @@ class ThreeStateView:
     @property
     def total_problems(self) -> int:
         return (
-            len(self.internal_handling)
+            len(self.activation)
+            + len(self.internal_handling)
             + len(self.upstream_patch_required)
             + len(self.operator_hardware_action)
             + len(self.breach_signals)
@@ -136,6 +151,7 @@ def partition_findings(
     that surface here without a catalog mapping default to upstream-
     patch escalation.
     """
+    activation: list[DoctorFinding] = []
     internal: list[DoctorFinding] = []
     upstream: list[DoctorFinding] = []
     operator: list[DoctorFinding] = []
@@ -146,6 +162,13 @@ def partition_findings(
             healthy += 1
             continue
         if f.status == 'SKIP':
+            continue
+        # Status-routed band: an applicable-but-inactive feature lands here
+        # regardless of its check name, so the loud top band catches every
+        # silently-disabled surface. Routed before the name-keyed sets so an
+        # ACTIVATION emission never falls through to the upstream catch-all.
+        if f.status == 'ACTIVATION':
+            activation.append(f)
             continue
         key = _canonical_signal_name(f.name)
         if key in _BREACH_SIGNALS:
@@ -162,6 +185,7 @@ def partition_findings(
             continue
         upstream.append(f)
     return ThreeStateView(
+        activation=tuple(activation),
         internal_handling=tuple(internal),
         upstream_patch_required=tuple(upstream),
         operator_hardware_action=tuple(operator),
@@ -183,6 +207,17 @@ def render_three_state(
     if view.is_silent:
         return f'HEALTHY: {view.healthy_count} checks passed silently.'
     lines: list[str] = []
+    # ACTIVATION renders FIRST and loud: a feature applicable to this
+    # workspace is inactive or degraded. The message already carries the
+    # one-line next-action (each ACTIVATION emitter ends with the remedial
+    # command), so no separate Action footer is synthesized here.
+    if view.activation:
+        lines.append('')
+        lines.append(
+            f'ACTIVATION ({len(view.activation)}) — applicable feature inactive/degraded:'
+        )
+        for f in view.activation:
+            lines.append(f' ! {f.name:30s} {f.message}')
     if view.breach_signals:
         lines.append('')
         lines.append(f'BREACH SIGNAL ({len(view.breach_signals)}) — immediate operator action:')

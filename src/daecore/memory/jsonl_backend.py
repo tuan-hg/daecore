@@ -207,6 +207,128 @@ class JsonlBackend:
             ''.join(json.dumps(r.to_dict(), sort_keys=True) + '\n' for r in ordered),
         )
 
+    # ------------------------------------------------------------------
+    # Atomic multi-file migration commit (content-rekey crash-safety)
+    # ------------------------------------------------------------------
+
+    @property
+    def rekey_journal_path(self) -> Path:
+        """The crash-recovery journal for an in-flight content-rekey.
+
+        Multi-file ``os.replace`` is NOT atomic across files: a crash between
+        the records replace and the events/edges replace would leave records
+        content-keyed but events/edges pointing at vanished old ids, and the
+        old->new map for re-keyed singletons is hash-unrecoverable (old id is a
+        hash of ``scope\\ncontent``, the new id a hash of ``content`` -- not
+        invertible). So before any replace, the FULL target state of all three
+        files is journaled here; a crashed rerun replays it. The journal is
+        plaintext, but so is every JSONL store file -- no encryption invariant
+        is at stake (the encrypted backend uses an atomic DB transaction
+        instead, never this journal)."""
+        return self.memory_dir / '.content-rekey.journal'
+
+    def commit_rekey(
+        self,
+        *,
+        records: dict[str, MemoryRecord],
+        events: list[MemoryEvent],
+        edges: dict[str, MemoryEdge],
+        bindings: list[dict[str, Any]] | None = None,
+    ) -> None:
+        """Persist a content-rekey's records+events+edges as a crash-safe unit.
+
+        Journals the full target state of all three files, fsyncs it, then runs
+        the three ``os.replace`` calls. A crash before the journal is durable
+        loses nothing (no file was replaced). A crash after the journal but
+        before/between the replaces is healed by :meth:`recover_pending_rekey`,
+        which replays the journal. The journal is removed only after all three
+        files are in their final state. ``bindings`` is accepted for interface
+        parity with the encrypted backend but ignored -- the JSONL backend has
+        no bindings table."""
+        self._ensure_dir()
+        records_text = ''.join(
+            json.dumps(r.to_dict(), sort_keys=True) + '\n'
+            for r in sorted(records.values(), key=lambda r: (r.created_at, r.id))
+        )
+        events_text = ''.join(
+            json.dumps(e.to_dict(), sort_keys=True) + '\n' for e in events
+        )
+        edges_text = ''.join(
+            json.dumps(e.to_dict(), sort_keys=True) + '\n'
+            for e in sorted(edges.values(), key=lambda e: (e.created_at, e.id))
+        )
+        journal = {
+            'records': records_text,
+            'events': events_text,
+            'edges': edges_text,
+        }
+        self._write_journal(journal)
+        self._apply_journal(journal)
+        self._clear_journal()
+
+    def _write_journal(self, journal: dict[str, str]) -> None:
+        """Write the rekey journal durably (fsync file AND parent dir) so a
+        crash after this returns leaves a replayable manifest on disk."""
+        path = self.rekey_journal_path
+        tmp = path.with_name(f'.{path.name}.{os.getpid()}.{threading.get_ident()}.tmp')
+        try:
+            with tmp.open('w', encoding='utf-8') as f:
+                f.write(json.dumps(journal, sort_keys=True))
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+            self._fsync_parent_dir(path)
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+
+    def _apply_journal(self, journal: dict[str, str]) -> None:
+        """Replace records/events/edges with the journaled target state. Each
+        file write is itself atomic (temp + replace); the journal makes the
+        SET of three writes recoverable as a unit."""
+        self._atomic_write_text(self.records_path, journal['records'])
+        self._atomic_write_text(self.events_path, journal['events'])
+        self._atomic_write_text(self.edges_path, journal['edges'])
+
+    def _clear_journal(self) -> None:
+        path = self.rekey_journal_path
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            return
+        self._fsync_parent_dir(path)
+
+    def recover_pending_rekey(self) -> bool:
+        """Replay a leftover content-rekey journal, if one exists.
+
+        Called at the TOP of ``content_rekey`` (before the census) so a store
+        crashed mid-migration is repaired to its full target state before the
+        census runs -- otherwise the census would see content-keyed records,
+        report zero work, and return the early no-op, masking the orphaned
+        events/edges forever. Returns True when a journal was replayed.
+
+        A corrupt/unreadable journal is removed rather than crashing the
+        migration: the original files are still in a consistent (pre- or
+        post-replace) state -- the operator's pre-apply backup is the recovery
+        floor for a torn journal -- and leaving a dead journal would block every
+        future run."""
+        path = self.rekey_journal_path
+        if not path.exists():
+            return False
+        try:
+            journal = json.loads(path.read_text(encoding='utf-8'))
+            if not all(k in journal for k in ('records', 'events', 'edges')):
+                raise ValueError('journal missing one of records/events/edges')
+        except (json.JSONDecodeError, ValueError, OSError):
+            self._clear_journal()
+            return False
+        self._apply_journal(journal)
+        self._clear_journal()
+        return True
+
     def _read_edges(self) -> dict[str, MemoryEdge]:
         if not self.edges_path.exists():
             return {}

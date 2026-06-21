@@ -1,0 +1,151 @@
+"""Append-only NDJSON audit log for Salience firing decisions.
+
+The daemon writes one line per real gate outcome — FIRE / NUDGE / SKIP — so the
+firing engine's behavior is observable and the generic adoption-nudge cooldown
+is tunable (observe how often NUDGE surfaces, then adjust
+``[salience].nudge_cooldown_seconds``). The kill-switch (`disabled`) and cold
+(`daemon_cold`) early returns are NOT logged here: they are not decisions, just
+states where the engine never ran.
+
+Default path: ``~/.daecore/salience_decisions.jsonl`` (auto-created on first
+write). Override: ``DAECORE_SALIENCE_LOG_PATH=/some/path.jsonl``.
+Disable:  ``DAECORE_SALIENCE_LOG=0`` (writes become no-ops).
+
+Schema:
+    {
+      "ts":         "2026-06-21T14:32:18.443Z",
+      "decision":   "fire" | "nudge" | "skip",
+      "top_score":  <float?>,   // best candidate score this turn (null when none)
+      "token_cost": <int>,      // tokens charged (0 on skip)
+      "fired":      <int>,      // count of surfaced inferred memories (fire only)
+      "reasons":    ["below_relevance", ...],   // drop/skip reasons
+      "session":    "<session-id?>",
+      "zone":       "<zone?>"
+    }
+
+Best-effort: any IO error is swallowed (an audit-write failure must never break a
+firing decision); errors surface on stderr so real misconfiguration is visible.
+"""
+from __future__ import annotations
+
+import json
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from daecore import envconf
+from daecore.observability.rotate import append_with_rotation as _rotate_append
+
+DEFAULT_LOG_FILENAME: str = 'salience_decisions.jsonl'
+_VALID_DECISIONS = frozenset({'fire', 'nudge', 'skip'})
+
+
+def log_path() -> Path:
+    """Resolve the active log path, honoring ``DAECORE_SALIENCE_LOG_PATH``."""
+    override = envconf.get('DAECORE_SALIENCE_LOG_PATH')
+    if override:
+        return Path(override).expanduser()
+    from daecore.paths import home
+    return home() / DEFAULT_LOG_FILENAME
+
+
+def is_enabled() -> bool:
+    """``DAECORE_SALIENCE_LOG=0`` -> False, anything else -> True (default on)."""
+    return bool(envconf.get('DAECORE_SALIENCE_LOG'))
+
+
+def append_decision(
+    *,
+    decision: str,
+    top_score: float | None = None,
+    token_cost: int = 0,
+    fired: int = 0,
+    reasons: tuple[str, ...] | list[str] = (),
+    session_id: str | None = None,
+    zone: str | None = None,
+) -> bool:
+    """Append one fire/nudge/skip audit entry. Returns True if written.
+
+    Skips the write (returns False) when logging is disabled or ``decision`` is
+    not one of fire/nudge/skip — kill-switch / cold states are not decisions and
+    are never recorded here.
+    """
+    if not is_enabled():
+        return False
+    if decision not in _VALID_DECISIONS:
+        return False
+    try:
+        now = datetime.now(UTC)
+        iso_ts = now.strftime('%Y-%m-%dT%H:%M:%S.') + f'{now.microsecond // 1000:03d}Z'
+        entry: dict[str, Any] = {
+            'ts': iso_ts,
+            'decision': decision,
+            'top_score': round(float(top_score), 4) if top_score is not None else None,
+            'token_cost': int(token_cost),
+            'fired': int(fired),
+            'reasons': list(reasons),
+        }
+        if session_id is not None:
+            entry['session'] = session_id
+        if zone is not None:
+            entry['zone'] = zone
+        path = log_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        line = json.dumps(entry, ensure_ascii=False, separators=(',', ':')) + '\n'
+        _rotate_append(path, line)
+        return True
+    except OSError as e:
+        print(
+            f'daecore salience_audit: append failed ({type(e).__name__}: {e})',
+            file=sys.stderr,
+        )
+        return False
+
+
+def read_entries(*, limit: int | None = None) -> list[dict[str, Any]]:
+    """Read audit entries newest-first. Tolerant of malformed lines (skipped)."""
+    path = log_path()
+    if not path.exists():
+        return []
+    out: list[dict[str, Any]] = []
+    try:
+        with open(path, encoding='utf-8') as f:
+            for raw_line in f:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    out.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+    except OSError:
+        return []
+    out.sort(key=lambda e: e.get('ts', ''), reverse=True)
+    return out[:limit] if limit is not None else out
+
+
+def truncate() -> bool:
+    """Empty the audit log. Returns True if cleared (or absent), False on error."""
+    path = log_path()
+    try:
+        if path.exists():
+            with open(path, 'w', encoding='utf-8'):
+                pass
+        return True
+    except OSError as e:
+        print(
+            f'daecore salience_audit: truncate failed ({type(e).__name__}: {e})',
+            file=sys.stderr,
+        )
+        return False
+
+
+__all__ = [
+    'DEFAULT_LOG_FILENAME',
+    'append_decision',
+    'is_enabled',
+    'log_path',
+    'read_entries',
+    'truncate',
+]

@@ -21,7 +21,7 @@ class HarnessSmokeTests(unittest.TestCase):
         with spawn_daemon() as daemon:
             self.assertIsNotNone(daemon.registry, 'registry must be allocated')
             self.assertIsNotNone(daemon.bus(), 'bus must be attached')
-            self.assertEqual(len(daemon.registry.reconciler_ids()), 9)
+            self.assertEqual(len(daemon.registry.reconciler_ids()), 8)
 
     def test_reconciler_cycle_advances_recent_evaluations(self) -> None:
         with spawn_daemon() as daemon:

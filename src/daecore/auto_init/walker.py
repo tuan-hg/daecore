@@ -54,6 +54,15 @@ DEFAULT_SKIP_DIRS: frozenset[str] = frozenset({
     'archive',
     'templates',
     'fixtures',
+    # Knowledge-SHAPED test inputs live under these. A fixture markdown that
+    # is byte-identical to a real lesson log would clear the Stage-2
+    # embedding gate (the centroid can't tell a real doc from a content-
+    # identical fake) -- so they are rejected here BY PATH at Stage-1,
+    # before the embedding gate ever sees them. This is the documented
+    # closure of the separation probe's only blind spot.
+    'eval',
+    'tests',
+    'test',
 })
 
 # Cap on directory levels under repo_root the walker will descend.
@@ -67,15 +76,13 @@ WALK_DEPTH_CAP: int = 6
 # manually in the generated daecore.toml after init.
 LARGE_CHANGELOG_BYTES: int = 100_000
 
-# Minimum count of `.md` files in a candidate directory before it's
-# promoted to a walk root. Below this, the directory has to live under
-# `docs/` or the repo root to be visited.
-DIR_PROMOTION_MIN_MD_COUNT: int = 3
-
-# Depth (under repo_root) at which promotion candidates are discovered.
-# 2 = repo_root and its immediate children. Going deeper invites
-# false-positive walk roots in monorepo packages.
-DIR_PROMOTION_MAX_DEPTH: int = 2
+# Extensions the walker considers indexable. The universal `auto` parser
+# detects each file's shape (markdown variants / plain text / JSONL) at
+# index time, so all three are discoverable; the data-dump sniff in the
+# admission cascade (not the walker) is what rejects a junk .jsonl. The
+# walker stays shape-agnostic: its only job is finding plausibly-indexable
+# prose without dragging in build artifacts.
+INDEXABLE_SUFFIXES: frozenset[str] = frozenset({'.md', '.txt', '.jsonl'})
 
 
 ExcludeReason = str
@@ -116,67 +123,23 @@ def discover_candidates(
     excluded: list[ExcludedPath] = []
     seen_paths: set[Path] = set()
 
-    walk_roots = _identify_walk_roots(repo_root, skip_dirs, excluded)
-
-    for root in walk_roots:
-        _walk_root(
-            root=root,
-            repo_root=repo_root,
-            skip_dirs=skip_dirs,
-            candidates=candidates,
-            excluded=excluded,
-            seen=seen_paths,
-        )
+    # Walk the repo root recursively. `_walk_root` already descends into
+    # every non-skip subdirectory (`docs/`, `notes/`, `adr/`, ...) up to
+    # WALK_DEPTH_CAP, so a single root suffices -- the old per-directory
+    # walk-root "promotion" loop was a dead no-op (it appended nothing).
+    _walk_root(
+        root=repo_root,
+        repo_root=repo_root,
+        skip_dirs=skip_dirs,
+        candidates=candidates,
+        excluded=excluded,
+        seen=seen_paths,
+    )
 
     # Sort by rel_path so output is deterministic across OSes.
     candidates.sort(key=lambda c: c.rel_path)
     excluded.sort(key=lambda e: e.rel_path)
     return candidates, excluded
-
-
-def _identify_walk_roots(
-    repo_root: Path,
-    skip_dirs: frozenset[str],
-    excluded: list[ExcludedPath],
-) -> list[Path]:
-    """Find directories worth walking.
-
-    Returns the repo root (always) plus any non-skip directory at depth ≤
-    DIR_PROMOTION_MAX_DEPTH that contains ≥ DIR_PROMOTION_MIN_MD_COUNT
-    `.md` files (counting the directory itself, no recursion at this stage).
-    The repo root being a walk root means root-level `*.md` files are
-    always picked up.
-    """
-    roots: list[Path] = [repo_root]
-
-    # `docs/` gets walked as a normal subdirectory of repo_root, no
-    # special-case needed — _walk_root recurses into it. The promotion
-    # logic adds extras like `notes/`, `wiki/`, `journal/`.
-    for entry in sorted(repo_root.iterdir()):
-        if not entry.is_dir() or entry.name in skip_dirs:
-            continue
-        if _md_count_at_depth(entry, max_depth=2) >= DIR_PROMOTION_MIN_MD_COUNT:
-            # Skip if the directory is already a child of the repo root
-            # the walker is going to descend anyway. _walk_root will pick it up.
-            # The promotion is mainly meaningful when the user has a
-            # non-`docs/`-named conventions directory worth surfacing
-            # in the report, but the walking path doesn't change.
-            pass
-
-    return roots
-
-
-def _md_count_at_depth(directory: Path, *, max_depth: int) -> int:
-    """Count .md files in `directory` up to `max_depth` levels deep."""
-    count = 0
-    if not directory.is_dir():
-        return 0
-    for path in directory.iterdir():
-        if path.is_file() and path.suffix.lower() == '.md':
-            count += 1
-        elif path.is_dir() and max_depth > 1 and path.name not in DEFAULT_SKIP_DIRS:
-            count += _md_count_at_depth(path, max_depth=max_depth - 1)
-    return count
 
 
 def _walk_root(
@@ -205,7 +168,7 @@ def _walk_root(
             ))
             continue
 
-        if path.is_file() and path.suffix.lower() == '.md':
+        if path.is_file() and path.suffix.lower() in INDEXABLE_SUFFIXES:
             if path in seen:
                 continue
             seen.add(path)

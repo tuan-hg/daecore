@@ -137,15 +137,59 @@ def _mcp_python_executable(executable: str) -> str:
     return executable
 
 
-def _mcp_invocation(python_executable: str) -> tuple[str, list[str]]:
-    """Return the MCP launcher command/args rendered into host configs.
+def _base_python_executable() -> str | None:
+    """Return an interpreter OUTSIDE the active venv, if one is resolvable.
 
-    The normal runtime path is the installed ``daecore-mcp`` console script
-    from the active runtime. The Python module fallback exists only for
-    uncommon installs that did not expose console scripts; setup validation
-    still prevents editable/source runtimes from writing host configs by
-    default.
+    The MCP relay must launch from a STABLE NON-VENV interpreter: the detached
+    updater's ``stop_venv_processes`` force-kills every process whose
+    ExecutablePath lives under the venv root, so a venv-launched relay is swept
+    mid-update and the host does not auto-reconnect. The venv's base interpreter
+    (``sys._base_executable`` / ``base_prefix``) lives outside the venv, so it
+    survives the sweep. Mirrors ``update_commands._base_python`` -- the detached
+    updater already runs under that interpreter successfully.
+
+    Returns None when the runtime is not a venv (base == prefix) or the base
+    interpreter cannot be located; the caller then falls back to the venv
+    launcher (correct on non-venv installs, where there is no sweep to dodge).
     """
+    base_prefix = getattr(sys, 'base_prefix', sys.prefix)
+    if Path(base_prefix).resolve() == Path(sys.prefix).resolve():
+        return None  # not a venv -> no sweep to escape
+
+    cand = getattr(sys, '_base_executable', None)
+    if cand and Path(cand).is_file():
+        return _mcp_python_executable(str(cand))
+
+    name = 'python.exe' if sys.platform == 'win32' else 'python3'
+    fallback = Path(base_prefix) / ('' if sys.platform == 'win32' else 'bin') / name
+    if fallback.is_file():
+        return _mcp_python_executable(str(fallback))
+    return None
+
+
+def _mcp_invocation(python_executable: str) -> tuple[str, list[str]]:
+    """Return the MCP relay command/args rendered into host configs.
+
+    Preferred path: a STABLE NON-VENV interpreter running the native-free relay
+    script by absolute path. The relay imports zero ``daecore`` and zero
+    third-party packages, so (a) ``stop_venv_processes`` cannot sweep it (it runs
+    outside the venv) and (b) it never file-locks a venv ``.pyd``, so
+    ``pipx install --force`` can replace the venv during ``daecore update``
+    without the host needing a manual ``/mcp`` reconnect.
+
+    The relay is invoked by SCRIPT PATH (not ``-m daecore...``) precisely because
+    the non-venv interpreter cannot import ``daecore`` -- the standalone script
+    needs no package on the path.
+
+    Fallback (non-venv install, or base interpreter unresolvable): the installed
+    ``daecore-mcp`` console script, then the Python-module launcher. Those re-lock
+    the native backend but there is no sweep to dodge in a non-venv install.
+    """
+    relay = _resolve_relay_path()
+    base_python = _base_python_executable()
+    if relay is not None and base_python is not None:
+        return base_python, [relay]
+
     command = _console_script('daecore-mcp')
     if command:
         return command, []
@@ -210,6 +254,33 @@ def _resolve_launcher_path() -> str:
     raise FileNotFoundError(
         'Could not locate mcp_launcher.py — not in package data, not in source tree.',
     )
+
+
+def _resolve_relay_path() -> str | None:
+    """Return absolute path to the native-free MCP relay script, or None.
+
+    The relay (``daecore.scripts.mcp_relay``) is launched by a non-venv
+    interpreter via this absolute SCRIPT PATH (not ``-m``), because that
+    interpreter cannot import the ``daecore`` package. Mirrors
+    ``_resolve_launcher_path``'s package-data-then-source-tree resolution.
+
+    Returns None (rather than raising) when the relay cannot be located so the
+    caller falls back to the venv launcher — the relay path is an enhancement,
+    not a hard install prerequisite like the Codex launcher path.
+    """
+    try:
+        ref = resources.files('daecore.scripts').joinpath('mcp_relay.py')
+        if ref.is_file():
+            return str(Path(str(ref)).resolve())
+    except (ModuleNotFoundError, AttributeError, FileNotFoundError):
+        pass
+
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        candidate = parent / 'src' / 'daecore' / 'scripts' / 'mcp_relay.py'
+        if candidate.is_file():
+            return str(candidate)
+    return None
 
 
 def editable_project_location(dist_name: str = 'daecore') -> Path | None:

@@ -89,6 +89,7 @@ class CliDispatchContractTests(unittest.TestCase):
             _cmd_archon,
             _cmd_breach,
             _cmd_feedback,
+            _cmd_observability,
         )
 
         cases = [
@@ -96,6 +97,7 @@ class CliDispatchContractTests(unittest.TestCase):
             (_cmd_archon, 'archon_cmd'),
             (_cmd_breach, 'breach_cmd'),
             (_cmd_feedback, 'feedback_cmd'),
+            (_cmd_observability, 'observability_cmd'),
         ]
         for fn, attr in cases:
             ns = argparse.Namespace(**{attr: '__nonexistent__'})

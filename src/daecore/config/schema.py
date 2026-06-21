@@ -232,8 +232,10 @@ class InduceConfig:
       min_corpus_size       Min chunks-per-shape before any rule is mined.
                             Below the floor, the shape is skipped entirely.
       reinduce_on_index     When True, every index pass re-checks the corpus
-                            signature and re-induces on drift. When False,
-                            induction is `daecore reindex --induce` only.
+                            signature and re-induces on drift. When False, the
+                            existing on-disk sidecar is trusted and no
+                            re-induction runs automatically (flip this to True,
+                            or remove the sidecar, to force a fresh pass).
       classifier            LoRA span classifier opt-in; see
                             InduceClassifierConfig.
     """
@@ -278,11 +280,15 @@ class SalienceConfig:
     """`[salience]` table — efferent firing-engine knobs.
 
     The operator surface for the firing pipeline. ``relevance_threshold`` /
-    ``advisory_token_budget`` / ``fire_unverified`` map onto the pure
-    ``GateConfig`` the attention gate consumes; ``enabled`` is the kill switch
-    read at the daemon ``/salience/evaluate`` route and the host relay. Per-rule
-    cooldown / fire-cap live on each rule's ``trigger_condition`` (not here), and
-    the budget is a single per-session global (no per-zone cap in v1).
+    ``advisory_token_budget`` / ``fire_unverified`` / ``nudge_cooldown_seconds``
+    map onto the pure ``GateConfig`` the attention gate consumes; ``enabled`` is
+    the kill switch read at the daemon ``/salience/evaluate`` route and the host
+    relay. Inference is the sole firing model (no explicit-rule cooldown / fire
+    cap); the budget is a single per-session global (no per-zone cap in v1).
+
+    ``nudge_cooldown_seconds`` frequency-caps the generic "utilize Daecore"
+    adoption reminder that surfaces when nothing FIREs. 0 (the default) disables
+    nudging — activation is an operator opt-in at deploy.
 
     ``fire_unverified`` is the sole loosening of the fail-closed pedigree floor;
     leaving it on raises a persistent doctor signal (see doctor checks).
@@ -291,9 +297,10 @@ class SalienceConfig:
     fire_unverified: bool = False
     relevance_threshold: float = 0.30
     advisory_token_budget: int = 1500
+    nudge_cooldown_seconds: int = 0
 
 
-VALID_CROSS_WORKSPACE_DEFAULTS = ("all", "active")
+VALID_CROSS_WORKSPACE_DEFAULTS = ("all", "active", "global")
 
 
 @dataclass(frozen=True)
@@ -301,20 +308,62 @@ class CrossWorkspaceConfig:
     """`[recall.cross_workspace]` — default recall scope across absorbed workspaces.
 
     Only meaningful in global (multi-workspace) mode. ``default``:
-      ``active``  (shipped default) a bare recall narrows the CORPUS to the
-                  active workspace (set via ``daecore use`` /
-                  ``set_active_workspace``), falling back to all-merged when no
-                  active workspace is set — so a bare recall never errors.
-      ``all``     a bare recall spans EVERY registered workspace — the
-                  intentionally-merged posture (your own repos, all at once).
+      ``global``  (shipped default) relevance-first: a bare recall spans EVERY
+                  workspace, but the active workspace (set via ``daecore use`` /
+                  ``set_active_workspace``) is a RANKING PRIOR, not a hard
+                  filter. Local rows (active workspace) are dense-floor-exempt
+                  and score-boosted; foreign rows must first clear an
+                  embedder-calibrated foreign dense-floor to be admitted, then
+                  compete on the boosted blended score. Irrelevant foreign
+                  disappears; relevant foreign surfaces; local is never
+                  suppressed. Falls back gracefully to pure relevance when no
+                  active workspace is set.
+      ``active``  hard isolation: a bare recall narrows the CORPUS to the active
+                  workspace, falling back to all-merged when no active workspace
+                  is set — so a bare recall never errors. This is the explicit
+                  fail-closed isolation posture (same as ``workspaces='active'``).
+      ``all``     a bare recall spans EVERY registered workspace with NO boost —
+                  pure relevance, the intentionally-merged posture (your own
+                  repos, all at once, no local prior).
 
     A per-call ``workspaces=`` argument on a recall tool always overrides this
-    default. Memory recall is unaffected by this switch in the current release —
-    cross-workspace memory stays visible; per-workspace memory isolation is a
-    future multi-client posture. Query-time only — deliberately NOT part of
-    ``index_signature`` (changing it must never trigger an index rebuild).
+    default; ``workspaces='active'`` / ``workspaces='<id>'`` stays the explicit
+    HARD-ISOLATION override (fail-closed if unresolvable), ``workspaces='all'``
+    stays pure relevance. The local-boost magnitude and foreign dense-floor are
+    flagged params (``DAECORE_RECALL_LOCAL_BOOST`` / ``DAECORE_RECALL_FOREIGN_FLOOR``)
+    with conservative defaults, tuned by eval. The corpus axis and the
+    recall_memory / facet-recall memory axis honor the local-boost +
+    foreign-floor under the ``global`` posture; ``brief``'s memory channel is the
+    one exception -- it currently returns pure relevance (no local-boost seam), a
+    known asymmetry. Query-time only — deliberately NOT part of ``index_signature``
+    (changing it must never trigger an index rebuild).
     """
-    default: str = "active"
+    default: str = "global"
+
+
+@dataclass(frozen=True)
+class MemoryConfig:
+    """`[memory]` table — generated-memory write-path knobs.
+
+    ``near_dup_dedup`` is the kill switch for the R9 write-time near-duplicate
+    gate (shape A: suppress-and-reinforce). DEFAULT-OFF: when False (the
+    shipped default) ``engine.remember`` behaves EXACTLY as the pre-R9 baseline
+    — the probe is never consulted and a reworded write that an embedder would
+    flag as a near-dup inserts as a brand-new record, byte-for-byte today's
+    behavior. When True, an exact-id MISS additionally embeds the incoming
+    content and (only if the daemon wired a probe) reinforces the nearest
+    PROJECTED memory whose cosine clears ``near_dup_threshold`` instead of
+    accumulating a twin; the incoming wording is preserved as an alternate
+    phrasing and confidence stays flat (a near-dup can never RAISE confidence).
+
+    ``near_dup_threshold`` is the cosine bar (raw cosine in [0,1], NOT the
+    RRF-fused recall score). The default 0.93 is a deliberately-high GUESS
+    pending a calibration pass — biased toward INSERT so a false suppress
+    (silently dropping a genuinely-new write) stays rare. When the gate is
+    disabled this value is inert.
+    """
+    near_dup_dedup: bool = False
+    near_dup_threshold: float = 0.93
 
 
 @dataclass(frozen=True)
@@ -337,6 +386,7 @@ class Config:
     spatial_bias: SpatialBiasConfig = field(default_factory=SpatialBiasConfig)
     salience: SalienceConfig = field(default_factory=SalienceConfig)
     cross_workspace: CrossWorkspaceConfig = field(default_factory=CrossWorkspaceConfig)
+    memory: MemoryConfig = field(default_factory=MemoryConfig)
     # Deterministic facet pins (RFC §4 hatch). Parsed from `[[overrides]]`;
     # consumed by the ingest-time facet resolver. Hashed into
     # `index_signature` because a pin change re-stamps chunk facets.

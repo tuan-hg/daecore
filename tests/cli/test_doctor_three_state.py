@@ -96,6 +96,161 @@ class DoctorThreeStateTests(unittest.TestCase):
         self.assertIn('BREACH SIGNAL', out)
 
 
+class DoctorActivationExitTests(unittest.TestCase):
+    """cmd_doctor must exit non-zero on ACTIVATION across all render paths."""
+
+    def setUp(self) -> None:
+        self._tmp = Path(tempfile.mkdtemp(prefix='daecore-act-test-'))
+        self.addCleanup(shutil.rmtree, self._tmp, True)
+        (self._tmp / 'memory').mkdir(parents=True, exist_ok=True)
+
+    def _args(self, *, json_mode: bool = False, three_state: bool = False) -> argparse.Namespace:
+        return argparse.Namespace(
+            json=json_mode, fix=False, yes=False, dry_run=False,
+            project_root=str(self._tmp), three_state=three_state,
+        )
+
+    def _activation_checks(self):
+        from daecore.doctor.signals import DoctorFinding
+        return ([
+            DoctorFinding(name='setup', status='OK', message=''),
+            DoctorFinding(name='classifier', status='ACTIVATION',
+                          message='not staged; run warm'),
+        ], {})
+
+    def _all_ok_checks(self):
+        from daecore.doctor.signals import DoctorFinding
+        return ([
+            DoctorFinding(name='setup', status='OK', message=''),
+            DoctorFinding(name='classifier', status='OK', message='staged'),
+        ], {})
+
+    def _run(self, checks, *, json_mode=False, three_state=False, meta_enc=False):
+        from daecore.cli import daemon_commands as dc
+        if meta_enc:
+            (self._tmp / 'meta.enc').write_bytes(b'placeholder')
+        buf = io.StringIO()
+        with patch.object(sys, 'stdout', buf), \
+             patch.object(dc, '_load_config', return_value=_StubConfig(self._tmp)), \
+             patch('daecore.doctor.checks.run_all_checks', return_value=checks):
+            rc = dc.cmd_doctor(self._args(json_mode=json_mode, three_state=three_state))
+        return rc, buf.getvalue()
+
+    def test_json_path_exits_1_on_activation(self) -> None:
+        rc, out = self._run(self._activation_checks(), json_mode=True)
+        self.assertEqual(rc, 1)
+        self.assertIn('ACTIVATION', out)
+
+    def test_three_state_path_exits_1_on_activation(self) -> None:
+        rc, out = self._run(self._activation_checks(), meta_enc=True)
+        self.assertEqual(rc, 1)
+        # ACTIVATION band renders at the top.
+        self.assertIn('ACTIVATION', out)
+
+    def test_flat_path_exits_1_on_activation(self) -> None:
+        rc, _out = self._run(self._activation_checks())
+        self.assertEqual(rc, 1)
+
+    def test_healthy_install_renders_short_all_active_line(self) -> None:
+        # A clean install (meta.enc present -> three-state) with only OK
+        # findings renders the short healthy-silent line, not a wall, exit 0.
+        rc, out = self._run(self._all_ok_checks(), meta_enc=True)
+        self.assertEqual(rc, 0)
+        self.assertIn('HEALTHY', out)
+        self.assertNotIn('ACTIVATION', out)
+        self.assertNotIn('BREACH', out)
+
+
+class DoctorReconcilerReadbackExitTests(unittest.TestCase):
+    """reconciler-readback exit codes must agree across all three render paths.
+
+    Regression guard for the WARN-over-fires bug: an advisory reconciler-readback
+    WARN (DRIFT_DETECTED / malformed snapshot) must NOT fail the doctor run in the
+    three-state path (it was routing to upstream_patch_required -> exit 1, while
+    JSON/flat exit 0). A loud BREACH_SIGNAL / REPAIR_BLOCKED_EXTERNAL emits
+    ACTIVATION and must exit 1 everywhere.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = Path(tempfile.mkdtemp(prefix='daecore-readback-test-'))
+        self.addCleanup(shutil.rmtree, self._tmp, True)
+        (self._tmp / 'memory').mkdir(parents=True, exist_ok=True)
+
+    def _args(self, *, json_mode: bool = False, three_state: bool = False) -> argparse.Namespace:
+        return argparse.Namespace(
+            json=json_mode, fix=False, yes=False, dry_run=False,
+            project_root=str(self._tmp), three_state=three_state,
+        )
+
+    def _run(self, finding, *, json_mode=False, three_state=False, meta_enc=False):
+        from daecore.cli import daemon_commands as dc
+        from daecore.doctor.signals import DoctorFinding
+        if meta_enc:
+            (self._tmp / 'meta.enc').write_bytes(b'placeholder')
+        checks = ([
+            DoctorFinding(name='setup', status='OK', message=''),
+            finding,
+        ], {})
+        buf = io.StringIO()
+        with patch.object(sys, 'stdout', buf), \
+             patch.object(dc, '_load_config', return_value=_StubConfig(self._tmp)), \
+             patch('daecore.doctor.checks.run_all_checks', return_value=checks):
+            rc = dc.cmd_doctor(self._args(json_mode=json_mode, three_state=three_state))
+        return rc, buf.getvalue()
+
+    def _drift_warn(self):
+        from daecore.doctor.signals import DoctorFinding
+        return DoctorFinding(
+            name='reconciler-readback', status='WARN',
+            message='reconciler DRIFT_DETECTED: SomeReconciler',
+        )
+
+    def _malformed_warn(self):
+        from daecore.doctor.signals import DoctorFinding
+        return DoctorFinding(
+            name='reconciler-readback', status='WARN',
+            message='reconciler_state.json present but unreadable',
+        )
+
+    def _loud_activation(self):
+        from daecore.doctor.signals import DoctorFinding
+        return DoctorFinding(
+            name='reconciler-readback', status='ACTIVATION',
+            message='reconciler needs operator action: ChainIntegrityReconciler',
+        )
+
+    def test_three_state_drift_warn_exits_0(self) -> None:
+        # meta.enc present -> three-state path (doctor's primary live surface).
+        rc, _out = self._run(self._drift_warn(), meta_enc=True)
+        self.assertEqual(rc, 0)
+
+    def test_three_state_malformed_warn_exits_0(self) -> None:
+        rc, _out = self._run(self._malformed_warn(), meta_enc=True)
+        self.assertEqual(rc, 0)
+
+    def test_three_state_loud_activation_exits_1(self) -> None:
+        rc, out = self._run(self._loud_activation(), meta_enc=True)
+        self.assertEqual(rc, 1)
+        self.assertIn('ACTIVATION', out)
+
+    def test_json_drift_warn_exits_0(self) -> None:
+        rc, _out = self._run(self._drift_warn(), json_mode=True)
+        self.assertEqual(rc, 0)
+
+    def test_flat_drift_warn_exits_0(self) -> None:
+        rc, _out = self._run(self._drift_warn())
+        self.assertEqual(rc, 0)
+
+    def test_flat_and_json_paths_exit_0_on_drift(self) -> None:
+        # The defect was the three render paths disagreeing on the same input.
+        # This covers flat + json (both share self._tmp, no meta.enc); the
+        # three-state path is asserted by test_three_state_drift_warn_exits_0
+        # with its own meta.enc, so all three agree on rc 0 for a DRIFT WARN.
+        flat, _ = self._run(self._drift_warn())
+        js, _ = self._run(self._drift_warn(), json_mode=True)
+        self.assertEqual((flat, js), (0, 0))
+
+
 class LiveStatusBuildSnapshotTests(unittest.TestCase):
     """build_snapshot surfaces models_warm / accelerator / idle_countdown_sec."""
 

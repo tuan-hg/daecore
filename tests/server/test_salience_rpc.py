@@ -29,6 +29,17 @@ def _cfg(enabled=True):
     return types.SimpleNamespace(salience=types.SimpleNamespace(enabled=enabled))
 
 
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _isolate_salience_audit(tmp_path, monkeypatch):
+    """Redirect the fire/nudge/skip audit log to a per-test tmp path so the
+    route helper never writes the live ~/.daecore store during these tests."""
+    monkeypatch.setenv('DAECORE_SALIENCE_LOG', '1')
+    monkeypatch.setenv('DAECORE_SALIENCE_LOG_PATH', str(tmp_path / 'sal.jsonl'))
+
+
 class _FakeEngine:
     def __init__(self, result):
         self._result = result
@@ -67,17 +78,33 @@ def test_warm_enabled_fires_and_returns_shape(monkeypatch):
     monkeypatch.setattr(server, '_start_salience_warm', lambda: started.append(True))
     result = SalienceResult(
         system_reminder='<system-reminder>\n- [canonical] x\n</system-reminder>',
-        fired_rule_ids=('r1',), fired_record_ids=('m1',), token_cost=12, reasons=(),
+        fired_record_ids=('m1',), token_cost=12, reasons=(), decision='fire',
     )
     fake = _FakeEngine(result)
     monkeypatch.setattr(server, '_get_salience_engine', lambda: fake)
     out = server_daemon._salience_evaluate_sync({'prompt': 'verify decimal', 'session_id': 's1'})
     assert out['system_reminder'].startswith('<system-reminder>')
-    assert out['fired_rule_ids'] == ['r1'] and out['fired_record_ids'] == ['m1']
+    assert out['fired_rule_ids'] == [] and out['fired_record_ids'] == ['m1']
+    assert out['decision'] == 'fire'
     assert out['token_cost'] == 12 and out['skipped'] is False
     assert fake.last_situation.prompt == 'verify decimal'
     assert fake.last_situation.session_id == 's1'
     assert started == [], 'the warm path must not start another warmup'
+
+
+def test_nudge_decision_passes_through(monkeypatch):
+    monkeypatch.setattr(server, '_get_config', lambda: _cfg(enabled=True))
+    monkeypatch.setattr(server, '_recall_path_is_warm', lambda: True)
+    monkeypatch.setattr(server, '_start_salience_warm', lambda: None)
+    result = SalienceResult(
+        system_reminder='<system-reminder>\n- Consider: query Daecore\n</system-reminder>',
+        token_cost=20, decision='nudge',
+    )
+    monkeypatch.setattr(server, '_get_salience_engine', lambda: _FakeEngine(result))
+    out = server_daemon._salience_evaluate_sync({'prompt': 'x'})
+    assert out['decision'] == 'nudge'
+    assert out['fired_record_ids'] == []
+    assert out['system_reminder'].startswith('<system-reminder>')
 
 
 def test_engine_skip_envelope_passes_through(monkeypatch):

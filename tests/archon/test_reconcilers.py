@@ -1,4 +1,4 @@
-"""Reconciler framework + 9 reconcilers tests.
+"""Reconciler framework + 8 reconcilers tests.
 
 Covers: state contract; 2 fully-populated reconcilers' evaluate paths;
 2 retrofit wrappers correctly emit typed state; 4 stubs register
@@ -49,9 +49,9 @@ class ReconcilerStateContractTests(unittest.TestCase):
 
 class StubReconcilerTests(unittest.TestCase):
     def test_stubs_register_and_emit_in_sync(self) -> None:
-        # SalienceReconciler now has native coverage in
-        # tests/archon/test_salience_reconciler.py. The three below remain
-        # stubs awaiting native implementations.
+        # The salience firing engine no longer has a reconciler (explicit-rule
+        # machinery was removed). The three below remain stubs awaiting native
+        # implementations.
         from daecore.archon.reconcilers import (
             AnchorFreshnessReconciler,
             FeedbackConsumptionReconciler,
@@ -382,17 +382,16 @@ class RegistryDispatchTests(unittest.TestCase):
 
 
 class CompletenessAndAuditTests(unittest.TestCase):
-    def test_build_default_registry_has_nine_reconcilers(self) -> None:
+    def test_build_default_registry_has_eight_reconcilers(self) -> None:
         from daecore.archon.reconcilers import build_default_registry
         registry = build_default_registry()
-        self.assertEqual(len(registry.all()), 9)
+        self.assertEqual(len(registry.all()), 8)
         ids = set(registry.reconciler_ids())
         expected_ids = {
             'DoctorSignalReconciler', 'ChainIntegrityReconciler',
             'EncryptionReconciler', 'EventSchemaReconciler',
             'BiTemporalSkewReconciler', 'PWIReconciler',
             'AnchorFreshnessReconciler', 'FeedbackConsumptionReconciler',
-            'SalienceReconciler',
         }
         self.assertEqual(ids, expected_ids)
 
@@ -401,7 +400,7 @@ class CompletenessAndAuditTests(unittest.TestCase):
         from daecore.archon.reconcilers import build_default_registry
         registry = build_default_registry()
         evals = registry.evaluate_all()
-        self.assertEqual(len(evals), 9)
+        self.assertEqual(len(evals), 8)
         # Every evaluation has a state (the dataclass enforces this).
         self.assertTrue(all(ev.state is not None for ev in evals))
 

@@ -37,8 +37,15 @@ def _load_session_daemon_template() -> str:
 
 
 def test_claude_mcp_command_uses_installed_console_script(monkeypatch, tmp_path):
-    """Rendered Claude Code MCP config must not bake a source-checkout launcher path."""
+    """Rendered Claude Code MCP config must not bake a source-checkout launcher path.
+
+    Forces the console-script fallback (non-venv install) by stubbing the relay
+    resolvers to absent so the assertion targets the legacy path; the relay path
+    has its own dedicated test below.
+    """
     mcp_script = (tmp_path / 'daecore-mcp.exe').as_posix()
+    monkeypatch.setattr(render_mod, '_base_python_executable', lambda: None)
+    monkeypatch.setattr(render_mod, '_resolve_relay_path', lambda: None)
     monkeypatch.setattr(
         render_mod,
         '_console_script',
@@ -216,3 +223,82 @@ def test_runtime_project_location_detects_source_tree_import(monkeypatch):
     monkeypatch.setattr(render_mod, 'editable_project_location', lambda _name='daecore': None)
 
     assert render_mod.runtime_project_location() == ROOT
+
+
+# === Native-free relay invocation (Windows update-sweep survival) ===
+
+
+def test_mcp_invocation_prefers_non_venv_relay(monkeypatch, tmp_path):
+    """When a base (non-venv) interpreter and the relay script both resolve, the
+    rendered MCP command must be `<base_python> <relay_script_path>` -- NOT the
+    venv `daecore-mcp` console script (which the update sweep would kill and
+    which file-locks a native .pyd)."""
+    base_python = (tmp_path / 'base-python.exe').as_posix()
+    relay_script = (tmp_path / 'mcp_relay.py').as_posix()
+    monkeypatch.setattr(render_mod, '_base_python_executable', lambda: base_python)
+    monkeypatch.setattr(render_mod, '_resolve_relay_path', lambda: relay_script)
+    # If the relay path is chosen, the console-script resolver must NOT be the
+    # source of the command.
+    monkeypatch.setattr(
+        render_mod, '_console_script',
+        lambda name: (tmp_path / f'{name}.exe').as_posix(),
+    )
+
+    command, args = render_mod._mcp_invocation('ignored')
+    assert command == base_python
+    assert args == [relay_script]
+
+
+def test_mcp_invocation_falls_back_to_console_script_without_base_python(monkeypatch, tmp_path):
+    """On a non-venv install (no base interpreter to escape to), the legacy
+    console-script path is correct -- there is no sweep to dodge."""
+    mcp_script = (tmp_path / 'daecore-mcp.exe').as_posix()
+    monkeypatch.setattr(render_mod, '_base_python_executable', lambda: None)
+    monkeypatch.setattr(render_mod, '_resolve_relay_path', lambda: (tmp_path / 'mcp_relay.py').as_posix())
+    monkeypatch.setattr(
+        render_mod, '_console_script',
+        lambda name: mcp_script if name == 'daecore-mcp' else None,
+    )
+
+    command, args = render_mod._mcp_invocation('ignored')
+    assert command == mcp_script
+    assert args == []
+
+
+def test_base_python_executable_none_when_not_venv(monkeypatch):
+    """No venv (base_prefix == prefix) means no sweep to escape -> None."""
+    monkeypatch.setattr(render_mod.sys, 'base_prefix', render_mod.sys.prefix)
+    assert render_mod._base_python_executable() is None
+
+
+def test_resolve_relay_path_finds_source_tree_relay():
+    """The relay script must be locatable in the source tree."""
+    path = render_mod._resolve_relay_path()
+    assert path is not None
+    assert path.replace('\\', '/').endswith('daecore/scripts/mcp_relay.py')
+    assert Path(path).is_file()
+
+
+def test_claude_mcp_template_renders_relay_and_daecore_cli(monkeypatch, tmp_path):
+    """The full Claude template, with the relay resolvers active, must render the
+    non-venv relay command + the DAECORE_CLI env so the relay can cold-start the
+    daemon."""
+    base_python = (tmp_path / 'base-python.exe').as_posix()
+    relay_script = (tmp_path / 'mcp_relay.py').as_posix()
+    daecore_cli = (tmp_path / 'daecore.exe').as_posix()
+    monkeypatch.setattr(render_mod, '_base_python_executable', lambda: base_python)
+    monkeypatch.setattr(render_mod, '_resolve_relay_path', lambda: relay_script)
+    monkeypatch.setattr(
+        render_mod, '_console_script',
+        lambda name: daecore_cli if name == 'daecore' else None,
+    )
+    config_path = ROOT / 'daecore.toml'
+    params = build_render_params(daecore_version='0.0.0-test', config_path=str(config_path))
+    rendered = render(_load_claude_mcp_template(), params)
+    data = json.loads(rendered)
+    value = data['patches'][0]['value']
+
+    assert value['command'] == base_python
+    assert value['args'] == [relay_script]
+    assert value['env']['DAECORE_CLI'] == daecore_cli
+    assert value['env']['DAECORE_CONFIG'] == str(config_path).replace('\\', '/')

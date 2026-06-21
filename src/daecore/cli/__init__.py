@@ -19,7 +19,6 @@ except (AttributeError, OSError):
 from daecore.cli import daemon_commands as daemon_commands
 from daecore.cli.absorb_commands import cmd_absorb
 from daecore.cli.align_commands import cmd_hosts
-from daecore.cli.use_commands import cmd_use
 from daecore.cli.archon_commands import (
     BREACH_ACKNOWLEDGE_SENTENCE,
     cmd_archon_log,
@@ -80,11 +79,15 @@ from daecore.cli.memory_commands import (
 from daecore.cli.parser import main
 from daecore.cli.portable_commands import cmd_export, cmd_import
 from daecore.cli.relocate_commands import cmd_relocate_home
+from daecore.cli.restart_commands import (
+    cmd_restart,
+)
 from daecore.cli.retrieval import (
     _format_search_hit,
     _query_variant_pairs,
     _truncate_at_sentence_boundary,
     cmd_explain,
+    cmd_observability_reset,
     cmd_oci_report,
     cmd_refresh,
     cmd_routing_report,
@@ -92,15 +95,10 @@ from daecore.cli.retrieval import (
     cmd_stats,
     cmd_warm,
 )
-from daecore.cli.restart_commands import (
-    cmd_restart,
-)
 from daecore.cli.setup_commands import (
     _MCP_JSON_SNIPPET,
     _delegated_argv,
     _delegated_subcommand_from_argv,
-    _run_auto_flow,
-    cmd_init,
     cmd_install,
     cmd_setup,
     cmd_uninstall,
@@ -114,6 +112,7 @@ from daecore.cli.ui_commands import (
 from daecore.cli.update_commands import (
     cmd_update,
 )
+from daecore.cli.use_commands import cmd_use
 from daecore.cli.verify_commands import (
     cmd_anchor_export,
     cmd_verify_chain,

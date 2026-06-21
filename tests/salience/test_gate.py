@@ -1,17 +1,14 @@
 """Attention gate — the fail-closed firing barrier (stage 3).
 
-Floor (fail-closed pedigree allowlist), relevance, the cooldown/dedup split,
-context-pressure skip, global token budget, and corroboration. Each gate is
-exercised in isolation (anchored situations keep the corroboration gate from
-interfering with floor/relevance/budget tests) plus the interaction cases the
-gate must preserve: dedup must not neuter explicit cooldown; intra-call dedup.
+Floor (fail-closed pedigree allowlist), relevance, content-hash dedup,
+context-pressure skip, global token budget, corroboration, and the generic
+adoption NUDGE. Each gate is exercised in isolation (anchored situations keep
+the corroboration gate from interfering with floor/relevance/budget tests).
+Inference is the sole firing model — there are no explicit operator rules.
 """
 from __future__ import annotations
 
-from datetime import timedelta
-
 from daecore.memory.coordinates import EpistemicClass, ValidationStatus
-from daecore.memory.schema import utc_now
 from daecore.salience.candidate import SalienceCandidate
 from daecore.salience.gate import GateConfig, _content_hash, apply_gate
 from daecore.salience.situation import SituationVector
@@ -27,23 +24,17 @@ def _cand(
     epistemic_class=EpistemicClass.CANONICAL.value,
     validation_status=ValidationStatus.CANONICAL.value,
     evidence=None,
-    matched_trigger=None,
-    cooldown_seconds=0,
-    max_fires_per_session=0,
     project_id=None,
 ):
     return SalienceCandidate(
         id=cid,
         content=content,
         score=score,
-        source='generated_memory' if matched_trigger is None else 'explicit',
+        source='generated_memory',
         epistemic_class=epistemic_class,
         validation_status=validation_status,
         action_vector=None,
         evidence=dict(evidence or {}),
-        matched_trigger=matched_trigger,
-        cooldown_seconds=cooldown_seconds,
-        max_fires_per_session=max_fires_per_session,
         project_id=project_id,
     )
 
@@ -73,8 +64,8 @@ def _anchored():
     return _situation(zone='ledger', recent_edit_paths=('ledger/x.py',))
 
 
-def _promoted_user():
-    """An explicit-rule candidate's pedigree fields (operator-curated, fires)."""
+def _confirmed():
+    """A confirmed-class inferred candidate's pedigree fields (fires)."""
     return dict(
         epistemic_class=EpistemicClass.CONFIRMED.value,
         validation_status=ValidationStatus.EMPIRICALLY_VALIDATED.value,
@@ -90,7 +81,7 @@ class PedigreeFloorTests:
         assert len(r.survivors) == 1
 
     def test_confirmed_fires(self) -> None:
-        r = apply_gate([_cand(**_promoted_user())], _anchored(), SessionState(), self.cfg)
+        r = apply_gate([_cand(**_confirmed())], _anchored(), SessionState(), self.cfg)
         assert len(r.survivors) == 1
 
     def test_agent_authored_never_fires(self) -> None:
@@ -112,18 +103,6 @@ class PedigreeFloorTests:
 
     def test_none_class_never_fires(self) -> None:
         r = apply_gate([_cand(epistemic_class=None)], _anchored(), SessionState(), self.cfg)
-        assert r.survivors == ()
-        assert r.drops[0].reason == 'below_floor'
-
-    def test_explicit_rule_below_floor_never_fires(self) -> None:
-        # The floor applies to the explicit/operator-rule path too: a procedural
-        # rule with a below-floor class must not fire. This pins the injection
-        # barrier on the explicit source independently of the inferred-path tests.
-        r = apply_gate(
-            [_cand(cid='rule-bad', matched_trigger='t',
-                   epistemic_class=EpistemicClass.AGENT_AUTHORED.value)],
-            _anchored(), SessionState(), self.cfg,
-        )
         assert r.survivors == ()
         assert r.drops[0].reason == 'below_floor'
 
@@ -179,14 +158,6 @@ class RelevanceTests:
                        GateConfig(relevance_threshold=0.3))
         assert len(r.survivors) == 1
 
-    def test_explicit_rule_bypasses_relevance(self) -> None:
-        r = apply_gate(
-            [_cand(cid='rule-1', score=0.0, matched_trigger='t', **_promoted_user())],
-            _anchored(), SessionState(), GateConfig(relevance_threshold=0.3),
-        )
-        assert len(r.survivors) == 1
-        assert r.fired_rule_ids == ('rule-1',)
-
 
 class NoveltyTests:
     def test_inferred_content_hash_dedup_from_session(self) -> None:
@@ -204,47 +175,6 @@ class NoveltyTests:
         assert len(r.survivors) == 1
         assert r.survivors[0].id == 'a'
         assert any(d.reason == 'deduped' for d in r.drops)
-
-    def test_explicit_rule_in_cooldown_dropped(self) -> None:
-        s = SessionState()
-        now = utc_now()
-        s.record_fire('rule-1', when=now - timedelta(seconds=10))
-        r = apply_gate(
-            [_cand(cid='rule-1', matched_trigger='t', cooldown_seconds=60, **_promoted_user())],
-            _anchored(), s, GateConfig(), now=now,
-        )
-        assert r.survivors == ()
-        assert r.drops[0].reason == 'cooldown'
-
-    def test_explicit_rule_after_cooldown_fires(self) -> None:
-        s = SessionState()
-        now = utc_now()
-        s.record_fire('rule-1', when=now - timedelta(seconds=120))
-        r = apply_gate(
-            [_cand(cid='rule-1', matched_trigger='t', cooldown_seconds=60, **_promoted_user())],
-            _anchored(), s, GateConfig(), now=now,
-        )
-        assert len(r.survivors) == 1
-
-    def test_explicit_max_fires_per_session(self) -> None:
-        s = SessionState()
-        s.record_fire('rule-1')
-        s.record_fire('rule-1')
-        r = apply_gate(
-            [_cand(cid='rule-1', matched_trigger='t', max_fires_per_session=2, **_promoted_user())],
-            _anchored(), s, GateConfig(),
-        )
-        assert r.survivors == ()
-        assert r.drops[0].reason == 'max_fires'
-
-    def test_dedup_does_not_neuter_explicit_cooldown(self) -> None:
-        # THE SPLIT: two explicit rules with identical content, cooldown 0, fresh
-        # session → BOTH fire. Content-hash dedup must not suppress the second.
-        c1 = _cand(cid='rule-a', content='same rule text', matched_trigger='t', **_promoted_user())
-        c2 = _cand(cid='rule-b', content='same rule text', matched_trigger='t', **_promoted_user())
-        r = apply_gate([c1, c2], _anchored(), SessionState(), GateConfig())
-        assert len(r.survivors) == 2
-        assert set(r.fired_rule_ids) == {'rule-a', 'rule-b'}
 
 
 class ContextPressureTests:
@@ -345,12 +275,60 @@ class CorroborationTests:
         assert reasons['novel'] == 'corroboration_suppressed'
         assert reasons['repeat'] == 'deduped'
 
-    def test_explicit_rule_exempt_from_corroboration(self) -> None:
-        r = apply_gate(
-            [_cand(cid='rule-1', matched_trigger='t', content='operator rule', **_promoted_user())],
-            self._research(), SessionState(), GateConfig(corroboration_min_signals=2),
-        )
+
+class NudgeTests:
+    """The generic adoption NUDGE — a third outcome beside FIRE and SKIP."""
+
+    def test_no_nudge_when_disabled_by_default(self) -> None:
+        # nudge_cooldown_seconds defaults to 0 -> nudging off entirely.
+        r = apply_gate([_cand(score=0.1)], _anchored(), SessionState(), GateConfig())
+        assert r.nudge is False
+
+    def test_nudge_when_nothing_fires_and_cooldown_elapsed(self) -> None:
+        # A sub-relevance candidate yields no FIRE survivor; with nudging enabled
+        # and no prior nudge, the gate authorizes a NUDGE.
+        r = apply_gate([_cand(score=0.1)], _anchored(), SessionState(),
+                       GateConfig(nudge_cooldown_seconds=3600))
+        assert r.survivors == ()
+        assert r.nudge is True
+
+    def test_no_nudge_when_a_candidate_fires(self) -> None:
+        # When a real FIRE survives, the gate never nudges — the nudge is a
+        # fallback for empty turns only.
+        r = apply_gate([_cand(score=0.9)], _anchored(), SessionState(),
+                       GateConfig(nudge_cooldown_seconds=3600))
         assert len(r.survivors) == 1
+        assert r.nudge is False
+
+    def test_nudge_suppressed_within_cooldown(self) -> None:
+        from datetime import timedelta
+
+        from daecore.memory.schema import utc_now
+        now = utc_now()
+        s = SessionState()
+        s.record_nudge(when=now - timedelta(seconds=60))
+        r = apply_gate([_cand(score=0.1)], _anchored(), s,
+                       GateConfig(nudge_cooldown_seconds=3600), now=now)
+        assert r.nudge is False
+
+    def test_nudge_resumes_after_cooldown(self) -> None:
+        from datetime import timedelta
+
+        from daecore.memory.schema import utc_now
+        now = utc_now()
+        s = SessionState()
+        s.record_nudge(when=now - timedelta(seconds=4000))
+        r = apply_gate([_cand(score=0.1)], _anchored(), s,
+                       GateConfig(nudge_cooldown_seconds=3600), now=now)
+        assert r.nudge is True
+
+    def test_no_nudge_under_context_pressure(self) -> None:
+        sit = _situation(zone='ledger', recent_edit_paths=('x.py',),
+                         context_window_tokens=1000, estimated_used_tokens=900)
+        r = apply_gate([_cand(score=0.1)], sit, SessionState(),
+                       GateConfig(nudge_cooldown_seconds=3600))
+        assert r.skipped is True
+        assert r.nudge is False
 
 
 class CommitDeltaTests:
@@ -359,24 +337,13 @@ class CommitDeltaTests:
                        SessionState(), GateConfig())
         assert r.shown_hashes == (_content_hash('advice text'),)
         assert r.fired_record_ids == ('a',)
-        assert r.rule_fires == ()
-
-    def test_explicit_survivor_yields_rule_fire(self) -> None:
-        r = apply_gate(
-            [_cand(cid='rule-1', matched_trigger='t', project_id='proj', **_promoted_user())],
-            _anchored(), SessionState(), GateConfig(),
-        )
-        assert r.rule_fires == (('rule-1', 'proj'),)
-        assert r.fired_rule_ids == ('rule-1',)
-        assert r.shown_hashes == ()  # explicit rules never touch content-hash dedup
 
     def test_apply_gate_does_not_mutate_session(self) -> None:
         # Purity contract: apply_gate reads SessionState and never writes it; the
         # engine commits the returned deltas only on actual surface, so a
-        # composer-truncated candidate leaves no phantom fire/cooldown/dedup mark.
+        # composer-truncated candidate leaves no phantom dedup mark.
         s = SessionState()
         apply_gate([_cand(cid='a', content='advice text')], _anchored(), s, GateConfig())
-        assert s.fire_count('a') == 0
         assert not s.was_shown(_content_hash('advice text'))
         assert s.tokens_used == 0
-        assert s.last_fired_at == {}
+        assert s.last_nudge_at is None

@@ -1,17 +1,18 @@
-"""Per-session firing state + the cross-session lifetime-stats port.
+"""Per-session firing state for the inference firing pipeline.
 
 The firing daemon is a singleton serving concurrent sessions, so per-session
-counters (fires, cooldowns, shown-content hashes, token budget) live in memory
-keyed by session_id — never in the shared persistent table, which would clobber
-across sessions. ``SessionState`` is the in-memory half; ``RuleFireStats`` is the
-thin exempt-append port over the encrypted backend's daemon-only stats channel
-(the cross-session learning signal: lifetime fire counts feed promote/demote).
+state (shown-content hashes for dedup, the token budget, and the adoption-nudge
+cooldown) lives in memory keyed by session_id — never in a shared persistent
+table, which would clobber across sessions. The cooldown is a single
+``last_nudge_at`` scalar (the generic frequency cap on the "utilize Daecore"
+adoption reminder), NOT a per-rule cooldown dict — explicit firing rules are
+gone; inference is the sole firing model.
 
 The attention gate READS this state to decide; the engine COMMITS it only when a
-candidate actually surfaces, so a candidate the composer later truncates never
-leaves a phantom fire/cooldown/dedup mark. The mutation methods are therefore
-engine-only and are unit-tested here so the commit path is not dark code until
-the engine wires it.
+candidate actually surfaces (or a nudge renders), so a candidate the composer
+later truncates never leaves a phantom dedup/nudge mark. The mutation methods
+are therefore engine-only and are unit-tested here so the commit path is not
+dark code.
 """
 from __future__ import annotations
 
@@ -26,35 +27,33 @@ from daecore.memory.schema import utc_now
 class SessionState:
     """In-memory firing state for one session (cleared on compaction)."""
 
-    fires_by_rule: dict[str, int] = field(default_factory=dict)
-    last_fired_at: dict[str, datetime] = field(default_factory=dict)
     shown_hashes: set[str] = field(default_factory=set)
     tokens_used: int = 0
     tokens_by_zone: dict[str, int] = field(default_factory=dict)
+    # Generic adoption-nudge frequency cap: the timestamp of the last NUDGE
+    # surfaced in this session. Per-session by design — a fresh context window
+    # (working memory reset) re-arms the reminder. Cross-session durability is
+    # deferred; the audit log makes the cap observable and the knob tunable.
+    last_nudge_at: datetime | None = None
 
     # --- read side (attention gate) ---
-    def fire_count(self, rule_id: str) -> int:
-        return self.fires_by_rule.get(rule_id, 0)
-
-    def seconds_since_fire(self, rule_id: str, now: datetime | None = None) -> float:
-        last = self.last_fired_at.get(rule_id)
-        if last is None:
-            return float('inf')
-        return ((now or utc_now()) - last).total_seconds()
-
     def was_shown(self, content_hash: str) -> bool:
         return content_hash in self.shown_hashes
 
     def remaining_budget(self, total: int) -> int:
         return max(0, total - self.tokens_used)
 
-    # --- commit side (engine, on actual surface) ---
-    def record_fire(self, rule_id: str, when: datetime | None = None) -> None:
-        self.fires_by_rule[rule_id] = self.fires_by_rule.get(rule_id, 0) + 1
-        self.last_fired_at[rule_id] = when or utc_now()
+    def seconds_since_nudge(self, now: datetime | None = None) -> float:
+        if self.last_nudge_at is None:
+            return float('inf')
+        return ((now or utc_now()) - self.last_nudge_at).total_seconds()
 
+    # --- commit side (engine, on actual surface) ---
     def mark_shown(self, content_hash: str) -> None:
         self.shown_hashes.add(content_hash)
+
+    def record_nudge(self, when: datetime | None = None) -> None:
+        self.last_nudge_at = when or utc_now()
 
     def consume_tokens(self, n: int, zone: str | None = None) -> None:
         if n <= 0:
@@ -65,12 +64,12 @@ class SessionState:
 
     def reset(self) -> None:
         """Clear the window — the engine calls this on a compaction boundary so
-        the token budget and dedup memory start fresh each context window."""
-        self.fires_by_rule.clear()
-        self.last_fired_at.clear()
+        the token budget, dedup memory, and nudge cooldown start fresh each
+        context window."""
         self.shown_hashes.clear()
         self.tokens_used = 0
         self.tokens_by_zone.clear()
+        self.last_nudge_at = None
 
 
 class SessionStateRegistry:
@@ -118,50 +117,8 @@ class SessionStateRegistry:
         if state is not None:
             state.reset()
 
-    def drop(self, session_id: str | None) -> None:
-        self._states.pop(self._key(session_id), None)
-
     def __len__(self) -> int:
         return len(self._states)
 
 
-class RuleFireStats:
-    """Exempt-append port over the daemon-only lifetime fire-stats channel.
-
-    Wraps the encrypted backend's increment/read/delete methods (writer identity
-    'daemon'; not MCP-reachable — see the storage fence tests). On a backend
-    without the channel (e.g. a plaintext test store) the write side is a no-op:
-    lifetime learning telemetry is non-load-bearing side data, and a firing
-    decision must not fail because a stats row could not be persisted. The
-    pedigree floor and every gate run independently of this port.
-    """
-
-    def __init__(self, backend) -> None:
-        self._backend = backend
-
-    def record_fire(self, rule_id: str, project_id: str | None) -> bool:
-        fn = getattr(self._backend, 'increment_rule_fire_stats', None)
-        if not callable(fn):
-            return False
-        try:
-            fn(rule_id, project_id or '')
-        except Exception:  # noqa: BLE001 — non-load-bearing telemetry; a firing
-            # decision must never fail (or partially commit) because a lifetime
-            # stats row could not be persisted. Swallow + report not-recorded.
-            return False
-        return True
-
-    def lifetime(self, rule_id: str) -> dict | None:
-        fn = getattr(self._backend, 'read_rule_stats', None)
-        return fn(rule_id) if callable(fn) else None
-
-    def all(self) -> list[dict]:
-        fn = getattr(self._backend, 'read_all_rule_stats', None)
-        return fn() if callable(fn) else []
-
-    def forget(self, rule_ids) -> int:
-        fn = getattr(self._backend, 'delete_rule_stats', None)
-        return fn(rule_ids) if callable(fn) else 0
-
-
-__all__ = ['RuleFireStats', 'SessionState', 'SessionStateRegistry']
+__all__ = ['SessionState', 'SessionStateRegistry']

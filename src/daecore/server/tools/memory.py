@@ -158,6 +158,17 @@ def recall_memory(
     read_scope = scope
     if read_scope is None and scope_mode == 'strict':
         read_scope = _s._detect_scope(Path(config.repo_root))
+    # Global-posture soft scoping for the memory axis: a bare recall_memory
+    # (no explicit `scope`) under the `global` default boosts active-workspace-
+    # origin memory and floor-gates foreign-origin memory, mirroring the corpus
+    # axis. An explicit `scope` is hard isolation and stays the trust boundary.
+    _local_workspace_ids = None
+    _foreign_floor = None
+    if scope is None:
+        _request_cwd = _s._extract_request_cwd(ctx)
+        _, _local_workspace_ids, _foreign_floor = _s._resolve_scoping(
+            config, None, cwd=_request_cwd
+        )
     store = MemoryStore(config)
     # Hybrid memory recall: the searcher + query embedding route retrieval
     # through the shared index's written/imported rows; the lexical scorer
@@ -171,6 +182,8 @@ def recall_memory(
         store, query, limit=max_results, scope=read_scope,
         include_candidates=include_candidates,
         searcher=_searcher, query_embedding=_q_emb,
+        local_workspace_ids=_local_workspace_ids,
+        foreign_floor=_foreign_floor,
     )
     items = memory_context.get('items', [])
 
@@ -341,7 +354,19 @@ def remember(
     _s._check_mcp_rate_limit('remember', ctx)
     config = _s._get_config()
     agent_runtime, _agent_session = _s._extract_agent_attribution(ctx)
-    resolved_scope = scope if scope is not None else _s._detect_scope(Path(config.repo_root))
+    # Resolve write provenance from the SAME per-request cwd the relay stamps for
+    # recall (recall / recall_memory call _extract_request_cwd too) -- NOT the
+    # daemon-global pointer. The daemon is a singleton serving concurrent sessions
+    # from different repos; resolving scope + workspace at the global pointer (or
+    # later, at async drain time) can stamp a write under whichever repo was last
+    # active. Resolve here, at request handling, and carry both on the WAL record
+    # so the drainer never re-resolves against a since-changed pointer. cwd absent
+    # (cold CLI / pre-cwd relay) -> the configured repo_root and the pointer, the
+    # prior behavior.
+    _request_cwd = _s._extract_request_cwd(ctx)
+    _scope_cwd = Path(_request_cwd) if _request_cwd else Path(config.repo_root)
+    resolved_scope = scope if scope is not None else _s._detect_scope(_scope_cwd)
+    resolved_workspace_id = _s._resolve_active_workspace(cwd=_request_cwd)
 
     from daecore.memory.schema import (
         MemoryTier as _MemoryTier,
@@ -356,10 +381,12 @@ def remember(
         _constrain_content as _mem_constrain,
     )
 
-    # The id is content-addressed and tier-free; constrain at the widest
-    # (LONG) byte budget for the id computation. If the classified tier
+    # The id is content-addressed, tier-free, and scope-free; constrain at the
+    # widest (LONG) byte budget for the id computation. If the classified tier
     # lands narrower and truncates, the stored id can differ for oversized
-    # content — the success body labels the id accordingly.
+    # content — the success body labels the id accordingly. resolved_scope is
+    # passed for call-site parity but no longer affects the id; it survives as a
+    # provenance stamp on the WAL record below.
     constrained_content_for_id, _ = _mem_constrain(
         content, _MEM_LIMITS[_MemoryTier.LONG],
     )
@@ -371,6 +398,7 @@ def remember(
         "types": None,
         "tier": None,
         "scope": resolved_scope,
+        "workspace_id": resolved_workspace_id,
         "tags": list(tags) if tags is not None else None,
         "confidence": float(confidence),
         "_stamped_source": agent_runtime,
@@ -481,6 +509,7 @@ def brief(
             return f"ERROR: unknown source_profile {source_profile!r}; expected one of: {expected}."
 
     q = _s._embed(query)
+    _request_cwd = _s._extract_request_cwd(ctx)
     if source_profile is None:
         corpus_results = _s._search_corpus(
             query,
@@ -488,6 +517,7 @@ def brief(
             top_k=max_corpus,
             top_n=max(max_corpus * 4, 20),
             dense_threshold=0.20,
+            cwd=_request_cwd,
         )
     else:
         corpus_results = _s._search_corpus_for_profile(
@@ -496,6 +526,7 @@ def brief(
             source_profile=source_profile,
             top_k=max_corpus,
             dense_threshold=0.20,
+            cwd=_request_cwd,
         )
     try:
         scope_config = getattr(config, 'scope', None)

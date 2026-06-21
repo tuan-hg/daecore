@@ -111,17 +111,25 @@ def render(
     return ComposedReminder(f"<system-reminder>\n{body}\n</system-reminder>", tuple(rendered))
 
 
-def compose(
-    candidates: Sequence[SalienceCandidate],
-    *,
-    max_tokens: int = _DEFAULT_MAX_TOKENS,
-    chars_per_token: int = _CHARS_PER_TOKEN,
-) -> str:
-    """Render survivors to a pedigree-tagged ``<system-reminder>`` string.
+# The generic adoption nudge — a fixed, non-directive suggestion to use Daecore's
+# recall/remember habit. It is NOT a stored record and carries no pedigree tag:
+# it is a Consider:-style prompt, never a MUST. Frequency-capped by the gate's
+# nudge cooldown so it never repeats within a window.
+_NUDGE_TEXT = (
+    '<system-reminder>\n'
+    '- Consider: query Daecore (recall_*) for prior decisions, rules, or past '
+    'failures relevant to this work, and remember durable insights as you go.\n'
+    '</system-reminder>'
+)
 
-    Thin wrapper over :func:`render` for callers that only need the text.
+
+def render_nudge() -> str:
+    """Return the fixed adoption-nudge reminder text.
+
+    Pure and template-only — the gate decides *whether* to nudge (cooldown), the
+    engine commits the cooldown; this only supplies the text.
     """
-    return render(candidates, max_tokens=max_tokens, chars_per_token=chars_per_token).text
+    return _NUDGE_TEXT
 
 
-__all__ = ['ComposedReminder', 'compose', 'render']
+__all__ = ['ComposedReminder', 'render', 'render_nudge']

@@ -1,9 +1,9 @@
 """Archon reconciler framework + v1 reconciler set.
 
-Nine reconcilers register on the framework:
+Eight reconcilers register on the framework:
 
   * Fully populated: :class:`DoctorSignalReconciler`,
-    :class:`ChainIntegrityReconciler`, :class:`SalienceReconciler`.
+    :class:`ChainIntegrityReconciler`.
   * Wrapper retrofits over pre-existing mechanisms:
     :class:`EncryptionReconciler` (encrypted-store doctor checks),
     :class:`EventSchemaReconciler` (semantic conventions).
@@ -35,11 +35,10 @@ from daecore.archon.reconcilers.encryption import EncryptionReconciler
 from daecore.archon.reconcilers.event_schema import EventSchemaReconciler
 from daecore.archon.reconcilers.feedback_consumption_stub import FeedbackConsumptionReconciler
 from daecore.archon.reconcilers.pwi_stub import PWIReconciler
-from daecore.archon.reconcilers.salience import SalienceReconciler
 
 
 def build_default_registry(bus=None) -> ReconcilerRegistry:
-    """Build a :class:`ReconcilerRegistry` populated with all 9 v1 reconcilers.
+    """Build a :class:`ReconcilerRegistry` populated with all 8 v1 reconcilers.
 
     Daemon startup calls this; tests can construct the registry directly
     for finer-grained assertions.
@@ -57,9 +56,6 @@ def build_default_registry(bus=None) -> ReconcilerRegistry:
     registry.register(PWIReconciler())
     registry.register(AnchorFreshnessReconciler())
     registry.register(FeedbackConsumptionReconciler())
-    # Native hybrid reconciler: periodic under-fire + event-driven
-    # cross-project breach on salience.fired. Engine injected by the daemon.
-    registry.register(SalienceReconciler())
     return registry
 
 
@@ -80,7 +76,6 @@ __all__ = [
     'ReconcilerEvaluation',
     'ReconcilerRegistry',
     'ReconcilerState',
-    'SalienceReconciler',
     'build_default_registry',
     'reconcile_bi_temporal_skew',
     'subscribe_reconciler_audit',

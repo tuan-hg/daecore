@@ -126,8 +126,48 @@ def _assert_recall_breach_gate(tool_name: str) -> None:
         )) from exc
 
 
+def _dispatch_autonomous_forget_sweep() -> None:
+    """Fire a throttled due-forget sweep off the MCP request path.
+
+    Every MCP tool call is an activation opportunity: a forget that came
+    due while the daemon was idle (or down) should execute on the next
+    daecore activity of any kind. The watermark read + store lock + delete
+    must NOT block the recall, so the sweep runs in a daemon thread. The
+    helper is throttled (one real check per window per home) and idempotent;
+    a concurrent recall and a concurrent sweep serialize on the store lock.
+    Wrapped fail-soft so a forget hiccup never disturbs the tool call.
+    """
+    try:
+        from daecore.memory.forget import (
+            ENTRY_SWEEP_THROTTLE_SECONDS,
+            maybe_sweep_due,
+        )
+        import daecore.server as _server
+
+        config = _server._get_config()
+
+        def _run() -> None:
+            try:
+                maybe_sweep_due(
+                    config,
+                    trigger='autonomous',
+                    throttle_seconds=ENTRY_SWEEP_THROTTLE_SECONDS,
+                )
+            except Exception:  # noqa: BLE001 — best-effort background sweep
+                pass
+
+        threading.Thread(
+            target=_run,
+            name='daecore-forget-entry-sweep',
+            daemon=True,
+        ).start()
+    except Exception:  # noqa: BLE001 — never disturb the tool path
+        pass
+
+
 def run_mcp_tool(tool_name: str, ctx: Any | None, fn: Callable[[], _T]) -> _T:
     """Run ``fn`` under the configured native MCP tool deadline."""
+    _dispatch_autonomous_forget_sweep()
     timeout_sec = _resolve_timeout_seconds()
     if timeout_sec <= 0:
         return fn()

@@ -189,7 +189,9 @@ class CheckDaemonHealthTests(unittest.TestCase):
         self.assertEqual(status, 'OK')
         self.assertIn('0.1.0', msg)
 
-    def test_health_payload_stale_runtime_returns_warn(self):
+    def test_health_payload_stale_runtime_returns_activation(self):
+        # A running daemon serving a stale runtime fingerprint is the daemon's
+        # genuine applicable-but-DEGRADED case: loud (ACTIVATION), not WARN.
         response = MagicMock()
         response.__enter__.return_value = response
         response.__exit__.return_value = False
@@ -205,10 +207,13 @@ class CheckDaemonHealthTests(unittest.TestCase):
             _finding_10 = _check_daemon_http_health()
             name, status, msg = _finding_10.name, _finding_10.status, _finding_10.message
         self.assertEqual(name, 'daemon-health')
-        self.assertEqual(status, 'WARN')
+        self.assertEqual(status, 'ACTIVATION')
         self.assertIn('stale runtime', msg)
 
-    def test_health_payload_missing_runtime_fingerprint_returns_warn(self):
+    def test_health_payload_missing_runtime_fingerprint_returns_activation(self):
+        # No runtime_fingerprint in the payload reads as a mismatch against the
+        # current fingerprint, so it routes through the same stale/degraded
+        # branch — also loud ACTIVATION.
         response = MagicMock()
         response.__enter__.return_value = response
         response.__exit__.return_value = False
@@ -223,7 +228,7 @@ class CheckDaemonHealthTests(unittest.TestCase):
             _finding_11 = _check_daemon_http_health()
             name, status, msg = _finding_11.name, _finding_11.status, _finding_11.message
         self.assertEqual(name, 'daemon-health')
-        self.assertEqual(status, 'WARN')
+        self.assertEqual(status, 'ACTIVATION')
         self.assertIn('stale runtime', msg)
 
 

@@ -96,7 +96,9 @@ class DaemonHealthAutoClearTests:
         _finding = doctor_checks._check_daemon_http_health()
         name, status, message = _finding.name, _finding.status, _finding.message
         assert name == 'daemon-health'
-        assert status == 'WARN'
+        # A running-but-stale daemon is the daemon's applicable-but-DEGRADED
+        # case: loud ACTIVATION, not a non-blocking WARN.
+        assert status == 'ACTIVATION'
         assert 'stale runtime fingerprint' in message
 
     def test_marker_with_wrong_fingerprint_does_not_clear(

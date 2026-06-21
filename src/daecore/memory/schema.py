@@ -198,31 +198,19 @@ def normalize_query(query: str) -> str:
 
 
 def memory_id(content: str, scope: str | None = None) -> str:
-    """Content-addressed record id over (scope, normalized content).
+    """Content-addressed record id over normalized content ALONE.
 
-    Deliberately tier-FREE: tier is derived metadata (classifier stamps,
-    re-threshold passes, decay recomputes can all move it) and an id that
-    encoded it would orphan the record on every re-stamp. Identical content
-    in the same scope is the same memory regardless of durability.
+    Deliberately tier-FREE and scope-FREE: the same insight written across
+    workspaces is ONE memory that reinforces, not N fragments. `scope` is
+    accepted (call-sites pass it positionally and the live per-repo→home
+    migration at migration.py:75 still calls `memory_id(content, scope)`)
+    but is IGNORED for the id — it survives only as a single-origin
+    provenance tag on the record, never narrowing identity. Tier is likewise
+    derived metadata (classifier stamps, re-threshold passes, decay can all
+    move it) and an id encoding it would orphan the record on every re-stamp.
     """
-    key = f'{scope or ""}\n{normalize_content(content).lower()}'
+    key = normalize_content(content).lower()
     return 'mem_' + hashlib.sha256(key.encode('utf-8')).hexdigest()[:20]
-
-
-def legacy_memory_ids(content: str, scope: str | None = None) -> list[str]:
-    """Ids the retired tier-qualified algorithm would have assigned to this
-    content — one per tier. Stores written before the tier-free id keep
-    their original ids on disk (history, edges, and events hang off them),
-    so the write path probes these before concluding content is new;
-    without the probe, re-remembering identical content would duplicate the
-    record instead of reinforcing it."""
-    base = normalize_content(content).lower()
-    return [
-        'mem_' + hashlib.sha256(
-            f'{tier.value}\n{scope or ""}\n{base}'.encode('utf-8')
-        ).hexdigest()[:20]
-        for tier in MemoryTier
-    ]
 
 
 def memory_edge_id(source_id: str, target_id: str, edge_type: MemoryEdgeType | str = MemoryEdgeType.COACTIVATED) -> str:
@@ -353,13 +341,6 @@ class MemoryRecord:
     invalid_at: datetime | None = None
     observed_at: datetime | None = None
     superseded_at: datetime | None = None
-    # Explicit firing condition for procedural rules (memory_kind='procedural').
-    # When present, the salience engine fires this record deterministically
-    # whenever the situation matches, rather than relying solely on retrieval.
-    # None means no explicit trigger — the record is eligible for inferred
-    # firing only. The payload round-trips via to_dict/from_dict so the
-    # encrypted-store hybrid design picks it up through the payload column.
-    trigger_condition: dict[str, Any] | None = None
     # Classifier stamp provenance (None on records whose types were declared
     # by a caller rather than inferred). facet_posteriors carries the FULL
     # per-facet probability map so re-thresholding is a metadata operation;
@@ -372,11 +353,26 @@ class MemoryRecord:
     declared_types: list[str] | None = None
     # Origin workspace (ws-<base32>) the memory was written under, stamped at
     # `remember` time from the active workspace. NULL when no workspace is active
-    # (single-repo, or global mode with no `daecore use` pointer). Memory stays
-    # all-visible across workspaces regardless — this tag only makes a record
-    # identifiable by origin, never narrows recall (see the chunks `memory_class`
-    # exemption in the corpus workspace filter).
+    # (single-repo, or global mode with no `daecore use` pointer). It NEVER acts
+    # as a HARD recall filter: memory is exempt from the corpus workspace
+    # membership filter (see the chunks `memory_class` exemption). Under the
+    # `global` recall posture it IS a SOFT ranking prior on the memory axis —
+    # local-origin (active-workspace) memory is dense-floor-exempt + boosted,
+    # foreign-origin memory must clear the foreign dense-floor, and NULL-origin
+    # memory is admitted unboosted. That is relevance ranking, not isolation:
+    # irrelevant foreign memory can rank out, but no workspace is hard-hidden.
     workspace_id: str | None = None
+    # Number of DISTINCT origins (distinct workspace_id, or scope when no
+    # workspace is active) that independently wrote this exact content. With
+    # the content-only `memory_id`, the same insight from two repos collapses
+    # onto one record; this counts how many such origins corroborated it. It is
+    # an OBSERVED signal only — it does NOT feed confidence (duplicate-remember
+    # keeps confidence flat) and nothing reads it for ranking yet; it is
+    # available for future ranking. Min 1 (the record's own first write). The
+    # set of seen origins is tracked in `metadata['corroboration_origins']`
+    # (capped) so the live reinforce path increments only on a genuinely new
+    # origin.
+    corroboration_count: int = 1
     schema_version: int = MEMORY_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
@@ -448,12 +444,12 @@ class MemoryRecord:
             'invalid_at': format_time(self.invalid_at) if self.invalid_at else None,
             'observed_at': format_time(self.observed_at) if self.observed_at else None,
             'superseded_at': format_time(self.superseded_at) if self.superseded_at else None,
-            'trigger_condition': self.trigger_condition,
             'facet_posteriors': dict(self.facet_posteriors) if self.facet_posteriors else None,
             'classifier_version': self.classifier_version,
             'tau_version': self.tau_version,
             'declared_types': list(self.declared_types) if self.declared_types else None,
             'workspace_id': self.workspace_id,
+            'corroboration_count': self.corroboration_count,
         }
 
     @classmethod
@@ -599,7 +595,6 @@ class MemoryRecord:
             invalid_at=parse_time(data.get('invalid_at')) if data.get('invalid_at') else None,
             observed_at=parse_time(data.get('observed_at')) if data.get('observed_at') else parse_time(data.get('created_at')),
             superseded_at=parse_time(data.get('superseded_at')) if data.get('superseded_at') else None,
-            trigger_condition=data.get('trigger_condition') if isinstance(data.get('trigger_condition'), dict) else None,
             facet_posteriors=(
                 {str(k): float(v) for k, v in data['facet_posteriors'].items()}
                 if isinstance(data.get('facet_posteriors'), dict) else None
@@ -611,6 +606,7 @@ class MemoryRecord:
                 if isinstance(data.get('declared_types'), list) else None
             ),
             workspace_id=data.get('workspace_id'),
+            corroboration_count=max(1, int(data.get('corroboration_count', 1))),
         )
         from daecore.memory.validation import validate_record
         validate_record(record)

@@ -17,7 +17,7 @@ Schema (all sections optional unless marked required):
     # DAECORE_EMBED_MODEL env var overrides at runtime
 
     [reranker]
-    model = "jinaai/jina-reranker-v1-turbo-en"  # default
+    model = "daecore/gte-reranker-modernbert"   # default
     # DAECORE_RERANKER env var overrides at runtime
 
     [fusion]
@@ -25,8 +25,8 @@ Schema (all sections optional unless marked required):
     alpha = 0.6                                 # only when mode = "tm2c2"
 
     [[sources]]                                 # one or more
-    name = "lessons"                            # required; may mint `recall_<name>` MCP tool
-    path = "docs/lessons.md"                    # required (or `path_glob`)
+    name = "decisions"                          # required; may mint `recall_<name>` MCP tool
+    path = "docs/decisions/*.md"                # required (or `path_glob`)
     reconstitute = false                        # optional; group an entry's bullets at recall
     [sources.parser_options]                    # passed verbatim to the shape extractor
     labels = ["TRAP", "PATTERN"]
@@ -72,6 +72,7 @@ from daecore.config.schema import (
     InduceConfig,
     LiveReindexConfig,
     McpConfig,
+    MemoryConfig,
     OverrideConfig,
     RootConfig,
     SalienceConfig,
@@ -346,20 +347,28 @@ def _parse_salience(d: dict) -> SalienceConfig:
         raise ConfigError(
             f"salience.relevance_threshold must be in [0,1] (got {threshold})"
         )
+    nudge_cooldown = int(d.get("nudge_cooldown_seconds", default.nudge_cooldown_seconds))
+    if os.environ.get('DAECORE_NUDGE_COOLDOWN_SECONDS', '').strip():
+        nudge_cooldown = int(envconf.get('DAECORE_NUDGE_COOLDOWN_SECONDS'))
+    if nudge_cooldown < 0:
+        raise ConfigError(
+            f"salience.nudge_cooldown_seconds must be >= 0 (got {nudge_cooldown})"
+        )
     return SalienceConfig(
         enabled=enabled,
         fire_unverified=fire_unverified,
         relevance_threshold=threshold,
         advisory_token_budget=budget,
+        nudge_cooldown_seconds=nudge_cooldown,
     )
 
 
 def _parse_cross_workspace(d: dict) -> CrossWorkspaceConfig:
     """Parse `[recall.cross_workspace]` — the default cross-workspace recall posture.
 
-    Single key `default` in {"all", "active"} (default "active"). Validated at
-    load time so a typo fails fast rather than silently flipping the recall
-    default.
+    Single key `default` in {"all", "active", "global"} (default "global").
+    Validated at load time so a typo fails fast rather than silently flipping the
+    recall default.
     """
     default = CrossWorkspaceConfig()
     raw = d.get("default", default.default)
@@ -369,6 +378,32 @@ def _parse_cross_workspace(d: dict) -> CrossWorkspaceConfig:
             f"{VALID_CROSS_WORKSPACE_DEFAULTS} (got {raw!r})"
         )
     return CrossWorkspaceConfig(default=raw)
+
+
+def _parse_memory(d: dict) -> MemoryConfig:
+    """Parse `[memory]` -- generated-memory write-path knobs (R9 near-dup gate).
+
+    ``near_dup_dedup`` is DEFAULT-OFF. A quoted-string TOML value (e.g.
+    ``near_dup_dedup = "true"``) coerces truthy under ``bool(...)`` and would
+    silently arm a gate the operator did not intend -- reject any non-boolean
+    rather than guess, mirroring the strict ``[salience]`` bool handling. The
+    cosine threshold is validated into [0,1] at load time so a typo fails fast
+    rather than shipping a dead (>1) or always-firing (<=0) gate.
+    """
+    default = MemoryConfig()
+    if not d:
+        return default
+    dedup = d.get("near_dup_dedup", default.near_dup_dedup)
+    if not isinstance(dedup, bool):
+        raise ConfigError(
+            f"memory.near_dup_dedup must be a boolean (got {dedup!r})"
+        )
+    threshold = float(d.get("near_dup_threshold", default.near_dup_threshold))
+    if not (0.0 <= threshold <= 1.0):
+        raise ConfigError(
+            f"memory.near_dup_threshold must be in [0,1] (got {threshold})"
+        )
+    return MemoryConfig(near_dup_dedup=dedup, near_dup_threshold=threshold)
 
 
 def _resolve_repo_root(config_path: Path | None, explicit_root: Path | None) -> Path:
@@ -894,6 +929,7 @@ def _build_config(
     cross_workspace_cfg = _parse_cross_workspace(
         (data.get("recall") or {}).get("cross_workspace") or {}
     )
+    memory_cfg = _parse_memory(data.get("memory") or {})
 
     return Config(
         repo_root=repo_root,
@@ -916,6 +952,7 @@ def _build_config(
         spatial_bias=spatial_bias,
         salience=salience,
         cross_workspace=cross_workspace_cfg,
+        memory=memory_cfg,
         memory_root=memory_root,
         is_global=is_global,
         registry_signature=registry_signature,

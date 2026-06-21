@@ -36,7 +36,6 @@ from daecore.memory.schema import (
     MemoryState,
     MemoryTier,
     memory_edge_id,
-    legacy_memory_ids,
     memory_id,
     normalize_query,
     tier_for_types,
@@ -54,6 +53,15 @@ from daecore.memory.zone import derive_zone as _derive_zone
 # behavior. Never loaded on declared-type writes.
 _write_classifier = None
 _write_classifier_loaded = False
+
+# Sentinel distinguishing "caller supplied no workspace origin" (resolve it from
+# the active-workspace pointer -- the legacy path for direct callers like the
+# rewrite migration and tests) from "caller supplied an explicit origin, possibly
+# None" (the WAL drain threading a per-request-resolved workspace_id, where None
+# means 'no active workspace', not 'unknown'). Without this, a None from the
+# drain would fall back to the pointer and re-introduce the async-drain
+# cross-repo write-provenance contamination the per-request cwd resolution fixes.
+_WORKSPACE_UNSET = object()
 
 
 def _get_write_classifier():
@@ -76,6 +84,18 @@ DEFAULT_OVERLOAD_WINDOW_HOURS = 1.0
 # but doesn't need infinite history to satisfy the threshold of 2.
 _PRODUCER_HISTORY_CAP = 32
 _DISTINCT_QUERIES_CAP = 32
+# Distinct corroboration origins tracked per record (workspace_id, or scope
+# when no workspace is active). Capped FIFO so a record reinforced from many
+# repos can't bloat; once full, a never-seen origin still bumps
+# corroboration_count but its tag may be evicted (count is the durable signal,
+# the origin list is a bounded sample).
+_CORROBORATION_ORIGINS_CAP = 64
+
+# Distinct incoming phrasings preserved on a near-dup suppress (R9). The
+# incoming content is NEVER destroyed on a suppress-and-reinforce: it is kept
+# verbatim as an alternate phrasing of the matched record, capped FIFO so a
+# hot record reinforced from many reworded writes can't bloat its metadata.
+_ALTERNATE_PHRASINGS_CAP = 32
 
 # Promotion threshold for `candidate → active`. ADR Decision 3 / 2026-05-09
 # amendment: "recall_count ≥ 2 across distinct queries (normalised)."
@@ -145,6 +165,23 @@ class Engine:
 
     def __init__(self, store: MemoryStore) -> None:
         self._store = store
+        # Write-time near-duplicate dedup gate (R9, shape A: suppress-and-
+        # reinforce). DEFAULT-OFF: the whole mechanism is inert until an
+        # operator sets `near_dup_dedup=true` in `[memory]` AND the daemon
+        # wires a probe. The engine never reads config itself (MemoryStore does
+        # not retain the Config); the daemon sets these attributes when it
+        # constructs the store/engine with a hot searcher. Tests set them
+        # directly. Three independent states so "disabled" and "enabled but no
+        # probe wired" stay distinguishable:
+        #   _near_dup_enabled  — operator kill switch (False == today's behavior)
+        #   _near_dup_threshold — cosine bar (a GUESS pending calibration)
+        #   _near_dup_probe    — Callable[[str], tuple[str, float] | None] that
+        #                        embeds the incoming content + returns the
+        #                        nearest PROJECTED memory's (record_id, cosine),
+        #                        or None. None == fail-soft skip (insert as new).
+        self._near_dup_enabled: bool = False
+        self._near_dup_threshold: float = 0.93
+        self._near_dup_probe = None
 
     @property
     def _b(self):
@@ -288,6 +325,176 @@ class Engine:
                 ))
         return record
 
+    def _reinforce_existing_locked(
+        self,
+        records: dict[str, MemoryRecord],
+        target: MemoryRecord,
+        *,
+        tags: list[str] | None,
+        evidence: dict[str, Any] | None,
+        scope: str | None,
+        confidence: float,
+        source: str,
+        resolved_origin: str,
+        resolved_types: list[str],
+        created_at,
+        reason: str,
+        alternate_phrasing: str | None = None,
+        workspace_id=_WORKSPACE_UNSET,
+    ) -> MemoryRecord:
+        """Reinforce an already-stored record instead of inserting a twin.
+
+        The single reinforcement path shared by the exact-id-dup branch (the
+        content-only memory_id collapse) and the R9 near-duplicate suppress.
+        Both must apply IDENTICAL corroboration / producer-history / confidence
+        semantics so the two paths cannot drift — in particular the R2 lock that
+        a duplicate (exact OR near) can never RAISE confidence (held flat; only
+        an `attempted`/`accepted` audit line is recorded).
+
+        On the near-dup path the incoming wording differs from the matched
+        record's stored content, so it is preserved verbatim as an alternate
+        phrasing (``alternate_phrasing=``) — the write is suppressed, never
+        destroyed. ``target`` may have an id different from the just-computed
+        content id; all writes/activation key off ``target.id``.
+        """
+        if tags:
+            target.tags = sorted(set(target.tags).union(tags))
+        if evidence:
+            target.evidence.update(evidence)
+        # Corroboration: the content-only id collapses the same insight written
+        # across workspaces onto this one record. Count DISTINCT origins (active
+        # workspace_id, or scope when no workspace is active) that have
+        # independently written it. Increment only on a genuinely NEW origin — a
+        # same-origin re-remember must not bump it. This is an observed signal;
+        # it does NOT touch confidence (held flat below) and nothing reads it for
+        # ranking yet. The origin definition here is IDENTICAL to the one the
+        # content-rekey migration uses, so a migrated count and live increments
+        # agree.
+        # Origin = the per-request workspace threaded from the WAL (resolved from
+        # the relay cwd at request time), so a re-remember from repo B is
+        # attributed to B even while the daemon pointer rests on repo A -- the
+        # SAME resolution the create path uses. Falls back to the live pointer
+        # only for direct callers (sentinel unset).
+        if workspace_id is _WORKSPACE_UNSET:
+            from daecore.workspace.registry import resolve_active_workspace
+            incoming_origin = resolve_active_workspace() or scope
+        else:
+            incoming_origin = workspace_id or scope
+        if incoming_origin is not None:
+            seen_origins = list(
+                target.metadata.get('corroboration_origins') or []
+            )
+            if not seen_origins:
+                # Seed with the record's own first-write origin so a same-origin
+                # re-remember on a record that predates this tracking does not
+                # get mis-counted as a new origin.
+                first_origin = target.workspace_id or target.scope
+                if first_origin is not None:
+                    seen_origins.append(first_origin)
+            if incoming_origin not in seen_origins:
+                target.corroboration_count = (
+                    max(1, int(target.corroboration_count)) + 1
+                )
+                seen_origins.append(incoming_origin)
+                if len(seen_origins) > _CORROBORATION_ORIGINS_CAP:
+                    seen_origins = seen_origins[-_CORROBORATION_ORIGINS_CAP:]
+                target.metadata['corroboration_origins'] = seen_origins
+        # Scope axis (distinct from the origin axis above): the content-only id
+        # folds the SAME insight written under different scopes onto this one
+        # record. The two scope readers (search._scope_matches,
+        # forget._scope_matches) consult ONLY metadata['migration_alternate_scopes'],
+        # so an incoming write under a scope != the survivor's must record that
+        # scope there -- else scoped recall_memory(scope=incoming) and scoped
+        # forget(scope=incoming) both miss the folded memory. Keyed on the
+        # INCOMING scope= parameter, NOT incoming_origin (origin is
+        # workspace-or-scope; scope is the axis the readers match). Mirrors the
+        # content-rekey migration and migration.merge_from writers.
+        if scope is not None and scope != target.scope:
+            alt_scopes = list(target.metadata.get('migration_alternate_scopes') or [])
+            if scope not in alt_scopes:
+                alt_scopes.append(scope)
+                target.metadata['migration_alternate_scopes'] = alt_scopes
+        attempted_confidence = max(0.0, min(1.0, float(confidence)))
+        target.metadata.setdefault('confidence_sources', []).append({
+            'source': source,
+            'source_origin': resolved_origin,
+            'attempted_confidence': attempted_confidence,
+            'accepted_confidence': target.confidence,
+            'reason': 'duplicate remember cannot raise confidence',
+            'ts': created_at.isoformat(),
+        })
+        new_types = [t for t in resolved_types if t not in target.types]
+        if new_types:
+            target.types = list(target.types) + new_types
+        history = list(target.metadata.get('producer_history', []))
+        history.append({
+            'source': source,
+            'source_origin': resolved_origin,
+            'ts': created_at.isoformat(),
+        })
+        if len(history) > _PRODUCER_HISTORY_CAP:
+            history = history[-_PRODUCER_HISTORY_CAP:]
+        target.metadata['producer_history'] = history
+        if alternate_phrasing is not None:
+            # Preserve the suppressed write's exact wording. De-duplicate so a
+            # repeated near-dup write does not append the same phrasing twice;
+            # cap FIFO so a hot record cannot bloat its metadata.
+            phrasings = list(target.metadata.get('alternate_phrasings') or [])
+            if alternate_phrasing not in phrasings:
+                phrasings.append(alternate_phrasing)
+                if len(phrasings) > _ALTERNATE_PHRASINGS_CAP:
+                    phrasings = phrasings[-_ALTERNATE_PHRASINGS_CAP:]
+                target.metadata['alternate_phrasings'] = phrasings
+        records[target.id] = target
+        self._b._write_records(records)
+        return self.activate(
+            target.id,
+            MemoryEventType.RECALLED,
+            now=created_at,
+            reason=reason,
+        )
+
+    def _near_dup_match(
+        self,
+        content: str,
+        records: dict[str, MemoryRecord],
+    ) -> MemoryRecord | None:
+        """Return a live, activatable record the incoming content near-duplicates.
+
+        Consults the injected probe (which embeds ``content`` and returns the
+        nearest PROJECTED memory's ``(record_id, cosine)`` or None). The probe
+        reads a SEPARATE searcher/index — never the store lock — so it cannot
+        deadlock against the lock this runs inside. Returns the matched record
+        ONLY when every fail-soft guard passes; otherwise None (-> INSERT):
+
+          * probe raised, returned None, or returned no id      -> None
+          * cosine below the configured threshold               -> None
+          * matched id is not in this records snapshot (gone)   -> None
+          * matched record is not activatable (terminal/dead)   -> None
+
+        The last two re-validate UNDER the caller's lock against the live
+        snapshot so a record that vanished or was superseded between the probe
+        (outside the lock) and now is never reinforced against a tombstone.
+        """
+        try:
+            hit = self._near_dup_probe(content)
+            if not hit:
+                return None
+            # A malformed probe return (non-2-tuple, non-float cosine) must
+            # fail soft to INSERT, never raise out of the write path — so the
+            # unpack + validation stay INSIDE this guard, not after it.
+            matched_id, cosine = hit
+            if not matched_id or float(cosine) < float(self._near_dup_threshold):
+                return None
+        except Exception:  # noqa: BLE001 — a probe error must never block a write
+            return None
+        target = records.get(matched_id)
+        if target is None:
+            return None
+        if target.state not in ACTIVATABLE_STATES or target.state in TERMINAL_STATES:
+            return None
+        return target
+
     def remember(
         self,
         content: str,
@@ -321,7 +528,6 @@ class Engine:
         validation_status: str | None = None,
         action_vector: str | None = None,
         memory_kind: str | None = None,
-        trigger_condition: dict[str, Any] | None = None,
         zone: str | None = None,
         code_anchors: list[dict[str, Any]] | None = None,
         valid_at=None,
@@ -336,6 +542,10 @@ class Engine:
         classifier_version: str | None = None,
         tau_version: str | None = None,
         declared_types: list[str] | None = None,
+        # Per-request origin workspace, resolved at request-handling time from the
+        # relay-stamped cwd and threaded through the WAL (see the remember MCP
+        # tool). Unset for direct callers -> resolve from the pointer below.
+        workspace_id=_WORKSPACE_UNSET,
     ) -> MemoryRecord:
         # Type-taxonomy resolution. Canonical kwarg is `types=` (list); the
         # single-value `type=` and the legacy `kind=` aliases lift to a
@@ -428,49 +638,50 @@ class Engine:
         with self._store._locked():
             records = self._b._read_records()
             existing = records.get(record_id)
-            if existing is None:
-                # Stores written before the tier-free id keep their original
-                # tier-qualified ids; probe them so identical content
-                # reinforces the existing record instead of duplicating it.
-                for legacy_id in legacy_memory_ids(content, scope):
-                    if legacy_id in records:
-                        record_id = legacy_id
-                        existing = records[legacy_id]
-                        break
             if existing:
-                if tags:
-                    existing.tags = sorted(set(existing.tags).union(tags))
-                if evidence:
-                    existing.evidence.update(evidence)
-                attempted_confidence = max(0.0, min(1.0, float(confidence)))
-                existing.metadata.setdefault('confidence_sources', []).append({
-                    'source': source,
-                    'source_origin': resolved_origin,
-                    'attempted_confidence': attempted_confidence,
-                    'accepted_confidence': existing.confidence,
-                    'reason': 'duplicate remember cannot raise confidence',
-                    'ts': created_at.isoformat(),
-                })
-                new_types = [t for t in resolved_types if t not in existing.types]
-                if new_types:
-                    existing.types = list(existing.types) + new_types
-                history = list(existing.metadata.get('producer_history', []))
-                history.append({
-                    'source': source,
-                    'source_origin': resolved_origin,
-                    'ts': created_at.isoformat(),
-                })
-                if len(history) > _PRODUCER_HISTORY_CAP:
-                    history = history[-_PRODUCER_HISTORY_CAP:]
-                existing.metadata['producer_history'] = history
-                records[record_id] = existing
-                self._b._write_records(records)
-                return self.activate(
-                    record_id,
-                    MemoryEventType.RECALLED,
-                    now=created_at,
+                return self._reinforce_existing_locked(
+                    records,
+                    existing,
+                    tags=tags,
+                    evidence=evidence,
+                    scope=scope,
+                    confidence=confidence,
+                    source=source,
+                    resolved_origin=resolved_origin,
+                    resolved_types=resolved_types,
+                    created_at=created_at,
                     reason='duplicate remember reinforced existing memory',
+                    workspace_id=workspace_id,
                 )
+            # R9 near-duplicate gate. Reached ONLY on an exact-id MISS (the
+            # exact-dup path above already returned). DEFAULT-OFF and fail-soft:
+            # inert unless an operator enabled it AND the daemon wired a probe.
+            # On uncertainty / probe error / no hit / a dead matched record, fall
+            # through to INSERT (bias-to-insert — a false suppress silently drops
+            # a genuinely-new write). The probe consults a SEPARATE read index
+            # (never the store lock held here) and is warmth-gated daemon-side so
+            # it can't block on a cold model load; it returns the nearest match's
+            # id which we re-fetch from THIS in-lock snapshot, so a record that
+            # vanished or went terminal between projection and now is never
+            # reinforced against a tombstone.
+            if self._near_dup_enabled and self._near_dup_probe is not None:
+                matched = self._near_dup_match(content, records)
+                if matched is not None:
+                    return self._reinforce_existing_locked(
+                        records,
+                        matched,
+                        tags=tags,
+                        evidence=evidence,
+                        scope=scope,
+                        confidence=confidence,
+                        source=source,
+                        resolved_origin=resolved_origin,
+                        resolved_types=resolved_types,
+                        created_at=created_at,
+                        reason='near-duplicate remember reinforced existing memory',
+                        alternate_phrasing=content,
+                        workspace_id=workspace_id,
+                    )
             overload = self.intake_pressure(
                 now=created_at,
                 threshold=overload_threshold,
@@ -539,11 +750,18 @@ class Engine:
             if resolved_code_anchors and resolved_zone == 'unanchored':
                 anchors = [_CodeAnchor.from_dict(a) for a in resolved_code_anchors]
                 resolved_zone = _derive_zone(anchors)
-            # Stamp the origin workspace (active-workspace pointer, validated)
-            # at creation. NULL in single-repo / no-active-pointer modes. Memory
-            # stays all-visible across workspaces; this only tags the origin.
-            from daecore.workspace.registry import resolve_active_workspace
-            origin_workspace_id = resolve_active_workspace()
+            # Stamp the origin workspace at creation. NULL in single-repo /
+            # no-active-workspace modes. Memory stays all-visible across
+            # workspaces; this only tags the origin. A WAL-threaded value
+            # (resolved per-request from the relay cwd) is honored verbatim --
+            # including an explicit None -- so the async drainer cannot re-resolve
+            # against a since-changed pointer; only a truly-unset call (direct
+            # callers) falls back to the live pointer.
+            if workspace_id is _WORKSPACE_UNSET:
+                from daecore.workspace.registry import resolve_active_workspace
+                origin_workspace_id = resolve_active_workspace()
+            else:
+                origin_workspace_id = workspace_id
             record = MemoryRecord(
                 id=record_id,
                 content=content,
@@ -569,7 +787,6 @@ class Engine:
                 validation_status=validation_status or 'unverified',
                 action_vector=resolved_action_vector,
                 memory_kind=resolved_memory_kind,
-                trigger_condition=trigger_condition,
                 zone=resolved_zone,
                 code_anchors=resolved_code_anchors,
                 valid_at=valid_at,

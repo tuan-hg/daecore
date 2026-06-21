@@ -1,16 +1,16 @@
 """SalienceEngine - end-to-end firing pipeline.
 
-Composition tests over the runtime order operators see: situation → infer +
-explicit-match → gate → compose → commit. Exercises the runtime seams:
-the fail-closed floor end-to-end, explicit-rule firing, cross-project refusal,
-cooldown/dedup across calls, context-pressure skip, the gate-decides /
-engine-commits split, and commit-only-what-renders under compose truncation.
+Composition tests over the runtime order operators see: situation → infer →
+gate → compose → commit. Inference is the sole firing model — there are no
+explicit operator rules. Exercises the runtime seams: the fail-closed floor
+end-to-end, inferred firing, cross-project refusal, dedup across calls,
+context-pressure skip, the generic adoption NUDGE, the audit decision field,
+the gate-decides / engine-commits split, and commit-only-what-renders under
+compose truncation.
 """
 from __future__ import annotations
 
-from datetime import timedelta
-
-from daecore.memory.schema import MemoryRecord, MemoryTier, utc_now
+from daecore.memory.schema import MemoryRecord, MemoryTier
 from daecore.salience.engine import SalienceEngine
 from daecore.salience.gate import GateConfig, _content_hash
 from daecore.salience.situation import SituationVector
@@ -21,7 +21,6 @@ def _rec(
     content,
     *,
     memory_kind=None,
-    trigger=None,
     epistemic_class='canonical',
     validation_status='canonical',
     scope=None,
@@ -32,7 +31,6 @@ def _rec(
         content=content,
         tier=MemoryTier.LONG,
         memory_kind=memory_kind,
-        trigger_condition=trigger,
         epistemic_class=epistemic_class,
         validation_status=validation_status,
         scope=scope,
@@ -58,16 +56,6 @@ class _FakeBackend:
         return self._corpus[:limit]
 
 
-class _RecordingStats:
-    """Duck-typed RuleFireStats — captures explicit-fire commits."""
-
-    def __init__(self):
-        self.fires = []
-
-    def record_fire(self, rule_id, project_id):
-        self.fires.append((rule_id, project_id))
-
-
 def _situation(
     *,
     session_id='s1',
@@ -89,35 +77,18 @@ def _situation(
     )
 
 
-def _engine(backend, *, scope='proj', rules=(), rule_stats=None, on_fire=None,
-            gate_config=None, per_reminder_tokens=None):
+def _engine(backend, *, scope='proj', on_fire=None, gate_config=None,
+            per_reminder_tokens=None):
     return SalienceEngine(
         backend,
         scope=scope,
-        rules_provider=lambda: list(rules),
-        rule_stats=rule_stats,
         on_fire=on_fire,
         gate_config=gate_config,
         per_reminder_tokens=per_reminder_tokens,
     )
 
 
-_PROMOTED = dict(epistemic_class='confirmed', validation_status='empirically_validated')
-
-
 class EngineFiringTests:
-    def test_explicit_rule_fires_and_records(self) -> None:
-        rule = _rec('rule-1', 'MUST guard the ledger posting rule', memory_kind='procedural',
-                    trigger={'zone_match': ['ledger']}, scope='proj', action_vector='require', **_PROMOTED)
-        stats = _RecordingStats()
-        eng = _engine(_FakeBackend(), rules=[rule], rule_stats=stats)
-        res = eng.evaluate(_situation())
-        assert res.fired
-        assert 'guard the ledger' in res.system_reminder
-        assert res.fired_rule_ids == ('rule-1',)
-        assert res.fired_record_ids == ()
-        assert stats.fires == [('rule-1', 'proj')]
-
     def test_canonical_inferred_fires(self) -> None:
         rec = _rec('m1', 'canonical inferred guidance for the ledger')
         backend = _FakeBackend(items=[{'memory_id': 'm1', 'composite_score': 0.9}], records={'m1': rec})
@@ -125,19 +96,21 @@ class EngineFiringTests:
         assert res.fired
         assert res.fired_record_ids == ('m1',)
         assert res.fired_rule_ids == ()
+        assert res.decision == 'fire'
 
     def test_near_exhausted_budget_emits_nothing_not_an_overshoot(self) -> None:
         # The gate reserves content-only tokens, but the commit charges the whole
         # rendered reminder (wrapper + prefixes). A budget too small for the
         # rendered reminder must emit nothing rather than commit an over-budget
-        # one. The content clears the gate's cheap pre-filter; budget_chars
-        # (9*4=36) is under the reserved wrapper, so compose renders empty.
+        # one. budget_chars (9*4=36) is under the reserved wrapper, so compose
+        # renders empty.
         rec = _rec('m1', 'use decimal')
         backend = _FakeBackend(items=[{'memory_id': 'm1', 'composite_score': 0.9}], records={'m1': rec})
         res = _engine(backend, gate_config=GateConfig(advisory_token_budget=9)).evaluate(_situation())
         assert not res.fired
         assert res.token_cost == 0
         assert 'budget_exhausted' in res.reasons
+        assert res.decision == 'skip'
 
     def test_below_floor_inferred_never_surfaces(self) -> None:
         below = _rec('m1', 'agent-authored synth advice', epistemic_class='agent_authored',
@@ -155,17 +128,10 @@ class EngineFiringTests:
         assert res.fired
         assert res.fired_record_ids == ('c1',)
 
-    def test_cross_project_rule_refused(self) -> None:
-        rule = _rec('rule-x', 'rule from another project', memory_kind='procedural',
-                    trigger={'zone_match': ['ledger']}, scope='other-project', **_PROMOTED)
-        res = _engine(_FakeBackend(), scope='proj', rules=[rule]).evaluate(_situation())
-        assert not res.fired
-
     def test_cross_project_inferred_refused(self) -> None:
-        # The post-merge scope filter (not just the rule-loader) refuses a
-        # foreign-scope generated-memory record served by similarity — the
-        # production-likely cross-project path (the backend retrieves by
-        # similarity, not scope).
+        # The post-merge scope filter refuses a foreign-scope generated-memory
+        # record served by similarity — the production-likely cross-project path
+        # (the backend retrieves by similarity, not scope).
         foreign = _rec('m-foreign', 'guidance from another project', scope='other-project')
         backend = _FakeBackend(items=[{'memory_id': 'm-foreign', 'composite_score': 0.9}],
                                records={'m-foreign': foreign})
@@ -179,6 +145,7 @@ class EngineFiringTests:
         assert not res.fired
         assert res.token_cost == 0
         assert res.fired_rule_ids == () and res.fired_record_ids == ()
+        assert res.decision == 'skip'
 
     def test_empty_prompt_returns_empty(self) -> None:
         rec = _rec('m1', 'canonical guidance')
@@ -194,17 +161,64 @@ class EngineFiringTests:
         eng.evaluate(_situation())
         assert len(seen) == 1 and seen[0].fired
 
+    def test_top_score_reported(self) -> None:
+        rec = _rec('m1', 'canonical guidance')
+        backend = _FakeBackend(items=[{'memory_id': 'm1', 'composite_score': 0.77}], records={'m1': rec})
+        res = _engine(backend).evaluate(_situation())
+        assert res.top_score is not None
+        assert abs(res.top_score - 0.77) < 1e-6
+
+
+class EngineNudgeTests:
+    """The generic adoption NUDGE — third outcome beside FIRE and SKIP."""
+
+    def _empty_backend(self):
+        # A sub-floor inferred memory: nothing FIREs, so the nudge path is live.
+        below = _rec('m1', 'agent-authored synth advice', epistemic_class='agent_authored',
+                     validation_status='unverified')
+        return _FakeBackend(items=[{'memory_id': 'm1', 'composite_score': 0.9}], records={'m1': below})
+
+    def test_nudge_fires_when_nothing_fires_and_cooldown_enabled(self) -> None:
+        eng = _engine(self._empty_backend(), gate_config=GateConfig(nudge_cooldown_seconds=3600))
+        res = eng.evaluate(_situation())
+        assert res.decision == 'nudge'
+        assert res.nudged
+        assert res.fired                       # a reminder text surfaced
+        assert 'Daecore' in res.system_reminder
+        assert res.fired_record_ids == ()      # nudge is not a memory fire
+        assert res.token_cost > 0
+
+    def test_nudge_silenced_within_cooldown_window(self) -> None:
+        eng = _engine(self._empty_backend(), gate_config=GateConfig(nudge_cooldown_seconds=3600))
+        first = eng.evaluate(_situation(session_id='s'))
+        assert first.decision == 'nudge'
+        second = eng.evaluate(_situation(session_id='s'))   # within cooldown
+        assert second.decision == 'skip'
+        assert not second.fired
+
+    def test_no_nudge_when_disabled(self) -> None:
+        eng = _engine(self._empty_backend(), gate_config=GateConfig(nudge_cooldown_seconds=0))
+        res = eng.evaluate(_situation())
+        assert res.decision == 'skip'
+
+    def test_fire_wins_over_nudge(self) -> None:
+        # A strongly-relevant canonical memory FIREs; the nudge never surfaces.
+        rec = _rec('m1', 'canonical inferred guidance for the ledger')
+        backend = _FakeBackend(items=[{'memory_id': 'm1', 'composite_score': 0.95}], records={'m1': rec})
+        eng = _engine(backend, gate_config=GateConfig(nudge_cooldown_seconds=3600))
+        res = eng.evaluate(_situation())
+        assert res.decision == 'fire'
+        assert res.fired_record_ids == ('m1',)
+
+    def test_nudge_reset_on_session_reset(self) -> None:
+        eng = _engine(self._empty_backend(), gate_config=GateConfig(nudge_cooldown_seconds=3600))
+        assert eng.evaluate(_situation(session_id='s')).decision == 'nudge'
+        assert eng.evaluate(_situation(session_id='s')).decision == 'skip'
+        eng.reset_session('s')                  # PreCompact boundary re-arms the nudge
+        assert eng.evaluate(_situation(session_id='s')).decision == 'nudge'
+
 
 class EngineStateTests:
-    def test_explicit_cooldown_across_calls(self) -> None:
-        rule = _rec('rule-1', 'guard the ledger', memory_kind='procedural',
-                    trigger={'zone_match': ['ledger'], 'cooldown_seconds': 60}, scope='proj', **_PROMOTED)
-        eng = _engine(_FakeBackend(), rules=[rule])
-        t0 = utc_now()
-        assert eng.evaluate(_situation(), now=t0).fired                                  # first fire
-        assert not eng.evaluate(_situation(), now=t0 + timedelta(seconds=10)).fired       # in cooldown
-        assert eng.evaluate(_situation(), now=t0 + timedelta(seconds=120)).fired          # cooldown elapsed
-
     def test_inferred_dedup_across_calls(self) -> None:
         rec = _rec('m1', 'canonical guidance shown once')
         backend = _FakeBackend(items=[{'memory_id': 'm1', 'composite_score': 0.9}], records={'m1': rec})
@@ -222,7 +236,7 @@ class EngineStateTests:
     def test_context_pressure_skips(self) -> None:
         rec = _rec('m1', 'canonical guidance')
         backend = _FakeBackend(items=[{'memory_id': 'm1', 'composite_score': 0.9}], records={'m1': rec})
-        sit = _situation(context_window_tokens=1000, estimated_used_tokens=700)  # 70% ≥ 60%
+        sit = _situation(context_window_tokens=1000, estimated_used_tokens=700)  # 70% >= 60%
         res = _engine(backend).evaluate(sit)
         assert res.skipped is True
         assert res.skip_reason == 'context_pressure_skip'
@@ -283,26 +297,6 @@ class EngineCommitTests:
         assert session.was_shown(_content_hash('A' * 300))
         assert not session.was_shown(_content_hash('B' * 300))
 
-    def test_explicit_dedup_split_preserved_end_to_end(self) -> None:
-        # Two distinct explicit rules with identical content + cooldown 0 → BOTH
-        # fire (content-hash dedup must not neuter the cooldown lane).
-        ra = _rec('rule-a', 'same rule text', memory_kind='procedural',
-                  trigger={'zone_match': ['ledger']}, scope='proj', **_PROMOTED)
-        rb = _rec('rule-b', 'same rule text', memory_kind='procedural',
-                  trigger={'zone_match': ['ledger']}, scope='proj', **_PROMOTED)
-        res = _engine(_FakeBackend(), rules=[ra, rb]).evaluate(_situation())
-        assert set(res.fired_rule_ids) == {'rule-a', 'rule-b'}
-
-    def test_refresh_rules_reloads_registry(self) -> None:
-        rules = []
-        eng = SalienceEngine(_FakeBackend(), scope='proj', rules_provider=lambda: list(rules))
-        assert not eng.evaluate(_situation()).fired  # no rules yet
-        rules.append(_rec('rule-1', 'guard the ledger', memory_kind='procedural',
-                          trigger={'zone_match': ['ledger']}, scope='proj', **_PROMOTED))
-        assert not eng.evaluate(_situation()).fired  # cached empty registry — still no fire
-        eng.refresh_rules()
-        assert eng.evaluate(_situation()).fired       # reloaded → fires
-
     def test_unverified_hash_no_drift_between_decide_and_commit(self) -> None:
         # The engine commits dedup via the SAME _content_hash the gate reads, so a
         # second identical eval dedups (proves decide/commit hash parity).
@@ -316,53 +310,43 @@ class EngineCommitTests:
 
 
 class EngineApiTests:
-    """The public surface the daemon + reconciler wire against."""
+    """The public surface the daemon wires against."""
 
     def test_set_on_fire_rewires_callback(self) -> None:
-        rule = _rec('rule-1', 'guard the ledger', memory_kind='procedural',
-                    trigger={'zone_match': ['ledger']}, scope='proj', **_PROMOTED)
-        eng = _engine(_FakeBackend(), rules=[rule])  # on_fire defaults to None
+        rec = _rec('m1', 'canonical inferred guidance')
+        backend = _FakeBackend(items=[{'memory_id': 'm1', 'composite_score': 0.9}], records={'m1': rec})
+        eng = _engine(backend)  # on_fire defaults to None
         fired = []
         eng.set_on_fire(lambda result, situation: fired.append(result))
         res = eng.evaluate(_situation())
         assert res.fired and len(fired) == 1 and fired[0] is res
 
     def test_set_on_fire_none_silences(self) -> None:
-        rule = _rec('rule-1', 'guard the ledger', memory_kind='procedural',
-                    trigger={'zone_match': ['ledger']}, scope='proj', **_PROMOTED)
+        rec = _rec('m1', 'canonical inferred guidance')
+        backend = _FakeBackend(items=[{'memory_id': 'm1', 'composite_score': 0.9}], records={'m1': rec})
         seen = []
-        eng = _engine(_FakeBackend(), rules=[rule], on_fire=lambda r, s: seen.append(r))
+        eng = _engine(backend, on_fire=lambda r, s: seen.append(r))
         eng.set_on_fire(None)
         assert eng.evaluate(_situation()).fired
         assert seen == []  # rewired to None → no callback fires
 
-    def test_rule_inventory_shape(self) -> None:
-        rule = _rec('R1', 'guard the ledger', memory_kind='procedural',
-                    trigger={'zone_match': ['ledger']}, scope='proj', **_PROMOTED)
-        inv = _engine(_FakeBackend(), scope='proj', rules=[rule]).rule_inventory()
-        assert len(inv) == 1
-        assert inv[0]['rule_id'] == 'R1' and inv[0]['project_id'] == 'proj'
-        assert 'observed_at' in inv[0]
-
-    def test_scope_and_rule_stats_properties(self) -> None:
-        stats = _RecordingStats()
-        eng = _engine(_FakeBackend(), scope='proj-A', rule_stats=stats)
+    def test_scope_property(self) -> None:
+        eng = _engine(_FakeBackend(), scope='proj-A')
         assert eng.scope == 'proj-A'
-        assert eng.rule_stats is stats
 
 
 class EngineConcurrencyTests:
-    def test_concurrent_same_session_fires_only_once(self) -> None:
-        # The daemon serves evaluate off a thread pool. With max_fires_per_session=1
-        # and the per-session lock, exactly ONE of N concurrent same-session
-        # evaluations commits the fire; the rest observe the committed count and
-        # drop. Without the lock this read-gate-commit could double-spend.
+    def test_concurrent_same_session_nudges_only_once(self) -> None:
+        # The daemon serves evaluate off a thread pool. With the per-session lock
+        # and the nudge cooldown, exactly ONE of N concurrent same-session
+        # evaluations commits the nudge; the rest observe the committed cooldown
+        # and skip. Without the lock this read-gate-commit could double-spend.
         import threading
 
-        rule = _rec('rule-1', 'guard the ledger', memory_kind='procedural',
-                    trigger={'zone_match': ['ledger'], 'max_fires_per_session': 1},
-                    scope='proj', **_PROMOTED)
-        eng = _engine(_FakeBackend(), rules=[rule])
+        below = _rec('m1', 'agent-authored synth advice', epistemic_class='agent_authored',
+                     validation_status='unverified')
+        backend = _FakeBackend(items=[{'memory_id': 'm1', 'composite_score': 0.9}], records={'m1': below})
+        eng = _engine(backend, gate_config=GateConfig(nudge_cooldown_seconds=3600))
         results: list = []
         results_lock = threading.Lock()
         barrier = threading.Barrier(8)
@@ -379,5 +363,4 @@ class EngineConcurrencyTests:
         for t in threads:
             t.join()
 
-        assert sum(1 for r in results if r.fired) == 1
-        assert eng._sessions.get_or_create('shared').fire_count('rule-1') == 1
+        assert sum(1 for r in results if r.decision == 'nudge') == 1

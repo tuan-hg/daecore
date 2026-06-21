@@ -2,17 +2,16 @@
 
 At host events Salience builds a situation vector, infers relevant durable
 memory via the existing hybrid + OCI retrieval, gates it pre-attentively
-(pedigree floor + relevance + novelty/cooldown + context-pressure + token
-budget + corroboration), and surfaces it pedigree-tagged. The firing hot path
-never invokes the mini-model.
-
-Public surface grows as the pipeline lands; this exports the stage-1/explicit
-primitives. Engine + gate + compose arrive in later sub-batches.
+(pedigree floor + relevance + dedup + context-pressure + token budget +
+corroboration), and surfaces it pedigree-tagged. When nothing fires it may emit
+a generic, frequency-capped adoption NUDGE. Inference is the sole firing model —
+there are no explicit operator rules. The firing hot path never invokes the
+mini-model.
 """
 from __future__ import annotations
 
 from daecore.salience.candidate import SalienceCandidate
-from daecore.salience.compose import ComposedReminder, compose, render
+from daecore.salience.compose import ComposedReminder, render, render_nudge
 from daecore.salience.engine import SalienceEngine, SalienceResult
 from daecore.salience.gate import GateConfig, GateDrop, GateResult, apply_gate
 from daecore.salience.infer import (
@@ -20,15 +19,8 @@ from daecore.salience.infer import (
     RetrievalBackend,
     infer_candidates,
 )
-from daecore.salience.matcher import match
-from daecore.salience.rules import (
-    SalienceRule,
-    SalienceRuleRegistry,
-    TriggerCondition,
-)
 from daecore.salience.situation import SituationVector, build_situation
 from daecore.salience.stats import (
-    RuleFireStats,
     SessionState,
     SessionStateRegistry,
 )
@@ -40,20 +32,15 @@ __all__ = [
     'GateDrop',
     'GateResult',
     'RetrievalBackend',
-    'RuleFireStats',
     'SalienceCandidate',
     'SalienceEngine',
     'SalienceResult',
-    'SalienceRule',
-    'SalienceRuleRegistry',
     'SessionState',
     'SessionStateRegistry',
     'SituationVector',
-    'TriggerCondition',
     'apply_gate',
     'build_situation',
-    'compose',
     'infer_candidates',
-    'match',
     'render',
+    'render_nudge',
 ]

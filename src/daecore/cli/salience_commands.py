@@ -1,53 +1,33 @@
 """Salience operator CLI — `daecore inspect salience`.
 
-Renders procedural firing rules, their cross-session lifetime fire stats,
-and the live SalienceReconciler state.
+Renders recent fire/nudge/skip firing decisions from the salience audit log.
+Inference is the sole firing model (no explicit procedural rules), so the view
+is the decision stream, not a rule inventory.
 """
 from __future__ import annotations
 
 import json
-import sys
 
-from daecore.cli.common import _load_config
-from daecore.cli.inspect_commands import (
-    _load_reconciler_snapshot,
-    _resolve_inspect_home,
-)
-from daecore.memory import MemoryStore
-from daecore.memory.coordinates import MemoryKind
-from daecore.salience.stats import RuleFireStats
+from daecore.observability import salience_audit
 
-_SEED_DOMAIN_KEY = 'salience_seed_domain'
+_DEFAULT_LIMIT = 50
 
 
-def _salience_rules(store: MemoryStore) -> list:
-    return [r for r in store.list_records() if r.memory_kind == MemoryKind.PROCEDURAL.value]
-
-
-def _render_salience_markdown(rules, stats_by_id, snapshot, *, under_firing_only) -> str:
-    lines = ['# Salience rules', '']
-    if not rules:
-        lines.append('_no procedural (firing) rules yet._')
-    else:
-        lines.append('| rule_id | domain | lifetime fires | last fired | scope |')
-        lines.append('|---|---|---|---|---|')
-        for rule in sorted(rules, key=lambda r: r.id):
-            stat = stats_by_id.get(rule.id) or {}
-            fires = int(stat.get('fire_count_lifetime') or 0)
-            if under_firing_only and fires != 0:
-                continue
-            meta = rule.metadata if isinstance(rule.metadata, dict) else {}
-            domain = meta.get(_SEED_DOMAIN_KEY) or '—'
-            last = stat.get('last_fired_at') or '—'
-            lines.append(
-                f"| {rule.id} | {domain} | {fires} | `{last}` | "
-                f"`{rule.scope or 'global'}` |"
-            )
-    state = '—'
-    if snapshot:
-        rec = (snapshot.get('reconcilers') or {}).get('SalienceReconciler') or {}
-        state = rec.get('state', '—')
-    lines += ['', f'SalienceReconciler state: `{state}`']
+def _render_salience_markdown(entries) -> str:
+    lines = ['# Salience decisions', '']
+    if not entries:
+        lines.append('_no firing decisions logged yet._')
+        return '\n'.join(lines) + '\n'
+    lines.append('| ts | decision | top_score | tokens | fired | reasons |')
+    lines.append('|---|---|---|---|---|---|')
+    for e in entries:
+        score = e.get('top_score')
+        score_s = f'{score:.3f}' if isinstance(score, (int, float)) else '-'
+        reasons = ', '.join(e.get('reasons') or []) or '-'
+        lines.append(
+            f"| `{e.get('ts', '-')}` | {e.get('decision', '-')} | {score_s} | "
+            f"{e.get('token_cost', 0)} | {e.get('fired', 0)} | {reasons} |"
+        )
     return '\n'.join(lines) + '\n'
 
 
@@ -58,30 +38,10 @@ def cmd_inspect_salience(args) -> int:
         if getattr(args, flag, False):
             print(f'{label}: empty in v1 (proposer / relay-skip log land with Periodic Feedback).')
             return 0
-    config = _load_config(args)
-    store = MemoryStore(config)
-    rules = _salience_rules(store)
-    stats_by_id = {s.get('rule_id'): s for s in RuleFireStats(store.backend).all()}
-    snapshot = _load_reconciler_snapshot(_resolve_inspect_home(args))
+    limit = getattr(args, 'salience_limit', None) or _DEFAULT_LIMIT
+    entries = salience_audit.read_entries(limit=limit)
     if getattr(args, 'format', None) == 'json':
-        out = {
-            'rules': [
-                {
-                    'rule_id': r.id,
-                    'domain': (r.metadata or {}).get(_SEED_DOMAIN_KEY) if isinstance(r.metadata, dict) else None,
-                    'scope': r.scope,
-                    'stats': stats_by_id.get(r.id),
-                }
-                for r in sorted(rules, key=lambda r: r.id)
-            ],
-            'reconciler_state': (
-                ((snapshot or {}).get('reconcilers') or {}).get('SalienceReconciler', {}).get('state')
-            ),
-        }
-        print(json.dumps(out, indent=2, sort_keys=True))
+        print(json.dumps({'decisions': entries}, indent=2, sort_keys=True))
         return 0
-    print(_render_salience_markdown(
-        rules, stats_by_id, snapshot,
-        under_firing_only=getattr(args, 'under_firing', False),
-    ), end='')
+    print(_render_salience_markdown(entries), end='')
     return 0

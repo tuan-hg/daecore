@@ -641,13 +641,12 @@ class Phase2MigrationHelperTests(unittest.TestCase):
             self.assertIsNone(counters)
 
     def test_migration_rekeys_record_id_on_scope_stamp(self):
-        # `record_id = memory_id(content, tier, scope)`. Legacy per-repo
-        # older records can have `scope=None`; their id
-        # was hashed with scope=None. Migration stamps `scope=source_scope`
-        # which CHANGES the conceptual id. Without rekey, a subsequent
-        # home-store write with `(content, tier, source_scope)` would
-        # hash to a different key and create a duplicate. Pin: dedup must
-        # hit the migrated record exactly once.
+        # `record_id = memory_id(content)` is now content-ONLY (scope dropped
+        # from identity, R2). The per-repo migration still STAMPS
+        # scope=source_scope on the record as provenance, but that no longer
+        # changes the id — the id is content-stable across the scope-stamp. The
+        # migration's real contract is unchanged: a subsequent home-store write
+        # with the same content dedups onto the migrated record exactly once.
         from daecore.memory.store import migrate_per_repo_memory_if_needed
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td) / 'repo'
@@ -664,8 +663,9 @@ class Phase2MigrationHelperTests(unittest.TestCase):
             )
             home_store = MemoryStore(types.SimpleNamespace(memory_root=home))
             migrated = home_store.list_records()[0]
-            # Stamp recomputed the id under the new scope.
-            self.assertNotEqual(migrated.id, seeded_old_id)
+            # Content-only id is stable across the scope-stamp; scope still
+            # survives as a provenance field.
+            self.assertEqual(migrated.id, seeded_old_id)
             self.assertEqual(migrated.scope, 'repo-a')
 
             # A fresh home-store write with the same (content, tier,
@@ -702,7 +702,11 @@ class Phase2MigrationHelperTests(unittest.TestCase):
 
             home_store = MemoryStore(types.SimpleNamespace(memory_root=home))
             new_ids = {record.id for record in home_store.list_records()}
-            self.assertFalse(old_ids & new_ids)
+            # Content-only id (R2): the scope-stamp no longer rekeys, so the
+            # migrated records keep their original content-stable ids. Both
+            # source records have distinct content, so both survive. Event/edge
+            # FK integrity (below) is the part that still matters.
+            self.assertEqual(old_ids, new_ids)
             for event in home_store.list_events():
                 if event.record_id == '__migration__':
                     continue

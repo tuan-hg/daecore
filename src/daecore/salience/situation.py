@@ -30,6 +30,13 @@ class SituationVector:
     session_id: str | None = None
     context_window_tokens: int = 0
     estimated_used_tokens: int = 0
+    # The per-request launch directory the native-free relay stamps onto the
+    # request (``params._meta.cwd``) — the workspace the MCP host spawned the
+    # relay in. Captured for salience cwd-scoping; the firing-path retrieval
+    # currently still resolves the active workspace from the shared pointer (the
+    # cwd=None contract holds), so this is the wired data half awaiting a
+    # firing-path consumer. None when no cwd was stamped.
+    cwd: str | None = None
 
 
 def _derive_zone(file_path: str | None) -> str:
@@ -66,6 +73,7 @@ def build_situation(payload: dict[str, Any]) -> SituationVector:
         session_id=payload.get('session_id'),
         context_window_tokens=int(payload.get('context_window_tokens') or 0),
         estimated_used_tokens=int(payload.get('estimated_used_tokens') or 0),
+        cwd=payload.get('cwd') or None,
     )
 
 

@@ -1,24 +1,25 @@
 """Attention gate: the fail-closed firing barrier.
 
+Inference is the sole firing model — there are no explicit operator rules.
 Relevance alone never earns a fire. A candidate clears, in order: the pedigree
 floor (fail-closed — provenance-bound trust, not content judgment, because the
 pre-attentive surface is the highest-authority output and the prime indirect-
-injection target), a relevance bar (inferred candidates only), novelty (explicit
-rules use a per-rule cooldown + per-session fire cap; inferred candidates use
-content-hash dedup), a context-pressure skip, a corroboration check that
-suppresses speculative inferred nags on anchorless turns, and the global
-per-session token budget. Corroboration runs before the budget gate so a
-suppressed nag never consumes budget and starves a higher-priority candidate.
+injection target), a relevance bar, content-hash novelty (dedup), a
+context-pressure skip, a corroboration check that suppresses speculative nags on
+anchorless turns, and the global per-session token budget. Corroboration runs
+before the budget gate so a suppressed nag never consumes budget and starves a
+higher-priority candidate.
 
-Novelty is split on purpose: content-hash dedup on an explicit rule would neuter
-its cooldown (a rule emits identical content each fire, so the second fire would
-always dedup regardless of the time/count knobs). Explicit rules therefore never
-touch the content-hash set; the two mechanisms stay orthogonal.
+When no candidate survives to FIRE, the gate may instead emit a NUDGE: a
+generic, frequency-capped "utilize Daecore" adoption reminder (recall/remember
+habit), gated by the per-session nudge cooldown. The nudge is not a
+maybe-relevant memory — it is a fixed adoption prompt and a third outcome beside
+FIRE and SKIP.
 
 Pure: ``apply_gate`` reads ``SessionState`` and never mutates it. The engine
-commits the returned deltas only when a survivor actually surfaces, so a
-candidate the composer later truncates leaves no phantom fire/cooldown/dedup
-mark. The hot path never invokes the mini-model.
+commits the returned deltas only when a survivor actually surfaces (or a nudge
+renders), so a candidate the composer later truncates leaves no phantom
+dedup/nudge mark. The hot path never invokes the mini-model.
 """
 from __future__ import annotations
 
@@ -63,6 +64,10 @@ class GateConfig:
     corroboration_min_signals: int = 2
     fire_unverified: bool = False
     chars_per_token: int = 4
+    # Generic adoption-nudge frequency cap (seconds). When no candidate FIREs and
+    # this many seconds have elapsed since the last nudge in the session, the gate
+    # emits a NUDGE. 0 disables nudging entirely.
+    nudge_cooldown_seconds: int = 0
 
 
 @dataclass(frozen=True)
@@ -78,26 +83,25 @@ class GateResult:
     The engine commits from the composer's *rendered* set (the per-reminder cap
     can truncate the gate's survivors), re-deriving each delta with the shared
     ``_content_hash`` so decide and commit cannot drift on content normalization.
-    ``rule_fires`` / ``shown_hashes`` / ``token_cost`` here are the gate's own
-    view (inspection + tests), not the commit channel."""
+    ``shown_hashes`` / ``token_cost`` here are the gate's own view (inspection +
+    tests), not the commit channel.
+
+    ``nudge`` is set when no candidate FIREs and the adoption-nudge cooldown has
+    elapsed: a third outcome beside FIRE (survivors) and SKIP. The engine renders
+    the nudge text and commits the cooldown."""
 
     survivors: tuple[SalienceCandidate, ...] = ()
     token_cost: int = 0
-    # (rule_id, project_id) for explicit survivors — session fire + lifetime stat.
-    rule_fires: tuple[tuple[str, str | None], ...] = ()
-    # content hashes of inferred survivors — the session dedup commit-delta.
+    # content hashes of survivors — the session dedup commit-delta.
     shown_hashes: tuple[str, ...] = ()
     drops: tuple[GateDrop, ...] = ()
     skipped: bool = False
     skip_reason: str | None = None
-
-    @property
-    def fired_rule_ids(self) -> tuple[str, ...]:
-        return tuple(rid for rid, _ in self.rule_fires)
+    nudge: bool = False
 
     @property
     def fired_record_ids(self) -> tuple[str, ...]:
-        return tuple(c.id for c in self.survivors if c.matched_trigger is None)
+        return tuple(c.id for c in self.survivors)
 
 
 def _content_hash(content: str) -> str:
@@ -141,6 +145,14 @@ def _is_research_turn(situation: SituationVector) -> bool:
     )
 
 
+def _nudge_ready(session: SessionState, cfg: GateConfig, now: datetime) -> bool:
+    """Whether the generic adoption nudge may surface this turn (cooldown elapsed)."""
+    return (
+        cfg.nudge_cooldown_seconds > 0
+        and session.seconds_since_nudge(now) >= cfg.nudge_cooldown_seconds
+    )
+
+
 def apply_gate(
     candidates: Sequence[SalienceCandidate],
     situation: SituationVector,
@@ -153,25 +165,26 @@ def apply_gate(
 
     Reads ``session`` only; returns commit-deltas for the engine to apply on
     surface. Candidates are assumed already OCI-ranked (best first), so the
-    budget is spent in priority order.
+    budget is spent in priority order. When nothing FIREs, a NUDGE may be
+    emitted instead (subject to the per-session nudge cooldown).
     """
     now = now or utc_now()
 
     # Context-pressure: a global skip. When the window is already loaded, adding
     # any pre-attentive packet risks pushing it over — defer the whole batch.
+    # No nudge under pressure either: the window is already tight.
     if _context_pressure(situation) >= cfg.context_pressure_ratio:
         return GateResult(skipped=True, skip_reason='context_pressure_skip')
 
     research_turn = _is_research_turn(situation)
-    # Corroboration strength: count inferred candidates that clear floor + relevance
-    # AND would survive dedup. A duplicate of an already-shown (or repeated-in-call)
-    # candidate is the same signal, not independent corroboration — counting it would
-    # inflate the strength and let a lone novel nag ride through on a research turn.
+    # Corroboration strength: count candidates that clear floor + relevance AND
+    # would survive dedup. A duplicate of an already-shown (or repeated-in-call)
+    # candidate is the same signal, not independent corroboration — counting it
+    # would inflate the strength and let a lone novel nag ride through on a
+    # research turn.
     qualifying = 0
     precount_seen: set[str] = set()
     for candidate in candidates:
-        if candidate.matched_trigger is not None:
-            continue
         if not (cfg.fire_unverified or _passes_floor(candidate)):
             continue
         if candidate.score < cfg.relevance_threshold:
@@ -185,15 +198,12 @@ def apply_gate(
 
     survivors: list[SalienceCandidate] = []
     drops: list[GateDrop] = []
-    rule_fires: list[tuple[str, str | None]] = []
     shown: list[str] = []
     local_seen: set[str] = set()
     call_cost = 0
     remaining = session.remaining_budget(cfg.advisory_token_budget)
 
     for candidate in candidates:
-        is_explicit = candidate.matched_trigger is not None
-
         # Pedigree floor (fail-closed). fire_unverified is the sole loosening.
         if not cfg.fire_unverified and not _passes_floor(candidate):
             drops.append(GateDrop(candidate.id, 'below_floor'))
@@ -203,43 +213,27 @@ def apply_gate(
         # the lower provenance). This reopens the pre-attentive surface to
         # un-curated memory. It is operator opt-in only, default off, and raises
         # a persistent doctor signal when on. Loosening is the reversible-safe
-        # direction — tightening an open floor later would retract rules that
+        # direction — tightening an open floor later would retract content that
         # fired yesterday. The doctor signal is the daecore-native record of the
         # deviation; the published artifact carries no IDR/ADR registry to point
         # at.
 
-        # Relevance threshold — inferred only; explicit triggers are
-        # deterministic and bypass the similarity bar.
-        if not is_explicit and candidate.score < cfg.relevance_threshold:
+        # Relevance threshold — only sufficiently-similar memory pushes.
+        if candidate.score < cfg.relevance_threshold:
             drops.append(GateDrop(candidate.id, 'below_relevance'))
             continue
 
-        # Novelty — split so cooldown and dedup stay orthogonal.
-        content_hash: str | None = None
-        if is_explicit:
-            if (
-                candidate.cooldown_seconds > 0
-                and session.seconds_since_fire(candidate.id, now) < candidate.cooldown_seconds
-            ):
-                drops.append(GateDrop(candidate.id, 'cooldown'))
-                continue
-            if (
-                candidate.max_fires_per_session > 0
-                and session.fire_count(candidate.id) >= candidate.max_fires_per_session
-            ):
-                drops.append(GateDrop(candidate.id, 'max_fires'))
-                continue
-        else:
-            content_hash = _content_hash(candidate.content)
-            if session.was_shown(content_hash) or content_hash in local_seen:
-                drops.append(GateDrop(candidate.id, 'deduped'))
-                continue
+        # Novelty — content-hash dedup against already-shown + within-call dups.
+        content_hash = _content_hash(candidate.content)
+        if session.was_shown(content_hash) or content_hash in local_seen:
+            drops.append(GateDrop(candidate.id, 'deduped'))
+            continue
 
         # Corroboration — runs before the budget gate so a suppressed nag never
         # consumes budget and starves a higher-priority candidate via the break
-        # below. Suppresses speculative inferred nags on anchorless turns absent
+        # below. Suppresses speculative nags on anchorless turns absent
         # corroboration.
-        if not is_explicit and research_turn and not strong:
+        if research_turn and not strong:
             drops.append(GateDrop(candidate.id, 'corroboration_suppressed'))
             continue
 
@@ -253,18 +247,20 @@ def apply_gate(
 
         survivors.append(candidate)
         call_cost += cost
-        if is_explicit:
-            rule_fires.append((candidate.id, candidate.project_id))
-        else:
-            shown.append(content_hash)  # type: ignore[arg-type]  # set for inferred
-            local_seen.add(content_hash)  # type: ignore[arg-type]
+        shown.append(content_hash)
+        local_seen.add(content_hash)
+
+    # No FIRE survivors → consider the generic adoption nudge. The nudge is a
+    # fixed reminder (not one of the candidates), gated only by its own
+    # per-session cooldown, so it never starves or competes with a real fire.
+    nudge = not survivors and _nudge_ready(session, cfg, now)
 
     return GateResult(
         survivors=tuple(survivors),
         token_cost=call_cost,
-        rule_fires=tuple(rule_fires),
         shown_hashes=tuple(shown),
         drops=tuple(drops),
+        nudge=nudge,
     )
 
 

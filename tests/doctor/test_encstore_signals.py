@@ -147,7 +147,7 @@ class KeychainUnreachableTests(_EncstoreSignalsBase):
         self.assertEqual(finding.name, 'keychain-unreachable-at-startup')
         self.assertEqual(finding.status, 'WARN')
         self.assertIn('UNAVAILABLE', finding.message)
-        self.assertIn('daecore keychain status', finding.message)
+        self.assertIn('daecore doctor', finding.message)
         # Structured failure-mode signal, readable without regex-parsing the
         # English message.
         self.assertIsInstance(finding.payload, EncStoreFailure)

@@ -231,12 +231,87 @@ def _get_write_queue():
             from daecore.store.write_queue import WriteQueue
             cfg = _get_config()
             ms = MemoryStore(cfg)
+            # R9 write-time near-duplicate gate. DEFAULT-OFF: only arm the
+            # engine's probe when the operator enabled `[memory] near_dup_dedup`.
+            # When disabled the engine never consults the probe (zero behavior
+            # change); when enabled, the probe shares the daemon's hot searcher +
+            # embedder so the suppress/reinforce decision is in-process.
+            mem_cfg = getattr(cfg, 'memory', None)
+            if mem_cfg is not None and getattr(mem_cfg, 'near_dup_dedup', False):
+                ms._engine._near_dup_enabled = True
+                ms._engine._near_dup_threshold = float(mem_cfg.near_dup_threshold)
+                ms._engine._near_dup_probe = _make_near_dup_probe()
             wal_path = Path(ms.memory_dir).parent / 'write_queue.wal.jsonl'
             _state._write_queue = WriteQueue(
                 wal_path=wal_path, memory_store=ms,
                 on_record_flushed=_project_record_into_index,
             )
         return _state._write_queue
+
+
+def _make_near_dup_probe():
+    """Build the R9 near-duplicate probe closure for the engine.
+
+    Returns ``Callable[[str], tuple[str, float] | None]``: embed the incoming
+    content, dense-retrieve the nearest PROJECTED memory row (written/imported
+    only -- never corpus), and return that row's ``(memory_id, cosine)`` or
+    None. The cosine is the RAW dense similarity (``1 - cosine_distance`` in
+    [-1,1]) the engine's threshold compares against -- NOT the RRF-fused recall
+    score (which tops out near 0.016 and would make a 0.93 bar never fire).
+
+    Fail-soft by construction: a cold daemon (model/searcher not yet built), a
+    transient null searcher mid index-swap, any error, an empty index, no memory
+    rows, or no dense hit all return None -> the engine inserts as new. The probe
+    reads the ALREADY-BUILT singletons (it never force-builds the model/searcher)
+    and queries the searcher's own read connection -- a SEPARATE index from the
+    store's locked JSONL/SQLCipher records file -- so it neither blocks on a cold
+    ONNX load nor contends the store lock the engine holds while it consults this. The probe sees the index as of the last outbox
+    projection, so it catches PRE-EXISTING near-dups (intended); a twin written
+    just before the next projection won't dedup against it (acceptable -- the
+    exact-id path + a maintenance pass cover that).
+    """
+    def _probe(content: str):
+        try:
+            # WARMTH GATE: read the ALREADY-BUILT singletons directly; never
+            # call _get_searcher()/_get_model(), which auto-build on first
+            # access. This probe runs on the drainer thread INSIDE the engine's
+            # store lock -- forcing a cold ONNX load here (minutes on
+            # Windows+DirectML) would freeze recall, which contends the same
+            # store lock. Cold daemon, model not yet loaded, or the searcher
+            # transiently None during a background index swap -> skip (return
+            # None -> INSERT as new), the same fail-soft posture as every other
+            # R9 guard. The read side gates identically via _recall_path_is_warm.
+            with _state._singleton_lock:
+                searcher = _state._searcher
+                model = _state._model
+            if searcher is None or model is None or searcher.chunk_count == 0:
+                return None
+            rowids = searcher._rowids_for_facets(
+                None, memory_classes=['written', 'imported'],
+            )
+            if not rowids:
+                return None
+            embedding = list(model.embed([storage.EMBED_QUERY_PREFIX + content]))[0]
+            dense = searcher._dense_retrieve(embedding, top_n=max(len(rowids), 1))
+            best_rowid = None
+            best_cosine = None
+            for rowid, cosine in dense:
+                if rowid in rowids:
+                    best_rowid = rowid
+                    best_cosine = float(cosine)
+                    break  # _dense_retrieve is sorted desc -> first in-set is best
+            if best_rowid is None:
+                return None
+            rows = searcher._fetch_rows([best_rowid])
+            if not rows:
+                return None
+            memory_id = searcher._row_get(rows[0], 'memory_id')
+            if not memory_id:
+                return None
+            return (memory_id, best_cosine)
+        except Exception:  # noqa: BLE001 -- probe must never block or break a write
+            return None
+    return _probe
 
 
 def _project_record_into_index(record) -> None:
@@ -460,30 +535,23 @@ def _get_salience_engine():
 
     Wires the live in-process retrieval (corpus + generated memory) through one
     shared ``MemoryStore``, the project scope for fail-closed isolation, the
-    gate config mapped from ``[salience]``, the OCI coefficients, and the
-    daemon-only lifetime-stats channel. ``on_fire`` is left None here; the
-    reconciler loop injects the bus-publish hook so the firing modules stay
-    bus-free. Procedural rules are cached in the engine and reloaded on demand
-    (``refresh_rules``), so the per-event matcher never re-queries the store.
+    gate config mapped from ``[salience]`` (including the generic adoption-nudge
+    cooldown), and the OCI coefficients. ``on_fire`` is left None here; the
+    daemon route wires the fire/nudge/skip audit sink so the firing modules stay
+    I/O-free. Inference is the sole firing model — no explicit-rule registry.
     """
     with _state._singleton_lock:
         if _state._salience_engine is None:
             from daecore.memory import MemoryStore
-            from daecore.memory.coordinates import MemoryKind
             from daecore.salience.engine import SalienceEngine
             from daecore.salience.gate import GateConfig
             from daecore.salience.infer import DaemonRetrievalBackend
-            from daecore.salience.stats import RuleFireStats
 
             config = _get_config()
             scope = _detect_scope(config.repo_root)
             sal = config.salience
             store = MemoryStore(config)
             backend = DaemonRetrievalBackend(config, scope=scope, store=store)
-            procedural = MemoryKind.PROCEDURAL.value
-
-            def _rules_provider():
-                return [r for r in store.list_records() if r.memory_kind == procedural]
 
             _state._salience_engine = SalienceEngine(
                 backend,
@@ -492,10 +560,9 @@ def _get_salience_engine():
                     relevance_threshold=sal.relevance_threshold,
                     advisory_token_budget=sal.advisory_token_budget,
                     fire_unverified=sal.fire_unverified,
+                    nudge_cooldown_seconds=sal.nudge_cooldown_seconds,
                 ),
                 coeffs=config.spatial_bias,
-                rule_stats=RuleFireStats(store.backend),
-                rules_provider=_rules_provider,
             )
         return _state._salience_engine
 
@@ -606,21 +673,53 @@ def _detect_scope(cwd: Path | None = None) -> str:
     return str(base.resolve())
 
 
-def _resolve_active_workspace() -> str | None:
+def _resolve_active_workspace(cwd: str | None = None) -> str | None:
     """The active workspace id for ``scope='active'`` corpus recall, or None.
 
-    Reads the ``~/.daecore/last_active.json`` pointer FRESH on every call (never
-    cached into the Config singleton — a long-lived daemon must observe a
-    ``daecore use`` from another process immediately) and validates it against
-    the live registry. An unset or stale pointer (workspace forgotten / renamed
-    away / registry absent) resolves to None, which the recall resolver treats
-    as the all-merged default rather than an error.
+    PER-REQUEST cwd precedence (the R1-CWD fix). The daemon is a shared
+    singleton serving concurrent sessions from different repos; the persisted
+    ``~/.daecore/last_active.json`` pointer is a SINGLE global slot that two
+    concurrent two-repo sessions clobber. When the native-free relay stamps its
+    launch cwd onto a request (``params._meta.cwd``), the active workspace is
+    resolved REQUEST-SCOPED from that cwd instead of the shared pointer:
 
-    Delegates to the shared `registry.resolve_active_workspace` so the daemon
-    recall path and the `remember` write-stamp path resolve the active workspace
-    through one validated implementation.
+      * ``cwd`` given -> the registered workspace that CONTAINS it
+        (``Registry.workspace_for_path``, longest-root-wins — the same matcher
+        the live watcher uses to map a changed file back to its workspace, so a
+        recall issued from a SUBDIRECTORY of the repo still resolves). A cwd
+        that matches NO registered workspace resolves to None and does NOT fall
+        back to the pointer — falling back would reintroduce the very clobber
+        this fix removes (a request from an unabsorbed repo must not silently
+        inherit another session's active pointer).
+      * ``cwd`` absent (cold CLI path, an old relay that does not stamp, or a
+        direct call) -> the persisted pointer, exactly today's behavior.
+
+    The pointer is read FRESH on every call (never cached into the Config
+    singleton — a long-lived daemon must observe a ``daecore use`` from another
+    process immediately) and validated against the live registry. An unset or
+    stale pointer (workspace forgotten / renamed away / registry absent)
+    resolves to None, which the recall resolver treats as the all-merged
+    default rather than an error.
+
+    Delegates the pointer path to the shared `registry.resolve_active_workspace`
+    so the daemon recall path and the `remember` write-stamp path resolve the
+    active workspace through one validated implementation. The cwd path is
+    confined here: the registry-level `resolve_active_workspace()` stays
+    pointer-only so the write-stamp axis is untouched.
     """
-    from daecore.workspace.registry import resolve_active_workspace
+    from daecore.workspace.registry import load_registry, resolve_active_workspace
+
+    if cwd:
+        # Request-scoped: the cwd is authoritative for THIS request. A match
+        # yields its id; no match yields None (NOT the pointer — see docstring).
+        try:
+            registry = load_registry()
+        except ValueError:
+            registry = None
+        if registry is None:
+            return None
+        entry = registry.workspace_for_path(cwd)
+        return entry.workspace_id if entry is not None else None
 
     return resolve_active_workspace()
 

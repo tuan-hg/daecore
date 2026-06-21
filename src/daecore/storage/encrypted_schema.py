@@ -152,28 +152,6 @@ CREATE TABLE IF NOT EXISTS archon_per_project (
 # efferent path. Written exclusively through the exempt-append channel on
 # SqlcipherBackend; never mutated by MCP tools or MemoryStore.
 #
-# Columns intentionally version-scoped by project_id so a future store
-# cutover can partition reads without drifting on stale cross-project rows.
-# The learning-loop columns (grounded_count, ignored_count, corrected_count)
-# exist structurally in v1 but stay 0 until Periodic Feedback
-# supplies RFDP signal. Per-session firing state (fires-this-session, cooldown,
-# token budget) is intentionally NOT persisted here: the daemon is a singleton
-# serving concurrent sessions, so a shared per-rule column would clobber across
-# them. Session-scoped counters live in-memory in the salience engine keyed by
-# session_id; this table holds only the cross-session learning signal.
-PROCEDURAL_RULE_STATS_DDL = """
-CREATE TABLE IF NOT EXISTS procedural_rule_stats (
-    rule_id              TEXT PRIMARY KEY,
-    project_id           TEXT,
-    fire_count_lifetime  INTEGER NOT NULL DEFAULT 0,
-    grounded_count       INTEGER NOT NULL DEFAULT 0,
-    ignored_count        INTEGER NOT NULL DEFAULT 0,
-    corrected_count      INTEGER NOT NULL DEFAULT 0,
-    last_fired_at        TEXT,
-    last_grounded_at     TEXT
-)
-"""
-
 META_DDL = """
 CREATE TABLE IF NOT EXISTS daecore_meta (
     key   TEXT PRIMARY KEY,
@@ -221,7 +199,6 @@ def init_encrypted_schema(conn: Any) -> None:
     cur.execute(BINDINGS_DDL)
     cur.execute(CONVERSATIONS_DDL)
     cur.execute(ARCHON_PER_PROJECT_DDL)
-    cur.execute(PROCEDURAL_RULE_STATS_DDL)
     cur.execute(META_DDL)
     for stmt in INDEX_DDL:
         cur.execute(stmt)
@@ -259,7 +236,6 @@ __all__ = [
     'EVENTS_DDL',
     'INDEX_DDL',
     'META_DDL',
-    'PROCEDURAL_RULE_STATS_DDL',
     'RECORDS_DDL',
     'init_encrypted_schema',
 ]

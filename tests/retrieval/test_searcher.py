@@ -243,7 +243,7 @@ class RerankerEarlyExitTests(unittest.TestCase):
         s._early_exit_threshold = 0.64
         reranked = []
         s._rerank = lambda q, fused, top_k=None: (reranked.append(1), list(fused))[1]
-        s._build_results = lambda rowids, scores, *, top_k, dense_threshold, oci_context=None, oci_limit=None: [
+        s._build_results = lambda rowids, scores, *, top_k, dense_threshold, oci_context=None, oci_limit=None, local_workspace_ids=None, foreign_floor=None: [
             {"rowid": r} for r in rowids[:top_k]
         ]
         prev = os.environ.get('DAECORE_RERANK_MODE')
@@ -385,7 +385,7 @@ class MultiQueryHybridSearchTests(unittest.TestCase):
             return list(rowids)
 
         s._rerank = _rerank
-        s._build_results = lambda rowids, scores, *, top_k, dense_threshold, oci_context=None, oci_limit=None: [
+        s._build_results = lambda rowids, scores, *, top_k, dense_threshold, oci_context=None, oci_limit=None, local_workspace_ids=None, foreign_floor=None: [
             {"rowid": rid, "score": round(scores[rid], 4)}
             for rid in rowids[:top_k]
         ]
@@ -432,7 +432,7 @@ class HybridSearchRerankTests(unittest.TestCase):
             self.rerank_calls.append((q, list(rowids)))
             return list(reversed(list(rowids)))
         s._rerank = _rerank
-        s._build_results = lambda rowids, scores, *, top_k, dense_threshold, oci_context=None, oci_limit=None: [
+        s._build_results = lambda rowids, scores, *, top_k, dense_threshold, oci_context=None, oci_limit=None, local_workspace_ids=None, foreign_floor=None: [
             {"rowid": rid} for rid in rowids[:top_k]
         ]
         return s
@@ -517,7 +517,7 @@ class ParaphraseRouterTests(unittest.TestCase):
         ]
         s._filter_pairs_by_allowed = lambda pairs, _allowed: pairs
         s._filter_rowids = lambda rowids, _allowed: rowids
-        s._build_results = lambda rowids, _scores, *, top_k, dense_threshold, oci_context=None, oci_limit=None: [
+        s._build_results = lambda rowids, _scores, *, top_k, dense_threshold, oci_context=None, oci_limit=None, local_workspace_ids=None, foreign_floor=None: [
             {"rowid": rid} for rid in rowids[:top_k]
         ]
         # Sentinel: rerank should NOT fire when router catches the query.
@@ -650,7 +650,7 @@ class VocabPreflightLaneTests(unittest.TestCase):
             s._dense_retrieve = lambda emb, top_n: [(7, 0.93)]
             s._bm25_retrieve_scored = _bm25_must_not_run
             s._rerank = lambda q, rowids, top_k=None: list(rowids)
-            s._build_results = lambda rowids, scores, *, top_k, dense_threshold, oci_context=None, oci_limit=None: [
+            s._build_results = lambda rowids, scores, *, top_k, dense_threshold, oci_context=None, oci_limit=None, local_workspace_ids=None, foreign_floor=None: [
                 {"rowid": rid, "score": round(scores[rid], 4)}
                 for rid in rowids[:top_k]
             ]

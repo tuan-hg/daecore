@@ -20,6 +20,7 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'stats': VisibilityClass.OPERATOR,
     'oci-report': VisibilityClass.OPERATOR,
     'routing-report': VisibilityClass.OPERATOR,
+    'observability': VisibilityClass.OPERATOR,
     'warm': VisibilityClass.OPERATOR,
     'export': VisibilityClass.OPERATOR,
     'import': VisibilityClass.OPERATOR,
@@ -66,6 +67,8 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
 _MIGRATE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'epistemic-backfill': VisibilityClass.OPERATOR,
     'schema-v2': VisibilityClass.OPERATOR,
+    'content-rekey': VisibilityClass.OPERATOR,
+    'drop-procedural-firing': VisibilityClass.OPERATOR,
 }
 
 _MEMORY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
@@ -224,6 +227,17 @@ def build_parser() -> argparse.ArgumentParser:
         help='How agents route recalls — composer vs facet-specific (from the query log)',
     )
     routing_report_p.add_argument('--days', type=int, default=0, help='Window in days (0 = all)')
+    observability_p = sub.add_parser(
+        'observability',
+        help='Inspect or reset query-log observability data',
+    )
+    observability_sub = observability_p.add_subparsers(
+        dest='observability_cmd', required=True,
+    )
+    observability_sub.add_parser(
+        'reset',
+        help='Clear the query log (telemetry reset)',
+    )
     sub.add_parser(
         'warm',
         help='Warm the local cache with the embedder + reranker model bundles',
@@ -334,8 +348,8 @@ def build_parser() -> argparse.ArgumentParser:
         help='Daecore home directory (default: from config / ~/.daecore)',
     )
     inspect_p.add_argument(
-        '--under-firing', action='store_true',
-        help='inspect salience: only rules that have never fired',
+        '--limit', dest='salience_limit', type=int, default=None,
+        help='inspect salience: cap recent fire/nudge/skip decisions shown',
     )
     inspect_p.add_argument(
         '--aging', action='store_true',
@@ -1140,6 +1154,12 @@ def build_parser() -> argparse.ArgumentParser:
     # `memory` group's set_defaults(memory_func=...) dispatch indirection
     # so cmd_migrate routes to the right verb by attribute lookup.
     from daecore.cli.migration_v2_commands import (
+        cmd_migrate_content_rekey as _cmd_migrate_content_rekey,
+    )
+    from daecore.cli.migration_v2_commands import (
+        cmd_migrate_drop_procedural_firing as _cmd_migrate_drop_procedural_firing,
+    )
+    from daecore.cli.migration_v2_commands import (
         cmd_migrate_epistemic_backfill as _cmd_migrate_epistemic_backfill,
     )
     from daecore.cli.migration_v2_commands import (
@@ -1170,6 +1190,27 @@ def build_parser() -> argparse.ArgumentParser:
         help='Write changes (default: dry-run that only reports counts).',
     )
     migrate_epistemic_p.set_defaults(migrate_func=_cmd_migrate_epistemic_backfill)
+    migrate_content_rekey_p = migrate_sub.add_parser(
+        'content-rekey',
+        help='Collapse same-content records onto a content-only id (idempotent; dry-run by default).',
+    )
+    migrate_content_rekey_p.add_argument(
+        '--apply',
+        action='store_true',
+        help='Write changes (default: dry-run census of would-merge groups).',
+    )
+    migrate_content_rekey_p.set_defaults(migrate_func=_cmd_migrate_content_rekey)
+    migrate_drop_firing_p = migrate_sub.add_parser(
+        'drop-procedural-firing',
+        help='Retire explicit-rule firing residue: drop procedural_rule_stats + '
+             'strip trigger_condition (idempotent; dry-run by default).',
+    )
+    migrate_drop_firing_p.add_argument(
+        '--apply',
+        action='store_true',
+        help='Write changes (default: dry-run census).',
+    )
+    migrate_drop_firing_p.set_defaults(migrate_func=_cmd_migrate_drop_procedural_firing)
     _finalize_help_surface(migrate_sub, show_dev, _MIGRATE_COMMAND_VISIBILITY)
 
     maintain_p = sub.add_parser(
@@ -1257,6 +1298,13 @@ def _cmd_feedback(args) -> int:
     raise SystemExit(f'unknown feedback subcommand: {args.feedback_cmd}')
 
 
+def _cmd_observability(args) -> int:
+    from daecore import cli as _cli
+    if args.observability_cmd == 'reset':
+        return _cli.cmd_observability_reset(args)
+    raise SystemExit(f'unknown observability subcommand: {args.observability_cmd}')
+
+
 def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
     """Map every top-level CLI command name to its handler callable.
 
@@ -1287,6 +1335,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'stats': _cli.cmd_stats,
         'oci-report': _cli.cmd_oci_report,
         'routing-report': _cli.cmd_routing_report,
+        'observability': _cmd_observability,
         'warm': _cli.cmd_warm,
         'export': _cli.cmd_export,
         'import': _cli.cmd_import,
@@ -1341,6 +1390,34 @@ def main():
         return _cli.cmd_install(delegated_args)
     parser = build_parser()
     args = parser.parse_args()
+    _maybe_autonomous_forget_sweep(args)
     handler = _build_command_handlers()[args.cmd]
     sys.exit(handler(args))
+
+
+def _maybe_autonomous_forget_sweep(args) -> None:
+    """Fire a due-forget sweep on CLI activation — best-effort, synchronous.
+
+    Any daecore CLI invocation is an activation opportunity: a forget that
+    came due while the daemon was down should execute on the next command of
+    any kind. Each CLI run is a fresh interpreter, so there is no in-process
+    throttle to lean on — the per-invocation watermark read (a tiny JSONL) is
+    the gate, and ``maybe_sweep_due`` skips the store open entirely when
+    nothing is due.
+
+    Skipped for the ``forget`` subcommand itself: ``forget --execute-due``
+    already runs the sweep as an operator action, and the other forget
+    subcommands (status/cancel/schedule) should not trigger a surprise
+    autonomous deletion in the same breath. Never raises into command
+    dispatch.
+    """
+    if getattr(args, 'cmd', None) == 'forget':
+        return
+    try:
+        from daecore.cli.common import _load_config
+        from daecore.memory.forget import maybe_sweep_due
+
+        maybe_sweep_due(_load_config(args), trigger='autonomous')
+    except Exception:  # noqa: BLE001 — CLI dispatch must survive a forget hiccup
+        pass
 

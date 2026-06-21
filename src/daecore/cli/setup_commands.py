@@ -1,9 +1,10 @@
 """Setup, install, and uninstall CLI commands.
 
-Also hosts the internal autodetect-scaffold helper (`cmd_init` /
-`_run_auto_flow`) that `daecore install` calls to write a `daecore.toml`.
-The user-facing `init` verb was removed; zero-config users rely on the
-packaged `templates/default.toml` loader fallback.
+Daecore no longer emits a `daecore.toml`: indexing is driven by pure convention
+discovery (the corpus-admission cascade) and the workspace registry. A
+`daecore.toml` is an OPTIONAL power-user override -- still read first by the
+indexer when present, never written by install. The user-facing `init` verb and
+its autodetect-scaffold helpers were removed accordingly.
 """
 from __future__ import annotations
 
@@ -20,105 +21,6 @@ _MCP_JSON_SNIPPET = '''\
     }
   }
 }'''
-
-
-def _default_toml_text() -> str:
-    """Read the packaged zero-config `default.toml` (the loader fallback)."""
-    path = Path(__file__).resolve().parent.parent / 'templates' / 'default.toml'
-    return path.read_text(encoding='utf-8')
-
-
-def _run_auto_flow(target_dir: Path, args) -> int:
-    """Autodetect sources and write `daecore.toml` (content-aware).
-
-    Pipeline lives in `daecore.auto_init.run_auto_init`. This helper handles
-    the IO concerns: report rendering, file-existence checks, --preview
-    dry-run, and the sparse-repo fallback (writes the zero-config default).
-    Called by `daecore install` and reusable by other scaffold flows.
-    """
-    from daecore.auto_init import run_auto_init
-    from daecore.auto_init.naming import CollisionCancelledError
-
-    preview = bool(getattr(args, 'preview', False))
-    no_prompt = bool(getattr(args, 'no_prompt', False))
-    force = bool(getattr(args, 'force', False))
-
-    try:
-        result = run_auto_init(
-            target_dir,
-            preview=preview,
-            no_prompt=no_prompt,
-            force=force,
-        )
-    except CollisionCancelledError as e:
-        print(f"\nERROR: {e}", file=sys.stderr)
-        print(
-            "Edit the names manually or re-run with --no-prompt for "
-            "deterministic resolution.",
-            file=sys.stderr,
-        )
-        return 1
-
-    # Sparse repo — write the zero-config baseline (indexes docs/*.md) rather
-    # than emit a near-empty autodetected daecore.toml. Same content as the
-    # packaged loader fallback, made explicit + editable in-repo.
-    if result.seed_mode_triggered:
-        toml_target = target_dir / 'daecore.toml'
-        if toml_target.exists() and not force:
-            print(
-                f"\nERROR: {toml_target} already exists. "
-                f"Re-run with --force to overwrite.",
-                file=sys.stderr,
-            )
-            return 1
-        print(
-            f"daecore: {target_dir} has too few markdown files for autodetect "
-            f"({len(result.candidates)} found) — writing the zero-config default "
-            f"(indexes docs/*.md; edit daecore.toml to customize).",
-            file=sys.stderr,
-        )
-        try:
-            toml_target.write_text(_default_toml_text(), encoding='utf-8')
-        except OSError as e:
-            print(f"\nERROR: failed to write {toml_target}: {e}", file=sys.stderr)
-            return 1
-        print(f"\n  wrote {toml_target.name}")
-        print()
-        print("To wire into an MCP host, add this to .mcp.json:")
-        for line in _MCP_JSON_SNIPPET.splitlines():
-            print(f"  {line}")
-        return 0
-
-    # Always print the discovery report; inferred changes must be visible.
-    print(result.report_text)
-
-    if preview:
-        print()
-        print('=== preview: would write daecore.toml ===')
-        print(result.toml_text)
-        print('=== end preview (no files written) ===')
-        return 0
-
-    toml_target = target_dir / 'daecore.toml'
-    if toml_target.exists() and not force:
-        print(
-            f"\nERROR: {toml_target} already exists. "
-            f"Re-run with --force to overwrite, or `--preview` to dry-run.",
-            file=sys.stderr,
-        )
-        return 1
-    try:
-        toml_target.write_text(result.toml_text, encoding='utf-8')
-    except OSError as e:
-        print(f"\nERROR: failed to write {toml_target}: {e}", file=sys.stderr)
-        return 1
-    print(f"\n  wrote {toml_target.relative_to(target_dir)}")
-
-    print()
-    print("To wire into an MCP host, add this to .mcp.json:")
-    for line in _MCP_JSON_SNIPPET.splitlines():
-        print(f"  {line}")
-    return 0
 
 
 def _delegated_subcommand_from_argv(argv: list[str]) -> tuple[str, str | None] | None:
@@ -278,23 +180,3 @@ def cmd_uninstall(args):
             )
         print(term.style('  ' + note, 'dim', stream=sys.stdout))
     return 1 if counts['error'] else 0
-
-def cmd_init(args):
-    """Autodetect sources and write `daecore.toml`.
-
-    Internal helper used by `daecore install` (and reusable by other
-    scaffold flows) — NOT a user-facing verb. The `init` command was
-    removed; zero-config users rely on the packaged `templates/default.toml`
-    loader fallback. Always content-aware autodetect; refuses to overwrite an
-    existing daecore.toml unless `--force` is set. Falls back to the
-    zero-config default for sparse repos (see `_run_auto_flow`).
-    """
-    target_dir = (
-        Path(args.dir).resolve()
-        if getattr(args, 'dir', None)
-        else Path.cwd().resolve()
-    )
-    if not target_dir.is_dir():
-        print(f"ERROR: {target_dir} is not a directory", file=sys.stderr)
-        return 1
-    return _run_auto_flow(target_dir, args)

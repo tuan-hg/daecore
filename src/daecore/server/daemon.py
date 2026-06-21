@@ -102,6 +102,26 @@ def _common_boot() -> None:
             print(f"daecore: pruned {dropped} stale query log entries", file=sys.stderr)
     except Exception as exc:  # noqa: BLE001
         print(f"daecore: query log prune skipped ({exc})", file=sys.stderr)
+    # Autonomous scheduled-forget catch-up. A forget whose execute_after
+    # elapsed while the daemon was down fires here on the next boot — the
+    # startup sweep + the throttled MCP/CLI entry check together ARE the
+    # periodic tick (no separate scheduler thread). Best-effort + idempotent:
+    # the helper never raises into boot, and a swallowed error retries on the
+    # next activity. No throttle on startup — every boot is a real check.
+    try:
+        from daecore.memory.forget import maybe_sweep_due
+        from daecore.server import _get_config
+
+        t = time.perf_counter()
+        swept = maybe_sweep_due(_get_config(), trigger='autonomous')
+        _profile('forget_startup_sweep', (time.perf_counter() - t) * 1000)
+        if swept:
+            print(
+                f"daecore: executed {len(swept)} due forget operation(s) on startup",
+                file=sys.stderr,
+            )
+    except Exception as exc:  # noqa: BLE001 — boot must survive a forget hiccup
+        print(f"daecore: startup forget sweep skipped ({exc})", file=sys.stderr)
 
 
 # ---------------------------------------------------------------------------
@@ -589,6 +609,23 @@ def _salience_evaluate_sync(payload: dict) -> dict:
     from daecore.salience.situation import build_situation
     situation = build_situation(payload)
     result = mod._get_salience_engine().evaluate(situation)
+    # Audit every real gate outcome (fire/nudge/skip) so firing behavior is
+    # observable and the nudge cooldown is tunable. The disabled/daemon_cold
+    # early returns above are NOT decisions and are intentionally not logged.
+    # Best-effort: an audit-write failure must never break the firing response.
+    try:
+        from daecore.observability import salience_audit
+        salience_audit.append_decision(
+            decision=result.decision,
+            top_score=result.top_score,
+            token_cost=result.token_cost,
+            fired=len(result.fired_record_ids),
+            reasons=result.reasons,
+            session_id=situation.session_id,
+            zone=situation.zone,
+        )
+    except Exception:  # noqa: BLE001 — audit logging is best-effort, never fatal.
+        pass
     return {
         'system_reminder': result.system_reminder,
         'fired_rule_ids': list(result.fired_rule_ids),
@@ -597,6 +634,7 @@ def _salience_evaluate_sync(payload: dict) -> dict:
         'reasons': list(result.reasons),
         'skipped': result.skipped,
         'skip_reason': result.skip_reason,
+        'decision': result.decision,
     }
 
 

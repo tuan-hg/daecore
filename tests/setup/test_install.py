@@ -375,16 +375,14 @@ class OrchestratorTests:
         # Drift-audit does NOT re-create the hook file — scrub-only semantics.
         assert not (claude_dir / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js').exists()
 
-    def test_run_init_skips_when_daecore_toml_is_valid(self, tmp_path, capsys):
-        """_run_init returns 0 and prints the skip message when daecore.toml parses cleanly."""
+    def test_run_init_keeps_valid_daecore_toml_as_override(self, tmp_path, capsys):
+        """A valid daecore.toml is kept as the power-user override; never rewritten."""
         from daecore.setup import install
 
         workspace = tmp_path / 'ws_valid_toml'
         workspace.mkdir()
-        (workspace / 'daecore.toml').write_text(
-            '[sources]\n[sources.foo]\npath = "x"\n',
-            encoding='utf-8',
-        )
+        original = '[sources]\n[sources.foo]\npath = "x"\n'
+        (workspace / 'daecore.toml').write_text(original, encoding='utf-8')
         opts = install.InstallOptions(
             skip=frozenset(),
             yes=True,
@@ -397,28 +395,49 @@ class OrchestratorTests:
         rc = install._run_init(opts)
         out = capsys.readouterr().out
         assert rc == 0
-        assert 'skipping init' in out
+        assert 'power-user override' in out
+        # The override file is left untouched -- install never rewrites it.
+        assert (workspace / 'daecore.toml').read_text(encoding='utf-8') == original
 
-    def test_run_init_falls_through_when_daecore_toml_is_corrupt(
-        self, tmp_path, capsys, monkeypatch,
+    def test_run_init_no_toml_uses_convention_discovery(self, tmp_path, capsys):
+        """No daecore.toml -> nothing written; convention discovery governs."""
+        from daecore.setup import install
+
+        workspace = tmp_path / 'ws_no_toml'
+        workspace.mkdir()
+        (workspace / 'README.md').write_text('# Project\n', encoding='utf-8')
+        opts = install.InstallOptions(
+            skip=frozenset(),
+            yes=True,
+            refresh_templates=False,
+            project_root=workspace,
+            config_path=None,
+            host=('all',),
+            scope=None,
+        )
+        rc = install._run_init(opts)
+        out = capsys.readouterr().out
+        assert rc == 0
+        assert 'convention discovery' in out
+        # No daecore.toml is ever written.
+        assert not (workspace / 'daecore.toml').exists()
+
+    def test_run_init_backs_up_malformed_toml_without_rewriting(
+        self, tmp_path, capsys,
     ):
-        """_run_init backs up the bad file, calls cmd_init with force=True."""
-        import daecore.cli as cli_mod
+        """A malformed daecore.toml is backed up (renamed) and NOT regenerated.
+
+        Daecore no longer emits a daecore.toml: the malformed file is moved out
+        of the way so it stops shadowing convention discovery, and the operator
+        recovers the original from the backup. No replacement file is written.
+        """
         from daecore.setup import install
 
         workspace = tmp_path / 'ws_corrupt_toml'
         workspace.mkdir()
-        (workspace / 'daecore.toml').write_text(
-            'not valid toml [[[ \n',
-            encoding='utf-8',
-        )
-        calls: list = []
+        config_path = workspace / 'daecore.toml'
+        config_path.write_text('not valid toml [[[ \n', encoding='utf-8')
 
-        def fake_cmd_init(ns):
-            calls.append(ns)
-            return 0
-
-        monkeypatch.setattr(cli_mod, 'cmd_init', fake_cmd_init)
         opts = install.InstallOptions(
             skip=frozenset(),
             yes=True,
@@ -432,74 +451,25 @@ class OrchestratorTests:
         out = capsys.readouterr().out
         assert rc == 0
         assert 'malformed' in out
-        assert len(calls) == 1, 'cmd_init must be called after malformed-toml fall-through'
-        # Regression guard: cmd_init must receive force=True so the file-exists
-        # guard in _run_auto_flow does not error out when the backup succeeded.
-        assert calls[0].force is True, (
-            'cmd_init must be invoked with force=True in the malformed-TOML recovery path'
-        )
-        # A backup file named daecore.toml.malformed.<ts> must exist alongside.
+        # The malformed file is renamed to a backup; no daecore.toml is rewritten.
+        assert not config_path.exists(), 'malformed file must be moved out of the way'
         backups = list(workspace.glob('*.malformed.*'))
         assert len(backups) == 1, f'expected one backup file, found: {backups}'
 
-    def test_run_init_recovery_replaces_corrupt_file_end_to_end(
-        self, tmp_path, capsys,
-    ):
-        """Integration: corrupt daecore.toml is replaced with valid TOML by the real cmd_init."""
-        import tomllib
-
-        from daecore.setup import install
-
-        workspace = tmp_path / 'ws_e2e_recovery'
-        workspace.mkdir()
-        # Write a malformed config.
-        corrupt_toml = workspace / 'daecore.toml'
-        corrupt_toml.write_text('not valid toml [[[ \n', encoding='utf-8')
-        # Seed a markdown file so cmd_init auto-detect has at least one source.
-        (workspace / 'README.md').write_text('# Project\n', encoding='utf-8')
-
-        opts = install.InstallOptions(
-            skip=frozenset(),
-            yes=True,
-            refresh_templates=False,
-            project_root=workspace,
-            config_path=None,
-            host=('all',),
-            scope=None,
-        )
-        rc = install._run_init(opts)
-        capsys.readouterr()  # consume output
-
-        assert rc == 0, 'recovery path must return 0'
-        # The new daecore.toml must exist and be valid TOML.
-        assert corrupt_toml.exists(), 'daecore.toml must be (re)created by cmd_init'
-        try:
-            tomllib.loads(corrupt_toml.read_text(encoding='utf-8'))
-        except Exception as exc:
-            raise AssertionError(
-                f'daecore.toml written by recovery is still malformed: {exc}'
-            ) from exc
-        # A backup of the original malformed file must exist.
-        backups = list(workspace.glob('*.malformed.*'))
-        assert len(backups) == 1, (
-            f'expected exactly one *.malformed.* backup file, found: {backups}'
-        )
-
-    def test_run_init_recovery_proceeds_when_rename_fails(
+    def test_run_init_leaves_malformed_in_place_when_rename_fails(
         self, tmp_path, capsys, monkeypatch,
     ):
-        """If renaming the malformed file raises OSError, init still proceeds with force=True."""
-        import daecore.cli as cli_mod
+        """If the malformed-file rename fails, it is left in place (no crash, rc=0).
+
+        The indexer's own bad-toml -> autodetect fallback handles it on refresh.
+        """
         from daecore.setup import install
 
         workspace = tmp_path / 'ws_rename_fail'
         workspace.mkdir()
-        (workspace / 'daecore.toml').write_text(
-            'not valid toml [[[ \n',
-            encoding='utf-8',
-        )
+        config_path = workspace / 'daecore.toml'
+        config_path.write_text('not valid toml [[[ \n', encoding='utf-8')
 
-        # Simulate a locked-file rename failure.
         original_rename = Path.rename
 
         def patched_rename(self, target):
@@ -509,13 +479,6 @@ class OrchestratorTests:
 
         monkeypatch.setattr(Path, 'rename', patched_rename)
 
-        calls: list = []
-
-        def fake_cmd_init(ns):
-            calls.append(ns)
-            return 0
-
-        monkeypatch.setattr(cli_mod, 'cmd_init', fake_cmd_init)
         opts = install.InstallOptions(
             skip=frozenset(),
             yes=True,
@@ -530,11 +493,9 @@ class OrchestratorTests:
 
         assert rc == 0
         assert 'malformed' in out
-        # Even when rename failed, cmd_init must still be called with force=True.
-        assert len(calls) == 1
-        assert calls[0].force is True, (
-            'force=True required even when rename fails, so cmd_init can overwrite in place'
-        )
+        # Rename failed -> the malformed file stays put; no backup, no rewrite.
+        assert config_path.exists()
+        assert not list(workspace.glob('*.malformed.*'))
 
 
 class AbsorbStepTests:

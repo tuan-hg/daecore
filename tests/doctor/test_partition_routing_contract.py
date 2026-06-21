@@ -111,6 +111,26 @@ EXPECTED_BUCKET: dict[str, str] = {
     'read-audit-rate':        'upstream_patch_required',
     # --- salience (operator config toggle) ---
     'salience-fire-unverified': 'upstream_patch_required',
+    # --- ACTIVATION-tier checks ---
+    # These emit status='ACTIVATION' (status-routed to the activation band) in
+    # production. The contract test below constructs status='FAIL' synthetics,
+    # which fall to the upstream catch-all. The ACTIVATION-status routing is
+    # pinned separately in test_three_state.py / test_activation_band.
+    'salience-relay':       'upstream_patch_required',
+    # reconciler-readback is name-routed to internal_handling so its only non-
+    # loud emission — an advisory WARN (DRIFT_DETECTED / malformed snapshot) —
+    # stays out of the three-state exit gate. Its loud BREACH_SIGNAL /
+    # REPAIR_BLOCKED_EXTERNAL emission is status='ACTIVATION', routed to the
+    # activation band before the name sets are consulted (the synthetic FAIL
+    # below exercises only the name route).
+    'reconciler-readback':  'internal_handling',
+    # content-rekey-pending emits status='ACTIVATION' (loud, status-routed to the
+    # activation band before the name sets are consulted). Its only non-loud
+    # emissions are OK / SKIP / WARN, none of which the synthetic FAIL below
+    # exercises; the synthetic FAIL falls to the upstream catch-all, exactly like
+    # salience-relay. There is no operator-runs-a-CLI bucket, so upstream is the
+    # correct (and only consistent) declared destination for the FAIL render path.
+    'content-rekey-pending': 'upstream_patch_required',
 }
 
 

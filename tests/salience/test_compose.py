@@ -2,7 +2,17 @@
 from __future__ import annotations
 
 from daecore.salience.candidate import SalienceCandidate
-from daecore.salience.compose import compose
+from daecore.salience.compose import render
+
+
+def compose(candidates, **kwargs) -> str:
+    """Test helper: the rendered reminder text.
+
+    The production `compose()` wrapper (render(...).text) was removed; callers
+    now use render() directly. This local shim keeps the text-shape assertions
+    below pinned without reintroducing the wrapper.
+    """
+    return render(candidates, **kwargs).text
 
 
 def _cand(cid, content, *, epistemic_class='canonical', action_vector=None) -> SalienceCandidate:

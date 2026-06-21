@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import uuid as _uuid_mod
 
+from daecore import envconf
 from daecore.agentic import attach_evidence
 from daecore.retrieval.reconstitution import (
     reconstitute_errors_entries as _reconstitute_errors_entries,
@@ -108,6 +109,45 @@ def _extract_agent_attribution(ctx) -> tuple[str, str]:
     # ctx unavailable (CLI invocation, eager warmup probe, tests). Use the
     # process-lifetime id so multiple ctx-less calls share one session.
     return runtime, _PROCESS_SESSION_ID
+
+
+def _extract_request_cwd(ctx) -> str | None:
+    """Return the per-request launch cwd the relay stamped, or None.
+
+    The native-free relay (``scripts/mcp_relay``) stamps its launch directory —
+    the workspace the MCP host spawned it in — onto every forwarded request as
+    ``params._meta.cwd`` (a transport-only, model-invisible field). The MCP
+    lowlevel server surfaces ``params._meta`` as ``ctx.request_context.meta``
+    (``RequestParams.Meta`` allows extra keys), readable here from the tool
+    worker thread because FastMCP's ``request_context`` is a plain instance
+    attribute, not a contextvar.
+
+    Returns None on every absent/degraded path so the resolver falls back to the
+    persisted active-workspace pointer (cold CLI, an old relay that does not
+    stamp, a direct call, or a test ctx with ``request_context=None``).
+    """
+    if ctx is None:
+        return None
+    try:
+        request_context = ctx.request_context
+    except (AttributeError, ValueError):
+        # FastMCP raises ValueError("Context is not available outside of a
+        # request"); a stub ctx may expose request_context=None.
+        return None
+    meta = getattr(request_context, 'meta', None) if request_context is not None else None
+    if meta is None:
+        return None
+    # `meta` is a RequestParams.Meta (extra='allow') for a real request; the
+    # stamped cwd lands in model_extra. Tolerate a plain dict / object too.
+    cwd = None
+    extra = getattr(meta, 'model_extra', None)
+    if isinstance(extra, dict):
+        cwd = extra.get('cwd')
+    if cwd is None:
+        cwd = getattr(meta, 'cwd', None)
+    if cwd is None and isinstance(meta, dict):
+        cwd = meta.get('cwd')
+    return cwd if isinstance(cwd, str) and cwd.strip() else None
 
 
 # ---------------------------------------------------------------------------
@@ -234,9 +274,17 @@ def _workspace_rowids_for(workspace_ids, config):
     return _s._get_searcher()._rowids_for_workspace(tuple(workspace_ids))
 
 
-def _resolve_workspace_ids(config, workspaces):
+def _resolve_workspace_ids(config, workspaces, *, cwd=None):
     """Map a recall ``workspaces=`` selection to a tuple of workspace_ids for the
     corpus filter, or None for "all workspaces merged" (no narrowing).
+
+    ``cwd`` (the per-request launch directory stamped by the native-free relay)
+    is threaded into the active-workspace resolution so ``scope=active`` and the
+    omitted-``active``-posture path resolve the active workspace REQUEST-SCOPED
+    from the cwd rather than the shared global pointer (the R1-CWD fix). When
+    cwd is None (cold CLI / old relay / direct call) the pointer is used,
+    exactly today's behavior. ``scope=active`` stays FAIL-CLOSED: it still
+    raises when neither cwd nor pointer resolves to a registered workspace.
 
     Single-repo (not is_global) always returns None (one corpus; nothing to
     narrow). In global mode:
@@ -269,7 +317,7 @@ def _resolve_workspace_ids(config, workspaces):
         # but a hand-built mock must not silently restore the pre-flip 'all'.
         posture = getattr(getattr(config, 'cross_workspace', None), 'default', 'active')
         if posture == 'active':
-            active = _s._resolve_active_workspace()
+            active = _s._resolve_active_workspace(cwd)
             return (active,) if active else None
         return None
 
@@ -277,7 +325,7 @@ def _resolve_workspace_ids(config, workspaces):
     if token in ('all', '*'):
         return None
     if token in ('active', 'current'):
-        active = _s._resolve_active_workspace()
+        active = _s._resolve_active_workspace(cwd)
         if not active:
             raise ValueError(
                 "workspaces='active' but no active workspace is set — run "
@@ -321,6 +369,64 @@ def _resolve_workspace_ids(config, workspaces):
     return tuple(ids) if ids else None
 
 
+def _resolve_scoping(config, workspaces, *, cwd=None):
+    """Resolve a recall selection into ``(hard_ws, local_ws, foreign_floor)``.
+
+    ``cwd`` is the per-request launch directory the native-free relay stamps
+    onto the request (``params._meta.cwd``). It is threaded into the active-
+    workspace resolution so BOTH the hard ``scope=active`` channel and the soft
+    ``global``-posture local boost track the request's actual workspace rather
+    than the shared global pointer (the R1-CWD fix; eliminates the concurrent
+    two-repo clobber). cwd=None preserves today's pointer behavior.
+
+    Exactly ONE of the workspace channels is ever populated — the two mechanisms
+    are mutually exclusive (asserted below):
+
+      * ``hard_ws``  — HARD isolation rowid selection (``scope=active`` /
+        ``scope=<ws>``, or the ``active`` posture). Fail-closed: raises on an
+        explicit-but-unresolvable selector (via `_resolve_workspace_ids`).
+        Threaded as the searcher's ``workspace_rowids`` membership filter.
+      * ``local_ws`` — SOFT ranking prior (the ``global`` default posture, bare
+        recall only): the active workspace as a boost hint, NOT a filter.
+        Threaded as ``local_workspace_ids``. ``foreign_floor`` is the dense floor
+        a foreign row must clear; ``None`` means "pure relevance, floor OFF".
+
+    The ``global`` posture is three-way:
+      * active workspace set  -> ``(None, (active,), <env floor>)`` — boost + floor
+      * no active workspace   -> ``(None, None, None)`` — pure relevance, floor OFF
+      * any explicit selector / ``all`` -> handled by `_resolve_workspace_ids`
+        (hard or None); the soft channel stays off.
+    """
+    hard_ws = _resolve_workspace_ids(config, workspaces, cwd=cwd)
+
+    local_ws = None
+    foreign_floor = None
+    posture = getattr(
+        getattr(config, 'cross_workspace', None), 'default', 'global'
+    )
+    is_global = getattr(config, 'is_global', False)
+    # Soft boost is ONLY the bare-recall `global` posture. An explicit
+    # `workspaces=` selector is always hard isolation or pure-`all` — never
+    # boosted (the caller asked for a specific scope, honor it literally).
+    if is_global and not workspaces and posture == 'global' and hard_ws is None:
+        import daecore.server as _s
+        active = _s._resolve_active_workspace(cwd)
+        if active:
+            local_ws = (active,)
+            foreign_floor = envconf.get('DAECORE_RECALL_FOREIGN_FLOOR')
+
+    # Mutual exclusivity is a fail-closed guard: a populated hard selection must
+    # never coexist with a soft boost, or a row that should be hard-isolated could
+    # be admitted via the soft path. A hard `raise` (not `assert`, which `-O`
+    # strips) keeps the guard live in optimized runtimes.
+    if hard_ws and local_ws:
+        raise RuntimeError(
+            "scoping resolved BOTH a hard isolation set and a soft boost set — "
+            "refusing to recall (would risk a cross-workspace leak)"
+        )
+    return hard_ws, local_ws, foreign_floor
+
+
 def _search_source(
     query_text: str,
     query_embedding,
@@ -331,6 +437,8 @@ def _search_source(
     dense_threshold: float,
     reconstitute: bool,
     workspace_ids=None,
+    local_workspace_ids=None,
+    foreign_floor=None,
 ):
     import daecore.server as _s
     from daecore.retrieval.oci_ranker import QueryContext
@@ -348,6 +456,8 @@ def _search_source(
         alpha=config.fusion.alpha,
         query_variants=_query_variant_pairs(query_text, query_embedding),
         workspace_rowids=_workspace_rowids_for(workspace_ids, config),
+        local_workspace_ids=local_workspace_ids,
+        foreign_floor=foreign_floor,
         oci_context=QueryContext(tool=f'recall_{source_filter}'),
     )
     if reconstitute:
@@ -372,6 +482,8 @@ def _search_corpus_by_facets(
     top_n: int,
     dense_threshold: float,
     workspace_ids=None,
+    local_workspace_ids=None,
+    foreign_floor=None,
 ) -> list[dict]:
     """Search the index filtered to chunks matching the given facets.
 
@@ -417,6 +529,8 @@ def _search_corpus_by_facets(
         query_variants=_query_variant_pairs(query_text, query_embedding),
         facet_rowids=facet_rowids,
         workspace_rowids=_workspace_rowids_for(workspace_ids, config),
+        local_workspace_ids=local_workspace_ids,
+        foreign_floor=foreign_floor,
         oci_context=QueryContext(facet=facet),
     )
     if reconstitute:
@@ -678,6 +792,7 @@ def _search_corpus(
     top_k: int,
     top_n: int,
     dense_threshold: float,
+    cwd=None,
 ):
     """Search the whole configured corpus once for global top-K context.
 
@@ -685,11 +800,18 @@ def _search_corpus(
     separate channel with their own lifecycle gating and authority ceiling —
     letting them surface here would double-count them against the memory
     channel and mislabel them as canonical corpus.
+
+    ``cwd`` (the per-request relay-stamped launch directory) is threaded into
+    the active-workspace resolution so the local boost tracks the request's
+    workspace; None preserves the persisted-pointer behavior for the ctx-less
+    callers (salience inference, timeline merge).
     """
     import daecore.server as _s
 
     config = _s._get_config()
-    workspace_ids = _resolve_workspace_ids(config, None)
+    workspace_ids, local_workspace_ids, foreign_floor = _resolve_scoping(
+        config, None, cwd=cwd
+    )
     needs_reconstitute = any(source.reconstitute for source in config.sources)
     inner_top_k = max(top_k * 3, top_k + 10) if needs_reconstitute else top_k
     raw = _s._get_searcher().hybrid_search(
@@ -705,6 +827,8 @@ def _search_corpus(
             None, memory_classes=['corpus'],
         ),
         workspace_rowids=_workspace_rowids_for(workspace_ids, config),
+        local_workspace_ids=local_workspace_ids,
+        foreign_floor=foreign_floor,
     )
     if needs_reconstitute:
         raw = _reconstitute_errors_entries(raw)
@@ -718,12 +842,20 @@ def _search_corpus_for_profile(
     source_profile: str,
     top_k: int,
     dense_threshold: float,
+    cwd=None,
 ) -> list[dict]:
-    """Search selected sources with deterministic per-source caps."""
+    """Search selected sources with deterministic per-source caps.
+
+    ``cwd`` (the per-request relay-stamped launch directory) is threaded into
+    the active-workspace resolution so the local boost tracks the request's
+    workspace; None preserves the persisted-pointer behavior.
+    """
     import daecore.server as _s
 
     config = _s._get_config()
-    workspace_ids = _resolve_workspace_ids(config, None)
+    workspace_ids, local_workspace_ids, foreign_floor = _resolve_scoping(
+        config, None, cwd=cwd
+    )
     caps = _PREPARE_AGENT_SOURCE_PROFILES[source_profile]
     by_name = {source.name: source for source in config.sources}
     results: list[dict] = []
@@ -747,6 +879,8 @@ def _search_corpus_for_profile(
                 dense_threshold=dense_threshold,
                 reconstitute=source.reconstitute,
                 workspace_ids=workspace_ids,
+                local_workspace_ids=local_workspace_ids,
+                foreign_floor=foreign_floor,
             )
         )
     return results[:top_k]

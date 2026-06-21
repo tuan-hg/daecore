@@ -122,6 +122,8 @@ def retrieve_memory_context(
     record_activation: bool = True,
     searcher=None,
     query_embedding=None,
+    local_workspace_ids: tuple[str, ...] | None = None,
+    foreign_floor: float | None = None,
 ) -> dict[str, Any]:
     """Retrieve generated-memory candidates and apply context-injection gates.
 
@@ -144,6 +146,8 @@ def retrieve_memory_context(
             raw_hits = hybrid_memory_hits(
                 searcher, store, query, query_embedding,
                 limit=limit, scope=scope,
+                local_workspace_ids=local_workspace_ids,
+                foreign_floor=foreign_floor,
             )
         except Exception:  # noqa: BLE001 — recall must degrade, not break
             raw_hits = None

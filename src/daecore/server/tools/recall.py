@@ -25,9 +25,13 @@ def empty_result_metadata(
     """Return structured metadata for zero-result recall responses."""
     query_l = (query or '').lower()
     knowledge_terms = {'what', 'why', 'how', 'pattern', 'rule', 'decision', 'lesson', 'error'}
+    # A knowledge-shaped query (lessons, rules, rationale) routes to the
+    # learnings facet recall; everything else falls back to `brief`. There is
+    # no `recall_expertise` tool — knowledge intent is served by the four facet
+    # recalls, of which recall_learnings absorbs the lesson/error/pattern axis.
     suggested = 'brief'
     if any(term in query_l for term in knowledge_terms):
-        suggested = 'recall_expertise'
+        suggested = 'recall_learnings'
     import daecore.server as _s
     try:
         building = _s.index_build_in_progress()
@@ -134,12 +138,18 @@ def _make_recall_tool(source, all_sources):
         threshold = _s._clamp_threshold(threshold)
         max_results = _s._clamp_max_results(max_results)
         agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
+        request_cwd = _s._extract_request_cwd(ctx)
         try:
-            workspace_ids = _s._resolve_workspace_ids(_s._get_config(), workspaces)
+            workspace_ids, local_workspace_ids, foreign_floor = _s._resolve_scoping(
+                _s._get_config(), workspaces, cwd=request_cwd
+            )
         except ValueError as e:
             return f"ERROR: {e}"
 
-        cache_key = (tool_name, query, threshold, max_results, workspace_ids)
+        cache_key = (
+            tool_name, query, threshold, max_results,
+            workspace_ids, local_workspace_ids, foreign_floor,
+        )
         cached = _s._cache_get(cache_key)
         if cached is not None:
             body, hits, results = cached
@@ -159,6 +169,8 @@ def _make_recall_tool(source, all_sources):
                 dense_threshold=threshold,
                 reconstitute=source.reconstitute,
                 workspace_ids=workspace_ids,
+                local_workspace_ids=local_workspace_ids,
+                foreign_floor=foreign_floor,
             )
             _s._profile_recall('search_total', (time.perf_counter() - t) * 1000)
             t = time.perf_counter()
@@ -405,9 +417,12 @@ def _make_facet_recall_tool(
         threshold = _s._clamp_threshold(threshold)
         max_results = _s._clamp_max_results(max_results)
         agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
+        request_cwd = _s._extract_request_cwd(ctx)
 
         try:
-            workspace_ids = _s._resolve_workspace_ids(_s._get_config(), workspaces)
+            workspace_ids, local_workspace_ids, foreign_floor = _s._resolve_scoping(
+                _s._get_config(), workspaces, cwd=request_cwd
+            )
         except ValueError as e:
             return f"ERROR: {e}"
         # Generated-memory federation must not widen past the caller's explicit
@@ -426,6 +441,7 @@ def _make_facet_recall_tool(
         cache_key = (
             tool_name, query, threshold, max_results, lifecycle, authority,
             memory_class, include_derived, workspace_ids,
+            local_workspace_ids, foreign_floor,
         )
         # Query-time memory federation reads the mutable store and activates
         # recalled memories — same reasons recall_memory / recall_timeline /
@@ -457,6 +473,8 @@ def _make_facet_recall_tool(
                 top_n=min(max(max_results * 5, 50), _s._MCP_MAX_RESULTS),
                 dense_threshold=threshold,
                 workspace_ids=workspace_ids,
+                local_workspace_ids=local_workspace_ids,
+                foreign_floor=foreign_floor,
             )
             _s._profile_recall('search_total', (time.perf_counter() - t) * 1000)
             memory_items = []
@@ -481,6 +499,8 @@ def _make_facet_recall_tool(
                         scope=memory_scope,
                         searcher=_s._get_searcher(),
                         query_embedding=q,
+                        local_workspace_ids=local_workspace_ids,
+                        foreign_floor=foreign_floor,
                     )
                     memory_items = [
                         item for item in memory_context.get('items', [])

@@ -21,7 +21,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-DoctorStatus = Literal['OK', 'WARN', 'FAIL', 'SKIP', 'INFO']
+# 'ACTIVATION' is the loud severity tier: a feature that is APPLICABLE to
+# this workspace but is INACTIVE or DEGRADED (the classifier bundle never
+# staged, the UserPromptSubmit salience relay never wired, a running daemon
+# serving a stale runtime fingerprint). Distinct from FAIL (something is
+# broken) and WARN (non-blocking advisory): an unwired-but-applicable layer
+# must never read as success. ACTIVATION fails the doctor run (exit-1) and
+# renders at the TOP of the three-state surface. See doctor/three_state.py
+# (top band) and cli/daemon_commands.py cmd_doctor (exit gate, all three
+# render paths).
+DoctorStatus = Literal['OK', 'WARN', 'FAIL', 'SKIP', 'INFO', 'ACTIVATION']
 
 # Canonical names for every check registered in
 # :data:`daecore.doctor.checks.CHECK_REGISTRY`. New checks MUST be added
@@ -72,6 +81,10 @@ SignalName = Literal[
     'migration-verify-fail',
     'read-audit-rate',
     'salience-fire-unverified',
+    'salience-relay',
+    'reconciler-readback',
+    'content-rekey-pending',
+    'content-rekey-integrity',
 ]
 
 

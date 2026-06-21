@@ -102,6 +102,46 @@ class PidfileDataSerializationTests(unittest.TestCase):
         self.assertEqual(parsed['process_executable'], 'C:\\Python312\\python.exe')
 
 
+class PidfileToolTimeoutPublishTests(unittest.TestCase):
+    """The pidfile publishes the daemon's EFFECTIVE per-tool timeout so the
+    native-free relay can size its HTTP read timeout above it (Finding 1).
+
+    The relay imports zero daecore and cannot read mcp.tool_timeout_sec from
+    config; the daemon must hand it the resolved value. These tests pin that the
+    published value equals the SAME resolver the tool runtime enforces -- the
+    two can never diverge -- and that it survives JSON round-trip into the shape
+    the relay reads.
+    """
+
+    def test_published_tool_timeout_matches_runtime_resolver(self):
+        """env > config > default: the value stamped into the pidfile is exactly
+        what the tool runtime enforces, so the relay's +buffer is always valid."""
+        import os
+        from unittest import mock
+
+        from daecore.server.tool_runtime import _resolve_timeout_seconds
+
+        # env override wins (highest precedence, matches tool_runtime).
+        with mock.patch.dict(os.environ, {'DAECORE_MCP_TOOL_TIMEOUT_SEC': '120'}):
+            resolved = _resolve_timeout_seconds()
+        self.assertEqual(resolved, 120.0)
+        # Whatever it resolves to is a float -> JSON-serializable into the pidfile
+        # and float()-parseable by the relay's _resolve_tool_timeout.
+        data = {'tool_timeout_sec': resolved}
+        parsed = json.loads(json.dumps(data, default=str))
+        self.assertEqual(float(parsed['tool_timeout_sec']), 120.0)
+
+    def test_pidfile_tool_timeout_none_is_json_clean(self):
+        """If resolution fails the field is None; the relay then falls back to
+        env/default. None must serialize cleanly (no thread-killing TypeError)."""
+        data = {
+            'pid': 1, 'host': '127.0.0.1', 'port': 7424,
+            'tool_timeout_sec': None,
+        }
+        parsed = json.loads(json.dumps(data, indent=2, default=str))
+        self.assertIsNone(parsed['tool_timeout_sec'])
+
+
 class PidfileWriterEnvconfPathTests(unittest.TestCase):
     """The construction-time stringification handles the envconf.get -> Path return."""
 

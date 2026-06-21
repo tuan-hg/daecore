@@ -59,14 +59,11 @@ class TestFloorMembership:
             id='c1',
             content='operator-seeded rule content',
             score=0.9,
-            source='explicit',
+            source='generated_memory',
             epistemic_class=EpistemicClass.CONFIRMED.value,
             validation_status='empirically_validated',
             action_vector='recommend',
             evidence={},
-            matched_trigger={'content_pattern': 'ledger'},
-            cooldown_seconds=0,
-            max_fires_per_session=0,
         )
         sit = SituationVector(
             zone='ledger',
@@ -114,7 +111,6 @@ class TestSelfReinforcementGuard:
         store.remember(
             content="Touches money movement ('ledger'): recall prior lessons before editing.",
             memory_kind=MemoryKind.PROCEDURAL.value,
-            trigger_condition={'content_pattern': 'ledger'},
             epistemic_class=EpistemicClass.CONFIRMED.value,
             action_vector='recommend',
             source='manual-source',

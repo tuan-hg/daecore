@@ -8,9 +8,10 @@
 # _daecore_owned: codex.mcp_servers.daecore@1
 # Paths are TOML literal strings ('...') so Windows backslashes pass through
 # without `\U` / `\\` ambiguity. Do not switch to basic-strings ("...") here.
-# Setup prefers the installed `daecore-mcp` console script from the active
-# runtime. If that script is unavailable, setup falls back to the absolute
-# Python module invocation.
+# Setup prefers a stable non-venv interpreter running the native-free relay
+# script (so `daecore update` can replace the venv without sweeping the relay
+# or locking a native .pyd). On a non-venv install it falls back to the
+# installed `daecore-mcp` console script, then the Python module invocation.
 [mcp_servers.daecore]
 command = '{{codex_command}}'
 args = {{codex_args}}
@@ -20,6 +21,7 @@ tool_timeout_sec = 30
 # _daecore_owned: codex.mcp_servers.daecore.env@1
 [mcp_servers.daecore.env]
 DAECORE_CONFIG = '{{config_path}}'
+DAECORE_CLI = '{{daecore_command}}'
 DAECORE_DAEMON_PORT = '{{daemon_port}}'
 DAECORE_MCP_RATE_LIMIT_PER_MIN = '180'
 

@@ -223,19 +223,24 @@ def _check_reranker_cache(config) -> DoctorFinding:
     )
 
 
-def _check_classifier_cache(config) -> DoctorFinding:  # noqa: ARG001 — config unused; symmetry with siblings
+def _check_classifier_cache(config) -> DoctorFinding:
     """Surface the comprehension-classifier staging state.
 
     The classifier is opt-in and fail-soft: when neither an explicit
     ``DAECORE_COMPREHENSION_CLASSIFIER_DIR`` nor a staged bundle resolves, facet
     stamping degrades silently to deterministic/observation mode. That silent
-    degradation is exactly the latent leak this check exists to catch — so the
-    unstaged case is a LOUD-ish WARN, not a SKIP.
+    degradation is exactly the latent leak this check exists to catch.
 
     Outcomes:
-      - OK   — an env-override dir or a staged bundle resolves.
-      - WARN — nothing resolves; stamping is degraded. Tells the operator to
-               run ``daecore warm`` (which stages the public HF bundle).
+      - OK         — an env-override dir or a staged bundle resolves.
+      - ACTIVATION — the feature is APPLICABLE (an index exists, so facet
+                     stamping is meaningful) but the bundle is not staged. Loud
+                     (exit-1) so an install that never warmed the classifier
+                     cannot read as success. Run ``daecore warm``.
+      - WARN       — applicable but mis-configured (env override points at a
+                     non-directory): a config error, not plain inactivity.
+      - SKIP       — not applicable yet (no index built), so stamping has
+                     nothing to stamp; staying loud here would be false noise.
     """
     from daecore.inference import comprehension_classifier as cc
 
@@ -252,10 +257,25 @@ def _check_classifier_cache(config) -> DoctorFinding:  # noqa: ARG001 — config
     staged = cc._classifier_bundle_dir()
     if cc._classifier_staged_ok(staged, cc.CLASSIFIER_BUNDLE):
         return DoctorFinding('classifier', 'OK', f'comprehension classifier staged at {staged}')
+    # Applicability predicate: the classifier only matters once there is an
+    # index to stamp facets onto. On a fresh install with no index yet, an
+    # unstaged classifier is not an inactive-applicable feature — it is a
+    # not-yet-applicable one, so SKIP rather than fire loud.
+    index_applicable = False
+    try:
+        index_applicable = Path(config.index_path).exists()
+    except Exception:  # noqa: BLE001 — config shape guard; default to not-applicable
+        index_applicable = False
+    if not index_applicable:
+        return DoctorFinding(
+            'classifier', 'SKIP',
+            'comprehension classifier not staged and no index built yet — '
+            'facet stamping not applicable until `daecore refresh`',
+        )
     return DoctorFinding(
-        'classifier', 'WARN',
+        'classifier', 'ACTIVATION',
         'comprehension classifier not staged — facet stamping degraded to '
-        'deterministic/observation; run `daecore warm`',
+        'deterministic/observation; run `daecore warm` to activate it',
     )
 
 
@@ -1923,9 +1943,15 @@ def _check_daemon_http_health() -> DoctorFinding:
                     ' A current host-align marker is present, but the stale '
                     'daemon is still listening and must be stopped.'
                 )
+            # A running daemon serving the wrong runtime fingerprint is the
+            # daemon's genuine APPLICABLE-but-DEGRADED case: the layer is live
+            # but stale, so it must read loud (exit-1), not as a non-blocking
+            # WARN. (A *cold* daemon stays OK above — it is lazily started by
+            # the MCP launcher, so "not listening" during a standalone doctor
+            # run is normal, not an inactive-applicable feature.)
             return DoctorFinding(
                 'daemon-health',
-                'WARN',
+                'ACTIVATION',
                 'daemon /health responsive but stale runtime fingerprint detected. '
                 'Run `daecore doctor --fix` or restart/reconnect the MCP host so '
                 f'the launcher can replace the old daemon.{marker_note}',
@@ -1996,6 +2022,17 @@ def _check_mcp_json_template_hash(project_root: Path) -> DoctorFinding:
     """
     mcp_json = project_root / '.mcp.json'
     if not mcp_json.exists():
+        # Applicability predicate: a missing .mcp.json is only an inactive-
+        # applicable feature when a Claude-Code host is actually configured at
+        # this root (a ``.claude`` dir is present). A bare directory with no
+        # host wired has no MCP server to be absent — that stays OK.
+        if (project_root / '.claude').is_dir():
+            return DoctorFinding(
+                'mcp-json-template-hash', 'ACTIVATION',
+                'a Claude-Code host is configured here (.claude/) but no .mcp.json '
+                'is present — the Daecore MCP server is not wired, so recall/remember '
+                'tools are unavailable. Run `daecore install` to wire the MCP server.',
+            )
         return DoctorFinding('mcp-json-template-hash', 'OK', 'no .mcp.json at project root')
 
     try:
@@ -2354,7 +2391,7 @@ def _check_keychain_unreachable_at_startup() -> DoctorFinding:
             'keychain-unreachable-at-startup', 'WARN',
             f'keystore probe raised {type(exc).__name__}: {exc}. '
             f'Daemon would refuse to start in encrypt-at-rest mode. Run '
-            f'`daecore keychain status` for backend diagnosis.',
+            f'`daecore doctor` for keystore backend diagnosis.',
             payload=EncStoreFailure(
                 failure_mode='keychain_unreachable_at_startup',
                 detail=f'keystore probe raised {type(exc).__name__}: {exc}',
@@ -2366,7 +2403,7 @@ def _check_keychain_unreachable_at_startup() -> DoctorFinding:
             'keychain-unreachable-at-startup', 'WARN',
             f'keystore verdict: UNAVAILABLE ({warning}). Daemon would '
             f'refuse to start in encrypt-at-rest mode. Run `daecore '
-            f'keychain status` for backend diagnosis.',
+            f'doctor` for keystore backend diagnosis.',
             payload=EncStoreFailure(
                 failure_mode='keychain_unreachable_at_startup',
                 detail=str(warning),
@@ -2878,6 +2915,7 @@ def status_summary(checks: list[DoctorFinding]) -> dict[str, int]:
         'warn': sum(1 for c in checks if c.status == 'WARN'),
         'fail': sum(1 for c in checks if c.status == 'FAIL'),
         'skip': sum(1 for c in checks if c.status == 'SKIP'),
+        'activation': sum(1 for c in checks if c.status == 'ACTIVATION'),
     }
 
 
@@ -2905,7 +2943,12 @@ def _serialize_finding(finding: DoctorFinding) -> dict:
 
 def report(checks: list[DoctorFinding], memory_stats: dict) -> dict:
     summary = status_summary(checks)
-    if summary['fail']:
+    # ACTIVATION outranks FAIL in the report's top-line status: an
+    # applicable-but-inactive feature is the loudest signal the surface can
+    # carry, so the worklist leads with it.
+    if summary.get('activation'):
+        status = 'activation'
+    elif summary['fail']:
         status = 'fail'
     elif summary['warn']:
         status = 'warn'
@@ -2979,6 +3022,314 @@ def _check_salience_fire_unverified(config) -> DoctorFinding:
     return DoctorFinding('salience-fire-unverified', 'OK', 'pedigree floor fail-closed')
 
 
+def _configured_claude_hosts() -> list[Path]:
+    """Return the Claude-Code host roots that have a ``.claude`` dir present.
+
+    The salience relay (``prompt-lessons-injector.js``) installs under both
+    the user-scope host (``~/.claude``) and the project-scope host
+    (``<cwd>/.claude``). A host is "configured" when its ``.claude`` directory
+    exists; an absent ``.claude`` means there is no host to wire the relay
+    into, so the relay's absence there is not an inactive-applicable feature.
+    """
+    out: list[Path] = []
+    for root in (Path.home(), Path.cwd()):
+        claude_dir = root / '.claude'
+        if claude_dir.is_dir():
+            out.append(claude_dir)
+    return out
+
+
+def _salience_relay_installed(claude_dir: Path) -> bool:
+    """True if the UserPromptSubmit salience relay is wired into one host.
+
+    The relay needs BOTH halves to fire: the hook script on disk
+    (``hooks/prompt/prompt-lessons-injector.js``) AND its registration in
+    ``settings.json`` under ``/hooks/UserPromptSubmit`` (carrying the Daecore
+    sentinel). A script present but unregistered never runs; a registration
+    pointing at a missing script errors at prompt time. Require both.
+    """
+    hook_file = claude_dir / 'hooks' / 'prompt' / 'prompt-lessons-injector.js'
+    if not hook_file.exists():
+        return False
+    settings = claude_dir / 'settings.json'
+    if not settings.exists():
+        return False
+    try:
+        text = settings.read_text(encoding='utf-8')
+    except OSError:
+        return False
+    # Sentinel-substring match: the relay registration carries the Daecore
+    # ownership sentinel (claude.hooks.user-prompt-intent-hint@1). Matching the
+    # sentinel rather than parsing the hook array keeps this read tolerant of
+    # the operator's surrounding hook entries.
+    return 'user-prompt-intent-hint' in text and 'UserPromptSubmit' in text
+
+
+def _check_salience_relay(config) -> DoctorFinding:
+    """Surface a configured-but-unwired UserPromptSubmit salience relay.
+
+    The salience firing engine reaches an AI host only through the
+    ``prompt-lessons-injector.js`` UserPromptSubmit relay. When salience is
+    enabled (the default) and a Claude-Code host is configured but the relay
+    is not wired into it, firing is silently dead: memories never surface at
+    prompt time even though the engine is live. That silent inactivity is the
+    loudness inversion this check exists to kill.
+
+    ``install`` wires the relay into exactly one host scope (project XOR user),
+    never both, so on a typical machine where both ``~/.claude`` and
+    ``<cwd>/.claude`` exist, a correct single-scope install leaves the other host
+    present-but-unwired. ACTIVATION therefore fires only when EVERY configured
+    host is unwired — firing is dead only if no host carries the relay. A relay
+    wired into at least one host reaches this session (OK); disabled salience or
+    no configured host is SKIP (not applicable).
+    """
+    salience = getattr(config, 'salience', None)
+    if not getattr(salience, 'enabled', True):
+        return DoctorFinding(
+            'salience-relay', 'SKIP',
+            'salience.enabled=false — firing disabled by operator; relay n/a',
+        )
+    hosts = _configured_claude_hosts()
+    if not hosts:
+        return DoctorFinding(
+            'salience-relay', 'SKIP',
+            'no Claude-Code host configured (.claude/) — no relay target',
+        )
+    wired = [str(h) for h in hosts if _salience_relay_installed(h)]
+    if not wired:
+        # No host carries the relay: firing is genuinely dead. (A single wired
+        # host is enough — install targets one scope, not both.)
+        return DoctorFinding(
+            'salience-relay', 'ACTIVATION',
+            'salience firing is enabled but the UserPromptSubmit relay '
+            '(prompt-lessons-injector.js) is not wired into any configured host '
+            f'({", ".join(str(h) for h in hosts)}) — fired memories never reach '
+            'the host. Run `daecore install` to wire the relay.',
+        )
+    return DoctorFinding(
+        'salience-relay', 'OK',
+        f'UserPromptSubmit salience relay wired into {len(wired)} of '
+        f'{len(hosts)} configured host(s)',
+    )
+
+
+def _check_reconciler_readback(config) -> DoctorFinding:
+    """Read reconciler output and surface loud/drift states back through doctor.
+
+    Closes the reconciler loop: the daemon reconciler loop writes
+    ``<home>/.archon/reconciler_state.json`` every iteration, but nothing in
+    doctor read it — so a reconciler that fired was invisible. This check reads
+    that snapshot (via the single-sourced relative path). Any state in
+    ``_DOCTOR_VISIBLE_STATES`` (``BREACH_SIGNAL`` and ``REPAIR_BLOCKED_EXTERNAL``)
+    maps to ACTIVATION (loud, exit-1): an integrity break must stop the operator,
+    and a self-repair blocked on an external dependency needs operator action —
+    neither may read green. Driving the bucketing off ``_DOCTOR_VISIBLE_STATES``
+    (rather than a hardcoded BREACH-only branch) means a future doctor-visible
+    state cannot silently regress to OK. ``DRIFT_DETECTED`` maps to WARN
+    (advisory, not exit-1, so transient drift never fails install or a standalone
+    doctor run). All-IN_SYNC is OK. A missing snapshot is SKIP (the daemon never
+    ran a reconciler iteration here); an unreadable snapshot is WARN, never a crash.
+    """
+    from daecore.archon.reconcilers._base import _DOCTOR_VISIBLE_STATES
+    from daecore.cli.inspect_commands import RECONCILER_SNAPSHOT_RELATIVE
+
+    doctor_visible_values = {s.value for s in _DOCTOR_VISIBLE_STATES}
+
+    home_dir = None
+    memory_root = getattr(config, 'memory_root', None)
+    if memory_root is not None:
+        home_dir = Path(memory_root).parent
+    else:
+        try:
+            home_dir = home()
+        except Exception:  # noqa: BLE001
+            home_dir = None
+    if home_dir is None:
+        return DoctorFinding(
+            'reconciler-readback', 'SKIP',
+            'could not resolve Daecore home — reconciler snapshot unread',
+        )
+    snapshot_path = Path(home_dir) / RECONCILER_SNAPSHOT_RELATIVE
+    if not snapshot_path.exists():
+        return DoctorFinding(
+            'reconciler-readback', 'SKIP',
+            'no reconciler_state.json — daemon has not run a reconciler iteration',
+        )
+    try:
+        snapshot = json.loads(snapshot_path.read_text(encoding='utf-8'))
+        reconcilers = snapshot.get('reconcilers', {}) if isinstance(snapshot, dict) else {}
+    except (OSError, json.JSONDecodeError, AttributeError) as exc:
+        return DoctorFinding(
+            'reconciler-readback', 'WARN',
+            f'reconciler_state.json present but unreadable '
+            f'({exc.__class__.__name__}: {exc}); re-run after the daemon rewrites it',
+        )
+    # Loud states are driven off _DOCTOR_VISIBLE_STATES so a future
+    # doctor-visible reconciler state (added to that set) surfaces as ACTIVATION
+    # automatically rather than silently falling through to the OK return.
+    loud: list[str] = []
+    drifted: list[str] = []
+    for rid, entry in reconcilers.items():
+        state = entry.get('state') if isinstance(entry, dict) else None
+        if state in doctor_visible_values:
+            loud.append(str(rid))
+        elif state == 'DRIFT_DETECTED':
+            drifted.append(str(rid))
+    if loud:
+        # Loud: a reconciler detected a tamper-evidence / integrity break
+        # (BREACH_SIGNAL) or is blocked awaiting operator action on an external
+        # dependency (REPAIR_BLOCKED_EXTERNAL). Surface at the top of the worklist.
+        return DoctorFinding(
+            'reconciler-readback', 'ACTIVATION',
+            f'reconciler needs operator action: {", ".join(sorted(loud))} — '
+            'BREACH_SIGNAL or REPAIR_BLOCKED_EXTERNAL detected; investigate, then '
+            'run `daecore inspect reconcilers` for evidence (and `daecore breach '
+            'acknowledge` on a confirmed breach).',
+        )
+    if drifted:
+        # DRIFT is advisory (WARN, not exit-1): often transient, and failing
+        # install/standalone doctor on every transient drift would be noise.
+        return DoctorFinding(
+            'reconciler-readback', 'WARN',
+            f'reconciler DRIFT_DETECTED: {", ".join(sorted(drifted))} — '
+            'a reconciler reports drift; run `daecore inspect reconcilers` to review.',
+        )
+    return DoctorFinding(
+        'reconciler-readback', 'OK',
+        f'{len(reconcilers)} reconciler(s) IN_SYNC',
+    )
+
+
+def _check_content_rekey_pending(config) -> DoctorFinding:
+    """Surface a store that predates the content-only memory id, loud.
+
+    ``memory_id`` is content-ONLY (schema.py): a record's id is a hash of its
+    normalized content alone. Every record written BEFORE that change was keyed
+    under the legacy ``f'{scope or ""}\\n{content}'`` form, so its on-disk id
+    differs from its content-only id -- even for scope=None. The remember path
+    is an exact content-only-id lookup with NO legacy/dual-read fallback (the
+    operator deliberately removed the write-path probe), so a later exact-repeat
+    ``remember`` of the same content MISSES the stranded legacy record and
+    INSERTS a second one instead of reinforcing. Nothing auto-heals this: the
+    only fix is the manual ``daecore migrate content-rekey --apply``.
+
+    This is a read-only diagnostic -- it never mutates the store. It REUSES the
+    migration's own dry-run census (``content_rekey(apply=False)``) so the
+    doctor signal matches EXACTLY what ``--apply`` would fix: that census keys
+    off the on-disk dict key, returns before any write, and counts every record
+    whose stored id differs from its content-only id (``records_rekeyed``) plus
+    every multi-record content collision (``merge_groups``). ACTIVATION (loud,
+    exit-1) because an unmigrated store silently duplicates on repeat writes and
+    is a gated precondition for the deploy. A missing/unresolved store is SKIP
+    (nothing to migrate); a read/open error is WARN, never a crash. After the
+    operator runs the migration the census returns 0/0 and this reads OK,
+    idempotently.
+    """
+    try:
+        from daecore.memory import MemoryStore
+        store = MemoryStore(config)
+    except Exception as exc:  # noqa: BLE001 -- doctor should report, not crash.
+        return DoctorFinding(
+            'content-rekey-pending', 'SKIP',
+            f'memory store unresolved ({type(exc).__name__}); nothing to migrate',
+        )
+    if not getattr(store, 'memory_dir', None) or not store.memory_dir.exists():
+        return DoctorFinding(
+            'content-rekey-pending', 'SKIP',
+            'no memory store on disk -- nothing to content-rekey',
+        )
+    try:
+        from daecore.memory.content_rekey import content_rekey
+        result = content_rekey(store, apply=False)
+    except Exception as exc:  # noqa: BLE001 -- read error -> WARN, never crash.
+        return DoctorFinding(
+            'content-rekey-pending', 'WARN',
+            f'could not census the memory store for content-rekey '
+            f'({type(exc).__name__}: {exc}); re-run after the store is readable',
+        )
+    pending = result['records_rekeyed'] or result['merge_groups']
+    if pending:
+        return DoctorFinding(
+            'content-rekey-pending', 'ACTIVATION',
+            f"memory store not content-rekeyed: {result['records_rekeyed']} record(s) "
+            f"on a stale legacy id, {result['merge_groups']} content-collision group(s) "
+            "-- exact repeats will DUPLICATE instead of reinforce. Run "
+            "`daecore migrate content-rekey --apply` (back up first).",
+        )
+    return DoctorFinding(
+        'content-rekey-pending', 'OK',
+        'memory store ids are content-uniform',
+    )
+
+
+def _check_content_rekey_integrity(config) -> DoctorFinding:
+    """Detect a store left mid-migration by a crashed content-rekey, loud.
+
+    The pending census (``_check_content_rekey_pending``) keys solely off
+    record-id-vs-content-id, so it CANNOT see a partial migration: a crash that
+    rewrote the records onto content-only ids but died before the events/edges
+    replace leaves every record uniform (census reads zero work, returns the
+    early no-op) while the reference tables still point at vanished old ids. That
+    stale census would green-light the deploy on a half-migrated store. This
+    check is the necessary complement.
+
+    The reliable partial-migration signal is the JSONL backend's leftover
+    crash-recovery journal (``.content-rekey.journal``): it is written before the
+    multi-file replaces and cleared only after all three complete, so its
+    presence means a rekey was interrupted between replaces. A scan for dangling
+    record-id FKs is deliberately NOT used: ``execute_due_forgets`` removes a
+    record's row + edges but intentionally KEEPS its events (events.jsonl is an
+    append-only audit trail), so an event ``record_id`` pointing at a forgotten
+    record is a HEALTHY by-design state on every store that has ever forgotten --
+    flagging it would fire a destructive "restore backup" alarm on a clean store.
+    The encrypted SqlcipherBackend commits the rekey in one atomic transaction
+    (a crash rolls back, no partial state, no journal), so it never trips this
+    check -- correct.
+
+    Read-only. ACTIVATION (loud, exit-1) when a recovery journal is present: the
+    operator re-runs the migration, which replays the journal idempotently. A
+    missing/unresolved store is SKIP; a read error is WARN, never a crash. A
+    clean store reads OK.
+    """
+    try:
+        from daecore.memory import MemoryStore
+        store = MemoryStore(config)
+    except Exception as exc:  # noqa: BLE001 -- doctor should report, not crash.
+        return DoctorFinding(
+            'content-rekey-integrity', 'SKIP',
+            f'memory store unresolved ({type(exc).__name__}); nothing to check',
+        )
+    if not getattr(store, 'memory_dir', None) or not store.memory_dir.exists():
+        return DoctorFinding(
+            'content-rekey-integrity', 'SKIP',
+            'no memory store on disk -- nothing to check',
+        )
+    backend = store._backend
+    try:
+        journal_path = getattr(backend, 'rekey_journal_path', None)
+        journal_present = journal_path is not None and journal_path.exists()
+    except Exception as exc:  # noqa: BLE001 -- read error -> WARN, never crash.
+        return DoctorFinding(
+            'content-rekey-integrity', 'WARN',
+            f'could not check the memory store for a recovery journal '
+            f'({type(exc).__name__}: {exc}); re-run after the store is readable',
+        )
+
+    if journal_present:
+        return DoctorFinding(
+            'content-rekey-integrity', 'ACTIVATION',
+            'a content-rekey crash-recovery journal is present '
+            f'({journal_path.name}) -- a migration was interrupted mid-write. '
+            'Re-run `daecore migrate content-rekey --apply` (it replays the '
+            'recovery journal); restore the pre-apply backup only if the replay '
+            'fails.',
+        )
+    return DoctorFinding(
+        'content-rekey-integrity', 'OK',
+        'no interrupted content-rekey (no recovery journal present)',
+    )
+
+
 # Ordered registry. Each entry pairs (name, callable, arg_kind). The
 # arg_kind tells :func:`run_all_checks` how to invoke the callable; the
 # order is preserved in the rendered report so output stays stable across
@@ -3029,6 +3380,13 @@ CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
     ('machine-derived-tier-refused', _check_machine_derived_tier_refused, ARG_NONE),
     ('migration-verify-fail', _check_migration_verify_fail, ARG_NONE),
     ('salience-fire-unverified', _check_salience_fire_unverified, ARG_CONFIG),
+    # ACTIVATION-tier checks: surface applicable-but-inactive features loud.
+    # Slotted before read-audit-rate so the registry order pin (read-audit-rate
+    # stays last) keeps holding.
+    ('salience-relay', _check_salience_relay, ARG_CONFIG),
+    ('reconciler-readback', _check_reconciler_readback, ARG_CONFIG),
+    ('content-rekey-pending', _check_content_rekey_pending, ARG_CONFIG),
+    ('content-rekey-integrity', _check_content_rekey_integrity, ARG_CONFIG),
     ('read-audit-rate', _check_read_audit_rate, ARG_NONE),
 )
 

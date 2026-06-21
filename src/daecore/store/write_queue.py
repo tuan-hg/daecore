@@ -462,17 +462,21 @@ class WriteQueue:
         # --check-records` and doctor can't surface flagged or unscanned records.
         scanner_flagged = bool(record.get('_daecore_scanner_flagged'))
         scanner_unavailable = bool(record.get('_daecore_scanner_unavailable'))
-        # epistemic_class (trust pedigree), memory_kind (procedural -> rule
-        # loading), trigger_condition (the fire condition), and action_vector
-        # (the rule's MUST/Caution/Consider authority) must survive the drain.
-        # Dropping memory_kind silently demotes a procedural rule to a plain
-        # observation; dropping trigger_condition leaves it procedural but
-        # un-fireable — either way SalienceRule.from_record returns None (the
-        # registry needs memory_kind == 'procedural' AND a non-empty trigger).
-        # No agent-facing surface emits a procedural WAL record yet (the MCP
-        # remember tool omits these fields); the seed path is the pending
-        # producer, so this is forward-compat plumbing kept in lockstep with the
-        # salience rule contract.
+        # Origin workspace, resolved per-request from the relay cwd by the
+        # remember MCP tool and carried on the WAL record. Thread it through so
+        # write provenance matches recall scoping instead of being re-resolved
+        # from the global pointer at this (async) drain time. Omit the kwarg for a
+        # pre-upgrade WAL record (no key) so the engine keeps its legacy
+        # pointer-based stamp for it -- an explicit None would wrongly clear it.
+        workspace_kw = (
+            {'workspace_id': record['workspace_id']}
+            if 'workspace_id' in record else {}
+        )
+        # epistemic_class (trust pedigree), memory_kind (procedural classifier
+        # facet), and action_vector (the MUST/Caution/Consider authority) must
+        # survive the drain. Dropping memory_kind silently demotes a procedural
+        # record to a plain observation. Salience fires by inference only, so no
+        # explicit trigger payload travels with the record.
         if stamped_source is not None:
             stored = self._memory_store.remember(
                 content=record.get('content', ''),
@@ -485,10 +489,10 @@ class WriteQueue:
                 _stamped_source=stamped_source,
                 epistemic_class=record.get('epistemic_class'),
                 memory_kind=record.get('memory_kind'),
-                trigger_condition=record.get('trigger_condition'),
                 action_vector=record.get('action_vector'),
                 scanner_flagged=scanner_flagged,
                 scanner_unavailable=scanner_unavailable,
+                **workspace_kw,
             )
         else:
             stored = self._memory_store.remember(
@@ -502,10 +506,10 @@ class WriteQueue:
                 source=record.get('source', 'agent'),
                 epistemic_class=record.get('epistemic_class'),
                 memory_kind=record.get('memory_kind'),
-                trigger_condition=record.get('trigger_condition'),
                 action_vector=record.get('action_vector'),
                 scanner_flagged=scanner_flagged,
                 scanner_unavailable=scanner_unavailable,
+                **workspace_kw,
             )
         # Index-projection outbox hook: the durable record is on disk, so a
         # projection failure loses only index freshness (repaired by the next

@@ -575,12 +575,25 @@ def cmd_serve(args):
             # singleton-attach key both this daemon and the launcher compare against.
             _config_path = _effective_config_identity()
             _runtime_python = _os.environ.get('__PYVENV_LAUNCHER__') or sys.executable
+            # Publish the daemon's EFFECTIVE per-tool timeout (env > config >
+            # default) so the native-free relay can size its HTTP read timeout a
+            # buffer ABOVE it. The relay imports zero daecore and cannot read the
+            # config itself; without this field it falls back to env/default and
+            # a config-only timeout bump would make a long-but-alive tool trip
+            # the relay's unreachable path. Resolved via the SAME function the
+            # tool runtime uses, so the two can never diverge.
+            try:
+                from daecore.server.tool_runtime import _resolve_timeout_seconds
+                _tool_timeout = _resolve_timeout_seconds()
+            except Exception:  # noqa: BLE001 — pidfile must stay best-effort
+                _tool_timeout = None
             pidfile_data = {
                 'pid': _os.getpid(),
                 'host': host,
                 'port': port,
                 'started_at': _time.time(),
                 'idle_timeout_sec': idle_timeout,
+                'tool_timeout_sec': _tool_timeout,
                 'version': _daecore_version(),
                 'runtime_fingerprint': runtime_fingerprint(),
                 'python_executable': _runtime_python,
@@ -1031,37 +1044,6 @@ def _start_reconciler_loop(
                 chain_reconciler, home=home, master_key=master_key
             )
 
-    # Wire the Salience engine into its reconciler and route every fire through
-    # the registry's event dispatch. The engine is the daemon-side singleton the
-    # /salience/evaluate route also uses, so setting on_fire here makes a fire
-    # on that route trigger the SalienceReconciler. Best-effort: a salience
-    # wiring failure must not abort the loop — the other reconcilers still run.
-    try:
-        from daecore.server import _get_salience_engine
-        salience_reconciler = next(
-            (r for r in registry.all() if r.reconciler_id == 'SalienceReconciler'),
-            None,
-        )
-        if salience_reconciler is not None:
-            salience_engine = _get_salience_engine()
-
-            def _dispatch_salience_fired(result, situation):
-                # Reconcile OFF the request thread: breach/under-fire monitoring
-                # must never add latency to the prompt-blocking fire path (or
-                # push it past the host relay's single-shot timeout). Fires are
-                # gated (cooldown + per-session cap), so this is not a thread
-                # storm; evaluate_one swallows reconciler errors internally.
-                _threading.Thread(
-                    target=lambda: registry.dispatch_event('salience.fired'),
-                    name='daecore-salience-reconcile',
-                    daemon=True,
-                ).start()
-
-            salience_engine.set_on_fire(_dispatch_salience_fired)
-            salience_reconciler.attach_engine(salience_engine)
-    except Exception as exc:  # noqa: BLE001 — salience wiring is best-effort
-        print(f"daecore daemon: salience reconciler wiring skipped ({exc})", file=sys.stderr)
-
     # Wire the decision-audit subscriber when the meta-store is
     # reachable. Subscribed before the drain thread starts so events
     # published during startup land in the audit log.
@@ -1082,6 +1064,35 @@ def _start_reconciler_loop(
             recent_reconciler_evaluations.pop(0)
 
     subscribe_reconciler_audit(bus, _record_recent)
+
+    # Wire the DoctorSignalReconciler so it stops reporting the dead
+    # "no doctor-findings supplier wired" IN_SYNC. Two halves:
+    #   1. An EPHEMERAL findings-supplier. There is no persisted doctor-finding
+    #      lifecycle store at this stage (the stuck>24h / aging>7d signals that
+    #      need persisted opened_at/last_transition_at are deferred), so the
+    #      supplier yields an empty snapshot list. That is enough to take the
+    #      reconciler off the "no supplier" dead path; its live signal here is
+    #      reconciler-state-drift, driven by the peer-state feed below.
+    #   2. A peer-state feed: forward every RECONCILER_STATE event into
+    #      record_reconciler_state, EXCEPT the DoctorSignalReconciler's own
+    #      events — feeding its own state back would let the state-drift loop
+    #      diverge against itself.
+    from daecore.archon.reconcilers.doctor_signal import DoctorSignalReconciler
+    doctor_signal_reconciler = None
+    for _reconciler in registry.all():
+        if isinstance(_reconciler, DoctorSignalReconciler):
+            doctor_signal_reconciler = _reconciler
+            break
+    if doctor_signal_reconciler is not None:
+        doctor_signal_reconciler.attach_findings_supplier(lambda: [])
+
+        def _feed_peer_state(evaluation):
+            rid = getattr(evaluation, 'reconciler_id', None)
+            if not rid or rid == DoctorSignalReconciler.reconciler_id:
+                return
+            doctor_signal_reconciler.record_reconciler_state(rid, evaluation.state)
+
+        subscribe_reconciler_audit(bus, _feed_peer_state)
 
     # Stash the registry + bus + recent-evaluations buffer where the
     # in-process inspect helpers can read them. Cross-process operators
@@ -1309,6 +1320,10 @@ def cmd_doctor(args):
     summary = status_summary(checks)
     fails = summary['fail']
     warns = summary['warn']
+    # ACTIVATION is loud: an applicable-but-inactive/degraded feature must make
+    # cmd_doctor exit non-zero (so `install`'s final doctor step and any agent
+    # running `daecore doctor --json` fail loudly rather than reading green).
+    activations = summary.get('activation', 0)
 
     if getattr(args, 'fix', False):
         return run_fix(
@@ -1323,7 +1338,7 @@ def cmd_doctor(args):
 
     if getattr(args, 'json', False):
         print(json.dumps(doctor_report(checks, memory_stats), indent=2))
-        return 1 if fails else 0
+        return 1 if (fails or activations) else 0
 
     # Three-state rendering activates when --three-state OR when
     # meta.enc exists (Archon is operational). Falls back to the flat
@@ -1365,14 +1380,22 @@ def cmd_doctor(args):
         # Healthy-silent invariant: exit 0 when no problems.
         if view.is_silent:
             return 0
-        if view.breach_signals or view.upstream_patch_required or view.operator_hardware_action:
+        # ACTIVATION (applicable-but-inactive) joins breach/upstream/operator as
+        # an exit-1 condition so an unwired layer fails the run. (DRIFT and other
+        # advisory WARN-class findings route to internal_handling and stay 0.)
+        if (
+            view.activation
+            or view.breach_signals
+            or view.upstream_patch_required
+            or view.operator_hardware_action
+        ):
             return 1
         return 0
 
     # WARN has no dedicated term status (ok|fail|skip|info); 'info' keeps it
     # visually distinct from SKIP while staying non-alarming for a non-blocking
     # finding. OK collapses to 'ok', FAIL to 'fail', SKIP to 'skip'.
-    _step_status = {'OK': 'ok', 'FAIL': 'fail', 'SKIP': 'skip', 'WARN': 'info'}
+    _step_status = {'OK': 'ok', 'FAIL': 'fail', 'SKIP': 'skip', 'WARN': 'info', 'ACTIVATION': 'fail'}
     term.header("daecore doctor", stream=sys.stdout)
     for finding in checks:
         term.step(
@@ -1381,9 +1404,10 @@ def cmd_doctor(args):
             detail=finding.message or None,
             stream=sys.stdout,
         )
-    if fails:
+    if fails or activations:
         term.summary(
-            f'{fails} FAIL, {warns} WARN — fix FAIL items before continuing',
+            f'{activations} ACTIVATION, {fails} FAIL, {warns} WARN — '
+            'activate inactive features and fix FAIL items before continuing',
             ok=False,
             stream=sys.stdout,
         )

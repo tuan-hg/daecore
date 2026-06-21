@@ -1,0 +1,550 @@
+"""Content-only memory identity: scope drops from `memory_id`, the same insight
+across workspaces is ONE corroborated record, and a one-time backend-mediated
+migration folds pre-existing same-content dups onto a survivor.
+
+Fixture stores only — never the live store.
+"""
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SRC = ROOT / 'src'
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from daecore.memory import MemoryStore  # noqa: E402
+from daecore.memory import schema as _schema  # noqa: E402
+from daecore.memory.schema import (  # noqa: E402
+    MemoryRecord,
+    MemoryState,
+    MemoryTier,
+    memory_id,
+)
+
+
+def _record(content, *, scope=None, workspace_id=None, idx=0, **kw):
+    created = datetime(2026, 5, 1, 12, 0, 0, tzinfo=UTC) + timedelta(minutes=idx)
+    return MemoryRecord(
+        id=f'mem_seed_{idx:04d}',
+        content=content,
+        tier=MemoryTier.LONG,
+        state=MemoryState.ACTIVE,
+        source='test',
+        types=kw.pop('types', ['trap']),
+        scope=scope,
+        workspace_id=workspace_id,
+        created_at=created,
+        updated_at=created,
+        observed_at=created,
+        last_activated_at=created,
+        content_type='trap',
+        epistemic_class=kw.pop('epistemic_class', 'agent_authored'),
+        validation_status=kw.pop('validation_status', 'unverified'),
+        **kw,
+    )
+
+
+class MemoryIdContentOnlyTests(unittest.TestCase):
+    def test_memory_id_is_content_only(self):
+        c = 'an insight about retry budgets'
+        self.assertEqual(memory_id(c, scope='repo-a'), memory_id(c, scope='repo-b'))
+        self.assertEqual(memory_id(c, scope='repo-a'), memory_id(c))
+        self.assertNotEqual(memory_id(c), memory_id('a different insight'))
+
+    def test_legacy_memory_ids_symbol_removed(self):
+        # The standing legacy dual-read probe must be gone (clean break).
+        self.assertFalse(hasattr(_schema, 'legacy_memory_ids'))
+
+
+class CrossScopeReinforceTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.store = MemoryStore(Path(self._tmp.name))
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _patch_origin(self, value):
+        # The reinforce branch resolves the incoming origin via a late import of
+        # resolve_active_workspace; patch it on the registry module.
+        import daecore.workspace.registry as reg
+        self._orig = reg.resolve_active_workspace
+        reg.resolve_active_workspace = lambda: value
+        self.addCleanup(lambda: setattr(reg, 'resolve_active_workspace', self._orig))
+
+    def test_cross_scope_writes_collapse_to_one_record(self):
+        self._patch_origin(None)
+        c = 'same content from two scopes reinforces one record'
+        self.store.remember(c, types=['trap'], scope='repo-a')
+        self.store.remember(c, types=['trap'], scope='repo-b')
+        recs = self.store.list_records(include_inactive=True)
+        self.assertEqual(len(recs), 1)
+
+    def test_cross_origin_remember_bumps_corroboration_confidence_flat(self):
+        c = 'cross-origin corroboration body'
+        self._patch_origin('ws-aaaa')
+        first = self.store.remember(c, types=['trap'], confidence=0.8)
+        self.assertEqual(first.corroboration_count, 1)
+        base_conf = first.confidence
+        # New origin -> corroboration_count climbs to 2, confidence stays flat.
+        import daecore.workspace.registry as reg
+        reg.resolve_active_workspace = lambda: 'ws-bbbb'
+        again = self.store.remember(c, types=['trap'], confidence=0.99)
+        self.assertEqual(again.corroboration_count, 2)
+        self.assertAlmostEqual(again.confidence, base_conf, places=6)
+
+    def test_same_origin_re_remember_does_not_bump_corroboration(self):
+        c = 'same-origin re-remember body'
+        self._patch_origin('ws-aaaa')
+        self.store.remember(c, types=['trap'])
+        again = self.store.remember(c, types=['trap'])  # identical origin
+        self.assertEqual(again.corroboration_count, 1)
+
+    def test_exact_dup_cross_scope_records_alternate_scope(self):
+        # The exact-id-dup reinforce path must record the incoming scope on the
+        # canonical 'migration_alternate_scopes' key so scoped recall AND scoped
+        # forget both reach the folded memory under EITHER origin scope.
+        from daecore.memory.forget import _matches_selector
+        from daecore.memory.search import search_memory
+        self._patch_origin(None)
+        c = 'exact-dup cross-scope insight body'
+        self.store.remember(c, types=['trap'], scope='repo-a')
+        survivor = self.store.remember(c, types=['trap'], scope='repo-b')
+        recs = self.store.list_records(include_inactive=True)
+        self.assertEqual(len(recs), 1)
+        self.assertEqual(survivor.scope, 'repo-a')  # first write owns primary scope
+        self.assertIn('repo-b', survivor.metadata.get('migration_alternate_scopes', []))
+        # Scoped recall under the LOSER scope surfaces it.
+        hits = search_memory(self.store, c, scope='repo-b')
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0].record.id, survivor.id)
+        # Scoped forget selector under the LOSER scope targets it.
+        self.assertTrue(_matches_selector(survivor, {'type': 'scope', 'scope': 'repo-b'}))
+        # And still under the primary scope.
+        self.assertTrue(_matches_selector(survivor, {'type': 'scope', 'scope': 'repo-a'}))
+
+
+class CorroborationRoundTripTests(unittest.TestCase):
+    def test_corroboration_count_round_trips(self):
+        rec = _record('round-trip body', idx=1)
+        rec.corroboration_count = 4
+        rec.metadata['corroboration_origins'] = ['ws-a', 'ws-b', 'ws-c', 'repo-x']
+        again = MemoryRecord.from_dict(rec.to_dict())
+        self.assertEqual(again.corroboration_count, 4)
+        self.assertEqual(
+            again.metadata['corroboration_origins'], ['ws-a', 'ws-b', 'ws-c', 'repo-x'],
+        )
+
+    def test_legacy_record_defaults_corroboration_to_one(self):
+        rec = _record('legacy body', idx=2)
+        d = rec.to_dict()
+        del d['corroboration_count']
+        again = MemoryRecord.from_dict(d)
+        self.assertEqual(again.corroboration_count, 1)
+
+
+class ContentRekeyMigrationTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.store = MemoryStore(Path(self._tmp.name))
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _seed(self, records):
+        with self.store._locked():
+            existing = self.store._backend._read_records()
+            for r in records:
+                existing[r.id] = r
+            self.store._backend._write_records(existing)
+
+    def _two_scope_dups(self, content='dup content body'):
+        a = _record(content, scope='repo-a', workspace_id='ws-a', idx=0)
+        a.id = 'mem_old_a'
+        a.recall_count = 2
+        a.confidence = 0.6
+        b = _record(content, scope='repo-b', workspace_id='ws-b', idx=5)
+        b.id = 'mem_old_b'
+        b.recall_count = 3
+        b.confidence = 0.9
+        return a, b
+
+    def test_dry_run_reports_group_and_does_not_mutate(self):
+        a, b = self._two_scope_dups()
+        self._seed([a, b])
+        from daecore.memory.content_rekey import content_rekey
+        result = content_rekey(self.store, apply=False)
+        self.assertEqual(result['merge_groups'], 1)
+        self.assertEqual(result['records_removed'], 1)
+        self.assertFalse(result['applied'])
+        # Unchanged: both seeded ids still present.
+        ids = {r.id for r in self.store.list_records(include_inactive=True)}
+        self.assertEqual(ids, {'mem_old_a', 'mem_old_b'})
+
+    def test_apply_merges_dups_and_folds_counters(self):
+        a, b = self._two_scope_dups('merge-fold body')
+        a.successful_use_count = 1
+        b.successful_use_count = 4
+        self._seed([a, b])
+        from daecore.memory.content_rekey import content_rekey
+        result = content_rekey(self.store, apply=True)
+        self.assertTrue(result['applied'])
+        recs = self.store.list_records(include_inactive=True)
+        self.assertEqual(len(recs), 1)
+        s = recs[0]
+        self.assertEqual(s.id, memory_id('merge-fold body'))
+        self.assertEqual(s.recall_count, 5)          # 2 + 3 summed
+        self.assertEqual(s.successful_use_count, 5)   # 1 + 4 summed
+        self.assertAlmostEqual(s.confidence, 0.9)     # max
+        self.assertEqual(s.corroboration_count, 2)    # ws-a + ws-b
+        self.assertIn('ws-a', s.metadata['corroboration_origins'])
+        self.assertIn('ws-b', s.metadata['corroboration_origins'])
+        # Survivor = lowest created_at = mem_old_a (idx 0 < idx 5); the loser
+        # mem_old_b is recorded as merged-from + alternate provenance.
+        self.assertIn('mem_old_b', s.metadata['rekey_merged_from'])
+        # Loser scope lands on the key BOTH scope readers consult; the dead
+        # 'rekey_alternate_*' keys are gone (no reader; workspace axis dropped --
+        # corroboration_origins already carries workspace origins).
+        self.assertIn('repo-b', s.metadata.get('migration_alternate_scopes', []))
+        self.assertNotIn('rekey_alternate_scopes', s.metadata)
+        self.assertNotIn('rekey_alternate_workspaces', s.metadata)
+
+    def test_apply_keeps_highest_trust_epistemic_class(self):
+        # IMPORTED (low trust, outside floor) vs EXPERTISE_CANONICAL (canonical-
+        # grade). Survivor must keep the canonical-grade class, never downgrade.
+        a, b = self._two_scope_dups('trust body')
+        a.epistemic_class = 'imported'
+        b.epistemic_class = 'expertise_canonical'
+        self._seed([a, b])
+        from daecore.memory.content_rekey import content_rekey
+        content_rekey(self.store, apply=True)
+        s = self.store.list_records(include_inactive=True)[0]
+        self.assertEqual(s.epistemic_class, 'expertise_canonical')
+
+    def test_apply_remaps_event_and_link_fk_ids(self):
+        a, b = self._two_scope_dups('fk body')
+        b.linked_memory_ids = ['mem_old_a']  # link onto the to-be-merged dup
+        self._seed([a, b])
+        from daecore.memory.schema import MemoryEvent, MemoryEventType
+        with self.store._locked():
+            self.store._backend._append_event_unlocked(MemoryEvent(
+                record_id='mem_old_b',
+                event_type=MemoryEventType.RECALLED,
+                created_at=datetime(2026, 5, 1, 14, 0, 0, tzinfo=UTC),
+                reason='pre-merge event on a loser id',
+            ))
+        from daecore.memory.content_rekey import content_rekey
+        content_rekey(self.store, apply=True)
+        survivor_id = memory_id('fk body')
+        live_ids = {r.id for r in self.store.list_records(include_inactive=True)}
+        self.assertEqual(live_ids, {survivor_id})
+        # No event points at a vanished loser id.
+        ev_record_ids = {e.record_id for e in self.store.list_events()}
+        self.assertNotIn('mem_old_b', ev_record_ids)
+        self.assertIn(survivor_id, ev_record_ids)
+        # The survivor's own self-link is dropped (no dangling / self ref).
+        survivor = self.store.get(survivor_id)
+        self.assertNotIn(survivor_id, survivor.linked_memory_ids)
+
+    def test_apply_is_idempotent(self):
+        a, b = self._two_scope_dups('idempotent body')
+        self._seed([a, b])
+        from daecore.memory.content_rekey import content_rekey
+        content_rekey(self.store, apply=True)
+        second = content_rekey(self.store, apply=True)
+        self.assertEqual(second['merge_groups'], 0)
+        self.assertEqual(second['records_removed'], 0)
+        self.assertEqual(second['records_rekeyed'], 0)
+
+    def test_apply_rekeys_stranded_singleton_no_merge_group(self):
+        # The modal operator case: a normal single-repo store with legacy records
+        # but NO two-scope dups. Every pre-R2 id differs from the content-only id,
+        # so a stranded singleton must still be re-keyed -- else a re-remember of
+        # the same content creates a DUPLICATE instead of reinforcing.
+        rec = _record('stranded singleton body', scope='repo-a', idx=0)
+        rec.id = 'mem_stale_preR2_id'  # legacy tier/scope-qualified id
+        self._seed([rec])
+        from daecore.memory.content_rekey import content_rekey
+        # Dry run must NOT read as a no-op: records_rekeyed surfaces the work.
+        dry = content_rekey(self.store, apply=False)
+        self.assertEqual(dry['merge_groups'], 0)
+        self.assertEqual(dry['records_rekeyed'], 1)
+        result = content_rekey(self.store, apply=True)
+        self.assertTrue(result['applied'])
+        self.assertEqual(result['merge_groups'], 0)
+        self.assertEqual(result['records_rekeyed'], 1)
+        cid = memory_id('stranded singleton body')
+        ids = {r.id for r in self.store.list_records(include_inactive=True)}
+        self.assertEqual(ids, {cid})
+        # A re-remember of the same content now REINFORCES (finds the survivor),
+        # rather than fragmenting into a second record.
+        import daecore.workspace.registry as reg
+        _orig = reg.resolve_active_workspace
+        reg.resolve_active_workspace = lambda: None
+        try:
+            self.store.remember('stranded singleton body', types=['trap'], scope='repo-a')
+        finally:
+            reg.resolve_active_workspace = _orig
+        self.assertEqual(len(self.store.list_records(include_inactive=True)), 1)
+
+    def test_apply_rekeys_stranded_singleton_remaps_events(self):
+        # A re-keyed singleton's events must be repointed onto the new id, not
+        # left dangling on the stale pre-R2 id.
+        rec = _record('event remap singleton', scope='repo-a', idx=0)
+        rec.id = 'mem_stale_with_event'
+        self._seed([rec])
+        from daecore.memory.schema import MemoryEvent, MemoryEventType
+        with self.store._locked():
+            self.store._backend._append_event_unlocked(MemoryEvent(
+                record_id='mem_stale_with_event',
+                event_type=MemoryEventType.RECALLED,
+                created_at=datetime(2026, 5, 1, 14, 0, 0, tzinfo=UTC),
+                reason='event on a stranded singleton',
+            ))
+        from daecore.memory.content_rekey import content_rekey
+        content_rekey(self.store, apply=True)
+        cid = memory_id('event remap singleton')
+        ev_record_ids = {e.record_id for e in self.store.list_events()}
+        self.assertNotIn('mem_stale_with_event', ev_record_ids)
+        self.assertIn(cid, ev_record_ids)
+
+    def test_apply_idempotent_after_pure_rekey(self):
+        # After a pure-rekey pass (no merge groups), a second apply is a clean
+        # no-op: zero groups AND zero needs-rekey.
+        rec = _record('pure rekey idempotent body', scope='repo-a', idx=0)
+        rec.id = 'mem_stale_pure'
+        self._seed([rec])
+        from daecore.memory.content_rekey import content_rekey
+        content_rekey(self.store, apply=True)
+        second = content_rekey(self.store, apply=True)
+        self.assertEqual(second['merge_groups'], 0)
+        self.assertEqual(second['records_rekeyed'], 0)
+        self.assertEqual(second['records_removed'], 0)
+
+    def test_merge_buries_live_under_quarantined_oldest(self):
+        # Burial: oldest member is QUARANTINED (terminal), newer is ACTIVE. The
+        # survivor must NOT silently resurface as ACTIVE -- most-restrictive wins,
+        # and the mixed group is surfaced for manual review. The ACTIVE dup's
+        # counters are preserved (folded) so the operator can reactivate.
+        a, b = self._two_scope_dups('bury-live body')
+        a.state = MemoryState.QUARANTINED  # oldest (idx 0)
+        b.state = MemoryState.ACTIVE       # newer (idx 5)
+        self._seed([a, b])
+        from daecore.memory.content_rekey import content_rekey
+        result = content_rekey(self.store, apply=True)
+        s = self.store.list_records(include_inactive=True)[0]
+        self.assertEqual(s.state, MemoryState.QUARANTINED)
+        self.assertEqual(len(result['manual_review']), 1)
+        self.assertIn('rekey_mixed_liveness', s.metadata)
+
+    def test_merge_does_not_resurrect_quarantined_newer(self):
+        # Resurrection guard: oldest member is ACTIVE, a NEWER QUARANTINED dup
+        # must NOT be silently discarded leaving an active survivor -- the
+        # most-restrictive (quarantined) state is sticky regardless of which
+        # member is oldest.
+        a, b = self._two_scope_dups('no-resurrect body')
+        a.state = MemoryState.ACTIVE       # oldest (idx 0)
+        b.state = MemoryState.QUARANTINED  # newer (idx 5)
+        self._seed([a, b])
+        from daecore.memory.content_rekey import content_rekey
+        result = content_rekey(self.store, apply=True)
+        s = self.store.list_records(include_inactive=True)[0]
+        self.assertEqual(s.state, MemoryState.QUARANTINED)
+        self.assertEqual(len(result['manual_review']), 1)
+
+    def test_merge_suppressed_lifecycle_state_is_sticky(self):
+        # lifecycle_state axis: a refuted member makes the survivor refuted even
+        # if the survivor's own first-write lifecycle was active.
+        a, b = self._two_scope_dups('refuted-lifecycle body')
+        a.lifecycle_state = 'active'    # oldest -> would-be survivor
+        b.lifecycle_state = 'refuted'   # newer dead member
+        self._seed([a, b])
+        from daecore.memory.content_rekey import content_rekey
+        result = content_rekey(self.store, apply=True)
+        s = self.store.list_records(include_inactive=True)[0]
+        self.assertEqual(s.lifecycle_state, 'refuted')
+        self.assertEqual(len(result['manual_review']), 1)
+
+    def test_merge_all_live_no_manual_review(self):
+        # A group where every member is live produces no manual-review entry and
+        # the survivor stays ACTIVE/active.
+        a, b = self._two_scope_dups('all-live body')
+        self._seed([a, b])
+        from daecore.memory.content_rekey import content_rekey
+        result = content_rekey(self.store, apply=True)
+        s = self.store.list_records(include_inactive=True)[0]
+        self.assertEqual(s.state, MemoryState.ACTIVE)
+        self.assertEqual(s.lifecycle_state, 'active')
+        self.assertEqual(result['manual_review'], [])
+        self.assertNotIn('rekey_mixed_liveness', s.metadata)
+
+
+class ContentRekeyCrashRecoveryTests(unittest.TestCase):
+    """Fault injection: kill the JSONL migration AFTER the records file is
+    replaced but BEFORE events/edges, then prove a rerun replays the journal and
+    fully repairs ALL reference types -- not the old half-migrated orphan + rerun
+    no-op. Asserts the crash-safe-rerun invariant the lens requires."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.store = MemoryStore(Path(self._tmp.name))
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _seed(self, records):
+        with self.store._locked():
+            existing = self.store._backend._read_records()
+            for r in records:
+                existing[r.id] = r
+            self.store._backend._write_records(existing)
+
+    def _seed_dups_with_event(self, content='crash body'):
+        a = _record(content, scope='repo-a', workspace_id='ws-a', idx=0)
+        a.id = 'mem_crash_a'
+        b = _record(content, scope='repo-b', workspace_id='ws-b', idx=5)
+        b.id = 'mem_crash_b'
+        self._seed([a, b])
+        from daecore.memory.schema import MemoryEvent, MemoryEventType
+        with self.store._locked():
+            self.store._backend._append_event_unlocked(MemoryEvent(
+                record_id='mem_crash_b',
+                event_type=MemoryEventType.RECALLED,
+                created_at=datetime(2026, 5, 1, 14, 0, 0, tzinfo=UTC),
+                reason='pre-crash event on a loser id',
+            ))
+        return content
+
+    def test_crash_after_records_replace_leaves_journal_and_rerun_repairs(self):
+        content = self._seed_dups_with_event()
+        backend = self.store._backend
+        survivor_id = memory_id(content)
+
+        # Inject a crash: let the records file be replaced (first _apply_journal
+        # step), then raise before events/edges land. The journal is already
+        # durable at this point, so recovery has a full target to replay.
+        real_atomic = backend._atomic_write_text
+        state = {'writes': 0}
+
+        def crashing_atomic(path, text):
+            real_atomic(path, text)
+            state['writes'] += 1
+            if state['writes'] == 1:  # records.jsonl written; die before events
+                raise RuntimeError('injected crash mid-rekey')
+
+        backend._atomic_write_text = crashing_atomic
+        from daecore.memory.content_rekey import content_rekey
+        with self.assertRaises(RuntimeError):
+            content_rekey(self.store, apply=True)
+        backend._atomic_write_text = real_atomic
+
+        # Crash signature: records are content-keyed, the journal still exists,
+        # and the event still dangles on the vanished loser id (orphan window).
+        self.assertTrue(backend.rekey_journal_path.exists())
+        live_ids = {r.id for r in self.store.list_records(include_inactive=True)}
+        self.assertEqual(live_ids, {survivor_id})
+        ev_ids = {e.record_id for e in self.store.list_events()}
+        self.assertIn('mem_crash_b', ev_ids)  # still orphaned pre-recovery
+
+        # Rerun: recover_pending_rekey replays the journal BEFORE the census, so
+        # the events are repaired and the journal cleared -- NOT a no-op.
+        result = content_rekey(self.store, apply=True)
+        self.assertTrue(result['applied'])
+        self.assertFalse(backend.rekey_journal_path.exists())
+        ev_ids = {e.record_id for e in self.store.list_events()}
+        self.assertNotIn('mem_crash_b', ev_ids)
+        self.assertIn(survivor_id, ev_ids)
+        # Records still exactly the one survivor, no duplication on rerun.
+        live_ids = {r.id for r in self.store.list_records(include_inactive=True)}
+        self.assertEqual(live_ids, {survivor_id})
+
+    def test_recover_pending_rekey_is_noop_with_no_journal(self):
+        a, b = (
+            _record('no-journal body', scope='repo-a', idx=0),
+            _record('no-journal body', scope='repo-b', idx=5),
+        )
+        a.id, b.id = 'mem_nj_a', 'mem_nj_b'
+        self._seed([a, b])
+        backend = self.store._backend
+        self.assertFalse(backend.rekey_journal_path.exists())
+        with self.store._locked():
+            self.assertFalse(backend.recover_pending_rekey())
+
+    def test_corrupt_journal_is_cleared_not_crashed(self):
+        # A torn/garbage journal must not wedge every future migration: recovery
+        # drops it (the pre-apply backup is the recovery floor for a torn write)
+        # and the migration proceeds.
+        self._seed([_record('torn-journal body', scope='repo-a', idx=0)])
+        backend = self.store._backend
+        with self.store._locked():
+            backend._ensure_dir()
+        backend.rekey_journal_path.write_text('{ not valid json', encoding='utf-8')
+        from daecore.memory.content_rekey import content_rekey
+        result = content_rekey(self.store, apply=True)
+        self.assertTrue(result['applied'])
+        self.assertFalse(backend.rekey_journal_path.exists())
+
+
+class ContentRekeyCliDispatchTests(unittest.TestCase):
+    def setUp(self):
+        import os
+        # ignore_cleanup_errors: the config-resolved store may be the encrypted
+        # SqlcipherBackend, whose store.enc handle can linger on Windows past the
+        # test; the migration logic itself is verified by the assertions.
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self._prev_home = os.environ.get('DAECORE_HOME')
+        os.environ['DAECORE_HOME'] = self._tmp.name
+
+    def tearDown(self):
+        import os
+        if self._prev_home is None:
+            os.environ.pop('DAECORE_HOME', None)
+        else:
+            os.environ['DAECORE_HOME'] = self._prev_home
+        self._tmp.cleanup()
+
+    def _args(self, apply):
+        import types as _t
+        return _t.SimpleNamespace(config=None, apply=apply)
+
+    def _store(self):
+        # Build the store the SAME way the handler does, so seed + handler agree
+        # on backend + path (DAECORE_HOME-scoped, never the live store).
+        from daecore.cli.common import _load_config
+        return MemoryStore(_load_config(self._args(apply=False)))
+
+    def test_dispatch_dry_run_then_apply(self):
+        store = self._store()
+        a = _record('cli dispatch body', scope='repo-a', workspace_id='ws-a', idx=0)
+        a.id = 'mem_cli_a'
+        b = _record('cli dispatch body', scope='repo-b', workspace_id='ws-b', idx=5)
+        b.id = 'mem_cli_b'
+        with store._locked():
+            existing = store._backend._read_records()
+            existing[a.id] = a
+            existing[b.id] = b
+            store._backend._write_records(existing)
+        try:
+            store.backend.close()
+        except Exception:
+            pass
+        from daecore.cli.migration_v2_commands import cmd_migrate_content_rekey
+        rc = cmd_migrate_content_rekey(self._args(apply=False))
+        self.assertEqual(rc, 0)
+        rc = cmd_migrate_content_rekey(self._args(apply=True))
+        self.assertEqual(rc, 0)
+        final = self._store()
+        self.assertEqual(len(final.list_records(include_inactive=True)), 1)
+        try:
+            final.backend.close()
+        except Exception:
+            pass
+
+
+if __name__ == '__main__':
+    unittest.main()

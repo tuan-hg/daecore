@@ -14,7 +14,28 @@ def test_empty_result_metadata_includes_suggested_next_tool():
 
     assert metadata["warmup"] is True
     assert metadata["corpus_size_in_zone"] == 0
-    assert metadata["suggested_next_tool"] in {"brief", "recall_expertise"}
+    # Knowledge-shaped query ("how ... failures") routes to the learnings facet
+    # recall; the dangling `recall_expertise` suggestion was removed.
+    assert metadata["suggested_next_tool"] == "recall_learnings"
+
+
+def test_empty_result_metadata_non_knowledge_query_suggests_brief():
+    from daecore.server.tools.recall import empty_result_metadata
+
+    metadata = empty_result_metadata(
+        query="quarterly revenue numbers",
+        corpus_size_in_zone=0,
+        warmup=True,
+    )
+    assert metadata["suggested_next_tool"] == "brief"
+
+
+def test_empty_result_metadata_never_suggests_recall_expertise():
+    from daecore.server.tools.recall import empty_result_metadata
+
+    for q in ("how do retries work", "what is the rule", "plain lookup"):
+        md = empty_result_metadata(query=q, corpus_size_in_zone=0, warmup=False)
+        assert md["suggested_next_tool"] != "recall_expertise"
 
 
 def test_empty_result_metadata_flags_index_building():

@@ -1858,23 +1858,60 @@ def _reembed_core(
             pass
 
 
-def _autodetect_workspace_config(root: Path):
-    """Build a Config for a workspace root with no `daecore.toml` via autodetect.
+def _autodetect_workspace_config(root: Path, *, embedder_model: str | None = None):
+    """Build a Config for a workspace root with no `daecore.toml` via the
+    corpus-admission cascade (convention discovery).
 
-    Uses `auto_init.run_auto_init` to infer sources; sparse repos fall back to
-    the packaged zero-config default (`docs/**/*.md`). Returns None if a config
-    can't be built (the workspace contributes no chunks rather than aborting the
-    whole global build).
+    Runs `admission.classify_workspace` -- Stage-1 path/dump-sniff plus the
+    Stage-2 one-class knowledge centroid -- over the walker-discovered files,
+    then synthesizes a `[[sources]]` set directly from the admitted file set
+    (one source per admitted directory+extension, `exclude_globs` pinning the
+    resolved set to exactly the admit set). This REPLACES the old
+    `run_auto_init` -> `emit_toml` -> `tomllib.loads` roundtrip: admission is a
+    knowledge-vs-junk gate, not parser-shape inference, and it emits no
+    `daecore.toml` (pure convention discovery; the registry records the
+    workspace).
+
+    The Stage-2 embedder is loaded lazily and ONLY when Stage-1 leaves UNSURE
+    files -- a workspace whose docs are all under canonical knowledge roots
+    (the common case) admits at Stage-1 with no model cost. When the embedder
+    can't be loaded, admission fails OPEN (admits every unsure file): a doc is
+    never dropped because the model was unavailable.
+
+    Returns None only on an unexpected failure (the workspace then contributes
+    no chunks rather than aborting the whole global build). A workspace that
+    legitimately admits zero docs returns a Config with an empty source list.
     """
-    from daecore.auto_init import run_auto_init
+    from daecore import admission as _admission
     from daecore.config import loader as _loader
+
+    # `_embed_fn` loads the embedder lazily INSIDE the call -- `classify_workspace`
+    # invokes it only when Stage-1 leaves UNSURE files, so a workspace whose docs
+    # all sit under canonical knowledge roots pays no model cost. A load failure
+    # propagates and admission's fail-open (no-embedder branch) keeps every
+    # unsure file rather than dropping it.
+    #
+    # The embedder is memoized across calls: `stage2_admit_unsure` invokes
+    # `embed_fn` twice in one pass (centroid build, then the unsure samples), and
+    # `make_embedder` is NOT cached -- it builds a fresh model every call (the
+    # `factory_call` step, observed >1000s on Win11 cold disk). The whole point of
+    # the lazy-load-only-on-UNSURE seam is to BOUND model-load cost to workspaces
+    # that need Stage-2; loading the model twice per such workspace would double
+    # exactly the cost this seam exists to contain. One instance per workspace.
+    _model_holder: list = []
+
+    def _embed_fn(texts: list[str]):
+        if not _model_holder:
+            _model_holder.append(make_embedder(
+                providers=_embedder_providers(),
+                model_id=embedder_model or storage.EMBED_MODEL,
+            ))
+        model = _model_holder[0]
+        return list(model.embed(texts, batch_size=EMBED_BATCH_SIZE, parallel=None))
+
     try:
-        result = run_auto_init(root, no_prompt=True)
-        if result.seed_mode_triggered or not result.toml_text.strip():
-            data = _loader._load_default_from_package()
-        else:
-            import tomllib
-            data = tomllib.loads(result.toml_text)
+        report = _admission.classify_workspace(root, embed_fn=_embed_fn)
+        data = _admission.build_config_data(report)
         return _loader._build_config(data, None, root)
     except Exception as e:  # noqa: BLE001 — one bad workspace must not kill the build
         print(
@@ -1911,9 +1948,9 @@ def _resolve_workspace_config(entry, *, embedder_model: str):
                 f"  daecore: bad daecore.toml at {root} ({e}); autodetecting",
                 file=sys.stderr,
             )
-            cfg = _autodetect_workspace_config(root)
+            cfg = _autodetect_workspace_config(root, embedder_model=embedder_model)
     else:
-        cfg = _autodetect_workspace_config(root)
+        cfg = _autodetect_workspace_config(root, embedder_model=embedder_model)
     if cfg is None:
         return None
     return dataclasses.replace(

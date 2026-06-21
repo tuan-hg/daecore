@@ -53,7 +53,8 @@ def _make_stub_searcher(initial_results: list[dict[str, Any]],
                           fusion='rrf', alpha=0.6,
                           graph_expand_max=0, query_variants=None,
                           expand_if_weak=False, _already_expanded=False,
-                          facet_rowids=None, workspace_rowids=None):
+                          facet_rowids=None, workspace_rowids=None,
+                          local_workspace_ids=None, foreign_floor=None):
         calls.append({
             'query_text': query_text,
             'top_k': top_k,
@@ -61,6 +62,8 @@ def _make_stub_searcher(initial_results: list[dict[str, Any]],
             'source_filter': source_filter,
             'facet_rowids': facet_rowids,
             'workspace_rowids': workspace_rowids,
+            'local_workspace_ids': local_workspace_ids,
+            'foreign_floor': foreign_floor,
             'expand_if_weak': expand_if_weak,
             '_already_expanded': _already_expanded,
         })

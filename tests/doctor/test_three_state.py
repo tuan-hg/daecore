@@ -90,6 +90,45 @@ class PartitionTests(unittest.TestCase):
         self.assertIn('upstream patch required', rendered)
 
 
+class ActivationBandTests(unittest.TestCase):
+    """The ACTIVATION band: status-routed, loud, rendered at the TOP."""
+
+    def test_activation_status_routes_to_activation_bucket_by_status(self) -> None:
+        # Routing keys off STATUS, not name: a check name that would otherwise
+        # land in upstream still lands in activation when its status is ACTIVATION.
+        from daecore.doctor.signals import DoctorFinding
+        from daecore.doctor.three_state import partition_findings
+        f = DoctorFinding(name='classifier', status='ACTIVATION', message='not staged; run warm')
+        view = partition_findings([f])
+        self.assertEqual(len(view.activation), 1)
+        self.assertEqual(view.upstream_patch_required, ())
+        self.assertEqual(view.breach_signals, ())
+        self.assertEqual(view.operator_hardware_action, ())
+        self.assertEqual(view.internal_handling, ())
+
+    def test_activation_makes_view_non_silent(self) -> None:
+        from daecore.doctor.signals import DoctorFinding
+        from daecore.doctor.three_state import partition_findings
+        view = partition_findings([
+            DoctorFinding(name='salience-relay', status='ACTIVATION', message='relay not wired'),
+        ])
+        self.assertFalse(view.is_silent)
+        self.assertEqual(view.total_problems, 1)
+
+    def test_activation_renders_at_top_before_other_bands(self) -> None:
+        from daecore.doctor.signals import DoctorFinding
+        from daecore.doctor.three_state import partition_findings, render_three_state
+        findings = [
+            DoctorFinding(name='page_checksum_mismatch', status='FAIL', message='checksum bad'),
+            DoctorFinding(name='salience-relay', status='ACTIVATION', message='relay not wired; run install'),
+        ]
+        rendered = render_three_state(partition_findings(findings))
+        self.assertIn('ACTIVATION', rendered)
+        self.assertIn('salience-relay', rendered)
+        # ACTIVATION band must precede the BREACH band.
+        self.assertLess(rendered.index('ACTIVATION'), rendered.index('BREACH SIGNAL'))
+
+
 class HandoffTemplateTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = Path(tempfile.mkdtemp(prefix='daecore-ecs-test-'))

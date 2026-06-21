@@ -42,6 +42,11 @@ def scaffolded(tmp_path, monkeypatch):
     monkeypatch.setenv('USERPROFILE', str(fake_home))
     monkeypatch.chdir(tmp_path)
     from daecore.setup import render as render_mod
+    # Force the console-script command so the merge / shadow-repair assertions
+    # target a stable path; the non-venv relay invocation has its own dedicated
+    # render tests.
+    monkeypatch.setattr(render_mod, '_base_python_executable', lambda: None)
+    monkeypatch.setattr(render_mod, '_resolve_relay_path', lambda: None)
     monkeypatch.setattr(
         render_mod,
         '_console_script',
@@ -63,6 +68,8 @@ def fresh_scaffolded(tmp_path, monkeypatch):
     monkeypatch.setenv('USERPROFILE', str(fake_home))
     monkeypatch.chdir(tmp_path)
     from daecore.setup import render as render_mod
+    monkeypatch.setattr(render_mod, '_base_python_executable', lambda: None)
+    monkeypatch.setattr(render_mod, '_resolve_relay_path', lambda: None)
     monkeypatch.setattr(
         render_mod,
         '_console_script',

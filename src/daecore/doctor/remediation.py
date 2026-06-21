@@ -1021,6 +1021,35 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         description='Set [salience] fire_unverified=false in daecore.toml to restore '
                     'the fail-closed pedigree floor.',
     ),
+    'salience-relay': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Run `daecore install` to wire the UserPromptSubmit salience relay '
+                    '(prompt-lessons-injector.js) into the configured Claude-Code host so '
+                    'fired memories reach the agent at prompt time.',
+    ),
+    'reconciler-readback': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Run `daecore inspect reconcilers` to review the reconciler drift / '
+                    'breach evidence; for a BREACH, run `daecore breach acknowledge` after '
+                    'investigating the integrity break.',
+    ),
+    'content-rekey-pending': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Back up the store, then run `daecore migrate content-rekey --apply` to '
+                    're-key legacy records onto their content-only id so exact-repeat writes '
+                    'reinforce instead of duplicating; --fix has no safe automated path here.',
+    ),
+    'content-rekey-integrity': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='A previous content-rekey migration was interrupted -- a crash-recovery '
+                    'journal remains; re-run `daecore migrate content-rekey --apply` to finish '
+                    'repairing record-reference integrity from the journal; --fix has no safe '
+                    'automated path here.',
+    ),
     'scope-default': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
@@ -1039,7 +1068,7 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
     'keychain-unreachable-at-startup': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='Run `daecore keychain status` for backend diagnosis; install or repair the OS keychain / TPM backend, then restart the daemon.',
+        description='Run `daecore doctor` for keystore backend diagnosis; install or repair the OS keychain / TPM backend, then restart the daemon.',
     ),
     'project-key-decrypt-fail': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,

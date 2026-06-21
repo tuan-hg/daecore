@@ -114,7 +114,10 @@ def test_absorb_not_a_directory(tmp_path, capsys):
     missing = tmp_path / "nope"
     rc = cmd_absorb(SimpleNamespace(path=str(missing), yes=True))
     assert rc == 1
-    assert "not a directory" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "not a directory" in err
+    # reject + actionable next-step hint (spec's "reject + hint" phrasing).
+    assert "daecore absorb" in err
     assert read_active_workspace() is None
 
 
@@ -136,8 +139,8 @@ def test_absorb_empty_toml_sources_rejects_without_registering(tmp_path, capsys)
 
 
 def test_absorb_no_indexable_docs_rejects_without_registering(tmp_path, capsys):
-    # No daecore.toml and an empty tree → autodetect discovers zero candidates →
-    # reject + hint, never register an empty workspace.
+    # No daecore.toml and an empty tree → the admission cascade admits zero docs
+    # → reject + hint, never register an empty workspace.
     root = tmp_path / "repo-empty"
     root.mkdir()
 
@@ -148,16 +151,39 @@ def test_absorb_no_indexable_docs_rejects_without_registering(tmp_path, capsys):
     assert load_registry() is None
 
 
+def test_absorb_toml_less_workspace_emits_no_daecore_toml(tmp_path, capsys):
+    # Convention discovery: absorbing a workspace with NO daecore.toml registers
+    # it and indexes its knowledge docs via the admission cascade, and must NOT
+    # write a daecore.toml (it is now an optional power-user override, not a
+    # machine-emitted artifact).
+    root = tmp_path / "repo-conv"
+    docs = root / "docs"
+    docs.mkdir(parents=True)
+    (docs / "guide.md").write_text(
+        "# Guide\n\nA real knowledge document with enough body content for the "
+        "section parser to index it as at least one genuine chunk of prose.\n",
+        encoding="utf-8",
+    )
+    assert not (root / "daecore.toml").exists()
+
+    rc = _absorb(root)
+    assert rc == 0
+    registry = load_registry()
+    assert registry is not None and len(registry.workspaces) == 1
+    # The load-bearing assertion: absorb wrote no daecore.toml.
+    assert not (root / "daecore.toml").exists(), (
+        "absorb must not emit a daecore.toml -- convention discovery governs"
+    )
+
+
 def test_absorb_sparse_repo_still_indexes(tmp_path, capsys):
-    # A sparse repo (fewer docs than the autodetect seed threshold) yields zero
-    # named sources but non-zero candidates — the build core indexes it via the
-    # packaged default glob, so absorb must NOT reject it as empty. Emptiness
-    # keys on candidate count, not source count.
+    # A sparse repo with a single knowledge-root doc: the admission cascade
+    # admits docs/only.md at Stage-1 (prose under a knowledge root), so absorb
+    # registers it. Emptiness keys on the ADMITTED count, not a seed threshold.
     root = tmp_path / "repo-sparse"
     docs = root / "docs"
     docs.mkdir(parents=True)
-    # One markdown doc: below SEED_MODE_THRESHOLD (5), so run_auto_init returns
-    # sources=() but candidates=(one,).
+    # One markdown doc under docs/ → Stage-1 ADMIT → indexable.
     (docs / "only.md").write_text(
         "# Solo\n\nThe single documentation file in this sparse workspace, with "
         "enough body content for the parser to index a real chunk.\n",

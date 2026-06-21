@@ -294,6 +294,12 @@ _ARCHON_EVENTS = {
         'record_count': INT,
         'snapshot_path': NULLABLE_STR,
         'operator': STR,
+    }, optional={
+        # Discriminates an autonomous startup/entry-path sweep
+        # ('autonomous') from an operator `forget --execute-due'
+        # ('operator'). Optional so historical rows without it still
+        # validate; the executor always emits it going forward.
+        'trigger': STR,
     }),
     'forget_recovered': _schema({
         'forget_id': STR,

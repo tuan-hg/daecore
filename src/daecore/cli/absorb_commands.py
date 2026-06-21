@@ -45,7 +45,11 @@ def cmd_absorb(args) -> int:
     raw_path = getattr(args, 'path', None)
     root = Path(raw_path).resolve() if raw_path else Path.cwd().resolve()
     if not root.is_dir():
-        print(f"ERROR: {root} is not a directory", file=sys.stderr)
+        print(
+            f"ERROR: {root} is not a directory. Check the path, then re-run "
+            f"`daecore absorb <path>` against an existing workspace directory.",
+            file=sys.stderr,
+        )
         return 1
 
     ident = identify_workspace(root)
@@ -64,10 +68,10 @@ def cmd_absorb(args) -> int:
     # line carries the resolved counts the context panel then displays.
     toml_path = root / 'daecore.toml'
     # `indexable` is the deliberate emptiness signal: a `daecore.toml` with zero
-    # `[[sources]]`, or an autodetect run that discovered zero candidate docs. A
-    # sparse autodetect (fewer than the seed threshold, so `sources` is empty but
-    # candidates exist) is NOT empty — the build core indexes it via the packaged
-    # default glob — so emptiness keys on candidate COUNT, not the source count.
+    # `[[sources]]` resolving to no files, or a convention-discovery run that
+    # ADMITTED zero docs (a repo of only junk / no knowledge files). Emptiness
+    # keys on the ADMITTED count, not the raw walker-candidate count -- a repo
+    # whose only markdown is a telemetry dump has nothing worth registering.
     indexable = False
     with term.task('resolving sources', stream=sys.stderr) as t:
         if toml_path.exists():
@@ -94,11 +98,17 @@ def cmd_absorb(args) -> int:
             indexable = n_sources > 0 and n_resolved > 0
         else:
             sources_origin = 'autodetect'
-            from daecore.auto_init import run_auto_init
+            # Convention discovery via the admission cascade (Stage-1 only here
+            # -- a cheap admit/reject count for the indexability gate; the build
+            # itself re-runs the cascade with the embedder). No daecore.toml is
+            # emitted: the registry records the workspace, admission governs the
+            # convention path on every refresh.
+            from daecore.admission import build_config_data, classify_workspace
             try:
-                result = run_auto_init(root, no_prompt=True)
-                n_sources = len(result.sources)
-                indexable = len(result.candidates) > 0
+                report = classify_workspace(root, embed_fn=None)
+                data = build_config_data(report)
+                n_sources = len(data['sources'])
+                indexable = len(report.admitted) > 0
             except Exception as e:  # noqa: BLE001
                 t.stop('fail', detail='autodetect failed')
                 print(f"ERROR: autodetect failed for {root}: {e}", file=sys.stderr)

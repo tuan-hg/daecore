@@ -620,3 +620,16 @@ def cmd_routing_report(args):
     entries, _total = read_entries(since=since)
     print(render_routing_report(build_routing_report(entries), window_label=label))
     return 0
+
+
+def cmd_observability_reset(args):
+    """Clear the query log (telemetry reset). Wraps query_log.truncate()."""
+    from daecore.observability.query_log import log_path, truncate
+
+    path = log_path()
+    if truncate():
+        print(f'daecore: query log cleared ({path})')
+        return 0
+    # truncate() already printed the OSError detail to stderr.
+    print(f'daecore: failed to clear query log ({path})', file=sys.stderr)
+    return 1

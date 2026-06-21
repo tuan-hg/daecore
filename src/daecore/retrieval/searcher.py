@@ -504,14 +504,6 @@ class SemanticSearcher:
         # cosine distance ∈ [0, 2]; similarity = 1 - distance ∈ [-1, 1].
         return [(int(r['rowid']), 1.0 - float(r['distance'])) for r in rows]
 
-    def _bm25_retrieve(self, query_text, top_n):
-        """Returns [rowid, ...] in FTS5 BM25 order (best first).
-
-        FTS5's `bm25(table)` returns NEGATIVE scores (smaller == better),
-        so ASC ordering puts the best matches first.
-        """
-        return [rid for rid, _ in self._bm25_retrieve_scored(query_text, top_n)]
-
     def _bm25_retrieve_scored(self, query_text, top_n):
         """Returns [(rowid, bm25_score), ...] in BM25 order (best first).
 
@@ -788,16 +780,36 @@ class SemanticSearcher:
     # Result formatting
     # ------------------------------------------------------------------
 
+    def _chunks_has_workspace_id(self) -> bool:
+        """Whether the `chunks` table carries the `workspace_id` column.
+
+        Added in the 13.1 ALTER. A pre-13.1 in-place index lacks it; SELECTing
+        the absent column raises (the `_row_get` try/except only saves an
+        already-fetched row, not the SELECT itself), so the column is included
+        in `_fetch_rows` only when present. Cached like `_chunks_has_mc`.
+        """
+        has_ws = getattr(self, '_chunks_has_ws', None)
+        if has_ws is None:
+            try:
+                cols = {r[1] for r in self.conn.execute('PRAGMA table_info(chunks)')}
+                has_ws = 'workspace_id' in cols
+            except Exception:
+                has_ws = False
+            self._chunks_has_ws = has_ws
+        return has_ws
+
     def _fetch_rows(self, rowids):
         """Fetch chunk rows in the requested order. Preserves rowid order."""
         if not rowids or self.conn is None:
             return []
         placeholders = ','.join('?' * len(rowids))
+        ws_col = ', workspace_id' if self._chunks_has_workspace_id() else ''
         rows = self.conn.execute(
             f'SELECT rowid, id, source, source_path, section_path, content, '
             f'date, type, title, content_type, content_types, lifecycle_state, '
             f'authority, facet_confidence, action_vector, facet_posteriors, '
-            f'memory_class, memory_id, zone, valid_at, invalid_at, corpus_date '
+            f'memory_class, memory_id, zone, valid_at, invalid_at, corpus_date'
+            f'{ws_col} '
             f'FROM chunks WHERE rowid IN ({placeholders})',
             tuple(int(r) for r in rowids),
         ).fetchall()
@@ -836,6 +848,7 @@ class SemanticSearcher:
             'facet_posteriors': decode_posteriors(self._row_get(row, 'facet_posteriors')),
             'memory_class': self._row_get(row, 'memory_class') or 'corpus',
             'memory_id': self._row_get(row, 'memory_id'),
+            'workspace_id': self._row_get(row, 'workspace_id'),
             'zone': self._row_get(row, 'zone'),
             'valid_at': self._row_get(row, 'valid_at'),
             'invalid_at': self._row_get(row, 'invalid_at'),
@@ -876,14 +889,113 @@ class SemanticSearcher:
         callers) falls back to the floor."""
         return max(2 * top_k, 50) if top_k else 50
 
+    def _resolved_foreign_floor(self, foreign_floor):
+        """Resolve the foreign-admission dense floor.
+
+        ``None`` -> no foreign floor (scoping inactive). A sentinel ``< 0``
+        (the flag default ``-1.0``) -> the embedder-calibrated early-exit floor
+        (``_dense_thresholds_for``'s first element). Any value in ``[0, 1]`` is
+        used verbatim. This is the floor a FOREIGN-workspace row must clear to
+        be admitted under the global posture; local rows are exempt.
+        """
+        if foreign_floor is None:
+            return None
+        if foreign_floor < 0:
+            return self._early_exit_threshold
+        return float(foreign_floor)
+
+    def _row_is_local(self, row, local_workspace_ids):
+        """Classify a fetched chunk row against the active-workspace tuple.
+
+        Returns ('local' | 'null' | 'foreign'):
+          * 'local'   — workspace_id is in the active set; floor-exempt + boosted.
+          * 'null'    — workspace_id is NULL (legacy / single-repo / unstamped
+                        memory): admitted, floor-exempt, but NOT boosted (no
+                        origin signal — degrade gracefully to no-boost, never
+                        no-admit).
+          * 'foreign' — any other workspace_id; must clear the foreign floor.
+
+        Single classification path for BOTH the corpus axis and the memory axis
+        (memory rows carry origin workspace_id when stamped, NULL otherwise), so
+        local-origin memory is boosted and unstamped memory degrades to no-boost.
+        """
+        wsid = self._row_get(row, 'workspace_id')
+        if wsid is None:
+            return 'null'
+        if local_workspace_ids and wsid in local_workspace_ids:
+            return 'local'
+        return 'foreign'
+
+    def _scope_reorder(self, rowids, dense_score_by_rowid, *,
+                       local_workspace_ids, foreign_floor):
+        """Apply the global-posture local-boost + foreign-floor in fused-score
+        space, returning a re-ordered rowid list.
+
+        Mechanism (operator decision: additive boost AFTER fusion, BEFORE the
+        top-k slice). Fusion (RRF) emits rank-space order with no comparable
+        scores, so the boost operates on a monotonic rank-pseudo-score derived
+        from incoming position: a list of length N scores its rows
+        ``(N - index) / N`` in ``(0, 1]`` (rank 0 -> 1.0, last -> 1/N). The
+        configured local boost (``DAECORE_RECALL_LOCAL_BOOST``, normalized rank
+        units) is ADDED to local rows; foreign rows below the resolved foreign
+        floor are DROPPED; NULL-origin rows are admitted, floor-exempt, unboosted.
+        Rows are then stably re-sorted by the boosted pseudo-score (ties keep
+        incoming order). A local row outranks an equal-pseudo-score foreign row
+        by exactly the boost delta.
+
+        Provable no-op: with ``local_workspace_ids`` empty/None AND no foreign
+        floor (foreign_floor None), every row scores its incoming pseudo-score
+        with zero boost and clears (no floor), so the stable sort reproduces the
+        incoming order EXACTLY — applied identically across the main, paraphrase,
+        and rerank orderings that funnel through here.
+        """
+        resolved_floor = self._resolved_foreign_floor(foreign_floor)
+        if not local_workspace_ids and resolved_floor is None:
+            return rowids
+        n = len(rowids)
+        if n == 0:
+            return rowids
+        rows_by_id = {int(r['rowid']): r for r in self._fetch_rows(list(rowids))}
+        boost = float(envconf.get('DAECORE_RECALL_LOCAL_BOOST'))
+        scored: list[tuple[float, int, int]] = []  # (-score, incoming_index, rowid)
+        for index, rid in enumerate(rowids):
+            rid = int(rid)
+            pseudo = (n - index) / n
+            row = rows_by_id.get(rid)
+            klass = (
+                self._row_is_local(row, local_workspace_ids)
+                if row is not None else 'null'
+            )
+            if klass == 'foreign' and resolved_floor is not None:
+                score = dense_score_by_rowid.get(rid)
+                # Foreign rows MUST clear the dense floor to be admitted. A
+                # foreign BM25-only hit (no dense score) cannot clear it and is
+                # dropped — the floor is a dense-relevance gate, and an
+                # unmeasured foreign row gets no benefit of the doubt.
+                if score is None or score < resolved_floor:
+                    continue
+            if klass == 'local':
+                pseudo += boost
+            # 'null' and 'foreign'-admitted rows keep their plain pseudo-score.
+            scored.append((-pseudo, index, rid))
+        scored.sort()
+        return [rid for _neg, _idx, rid in scored]
+
     def _build_results(self, rowids, dense_score_by_rowid, *, top_k,
-                       dense_threshold, oci_context=None, oci_limit=None):
+                       dense_threshold, oci_context=None, oci_limit=None,
+                       local_workspace_ids=None, foreign_floor=None):
         """Filter by `dense_threshold` first, then slice to top_k.
 
         Earlier versions sliced `rowids[:top_k]` before filtering, so a caller
         asking for top_k=N with a threshold could receive far fewer results
         even when more above-threshold candidates existed downstream. The
         threshold drops weak candidates; the slice trims the survivors to N.
+
+        ``local_workspace_ids`` (+ ``foreign_floor``) apply the global-posture
+        soft scoping BEFORE the OCI window split: `_scope_reorder` boosts active-
+        workspace rows and drops below-floor foreign rows, in fused-score space.
+        With both inactive (None / empty) the reorder is a provable no-op and
+        the path is byte-identical to the pre-scoping behaviour.
 
         Coordinate-conditioned ranking runs as a permutation (never a
         membership change) so coordinate-strong rows can enter the visible
@@ -897,6 +1009,14 @@ class SemanticSearcher:
         permutes the whole pool (legacy / unbounded callers). Each emitted
         result carries its feature layer under 'oci'; shadow mode keeps order.
         """
+        # §24 boundary: scoping reads only the corpus `workspace_id` axis within
+        # one operator's ~/.daecore. It NEVER reads project_id / store.enc (the
+        # multi-CLIENT encryption axis), which is governed in the store layer.
+        rowids = self._scope_reorder(
+            rowids, dense_score_by_rowid,
+            local_workspace_ids=local_workspace_ids,
+            foreign_floor=foreign_floor,
+        )
         if oci_limit is not None and 0 <= oci_limit < len(rowids):
             head_ids = rowids[:oci_limit]
             tail_ids = rowids[oci_limit:]
@@ -911,10 +1031,22 @@ class SemanticSearcher:
                 config=self._oci_rank_config(),
                 context=oci_context or oci_ranker.QueryContext(),
             )
+        # Local rows (active workspace) are dense-threshold-EXEMPT under the
+        # global posture: a low-dense local row stays admitted where an equally
+        # weak foreign row is dropped. Foreign admission was already gated by the
+        # foreign floor in `_scope_reorder`; this exemption only relaxes the
+        # caller's `dense_threshold` cut for local-origin rows.
+        def _cut(row, score):
+            if dense_threshold is None or score is None or score >= dense_threshold:
+                return False
+            if local_workspace_ids and self._row_is_local(row, local_workspace_ids) == 'local':
+                return False
+            return True
+
         results = []
         for index, row in enumerate(rows):
             score = dense_score_by_rowid.get(int(row['rowid']))
-            if dense_threshold is not None and score is not None and score < dense_threshold:
+            if _cut(row, score):
                 continue
             result = self._to_result(row, score=score)
             if oci_layers is not None:
@@ -927,7 +1059,7 @@ class SemanticSearcher:
         # the dense-threshold filter (oci_limit >= 2*top_k makes this rare).
         for row in self._fetch_rows(tail_ids):
             score = dense_score_by_rowid.get(int(row['rowid']))
-            if dense_threshold is not None and score is not None and score < dense_threshold:
+            if _cut(row, score):
                 continue
             results.append(self._to_result(row, score=score))
             if len(results) >= top_k:
@@ -1046,6 +1178,8 @@ class SemanticSearcher:
                       _already_expanded: bool = False,
                       facet_rowids: set[int] | None = None,
                       workspace_rowids: set[int] | None = None,
+                      local_workspace_ids: tuple[str, ...] | None = None,
+                      foreign_floor: float | None = None,
                       oci_context: 'oci_ranker.QueryContext | None' = None):
         """BM25 + dense + (RRF or TM2C2) fusion + optional cross-encoder rerank.
 
@@ -1070,6 +1204,18 @@ class SemanticSearcher:
         `AdaptiveTopKPolicy` fires. One-shot cap: recursive re-runs pass
         `_already_expanded=True` to prevent unbounded ladder climbing
         within a single call.
+
+        Workspace scoping has two distinct, non-overlapping mechanisms:
+          * ``workspace_rowids`` — HARD membership filter (explicit isolation:
+            ``scope=active`` / ``scope=<ws>``). Intersected into the allowed-rowid
+            set exactly like `facet_rowids` / `source_filter`; a foreign row
+            CANNOT appear. Fail-closed.
+          * ``local_workspace_ids`` (+ ``foreign_floor``) — SOFT ranking prior
+            (the ``global`` default posture). NO membership filter: foreign rows
+            are admitted if they clear the foreign dense-floor, local rows are
+            floor-exempt + score-boosted. Threaded into `_build_results`.
+        A caller passes one OR the other, never both: the resolver picks hard
+        isolation vs soft boost from the posture.
         """
         if self.chunk_count == 0:
             return SearchResults()
@@ -1171,6 +1317,8 @@ class SemanticSearcher:
                 expand_if_weak=expand_if_weak,
                 facet_rowids=facet_rowids,
                 workspace_rowids=workspace_rowids,
+                local_workspace_ids=local_workspace_ids,
+                foreign_floor=foreign_floor,
                 hybrid_kwargs={
                     'top_n': top_n,
                     'rrf_k': rrf_k,
@@ -1200,6 +1348,8 @@ class SemanticSearcher:
                 expand_if_weak=expand_if_weak,
                 facet_rowids=facet_rowids,
                 workspace_rowids=workspace_rowids,
+                local_workspace_ids=local_workspace_ids,
+                foreign_floor=foreign_floor,
                 hybrid_kwargs={
                     'top_n': top_n,
                     'rrf_k': rrf_k,
@@ -1223,6 +1373,8 @@ class SemanticSearcher:
             dense_score_by_rowid=dense_score_by_rowid,
             top_k=top_k,
             dense_threshold=dense_threshold,
+            local_workspace_ids=local_workspace_ids,
+            foreign_floor=foreign_floor,
             oci_context=oci_context,
         )
         if routed is not None:
@@ -1237,6 +1389,8 @@ class SemanticSearcher:
                 expand_if_weak=expand_if_weak,
                 facet_rowids=facet_rowids,
                 workspace_rowids=workspace_rowids,
+                local_workspace_ids=local_workspace_ids,
+                foreign_floor=foreign_floor,
                 hybrid_kwargs={
                     'top_n': top_n,
                     'rrf_k': rrf_k,
@@ -1255,6 +1409,8 @@ class SemanticSearcher:
             dense_score_by_rowid=dense_score_by_rowid,
             top_k=top_k,
             dense_threshold=dense_threshold,
+            local_workspace_ids=local_workspace_ids,
+            foreign_floor=foreign_floor,
             oci_context=oci_context,
         )
         if reranked is not None:
@@ -1269,6 +1425,8 @@ class SemanticSearcher:
                 expand_if_weak=expand_if_weak,
                 facet_rowids=facet_rowids,
                 workspace_rowids=workspace_rowids,
+                local_workspace_ids=local_workspace_ids,
+                foreign_floor=foreign_floor,
                 hybrid_kwargs={
                     'top_n': top_n,
                     'rrf_k': rrf_k,
@@ -1289,6 +1447,8 @@ class SemanticSearcher:
             dense_threshold=dense_threshold,
             oci_context=oci_context,
             oci_limit=self._oci_window(top_k),
+            local_workspace_ids=local_workspace_ids,
+            foreign_floor=foreign_floor,
         )
         _profile_recall('search_build', (time.perf_counter() - t) * 1000)
         return self._maybe_adaptive_expand(
@@ -1302,6 +1462,8 @@ class SemanticSearcher:
             expand_if_weak=expand_if_weak,
             facet_rowids=facet_rowids,
             workspace_rowids=workspace_rowids,
+            local_workspace_ids=local_workspace_ids,
+            foreign_floor=foreign_floor,
             hybrid_kwargs={
                 'top_n': top_n,
                 'rrf_k': rrf_k,
@@ -1323,6 +1485,8 @@ class SemanticSearcher:
         dense_score_by_rowid,
         top_k,
         dense_threshold,
+        local_workspace_ids=None,
+        foreign_floor=None,
         oci_context=None,
     ):
         """Return dense-only paraphrase results when the router fires."""
@@ -1357,6 +1521,8 @@ class SemanticSearcher:
             dense_threshold=dense_threshold,
             oci_context=oci_context,
             oci_limit=self._oci_window(top_k),
+            local_workspace_ids=local_workspace_ids,
+            foreign_floor=foreign_floor,
         )
         _profile_recall('search_build', (time.perf_counter() - t) * 1000)
         return built
@@ -1369,6 +1535,8 @@ class SemanticSearcher:
         dense_score_by_rowid,
         top_k,
         dense_threshold,
+        local_workspace_ids=None,
+        foreign_floor=None,
         oci_context=None,
     ):
         """Return reranked results unless DAECORE_RERANK_MODE is disabled."""
@@ -1419,6 +1587,8 @@ class SemanticSearcher:
             dense_threshold=dense_threshold,
             oci_context=oci_context,
             oci_limit=self._oci_window(top_k),
+            local_workspace_ids=local_workspace_ids,
+            foreign_floor=foreign_floor,
         )
         _profile_recall('search_build', (time.perf_counter() - t) * 1000)
         return built
@@ -1637,6 +1807,8 @@ class SemanticSearcher:
         hybrid_kwargs: dict | None = None,
         facet_rowids: set[int] | None = None,
         workspace_rowids: set[int] | None = None,
+        local_workspace_ids: tuple[str, ...] | None = None,
+        foreign_floor: float | None = None,
     ) -> 'SearchResults':
         """Evaluate `AdaptiveTopKPolicy` and re-run with an expanded top_k.
 
@@ -1706,6 +1878,8 @@ class SemanticSearcher:
                 _already_expanded=True,
                 facet_rowids=facet_rowids,
                 workspace_rowids=workspace_rowids,
+                local_workspace_ids=local_workspace_ids,
+                foreign_floor=foreign_floor,
                 **kwargs,
             )
         if not isinstance(expanded, SearchResults):

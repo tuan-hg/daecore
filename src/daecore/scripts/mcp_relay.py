@@ -1,0 +1,1003 @@
+"""Native-free, stdlib-only MCP relay that survives a Windows update sweep.
+
+On Windows, ``daecore update`` cannot replace the venv cleanly while a
+venv-launched MCP relay is alive, for two independent reasons:
+
+  1. ``stop_venv_processes`` (the detached updater) force-kills every process
+     whose ExecutablePath lives under the venv root. A relay launched from the
+     venv ``python.exe`` / ``daecore-mcp.exe`` is therefore swept mid-update,
+     and the host (Claude Code) does not auto-reconnect -- the operator must
+     manually re-run ``/mcp``.
+  2. Even a non-venv launch is insufficient: the moment a relay imports ANY
+     ``daecore.*`` module, Python executes ``daecore/__init__.py`` which eagerly
+     imports ``MemoryStore`` -> ``SqlcipherBackend`` -> the native ``sqlcipher3``
+     / ``sqlite_vec`` ``.pyd`` files. The OS then file-locks those ``.pyd``s, so
+     ``pipx install --force`` fails to replace them.
+
+This module defeats BOTH locks. It is launched from a STABLE NON-VENV
+interpreter (rendered by ``setup/render.py``), so the ExecutablePath sweep
+misses it; and it imports ZERO ``daecore.*`` and ZERO third-party packages, so
+no venv-resident native extension (``sqlcipher3``, ``sqlite_vec``,
+``pydantic_core`` via ``mcp``, ``rpds``, ``watchfiles``, ...) is ever loaded
+into this process. The ``daecore-mcp`` launcher imports ``mcp`` (whose pydantic
+core is a native ``.pyd`` under the venv), so it can NOT be reused here -- this
+is a deliberate reimplementation of the MCP streamable-HTTP CLIENT transport in
+the standard library.
+
+This module imports NOTHING from ``daecore`` and NOTHING from site-packages.
+The only imports are the Python standard library. DO NOT add a ``from daecore
+... import`` line or a third-party import: either re-locks a venv ``.pyd`` and
+silently defeats the whole fix. A subprocess test asserts no native extension
+under the venv is loaded after importing this module.
+
+TRANSPORT MODEL
+---------------
+The daemon's ``/mcp`` endpoint is a stateful MCP streamable-HTTP server
+(``json_response=False``). Each JSON-RPC request is one HTTP POST; the response
+is a buffered ``text/event-stream`` body whose ``data:`` line(s) carry the
+JSON-RPC reply (the existing ``daecore-client.js`` hook proves this single-POST
+shape). The daemon emits NO server-initiated messages outside a POST response
+(daecore tools call no ``report_progress`` / ``ctx.info`` / ``send_log_message``
+-- verified), so this relay omits the SDK's standalone GET SSE stream. Session
+affinity is the ``Mcp-Session-Id`` response header, propagated on every
+subsequent POST.
+
+After a daemon swap (``daecore update``), the old session id is rejected with a
+raw HTTP 404 (the SDK server's terminated-session status). The relay maps that
+404 to a fresh ``initialize`` handshake (a new session id) + handshake replay,
+mirroring the ``daecore-mcp`` reconnect contract: protocol-level requests are
+replayed; ``tools/call`` requests fail back to the host with a retry-me error
+(daecore recalls ACTIVATE returned records, so a blind replay would
+double-count lifecycle events).
+
+HALF-DUPLEX (DELIBERATE)
+------------------------
+This relay is half-duplex by design: ``run_relay`` reads one stdin frame,
+performs a blocking POST to the daemon, writes the reply, then reads the next
+frame. The ``daecore-mcp`` launcher it replaces is full-duplex (two concurrent
+anyio pumps). Half-duplex means a host-issued ``notifications/cancelled`` that
+arrives WHILE a ``tools/call`` POST is in flight is buffered in the OS pipe and
+only read after that POST completes -- mid-call cancellation is a no-op, and a
+concurrent second request is serialized behind the in-flight call.
+
+That is intentional and behaviorally equivalent here, because the daemon does
+NOT honor cancellation: every daecore MCP tool runs synchronously on a worker
+thread and a Python thread cannot be force-cancelled (see
+``server.tool_runtime`` -- the daemon's only recourse for a runaway tool is its
+own ``DAECORE_MCP_TOOL_TIMEOUT_SEC`` deadline + hard-exit watchdog, NOT a
+``notifications/cancelled`` frame; the daemon server path has zero cancellation
+handling). Forwarding a cancel promptly would therefore buy nothing: the tool
+runs to completion either way. The stall is also bounded -- the daemon answers
+within its own tool timeout, which is exactly why the relay's read timeout sits
+a buffer above that bound (see ``_resolve_tool_timeout``). Restoring full-duplex
+would inject shared-state concurrency (locking the stdout stream, the session,
+and ``_RelayState.pending`` across threads) into the one module whose
+load-bearing property is native-free simplicity, for no functional gain.
+
+If a future daemon gains real per-request cancellation (an async tool the
+daemon can abort on a ``notifications/cancelled``), THIS is the constraint that
+must be revisited -- move the blocking POST onto a worker thread so the stdin
+reader can act on an out-of-band cancel while a call is outstanding.
+"""
+from __future__ import annotations
+
+import json
+import os
+import socket
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+# Wire-protocol version mirror of daecore.daemon.identity.RELAY_PROTOCOL_VERSION.
+# Hardcoded here because this module must not import daecore (importing it would
+# re-lock the native .pyd). If the relay<->daemon wire contract is bumped there,
+# bump it here too -- a unit test asserts the two stay in lock-step.
+RELAY_PROTOCOL_VERSION = 1
+
+# MCP protocol version the relay advertises if it must synthesize an initialize
+# (it normally replays the host's captured initialize verbatim).
+_MCP_PROTOCOL_VERSION = "2025-06-18"
+
+_DEFAULT_HOST = "127.0.0.1"
+_DEFAULT_PORT = 7424
+
+# The directory the MCP host spawned this relay in == the workspace the user is
+# editing. Captured ONCE at import (the relay never chdir's), so concurrent
+# two-repo sessions each run a SEPARATE relay process whose launch cwd is its
+# own workspace -- the per-request signal that lets the shared-singleton daemon
+# resolve the active workspace REQUEST-SCOPED instead of from one global pointer
+# file that the two sessions would otherwise clobber. Stamped onto each
+# forwarded request as ``params._meta.cwd`` (see _stamp_launch_cwd). Stdlib-only
+# (a plain string) -- importing daecore to resolve this would re-lock the native
+# .pyd and defeat R6.
+try:
+    _LAUNCH_CWD: str | None = str(Path.cwd().resolve())
+except OSError:
+    _LAUNCH_CWD = None
+
+
+# --------------------------------------------------------------------------- #
+# Inlined home / pidfile / url resolution (stdlib-only duplicates of
+# daecore.paths.home and mcp_launcher._read_pidfile / _resolve_daemon_url).
+# --------------------------------------------------------------------------- #
+
+def _daecore_home() -> Path:
+    """Resolve DAECORE_HOME (env wins, else ~/.daecore).
+
+    Stdlib-only duplicate of ``daecore.paths.home`` -- importing the real one
+    pulls ``daecore/__init__.py`` and re-locks the native backend.
+    """
+    override = os.environ.get("DAECORE_HOME", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    return Path.home() / ".daecore"
+
+
+def _pidfile_path() -> Path:
+    return _daecore_home() / "daemon.pid"
+
+
+def _update_lock_path() -> Path:
+    return _daecore_home() / "update.lock"
+
+
+_UPDATE_LOCK_MAX_AGE_SEC = 600.0
+
+
+def _update_in_progress() -> bool:
+    """True while ``daecore update`` holds the venv-replacement window open.
+
+    Stdlib-only duplicate of ``mcp_launcher._update_in_progress``. A stale lock
+    (crashed updater) older than the max age is ignored and removed.
+    """
+    lock = _update_lock_path()
+    try:
+        age = time.time() - lock.stat().st_mtime
+    except OSError:
+        return False
+    if age > _UPDATE_LOCK_MAX_AGE_SEC:
+        try:
+            lock.unlink()
+        except OSError:
+            pass
+        return False
+    return True
+
+
+def _read_pidfile() -> dict | None:
+    """Return parsed pidfile JSON or None if absent / corrupt.
+
+    Tolerates a partial / mid-write file (the daemon writes-then-renames, but a
+    relay on a slow filesystem could race the rename window).
+    """
+    try:
+        return json.loads(_pidfile_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
+def _ensure_mcp_path(url: str) -> str:
+    """Append ``/mcp`` to a bare root URL; leave an explicit path untouched."""
+    from urllib.parse import urlparse, urlunparse
+
+    parsed = urlparse(url)
+    if parsed.path in ("", "/"):
+        return urlunparse(parsed._replace(path="/mcp"))
+    return url
+
+
+def _parse_host_port(url: str) -> tuple[str, int]:
+    from urllib.parse import urlparse
+
+    parsed = urlparse(url)
+    return parsed.hostname or _DEFAULT_HOST, parsed.port or _DEFAULT_PORT
+
+
+def _resolve_daemon_url() -> tuple[str, str, int, bool]:
+    """Return ``(url, host, port, explicit)``.
+
+    Order: ``DAECORE_DAEMON_URL`` env override -> pidfile -> defaults. The
+    fourth element marks an explicit operator URL override. Stdlib-only
+    duplicate of ``mcp_launcher._resolve_daemon_url`` (no daecore import).
+    """
+    explicit_url = os.environ.get("DAECORE_DAEMON_URL", "").strip()
+    if explicit_url:
+        host, port = _parse_host_port(explicit_url)
+        return _ensure_mcp_path(explicit_url), host, port, True
+
+    pidfile = _read_pidfile()
+    if pidfile and "host" in pidfile and "port" in pidfile:
+        try:
+            host = str(pidfile["host"])
+            port = int(pidfile["port"])
+            return f"http://{host}:{port}/mcp", host, port, False
+        except (TypeError, ValueError):
+            pass
+
+    host = _DEFAULT_HOST
+    port = _env_int("DAECORE_DAEMON_PORT", _DEFAULT_PORT)
+    return f"http://{host}:{port}/mcp", host, port, False
+
+
+def _tcp_alive(host: str, port: int, timeout: float = 2.0) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+# Mirror of daecore.server.tool_runtime._DEFAULT_TIMEOUT_SEC / config.McpConfig
+# .tool_timeout_sec default. Used only as the last-resort fallback below.
+_DEFAULT_TOOL_TIMEOUT_SEC = 25.0
+# Headroom added to the daemon's effective per-tool timeout to get the relay's
+# HTTP read timeout (see run_relay's docstring for the race this prevents).
+_READ_TIMEOUT_BUFFER_SEC = 15.0
+
+
+def _resolve_tool_timeout() -> float:
+    """Resolve the daemon's EFFECTIVE per-tool timeout, native-free.
+
+    The relay's HTTP read timeout must sit a buffer ABOVE whatever per-tool
+    deadline the daemon actually enforces, or a legitimately slow tool trips the
+    relay's ``_DaemonUnreachable`` (and a spurious respawn) against a daemon that
+    is alive and about to answer.
+
+    The daemon resolves its own timeout as ``env > config(mcp.tool_timeout_sec)
+    > default`` (``tool_runtime._resolve_timeout_seconds``). The relay cannot
+    read the config -- it imports zero ``daecore`` -- so it must be TOLD the
+    daemon's effective value. The daemon publishes it into the pidfile at bind
+    time (``daemon_commands._write_pidfile_after_bind``); the relay reads it
+    there. Resolution order, chosen so the relay always MATCHES the daemon
+    rather than diverging from it:
+
+      1. pidfile ``tool_timeout_sec`` -- the daemon's own effective value,
+         authoritative. Resolved at startup AND re-read by the reconnect path
+         (_refresh_session_timeout), so a config edit picked up by a swapped
+         daemon stays in sync for the surviving relay -- not only across a fresh
+         relay start.
+      2. ``DAECORE_MCP_TOOL_TIMEOUT_SEC`` env -- a cold-start fallback for the
+         window before any daemon has written a pidfile (the env mirrors the
+         daemon's #1 precedence input, so it is a faithful estimate).
+      3. the hardcoded default.
+
+    A non-positive value disables the per-tool cap daemon-side; the relay then
+    falls back to a fixed generous read timeout (see _read_timeout_from_pidfile).
+    """
+    pidfile = _read_pidfile()
+    if pidfile is not None:
+        recorded = pidfile.get("tool_timeout_sec")
+        if recorded is not None:
+            try:
+                return float(recorded)
+            except (TypeError, ValueError):
+                pass
+    return _env_float("DAECORE_MCP_TOOL_TIMEOUT_SEC", _DEFAULT_TOOL_TIMEOUT_SEC)
+
+
+_DISABLED_TIMEOUT_READ_SEC = 90.0
+
+
+def _read_timeout_from_pidfile() -> float:
+    """Compute the relay's HTTP read timeout from the daemon's effective per-tool
+    timeout (pidfile/env, via _resolve_tool_timeout) plus the buffer.
+
+    Re-readable on demand so the reconnect path can refresh it after a daemon
+    swap: the relay is built to OUTLIVE ``daecore update``, and a swap can change
+    mcp.tool_timeout_sec. Resolving once at startup would leave the surviving
+    relay racing a daemon that now enforces a LARGER cap (the very Finding-1
+    divergence, re-surfaced across the swap). The reconnect path therefore
+    re-reads the now-current pidfile value here.
+
+    A non-positive effective timeout means the daemon enforces no per-tool cap;
+    the relay then uses a fixed generous read timeout rather than blocking
+    unbounded on a single POST.
+    """
+    tool_timeout = _resolve_tool_timeout()
+    if tool_timeout > 0:
+        return tool_timeout + _READ_TIMEOUT_BUFFER_SEC
+    return _DISABLED_TIMEOUT_READ_SEC
+
+
+# --------------------------------------------------------------------------- #
+# stdlib SSE / JSON-RPC POST transport.
+# --------------------------------------------------------------------------- #
+
+class _SessionTerminated(Exception):
+    """The daemon answered a POST with HTTP 404 -> the session id is stale
+    (the daemon was likely replaced by ``daecore update``)."""
+
+
+class _DaemonUnreachable(Exception):
+    """The POST could not reach the daemon (connection refused / reset)."""
+
+
+def _parse_sse_frames(body: str) -> list[dict]:
+    """Extract every JSON object carried by ``data:`` lines in an SSE body.
+
+    With ``json_response=False`` the daemon answers each POST with a buffered
+    ``text/event-stream`` body. A synchronous tool yields exactly one ``data:``
+    event today, but parsing EVERY event (not just the first ``data:`` line, the
+    daecore-client.js shortcut) keeps the relay correct if a future tool emits a
+    notification before its result -- otherwise that notification would be
+    silently dropped. A multi-line ``data:`` field per the SSE spec is the
+    newline-join of its ``data:`` lines within one event (blank-line delimited).
+    """
+    frames: list[dict] = []
+    data_lines: list[str] = []
+
+    def _flush() -> None:
+        if not data_lines:
+            return
+        payload = "\n".join(data_lines)
+        try:
+            obj = json.loads(payload)
+        except ValueError:
+            obj = None
+        if isinstance(obj, dict):
+            frames.append(obj)
+        data_lines.clear()
+
+    for raw_line in body.splitlines():
+        line = raw_line.rstrip("\r")
+        if line == "":
+            _flush()
+            continue
+        if line.startswith(":"):
+            continue  # SSE comment / keep-alive
+        if line.startswith("data:"):
+            data_lines.append(line[5:].lstrip(" "))
+        # event:/id:/retry: fields carry no JSON-RPC payload for this relay.
+    _flush()
+    return frames
+
+
+def _parse_response_body(body: str, content_type: str) -> list[dict]:
+    """Return the JSON-RPC frames in a daemon POST response.
+
+    Handles both response modes the daemon may use: SSE (default,
+    ``json_response=False``) and plain ``application/json`` (if an operator flips
+    ``json_response=True`` daemon-side). A plain-JSON body is a single object.
+    """
+    ctype = (content_type or "").lower()
+    stripped = body.strip()
+    if "text/event-stream" in ctype or stripped.startswith(("event:", "data:", ":")):
+        return _parse_sse_frames(body)
+    if not stripped:
+        return []
+    try:
+        obj = json.loads(stripped)
+    except ValueError:
+        return []
+    return [obj] if isinstance(obj, dict) else []
+
+
+def _post_jsonrpc(
+    url: str,
+    payload: dict,
+    *,
+    session_id: str | None,
+    timeout: float,
+) -> tuple[list[dict], str | None]:
+    """POST one JSON-RPC frame; return ``(response_frames, session_id)``.
+
+    ``response_frames`` is the list of JSON-RPC objects the daemon returned for
+    this request (empty for a notification, which the daemon answers 202 with no
+    body). Raises ``_SessionTerminated`` on HTTP 404 (stale session after a
+    daemon swap) and ``_DaemonUnreachable`` on a transport failure.
+    """
+    data = json.dumps(payload).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+    }
+    if session_id:
+        headers["Mcp-Session-Id"] = session_id
+    request = Request(url, data=data, headers=headers, method="POST")
+    try:
+        with urlopen(request, timeout=timeout) as response:  # noqa: S310 - localhost daemon
+            status = response.status
+            new_session = response.headers.get("Mcp-Session-Id") or session_id
+            content_type = response.headers.get("Content-Type", "")
+            raw = response.read()
+    except HTTPError as exc:
+        if exc.code == 404:
+            raise _SessionTerminated() from exc
+        # Other HTTP errors still carry a JSON-RPC body in many cases; surface
+        # the frames so an error reply reaches the host instead of a silent stall.
+        try:
+            body = exc.read().decode("utf-8", errors="replace")
+        except Exception:  # noqa: BLE001
+            body = ""
+        return _parse_response_body(body, exc.headers.get("Content-Type", "")), session_id
+    except (URLError, TimeoutError, OSError) as exc:
+        raise _DaemonUnreachable(str(exc)) from exc
+
+    if status == 202:
+        # Accepted notification / response with no body.
+        return [], new_session
+    body_text = raw.decode("utf-8", errors="replace")
+    return _parse_response_body(body_text, content_type), new_session
+
+
+# --------------------------------------------------------------------------- #
+# Relay protocol state (dict-based reimplementation of mcp_launcher._RelayState).
+# --------------------------------------------------------------------------- #
+
+def _frame_id(frame: dict):
+    return frame.get("id")
+
+
+def _frame_method(frame: dict):
+    return frame.get("method")
+
+
+def _is_request(frame: dict) -> bool:
+    """A JSON-RPC request has both a method and an id (a notification has a
+    method but no id; a response has an id but no method)."""
+    return _frame_method(frame) is not None and _frame_id(frame) is not None
+
+
+def _is_notification(frame: dict) -> bool:
+    return _frame_method(frame) is not None and _frame_id(frame) is None
+
+
+class _RelayState:
+    """Protocol state carried ACROSS daemon connections.
+
+    Dict-based reimplementation of ``mcp_launcher._RelayState`` (which operates
+    on ``mcp`` SDK message objects -- importing that SDK would re-lock a native
+    ``.pyd``). The host runs the MCP ``initialize`` handshake once; a replacement
+    daemon (post-update) knows nothing about that session, so the relay captures
+    the handshake and replays it to acquire a fresh ``Mcp-Session-Id``. Pending
+    requests are tracked so a mid-swap call is replayed (protocol reads) or
+    failed honestly (``tools/call`` writes).
+    """
+
+    def __init__(self) -> None:
+        self.initialize_request: dict | None = None
+        self.initialized_notification: dict | None = None
+        # request id -> the original request frame (for replay / fail-back).
+        self.pending: dict = {}
+
+    def observe_downstream(self, frame: dict) -> None:
+        """Record a host->daemon frame for cross-reconnect replay."""
+        method = _frame_method(frame)
+        if _is_request(frame):
+            self.pending[_frame_id(frame)] = frame
+            if method == "initialize":
+                self.initialize_request = frame
+        elif method == "notifications/initialized":
+            self.initialized_notification = frame
+
+    def settle(self, request_id) -> None:
+        """Drop a pending request once its response reached the host."""
+        if request_id is not None:
+            self.pending.pop(request_id, None)
+
+    @staticmethod
+    def is_replay_safe(frame: dict) -> bool:
+        """True only for protocol-level requests; every ``tools/call`` fails
+        back to the host instead (daecore recalls ACTIVATE returned records, so
+        replaying one that may have already applied would double-count)."""
+        return _frame_method(frame) != "tools/call"
+
+    def split_pending(self) -> tuple[list[dict], list[dict]]:
+        """Return ``(replayable, fail_back)`` over pending requests, excluding
+        the captured initialize (the handshake replay answers it separately)."""
+        init_id = _frame_id(self.initialize_request) if self.initialize_request else None
+        replayable: list[dict] = []
+        fail_back: list[dict] = []
+        for request_id, frame in list(self.pending.items()):
+            if request_id == init_id:
+                continue
+            (replayable if self.is_replay_safe(frame) else fail_back).append(frame)
+        return replayable, fail_back
+
+
+def _retry_me_error(request_id) -> dict:
+    """A JSON-RPC error telling the host to retry a write that a daemon swap
+    left unconfirmed (mirrors mcp_launcher._resume_after_reconnect)."""
+    return {
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "error": {
+            "code": -32000,
+            "message": "daecore daemon restarted mid-call; the call was not "
+                       "confirmed -- retry it",
+        },
+    }
+
+
+def _list_changed_notification() -> dict:
+    """Nudge the host to re-list tools after a daemon swap (the new daemon may
+    expose a different surface)."""
+    return {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
+
+
+# --------------------------------------------------------------------------- #
+# stdio framing.
+# --------------------------------------------------------------------------- #
+
+def _write_frame(out, frame: dict) -> None:
+    """Write one JSON-RPC frame to the host over stdio (newline-delimited JSON,
+    the MCP stdio transport framing)."""
+    out.write(json.dumps(frame) + "\n")
+    out.flush()
+
+
+def _stamp_launch_cwd(frame: dict, cwd: str | None = _LAUNCH_CWD) -> dict:
+    """Stamp the relay's launch cwd into a host->daemon REQUEST's ``params._meta``.
+
+    The daemon reads ``params._meta.cwd`` (surfaced as ``ctx.request_context
+    .meta`` by the MCP server, ``RequestParams.Meta`` allows extra keys) to
+    resolve the active workspace per request -- the R1-CWD fix's transport-only
+    half. Mutates ``frame`` in place and returns it.
+
+    Stamps REQUESTS only (a frame with both ``method`` and ``id``); notifications
+    and responses carry no params the daemon scopes on. ``_meta`` is MERGED, never
+    replaced, so a host-supplied ``_meta`` (e.g. ``progressToken``) is preserved.
+    No-op when no launch cwd was resolvable. Pure stdlib (a string + dict insert)
+    -- it must stay import-free to keep the relay native-free.
+    """
+    if not cwd or not _is_request(frame):
+        return frame
+    params = frame.get("params")
+    if not isinstance(params, dict):
+        params = {}
+        frame["params"] = params
+    meta = params.get("_meta")
+    if not isinstance(meta, dict):
+        meta = {}
+        params["_meta"] = meta
+    meta["cwd"] = cwd
+    return frame
+
+
+# --------------------------------------------------------------------------- #
+# Reconnect.
+# --------------------------------------------------------------------------- #
+
+def _reinitialize(
+    url: str, state: _RelayState, timeout: float,
+) -> tuple[str | None, dict | None]:
+    """Replay the captured initialize against the (possibly new) daemon to get a
+    fresh session id. Returns ``(session_id, init_response_frame)``.
+
+    The init request is sent under its ORIGINAL host id so the daemon's reply id
+    matches what the host expects if its own handshake died unanswered. Raises
+    ``_DaemonUnreachable`` if the daemon cannot be reached.
+    """
+    if state.initialize_request is None:
+        return None, None
+    frames, session_id = _post_jsonrpc(
+        url, state.initialize_request, session_id=None, timeout=timeout,
+    )
+    init_response = next(
+        (f for f in frames if _frame_id(f) == _frame_id(state.initialize_request)),
+        None,
+    )
+    if state.initialized_notification is not None and session_id:
+        # Best-effort: re-send notifications/initialized so the daemon promotes
+        # the session out of the initializing state.
+        try:
+            _post_jsonrpc(
+                url, state.initialized_notification,
+                session_id=session_id, timeout=timeout,
+            )
+        except (_SessionTerminated, _DaemonUnreachable):
+            pass
+    return session_id, init_response
+
+
+def _refresh_session_timeout(session: dict) -> None:
+    """Re-resolve the relay read timeout from the (now-current) pidfile after a
+    daemon swap, unless the caller pinned an explicit timeout.
+
+    The relay survives ``daecore update``; a swapped daemon may enforce a
+    DIFFERENT effective tool timeout (e.g. the operator raised
+    mcp.tool_timeout_sec in the same update). Without this re-read the surviving
+    relay would keep its startup-cached timeout and race the new, slower daemon
+    -- the Finding-1 divergence re-surfacing across exactly the swap the relay is
+    built to span. Tests pass an explicit timeout, which this leaves untouched.
+    """
+    if session.get("explicit_timeout"):
+        return
+    session["timeout"] = _read_timeout_from_pidfile()
+
+
+def _resume_after_reconnect(
+    out, state: _RelayState, init_response: dict | None,
+) -> None:
+    """Reconcile a daemon swap with the host: answer a died-mid-handshake
+    initialize, fail pending writes honestly, and nudge a tool re-list.
+
+    Pending READS are NOT auto-replayed here: under the per-POST transport the
+    relay re-drives each still-pending read through the normal request path on
+    its next host retry. Mirrors mcp_launcher._resume_after_reconnect's
+    fail-back + list_changed contract; the SDK relay's read-replay is unneeded
+    because there is no long-lived session pump to resume into.
+    """
+    init_id = _frame_id(state.initialize_request) if state.initialize_request else None
+    if init_id is not None and init_id in state.pending and init_response is not None:
+        state.settle(init_id)
+        rewritten = dict(init_response)
+        rewritten["id"] = init_id
+        _write_frame(out, rewritten)
+
+    _replayable, fail_back = state.split_pending()
+    for frame in fail_back:
+        request_id = _frame_id(frame)
+        state.settle(request_id)
+        _write_frame(out, _retry_me_error(request_id))
+    _write_frame(out, _list_changed_notification())
+
+
+# --------------------------------------------------------------------------- #
+# Main pump.
+# --------------------------------------------------------------------------- #
+
+def _forward_request(
+    url: str,
+    frame: dict,
+    state: _RelayState,
+    session: dict,
+    out,
+    timeout: float,
+) -> None:
+    """Forward one host frame to the daemon and relay responses to the host.
+
+    ``session`` is a 1-key mutable dict ``{"id": <session_id or None>}`` so the
+    reconnect path can rotate the session id in place. On a stale-session 404 the
+    relay re-initializes once and retries the original frame under the new
+    session; a ``tools/call`` is NOT auto-retried (it fails back to the host).
+    """
+    # Stamp the launch cwd BEFORE observe_downstream records the frame, so the
+    # cwd rides along on the reconnect replay too (observe_downstream stores the
+    # same dict reference into state.pending / initialize_request).
+    _stamp_launch_cwd(frame)
+    state.observe_downstream(frame)
+    is_notification = _is_notification(frame)
+    try:
+        frames, new_session = _post_jsonrpc(
+            url, frame, session_id=session["id"], timeout=timeout,
+        )
+    except _SessionTerminated:
+        session_id, init_response = _reinitialize(url, state, timeout)
+        session["id"] = session_id
+        # The daemon may have been swapped (its terminated-session 404 is the
+        # update signal); re-read its possibly-changed effective tool timeout.
+        _refresh_session_timeout(session)
+        _resume_after_reconnect(out, state, init_response)
+        if is_notification:
+            return
+        if not _RelayState.is_replay_safe(frame):
+            # tools/call: already failed back by _resume_after_reconnect.
+            return
+        # Protocol read: retry once under the fresh session (at the refreshed
+        # read timeout, so a swapped slower daemon isn't tripped on the retry).
+        try:
+            frames, new_session = _post_jsonrpc(
+                url, frame, session_id=session["id"], timeout=session["timeout"],
+            )
+            session["id"] = new_session
+        except (_SessionTerminated, _DaemonUnreachable):
+            request_id = _frame_id(frame)
+            if request_id is not None:
+                state.settle(request_id)
+                _write_frame(out, _retry_me_error(request_id))
+            return
+    else:
+        session["id"] = new_session
+
+    for response in frames:
+        _write_frame(out, response)
+        state.settle(_frame_id(response))
+
+
+def _recover_unreachable_daemon(
+    url: str,
+    host: str,
+    port: int,
+    frame: dict,
+    state: _RelayState,
+    session: dict,
+    out,
+    spawn_timeout: float,
+) -> None:
+    """Recover from a DOWN (not merely replaced) daemon, then settle ``frame``.
+
+    Surviving the update sweep is necessary but NOT sufficient: the daemon is
+    legitimately absent after idle self-shutdown and during the update window, so
+    a relay that only fails back forever would leave the host's MCP dead until a
+    manual restart. This restores service by spawning the daemon (the stdlib
+    analog of the SDK relay's ``_ensure_daemon_for_reconnect``).
+
+    HARD GUARD: never spawn while ``_update_in_progress()`` -- the venv is being
+    replaced, and spawning into it is the exact corruption the non-venv relay
+    exists to avoid. While the lock is held the call fails back and the host's
+    retries ride until it clears (the stdlib equivalent of the SDK's extended
+    ``_UPDATE_RECONNECT_WINDOW_SEC``).
+
+    A daemon that is still TCP-alive is "slow, not down" (a long tool tripped the
+    relay's read timeout): skip the spawn -- a second ``daecore serve`` would
+    only fail to bind the in-use port and churn -- and recover by re-handshaking
+    against the live daemon.
+    """
+    request_id = _frame_id(frame)
+    daemon_alive = _tcp_alive(host, port)
+    if _update_in_progress():
+        if request_id is not None:
+            state.settle(request_id)
+            _write_frame(out, _retry_me_error(request_id))
+        return
+    if not daemon_alive and not _maybe_spawn_daemon(host, port, spawn_timeout):
+        if request_id is not None:
+            state.settle(request_id)
+            _write_frame(out, _retry_me_error(request_id))
+        return
+
+    # Daemon is reachable again (respawned, or alive-but-was-slow). A protocol
+    # read retries in-band against a fresh session; a tools/call fails back --
+    # but now into a LIVE daemon, so the host's retry succeeds.
+    if _is_notification(frame):
+        return
+    # A respawn / swap may have changed the daemon's effective tool timeout;
+    # re-read it so the in-band retry below uses the current value, not the
+    # startup-cached one.
+    _refresh_session_timeout(session)
+    if not _RelayState.is_replay_safe(frame):
+        session_id, init_response = _reinitialize(url, state, session["timeout"])
+        session["id"] = session_id
+        _resume_after_reconnect(out, state, init_response)
+        return
+    try:
+        session_id, init_response = _reinitialize(url, state, session["timeout"])
+        session["id"] = session_id
+        if _frame_method(frame) == "initialize":
+            # The reinit already satisfied this handshake; re-POSTing would run a
+            # second initialize on the now-initialized session. Forward the
+            # reinit's response under the host's original id instead.
+            if init_response is not None:
+                state.settle(request_id)
+                _write_frame(out, init_response)
+            elif request_id is not None:
+                state.settle(request_id)
+                _write_frame(out, _retry_me_error(request_id))
+            return
+        frames, new_session = _post_jsonrpc(
+            url, frame, session_id=session["id"], timeout=session["timeout"],
+        )
+        session["id"] = new_session
+        for response in frames:
+            _write_frame(out, response)
+            state.settle(_frame_id(response))
+    except (_SessionTerminated, _DaemonUnreachable):
+        if request_id is not None:
+            state.settle(request_id)
+            _write_frame(out, _retry_me_error(request_id))
+
+
+def run_relay(
+    in_stream=None,
+    out_stream=None,
+    *,
+    url: str | None = None,
+    host: str | None = None,
+    port: int | None = None,
+    timeout: float | None = None,
+    spawn_timeout: float | None = None,
+) -> None:
+    """Pump JSON-RPC frames from stdin to the daemon and back to stdout.
+
+    Each line on ``in_stream`` is one JSON-RPC frame (the MCP stdio transport
+    framing). Streams default to ``sys.stdin`` / ``sys.stdout``; ``url`` /
+    ``host`` / ``port`` default to the resolved daemon endpoint. Exposed with
+    injectable streams + endpoint so tests drive it without real stdio or a real
+    daemon.
+    """
+    in_stream = in_stream if in_stream is not None else sys.stdin
+    out_stream = out_stream if out_stream is not None else sys.stdout
+    # A caller-supplied timeout (tests) is pinned: the swap re-read below must not
+    # override it. A None timeout is relay-resolved and refreshable on reconnect.
+    _explicit_timeout = timeout is not None
+    if url is None or host is None or port is None:
+        resolved_url, resolved_host, resolved_port, _explicit = _resolve_daemon_url()
+        url = url if url is not None else resolved_url
+        host = host if host is not None else resolved_host
+        port = port if port is not None else resolved_port
+    if timeout is None:
+        # Headroom over the daemon's per-tool execution cap: the daemon enforces
+        # its effective tool timeout and returns a clean JSON-RPC timeout error
+        # at that bound. If the relay's HTTP read timed out at the SAME value it
+        # would race the daemon -- a tool finishing near the cap could trip the
+        # relay's _DaemonUnreachable (and spurious respawn) against a daemon that
+        # is alive and about to answer. The buffer lets the daemon's own error
+        # always arrive first.
+        #
+        # The daemon's effective timeout is env > config > default daemon-side.
+        # The relay reads it from the pidfile the daemon publishes (so a config
+        # change the relay's env never saw still keeps the buffer intact); see
+        # _resolve_tool_timeout. Earlier this read env ONLY, so raising
+        # mcp.tool_timeout_sec in config without also exporting the env var made
+        # the daemon honor the larger cap while the relay's read timeout stayed
+        # at the env/default -- a long-but-alive tool then spuriously failed
+        # back. The pidfile source closes that divergence, and the reconnect path
+        # RE-READS it so a swap that changes the cap stays in sync for the
+        # surviving relay too.
+        timeout = _read_timeout_from_pidfile()
+    if spawn_timeout is None:
+        spawn_timeout = _env_float("DAECORE_SPAWN_TIMEOUT", 60.0)
+
+    state = _RelayState()
+    # ``timeout`` lives in the mutable session dict so the reconnect path can
+    # refresh it after a daemon swap (the relay outlives ``daecore update``, and
+    # a swap can change the daemon's effective tool timeout). An explicit caller
+    # ``timeout`` (tests) pins it: _explicit_timeout suppresses the swap re-read.
+    session: dict = {"id": None, "timeout": timeout, "explicit_timeout": _explicit_timeout}
+    for raw_line in in_stream:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            frame = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(frame, dict):
+            continue
+        try:
+            _forward_request(url, frame, state, session, out_stream, session["timeout"])
+        except _DaemonUnreachable:
+            _recover_unreachable_daemon(
+                url, host, port, frame, state, session,
+                out_stream, spawn_timeout,
+            )
+
+
+# --------------------------------------------------------------------------- #
+# Daemon spawn (cold start) WITHOUT importing daecore.
+# --------------------------------------------------------------------------- #
+
+def _daecore_serve_command() -> list[str] | None:
+    """Resolve the argv prefix that starts the daemon, WITHOUT importing daecore.
+
+    A native-free relay cannot resolve the venv interpreter the daemon must run
+    under (that needs ``daecore.daemon.runtime``), so daemon spawn is delegated
+    to the venv ``daecore`` CLI itself. Resolution order:
+
+      1. ``DAECORE_CLI`` env override (the venv ``daecore`` console script,
+         rendered into the MCP host env by setup) -> ``[<cli>]``.
+      2. The pidfile's recorded ``python_executable`` (the venv interpreter the
+         last daemon ran under) -> ``[<python>, "-m", "daecore.cli"]``.
+      3. A PATH lookup for ``daecore`` -> ``[<cli>]``.
+
+    Returns None when nothing resolves; the relay then refuses to spawn and only
+    proxies an already-running daemon.
+    """
+    explicit = os.environ.get("DAECORE_CLI", "").strip()
+    if explicit and Path(explicit).expanduser().is_file():
+        return [str(Path(explicit).expanduser())]
+
+    pidfile = _read_pidfile()
+    if pidfile:
+        recorded = pidfile.get("python_executable")
+        if isinstance(recorded, str) and Path(recorded).expanduser().is_file():
+            return [str(Path(recorded).expanduser()), "-m", "daecore.cli"]
+
+    from shutil import which
+
+    found = which("daecore")
+    return [found] if found else None
+
+
+def _maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
+    """Best-effort cold-start: shell out to the venv ``daecore serve`` (no
+    daecore import). Returns True once the daemon binds, False otherwise."""
+    import subprocess
+
+    prefix = _daecore_serve_command()
+    if prefix is None:
+        return False
+    cmd = [*prefix, "serve", "--host", host, "--port", str(port)]
+    kwargs: dict = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = (
+            subprocess.DETACHED_PROCESS  # type: ignore[attr-defined]
+            | subprocess.CREATE_NEW_PROCESS_GROUP
+        )
+    else:
+        kwargs["start_new_session"] = True
+    try:
+        subprocess.Popen(cmd, **kwargs)
+    except OSError:
+        return False
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if _tcp_alive(host, port, timeout=1.0):
+            return True
+        time.sleep(0.25)
+    return _tcp_alive(host, port, timeout=1.0)
+
+
+def _force_utf8_stdio() -> None:
+    """Force UTF-8 on the host stdio pipes.
+
+    A piped subprocess on Windows defaults stdio to the locale code page
+    (cp1252 here, not UTF-8 -- PEP 686's UTF-8 default lands in 3.15). MCP
+    payloads carry arbitrary Unicode (memory
+    content contains Vietnamese diacritics), so without this the first non-ASCII
+    recall result raises UnicodeEncodeError in ``_write_frame`` and crashes the
+    relay. The replaced SDK ``stdio_server`` forced UTF-8 explicitly; this keeps
+    that guarantee.
+    """
+    for stream in (sys.stdin, sys.stdout):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", newline="\n")
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
+def main() -> None:
+    """Console / module entry point for the native-free relay.
+
+    Refuses cleanly while an update is in progress (the host reconnects after),
+    resolves + (best-effort) spawns the daemon, then runs the stdio<->HTTP pump.
+    """
+    _force_utf8_stdio()
+    if _update_in_progress():
+        print(
+            "daecore relay: a daecore update is in progress; "
+            "retry after it completes.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
+    url, host, port, explicit = _resolve_daemon_url()
+    spawn_timeout = _env_float("DAECORE_SPAWN_TIMEOUT", 60.0)
+
+    if not _tcp_alive(host, port):
+        if not _maybe_spawn_daemon(host, port, spawn_timeout):
+            print(
+                f"daecore relay: no daemon at {host}:{port} and could not start "
+                "one; run `daecore serve` (or `daecore doctor --fix`) and retry.",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+
+    run_relay(url=url, host=host, port=port, spawn_timeout=spawn_timeout)
+
+
+if __name__ == "__main__":
+    main()

@@ -145,9 +145,12 @@ class ReportSerializerTests(unittest.TestCase):
             DoctorFinding('b', 'WARN', 'meh'),
             DoctorFinding('c', 'FAIL', 'broken'),
             DoctorFinding('d', 'SKIP', 'skipped'),
+            DoctorFinding('e', 'ACTIVATION', 'inactive feature'),
         ]
         summary = status_summary(checks)
-        self.assertEqual(summary, {'ok': 1, 'warn': 1, 'fail': 1, 'skip': 1})
+        self.assertEqual(
+            summary, {'ok': 1, 'warn': 1, 'fail': 1, 'skip': 1, 'activation': 1},
+        )
 
 
 class SafeRunCheckWrapsExceptionsTests(unittest.TestCase):

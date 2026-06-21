@@ -180,6 +180,8 @@ def hybrid_memory_hits(
     *,
     limit: int,
     scope: str | None = None,
+    local_workspace_ids: tuple[str, ...] | None = None,
+    foreign_floor: float | None = None,
 ):
     """Retrieve memory records through the hybrid index.
 
@@ -189,6 +191,14 @@ def hybrid_memory_hits(
     gating, scope filtering against the LIVE record, and activation stay
     with the caller: the index row may lag the record by one outbox hop, so
     every governance decision reads the store copy.
+
+    ``local_workspace_ids`` + ``foreign_floor`` apply the SAME global-posture
+    soft scoping as the corpus axis (operator decision: applies on BOTH axes).
+    Memory rows carry their origin workspace_id when stamped, so local-origin
+    memory is boosted + floor-exempt and foreign-origin memory must clear the
+    foreign floor; unstamped (NULL-origin) memory degrades gracefully to no-boost
+    but stays admitted. Both default None -> no scoping (byte-identical to the
+    pre-scoping behaviour), which the salience / eval call-sites rely on.
     """
     from daecore.memory.search import MemorySearchHit, _scope_matches
 
@@ -204,6 +214,8 @@ def hybrid_memory_hits(
         top_n=max(limit * 4, 20),
         dense_threshold=None,
         facet_rowids=rowids,
+        local_workspace_ids=local_workspace_ids,
+        foreign_floor=foreign_floor,
     )
     hits = []
     for row in raw:

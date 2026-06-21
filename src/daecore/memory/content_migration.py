@@ -116,8 +116,18 @@ def backup_store(store, out_dir: str | Path) -> list[Path]:
     out.mkdir(parents=True, exist_ok=True)
     stamp = int(time.time())
     copied: list[Path] = []
-    candidates = [Path(store.records_path)]
-    enc = Path(store.memory_dir) / 'store.enc'
+    mem_dir = Path(store.memory_dir)
+    # Plaintext backend: records / events / edges are three separate JSONL files
+    # and content_rekey rewrites ALL THREE -- capture every one or a rollback
+    # cannot restore the append-only event log or the edge graph. (The encrypted
+    # backend holds all three inside store.enc, captured below; its plaintext
+    # sidecars do not exist on disk and are skipped by the exists() guard.)
+    candidates = [
+        Path(store.records_path),
+        mem_dir / 'events.jsonl',
+        mem_dir / 'edges.jsonl',
+    ]
+    enc = mem_dir / 'store.enc'
     candidates += [enc, enc.with_name(enc.name + '-wal'), enc.with_name(enc.name + '-shm')]
     for src in candidates:
         if src.exists():

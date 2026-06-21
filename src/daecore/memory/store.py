@@ -19,6 +19,7 @@ from daecore.memory.engine import (
     DEFAULT_OVERLOAD_THRESHOLD,
     DEFAULT_OVERLOAD_WINDOW_HOURS,
     Engine,
+    _WORKSPACE_UNSET,
     _constrain_content,
     _fit_utf8,
 )
@@ -617,7 +618,6 @@ class MemoryStore:
         validation_status: str | None = None,
         action_vector: str | None = None,
         memory_kind: str | None = None,
-        trigger_condition: dict[str, Any] | None = None,
         zone: str | None = None,
         code_anchors: list[dict[str, Any]] | None = None,
         valid_at=None,
@@ -628,6 +628,7 @@ class MemoryStore:
         classifier_version: str | None = None,
         tau_version: str | None = None,
         declared_types: list[str] | None = None,
+        workspace_id=_WORKSPACE_UNSET,
     ) -> MemoryRecord:
         return self._engine.remember(
             content,
@@ -642,7 +643,6 @@ class MemoryStore:
             content_type=content_type, epistemic_class=epistemic_class,
             lifecycle_state=lifecycle_state, validation_status=validation_status,
             action_vector=action_vector, memory_kind=memory_kind,
-            trigger_condition=trigger_condition,
             zone=zone, code_anchors=code_anchors,
             valid_at=valid_at, invalid_at=invalid_at,
             observed_at=observed_at, superseded_at=superseded_at,
@@ -650,6 +650,7 @@ class MemoryStore:
             classifier_version=classifier_version,
             tau_version=tau_version,
             declared_types=declared_types,
+            workspace_id=workspace_id,
         )
 
     def activate(

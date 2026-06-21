@@ -16,8 +16,9 @@ from daecore.config.schema import Config, SalienceConfig
 def test_defaults_match_dataclass():
     assert _parse_salience({}) == SalienceConfig()
     d = SalienceConfig()
-    assert (d.enabled, d.fire_unverified, d.relevance_threshold, d.advisory_token_budget) == (
-        True, False, 0.30, 1500,
+    assert (d.enabled, d.fire_unverified, d.relevance_threshold, d.advisory_token_budget,
+            d.nudge_cooldown_seconds) == (
+        True, False, 0.30, 1500, 0,
     )
 
 
@@ -25,17 +26,27 @@ def test_toml_values_parsed():
     c = _parse_salience({
         'enabled': False, 'fire_unverified': True,
         'relevance_threshold': 0.5, 'advisory_token_budget': 800,
+        'nudge_cooldown_seconds': 7200,
     })
-    assert (c.enabled, c.fire_unverified, c.relevance_threshold, c.advisory_token_budget) == (
-        False, True, 0.5, 800,
+    assert (c.enabled, c.fire_unverified, c.relevance_threshold, c.advisory_token_budget,
+            c.nudge_cooldown_seconds) == (
+        False, True, 0.5, 800, 7200,
     )
 
 
 def test_env_overrides_toml(monkeypatch):
     monkeypatch.setenv('DAECORE_SALIENCE_ENABLED', 'false')
     monkeypatch.setenv('DAECORE_ADVISORY_TOKEN_BUDGET', '777')
-    c = _parse_salience({'enabled': True, 'advisory_token_budget': 100})
+    monkeypatch.setenv('DAECORE_NUDGE_COOLDOWN_SECONDS', '900')
+    c = _parse_salience({'enabled': True, 'advisory_token_budget': 100,
+                         'nudge_cooldown_seconds': 10})
     assert c.enabled is False and c.advisory_token_budget == 777
+    assert c.nudge_cooldown_seconds == 900
+
+
+def test_negative_nudge_cooldown_rejected():
+    with pytest.raises(Exception, match='nudge_cooldown_seconds'):
+        _parse_salience({'nudge_cooldown_seconds': -1})
 
 
 def test_unset_or_empty_env_does_not_clobber_toml(monkeypatch):

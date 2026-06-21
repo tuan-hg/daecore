@@ -135,6 +135,14 @@ _REGISTRY: dict[str, EnvVar] = {
         'Path to daecore.toml (overrides repo-walk search)',
         OwnerCategory.CONFIG,
     ),
+    'DAECORE_CLI': EnvVar(
+        'DAECORE_CLI', Path, None,
+        'Absolute path to the venv `daecore` console script. Rendered into the '
+        'MCP host env so the native-free relay (which imports no daecore and '
+        'cannot resolve the venv interpreter) can cold-start the daemon via '
+        '`daecore serve` without importing the package',
+        OwnerCategory.DAEMON,
+    ),
     'DAECORE_INDEX': EnvVar(
         'DAECORE_INDEX', Path, None,
         'SQLite index path (overrides [storage] path)',
@@ -228,6 +236,23 @@ _REGISTRY: dict[str, EnvVar] = {
     'DAECORE_PARAPHRASE_ROUTE': EnvVar(
         'DAECORE_PARAPHRASE_ROUTE', bool, True,
         'Enable paraphrase router (default ON)', OwnerCategory.SEARCH,
+    ),
+    'DAECORE_RECALL_LOCAL_BOOST': EnvVar(
+        'DAECORE_RECALL_LOCAL_BOOST', float, 0.5,
+        'Additive rank-pseudo-score boost applied to active-workspace (local) '
+        'rows under the "global" cross-workspace posture, in normalized rank '
+        'space (each row scores (len-index)/len in (0,1]); 0.5 lifts a local '
+        'row by half the full rank span. Conservative entry value; eval-tuned. '
+        '0 disables the boost (pure relevance).',
+        OwnerCategory.SEARCH,
+    ),
+    'DAECORE_RECALL_FOREIGN_FLOOR': EnvVar(
+        'DAECORE_RECALL_FOREIGN_FLOOR', float, -1.0,
+        'Dense-cosine floor a FOREIGN-workspace row must clear to be admitted '
+        'under the "global" posture; local rows are floor-exempt. -1.0 (default) '
+        'means "use the embedder-calibrated early-exit floor" (_dense_thresholds_for). '
+        'Any value in [0,1] overrides with an explicit floor. Eval-tuned.',
+        OwnerCategory.SEARCH,
     ),
     'DAECORE_ADAPTIVE_TOPK': EnvVar(
         'DAECORE_ADAPTIVE_TOPK', str, 'on',
@@ -333,6 +358,15 @@ _REGISTRY: dict[str, EnvVar] = {
     'DAECORE_REINDEX_LOG_PATH': EnvVar(
         'DAECORE_REINDEX_LOG_PATH', Path, None,
         'Override reindex.jsonl path', OwnerCategory.OBSERVABILITY,
+    ),
+    'DAECORE_SALIENCE_LOG': EnvVar(
+        'DAECORE_SALIENCE_LOG', bool, True,
+        'Enable Salience fire/nudge/skip decision-audit log writes',
+        OwnerCategory.OBSERVABILITY,
+    ),
+    'DAECORE_SALIENCE_LOG_PATH': EnvVar(
+        'DAECORE_SALIENCE_LOG_PATH', Path, None,
+        'Override salience_decisions.jsonl path', OwnerCategory.OBSERVABILITY,
     ),
     'DAECORE_EVAL_CANDIDATES': EnvVar(
         'DAECORE_EVAL_CANDIDATES', bool, True,
@@ -449,6 +483,12 @@ _REGISTRY: dict[str, EnvVar] = {
     'DAECORE_ADVISORY_TOKEN_BUDGET': EnvVar(
         'DAECORE_ADVISORY_TOKEN_BUDGET', int, 1500,
         'Per-session advisory token budget for pre-attentive Salience reminders',
+        OwnerCategory.SALIENCE,
+    ),
+    'DAECORE_NUDGE_COOLDOWN_SECONDS': EnvVar(
+        'DAECORE_NUDGE_COOLDOWN_SECONDS', int, 0,
+        'Frequency cap (seconds) on the generic "utilize Daecore" adoption '
+        'nudge; 0 disables nudging',
         OwnerCategory.SALIENCE,
     ),
 

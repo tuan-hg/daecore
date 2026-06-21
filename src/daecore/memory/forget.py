@@ -4,6 +4,8 @@ from __future__ import annotations
 import getpass
 import json
 import os
+import threading
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -382,9 +384,18 @@ def schedule_forget(
         execute_after=format_time(execute_after),
         recovery_expires_at=format_time(recovery_expires_at),
     )
-    operations = _read_operations(config)
-    operations.append(operation)
-    _write_operations(config, operations)
+    # Append to the journal UNDER the store lock. R7's autonomous sweep mutates
+    # the same whole-list journal under this lock; an unsynchronized append here
+    # could revert a just-executed op back to 'pending' (last-writer-wins),
+    # re-arming it for a duplicate sweep + duplicate forget_executed audit row.
+    # plan_forget + confirmation + the archon appends stay OUTSIDE the lock
+    # (plan_forget reads the store; the file lock is not reentrant across store
+    # instances).
+    store = MemoryStore(config)
+    with store._locked():
+        operations = _read_operations(config)
+        operations.append(operation)
+        _write_operations(config, operations)
     return ForgetScheduleResult(
         forget_id=forget_id,
         record_count=plan.record_count,
@@ -417,23 +428,35 @@ def cancel_forget(
     now: datetime | None = None,
 ) -> ForgetOperation:
     at = now or _utc_now()
-    operations = _read_operations(config)
-    operation = _find_operation(operations, forget_id)
-    if operation.status == 'executed':
-        raise ForgetError(
-            f'forget already executed at {format_time(operation.executed_at)}; '
-            'use daecore recover --from <snapshot> to restore'
-        )
-    if operation.status == 'executing':
-        raise ForgetError(
-            'forget execution has already started; wait for completion or '
-            'rerun daecore forget --execute-due to resume'
-        )
-    if operation.status == 'canceled':
-        return operation
-    operation.status = 'canceled'
-    operation.canceled_at = at
-    _write_operations(config, operations)
+    # Serialize the journal read-modify-write on the SAME store lock that
+    # execute_due_forgets now holds. R7's autonomous sweep (daemon startup,
+    # per-MCP-call background sweep, per-CLI-invocation sweep) can fire in a
+    # racing thread/process; without this lock an at-/just-past-due op could be
+    # swept to 'executed' while this whole-list write clobbers it back to
+    # 'canceled' (lost-update — records gone, journal lies, operator gets no
+    # error). Re-read INSIDE the lock so the status guards below see the
+    # sweep's committed 'executed'/'executing' state and raise instead.
+    store = MemoryStore(config)
+    with store._locked():
+        operations = _read_operations(config)
+        operation = _find_operation(operations, forget_id)
+        if operation.status == 'executed':
+            raise ForgetError(
+                f'forget already executed at {format_time(operation.executed_at)}; '
+                'use daecore recover --from <snapshot> to restore'
+            )
+        if operation.status == 'executing':
+            raise ForgetError(
+                'forget execution has already started; wait for completion or '
+                'rerun daecore forget --execute-due to resume'
+            )
+        if operation.status == 'canceled':
+            return operation
+        operation.status = 'canceled'
+        operation.canceled_at = at
+        _write_operations(config, operations)
+    # Archon append stays OUTSIDE the lock: it opens no MemoryStore, and the
+    # cross-process file lock is not reentrant across store instances.
     _append_archon_event(
         config,
         'forget_aborted',
@@ -541,26 +564,59 @@ def _event_related_to_ids(event: MemoryEvent, record_ids: set[str]) -> bool:
     )
 
 
-def execute_due_forgets(
-    config,
-    *,
-    now: datetime | None = None,
-) -> list[ForgetExecutionResult]:
-    at = now or _utc_now()
-    operations = _read_operations(config)
-    due = [
+def _due_operations(operations: list[ForgetOperation], at: datetime) -> list[ForgetOperation]:
+    """Operations eligible for execution at ``at``.
+
+    A pending op is due once its ``execute_after`` has elapsed. An
+    ``executing`` op is ALWAYS due-now: it is a crash-resume that must
+    re-run regardless of clock, or its records stay live behind a
+    forget marked half-complete (guards the interrupted-resume path).
+    """
+    return [
         operation for operation in operations
         if (
             operation.status == 'executing'
             or (operation.status == 'pending' and operation.execute_after <= at)
         )
     ]
-    if not due:
-        return []
+
+
+def forget_watermark(config, *, now: datetime | None = None) -> bool:
+    """Cheap read-path gate: is any forget due at ``now``?
+
+    Reads the small ``forget_operations.jsonl`` journal (the durable
+    ``scheduled_for`` of record) and reports whether a sweep would do any
+    work. Returns ``True`` when any op is ``executing`` (crash-resume, due
+    regardless of clock) OR any ``pending`` op's ``execute_after`` has
+    elapsed. The entry-path hooks call this before paying for a
+    ``MemoryStore`` open + file lock, so a quiet read path stays quiet.
+    """
+    at = now or _utc_now()
+    return bool(_due_operations(_read_operations(config), at))
+
+
+def execute_due_forgets(
+    config,
+    *,
+    now: datetime | None = None,
+    trigger: str = 'operator',
+) -> list[ForgetExecutionResult]:
+    at = now or _utc_now()
     store = MemoryStore(config)
     results: list[ForgetExecutionResult] = []
-    stats_delete_ids: set[str] = set()
     with store._locked():
+        # Re-read the journal UNDER the store lock. With autonomous entry
+        # points (daemon startup, MCP/CLI ticks) the sweep can now race
+        # itself across threads/processes; a pre-lock read + post-lock
+        # write would let two sweeps double-snapshot the same op or clobber
+        # each other's journal flush. The store file-lock (cross-process
+        # via msvcrt/fcntl) serializes all entry points, and re-reading
+        # inside it means a sweep that lost the race sees the winner's
+        # already-'executed' rows and filters them out as not-due.
+        operations = _read_operations(config)
+        due = _due_operations(operations, at)
+        if not due:
+            return []
         records = store._backend._read_records()
         edges = store._backend._read_edges()
         events = store.list_events()
@@ -571,14 +627,6 @@ def execute_due_forgets(
                 record_id for record_id in operation.record_ids
                 if record_id in records
             }
-            # Cascade-delete stats by the FULL operation.record_ids, not only
-            # records still present. If a prior attempt committed the record
-            # deletion but failed before deleting stats, the retry re-reads
-            # records (now gone) so a present-only set would be empty — orphaning
-            # the procedural_rule_stats row past a completed forget.
-            # delete_rule_stats tolerates ids with no stats row, so the wider set
-            # is safe.
-            stats_delete_ids |= set(operation.record_ids)
             if operation.status == 'pending':
                 selected_records = [
                     records[record_id]
@@ -631,13 +679,6 @@ def execute_due_forgets(
             ))
         store._backend._write_records(records)
         store._backend._write_edges(edges)
-        # Cascade-delete procedural-rule firing stats for forgotten rules so a
-        # deleted rule leaves no durable metadata tying it to a project or its
-        # firing history. Stats are regenerable operational counters, so they
-        # are not snapshotted — recovery restores the rule with counters reset.
-        _delete_rule_stats = getattr(store._backend, 'delete_rule_stats', None)
-        if callable(_delete_rule_stats) and stats_delete_ids:
-            _delete_rule_stats(stats_delete_ids)
         # Mark the operations executed ONLY after their records + stats are
         # durably gone. Flipping status inside the per-op loop (before the batch
         # writes above) let a later pending op's whole-list _write_operations
@@ -648,7 +689,12 @@ def execute_due_forgets(
         for operation in due:
             operation.status = 'executed'
             operation.executed_at = at
-    _write_operations(config, operations)
+        # Final journal flush stays UNDER the lock so the whole
+        # read-filter-snapshot-delete-write cycle is atomic against a
+        # concurrent sweep. A flush outside the lock could be overwritten
+        # by a racing entry-point sweep that read a now-stale operations
+        # list, resurrecting an already-'executed' op.
+        _write_operations(config, operations)
     for result in results:
         _append_archon_event(
             config,
@@ -657,8 +703,99 @@ def execute_due_forgets(
             forget_id=result.forget_id,
             record_count=result.record_count,
             snapshot_path=str(result.snapshot_path) if result.snapshot_path else None,
+            # Discriminates an autonomous startup/entry-path sweep from an
+            # operator `forget --execute-due`. Optional field on the
+            # forget_executed event schema (semconv); validates either way.
+            trigger=trigger,
         )
     return results
+
+
+# ---------------------------------------------------------------------------
+# Autonomous entry-path sweep — wires the executor to daemon startup and to a
+# throttled cheap check on MCP/CLI activity, so a forget due during downtime
+# fires on the NEXT daecore activity of any kind. The startup sweep + this
+# entry check ARE the periodic tick; there is no separate scheduler thread.
+# ---------------------------------------------------------------------------
+
+# Default throttle window for the in-daemon MCP entry check (seconds). The
+# watermark read is cheap, but the long-lived daemon serves many calls/min;
+# the throttle keeps the journal read off the hot path between windows.
+ENTRY_SWEEP_THROTTLE_SECONDS = 60.0
+
+_throttle_lock = threading.Lock()
+# Maps a throttle key (e.g. memory_root) -> last monotonic check timestamp.
+# Process-local: meaningful only for the long-lived daemon. A fresh CLI
+# interpreter starts empty, so CLI relies on the per-invocation watermark
+# read (tiny JSONL) rather than this in-memory throttle.
+_last_entry_check: dict[str, float] = {}
+
+
+def _throttle_key(config) -> str:
+    return str(getattr(config, 'memory_root', None) or _daecore_home(config))
+
+
+def _throttle_passed(config, *, window_seconds: float, monotonic: float) -> bool:
+    """True if enough time has elapsed since the last entry-path check.
+
+    Records the new check timestamp when it returns True so the next call
+    within the window short-circuits. Thread-safe for the daemon's
+    concurrent MCP workers.
+    """
+    if window_seconds <= 0:
+        return True
+    key = _throttle_key(config)
+    with _throttle_lock:
+        last = _last_entry_check.get(key)
+        if last is not None and (monotonic - last) < window_seconds:
+            return False
+        _last_entry_check[key] = monotonic
+        return True
+
+
+def maybe_sweep_due(
+    config,
+    *,
+    trigger: str = 'autonomous',
+    throttle_seconds: float = 0.0,
+    now: datetime | None = None,
+) -> list[ForgetExecutionResult]:
+    """Run the due-forget sweep IFF a forget is due — best-effort, never raises.
+
+    The wiring primitive for autonomous execution. Order of gates (cheapest
+    first):
+
+    1. Optional in-process throttle (``throttle_seconds`` > 0): skip if the
+       last check for this home was within the window. Used on the MCP hot
+       path in the long-lived daemon; left at 0 for startup and CLI (which
+       want every activation to be a real check).
+    2. Cheap watermark read: if nothing is due, return ``[]`` without opening
+       the store or taking the file lock.
+    3. Full ``execute_due_forgets`` under the store lock.
+
+    Wrapped fail-soft: a forget-journal hiccup must never break the daemon
+    boot, an MCP recall, or a CLI command. The sweep is idempotent, so a
+    swallowed error simply retries on the next activation.
+    """
+    try:
+        if throttle_seconds > 0 and not _throttle_passed(
+            config,
+            window_seconds=throttle_seconds,
+            monotonic=time.monotonic(),
+        ):
+            return []
+        if not forget_watermark(config, now=now):
+            return []
+        return execute_due_forgets(config, now=now, trigger=trigger)
+    except Exception:  # noqa: BLE001 — autonomous sweep is best-effort
+        # Never propagate into the host path (daemon boot / recall / CLI).
+        # The executor is idempotent and re-fires next activation.
+        return []
+
+
+def _reset_entry_throttle_for_tests() -> None:
+    with _throttle_lock:
+        _last_entry_check.clear()
 
 
 def _load_snapshot(path: Path) -> tuple[dict[str, Any], list[MemoryRecord], list[MemoryEvent], list[MemoryEdge]]:

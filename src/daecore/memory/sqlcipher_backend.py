@@ -144,27 +144,40 @@ class SqlcipherBackend:
         end state is identical from the caller's point of view.
         """
         conn = self._connection()
-        ordered = sorted(records.values(), key=lambda r: (r.created_at, r.id))
         try:
             conn.execute('BEGIN IMMEDIATE')
-            conn.execute('DELETE FROM records')
-            conn.executemany(
-                'INSERT INTO records ('
-                'id, content, tier, state, source, source_origin, scope, '
-                'confidence, strength, base_half_life_hours, created_at, '
-                'updated_at, last_activated_at, recall_count, '
-                'successful_use_count, validated_use_count, conflict_count, '
-                'activation_count, superseded_by, content_type, '
-                'epistemic_class, lifecycle_state, validation_status, '
-                'action_vector, memory_kind, zone, valid_at, invalid_at, '
-                'observed_at, superseded_at, schema_version, payload'
-                ') VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                [_record_row(record) for record in ordered],
-            )
+            self._write_records_core(conn, records)
             conn.commit()
         except Exception:
             conn.rollback()
             raise
+
+    def _write_records_core(
+        self, conn: Any, records: dict[str, MemoryRecord]
+    ) -> None:
+        """DELETE+INSERT all records on an ALREADY-OPEN transaction.
+
+        Transaction-less core so a multi-table migration (``commit_rekey``)
+        can span records+events+edges+bindings in ONE ``BEGIN IMMEDIATE`` --
+        SQLCipher errors on a nested ``BEGIN`` (the connection runs in legacy
+        implicit-transaction mode), so the spanning caller owns the BEGIN/commit
+        and calls the core directly.
+        """
+        ordered = sorted(records.values(), key=lambda r: (r.created_at, r.id))
+        conn.execute('DELETE FROM records')
+        conn.executemany(
+            'INSERT INTO records ('
+            'id, content, tier, state, source, source_origin, scope, '
+            'confidence, strength, base_half_life_hours, created_at, '
+            'updated_at, last_activated_at, recall_count, '
+            'successful_use_count, validated_use_count, conflict_count, '
+            'activation_count, superseded_by, content_type, '
+            'epistemic_class, lifecycle_state, validation_status, '
+            'action_vector, memory_kind, zone, valid_at, invalid_at, '
+            'observed_at, superseded_at, schema_version, payload'
+            ') VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            [_record_row(record) for record in ordered],
+        )
 
     def last_observed_at(self):
         """Return max observed_at across stored records (engine monotonic gate).
@@ -203,18 +216,23 @@ class SqlcipherBackend:
         conn = self._connection()
         try:
             conn.execute('BEGIN IMMEDIATE')
-            conn.execute('DELETE FROM events')
-            conn.executemany(
-                'INSERT INTO events ('
-                'record_id, event_type, created_at, reason, delta_strength, '
-                'half_life_multiplier, schema_version, payload'
-                ') VALUES (?,?,?,?,?,?,?,?)',
-                [_event_row(event) for event in events],
-            )
+            self._write_events_core(conn, events)
             conn.commit()
         except Exception:
             conn.rollback()
             raise
+
+    def _write_events_core(self, conn: Any, events: list[MemoryEvent]) -> None:
+        """DELETE+INSERT all events on an ALREADY-OPEN transaction (see
+        :meth:`_write_records_core` for the spanning-transaction rationale)."""
+        conn.execute('DELETE FROM events')
+        conn.executemany(
+            'INSERT INTO events ('
+            'record_id, event_type, created_at, reason, delta_strength, '
+            'half_life_multiplier, schema_version, payload'
+            ') VALUES (?,?,?,?,?,?,?,?)',
+            [_event_row(event) for event in events],
+        )
 
     def _recent_events(self, *, max_bytes: int | None = None) -> list[MemoryEvent]:
         """Return recent events for the engine's intake-pressure check.
@@ -322,22 +340,27 @@ class SqlcipherBackend:
 
     def write_edges(self, edges: dict[str, MemoryEdge]) -> None:
         conn = self._connection()
-        ordered = sorted(edges.values(), key=lambda e: (e.created_at, e.id))
         try:
             conn.execute('BEGIN IMMEDIATE')
-            conn.execute('DELETE FROM edges')
-            conn.executemany(
-                'INSERT INTO edges ('
-                'edge_id, source_id, target_id, edge_type, weight, '
-                'activation_count, created_at, updated_at, last_activated_at, '
-                'schema_version, payload'
-                ') VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-                [_edge_row(edge) for edge in ordered],
-            )
+            self._write_edges_core(conn, edges)
             conn.commit()
         except Exception:
             conn.rollback()
             raise
+
+    def _write_edges_core(self, conn: Any, edges: dict[str, MemoryEdge]) -> None:
+        """DELETE+INSERT all edges on an ALREADY-OPEN transaction (see
+        :meth:`_write_records_core` for the spanning-transaction rationale)."""
+        ordered = sorted(edges.values(), key=lambda e: (e.created_at, e.id))
+        conn.execute('DELETE FROM edges')
+        conn.executemany(
+            'INSERT INTO edges ('
+            'edge_id, source_id, target_id, edge_type, weight, '
+            'activation_count, created_at, updated_at, last_activated_at, '
+            'schema_version, payload'
+            ') VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+            [_edge_row(edge) for edge in ordered],
+        )
 
     def list_edges(self) -> list[MemoryEdge]:
         return list(self._read_edges().values())
@@ -359,29 +382,36 @@ class SqlcipherBackend:
         conn = self._connection()
         try:
             conn.execute('BEGIN IMMEDIATE')
-            conn.execute('DELETE FROM memory_source_bindings')
-            for binding in bindings:
-                payload_json = json.dumps(binding, sort_keys=True)
-                conn.execute(
-                    'INSERT INTO memory_source_bindings ('
-                    'binding_id, record_id, source_path, provider, '
-                    'created_at, updated_at, schema_version, payload'
-                    ') VALUES (?,?,?,?,?,?,?,?)',
-                    (
-                        str(binding.get('binding_id', '')),
-                        str(binding.get('record_id', '')),
-                        str(binding.get('source_path', '')),
-                        binding.get('provider'),
-                        str(binding.get('created_at', '')),
-                        str(binding.get('updated_at', '')),
-                        int(binding.get('schema_version', 1)),
-                        payload_json,
-                    ),
-                )
+            self._write_bindings_core(conn, bindings)
             conn.commit()
         except Exception:
             conn.rollback()
             raise
+
+    def _write_bindings_core(
+        self, conn: Any, bindings: list[dict[str, Any]]
+    ) -> None:
+        """DELETE+INSERT all bindings on an ALREADY-OPEN transaction (see
+        :meth:`_write_records_core` for the spanning-transaction rationale)."""
+        conn.execute('DELETE FROM memory_source_bindings')
+        for binding in bindings:
+            payload_json = json.dumps(binding, sort_keys=True)
+            conn.execute(
+                'INSERT INTO memory_source_bindings ('
+                'binding_id, record_id, source_path, provider, '
+                'created_at, updated_at, schema_version, payload'
+                ') VALUES (?,?,?,?,?,?,?,?)',
+                (
+                    str(binding.get('binding_id', '')),
+                    str(binding.get('record_id', '')),
+                    str(binding.get('source_path', '')),
+                    binding.get('provider'),
+                    str(binding.get('created_at', '')),
+                    str(binding.get('updated_at', '')),
+                    int(binding.get('schema_version', 1)),
+                    payload_json,
+                ),
+            )
 
     # ------------------------------------------------------------------
     # Public API — conversations
@@ -532,117 +562,6 @@ class SqlcipherBackend:
         ]
 
     # ------------------------------------------------------------------
-    # Daemon-only exempt-append: procedural rule firing stats.
-    #
-    # These three methods are the ONLY write path for procedural_rule_stats.
-    # They are intentionally NOT exposed on MemoryStore and NOT referenced
-    # from any server/tools module. The structural fence (absence of any
-    # pass-through on MemoryStore and any import in server/tools) is the
-    # sole enforcement mechanism in v1; tests in
-    # tests/storage/test_procedural_rule_stats.py assert the fence holds.
-    #
-    # Writer identity is always "daemon" by construction: only daemon-internal
-    # code (e.g., salience/stats.py) calls these methods; the MCP tool path
-    # cannot reach them. No writer column is stored — the structural isolation
-    # is the record of identity, consistent with how append_archon_per_project
-    # handles daemon-internal writes.
-    #
-    # Reads are scoped by rule_id (and optionally project_id through
-    # read_all_rule_stats filtering by the caller) so a future store cutover
-    # can partition by project_id without cross-project drift.
-    # ------------------------------------------------------------------
-
-    def increment_rule_fire_stats(self, rule_id: str, project_id: str) -> None:
-        """Atomically increment the cross-session lifetime fire counter.
-
-        On the first call for a given rule_id the row is created; subsequent
-        calls increment fire_count_lifetime and update last_fired_at. This is
-        an UPSERT — safe to call concurrently from within the daemon; SQLite WAL
-        handles serialization. Per-session fire counts are NOT tracked here (the
-        daemon is a singleton serving concurrent sessions); the engine holds
-        session-scoped counts in-memory keyed by session_id.
-        """
-        conn = self._connection()
-        ts = format_time(utc_now())
-        try:
-            conn.execute(
-                """
-                INSERT INTO procedural_rule_stats
-                    (rule_id, project_id, fire_count_lifetime,
-                     grounded_count, ignored_count, corrected_count,
-                     last_fired_at, last_grounded_at)
-                VALUES (?, ?, 1, 0, 0, 0, ?, NULL)
-                ON CONFLICT(rule_id) DO UPDATE SET
-                    fire_count_lifetime = fire_count_lifetime + 1,
-                    last_fired_at       = excluded.last_fired_at
-                """,
-                (rule_id, project_id, ts),
-            )
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-
-    def read_rule_stats(self, rule_id: str) -> dict[str, Any] | None:
-        """Return the stats row for a single rule, or None if not found.
-
-        Returns a plain dict with keys matching the procedural_rule_stats
-        columns. The caller should not assume stable ordering of columns
-        beyond what is documented in the DDL.
-        """
-        conn = self._connection()
-        row = conn.execute(
-            'SELECT rule_id, project_id, fire_count_lifetime, '
-            'grounded_count, ignored_count, corrected_count, '
-            'last_fired_at, last_grounded_at '
-            'FROM procedural_rule_stats WHERE rule_id = ?',
-            (rule_id,),
-        ).fetchone()
-        if row is None:
-            return None
-        return dict(row)
-
-    def read_all_rule_stats(self) -> list[dict[str, Any]]:
-        """Return all rows from procedural_rule_stats ordered by rule_id.
-
-        Returns a list of plain dicts. An empty store returns an empty list.
-        Callers that need project-scoped reads should filter the returned
-        list by project_id to avoid cross-project drift on future cutovers.
-        """
-        conn = self._connection()
-        rows = conn.execute(
-            'SELECT rule_id, project_id, fire_count_lifetime, '
-            'grounded_count, ignored_count, corrected_count, '
-            'last_fired_at, last_grounded_at '
-            'FROM procedural_rule_stats ORDER BY rule_id ASC',
-        ).fetchall()
-        return [dict(r) for r in rows]
-
-    def delete_rule_stats(self, rule_ids) -> int:
-        """Delete firing-stats rows for the given rule ids (forget cascade).
-
-        Daemon-internal — the same exempt channel as the increment path, not
-        MCP-reachable. Returns the number of rows removed. Used by the forget
-        protocol so a deleted procedural rule leaves no durable firing metadata
-        (counts, last-fired time, project association) behind.
-        """
-        ids = [rid for rid in rule_ids if rid]
-        if not ids:
-            return 0
-        conn = self._connection()
-        placeholders = ','.join('?' for _ in ids)
-        try:
-            cur = conn.execute(
-                f'DELETE FROM procedural_rule_stats WHERE rule_id IN ({placeholders})',
-                ids,
-            )
-            conn.commit()
-            return cur.rowcount
-        except Exception:
-            conn.rollback()
-            raise
-
-    # ------------------------------------------------------------------
     # Compatibility shims — match JsonlBackend's underscore API so
     # forget.py / engine code that hits ``_read_records`` /
     # ``_write_records`` continues to work without rewrite.
@@ -659,6 +578,48 @@ class SqlcipherBackend:
 
     def _ensure_dir(self) -> None:
         self.memory_dir.mkdir(parents=True, exist_ok=True)
+
+    # ------------------------------------------------------------------
+    # Atomic multi-table migration commit (content-rekey crash-safety)
+    # ------------------------------------------------------------------
+
+    def commit_rekey(
+        self,
+        *,
+        records: dict[str, MemoryRecord],
+        events: list[MemoryEvent],
+        edges: dict[str, MemoryEdge],
+        bindings: list[dict[str, Any]] | None,
+    ) -> None:
+        """Persist a content-rekey's records+events+edges(+bindings) ATOMICALLY.
+
+        The whole remap lands in ONE ``BEGIN IMMEDIATE`` transaction so a crash
+        mid-migration rolls the store back to its pre-rekey state -- records keep
+        their OLD ids, so a rerun re-censuses from scratch and reapplies. There
+        is no half-migrated window where records are content-keyed but the
+        events/edges/bindings still point at vanished old ids. ``bindings=None``
+        means the caller has no binding plan to write (leave the table as-is).
+        """
+        conn = self._connection()
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            self._write_records_core(conn, records)
+            self._write_events_core(conn, events)
+            self._write_edges_core(conn, edges)
+            if bindings is not None:
+                self._write_bindings_core(conn, bindings)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+    def recover_pending_rekey(self) -> bool:
+        """No-op on the encrypted backend: the atomic transaction in
+        :meth:`commit_rekey` is self-healing (a crash rolls back), so there is
+        never a leftover partial state to replay. Returns False (nothing
+        recovered) to match :meth:`JsonlBackend.recover_pending_rekey`'s
+        signature, which DOES replay a staged journal."""
+        return False
 
 
 # ----------------------------------------------------------------------
@@ -749,6 +710,3 @@ __all__ = [
     'MemoryStoreWriteError',
     'SqlcipherBackend',
 ]
-# NOTE: increment_rule_fire_stats, read_rule_stats, read_all_rule_stats are
-# intentionally NOT in __all__ — they are daemon-internal only and must not
-# appear in wildcard imports or be discoverable through the public surface.

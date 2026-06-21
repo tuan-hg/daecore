@@ -49,7 +49,7 @@ class StartReconcilerLoopTests(unittest.TestCase):
         except Exception:
             pass
 
-    def test_loop_builds_default_registry_with_nine_reconcilers(self) -> None:
+    def test_loop_builds_default_registry_with_eight_reconcilers(self) -> None:
         from daecore.archon.reconcilers import build_default_registry
         from daecore.cli.daemon_commands import _start_reconciler_loop
         registry = _start_reconciler_loop(
@@ -63,7 +63,58 @@ class StartReconcilerLoopTests(unittest.TestCase):
         ids = sorted(registry.reconciler_ids())
         expected = sorted(r.reconciler_id for r in build_default_registry().all())
         self.assertEqual(ids, expected, 'every default reconciler must register')
-        self.assertEqual(len(ids), 9)
+        self.assertEqual(len(ids), 8)
+
+    def test_loop_wires_doctor_signal_findings_supplier(self) -> None:
+        # The DoctorSignalReconciler must get a findings-supplier so it stops
+        # reporting the dead "no doctor-findings supplier wired" IN_SYNC.
+        from daecore.archon.reconcilers._base import ReconcilerState
+        from daecore.archon.reconcilers.doctor_signal import DoctorSignalReconciler
+        from daecore.cli.daemon_commands import _start_reconciler_loop
+        registry = _start_reconciler_loop(
+            home=self._tmp,
+            master_key=None,
+            cadence_sec=0.05,
+            stop_event=self._stop_event,
+            snapshot_each_iteration=False,
+        )
+        doctor_signal = next(
+            r for r in registry.all() if isinstance(r, DoctorSignalReconciler)
+        )
+        self.assertIsNotNone(doctor_signal._findings_supplier)
+        # With the ephemeral (empty) supplier wired, evaluate() leaves the
+        # dead "no supplier" path and reports IN_SYNC.
+        result = doctor_signal.evaluate()
+        self.assertEqual(result.state, ReconcilerState.IN_SYNC)
+        self.assertNotIn('no doctor-findings supplier', result.detail or '')
+
+    def test_loop_feeds_peer_state_skipping_self(self) -> None:
+        # The peer-state feed records other reconcilers' states but must skip
+        # the DoctorSignalReconciler's own state events (no self-match).
+        from daecore.archon.reconcilers._base import ReconcilerState
+        from daecore.archon.reconcilers.doctor_signal import DoctorSignalReconciler
+        from daecore.cli.daemon_commands import _start_reconciler_loop
+        registry = _start_reconciler_loop(
+            home=self._tmp,
+            master_key=None,
+            cadence_sec=0.02,
+            stop_event=self._stop_event,
+            snapshot_each_iteration=False,
+        )
+        doctor_signal = next(
+            r for r in registry.all() if isinstance(r, DoctorSignalReconciler)
+        )
+        # Let a few evaluate_all iterations publish state events.
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline and not doctor_signal._recent_reconciler_states:
+            time.sleep(0.02)
+        states = doctor_signal._recent_reconciler_states
+        self.assertTrue(states, 'peer-state feed never recorded any peer reconciler')
+        self.assertNotIn(
+            DoctorSignalReconciler.reconciler_id, states,
+            'meta-reconciler must not feed its own state back (self-match guard)',
+        )
+        self.assertTrue(all(isinstance(v, ReconcilerState) for v in states.values()))
 
     def test_loop_attaches_breach_watcher_to_chain_integrity(self) -> None:
         from daecore.archon.reconcilers import ChainIntegrityReconciler
@@ -178,8 +229,8 @@ class StartReconcilerLoopTests(unittest.TestCase):
         self.assertIn('reconcilers', payload)
         # Snapshot must include every registered reconciler.
         self.assertEqual(
-            len(payload['reconcilers']), 9,
-            'snapshot must include all 9 reconcilers',
+            len(payload['reconcilers']), 8,
+            'snapshot must include all 8 reconcilers',
         )
 
     def test_loop_continues_after_per_iteration_exception(self) -> None:
@@ -295,7 +346,7 @@ class WriteReconcilerSnapshotTests(unittest.TestCase):
         _write_reconciler_snapshot(self._tmp, registry)
         path = self._tmp / '.archon' / RECONCILER_STATE_SNAPSHOT_FILENAME
         payload = json.loads(path.read_text(encoding='utf-8'))
-        self.assertEqual(len(payload['reconcilers']), 9)
+        self.assertEqual(len(payload['reconcilers']), 8)
         for rid in registry.reconciler_ids():
             self.assertIn(rid, payload['reconcilers'])
 
