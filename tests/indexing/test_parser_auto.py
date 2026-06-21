@@ -1,8 +1,8 @@
 """Universal `parser = "auto"` dispatcher (parsers/auto.py).
 
-P1 acceptance: shape detection routes each canonical input to the matching
-existing extractor, producing byte-identical ChunkDict output. Parity is
-guaranteed by construction; these tests verify the dispatch boundary holds.
+Acceptance: shape detection routes each canonical input to the matching
+extractor, producing byte-identical ChunkDict output. Parity is guaranteed by
+construction; these tests verify the dispatch boundary holds.
 
 Universal parser dispatch coverage.
 """
@@ -46,18 +46,18 @@ class ShapeDetectorTests(unittest.TestCase):
             p.write_text(content, encoding='utf-8')
             return auto.detect_shape(p, content).shape
 
-    def test_bullet_lessons_with_trap(self):
+    def test_dated_entries_with_trap(self):
         c = (
             '## 2026-01-01\n\n'
             '- TRAP (2026-01-01): a real failure mode worth recording\n'
         )
         self.assertEqual(self._detect(c), 'dated_entries')
 
-    def test_bullet_lessons_with_pattern(self):
+    def test_dated_entries_with_pattern(self):
         c = '- PATTERN (2026-02-01): a reusable approach\n'
         self.assertEqual(self._detect(c), 'dated_entries')
 
-    def test_bullet_errors(self):
+    def test_dated_incidents(self):
         c = (
             '## 2026-04-01 - Sample incident\n\n'
             '- **Issue:** The thing broke in production\n'
@@ -65,7 +65,7 @@ class ShapeDetectorTests(unittest.TestCase):
         )
         self.assertEqual(self._detect(c), 'dated_incidents')
 
-    def test_bullet_errors_em_dash_separator(self):
+    def test_dated_incidents_em_dash_separator(self):
         c = (
             '## 2026-04-01 — Em-dash title\n\n'
             '- **Fix:** Did the thing\n'
@@ -92,15 +92,50 @@ class ShapeDetectorTests(unittest.TestCase):
         c = 'A paragraph of prose without any markdown structure at all.\n'
         self.assertEqual(self._detect(c, 'notes.md'), 'unknown')
 
-    def test_bullet_errors_wins_over_section_when_both_match(self):
+    def test_dated_incidents_wins_over_section_when_both_match(self):
         # The file has H2 headers AND `- **Label:**` bullets. The stricter
-        # bullet_errors classification wins so the bullet semantics apply.
+        # dated_incidents classification wins so the bullet semantics apply.
         c = (
             '## 2026-04-01 - Sample incident\n\n'
             '- **Issue:** The thing broke\n'
             '- **Fix:** Did the fix\n'
         )
         self.assertEqual(self._detect(c), 'dated_incidents')
+
+    def test_dash_first_iso_header_detected_as_incident(self):
+        # `## - YYYY-MM-DD Title`: the extractor parses it (leading dash
+        # stripped), so the detector must agree, not silently downgrade to
+        # sections. Regression guard for the detect/extract grammar split.
+        c = (
+            '## - 2026-05-12 Provider webhook signature mismatch\n\n'
+            '- **Issue:** inbound webhooks failed HMAC after a key rotation.\n'
+            '- **Fix:** reload the webhook secret on a verification failure.\n'
+        )
+        self.assertEqual(self._detect(c), 'dated_incidents')
+
+    def test_no_separator_iso_header_detected_as_incident(self):
+        # `## YYYY-MM-DD Title` (no date->title separator): also parseable by the
+        # extractor, so it must detect as an incident, not sections.
+        c = (
+            '## 2026-05-12 Downstream service rejected finished job\n\n'
+            '- **Issue:** the downstream service rejected the job after it finished.\n'
+            '- **Fix:** validate the request before submitting the job.\n'
+        )
+        self.assertEqual(self._detect(c), 'dated_incidents')
+
+    def test_fully_localized_incident_falls_back_to_sections(self):
+        # No ISO header for the detector to anchor on; the incident extractor
+        # cannot date the localized headers, so the safe superset `sections`
+        # wins (parse_sections preserves all content, no loss).
+        c = (
+            '## 2026年05月12日 - localized incident one\n\n'
+            '- **Issue:** the provider API timed out for large requests.\n'
+            '- **Fix:** raise the timeout and add an SLA monitor.\n\n'
+            '## 2026年05月09日 - localized incident two\n\n'
+            '- **Issue:** a double submit produced two jobs.\n'
+            '- **Fix:** derive the idempotency key from the intent id.\n'
+        )
+        self.assertEqual(self._detect(c), 'sections')
 
 
 class ParseAutoDispatchTests(unittest.TestCase):
@@ -121,7 +156,7 @@ class ParseAutoDispatchTests(unittest.TestCase):
     # parity tests below to share the helper.
     _strip_parser_trace = staticmethod(_strip_parser_trace)
 
-    def test_dispatch_to_bullet_lessons(self):
+    def test_dispatch_to_dated_entries(self):
         with tempfile.TemporaryDirectory() as tmp:
             f = self._write(tmp, 'lessons.md',
                 '## 2026-01-01\n\n'
@@ -129,10 +164,10 @@ class ParseAutoDispatchTests(unittest.TestCase):
                 '- PATTERN (2026-01-02): a long enough pattern entry to also pass\n'
             )
             via_auto = auto.parse_auto(f, 'lessons', {}, Path(tmp))
-            direct = builtin.parse_bullet_lessons(f, 'lessons', {}, Path(tmp))
+            direct = builtin.parse_dated_entries(f, 'lessons', {}, Path(tmp))
         self.assertEqual(self._strip_parser_trace(via_auto), direct)
 
-    def test_dispatch_to_bullet_errors(self):
+    def test_dispatch_to_dated_incidents(self):
         with tempfile.TemporaryDirectory() as tmp:
             f = self._write(tmp, 'errors.md',
                 '## 2026-04-01 - Sample incident\n\n'
@@ -140,10 +175,30 @@ class ParseAutoDispatchTests(unittest.TestCase):
                 '- **Fix:** Added the check\n'
             )
             via_auto = auto.parse_auto(f, 'errors', {}, Path(tmp))
-            direct = builtin.parse_bullet_errors(f, 'errors', {}, Path(tmp))
+            direct = builtin.parse_dated_incidents(f, 'errors', {}, Path(tmp))
         self.assertEqual(self._strip_parser_trace(via_auto), direct)
 
-    def test_dispatch_to_markdown_h1_h2_via_frontmatter(self):
+    def test_localized_date_header_after_iso_entry_is_null_dated_not_misdated(self):
+        # A header that leads with a year-like token the ISO grammar cannot read
+        # (a localized date) must NOT inherit the prior ISO entry's date, and its
+        # bullets must be preserved (NULL-dated), not dropped.
+        mixed = (
+            '## 2026-05-06 - Request name mismatch alert\n\n'
+            '- **Issue:** the name did not match the receiving account.\n'
+            '- **Fix:** call the name lookup before submitting.\n\n'
+            '## 2026年04月22日 - localized incident\n\n'
+            '- **Issue:** OCR failure rate spiked for scanned forms.\n'
+            '- **Fix:** roll back the OCR model and add a monitor.\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(tmp, 'mixed.md', mixed)
+            chunks = builtin.parse_dated_incidents(f, 'errors', {}, Path(tmp))
+        dates = [c.get('date') for c in chunks]
+        self.assertEqual(len(chunks), 4)                # every bullet preserved, none dropped
+        self.assertEqual(dates.count('2026-05-06'), 2)  # only the ISO entry's bullets carry the date
+        self.assertEqual(dates.count(None), 2)          # localized entry NULL-dated, not misdated
+
+    def test_dispatch_to_titled_sections_via_frontmatter(self):
         with tempfile.TemporaryDirectory() as tmp:
             f = self._write(tmp, 'adr.md',
                 '---\ntitle: Sample ADR\ndate: 2026-04-26\n---\n\n'
@@ -153,20 +208,20 @@ class ParseAutoDispatchTests(unittest.TestCase):
                 'Decision body that also survives the chunk floor.\n'
             )
             via_auto = auto.parse_auto(f, 'decisions', {}, Path(tmp))
-            direct = builtin.parse_markdown_h1_h2(f, 'decisions', {}, Path(tmp))
+            direct = builtin.parse_titled_sections(f, 'decisions', {}, Path(tmp))
         self.assertEqual(self._strip_parser_trace(via_auto), direct)
 
-    def test_dispatch_to_markdown_h1_h2_via_filename_date(self):
+    def test_dispatch_to_titled_sections_via_filename_date(self):
         with tempfile.TemporaryDirectory() as tmp:
             f = self._write(tmp, '2026-05-13-decision.md',
                 '## Section\n\n'
                 'Body long enough to survive the 30-char chunk floor by far.\n'
             )
             via_auto = auto.parse_auto(f, 'decisions', {}, Path(tmp))
-            direct = builtin.parse_markdown_h1_h2(f, 'decisions', {}, Path(tmp))
+            direct = builtin.parse_titled_sections(f, 'decisions', {}, Path(tmp))
         self.assertEqual(self._strip_parser_trace(via_auto), direct)
 
-    def test_dispatch_to_markdown_section(self):
+    def test_dispatch_to_sections(self):
         with tempfile.TemporaryDirectory() as tmp:
             f = self._write(tmp, 'guide.md',
                 '# Guide Title\n\n'
@@ -175,7 +230,7 @@ class ParseAutoDispatchTests(unittest.TestCase):
                 'Detail long enough to survive the chunk floor.\n'
             )
             via_auto = auto.parse_auto(f, 'docs', {}, Path(tmp))
-            direct = builtin.parse_markdown_section(f, 'docs', {}, Path(tmp))
+            direct = builtin.parse_sections(f, 'docs', {}, Path(tmp))
         self.assertEqual(self._strip_parser_trace(via_auto), direct)
 
     def test_unknown_falls_back_to_section(self):
@@ -187,7 +242,7 @@ class ParseAutoDispatchTests(unittest.TestCase):
                 'survives the 30-char chunk floor easily.\n'
             )
             via_auto = auto.parse_auto(f, 'docs', {}, Path(tmp))
-            direct = builtin.parse_markdown_section(f, 'docs', {}, Path(tmp))
+            direct = builtin.parse_sections(f, 'docs', {}, Path(tmp))
         self.assertEqual(self._strip_parser_trace(via_auto), direct)
 
     def test_empty_file_yields_no_chunks(self):
@@ -460,15 +515,18 @@ class ShapeVerdictContractTests(unittest.TestCase):
         self.assertIsInstance(v, auto.ShapeVerdict)
         self.assertEqual(v.shape, 'sections')
         self.assertEqual(v.band, 'CONFIDENT')
-        self.assertIn('h2', v.evidence)
+        self.assertTrue(any(e.startswith('h2') for e in v.evidence))
 
-    def test_score_margin_runnerup_none_in_sda(self):
-        # Ordered first-match wrap: no numeric margin exists yet (future scorer).
+    def test_scorer_populates_score_and_margin(self):
+        # The weighted scorer reports a numeric score + top-2 relative margin;
+        # a single-signal file has no positive runner-up.
         with tempfile.TemporaryDirectory() as tmp:
-            p = self._write(tmp, 'doc.md', '## H2\nbody\n')
+            p = self._write(tmp, 'doc.md', '## H2\nbody long enough to be a real section\n')
             v = auto.detect_shape(p, p.read_text(encoding='utf-8'))
-        self.assertIsNone(v.score)
-        self.assertIsNone(v.margin)
+        self.assertEqual(v.shape, 'sections')
+        self.assertIsNotNone(v.score)
+        self.assertGreater(v.score, 0.0)
+        self.assertIsNotNone(v.margin)
         self.assertIsNone(v.runner_up)
 
     def test_abstain_on_no_signal(self):
@@ -492,7 +550,7 @@ class ShapeVerdictContractTests(unittest.TestCase):
         trace = chunks[0]['metadata']['parser_trace']
         self.assertEqual(trace['band'], 'CONFIDENT')
         self.assertEqual(trace['base_shape'], 'sections')
-        self.assertEqual(trace['evidence'], ['h2'])
+        self.assertTrue(any(e.startswith('h2') for e in trace['evidence']))
 
     def test_abstain_file_dispatches_to_safe_superset_nonempty(self):
         # The fail-loud path: an ABSTAIN file is still chunked (safe-superset
@@ -502,7 +560,7 @@ class ShapeVerdictContractTests(unittest.TestCase):
                             'Just a paragraph of prose with no headers, no '
                             'bullets, and no frontmatter at all.\n')
             chunks = auto.parse_auto(p, 'docs', {}, Path(tmp))
-            direct = builtin.parse_markdown_section(p, 'docs', {}, Path(tmp))
+            direct = builtin.parse_sections(p, 'docs', {}, Path(tmp))
         self.assertTrue(chunks)  # not dropped
         trace = chunks[0]['metadata']['parser_trace']
         self.assertEqual(trace['band'], 'ABSTAIN')

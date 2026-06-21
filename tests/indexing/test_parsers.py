@@ -1,4 +1,4 @@
-"""Built-in parser registry — bullet_lessons, bullet_errors, markdown_section, markdown_h1_h2."""
+"""Built-in parser registry — parse_dated_entries, parse_dated_incidents, parse_sections, parse_titled_sections."""
 import os
 import tempfile
 import unittest
@@ -9,10 +9,11 @@ from daecore.parsers import builtin
 
 
 class ParserRegistryTests(unittest.TestCase):
-    def test_all_builtins_registered(self):
+    def test_auto_is_registered(self):
+        # Only 'auto' is a user-facing registered name post-cutover.
+        # The shape-specific extractors are auto's internal dispatch targets.
         names = parsers.names()
-        for expected in ('bullet_lessons', 'bullet_errors', 'markdown_section', 'markdown_h1_h2'):
-            self.assertIn(expected, names)
+        self.assertIn('auto', names)
 
     def test_get_unknown_raises(self):
         with self.assertRaises(KeyError):
@@ -31,7 +32,7 @@ class BulletLessonsTests(unittest.TestCase):
                 '- random bullet that is also long enough but has no recognized label hi\n',
                 encoding='utf-8',
             )
-            chunks = builtin.parse_bullet_lessons(f, 'lessons', {}, Path(tmp))
+            chunks = builtin.parse_dated_entries(f, 'lessons', {}, Path(tmp))
         types = sorted(c.get('type') for c in chunks)
         self.assertEqual(types, ['PATTERN', 'REVIEW_PATTERN', 'TRAP', 'UNKNOWN'])
         # Date prefix stripped from content.
@@ -45,7 +46,7 @@ class BulletLessonsTests(unittest.TestCase):
                 '- IDEA (2026-02-02): an idea that is at least twenty characters long\n',
                 encoding='utf-8',
             )
-            chunks = builtin.parse_bullet_lessons(
+            chunks = builtin.parse_dated_entries(
                 f, 'lessons', {'labels': ['BUG', 'IDEA']}, Path(tmp),
             )
         self.assertEqual({c['type'] for c in chunks}, {'BUG', 'IDEA'})
@@ -62,7 +63,7 @@ class BulletErrorsTests(unittest.TestCase):
                 '- **Fix:** Added the check and a regression test\n',
                 encoding='utf-8',
             )
-            chunks = builtin.parse_bullet_errors(f, 'errors', {}, Path(tmp))
+            chunks = builtin.parse_dated_incidents(f, 'errors', {}, Path(tmp))
         self.assertEqual(len(chunks), 3)
         labels = [c['section_path'].rsplit(' :: ', 1)[1] for c in chunks]
         self.assertEqual(labels, ['Issue', 'Root Cause', 'Fix'])
@@ -78,9 +79,120 @@ class BulletErrorsTests(unittest.TestCase):
                 '- **Fix:** Did the thing\n',
                 encoding='utf-8',
             )
-            chunks = builtin.parse_bullet_errors(f, 'errors', {}, Path(tmp))
+            chunks = builtin.parse_dated_incidents(f, 'errors', {}, Path(tmp))
         self.assertEqual(len(chunks), 1)
         self.assertEqual(chunks[0]['title'], 'Em-dash incident')
+
+    def test_dated_entry_with_no_title_has_bare_section_path(self):
+        # `## YYYY-MM-DD -` carries a date but no title text: the bullet attaches
+        # to the date with no title prefix and a bare `:: Label` section_path.
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / 'errors.md'
+            f.write_text(
+                '## 2026-04-01 -\n\n'
+                '- **Fix:** a fix under a dated entry that carries no title text\n',
+                encoding='utf-8',
+            )
+            chunks = builtin.parse_dated_incidents(f, 'errors', {}, Path(tmp))
+        self.assertEqual(len(chunks), 1)
+        self.assertEqual(chunks[0]['date'], '2026-04-01')
+        self.assertNotIn('title', chunks[0])
+        self.assertEqual(chunks[0]['section_path'], '## 2026-04-01 :: Fix')
+
+
+class BulletErrorsArchiveInheritanceTests(unittest.TestCase):
+    """Compacted-archive shape: `## Archived YYYY-MM-DD (N entries)` group
+    headers + dateless `## Entry Title` headers. Bullets under a dateless
+    entry inherit the nearest preceding group-header date and the entry's own
+    title — so a rolled-off archive isn't half-dropped at ingest.
+    """
+
+    ARCHIVE = (
+        '## Archived 2026-05-06 (2 entries)\n\n'
+        '## Dispute hardening remediation\n\n'
+        '- **Issue:** something broke in the dispute flow and needed a fix\n'
+        '- **Fix:** added the guard and a regression test for disputes\n\n'
+        '## - Reg E dispute workflow\n\n'
+        '- **Issue:** the reg e workflow had a gap we needed to close\n\n'
+        '## Archived 2026-05-17 (1 entry)\n\n'
+        '## 2026-05-20 - A canonically dated entry\n\n'
+        '- **Fix:** this entry already carried a date header in canon form\n'
+    )
+
+    def _parse(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / 'errors-resolved-2026-05.md'
+            f.write_text(self.ARCHIVE, encoding='utf-8')
+            return builtin.parse_dated_incidents(f, 'errors_archive', {}, Path(tmp))
+
+    def test_dateless_entries_are_captured_not_dropped(self):
+        # 4 label bullets total; the old extractor captured only the 1 under
+        # the canonically-dated header (current_date stayed None for the rest).
+        chunks = self._parse()
+        self.assertEqual(len(chunks), 4)
+
+    def test_group_date_inherited_by_dateless_entries(self):
+        chunks = self._parse()
+        by_title = {c['title']: c for c in chunks}
+        self.assertEqual(by_title['Dispute hardening remediation']['date'], '2026-05-06')
+        self.assertEqual(by_title['Reg E dispute workflow']['date'], '2026-05-06')
+
+    def test_dateless_entry_title_dash_stripped(self):
+        # `## - Reg E dispute workflow` -> title without the leading decoration dash.
+        chunks = self._parse()
+        self.assertIn('Reg E dispute workflow', {c['title'] for c in chunks})
+
+    def test_canonical_dated_entry_still_parsed(self):
+        chunks = self._parse()
+        by_title = {c['title']: c for c in chunks}
+        self.assertEqual(by_title['A canonically dated entry']['date'], '2026-05-20')
+
+
+class BulletErrorsDashFirstHeaderTests(unittest.TestCase):
+    """The live errors log uses leading-decoration-dash entry headers
+    (`## - YYYY-MM-DD Title`, `## — YYYY-MM-DD Title`) and dateless
+    `## - Title` follow-ups. Each is a real entry: its date/title must attach
+    to its own bullets, not silently fall through to the previous entry.
+    """
+
+    def _parse(self, text):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / 'errors-resolved.md'
+            f.write_text(text, encoding='utf-8')
+            return builtin.parse_dated_incidents(f, 'errors', {}, Path(tmp))
+
+    def test_leading_dash_before_date_is_an_entry(self):
+        chunks = self._parse(
+            '## 2026-05-01 - First canonical entry\n\n'
+            '- **Fix:** the first entry fix that is long enough to keep here\n\n'
+            '## - 2026-05-06 Dash-first dated entry\n\n'
+            '- **Issue:** this bullet belongs to the dash-first entry not the first\n'
+        )
+        by_title = {c['title']: c for c in chunks}
+        self.assertIn('Dash-first dated entry', by_title)
+        self.assertEqual(by_title['Dash-first dated entry']['date'], '2026-05-06')
+
+    def test_leading_emdash_before_date_is_an_entry(self):
+        chunks = self._parse(
+            '## 2026-05-01 - First entry\n\n'
+            '- **Fix:** the first entry fix that is long enough to keep here\n\n'
+            '## — 2026-05-06 Em-dash-first entry\n\n'
+            '- **Fix:** this fix belongs to the em-dash-first entry not the first\n'
+        )
+        by_title = {c['title']: c for c in chunks}
+        self.assertIn('Em-dash-first entry', by_title)
+        self.assertEqual(by_title['Em-dash-first entry']['date'], '2026-05-06')
+
+    def test_dateless_entry_inherits_prior_entry_date(self):
+        chunks = self._parse(
+            '## - 2026-05-06 Dated dash entry\n\n'
+            '- **Fix:** dated entry body that is long enough to be kept here\n\n'
+            '## - Dateless follow-up entry\n\n'
+            '- **Issue:** dateless entry body that should inherit the prior date\n'
+        )
+        by_title = {c['title']: c for c in chunks}
+        self.assertIn('Dateless follow-up entry', by_title)
+        self.assertEqual(by_title['Dateless follow-up entry']['date'], '2026-05-06')
 
 
 class MarkdownSectionTests(unittest.TestCase):
@@ -96,7 +208,7 @@ class MarkdownSectionTests(unittest.TestCase):
                 'Detailed instructions for the second step also at least 30 chars long.\n',
                 encoding='utf-8',
             )
-            chunks = builtin.parse_markdown_section(f, 'docs', {}, Path(tmp))
+            chunks = builtin.parse_sections(f, 'docs', {}, Path(tmp))
         self.assertEqual(len(chunks), 3)
         self.assertEqual(chunks[0]['title'], 'Guide Title')
         self.assertIsNone(chunks[0].get('section_path'))
@@ -111,7 +223,7 @@ class MarkdownSectionTests(unittest.TestCase):
                 'Detailed instructions for the first step that survive the floor.\n',
                 encoding='utf-8',
             )
-            chunks = builtin.parse_markdown_section(
+            chunks = builtin.parse_sections(
                 f, 'docs', {'doc_title_from_first_h1': False}, Path(tmp),
             )
         self.assertEqual(len(chunks), 1)
@@ -136,11 +248,36 @@ class MarkdownH1H2Tests(unittest.TestCase):
                 'Decision body that should also be its own chunk.\n',
                 encoding='utf-8',
             )
-            chunks = builtin.parse_markdown_h1_h2(f, 'decisions', {}, Path(tmp))
+            chunks = builtin.parse_titled_sections(f, 'decisions', {}, Path(tmp))
         self.assertEqual(len(chunks), 3)  # preamble + 2 sections
         for c in chunks:
             self.assertEqual(c['title'], 'Sample ADR')
             self.assertEqual(c['date'], '2026-04-26')
+
+    def test_toml_frontmatter_title_and_date(self):
+        # TOML `+++` frontmatter: `title = ` / `date = "..."`. Filename has NO
+        # date prefix, so the filename fallback can't mask a dropped frontmatter
+        # date — the date must come from the TOML block itself.
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / 'toml-doc.md'
+            f.write_text(
+                '+++\n'
+                'title = "TOML ADR"\n'
+                'date = "2026-05-06"\n'
+                '+++\n\n'
+                '# ADR Heading\n\n'
+                'This preamble is long enough to survive chunking.\n\n'
+                '## Context\n\n'
+                'Context body that should be its own chunk.\n\n'
+                '## Decision\n\n'
+                'Decision body that should also be its own chunk.\n',
+                encoding='utf-8',
+            )
+            chunks = builtin.parse_titled_sections(f, 'decisions', {}, Path(tmp))
+        self.assertEqual(len(chunks), 3)
+        for c in chunks:
+            self.assertEqual(c['title'], 'TOML ADR')
+            self.assertEqual(c['date'], '2026-05-06')
 
     def test_date_falls_back_to_filename_prefix(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -149,8 +286,84 @@ class MarkdownH1H2Tests(unittest.TestCase):
                 '## Section\n\nBody body body body body body body body body body body body.\n',
                 encoding='utf-8',
             )
-            chunks = builtin.parse_markdown_h1_h2(f, 'decisions', {}, Path(tmp))
+            chunks = builtin.parse_titled_sections(f, 'decisions', {}, Path(tmp))
         self.assertEqual(chunks[0]['date'], '2026-05-05')
+
+
+class UnifiedTitlePrecedenceTests(unittest.TestCase):
+    """Both section extractors resolve a doc title the same way — frontmatter
+    `title:` > first `# H1` > filename stem — so a dual-title file (frontmatter
+    title AND a different H1) yields one consistent title regardless of which
+    shape the detector picks. Removes the divergence class at the extractor,
+    not the detector.
+    """
+
+    DUAL_TITLE = (
+        '---\n'
+        'title: Frontmatter Title\n'
+        '---\n\n'
+        '# H1 Heading\n\n'
+        '## Section One\n\n'
+        'Body content long enough to clear the thirty character section floor.\n'
+    )
+
+    def _write(self, tmp):
+        f = Path(tmp) / 'dual.md'
+        f.write_text(self.DUAL_TITLE, encoding='utf-8')
+        return f
+
+    def test_section_prefers_frontmatter_title_over_h1(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            chunks = builtin.parse_sections(self._write(tmp), 'rules', {}, Path(tmp))
+        self.assertTrue(chunks)
+        self.assertEqual(chunks[0]['title'], 'Frontmatter Title')
+
+    def test_section_and_h1h2_titles_agree_on_dual_title(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = self._write(tmp)
+            sec = builtin.parse_sections(f, 'rules', {}, Path(tmp))
+            h12 = builtin.parse_titled_sections(f, 'rules', {}, Path(tmp))
+        self.assertEqual(sec[0]['title'], h12[0]['title'])
+
+    def test_section_falls_back_to_h1_without_frontmatter_title(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / 'plain.md'
+            f.write_text(
+                '# Plain H1\n\n## Section\n\nBody long enough to clear the thirty char floor here.\n',
+                encoding='utf-8',
+            )
+            chunks = builtin.parse_sections(f, 'docs', {}, Path(tmp))
+        self.assertEqual(chunks[0]['title'], 'Plain H1')
+
+    def test_title_only_read_from_leading_frontmatter_not_body(self):
+        # A `title:` line in body prose / a code fence must NOT become the doc
+        # title — only a leading frontmatter block counts. Falls back to the H1.
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / 'doc.md'
+            f.write_text(
+                '# Real Heading\n\n'
+                '## Example\n\n'
+                'Here is a yaml snippet in prose:\n\n'
+                '```\ntitle: Not The Real Title\n```\n\n'
+                'More body text long enough to clear the thirty character floor.\n',
+                encoding='utf-8',
+            )
+            chunks = builtin.parse_sections(f, 'docs', {}, Path(tmp))
+        self.assertTrue(chunks)
+        self.assertEqual(chunks[0]['title'], 'Real Heading')
+
+    def test_toml_frontmatter_title_resolved(self):
+        # `+++` TOML frontmatter with `title = "..."` resolves like YAML `title:`.
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / 'doc.md'
+            f.write_text(
+                '+++\ntitle = "TOML Titled Doc"\n+++\n\n'
+                '# Different H1\n\n## Section\n\n'
+                'Body text long enough to clear the thirty character floor here.\n',
+                encoding='utf-8',
+            )
+            chunks = builtin.parse_sections(f, 'docs', {}, Path(tmp))
+        self.assertEqual(chunks[0]['title'], 'TOML Titled Doc')
 
 
 class ExpandPathsTests(unittest.TestCase):
@@ -283,7 +496,7 @@ class LongSectionSplitTests(unittest.TestCase):
             paragraph = 'This is a sentence. ' * 50  # ~1000 chars
             body = '\n\n'.join([paragraph] * 10)  # ~10K chars total
             big.write_text(f'# Big Doc\n## Section A\n{body}\n', encoding='utf-8')
-            chunks = builtin.parse_markdown_section(big, 'docs', {}, Path(tmp))
+            chunks = builtin.parse_sections(big, 'docs', {}, Path(tmp))
         # Multiple chunks, all carrying a `(part N/M)` suffix on section_path.
         self.assertGreater(len(chunks), 1)
         for c in chunks:
@@ -296,7 +509,7 @@ class LongSectionSplitTests(unittest.TestCase):
                 '# T\n\n## A\n\nbody that is comfortably above the 30-char floor.\n',
                 encoding='utf-8',
             )
-            chunks = builtin.parse_markdown_section(small, 'docs', {}, Path(tmp))
+            chunks = builtin.parse_sections(small, 'docs', {}, Path(tmp))
         # One chunk for the H2 section. No `(part …)` suffix because the
         # body fits in a single chunk.
         self.assertGreaterEqual(len(chunks), 1)

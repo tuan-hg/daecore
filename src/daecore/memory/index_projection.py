@@ -98,6 +98,11 @@ def record_to_chunk(record: MemoryRecord) -> dict[str, Any]:
         'classifier_version': record.classifier_version,
         'tau_version': record.tau_version,
         'memory_class': klass,
+        # Origin-workspace tag. Carried onto the chunk row so a record stays
+        # identifiable by workspace; the corpus workspace filter exempts memory
+        # by `memory_class` (not by NULL workspace_id), so this never narrows
+        # cross-workspace memory recall.
+        'workspace_id': record.workspace_id,
         'zone': record.zone if record.zone and record.zone != 'unanchored' else None,
         'valid_at': format_time(record.valid_at) if record.valid_at else None,
         'invalid_at': format_time(record.invalid_at) if record.invalid_at else None,
@@ -124,21 +129,41 @@ def project_all_records(
     conn,
     records: list[MemoryRecord],
     embed_fn: Callable[[list[str]], Any],
+    *,
+    embedding_cache: dict[str, list[float]] | None = None,
 ) -> int:
     """Project every projectable record — the full re-projection used after
     a corpus rebuild and by reconcile paths. Terminal-state records (already
     dead at the runtime axis) are skipped; lifecycle-terminal records are
     projected and filtered at query time like corpus chunks. Returns the
     row count written. Caller commits.
+
+    `embedding_cache` maps raw record content -> a prior embedding (from the
+    pre-rebuild index). A record whose content is in the cache reuses that
+    vector and is NOT re-embedded; only genuine cache misses reach `embed_fn`.
+    The key is the raw content, so two records with identical text share one
+    vector (identical text always embeds identically) and a content edit is a
+    cache miss by construction. When every record hits, `embed_fn` is never
+    called — the caller can keep the embedder load lazy and skip it entirely.
+    The cache is the caller's to invalidate on an embedder-model change (it
+    passes an empty map then), mirroring the corpus embedding cache.
     """
     live = [r for r in records if r.state not in TERMINAL_STATES]
     if not live:
         return 0
-    embeddings = embed_fn([r.content for r in live])
+    cache = embedding_cache or {}
+    miss_records = [r for r in live if r.content not in cache]
+    miss_map: dict[str, list[float]] = {}
+    if miss_records:
+        embeddings = embed_fn([r.content for r in miss_records])
+        for r, emb in zip(miss_records, embeddings):
+            miss_map[r.content] = emb.tolist() if hasattr(emb, 'tolist') else list(emb)
     now_epoch = int(time.time())
     count = 0
-    for record, emb in zip(live, embeddings):
-        vec = emb.tolist() if hasattr(emb, 'tolist') else list(emb)
+    for record in live:
+        vec = cache.get(record.content)
+        if vec is None:
+            vec = miss_map[record.content]
         storage.upsert_memory_chunk(
             conn, chunk=record_to_chunk(record), embedding=vec,
             now_epoch=now_epoch,

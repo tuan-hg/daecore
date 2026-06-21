@@ -329,7 +329,7 @@ class ToResultContractTests(unittest.TestCase):
         result = s._to_result(self._row(), score=0.75)
         expected_keys = {
             'chunk_id', 'text', 'content', 'source', 'source_path',
-            'file', 'section_path', 'date', 'type', 'title', 'score',
+            'section_path', 'date', 'type', 'title', 'score',
             # Facet columns — nullable, surfaced for facet routing.
             'content_type', 'content_types', 'lifecycle_state', 'authority',
             'facet_confidence', 'action_vector', 'facet_posteriors',
@@ -361,13 +361,6 @@ class ToResultContractTests(unittest.TestCase):
         result = s._to_result(row, score=0.5)
         self.assertEqual(result['text'], 'Some text.')
         self.assertEqual(result['content'], 'Some text.')
-
-    def test_file_aliases_source_path(self) -> None:
-        s = self._searcher()
-        row = self._row(source_path='path/to/doc.md')
-        result = s._to_result(row, score=0.5)
-        self.assertEqual(result['file'], 'path/to/doc.md')
-        self.assertEqual(result['source_path'], 'path/to/doc.md')
 
     def test_chunk_id_from_row_id(self) -> None:
         s = self._searcher()

@@ -57,10 +57,15 @@ sqlite_vec = _ensure_real_sqlite_vec()
 if sqlite_vec is None:
     pytest.skip("sqlite_vec real C extension not available", allow_module_level=True)
 
-# Force daecore.storage and daecore.retrieval.searcher to re-bind the real sqlite_vec.
-sys.modules.pop("daecore.storage", None)
-sys.modules.pop("daecore.retrieval.searcher", None)
-
+# Rely on tests/conftest.py's real-sqlite_vec preload: it loads the C extension
+# before any stub module runs, so daecore.storage binds the real vec0 at its first
+# import. Do NOT pop daecore.storage / daecore.retrieval.searcher here to force a
+# re-import -- that forks the module identity: modules imported earlier (e.g.
+# daecore.retrieval.indexer) keep the ORIGINAL storage object, while a later
+# `from daecore import storage` would resolve a NEW one. A downstream
+# `patch.object(storage, 'set_meta', ...)` then patches a different object than the
+# one indexer captured, silently bypassing the mock (regressed ReembedOnlyTests's
+# vec-swap-rollback assertion in full-suite collection order).
 from daecore import storage  # noqa: E402
 from daecore.retrieval.searcher import SemanticSearcher  # noqa: E402
 

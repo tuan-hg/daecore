@@ -14,7 +14,7 @@ BULLET_ORDER = {
 
 
 def reconstitute_errors_entries(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Group `bullet_errors`-shaped sibling chunks into one merged result."""
+    """Group `dated_incidents`-shaped sibling chunks into one merged result."""
     groups: dict[tuple[str, str], dict[str, Any]] = {}
     passthrough: list[tuple[int, dict[str, Any]]] = []
     seen_groups: set[tuple[str, str]] = set()

@@ -17,6 +17,10 @@ max_length=N, return_tensors='np')` when padding/truncation are read
 from the bundle's `tokenizer.json` metadata. RoBERTa-style bundles
 (jina-reranker family) correctly omit `token_type_ids`.
 """
+# Status: DORMANT -- no ``daecore/`` reranker ships active by default; the
+# default install routes through fastembed (``jinaai/jina-reranker-v1-turbo-en``).
+# Wiring is retained for opt-in via ``DAECORE_RERANKER=daecore/<name>`` until the
+# reranker upgrade is promoted.
 # This path serves int8 ONNX cross-encoders torch-free. It backs both private
 # LoRA bundles (bring-your-own via ``DAECORE_LORA_RERANKER_DIR``) AND the
 # off-the-shelf ``daecore/gte-reranker-modernbert`` bundle, which is staged on

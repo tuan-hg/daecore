@@ -1,0 +1,94 @@
+"""Memory-embed warm cache: project_all_records reuses cached vectors and only
+embeds genuine content misses (the symmetric fix to the corpus embed cache)."""
+from __future__ import annotations
+
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from daecore import storage
+from daecore.memory import index_projection
+from daecore.memory.schema import MemoryRecord, MemoryState, MemoryTier, memory_id
+
+_DIM = 8
+
+
+def _rec(content: str, scope: str | None = None) -> MemoryRecord:
+    rid = memory_id(content, scope)
+    return MemoryRecord(
+        id=rid, content=content, tier=MemoryTier.SHORT, state=MemoryState.ACTIVE,
+        types=["observation"], scope=scope,
+    )
+
+
+def _vec(seed: float) -> list[float]:
+    return [seed] * _DIM
+
+
+class ProjectAllRecordsCacheTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.db = str(Path(self._tmp.name) / "index.db")
+        self.conn = storage.open_db(self.db)
+        storage.init_schema(self.conn, embed_dim=_DIM)
+
+    def tearDown(self) -> None:
+        self.conn.close()
+        self._tmp.cleanup()
+
+    def test_cached_content_is_not_re_embedded(self) -> None:
+        r1, r2 = _rec("alpha note"), _rec("bravo note")
+        calls = {"texts": []}
+
+        def _embed(texts):
+            calls["texts"].extend(texts)
+            return [_vec(0.5) for _ in texts]
+
+        # r1 cached, r2 a miss → only r2 reaches the embedder.
+        n = index_projection.project_all_records(
+            self.conn, [r1, r2], _embed,
+            embedding_cache={"alpha note": _vec(0.1)},
+        )
+        self.conn.commit()
+        self.assertEqual(n, 2)
+        self.assertEqual(calls["texts"], ["bravo note"], "only the miss is embedded")
+
+    def test_all_cached_never_calls_embedder(self) -> None:
+        r1, r2 = _rec("alpha note"), _rec("bravo note")
+        calls = {"n": 0}
+
+        def _embed(texts):
+            calls["n"] += 1
+            return [_vec(0.5) for _ in texts]
+
+        n = index_projection.project_all_records(
+            self.conn, [r1, r2], _embed,
+            embedding_cache={"alpha note": _vec(0.1), "bravo note": _vec(0.2)},
+        )
+        self.conn.commit()
+        self.assertEqual(n, 2)
+        self.assertEqual(calls["n"], 0, "fully-cached projection must not call the embedder")
+
+    def test_cached_vector_is_the_one_persisted(self) -> None:
+        r1 = _rec("alpha note")
+        index_projection.project_all_records(
+            self.conn, [r1], lambda t: [_vec(0.9) for _ in t],
+            embedding_cache={"alpha note": _vec(0.1)},
+        )
+        self.conn.commit()
+        row = self.conn.execute(
+            "SELECT vec_chunks.embedding FROM chunks "
+            "JOIN vec_chunks ON chunks.rowid = vec_chunks.rowid "
+            "WHERE chunks.id = ?", (storage.memory_chunk_id(r1.id),),
+        ).fetchone()
+        import numpy as np
+        got = np.frombuffer(row["embedding"], dtype=np.float32).tolist()
+        # float32 round-trip: compare approximately. The cached 0.1 — not the
+        # fresh-embed 0.9 — must be what landed.
+        self.assertAlmostEqual(got[0], 0.1, places=5)
+        self.assertNotAlmostEqual(got[0], 0.9, places=5)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    unittest.main()

@@ -44,7 +44,7 @@ class GroupLogicalSectionsTests(unittest.TestCase):
         self.assertEqual([c['content'] for c in groups[0]], ['pre1', 'pre2'])
 
     def test_none_section_chunks_stay_singletons(self):
-        # bullet_lessons emits no section_path — distinct bullets must NOT merge.
+        # dated_entries chunks emit no section_path — distinct bullets must NOT merge.
         chunks = [
             _c('docs/agents/logs/lessons.md', None, 'TRAP one'),
             _c('docs/agents/logs/lessons.md', None, 'PATTERN two'),

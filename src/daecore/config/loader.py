@@ -27,10 +27,12 @@ Schema (all sections optional unless marked required):
     [[sources]]                                 # one or more
     name = "lessons"                            # required; may mint `recall_<name>` MCP tool
     path = "docs/lessons.md"                    # required (or `path_glob`)
-    parser = "auto"                             # optional; auto is the default
-    reconstitute = false                        # optional, parser-specific (bullet_errors)
-    [sources.parser_options]                    # passed verbatim to parser
+    reconstitute = false                        # optional; group an entry's bullets at recall
+    [sources.parser_options]                    # passed verbatim to the shape extractor
     labels = ["TRAP", "PATTERN"]
+
+    # NB: there is no `parser =` field. Every source is chunked by the universal
+    # auto parser, which detects each file's shape internally.
 
     [graph]
     enabled = false
@@ -41,6 +43,7 @@ Schema (all sections optional unless marked required):
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 import sys
@@ -148,15 +151,12 @@ def _parse_source(d: dict, idx: int) -> SourceConfig:
         )
     if "path" not in d and "path_glob" not in d:
         raise ConfigError(f"{where}: must declare either 'path' or 'path_glob'")
-    # Universal parser is the design — `auto` detects shape per-file and
-    # dispatches to the appropriate shape-specific parser internally.
-    # Sources may pin a named parser (`markdown_section`, `bullet_lessons`,
-    # etc.) for the rare case where shape detection misclassifies, but the
-    # default is `auto`. Named parsers remain in the registry as `auto`'s
-    # internal dispatch targets, not as user-facing template defaults.
-    parser = d.get("parser", "auto")
-    if not isinstance(parser, str):
-        raise ConfigError(f"{where}.parser must be a string")
+    # `parser` is internal and fixed: every source is chunked by the universal
+    # `auto` parser, which detects each file's shape and dispatches to the
+    # matching extractor. It is NOT a configurable TOML field — a stray
+    # `parser =` key is ignored (see `_warn_if_parser_pinned`) so a user cannot
+    # pin a removed shape name and break indexing.
+    parser = "auto"
     raw_excludes = d.get("exclude_globs") or []
     if not isinstance(raw_excludes, list) or not all(isinstance(g, str) for g in raw_excludes):
         raise ConfigError(f"{where}.exclude_globs must be a list of strings (got {raw_excludes!r})")
@@ -181,6 +181,28 @@ def _parse_source(d: dict, idx: int) -> SourceConfig:
         embedding_eligible=bool(d.get("embedding_eligible", True)),
         recall_tool=bool(d.get("recall_tool", True)),
     )
+
+
+def _warn_if_parser_pinned(raw_sources: list) -> None:
+    """`parser` is internal (always `auto`); warn once if a config still pins it.
+
+    The key is ignored, never an error — a user cannot break indexing by pinning
+    a removed shape name. The note tells them the pin had no effect so they can
+    drop it.
+    """
+    pinned = sorted({
+        s["parser"] for s in raw_sources
+        if isinstance(s, dict)
+        and isinstance(s.get("parser"), str)
+        and s["parser"] != "auto"
+    })
+    if pinned:
+        names = ", ".join(repr(p) for p in pinned)
+        print(
+            f"daecore: ignoring `parser = ` in daecore.toml ({names}) -- every "
+            "source is chunked by the universal auto parser; remove the key.",
+            file=sys.stderr,
+        )
 
 
 # Config-level authority labels (RFC §5). A distinct vocabulary from
@@ -335,8 +357,8 @@ def _parse_salience(d: dict) -> SalienceConfig:
 def _parse_cross_workspace(d: dict) -> CrossWorkspaceConfig:
     """Parse `[recall.cross_workspace]` — the default cross-workspace recall posture.
 
-    Single key `default` in {"all", "active"} (default "all"). Validated at load
-    time so a typo fails fast rather than silently flipping the merged-recall
+    Single key `default` in {"all", "active"} (default "active"). Validated at
+    load time so a typo fails fast rather than silently flipping the recall
     default.
     """
     default = CrossWorkspaceConfig()
@@ -419,14 +441,12 @@ def _default_config_from_companion_paths(paths: dict) -> dict:
             {
                 "name": "lessons",
                 "path": agents["lessons"],
-                "parser": "auto",
                 "purpose": "Past failures (TRAPs) and reusable approaches (PATTERNs).",
                 "recall_tool": False,
             },
             {
                 "name": "errors",
                 "path": agents["errors_resolved"],
-                "parser": "auto",
                 "reconstitute": True,
                 "purpose": "Resolved errors with root cause and fix.",
                 "recall_tool": False,
@@ -435,7 +455,6 @@ def _default_config_from_companion_paths(paths: dict) -> dict:
                 "name": "decisions",
                 "path": decisions["platform"],
                 "glob": "*.md",
-                "parser": "auto",
                 "purpose": "ADRs and design rationale.",
                 "recall_tool": False,
             },
@@ -443,7 +462,6 @@ def _default_config_from_companion_paths(paths: dict) -> dict:
                 "name": "handoffs",
                 "path": merged["handoffs"],
                 "glob": "*.md",
-                "parser": "auto",
                 "purpose": "Session continuity notes.",
             },
             {
@@ -451,7 +469,6 @@ def _default_config_from_companion_paths(paths: dict) -> dict:
                 "path": docs_root,
                 "glob": "*.md",
                 "recursive": True,
-                "parser": "auto",
                 "purpose": "Catch-all AI documentation not covered by narrower sources.",
                 "exclude_globs": [
                     agents["lessons"],
@@ -481,7 +498,6 @@ def _default_config_dict(companion_paths: dict | None = None) -> dict:
                 "path": "docs",
                 "recursive": True,
                 "glob": "*.md",
-                "parser": "auto",
             }
         ],
     }
@@ -555,12 +571,77 @@ def load_config(
             + (
                 ".companion/settings.json paths"
                 if companion_paths
-                else "built-in default (docs/**/*.md, parser=auto)"
+                else "built-in default (docs/**/*.md)"
             ),
             file=sys.stderr,
         )
 
     return _build_config(data, found_path, explicit_root)
+
+
+# Re-entrancy guard for the global-mode registry_signature computation.
+# Folding each workspace's full `index_signature()` into the signature means
+# resolving each workspace's Config via `load_config` -> `_build_config`, which
+# itself enters the `is_global` branch. Without a guard that nested call would
+# re-resolve the whole registry per workspace (unbounded recursion / O(N^2)).
+# A ContextVar (not a module global) keeps concurrent daemon top-level loads
+# correct: only the synchronous descendants of the active fold see True, so a
+# concurrent thread still computes its own legitimate top-level signature.
+_computing_registry_signature: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "daecore_computing_registry_signature", default=False
+)
+
+
+def _compute_registry_signature(registry, embedder_model: str) -> str:
+    """Global-mode staleness signature folding EACH workspace's index_signature().
+
+    Single-repo mode uses `Config.index_signature()` for stale detection; global
+    mode must be equally sensitive. Membership alone (`registry.signature()`) is
+    not enough: editing a registered workspace's `[[sources]]`/`parser`/
+    `[[overrides]]`/`[[roots]]`/`[graph]`/`[induce]`/sidecar leaves membership
+    unchanged but changes what the build core indexes for that workspace, so the
+    shared index would be served stale (RED-TEAM BREAK #1, plan-phase-15.9 §25).
+
+    Resolves each workspace's Config through the SAME helper the build core uses
+    (`indexer._resolve_workspace_config`) so the signature is faithful to what is
+    actually indexed (toml-vs-autodetect, embedder alignment, missing-root skip),
+    then folds each workspace's `index_signature()` in `workspace_id` order. A
+    skipped/unresolvable workspace contributes a `MISSING` sentinel so a root
+    going away (or coming back) still flips the signature. `index_signature()`
+    excludes `index_path`, so the per-workspace index_path differences in global
+    mode do not perturb the fold.
+
+    The `_computing_registry_signature` ContextVar guards the nested
+    `_resolve_workspace_config` -> `load_config` -> `_build_config` calls so they
+    do not recurse back into this fold.
+    """
+    import hashlib as _hashlib
+
+    from daecore.retrieval.indexer import _resolve_workspace_config
+    from daecore.storage import SCHEMA_VERSION as _schema_version
+
+    parts: list[str] = [registry.signature(), embedder_model, str(_schema_version)]
+    token = _computing_registry_signature.set(True)
+    try:
+        for entry in sorted(registry.workspaces, key=lambda e: e.workspace_id):
+            # Fail-soft per workspace: this runs on the recall hot path, so a
+            # single degraded sibling (missing root, broken toml, autodetect
+            # error) must NOT break loading every workspace's config. Map any
+            # unresolved/raising workspace to a MISSING sentinel — a degraded
+            # workspace still perturbs the signature (so it re-resolves once it
+            # recovers) without aborting recall. Mirrors §25's "warn + skip, not
+            # crash" rule. `_resolve_workspace_config` already returns None
+            # rather than raising, so the except is defense-in-depth.
+            try:
+                pcfg = _resolve_workspace_config(entry, embedder_model=embedder_model)
+                sig = pcfg.index_signature() if pcfg is not None else "MISSING"
+            except Exception:  # noqa: BLE001
+                sig = "MISSING"
+            parts.append(f"{entry.workspace_id}={sig}")
+    finally:
+        _computing_registry_signature.reset(token)
+
+    return _hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:16]
 
 
 def _build_config(
@@ -627,15 +708,14 @@ def _build_config(
     if is_global:
         if index_path_raw is None:
             index_path = home() / 'index.db'
-        import hashlib as _hashlib
-        from daecore.storage import SCHEMA_VERSION as _schema_version
-        # Fold embedder + SCHEMA_VERSION into the global config_hash so a schema
-        # bump (or embedder swap) proactively marks the global index stale and
-        # triggers the normal rebuild — matching the single-repo index_signature
-        # path, which also depends on the schema being current.
-        registry_signature = _hashlib.sha256(
-            f"{_reg.signature()}|{embedder_model}|{_schema_version}".encode('utf-8')
-        ).hexdigest()[:16]
+        # Re-entrancy: when THIS _build_config is itself a per-workspace
+        # resolution nested inside an outer registry_signature fold, leave
+        # registry_signature None and skip the per-workspace loop. The outer
+        # fold reads only the nested config's `index_signature()`, which does
+        # not depend on registry_signature, so None here is harmless and breaks
+        # the unbounded recursion.
+        if not _computing_registry_signature.get():
+            registry_signature = _compute_registry_signature(_reg, embedder_model)
 
     fusion = _parse_fusion(data.get("fusion") or {})
     spatial_bias = _parse_spatial_bias(
@@ -646,6 +726,7 @@ def _build_config(
     raw_sources = data.get("sources") or []
     if not raw_sources:
         raise ConfigError("daecore.toml: at least one [[sources]] entry is required")
+    _warn_if_parser_pinned(raw_sources)
     sources = tuple(_parse_source(s, i) for i, s in enumerate(raw_sources))
 
     seen_names: set[str] = set()
@@ -839,3 +920,81 @@ def _build_config(
         is_global=is_global,
         registry_signature=registry_signature,
     )
+
+
+def _read_index_embedder(index_path) -> str | None:
+    """The embedder model the index at `index_path` was built with, or None when
+    the index does not exist yet / predates the meta stamp / cannot be read.
+
+    Pins the daemon's query embedder to the one the global index was built with
+    so a workspace-launched query never trips `EmbedderMismatchError`. Fail-soft:
+    any read error (missing / locked / encrypted-at-rest index) returns None so
+    the caller keeps its configured/default embedder rather than crashing.
+    """
+    p = Path(index_path)
+    if not p.exists():
+        return None
+    try:
+        from daecore import storage
+        conn = storage.open_db(str(p))
+        try:
+            return storage.get_meta(conn, 'embedder_model')
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 — a read-only meta probe must never break serve
+        return None
+
+
+def _load_daemon_config() -> Config:
+    """Config for the SERVER PROCESS — daecore's own config, not the workspace
+    that happened to launch it.
+
+    In GLOBAL multi-workspace mode (a `~/.daecore/config.toml` registry exists),
+    load daecore's own config (`~/.daecore/daecore.toml` if present, else the
+    package default) resolved against the shared `~/.daecore/index.db`, IGNORING
+    the workspace-launch `DAECORE_CONFIG`/`DAECORE_INDEX` env, and pin the
+    embedder to whatever the global index was actually built with. The server's
+    `_get_config()` uses this so the served corpus, the registered recall tools,
+    and the intent instructions all reflect the GLOBAL config regardless of which
+    workspace's MCP launch spawned the daemon.
+
+    Single-repo mode (no registry) is byte-identical to `load_config()` — the
+    exact call the serving path made before — so off the registry path nothing
+    changes (and tests with no registry see no behavior change).
+    """
+    if _registry_load() is None:
+        return load_config()  # single-repo: unchanged serving path
+
+    # Global mode: pop the workspace-launch env so load_config falls through to
+    # the global ~/.daecore topology (envconf reads os.environ live). Restore in
+    # finally — the pidfile + singleton-attach checks still read the launch env.
+    saved = {
+        k: os.environ.pop(k)
+        for k in ('DAECORE_CONFIG', 'DAECORE_INDEX')
+        if k in os.environ
+    }
+    try:
+        global_toml = home() / 'daecore.toml'
+        # repo_root=home() forces resolution away from the daemon's cwd (which
+        # may be a workspace dir).
+        cfg = (
+            load_config(global_toml)
+            if global_toml.exists()
+            else load_config(repo_root=home())
+        )
+    finally:
+        for k, v in saved.items():
+            os.environ[k] = v
+
+    stored = _read_index_embedder(cfg.index_path)
+    if stored and stored != cfg.embedder_model:
+        import dataclasses
+        cfg = dataclasses.replace(cfg, embedder_model=stored)
+    return cfg
+
+
+def _registry_load():
+    """Lazy `daecore.workspace.registry.load_registry` — imported at call time so
+    `daecore.config` carries no import-time dependency on the workspace package."""
+    from daecore.workspace.registry import load_registry
+    return load_registry()

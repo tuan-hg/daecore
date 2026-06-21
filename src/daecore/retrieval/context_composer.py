@@ -208,13 +208,13 @@ def _corpus_item(result: dict[str, Any], rank: int = 0, total: int = 1) -> dict[
         'corpus_date': result.get('corpus_date'),
         'text': result.get('text') or result.get('content') or '',
         'source': result.get('source'),
-        'source_path': result.get('source_path') or result.get('file'),
+        'source_path': result.get('source_path'),
         'section_path': result.get('section_path'),
         'score': raw_score,
         'evidence': result.get('evidence') or {
             'retrieval_pipeline': 'canonical_corpus_hybrid',
             'chunk_id': result.get('chunk_id'),
-            'source_path': result.get('source_path') or result.get('file'),
+            'source_path': result.get('source_path'),
         },
     }
 

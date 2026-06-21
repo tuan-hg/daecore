@@ -71,6 +71,59 @@ class TestRegisterIdempotency:
         assert {p.workspace_id for p in loaded.workspaces} == {"ws-aaa", "ws-bbb"}
 
 
+class TestWorkspaceForPath:
+    """`workspace_for_path` maps a changed file back to its workspace by
+    containment, longest-root-wins — the live-watcher delta uses it to scope a
+    per-chunk update to the right workspace in the shared global index."""
+
+    def test_file_under_root_resolves_to_workspace(self, tmp_path):
+        root = tmp_path / "repo-a"
+        (root / "docs").mkdir(parents=True)
+        reg = Registry(workspaces=(
+            _entry(pid="ws-a", root=str(root)),
+        ))
+        f = root / "docs" / "notes.md"
+        f.write_text("x")
+        got = reg.workspace_for_path(f)
+        assert got is not None and got.workspace_id == "ws-a"
+
+    def test_exact_root_match_counts_as_containment(self, tmp_path):
+        root = tmp_path / "repo-a"
+        root.mkdir()
+        reg = Registry(workspaces=(_entry(pid="ws-a", root=str(root)),))
+        assert reg.workspace_for_path(root).workspace_id == "ws-a"
+
+    def test_nested_roots_deepest_wins(self, tmp_path):
+        outer = tmp_path / "mono"
+        inner = outer / "packages" / "inner"
+        (inner / "docs").mkdir(parents=True)
+        reg = Registry(workspaces=(
+            _entry(pid="ws-outer", root=str(outer)),
+            _entry(pid="ws-inner", root=str(inner)),
+        ))
+        f = inner / "docs" / "x.md"
+        f.write_text("x")
+        # Both roots contain the file; the deeper (inner) workspace owns it.
+        assert reg.workspace_for_path(f).workspace_id == "ws-inner"
+
+    def test_unowned_path_returns_none(self, tmp_path):
+        root = tmp_path / "repo-a"
+        root.mkdir()
+        other = tmp_path / "elsewhere"
+        other.mkdir()
+        reg = Registry(workspaces=(_entry(pid="ws-a", root=str(root)),))
+        assert reg.workspace_for_path(other / "x.md") is None
+
+    def test_sibling_prefix_is_not_containment(self, tmp_path):
+        # `repo-ab` must NOT be considered inside `repo-a` (prefix-string trap).
+        root = tmp_path / "repo-a"
+        sibling = tmp_path / "repo-ab"
+        root.mkdir()
+        (sibling / "docs").mkdir(parents=True)
+        reg = Registry(workspaces=(_entry(pid="ws-a", root=str(root)),))
+        assert reg.workspace_for_path(sibling / "docs" / "x.md") is None
+
+
 class TestSignature:
     def test_membership_change_flips_signature(self):
         save_registry(Registry(workspaces=(_entry(pid="ws-aaa"),)))

@@ -9,7 +9,6 @@ def _make_memtable_entry(record_id: str, content: str, scope: str | None = None)
         "content": content,
         "source": "memory",
         "source_path": None,
-        "file": None,
         "section_path": None,
         "date": None,
         "type": "observation",

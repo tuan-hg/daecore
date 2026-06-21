@@ -87,9 +87,6 @@ def infer_embed_dim(model: str) -> int:
     return 768
 
 
-# Backward-compat alias; prefer `infer_embed_dim` going forward.
-_infer_embed_dim = infer_embed_dim
-
 EMBED_DIM = infer_embed_dim(EMBED_MODEL)
 EMBED_QUERY_PREFIX = ''  # gte-modernbert-base (default) and bge v1.5 are prefix-free
 

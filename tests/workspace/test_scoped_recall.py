@@ -63,7 +63,7 @@ def _make_workspace(root: Path, *, doc_name: str, body: str) -> None:
     root.mkdir(parents=True, exist_ok=True)
     (root / "daecore.toml").write_text(
         'schema_version = 1\n\n[[sources]]\nname = "docs"\npath = "docs"\n'
-        'recursive = true\nglob = "*.md"\nparser = "markdown_section"\n',
+        'recursive = true\nglob = "*.md"\n',
         encoding="utf-8",
     )
     docs = root / "docs"
@@ -124,14 +124,20 @@ class TestResolveActiveWorkspace:
 # ---------------------------------------------------------------------------
 
 class TestCrossWorkspaceConfig:
-    def test_default_is_all(self):
-        assert CrossWorkspaceConfig().default == "all"
+    def test_default_is_active(self):
+        # Shipped default: a bare recall narrows the corpus to the active
+        # workspace (set via `daecore use`), falling back to all-merged when
+        # no active workspace is set.
+        assert CrossWorkspaceConfig().default == "active"
+
+    def test_parse_all(self):
+        assert _parse_cross_workspace({"default": "all"}).default == "all"
 
     def test_parse_active(self):
         assert _parse_cross_workspace({"default": "active"}).default == "active"
 
     def test_parse_empty_uses_default(self):
-        assert _parse_cross_workspace({}).default == "all"
+        assert _parse_cross_workspace({}).default == "active"
 
     def test_parse_rejects_bogus(self):
         with pytest.raises(ConfigError):
@@ -142,7 +148,7 @@ class TestCrossWorkspaceConfig:
 # workspaces= -> workspace_ids resolver
 # ---------------------------------------------------------------------------
 
-def _fake_global_config(default="all"):
+def _fake_global_config(default="active"):
     return SimpleNamespace(
         is_global=True,
         cross_workspace=SimpleNamespace(default=default),
@@ -168,6 +174,21 @@ class TestResolveWorkspaceIds:
     def test_posture_active_but_unset_returns_none(self, tmp_path):
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
         assert server._resolve_workspace_ids(_fake_global_config("active"), None) is None
+
+    def test_shipped_default_posture_omitted_scopes_to_active(self, tmp_path):
+        # The shipped default posture (CrossWorkspaceConfig().default == "active"):
+        # a bare recall with an active workspace set narrows to it.
+        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
+        write_active_workspace("ws-a")
+        assert server._resolve_workspace_ids(_fake_global_config(), None) == ("ws-a",)
+
+    def test_omitted_posture_defaults_active_when_cross_workspace_attr_missing(self, tmp_path):
+        # Defensive fallback: a Config without a cross_workspace attr (hand-built
+        # mock) must default to the shipped 'active' posture, not the old 'all'.
+        register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
+        write_active_workspace("ws-a")
+        cfg = SimpleNamespace(is_global=True, embedder_model="m")  # no cross_workspace
+        assert server._resolve_workspace_ids(cfg, None) == ("ws-a",)
 
     def test_explicit_all_returns_none(self, tmp_path):
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
@@ -301,6 +322,41 @@ class TestRowidsForWorkspace:
         finally:
             searcher.close()
 
+    def test_stamped_memory_rows_stay_exempt(self, tmp_path):
+        # A memory row stamped with its origin workspace_id (non-NULL) must STILL
+        # survive a scoped corpus filter: memory is governed by its own scope
+        # axis, not the corpus workspace filter. Exemption is by memory_class,
+        # not by NULL workspace_id — which stamped memory rows no longer carry.
+        cfg = _build_two_workspace_index(tmp_path)
+        conn = sqlite3.connect(str(cfg.index_path))
+        try:
+            conn.execute(
+                "UPDATE chunks SET memory_class = 'written' WHERE workspace_id = 'ws-b'"
+            )
+            conn.commit()
+            stamped = {
+                int(r[0])
+                for r in conn.execute(
+                    "SELECT rowid FROM chunks WHERE workspace_id = 'ws-b'"
+                )
+            }
+        finally:
+            conn.close()
+        assert stamped  # the re-tagged rows exist
+
+        searcher = SemanticSearcher(
+            str(cfg.index_path),
+            embedder_model=cfg.embedder_model,
+            reranker_model=cfg.reranker_model,
+        )
+        try:
+            scoped = searcher._rowids_for_workspace(("ws-a",))
+            assert stamped <= scoped, (
+                "stamped memory rows must be exempt via memory_class, not NULL"
+            )
+        finally:
+            searcher.close()
+
     def test_cache_keyed_by_workspace_set(self, tmp_path):
         cfg = _build_two_workspace_index(tmp_path)
         searcher = SemanticSearcher(
@@ -400,7 +456,7 @@ class TestMemoryScopeCoherence:
         (a / "daecore.toml").write_text(
             'schema_version = 1\n\n[scope]\nmode = "strict"\n\n'
             '[[sources]]\nname = "docs"\npath = "docs"\nrecursive = true\n'
-            'glob = "*.md"\nparser = "markdown_section"\n',
+            'glob = "*.md"\n',
             encoding="utf-8",
         )
         (a / "docs").mkdir(exist_ok=True)

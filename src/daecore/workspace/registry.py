@@ -58,6 +58,39 @@ class Registry:
                 return p
         return None
 
+    def workspace_for_path(self, abs_path: str | Path) -> WorkspaceEntry | None:
+        """The registered workspace that CONTAINS `abs_path`, longest-root-wins.
+
+        Maps a changed file (from the live watcher) back to its workspace so a
+        per-chunk delta runs against the right workspace's config + `workspace_id`
+        in the shared global index. Containment is path-prefix on normalized
+        roots; when nested roots both contain the file (a workspace absorbed
+        inside another), the DEEPEST root wins so the more specific workspace
+        owns the file. Exact-root match also counts as containment. Returns None
+        when no registered root contains the path.
+        """
+        # Resolve both sides so a Windows 8.3 short path (YOU~1) or a symlink
+        # in the event path still matches the long-form resolved root stored in
+        # the registry. `Path.resolve()` canonicalizes case + short/long form on
+        # Windows; falls back to the raw norm if resolution fails (e.g. a
+        # deleted file on the delete path — its parent still resolves).
+        def _canon(p: str | Path) -> str:
+            try:
+                return _norm_path(Path(p).resolve())
+            except OSError:
+                return _norm_path(p)
+
+        target = _canon(abs_path)
+        best: WorkspaceEntry | None = None
+        best_len = -1
+        for p in self.workspaces:
+            root = _canon(p.root_path)
+            if target == root or target.startswith(root + "/"):
+                if len(root) > best_len:
+                    best = p
+                    best_len = len(root)
+        return best
+
     def roots(self) -> tuple[Path, ...]:
         """Resolved registered root paths (containment checks consult these)."""
         return tuple(Path(p.root_path) for p in self.workspaces)
@@ -202,6 +235,27 @@ def read_active_workspace() -> str | None:
     return str(wsid) if wsid else None
 
 
+def resolve_active_workspace() -> str | None:
+    """The active workspace id, validated against the live registry, or None.
+
+    Like `read_active_workspace` but also confirms the pointer names a CURRENTLY
+    registered workspace — a stale/unknown/forgotten pointer resolves to None
+    rather than a dangling id. Fail-soft: any read/parse error resolves to None
+    so a write path that stamps the active workspace (or a recall that scopes to
+    it) never breaks on a bad pointer.
+    """
+    try:
+        wsid = read_active_workspace()
+        if not wsid:
+            return None
+        reg = load_registry()
+    except (OSError, ValueError):
+        return None
+    if reg is None or reg.get(wsid) is None:
+        return None
+    return wsid
+
+
 def write_active_workspace(workspace_id: str) -> Path:
     """Atomically set the active-workspace pointer.
 
@@ -275,6 +329,7 @@ __all__ = [
     "save_registry",
     "active_workspace_path",
     "read_active_workspace",
+    "resolve_active_workspace",
     "write_active_workspace",
     "clear_active_workspace",
 ]

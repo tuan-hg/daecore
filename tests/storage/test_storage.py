@@ -75,12 +75,6 @@ class SchemaVersionTests(unittest.TestCase):
         # Unknown model → conservative fallback
         self.assertEqual(storage.infer_embed_dim('some/random-model'), 768)
 
-    def test_underscore_alias_still_callable(self):
-        # Back-compat alias kept around so any external callers using
-        # the leading-underscore form still work; can be removed once
-        # confidence check: nothing imports it.
-        self.assertIs(storage._infer_embed_dim, storage.infer_embed_dim)
-
 
 class VerifySchemaTests(unittest.TestCase):
     """Reader paths call `verify_schema` (read-only), NOT `init_schema`.

@@ -1,14 +1,20 @@
-"""Built-in markdown parsers.
+"""Per-shape markdown extractors.
 
-Each handles a specific markdown shape; pick via daecore.toml `parser = "..."`:
+These are the regex extractors the single `auto` dispatcher
+(`parsers/auto.py`) routes to once it has detected a file's shape. They are
+NOT selectable parsers — `auto` is the only parser key a daecore.toml source
+names; it detects the shape per file and calls the matching extractor here:
 
-  bullet_lessons    `- TYPE (date): body` bullets, configurable label set.
-  bullet_errors     `## YYYY-MM-DD - Title` + `- **Label:**` bullets. Auto-
-                    reconstitutes sibling bullets at retrieval time when
-                    `reconstitute = true` on the source.
-  markdown_section  Generic `## H2` chunker. Plain-markdown default.
-  markdown_h1_h2    H1 doc-title + H2 section chunker. ADR-style with optional
-                    YAML frontmatter handling.
+  parse_dated_entries     `- TYPE (date): body` bullets, configurable label set.
+  parse_dated_incidents   `## YYYY-MM-DD - Title` + `- **Label:**` bullets. Auto-
+                          reconstitutes sibling bullets at retrieval time when
+                          `reconstitute = true` on the source.
+  parse_sections          Generic `## H2` chunker. Plain-markdown default / safe
+                          superset for low-confidence detections.
+  parse_titled_sections   H1/frontmatter doc-title + H2 section chunker. ADR-style
+                          with optional YAML frontmatter handling.
+  parse_jsonl_records     One chunk per JSONL record (`.jsonl`/`.ndjson`).
+  parse_plaintext_blocks  Fixed-size overlapping blocks (`.txt`).
 """
 from __future__ import annotations
 
@@ -17,7 +23,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from daecore.parsers import ChunkDict, expand_paths, register, relpath
+from daecore.parsers import ChunkDict, expand_paths, relpath
 
 # ----------------------------------------------------------------------------
 # Helpers shared by parsers
@@ -135,8 +141,35 @@ def _build_section_chunks(
     return chunks
 
 
+# A leading frontmatter block: YAML (`---`) or TOML (`+++`) fenced at the very
+# top of the file. The closing fence must match the opening (backreference).
+_FRONTMATTER_BLOCK = re.compile(r'\A(---|\+\+\+)[ \t]*\r?\n(.*?)\r?\n\1[ \t]*\r?\n', re.DOTALL)
+
+
+def _resolve_title(content: str, filepath: Path, *, title_field: str = "title") -> str | None:
+    """Doc-title precedence shared by both section extractors:
+    a `<title_field>` in a LEADING frontmatter block > first `# H1` > filename stem.
+
+    The title is read only from a top-of-file frontmatter block (YAML `---` or
+    TOML `+++`, accepting `title:` or `title =`), never a `title:` line buried
+    in body prose or a code fence. Both extractors call this, so a dual-title
+    file resolves to one consistent title regardless of which shape the detector
+    picks — the divergence is removed at the extractor, not in the detector.
+    """
+    block = _FRONTMATTER_BLOCK.match(content)
+    if block:
+        fm = re.search(
+            rf'^{re.escape(title_field)}\s*[:=]\s*["\']?(.+?)["\']?\s*$',
+            block.group(2), re.M,
+        )
+        if fm:
+            return fm.group(1).strip()
+    h1 = re.search(r'^# (.+)$', content, re.M)
+    return h1.group(1).strip() if h1 else Path(filepath).stem
+
+
 # ----------------------------------------------------------------------------
-# bullet_lessons — `- TYPE (date): body` bullets
+# dated_entries — `- TYPE (date): body` bullets
 # ----------------------------------------------------------------------------
 
 DEFAULT_LESSON_LABELS = ("TRAP", "PATTERN", "REVIEW_PATTERN")
@@ -152,8 +185,7 @@ def _label_re(labels: tuple[str, ...]):
     return re.compile(rf'^- ({pattern})')
 
 
-@register("dated_entries", "bullet_lessons")
-def parse_bullet_lessons(
+def parse_dated_entries(
     filepath: Path,
     source_name: str,
     options: dict[str, Any],
@@ -196,22 +228,35 @@ def parse_bullet_lessons(
 
 
 # ----------------------------------------------------------------------------
-# bullet_errors — `## YYYY-MM-DD - Title` + `- **Label:**` bullets
+# dated_incidents — `## YYYY-MM-DD - Title` + `- **Label:**` bullets
 # ----------------------------------------------------------------------------
 
-@register("dated_incidents", "bullet_errors")
-def parse_bullet_errors(
+def parse_dated_incidents(
     filepath: Path,
     source_name: str,
     options: dict[str, Any],
     repo_root: Path,
 ) -> list[ChunkDict]:
-    """One chunk per `- **Label:**` bullet inside each `## YYYY-MM-DD - Title` section.
+    """One chunk per `- **Label:**` bullet, grouped under its entry header.
 
     Bullet-level chunking gives each Issue/Fix/Verification its own focused
     semantic unit, prepends the entry title for context, and keeps a `:: Label`
     suffix on `section_path` so all bullets of one entry stay grouped under
     a stable URL prefix.
+
+    The entry-header grammar is uniform so no entry is half-dropped at ingest,
+    whichever header style a file (or its compacted archive) uses:
+      - `## Archived YYYY-MM-DD (N entries)`  group header — a date context the
+        entries below inherit; not itself an entry.
+      - `## [-–—]? YYYY-MM-DD [-–—]? Title`   dated entry (leading decoration
+        dash optional; date→title separator optional).
+      - `## [-–—]? Title`                     dateless entry — a genuine title
+        (no leading year) inherits the nearest preceding group-header / dated
+        date; a header that LEADS with a year-like token the ISO grammar could
+        not parse (e.g. a localized `2026年05月06日` date) gets a NULL date
+        rather than silently inheriting the previous entry's date (which would
+        misdate it).
+    A bullet seen before any date context is skipped (no date to attach).
     """
     chunks: list[ChunkDict] = []
     current_date: str | None = None
@@ -219,18 +264,48 @@ def parse_bullet_errors(
     rel = relpath(filepath, repo_root)
 
     bullet_re = re.compile(r'^- \*\*([^*]+):\*\*\s*(.*)$')
+    # Group header requires the `(N entries)` count, so a real entry titled
+    # "Archived <date> ..." is not mistaken for a compaction group marker.
+    group_re = re.compile(r'^Archived\s+(\d{4}-\d{2}-\d{2})\s*\(')
+    entry_re = re.compile(r'^(\d{4}-\d{2}-\d{2})\s*[-–—]?\s*(.*)')
+    lead_dash_re = re.compile(r'^[-–—]\s*')  # one leading decoration dash only
 
     with open(filepath, encoding='utf-8', errors='replace') as f:
         for line in f:
             stripped = line.strip()
-            header_match = re.match(
-                r'^## (\d{4}-\d{2}-\d{2})\s*[-–—]\s*(.*)', stripped
-            )
-            if header_match:
-                current_date = header_match.group(1)
-                current_title = header_match.group(2).strip()
+            if stripped.startswith('## '):
+                heading = stripped[3:].strip()
+                grp = group_re.match(heading)
+                if grp:
+                    # Compaction group header: a date context the entries below
+                    # inherit; the group line is not itself an entry.
+                    current_date = grp.group(1)
+                    current_title = None
+                    continue
+                # Entry header: drop a single leading decoration dash, then read
+                # an optional leading date. A dateless entry keeps the current
+                # date (nearest preceding dated entry / group header).
+                heading = lead_dash_re.sub('', heading).strip()
+                dated = entry_re.match(heading)
+                if dated:
+                    current_date = dated.group(1)
+                    current_title = dated.group(2).strip() or None
+                else:
+                    current_title = heading or None
+                    # A header leading with a year-like token that did NOT parse
+                    # as an ISO date (a localized date the grammar can't read) is
+                    # a new entry with an unreadable date: drop the inherited
+                    # date so its bullets are NULL-dated, not misdated to the
+                    # previous entry. Letter-leading titles still inherit (the
+                    # archive group-header / dateless-continuation case).
+                    if re.match(r'\d{4}', heading):
+                        current_date = None
                 continue
-            if not current_date:
+            if current_date is None and current_title is None:
+                # No header context at all — a bullet before any heading cannot
+                # be attached to an entry, so skip it. A bullet under a header
+                # whose date was unreadable (current_title set, current_date
+                # None) is still emitted below, NULL-dated rather than dropped.
                 continue
             bullet_match = bullet_re.match(stripped)
             if not bullet_match:
@@ -239,24 +314,29 @@ def parse_bullet_errors(
             body = bullet_match.group(2).strip()
             if not body:
                 continue
-            content = f"{current_title}\n**{label}:** {body}"
+            date_label = current_date or 'undated'
+            if current_title is not None:
+                content = f"{current_title}\n**{label}:** {body}"
+                section_path = f'## {date_label} — {current_title} :: {label}'
+            else:
+                content = f"**{label}:** {body}"
+                section_path = f'## {date_label} :: {label}'
             chunks.append(_to_chunk(
                 source=source_name,
                 source_path=rel,
                 content=content,
                 date=current_date,
                 title=current_title,
-                section_path=f'## {current_date} — {current_title} :: {label}',
+                section_path=section_path,
             ))
     return chunks
 
 
 # ----------------------------------------------------------------------------
-# markdown_section — H2 chunker, no doc-title prefix
+# sections — H2 chunker, no doc-title prefix
 # ----------------------------------------------------------------------------
 
-@register("sections", "markdown_section")
-def parse_markdown_section(
+def parse_sections(
     filepath: Path,
     source_name: str,
     options: dict[str, Any],
@@ -276,10 +356,7 @@ def parse_markdown_section(
     if not content.strip():
         return []
 
-    title: str | None = None
-    if use_h1_title:
-        h1 = re.search(r'^# (.+)$', content, re.M)
-        title = h1.group(1).strip() if h1 else Path(filepath).stem
+    title = _resolve_title(content, filepath) if use_h1_title else None
 
     return _build_section_chunks(
         content=content,
@@ -290,11 +367,10 @@ def parse_markdown_section(
 
 
 # ----------------------------------------------------------------------------
-# markdown_h1_h2 — title + section + optional YAML frontmatter
+# titled_sections — title + section + optional YAML frontmatter
 # ----------------------------------------------------------------------------
 
-@register("titled_sections", "markdown_h1_h2")
-def parse_markdown_h1_h2(
+def parse_titled_sections(
     filepath: Path,
     source_name: str,
     options: dict[str, Any],
@@ -318,17 +394,14 @@ def parse_markdown_h1_h2(
     if not content.strip():
         return []
 
-    title_match = re.search(
-        rf'^{re.escape(title_field)}:\s*["\']?(.+?)["\']?\s*$', content, re.M
-    )
-    if title_match:
-        title = title_match.group(1).strip()
-    else:
-        h1 = re.search(r'^# (.+)$', content, re.M)
-        title = h1.group(1).strip() if h1 else Path(filepath).stem
+    title = _resolve_title(content, filepath, title_field=title_field)
 
+    # Accept both YAML (`date: 2026-05-06`) and TOML (`date = "2026-05-06"`)
+    # frontmatter syntax, mirroring _resolve_title's `[:=]` + optional-quote
+    # handling so a `+++` doc keeps its date instead of silently dropping it.
     date_match = re.search(
-        rf'^{re.escape(date_field)}:\s*(\d{{4}}-\d{{2}}-\d{{2}})', content, re.M
+        rf'^{re.escape(date_field)}\s*[:=]\s*["\']?(\d{{4}}-\d{{2}}-\d{{2}})',
+        content, re.M,
     )
     if not date_match and date_from_filename:
         date_match = re.match(r'(\d{4}-\d{2}-\d{2})', Path(filepath).stem)
@@ -405,7 +478,6 @@ def _jsonl_normalize_date(raw: str | None) -> str | None:
     return None
 
 
-@register('jsonl_records')
 def parse_jsonl_records(
     filepath: Path,
     source_name: str,
@@ -468,7 +540,6 @@ def parse_jsonl_records(
 # plaintext_blocks — fixed-size + overlap blocks.
 # ----------------------------------------------------------------------------
 
-@register('plaintext_blocks')
 def parse_plaintext_blocks(
     filepath: Path,
     source_name: str,

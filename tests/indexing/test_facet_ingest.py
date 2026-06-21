@@ -32,6 +32,40 @@ from daecore.config import (
 from daecore.config.schema import OverrideConfig
 from daecore.retrieval import facet_classifier as fc
 from daecore.retrieval import indexer
+from daecore.workspace.registry import (
+    WorkspaceEntry,
+    load_registry,
+    register_workspace,
+)
+
+
+def _seed_via_global_core(cfg, *, workspace_id="ws-a"):
+    """Build `cfg` through the SOLE build core (plan-phase-15.9 §25).
+
+    The single-repo build core was deleted; `build_index`/`build_global_index`
+    now loop over registered workspaces and re-resolve each one's Config from
+    disk via `_resolve_workspace_config`. These composition tests build their
+    Config in-memory (hand-set sources / overrides), so register ONE workspace
+    and patch the resolver to return the test's cfg verbatim — the core then
+    collects the test's real on-disk fixtures and stamps facets, tagging chunks
+    with `workspace_id`. The build targets `cfg.index_path` (the outer config's
+    path), so existing `_rows(cfg.index_path)` readers are unchanged. Returns
+    the build result dict.
+    """
+    from dataclasses import replace as _replace
+    if load_registry() is None or load_registry().get(workspace_id) is None:
+        register_workspace(
+            WorkspaceEntry(
+                workspace_id=workspace_id,
+                display_name=workspace_id,
+                root_path=str(cfg.repo_root),
+                sources_origin="toml",
+                added_at="2026-06-20T00:00:00Z",
+            )
+        )
+    pcfg = _replace(cfg, workspace_id=workspace_id, is_global=False)
+    with mock.patch.object(indexer, "_resolve_workspace_config", return_value=pcfg):
+        return indexer.build_global_index(cfg, load_registry())
 
 _DIM = 768
 # Toy class axes in the 768-d space: 0=decision 1=rule 2=trap 3=pattern 4=other.
@@ -69,7 +103,7 @@ def _build_isolated(cfg) -> None:
          mock.patch.object(indexer, "make_embedder", return_value=_FakeEmbedder()), \
          mock.patch.object(indexer, "_load_ingest_classifier", return_value=None):
         os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
-        indexer.build_index(cfg)
+        _seed_via_global_core(cfg)
 
 
 def _make_config(repo: Path, overrides=()) -> Config:
@@ -84,7 +118,7 @@ def _make_config(repo: Path, overrides=()) -> Config:
             SourceConfig(
                 name="docs",
                 path_glob="docs/**/*.md",
-                parser="markdown_section",
+                parser="auto",
                 recursive=True,
                 # Explicit for clarity; redundant with the now-default-on
                 # classifier eligibility (these tests exercise the classifier).
@@ -196,51 +230,9 @@ class FacetIngestCompositionTests(unittest.TestCase):
             # provenance is a contract, not a classification.
             self.assertEqual(row["authority"], "canonical", rel)
 
-    def test_bullet_lessons_parser_labels_are_trap_stamped_without_classifier(self) -> None:
-        lessons = self.repo / "docs" / "lessons.md"
-        lessons.write_text(
-            "\n".join([
-                "- TRAP (2026-01-01): retry storm caused duplicate ledger writes.",
-                "- PATTERN (2026-01-02): use idempotency keys for external retries.",
-                "- REVIEW_PATTERN (2026-01-03): reviewers should check retry idempotency.",
-            ]),
-            encoding="utf-8",
-        )
-        cfg = replace(
-            self.cfg,
-            sources=(
-                SourceConfig(
-                    name="lessons",
-                    path="docs/lessons.md",
-                    parser="bullet_lessons",
-                    embedding_eligible=True,
-                ),
-            ),
-        )
-
-        _build_isolated(cfg)
-
-        conn = sqlite3.connect(str(cfg.index_path))
-        conn.row_factory = sqlite3.Row
-        try:
-            rows = conn.execute(
-                "SELECT type, content_type, content_types FROM chunks "
-                "WHERE source = 'lessons'"
-            ).fetchall()
-        finally:
-            conn.close()
-
-        self.assertEqual({row["type"] for row in rows}, {"TRAP", "PATTERN", "REVIEW_PATTERN"})
-        for row in rows:
-            self.assertEqual(row["content_type"], "trap")
-            self.assertEqual(row["content_types"], '["trap"]')
-
-    def test_default_lessons_source_auto_parser_stamps_trap_by_name(self) -> None:
-        # The default config ships `lessons`/`errors` with parser='auto' (the
-        # bullet shape is not known at config level), so the deterministic trap
-        # stamp is keyed by the canonical source NAME, not the parser. Guards the
-        # default-config shape after the archive source-name removal — the NAME
-        # branch the shape-pinned tests above do not exercise.
+    def test_dated_entries_labels_are_trap_stamped_without_classifier(self) -> None:
+        # The source is parser-less (auto): shape detection routes it to the
+        # dated_entries extractor, stamping TRAP/PATTERN labels by base_shape.
         lessons = self.repo / "docs" / "lessons.md"
         lessons.write_text(
             "\n".join([
@@ -278,6 +270,41 @@ class FacetIngestCompositionTests(unittest.TestCase):
         for row in rows:
             self.assertEqual(row["content_type"], "trap")
             self.assertEqual(row["content_types"], '["trap"]')
+
+    def test_facet_source_name_stamps_content_type_without_frontmatter(self) -> None:
+        # wovbabdcs MEDIUM: a facet source (decisions/rules/design) whose file
+        # carries NO frontmatter `type:` and NO override is still
+        # content_type-stamped from its source NAME -- else a zero-config
+        # operator's bare ADRs/rules index unreachable through the facet-routed
+        # recall tools. The name tier is deterministic, so it fires with no
+        # classifier staged (the isolated build clears the classifier env).
+        import json
+        for name, ct in (("decisions", "decision"), ("rules", "rule"), ("design", "design")):
+            rel = f"{name}/doc.md"
+            p = self.repo / "docs" / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(
+                "## Heading\n\nPlain section content, no frontmatter type marker.\n",
+                encoding="utf-8",
+            )
+            cfg = replace(
+                self.cfg,
+                sources=(
+                    SourceConfig(
+                        name=name,
+                        path=f"docs/{rel}",
+                        parser="auto",
+                        embedding_eligible=True,
+                    ),
+                ),
+            )
+            _build_isolated(cfg)
+            row = _rows(cfg.index_path)[f"docs/{rel}"]
+            self.assertEqual(row["content_type"], ct, name)
+            self.assertEqual(json.loads(row["content_types"]), [ct], name)
+            # Deterministic name tier -> no classifier confidence/version.
+            self.assertIsNone(row["facet_confidence"], name)
+            self.assertIsNone(row["classifier_version"], name)
 
     def test_renamed_auto_parser_bullet_log_stamps_trap_without_classifier(self) -> None:
         # Codex F1: a renamed/archived lesson log with parser='auto' (NOT named
@@ -343,7 +370,7 @@ class FacetIngestCompositionTests(unittest.TestCase):
                 SourceConfig(
                     name="rotated_logs",
                     path="archive/lessons-2026-q1.md",
-                    parser="bullet_lessons",
+                    parser="auto",  # auto detects the dated_entries shape
                     embedding_eligible=True,
                 ),
             ),
@@ -379,6 +406,104 @@ class FacetIngestCompositionTests(unittest.TestCase):
         row = _rows(cfg.index_path)["docs/notes/orthogonal.md"]
         self.assertEqual(row["content_type"], "rule")
         self.assertEqual(row["action_vector"], "require")
+
+    def test_warm_rebuild_reuses_facet_cache_skips_classifier(self) -> None:
+        # Composition: a full build_index stamps classifier facets; a SECOND
+        # unchanged build_index reads them back via _read_existing_facets and
+        # does NOT re-invoke the classifier (the warm-rebuild fast path). A
+        # classifier-derived row (the unlabeled note) is the probe — it has a
+        # NON-NULL classifier_version, so it is cacheable.
+        from daecore.inference.comprehension_classifier import FacetStamps
+
+        calls = {"n": 0}
+
+        class _CountingClassifier:
+            version = "stub@1"
+            tau_version = "stub-tau"
+
+            def classify_batch(self, texts, *, on_progress=None):
+                calls["n"] += len(texts)
+                return [FacetStamps(content_types=("design",), posteriors={"design": 0.7},
+                                    classifier_version="stub@1", tau_version="stub-tau")
+                        for _ in texts]
+
+        def _build_with_clf():
+            with mock.patch.dict(os.environ), \
+                 mock.patch.object(indexer, "make_embedder", return_value=_FakeEmbedder()), \
+                 mock.patch.object(indexer, "_load_ingest_classifier",
+                                   return_value=_CountingClassifier()):
+                os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+                _seed_via_global_core(self.cfg)
+
+        _build_with_clf()
+        first = calls["n"]
+        self.assertGreater(first, 0, "cold build must invoke the classifier")
+        # The classifier stamp persisted (the two unlabeled notes → design).
+        rows = _rows(self.cfg.index_path)
+        self.assertEqual(rows["docs/notes/freeform.md"]["content_type"], "design")
+        self.assertEqual(rows["docs/notes/freeform.md"]["classifier_version"], "stub@1")
+
+        calls["n"] = 0
+        _build_with_clf()
+        self.assertEqual(
+            calls["n"], 0,
+            "warm rebuild with no content change must reuse cached facets, "
+            "not re-invoke the classifier",
+        )
+        # Facets survive the cache round-trip unchanged.
+        rows2 = _rows(self.cfg.index_path)
+        self.assertEqual(rows2["docs/notes/freeform.md"]["content_type"], "design")
+        self.assertEqual(rows2["docs/notes/freeform.md"]["classifier_version"], "stub@1")
+
+
+    def test_warm_rebuild_reuses_memory_embed_cache(self) -> None:
+        # Composition (symmetric to the facet warm-rebuild test): a memory
+        # record is embedded on the COLD build, then a second unchanged
+        # build_index reuses its vector via _read_existing_memory_embeddings ->
+        # _build_index_core mem_cache -> project_all_records all-cached path, so
+        # the embedder never sees the memory content again. Proves the
+        # read-before-reset + read-back wiring, not just project_all_records.
+        from daecore.memory import MemoryStore
+
+        store = MemoryStore(self.cfg)  # isolated store (conftest sandboxes home)
+        mem_text = "Durable note: webhook retries need idempotency keys to avoid dup ledger writes."
+        store.remember(mem_text, types=["observation"])
+        self.assertTrue(any(r.content == mem_text for r in store.list_records()))
+
+        seen: list[str] = []
+
+        class _RecordingEmbedder:
+            def embed(self, texts, batch_size=None, parallel=None):
+                seen.extend(texts)
+                return [_vec_for(t) for t in texts]
+
+        def _build():
+            with mock.patch.dict(os.environ), \
+                 mock.patch.object(indexer, "make_embedder", return_value=_RecordingEmbedder()), \
+                 mock.patch.object(indexer, "_load_ingest_classifier", return_value=None):
+                os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+                _seed_via_global_core(self.cfg)
+
+        _build()
+        self.assertIn(mem_text, seen, "cold build must embed the memory content")
+        # The memory row landed in the index (mem:<id>).
+        import sqlite3 as _sql
+        conn = _sql.connect(str(self.cfg.index_path))
+        try:
+            n_mem = conn.execute(
+                "SELECT COUNT(*) FROM chunks WHERE source = 'memory'"
+            ).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(n_mem, 1)
+
+        seen.clear()
+        _build()
+        self.assertNotIn(
+            mem_text, seen,
+            "warm rebuild must reuse the cached memory vector, not re-embed it",
+        )
+
 
 def _corpus_dates(db_path: Path) -> dict[str, str | None]:
     conn = sqlite3.connect(str(db_path))
@@ -531,6 +656,74 @@ class ClassifyAndStampHelperTests(unittest.TestCase):
             calls["n"], 1,
             "git tier must run once per source_path, not once per section",
         )
+
+    def test_classify_reuses_cached_facets_when_version_matches(self) -> None:
+        # Warm-rebuild fast path: a chunk whose chunk_id is in the facet cache
+        # with a matching (classifier_version, tau_version) reuses the cached
+        # stamp and does NOT re-invoke the GPU classifier.
+        from daecore.inference.comprehension_classifier import FacetStamps
+        from daecore import storage
+
+        cfg = replace(self.cfg, sources=(
+            SourceConfig(name="general", path_glob="general/**/*.md", embedding_eligible=True),
+        ))
+        calls = {"n": 0}
+
+        class _CountingStub:
+            version = "v9"
+            tau_version = "t9"
+
+            def classify_batch(self, texts, *, on_progress=None):
+                calls["n"] += len(texts)
+                return [FacetStamps(content_types=("decision",), posteriors={"decision": 0.9},
+                                    classifier_version="v9", tau_version="t9") for _ in texts]
+
+        chunk = {"source": "general", "source_path": "general/x.md",
+                 "section_path": "## X", "content": _CLASSIFY_BODY}
+        cid = storage.chunk_id(chunk["content"], chunk["source_path"], chunk["section_path"])
+        cached = FacetStamps(content_types=("rule",), posteriors={"rule": 0.8},
+                             classifier_version="v9", tau_version="t9")
+
+        indexer._classify_and_stamp_facets(
+            cfg, [chunk], classifier=_CountingStub(), facet_cache={cid: cached},
+        )
+        self.assertEqual(calls["n"], 0, "cached chunk must not re-invoke the classifier")
+        # Reused the cached stamp ("rule"), not the stub's fresh ("decision").
+        self.assertEqual(chunk["content_types"], ["rule"])
+        self.assertEqual(chunk["content_type"], "rule")
+        self.assertEqual(chunk["classifier_version"], "v9")
+
+    def test_classify_cache_invalidates_on_version_change(self) -> None:
+        # A cached stamp whose classifier_version != the current classifier's is
+        # ignored — the chunk is re-classified so a model upgrade re-stamps.
+        from daecore.inference.comprehension_classifier import FacetStamps
+        from daecore import storage
+
+        cfg = replace(self.cfg, sources=(
+            SourceConfig(name="general", path_glob="general/**/*.md", embedding_eligible=True),
+        ))
+        calls = {"n": 0}
+
+        class _CountingStub:
+            version = "v9"
+            tau_version = "t9"
+
+            def classify_batch(self, texts, *, on_progress=None):
+                calls["n"] += len(texts)
+                return [FacetStamps(content_types=("decision",), posteriors={"decision": 0.9},
+                                    classifier_version="v9", tau_version="t9") for _ in texts]
+
+        chunk = {"source": "general", "source_path": "general/x.md",
+                 "section_path": "## X", "content": _CLASSIFY_BODY}
+        cid = storage.chunk_id(chunk["content"], chunk["source_path"], chunk["section_path"])
+        stale = FacetStamps(content_types=("rule",), posteriors={"rule": 0.8},
+                            classifier_version="v8", tau_version="t9")  # old classifier_version
+
+        indexer._classify_and_stamp_facets(
+            cfg, [chunk], classifier=_CountingStub(), facet_cache={cid: stale},
+        )
+        self.assertEqual(calls["n"], 1, "stale-version cache entry must re-classify")
+        self.assertEqual(chunk["content_types"], ["decision"])  # fresh stamp wins
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -174,19 +174,24 @@ class IndexerInductionHookTests(unittest.TestCase):
                     f'to clear floors easily.\n',
                     encoding='utf-8',
                 )
+            # FLAGGED (Rule C): parser="sections" is now ignored (forced to "auto");
+            # auto always adds parser_trace. The old assertion that parser_trace is
+            # absent is invalid post-cutover. The real contract being pinned is that
+            # induction produces no sidecar when the corpus has no labeled spans to
+            # induce from — that assertion is preserved unchanged below.
             (tdp / 'daecore.toml').write_text(
                 'schema_version = 1\n'
                 '[induce]\nenabled = true\n'
-                '[[sources]]\nname = "adr"\npath = "adr"\nparser = "sections"\n',
+                '[[sources]]\nname = "adr"\npath = "adr"\n',
                 encoding='utf-8',
             )
             cfg = daecore_config.load_config(tdp / 'daecore.toml')
             raw = indexer._collect_chunks(cfg)
-            # No parser_trace because `sections` parser doesn't add it.
+            # auto now always stamps parser_trace; the key being present is correct.
             for c in raw:
-                self.assertNotIn('parser_trace', c.get('metadata') or {})
+                self.assertIn('parser_trace', c.get('metadata') or {})
             indexer._maybe_run_induction(cfg, raw)
-            # No sidecar emitted — nothing to induce on.
+            # No sidecar emitted — nothing to induce on (no labeled spans).
             self.assertFalse((tdp / '.daecore' / 'induced-rules.json').exists())
 
 

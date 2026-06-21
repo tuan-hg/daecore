@@ -41,7 +41,7 @@ def _make_workspace(root: Path, *, doc_name: str, body: str) -> None:
     root.mkdir(parents=True, exist_ok=True)
     (root / "daecore.toml").write_text(
         'schema_version = 1\n\n[[sources]]\nname = "docs"\npath = "docs"\n'
-        'recursive = true\nglob = "*.md"\nparser = "markdown_section"\n',
+        'recursive = true\nglob = "*.md"\n',
         encoding="utf-8",
     )
     docs = root / "docs"
@@ -159,3 +159,284 @@ def test_single_repo_index_is_not_global(tmp_path):
     assert cfg.is_global is False
     assert cfg.registry_signature is None
     assert cfg.index_path == (a / ".daecore" / "index.db")
+
+
+def test_warm_global_rebuild_reuses_facet_and_memory_caches(tmp_path):
+    # Stage C: a warm global rebuild (N=1 workspace) reuses classifier facet
+    # stamps + memory vectors — the global core mirror of
+    # test_facet_ingest::test_warm_rebuild_reuses_facet_cache_skips_classifier
+    # and test_warm_rebuild_reuses_memory_embed_cache, but via build_global_index.
+    #
+    # Pins RED-TEAM BREAK #3 directly: the facet cache is keyed by the STORED,
+    # workspace-SCOPED chunk id, so the warm hit only lands if the per-workspace
+    # classify threads workspace_id into its chunk_id lookup. A bare port (3-arg
+    # key) silently dead-caches → the classifier re-runs on the warm build.
+    from daecore.inference.comprehension_classifier import FacetStamps
+    from daecore.memory import MemoryStore
+
+    a = tmp_path / "repo-a"
+    # An unlabeled note (no frontmatter type:) → has no deterministic facet, so
+    # it routes to the classifier; that makes it the cacheable probe.
+    _make_workspace(
+        a, doc_name="freeform.md",
+        body="# Notes\n\nSome free-form notes about a decision reached during "
+             "the meeting today, with enough body to index as a real chunk.\n",
+    )
+    register_workspace(_entry("ws-a", a, "repo-a"))
+    cfg = load_config(a / "daecore.toml", repo_root=a)
+    assert cfg.is_global is True
+
+    # A memory record exercises the memory-embed cache half.
+    store = MemoryStore(cfg)
+    mem_text = ("Durable note: webhook retries need idempotency keys to avoid "
+                "duplicate ledger writes.")
+    store.remember(mem_text, types=["observation"])
+
+    calls = {"n": 0}
+    seen: list[str] = []
+
+    class _CountingClassifier:
+        version = "stub@1"
+        tau_version = "stub-tau"
+
+        def classify_batch(self, texts, *, on_progress=None):
+            calls["n"] += len(texts)
+            return [
+                FacetStamps(content_types=("design",), posteriors={"design": 0.7},
+                            classifier_version="stub@1", tau_version="stub-tau")
+                for _ in texts
+            ]
+
+    class _RecordingEmbedder:
+        def embed(self, texts, batch_size=None, parallel=None):
+            seen.extend(texts)
+            return [np.ones(_DIM, dtype=np.float32) for _ in texts]
+
+    def _build():
+        with mock.patch.dict(os.environ), \
+             mock.patch.object(indexer, "make_embedder",
+                               return_value=_RecordingEmbedder()), \
+             mock.patch.object(indexer, "_load_ingest_classifier",
+                               return_value=_CountingClassifier()):
+            os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+            return indexer.build_global_index(cfg, load_registry())
+
+    # Cold build: classifier runs, memory content is embedded.
+    _build()
+    assert calls["n"] > 0, "cold global build must invoke the classifier"
+    assert mem_text in seen, "cold global build must embed the memory content"
+    rows = _chunks_by_workspace(cfg.index_path)
+    assert rows.get("ws-a", 0) >= 1
+
+    # Warm build (no content change): both caches must hit.
+    calls["n"] = 0
+    seen.clear()
+    _build()
+    assert calls["n"] == 0, (
+        "warm global rebuild must reuse cached facets (workspace-scoped key), "
+        "not re-invoke the classifier"
+    )
+    assert mem_text not in seen, (
+        "warm global rebuild must reuse the cached memory vector, not re-embed it"
+    )
+    # Defense-in-depth: the cache must not just be HIT, the stamp must LAND —
+    # a warm rebuild that skips the classifier but drops the facet stamp would
+    # pass the skip assertions above with a null-faceted index.
+    conn = sqlite3.connect(str(cfg.index_path))
+    try:
+        cts = {
+            r[0]
+            for r in conn.execute(
+                "SELECT content_type FROM chunks "
+                "WHERE workspace_id='ws-a' AND memory_class='corpus'"
+            )
+        }
+    finally:
+        conn.close()
+    assert "design" in cts, (
+        "warm rebuild must re-apply the cached classifier stamp, not leave NULL"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Build-core contracts re-homed from the deleted single-repo `_build_index_core`
+# (plan-phase-15.9 §25 Stage E). These pinned snapshot/restore + empty-guard on
+# the old in-place core; the SOLE core (`build_global_index` / `build_index`)
+# uses a strictly safer temp-build + atomic-swap, so the same contracts —
+# "a failed or empty rebuild never destroys a working index" — are re-pinned
+# here on the global path.
+# ---------------------------------------------------------------------------
+
+
+def test_build_global_raise_mid_build_leaves_live_index_untouched(tmp_path):
+    # Atomicity: a mid-build failure (embedder raises) must NOT touch the live
+    # index. The global core builds into a `.rebuild` temp and only swaps on
+    # success, so the live index is byte-identical after the failure.
+    a = tmp_path / "repo-a"
+    _make_workspace(
+        a, doc_name="a.md",
+        body="# Alpha\n\nThe alpha workspace documentation, with enough body "
+             "content for the section parser to index it as a real chunk.\n",
+    )
+    register_workspace(_entry("ws-a", a, "repo-a"))
+    cfg = load_config(a / "daecore.toml", repo_root=a)
+
+    # Seed a populated live index via a clean build.
+    _build_global(cfg, load_registry())
+    assert _chunks_by_workspace(cfg.index_path).get("ws-a", 0) >= 1
+    live_bytes = cfg.index_path.read_bytes()
+
+    class _RaisingEmbedder:
+        def embed(self, texts, batch_size=None, parallel=None):
+            raise RuntimeError("simulated mid-build embed failure")
+
+    # Edit the doc so the warm cache misses → the embedder is invoked → raises.
+    (a / "docs" / "a.md").write_text(
+        "# Alpha v2\n\nCompletely different body content so no cached embedding "
+        "is reused and the embedder must run, then explode mid-build.\n",
+        encoding="utf-8",
+    )
+    with mock.patch.dict(os.environ), mock.patch.object(
+        indexer, "make_embedder", return_value=_RaisingEmbedder()
+    ):
+        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        with pytest.raises(RuntimeError):
+            indexer.build_global_index(cfg, load_registry())
+
+    # The live index must be byte-for-byte unchanged — temp+swap never touched it.
+    assert cfg.index_path.read_bytes() == live_bytes, (
+        "a mid-build failure must leave the live index byte-identical"
+    )
+    # No orphan .rebuild left behind.
+    assert not cfg.index_path.with_suffix(
+        cfg.index_path.suffix + ".rebuild"
+    ).exists()
+
+
+def test_build_global_zero_chunks_over_populated_raises_and_preserves(tmp_path):
+    # Empty-rebuild guard: a rebuild that yields 0 chunks over a populated index
+    # must raise EmptyRebuildError and leave the live index intact.
+    a = tmp_path / "repo-a"
+    _make_workspace(
+        a, doc_name="a.md",
+        body="# Alpha\n\nThe alpha workspace documentation, with enough body "
+             "content for the section parser to index it as a real chunk.\n",
+    )
+    register_workspace(_entry("ws-a", a, "repo-a"))
+    cfg = load_config(a / "daecore.toml", repo_root=a)
+    _build_global(cfg, load_registry())
+    assert _chunks_by_workspace(cfg.index_path).get("ws-a", 0) >= 1
+    live_bytes = cfg.index_path.read_bytes()
+
+    # Empty the workspace's sources so the rebuild parses 0 chunks.
+    (a / "docs" / "a.md").unlink()
+
+    with mock.patch.dict(os.environ), mock.patch.object(
+        indexer, "make_embedder", return_value=_FakeEmbedder()
+    ):
+        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
+        with pytest.raises(indexer.EmptyRebuildError):
+            indexer.build_global_index(cfg, load_registry())
+
+    assert cfg.index_path.read_bytes() == live_bytes, (
+        "a 0-chunk rebuild must not wipe a populated index"
+    )
+
+
+def test_build_global_zero_chunks_allowed_with_override(tmp_path):
+    # DAECORE_ALLOW_EMPTY_REBUILD=1 lets a 0-chunk rebuild swap in over a
+    # populated index (explicit operator opt-out).
+    a = tmp_path / "repo-a"
+    _make_workspace(
+        a, doc_name="a.md",
+        body="# Alpha\n\nThe alpha workspace documentation, with enough body "
+             "content for the section parser to index it as a real chunk.\n",
+    )
+    register_workspace(_entry("ws-a", a, "repo-a"))
+    cfg = load_config(a / "daecore.toml", repo_root=a)
+    _build_global(cfg, load_registry())
+    (a / "docs" / "a.md").unlink()
+
+    with mock.patch.dict(os.environ), mock.patch.object(
+        indexer, "make_embedder", return_value=_FakeEmbedder()
+    ):
+        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        os.environ["DAECORE_ALLOW_EMPTY_REBUILD"] = "1"
+        result = indexer.build_global_index(cfg, load_registry())
+    assert result["chunk_count"] == 0
+
+
+def test_build_index_wrapper_raises_without_registry(tmp_path):
+    # The `build_index` convenience wrapper requires an absorbed workspace.
+    # With no registry it raises (the deliberate-intake contract: absorb first).
+    a = tmp_path / "solo"
+    _make_workspace(a, doc_name="x.md", body="# X\n\nSolo content.\n")
+    assert load_registry() is None
+    cfg = load_config(a / "daecore.toml", repo_root=a)
+    with pytest.raises(indexer.EmptyRebuildError):
+        indexer.build_index(cfg)
+
+
+def test_build_index_into_builds_dest_and_warm_caches(tmp_path):
+    # build_index_into is the out-of-place sibling of build_global_index (the
+    # daemon warmup-swap path): it routes the SOLE core into dest_path, warm-
+    # caching embeddings from the live index. Pin the SUCCESS path (the raise
+    # path is covered in test_indexer_scanner_unavailable): chunks land in dest,
+    # duration is recorded, and a second build into a fresh dest reuses the warm
+    # cache from the live index instead of cold re-embedding.
+    a = tmp_path / "repo-a"
+    _make_workspace(
+        a, doc_name="a.md",
+        body="# Alpha\n\nThe alpha workspace documentation, with enough body "
+             "content for the section parser to index it as a real chunk.\n",
+    )
+    register_workspace(_entry("ws-a", a, "repo-a"))
+    cfg = load_config(a / "daecore.toml", repo_root=a)
+
+    # Seed the live index so the out-of-place build has a warm cache to read.
+    _build_global(cfg, load_registry())
+    assert _chunks_by_workspace(cfg.index_path).get("ws-a", 0) >= 1
+
+    dest = tmp_path / "home" / "warm.db"
+    with mock.patch.dict(os.environ), mock.patch.object(
+        indexer, "make_embedder", return_value=_FakeEmbedder()
+    ):
+        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        result = indexer.build_index_into(cfg, str(dest))
+
+    # Chunks landed in dest (NOT the live index path), tagged ws-a.
+    assert dest.exists()
+    assert _chunks_by_workspace(dest).get("ws-a", 0) >= 1
+    assert indexer.LAST_INDEX_DURATION_MS_META in result
+    # Warm cache from the live index was reused (no cold re-embed of every chunk).
+    assert result.get("cached", 0) >= 1, (
+        "out-of-place build must reuse the live index's warm embedding cache"
+    )
+
+
+def test_build_index_wrapper_records_duration(tmp_path):
+    # The wrapper records last-index duration metadata for health, same as the
+    # old single-repo build_index did.
+    from daecore import storage
+
+    a = tmp_path / "repo-a"
+    _make_workspace(
+        a, doc_name="a.md",
+        body="# Alpha\n\nThe alpha workspace documentation, with enough body "
+             "content for the section parser to index it as a real chunk.\n",
+    )
+    register_workspace(_entry("ws-a", a, "repo-a"))
+    cfg = load_config(a / "daecore.toml", repo_root=a)
+    with mock.patch.dict(os.environ), mock.patch.object(
+        indexer, "make_embedder", return_value=_FakeEmbedder()
+    ):
+        os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+        result = indexer.build_index(cfg)
+    assert indexer.LAST_INDEX_DURATION_MS_META in result
+    conn = storage.open_db(str(cfg.index_path))
+    try:
+        stored = storage.get_meta(conn, indexer.LAST_INDEX_DURATION_MS_META)
+    finally:
+        conn.close()
+    assert stored is not None

@@ -65,8 +65,7 @@ class MaintenanceReportTests(unittest.TestCase):
             'schema_version = 1\n'
             '[[sources]]\n'
             'name = "lessons"\n'
-            'path = "docs/lessons.md"\n'
-            'parser = "markdown_section"\n',
+            'path = "docs/lessons.md"\n',
             encoding='utf-8',
         )
         return load_config(toml)

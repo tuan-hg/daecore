@@ -1,12 +1,14 @@
-"""Parser registry — markdown shapes Daecore can chunk natively.
+"""Parser registry.
 
-Each parser is a callable that takes (path, source_name, options, repo_root)
-and yields chunk dicts. Chunk dicts have the contract `storage.insert_chunk`
-expects: `source` (str), `source_path` (str, repo-relative posix), `content`
-(str), and optional `date`, `type`, `title`, `section_path`, `metadata`.
+`auto` (parsers/auto.py) is the sole registered parser: it detects each
+file's shape and dispatches to a per-shape extractor in `builtin.py`. A parser
+is a callable taking (path, source_name, options, repo_root) and yielding chunk
+dicts with the contract `storage.insert_chunk` expects: `source` (str),
+`source_path` (str, repo-relative posix), `content` (str), and optional `date`,
+`type`, `title`, `section_path`, `metadata`.
 
-To add a parser: implement the callable, register via `@register('name')`.
-daecore.toml `[[sources]] parser = "<name>"` then routes to it.
+To support a new shape: add an extractor in `builtin.py`, a detection signal +
+dispatch branch in `auto.py`, and a corpus fixture + label in `eval/parser/`.
 """
 from __future__ import annotations
 
@@ -22,21 +24,16 @@ Parser = Callable[[Path, str, dict[str, Any], Path], list[ChunkDict]]
 _REGISTRY: dict[str, Parser] = {}
 
 
-def register(*names: str):
-    """Decorator: register a parser under one or more names.
+def register(name: str):
+    """Decorator: register a parser under `name`.
 
-    First positional arg is the primary/canonical name; remaining args
-    are aliases (typically the deprecated pre-rename names kept for
-    back-compat with existing daecore.toml installs). Looked up identically
-    via `get(name)`.
-
-    Single-arg call (`@register('foo')`) keeps the original semantics.
+    `auto` is the sole registered parser; the per-shape extractors in
+    `builtin.py` are plain functions `auto` dispatches to, not registry entries.
     """
     def _decorator(fn: Parser) -> Parser:
-        for name in names:
-            if name in _REGISTRY:
-                raise ValueError(f"parser {name!r} already registered")
-            _REGISTRY[name] = fn
+        if name in _REGISTRY:
+            raise ValueError(f"parser {name!r} already registered")
+        _REGISTRY[name] = fn
         return fn
     return _decorator
 
@@ -176,9 +173,9 @@ def expand_paths(
     return contained
 
 
-# Import-side-effect: registers all built-in parsers.
-# Import-side-effect: registers the `auto` parser (universal/dispatcher).
-# Must come AFTER builtin import — `auto` dispatches into builtin extractors.
+# Import side-effect: `auto` registers itself as the sole parser. `builtin`
+# holds the per-shape extractors `auto` dispatches to (no registration); it is
+# imported here so both modules load when the registry is first touched.
 from daecore.parsers import (  # noqa: E402
     auto,  # noqa: E402,F401
     builtin,  # noqa: E402,F401

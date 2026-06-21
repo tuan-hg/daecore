@@ -71,7 +71,13 @@ BODY_C = "Third section body inserted during a modify-flow assertion here."
 # Shared config / helpers
 # ---------------------------------------------------------------------------
 
+_WSID = "ws-a"
+
+
 def _make_config(repo: Path, *, graph: GraphConfig | None = None) -> Config:
+    # `workspace_id=_WSID`: `_seeded_index` builds through the SOLE global core
+    # (plan-phase-15.9 §25), which tags chunks with this id; the subsequent
+    # delta_update_for_file calls scope by the same id so they match.
     return Config(
         repo_root=repo,
         config_path=None,
@@ -83,12 +89,13 @@ def _make_config(repo: Path, *, graph: GraphConfig | None = None) -> Config:
             SourceConfig(
                 name="docs",
                 path_glob="docs/**/*.md",
-                parser="markdown_section",
+                parser="auto",
                 recursive=True,
             ),
         ),
         graph=graph or GraphConfig(),
         live_reindex=LiveReindexConfig(),
+        workspace_id=_WSID,
     )
 
 
@@ -176,27 +183,72 @@ def _facet_snapshot(db_path: Path) -> dict[str, tuple]:
 
 
 class _stub_embedder:
-    """Context manager: patches make_embedder + _embedder_providers on indexer."""
+    """Context manager: neutralize the indexer's heavy/non-deterministic ingest
+    models -- the embedder (make_embedder + _embedder_providers) AND the
+    comprehension classifier.
+
+    The classifier stamps `facet_confidence` from a BATCHED forward pass whose
+    per-text result depends on batch composition (dynamic padding). A full build
+    classifies every chunk in one batch; a delta classifies only the changed
+    file's chunks -- so the SAME chunk lands a tiny float-different confidence on
+    the two paths, breaking the delta-vs-full parity assertions on exact
+    equality. Forcing the classifier off makes facet stamping deterministically
+    NULL on both paths, isolating the parity tests to chunk + deterministic-facet
+    identity (their actual intent). The unit suite is meant to run model-free
+    (tests/conftest.py pops the classifier env, but `cc.load_default()` can still
+    find a fallback bundle, so disable it here at the seam)."""
 
     def __enter__(self):
         self._p1 = patch.object(
             indexer, '_embedder_providers', return_value=['CPUExecutionProvider']
         )
         self._p2 = patch.object(indexer, 'make_embedder', return_value=_FakeEmbedder())
+        self._p3 = patch.object(indexer, '_load_ingest_classifier', return_value=None)
         self._p1.start()
         self._p2.start()
+        self._p3.start()
         return self
 
     def __exit__(self, *_):
+        self._p3.stop()
         self._p2.stop()
         self._p1.stop()
+
+
+def _seed_via_global_core(cfg: Config) -> dict:
+    """Build `cfg` through the SOLE global build core (plan-phase-15.9 §25).
+
+    The single-repo build core was deleted; the global core loops over
+    registered workspaces and re-resolves each from disk. These tests build
+    their Config in-memory, so register ONE workspace and patch the resolver to
+    return `cfg` verbatim. Builds into `cfg.index_path`; chunks are tagged
+    `cfg.workspace_id` so the delta path (scoped by that id) matches. Call inside
+    a `_stub_embedder()` context.
+    """
+    from daecore.workspace.registry import (
+        WorkspaceEntry,
+        load_registry,
+        register_workspace,
+    )
+    if load_registry() is None or load_registry().get(cfg.workspace_id) is None:
+        register_workspace(
+            WorkspaceEntry(
+                workspace_id=cfg.workspace_id,
+                display_name=cfg.workspace_id,
+                root_path=str(cfg.repo_root),
+                sources_origin="toml",
+                added_at="2026-06-20T00:00:00Z",
+            )
+        )
+    with patch.object(indexer, "_resolve_workspace_config", return_value=cfg):
+        return indexer.build_global_index(cfg, load_registry())
 
 
 def _seeded_index(cfg: Config, f: Path, content: str) -> None:
     """Write `content` to `f` and build the index via the stub embedder."""
     f.write_text(content)
     with _stub_embedder():
-        indexer.build_index(cfg)
+        _seed_via_global_core(cfg)
 
 
 # ---------------------------------------------------------------------------
@@ -299,7 +351,7 @@ class DeltaUpdateTests(unittest.TestCase):
             f"## Referrer\n\nMentions sec-001-target with extra context. {BODY_B}\n"
         )
         with _stub_embedder():
-            indexer.build_index(cfg)
+            _seed_via_global_core(cfg)
 
         target_path = "docs/target.md"
         initial_dst_refs = _ref_count_for(cfg.index_path, target_path)
@@ -421,112 +473,6 @@ class DeltaUpdateTests(unittest.TestCase):
         )
 
 
-class IncrementalRefreshTests(unittest.TestCase):
-    """Planner-level tests for `build_index_incremental`.
-
-    The per-file delta primitive is tested above. These tests pin the
-    CLI-facing refresh mode: it must plan source-file additions,
-    modifications, and deletions without taking the full-rebuild
-    `reset_corpus` path.
-    """
-
-    def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
-        self.repo = Path(self._tmp.name).resolve()
-        (self.repo / "docs").mkdir()
-        self.cfg = _make_config(self.repo)
-        self.primary = self.repo / "docs" / "notes.md"
-        self.secondary = self.repo / "docs" / "old.md"
-        self.primary.write_text(
-            f"## Section A\n\n{BODY_A}\n\n## Section B\n\n{BODY_B}\n"
-        )
-        self.secondary.write_text(f"## Old\n\n{BODY_A}\n")
-        with _stub_embedder():
-            indexer.build_index(self.cfg)
-        self.assertEqual(_chunk_count(self.cfg.index_path), 3)
-
-    def tearDown(self) -> None:
-        self._tmp.cleanup()
-
-    def _touch_future(self, path: Path) -> None:
-        future = time.time() + 2
-        path.touch()
-        import os
-        os.utime(path, (future, future))
-
-    def test_incremental_refresh_updates_changed_and_deleted_files_without_reset(self) -> None:
-        self.primary.write_text(
-            f"## Section A\n\n{BODY_A}\n\n"
-            f"## Section B\n\n{BODY_B}\n\n"
-            f"## Section C\n\n{BODY_C}\n"
-        )
-        self._touch_future(self.primary)
-        self.secondary.unlink()
-
-        with patch.object(
-            storage,
-            "reset_corpus",
-            side_effect=AssertionError("incremental refresh must not reset corpus"),
-        ):
-            with _stub_embedder():
-                result = indexer.build_index_incremental(self.cfg)
-
-        self.assertEqual(result["mode"], "incremental")
-        self.assertEqual(result["updated_files"], 1)
-        self.assertEqual(result["deleted_files"], 1)
-        self.assertEqual(result["embedded"], 1)
-        self.assertGreaterEqual(result["deleted"], 1)
-        self.assertEqual(result["chunk_count"], 3)
-        self.assertEqual(_source_path_count(self.cfg.index_path, "docs/notes.md"), 3)
-        self.assertEqual(_source_path_count(self.cfg.index_path, "docs/old.md"), 0)
-        self.assertIsNotNone(_meta(self.cfg.index_path, indexer.LAST_INDEX_DURATION_MS_META))
-
-    def test_incremental_refresh_indexes_new_file_even_when_mtime_is_old(self) -> None:
-        fresh = self.repo / "docs" / "fresh.md"
-        fresh.write_text(f"## Fresh\n\n{BODY_C}\n")
-        import os
-        old = 946684800.0
-        os.utime(fresh, (old, old))
-
-        with patch.object(
-            storage,
-            "reset_corpus",
-            side_effect=AssertionError("new-file discovery should not need full reset"),
-        ):
-            with _stub_embedder():
-                result = indexer.build_index_incremental(self.cfg)
-
-        self.assertEqual(result["mode"], "incremental")
-        self.assertEqual(result["updated_files"], 1)
-        self.assertEqual(result["deleted_files"], 0)
-        self.assertEqual(result["embedded"], 1)
-        self.assertEqual(_source_path_count(self.cfg.index_path, "docs/fresh.md"), 1)
-
-    def test_incremental_refresh_falls_back_to_full_when_config_hash_changes(self) -> None:
-        drifted_cfg = replace(
-            self.cfg,
-            sources=(
-                SourceConfig(
-                    name="docs",
-                    path_glob="docs/**/*.md",
-                    parser="markdown_section",
-                    recursive=True,
-                    parser_options={"heading_level": 2},
-                ),
-            ),
-        )
-
-        def _fake_full_rebuild(config: Config) -> dict:
-            self.assertIs(config, drifted_cfg)
-            return {"chunk_count": 3, "cached": 3, "embedded": 0}
-
-        with patch.object(indexer, "build_index", side_effect=_fake_full_rebuild):
-            result = indexer.build_index_incremental(drifted_cfg)
-
-        self.assertEqual(result["mode"], "full")
-        self.assertEqual(result["fallback_reason"], "config_hash_changed")
-
-
 class DeltaDurabilityTests(unittest.TestCase):
     """Delta-path durability: a delta must converge on the same index a full
     rebuild produces, even across a mid-batch failure or a duplicate chunk_id.
@@ -552,7 +498,7 @@ class DeltaDurabilityTests(unittest.TestCase):
         self.a.write_text(f"## Alpha\n\n{BODY_A}\n")
         self.b.write_text(f"## Beta\n\n{BODY_B}\n")
         with _stub_embedder():
-            indexer.build_index(self.cfg)
+            _seed_via_global_core(self.cfg)
         self.assertEqual(_chunk_count(self.cfg.index_path), 2)
 
     def tearDown(self) -> None:
@@ -565,73 +511,10 @@ class DeltaDurabilityTests(unittest.TestCase):
         sibling = self.repo / "full.db"
         full_cfg = replace(self.cfg, index_path=sibling)
         with _stub_embedder():
-            indexer.build_index(full_cfg)
+            _seed_via_global_core(full_cfg)
         snap = _facet_snapshot(sibling)
         sibling.unlink()
         return snap
-
-    # ------------------------------------------------------------------
-    # FIX 1 — mid-batch failure must NOT advance the freshness watermark
-    # ------------------------------------------------------------------
-
-    def test_failed_batch_leaves_watermark_and_retry_matches_full_build(self) -> None:
-        """A 2nd-file delta failure leaves `indexed_at` unchanged; a retry
-        processes both files and converges on a full-build-identical index.
-
-        Mutation (pre-fix, per-file watermark bump): the first file's delta
-        commits the watermark to "now", so on the retry the unprocessed second
-        file's mtime no longer exceeds the watermark and it is skipped — the
-        final-vs-full parity assertion then FAILS.
-        """
-        import os
-        # Seed the watermark decades in the past; set both changed files'
-        # mtimes just above it. Now a correct deferred bump leaves the
-        # watermark in the past on failure (both files stay discoverable),
-        # while a per-file bump would jump it past these mtimes.
-        _set_watermark(self.cfg.index_path, self._PAST_WATERMARK)
-        self.a.write_text(f"## Alpha\n\n{BODY_A}\n\n## Gamma\n\n{BODY_C}\n")
-        self.b.write_text(f"## Beta\n\n{BODY_B}\n\n## Delta\n\n{BODY_A} extra body here.\n")
-        os.utime(self.a, (self._PAST_MTIME, self._PAST_MTIME))
-        os.utime(self.b, (self._PAST_MTIME, self._PAST_MTIME))
-        before_watermark = _meta(self.cfg.index_path, "indexed_at")
-
-        # Fail the SECOND delta call. The real first call has already committed
-        # its chunk rows (watermark deferred); the batch-end bump must not fire.
-        real_delta = indexer.delta_update_for_file
-        calls = [0]
-
-        def _flaky_delta(config, abs_path, **kwargs):
-            calls[0] += 1
-            if calls[0] == 2:
-                raise RuntimeError("injected mid-batch delta failure")
-            return real_delta(config, abs_path, **kwargs)
-
-        with patch.object(indexer, "delta_update_for_file", side_effect=_flaky_delta):
-            with _stub_embedder():
-                with self.assertRaises(RuntimeError):
-                    indexer.build_index_incremental(self.cfg)
-
-        after_watermark = _meta(self.cfg.index_path, "indexed_at")
-        self.assertEqual(
-            after_watermark,
-            before_watermark,
-            "failed batch must leave the freshness watermark at its old value",
-        )
-
-        # Retry: no injected failure. The old watermark must still mark BOTH
-        # changed files as modified-since-indexed, so both get processed.
-        with _stub_embedder():
-            result = indexer.build_index_incremental(self.cfg)
-        self.assertEqual(result["mode"], "incremental")
-
-        delta_snap = _facet_snapshot(self.cfg.index_path)
-        full_snap = self._full_build_snapshot()
-        self.assertEqual(
-            delta_snap,
-            full_snap,
-            "after the failed batch + retry, the incremental index must equal "
-            "a full rebuild of the identical corpus (chunks + all facet columns)",
-        )
 
     # ------------------------------------------------------------------
     # FIX 1 — the single-file watcher path still advances the watermark
@@ -672,9 +555,11 @@ class DeltaDurabilityTests(unittest.TestCase):
         dup_body = "Duplicate section body long enough to clear the chunking gate here."
         # Control: confirm the corpus genuinely yields a colliding chunk_id, so
         # this test is non-vacuous (a parser that disambiguated would void it).
+        # FLAGGED (Rule B): "markdown_section" no longer registered; "auto" dispatches
+        # to parse_sections for this H2 content, producing the same duplicate chunk_ids.
         from daecore.parsers import get as get_parser
         self.a.write_text(f"## Dup\n\n{dup_body}\n\n## Dup\n\n{dup_body}\n")
-        parsed = list(get_parser("markdown_section")(self.a, "docs", {}, self.repo))
+        parsed = list(get_parser("auto")(self.a, "docs", {}, self.repo))
         ids = [
             storage.chunk_id(c["content"], c.get("source_path", ""), c.get("section_path"))
             for c in parsed
@@ -698,6 +583,134 @@ class DeltaDurabilityTests(unittest.TestCase):
             "delta with a duplicate chunk_id must equal a full rebuild of the "
             "identical corpus (both dedupe first-write-wins)",
         )
+
+
+class WorkspaceAwareDeltaTests(unittest.TestCase):
+    """A live per-chunk delta in the shared global index must be workspace-scoped.
+
+    Two absorbed workspaces can carry an identically-named file at the same
+    relative path (`docs/notes.md`). In the shared `~/.daecore/index.db` their
+    chunks are distinguished only by the workspace-namespaced `chunk_id` + the
+    `workspace_id` column. A delta on workspace A's file must touch ONLY A's
+    rows: it must compute workspace-scoped chunk ids (so the SELECT of existing
+    rows hits A's, not B's) and scope its DELETE by `(source_path AND
+    workspace_id)` so B's same-relative-path chunk survives untouched.
+    """
+
+    _WS_A = "ws-alpha"
+    _WS_B = "ws-beta"
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name).resolve()
+        # One shared global index; two workspace roots each with docs/notes.md.
+        self.shared_index = self.root / "shared.db"
+        self.repo_a = self.root / "alpha"
+        self.repo_b = self.root / "beta"
+        (self.repo_a / "docs").mkdir(parents=True)
+        (self.repo_b / "docs").mkdir(parents=True)
+        self.file_a = self.repo_a / "docs" / "notes.md"
+        self.file_b = self.repo_b / "docs" / "notes.md"
+        # Distinct bodies so a cross-workspace clobber is observable in content,
+        # not just counts.
+        self.file_a.write_text(f"## Alpha A\n\n{BODY_A}\n")
+        self.file_b.write_text(f"## Beta B\n\n{BODY_B}\n")
+        self._seed_shared_index()
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _cfg_for(self, repo: Path, workspace_id: str) -> Config:
+        """Per-workspace config pointed at the SHARED global index, tagged with
+        the workspace id and marked global (mirrors `_resolve_workspace_config`).
+        """
+        return replace(
+            _make_config(repo),
+            index_path=self.shared_index,
+            workspace_id=workspace_id,
+            is_global=True,
+        )
+
+    def _seed_shared_index(self) -> None:
+        """Build the shared index directly: insert each workspace's single chunk
+        with its workspace-namespaced id + workspace_id column. Avoids depending
+        on the global build core; this is a focused delta-path unit.
+        """
+        conn = storage.open_db(str(self.shared_index))
+        try:
+            storage.init_schema(conn, embed_dim=_EMBED_DIM)
+            for repo, wsid, body, head in (
+                (self.repo_a, self._WS_A, BODY_A, "Alpha A"),
+                (self.repo_b, self._WS_B, BODY_B, "Beta B"),
+            ):
+                chunk = {
+                    "content": f"## {head}\n\n{body}",
+                    "source_path": "docs/notes.md",
+                    "section_path": head,
+                    "source": "docs",
+                    "workspace_id": wsid,
+                }
+                storage.insert_chunk(
+                    conn, chunk=chunk, embedding=[0.0] * _EMBED_DIM,
+                    now_epoch=int(time.time()),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(_chunk_count(self.shared_index), 2)
+
+    def _ws_rows(self, workspace_id: str) -> list[tuple[str, str]]:
+        conn = sqlite3.connect(str(self.shared_index))
+        try:
+            return conn.execute(
+                "SELECT id, content FROM chunks "
+                "WHERE source_path = ? AND workspace_id = ?",
+                ("docs/notes.md", workspace_id),
+            ).fetchall()
+        finally:
+            conn.close()
+
+    def test_modify_in_workspace_a_leaves_workspace_b_untouched(self) -> None:
+        # Snapshot B's row before the delta on A.
+        b_before = self._ws_rows(self._WS_B)
+        self.assertEqual(len(b_before), 1)
+
+        # Edit A's file: replace its single section so the delta both deletes the
+        # old A chunk and inserts a new one. If the DELETE/SELECT were
+        # workspace-blind, B's same-relative-path row would be collateral.
+        self.file_a.write_text(f"## Alpha A2\n\n{BODY_C}\n")
+        with _stub_embedder():
+            r = indexer.delta_update_for_file(
+                self._cfg_for(self.repo_a, self._WS_A), self.file_a,
+            )
+
+        self.assertEqual(r["action"], "modified")
+        # A has exactly its one new chunk.
+        a_rows = self._ws_rows(self._WS_A)
+        self.assertEqual(len(a_rows), 1)
+        self.assertIn("Alpha A2", a_rows[0][1])
+        # B is byte-for-byte untouched.
+        b_after = self._ws_rows(self._WS_B)
+        self.assertEqual(b_after, b_before)
+        # And the inserted chunk carries A's workspace id (so recall scopes it).
+        self.assertEqual(_chunk_count(self.shared_index), 2)
+
+    def test_delete_in_workspace_a_leaves_workspace_b_untouched(self) -> None:
+        b_before = self._ws_rows(self._WS_B)
+        self.assertEqual(len(b_before), 1)
+
+        # Remove A's file -> delete A's chunk only.
+        self.file_a.unlink()
+        with _stub_embedder():
+            r = indexer.delta_update_for_file(
+                self._cfg_for(self.repo_a, self._WS_A), self.file_a,
+            )
+
+        self.assertEqual(r["action"], "deleted")
+        self.assertEqual(self._ws_rows(self._WS_A), [])
+        # B's same-relative-path chunk survives.
+        self.assertEqual(self._ws_rows(self._WS_B), b_before)
+        self.assertEqual(_chunk_count(self.shared_index), 1)
 
 
 if __name__ == "__main__":

@@ -8,10 +8,10 @@ Two search modes:
     dense + RRF fusion + optional cross-encoder rerank.
 
 Result shape (preserved across the JSON→SQLite migration):
-    {text, source, date, type, title, file, source_path, section_path, score}
+    {text, source, date, type, title, source_path, section_path, score}
 
-`text` aliases `chunks.content` and `file` aliases `chunks.source_path` so
-existing eval/server callers don't have to change.
+`text` aliases `chunks.content` so existing eval/server callers don't have
+to change.
 """
 import sqlite3
 import sys
@@ -320,6 +320,7 @@ class SemanticSearcher:
         self._facet_rowids_cache: dict[tuple, set[int]] = {}
         self._workspace_rowids_cache: dict[tuple, set[int]] = {}
         self._known_zones_cache = None
+        self._chunks_has_mc = None
 
     def close(self):
         """Release the SQLite handle. Required on Windows before unlinking."""
@@ -334,6 +335,7 @@ class SemanticSearcher:
         self._facet_rowids_cache: dict[tuple, set[int]] = {}
         self._workspace_rowids_cache: dict[tuple, set[int]] = {}
         self._known_zones_cache = None
+        self._chunks_has_mc = None
 
     @property
     def _vocab(self) -> set[str]:
@@ -421,7 +423,6 @@ class SemanticSearcher:
                 'id': r['id'],
                 'source': r['source'],
                 'source_path': r['source_path'],
-                'file': r['source_path'],   # legacy alias
                 'section_path': r['section_path'],
                 'text': r['content'],
                 'content': r['content'],
@@ -822,7 +823,6 @@ class SemanticSearcher:
             'content': row['content'],
             'source': row['source'],
             'source_path': row['source_path'],
-            'file': row['source_path'],   # legacy alias
             'section_path': row['section_path'],
             'date': row['date'],
             'type': row['type'],
@@ -1437,13 +1437,18 @@ class SemanticSearcher:
     def _rowids_for_workspace(self, workspace_ids) -> set[int]:
         """Rowids for chunks scoped to the given workspaces.
 
-        Includes rows with NULL workspace_id (memory rows and legacy/single-repo
-        corpus carry NULL by design — see the storage `chunks` DDL): a corpus
-        workspace filter must narrow per-workspace corpus docs WITHOUT dropping
-        workspace-agnostic rows, which are governed by their own scope axis. The
-        filter is composed only into the corpus channel of `hybrid_search`, so
-        the NULL disjunct also keeps single-repo / legacy corpus visible under
-        a scoped query rather than silently hiding it.
+        Two exemptions keep workspace-agnostic rows visible under a scoped corpus
+        filter (the filter is composed only into the corpus channel of
+        `hybrid_search`, so it must NOT drop rows governed by a different axis):
+
+          * `memory_class != 'corpus'` — memory rows (written/imported/derived).
+            Memory is governed by its own `scope` axis and stays all-visible
+            across workspaces even when stamped with an origin workspace_id, so
+            it is exempted by class, NOT by NULL workspace_id (stamped memory
+            rows carry a non-NULL workspace_id).
+          * `workspace_id IS NULL` — legacy / single-repo corpus rows, which
+            carry NULL by design (see the storage `chunks` DDL); keeps them
+            visible rather than silently hidden under a scoped query.
 
         Cached per sorted workspace_id tuple; invalidated alongside
         `_rowids_cache` in invalidate_caches() and close().
@@ -1455,15 +1460,32 @@ class SemanticSearcher:
         if self.conn is None:
             self._workspace_rowids_cache[key] = set()
             return set()
+        # The `memory_class != 'corpus'` exemption only applies when the column
+        # exists. An index in-place-migrated to 13.1 (the workspace_id ALTER, no
+        # re-embed) predates `memory_class`; such an index also predates memory
+        # projection, so it carries no memory rows to exempt — dropping the
+        # disjunct is correct, and scoped recall must not crash referencing an
+        # absent column (the live rebuild path brings the schema current).
+        # Inlined (not a helper method) so the predicate's only `self` surface is
+        # `conn` + the two caches — the contract the migration test duck-types.
+        has_mc = getattr(self, '_chunks_has_mc', None)
+        if has_mc is None:
+            try:
+                cols = {r[1] for r in self.conn.execute('PRAGMA table_info(chunks)')}
+                has_mc = 'memory_class' in cols
+            except Exception:
+                has_mc = False
+            self._chunks_has_mc = has_mc
+        mc = " OR memory_class != 'corpus'" if has_mc else ""
         if key:
             placeholders = ','.join('?' for _ in key)
             sql = (
                 f'SELECT rowid FROM chunks WHERE workspace_id IN ({placeholders}) '
-                'OR workspace_id IS NULL'
+                f"OR workspace_id IS NULL{mc}"
             )
             params = list(key)
         else:
-            sql = 'SELECT rowid FROM chunks WHERE workspace_id IS NULL'
+            sql = f"SELECT rowid FROM chunks WHERE workspace_id IS NULL{mc}"
             params = []
         rows = self.conn.execute(sql, params).fetchall()
         result = {int(r['rowid']) for r in rows}

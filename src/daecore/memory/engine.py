@@ -539,6 +539,11 @@ class Engine:
             if resolved_code_anchors and resolved_zone == 'unanchored':
                 anchors = [_CodeAnchor.from_dict(a) for a in resolved_code_anchors]
                 resolved_zone = _derive_zone(anchors)
+            # Stamp the origin workspace (active-workspace pointer, validated)
+            # at creation. NULL in single-repo / no-active-pointer modes. Memory
+            # stays all-visible across workspaces; this only tags the origin.
+            from daecore.workspace.registry import resolve_active_workspace
+            origin_workspace_id = resolve_active_workspace()
             record = MemoryRecord(
                 id=record_id,
                 content=content,
@@ -575,6 +580,7 @@ class Engine:
                 classifier_version=classifier_version,
                 tau_version=tau_version,
                 declared_types=list(declared_types) if declared_types else None,
+                workspace_id=origin_workspace_id,
             )
             _validate_record(record)
             records[record.id] = record

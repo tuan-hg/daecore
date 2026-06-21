@@ -101,3 +101,25 @@ def test_v2_read_rejects_removed_refuted_epistemic_class() -> None:
     payload['epistemic_class'] = 'refuted'
     with pytest.raises(ValueError, match='epistemic_class'):
         MemoryRecord.from_dict(payload)
+
+
+def test_workspace_id_round_trips() -> None:
+    rec = MemoryRecord(
+        id='mem_ws', content='x', tier=MemoryTier.LONG, types=['observation'],
+        workspace_id='ws-abc123',
+    )
+    payload = rec.to_dict()
+    assert payload['workspace_id'] == 'ws-abc123'
+    assert MemoryRecord.from_dict(payload).workspace_id == 'ws-abc123'
+
+
+def test_workspace_id_defaults_none_and_reads_legacy_record() -> None:
+    rec = MemoryRecord(
+        id='mem_none', content='x', tier=MemoryTier.LONG, types=['observation'],
+    )
+    assert rec.workspace_id is None
+    assert rec.to_dict()['workspace_id'] is None
+    # A legacy record dict written before the field existed reads as None.
+    payload = rec.to_dict()
+    del payload['workspace_id']
+    assert MemoryRecord.from_dict(payload).workspace_id is None

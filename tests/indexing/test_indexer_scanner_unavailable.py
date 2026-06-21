@@ -1,24 +1,30 @@
 """build_index / build_index_into — ScannerUnavailableError handling.
 
-Covers scanner-unavailable failure modes:
+Covers the fail-closed scanner gate on the SOLE build core
+(`_build_global_index_core`, plan-phase-15.9 §25). When a workspace's
+auto-parser sources can't be scanned (the injection scanner is unavailable):
 
-1. build_index raises ScannerUnavailableError when the scanner is missing and
-   auto-parser sources are present (no silent empty-index on first build).
-2. DAECORE_ALLOW_EMPTY_REBUILD=1 lets build_index proceed by excluding
-   auto-parser sources entirely (explicit opt-out for broken environments).
-3. build_index_into raises ScannerUnavailableError regardless of
+1. build_index re-raises ScannerUnavailableError when the scanner is missing
+   and auto-parser sources are present (no silent partial/empty index).
+2. DAECORE_ALLOW_EMPTY_REBUILD=1 relaxes the gate, building from non-auto
+   sources only (explicit opt-out for broken environments).
+3. build_index_into re-raises ScannerUnavailableError regardless of
    DAECORE_ALLOW_EMPTY_REBUILD — the warmup orchestrator decides.
+
+These contracts moved from the deleted single-repo `_build_index_core` (which
+raised in the `build_index` wrapper before any destructive op) to the global
+core's per-workspace collect step. The module-level `_collect_chunks` patch
+still intercepts it because the core calls `_collect_chunks(pcfg)` per workspace.
 """
 from __future__ import annotations
 
 import os
-import sqlite3
 import sys
-import tempfile
 import types
-import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest import mock
+
+import pytest
 
 
 def _stub_sqlite_vec():
@@ -31,195 +37,109 @@ def _stub_sqlite_vec():
 
 _stub_sqlite_vec()
 
-from daecore.config import Config, FusionConfig, GraphConfig, SourceConfig  # noqa: E402
+from daecore.config import load_config  # noqa: E402
 from daecore.retrieval import indexer  # noqa: E402
 from daecore.retrieval.indexer import ScannerUnavailableError  # noqa: E402
+from daecore.workspace.registry import (  # noqa: E402
+    WorkspaceEntry,
+    load_registry,
+    register_workspace,
+)
 
 
-def _build_minimal_config(
-    repo_root: Path,
-    db_path: Path,
-    sources: tuple = (),
-) -> Config:
-    return Config(
-        repo_root=repo_root,
-        config_path=None,
-        index_path=db_path,
-        embedder_model='BAAI/bge-base-en-v1.5',
-        reranker_model='jinaai/jina-reranker-v1-turbo-en',
-        fusion=FusionConfig(),
-        sources=sources,
-        graph=GraphConfig(),
+@pytest.fixture(autouse=True)
+def _home(tmp_path, monkeypatch):
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
+    return tmp_path
+
+
+def _make_workspace(root: Path) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "daecore.toml").write_text(
+        'schema_version = 1\n\n[[sources]]\nname = "docs"\npath = "docs"\n'
+        'recursive = true\nglob = "*.md"\n',
+        encoding="utf-8",
+    )
+    docs = root / "docs"
+    docs.mkdir(exist_ok=True)
+    (docs / "a.md").write_text("# A\n\nSome body content.\n", encoding="utf-8")
+
+
+def _register(root: Path) -> None:
+    register_workspace(
+        WorkspaceEntry(
+            workspace_id="ws-a",
+            display_name="repo-a",
+            root_path=str(root),
+            sources_origin="toml",
+            added_at="2026-06-20T00:00:00Z",
+        )
     )
 
 
-def _auto_source(name: str = 'docs') -> SourceConfig:
-    """A SourceConfig with parser='auto' (the default)."""
-    return SourceConfig(name=name, path='docs', parser='auto')
+def _raises_scanner(_config):
+    raise ScannerUnavailableError("scanner unavailable: test stub")
 
 
-def _non_auto_source(name: str = 'manual') -> SourceConfig:
-    """A SourceConfig with a non-auto parser — not subject to scanning."""
-    return SourceConfig(name=name, path='manual', parser='markdown')
+def test_build_index_raises_when_scanner_missing_and_no_override(tmp_path):
+    """Scanner missing, no override → ScannerUnavailableError; no index written."""
+    a = tmp_path / "repo-a"
+    _make_workspace(a)
+    _register(a)
+    cfg = load_config(a / "daecore.toml", repo_root=a)
+
+    with mock.patch.dict(os.environ), \
+            mock.patch.object(indexer, "_collect_chunks", side_effect=_raises_scanner):
+        os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
+        with pytest.raises(ScannerUnavailableError):
+            indexer.build_index(cfg)
+
+    # No index swapped into place (the build raised before any swap).
+    assert not cfg.index_path.exists(), (
+        "build_index must not create an index when the scanner is unavailable"
+    )
 
 
-class BuildIndexScannerUnavailableTests(unittest.TestCase):
-    """build_index raises ScannerUnavailableError when scanner is missing."""
+def test_build_index_proceeds_with_override(tmp_path):
+    """DAECORE_ALLOW_EMPTY_REBUILD=1 relaxes the gate → non-auto sources only."""
+    a = tmp_path / "repo-a"
+    _make_workspace(a)
+    _register(a)
+    cfg = load_config(a / "daecore.toml", repo_root=a)
 
-    def test_build_index_raises_when_scanner_missing_and_no_override(self):
-        """First build (no prior index): scanner missing → ScannerUnavailableError.
+    def _no_auto(config):
+        # Simulates _collect_chunks_no_auto returning empty (auto sources only).
+        return []
 
-        This is failure mode 1 from the finding: on first build,
-        existing_populated=False so EmptyRebuildError never fires.
-        Before the fix, _collect_chunks silently returned [] and an
-        empty index was written. With the fix, the exception is loud.
-        """
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            db = tmp_path / 'index.db'  # does not exist yet — first build
-            cfg = _build_minimal_config(
-                tmp_path, db, sources=(_auto_source(),)
-            )
-
-            # Stub _collect_chunks to raise ScannerUnavailableError
-            # (mimics _scan_and_filter_auto_chunks raising when scanner absent).
-            def fake_collect_raises(_config):
-                raise ScannerUnavailableError("scanner unavailable: test stub")
-
-            with patch.object(indexer, '_collect_chunks', side_effect=fake_collect_raises):
-                with self.assertRaises(ScannerUnavailableError):
-                    indexer.build_index(cfg)
-
-            # The index must NOT have been created — no silent empty index.
-            self.assertFalse(db.exists(), "build_index must not create an index when scanner is unavailable")
-
-    def test_build_index_raises_preserves_existing_index(self):
-        """Existing index: scanner missing → ScannerUnavailableError, index preserved.
-
-        This is failure mode 2: mixed parsers where auto-parser content
-        is silently dropped. With the fix, the error is loud and the
-        existing index is not touched (snapshot has not been taken yet
-        when _collect_chunks raises).
-        """
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            db = tmp_path / 'index.db'
-
-            # Build a minimal existing index.
-            conn = sqlite3.connect(str(db))
-            try:
-                conn.execute('''
-                    CREATE TABLE chunks (
-                        id TEXT PRIMARY KEY,
-                        content TEXT NOT NULL,
-                        created_at INTEGER NOT NULL,
-                        updated_at INTEGER NOT NULL
-                    )
-                ''')
-                conn.execute(
-                    'INSERT INTO chunks (id, content, created_at, updated_at) VALUES (?, ?, 0, 0)',
-                    ('c0', 'existing content'),
-                )
-                conn.commit()
-            finally:
-                conn.close()
-
-            cfg = _build_minimal_config(
-                tmp_path, db, sources=(_auto_source(),)
-            )
-
-            def fake_collect_raises(_config):
-                raise ScannerUnavailableError("scanner unavailable: test stub")
-
-            with patch.object(indexer, '_collect_chunks', side_effect=fake_collect_raises):
-                with self.assertRaises(ScannerUnavailableError):
-                    indexer.build_index(cfg)
-
-            # The existing index must still be intact.
-            conn = sqlite3.connect(str(db))
-            try:
-                count = conn.execute('SELECT COUNT(*) FROM chunks').fetchone()[0]
-            finally:
-                conn.close()
-            self.assertEqual(count, 1, "existing index must be preserved when scanner is unavailable")
-
-            # No stray .bak file — snapshot was never taken.
-            self.assertFalse((db.parent / (db.name + '.bak')).exists())
-
-    def test_build_index_proceeds_when_DAECORE_ALLOW_EMPTY_REBUILD_set(self):
-        """DAECORE_ALLOW_EMPTY_REBUILD=1 allows build with non-auto sources only.
-
-        When the scanner is unavailable but the user has explicitly set
-        the env override, build_index proceeds by calling
-        _collect_chunks_no_auto (auto-parser sources excluded). No exception
-        is raised; the build continues with whatever non-auto content exists.
-        """
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            db = tmp_path / 'index.db'
-            cfg = _build_minimal_config(
-                tmp_path, db,
-                sources=(_auto_source(), _non_auto_source()),
-            )
-
-            def fake_collect_raises(_config):
-                raise ScannerUnavailableError("scanner unavailable: test stub")
-
-            def fake_collect_no_auto(config):
-                # Simulates _collect_chunks_no_auto returning empty
-                # (no real files on disk in the tmp dir).
-                return []
-
-            def fake_core(_cfg, _raw, db_path_str):
-                Path(db_path_str).touch()
-                return {'chunk_count': 0}
-
-            os.environ['DAECORE_ALLOW_EMPTY_REBUILD'] = '1'
-            try:
-                with (
-                    patch.object(indexer, '_collect_chunks', side_effect=fake_collect_raises),
-                    patch.object(indexer, '_collect_chunks_no_auto', side_effect=fake_collect_no_auto),
-                    patch.object(indexer, '_build_index_core', side_effect=fake_core),
-                ):
-                    # Must NOT raise — override is active.
-                    result = indexer.build_index(cfg)
-                    self.assertIsNotNone(result)
-            finally:
-                os.environ.pop('DAECORE_ALLOW_EMPTY_REBUILD', None)
-
-    def test_build_index_into_raises_without_override(self):
-        """build_index_into raises ScannerUnavailableError regardless of env override.
-
-        DAECORE_ALLOW_EMPTY_REBUILD is NOT consulted by build_index_into.
-        The warmup orchestrator (or caller) is the right place to decide
-        whether to fall back; the user must not be silently warmed with
-        an unscanned bundle.
-        """
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            db = tmp_path / 'index.db'
-            dest = tmp_path / 'index_new.db'
-            cfg = _build_minimal_config(
-                tmp_path, db, sources=(_auto_source(),)
-            )
-
-            def fake_collect_raises(_config):
-                raise ScannerUnavailableError("scanner unavailable: test stub")
-
-            # Even with the override set, build_index_into must still raise.
-            os.environ['DAECORE_ALLOW_EMPTY_REBUILD'] = '1'
-            try:
-                with patch.object(indexer, '_collect_chunks', side_effect=fake_collect_raises):
-                    with self.assertRaises(ScannerUnavailableError):
-                        indexer.build_index_into(cfg, str(dest))
-            finally:
-                os.environ.pop('DAECORE_ALLOW_EMPTY_REBUILD', None)
-
-    def test_scanner_unavailable_error_is_typed_exception(self):
-        """ScannerUnavailableError is a RuntimeError subclass."""
-        err = ScannerUnavailableError("test")
-        self.assertIsInstance(err, RuntimeError)
+    with mock.patch.dict(os.environ), \
+            mock.patch.object(indexer, "_collect_chunks", side_effect=_raises_scanner), \
+            mock.patch.object(indexer, "_collect_chunks_no_auto", side_effect=_no_auto):
+        os.environ["DAECORE_ALLOW_EMPTY_REBUILD"] = "1"
+        # Must NOT raise — override is active; 0-chunk swap allowed by override.
+        result = indexer.build_index(cfg)
+    assert result is not None
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_build_index_into_raises_regardless_of_override(tmp_path):
+    """build_index_into re-raises ScannerUnavailableError even with the override.
+
+    The warmup orchestrator, not the core, decides whether to warm with an
+    unscanned bundle (allow_scanner_fallback=False).
+    """
+    a = tmp_path / "repo-a"
+    _make_workspace(a)
+    _register(a)
+    cfg = load_config(a / "daecore.toml", repo_root=a)
+    dest = tmp_path / "next.db"
+
+    with mock.patch.dict(os.environ), \
+            mock.patch.object(indexer, "_collect_chunks", side_effect=_raises_scanner):
+        os.environ["DAECORE_ALLOW_EMPTY_REBUILD"] = "1"
+        with pytest.raises(ScannerUnavailableError):
+            indexer.build_index_into(cfg, str(dest))
+
+
+def test_scanner_unavailable_error_is_typed_exception():
+    """ScannerUnavailableError is a RuntimeError subclass."""
+    err = ScannerUnavailableError("test")
+    assert isinstance(err, RuntimeError)

@@ -20,6 +20,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from unittest import mock
+
 from daecore import storage
 from daecore.config import (
     Config,
@@ -29,9 +31,20 @@ from daecore.config import (
     SourceConfig,
 )
 from daecore.retrieval import indexer
+from daecore.workspace.registry import (
+    WorkspaceEntry,
+    load_registry,
+    register_workspace,
+)
+
+_WSID = "ws-a"
 
 
 def _make_config(repo: Path) -> Config:
+    # `workspace_id=_WSID`: the seed builds through the SOLE global core
+    # (plan-phase-15.9 §25), which tags chunks with this id; subsequent
+    # delta_update_for_file calls scope their existing-row lookup by the same
+    # workspace_id, so the delta matches the seeded rows.
     return Config(
         repo_root=repo,
         config_path=None,
@@ -43,13 +56,38 @@ def _make_config(repo: Path) -> Config:
             SourceConfig(
                 name="docs",
                 path_glob="docs/**/*.md",
-                parser="markdown_section",
+                parser="auto",
                 recursive=True,
             ),
         ),
         graph=GraphConfig(),
         live_reindex=LiveReindexConfig(),
+        workspace_id=_WSID,
     )
+
+
+def _seed(cfg: Config) -> dict:
+    """Seed `cfg`'s index through the SOLE build core.
+
+    The single-repo build core was deleted; `build_index`/`build_global_index`
+    loop over registered workspaces and re-resolve each from disk. These delta
+    tests build their Config in-memory, so register ONE workspace and patch the
+    resolver to return `cfg` verbatim. The build targets `cfg.index_path`, so
+    `_chunk_count(cfg.index_path)` readers are unchanged; chunks are tagged
+    `cfg.workspace_id` so the delta path (also scoped by that id) matches them.
+    """
+    if load_registry() is None or load_registry().get(cfg.workspace_id) is None:
+        register_workspace(
+            WorkspaceEntry(
+                workspace_id=cfg.workspace_id,
+                display_name=cfg.workspace_id,
+                root_path=str(cfg.repo_root),
+                sources_origin="toml",
+                added_at="2026-06-20T00:00:00Z",
+            )
+        )
+    with mock.patch.object(indexer, "_resolve_workspace_config", return_value=cfg):
+        return indexer.build_global_index(cfg, load_registry())
 
 
 def _chunk_count(db_path: Path) -> int:
@@ -88,7 +126,7 @@ class DeltaUpdateTests(unittest.TestCase):
             f"## H2 A\n\n{LONG_BODY_A}\n\n## H2 B\n\n{LONG_BODY_B}\n"
         )
         self.cfg = _make_config(self.repo)
-        indexer.build_index(self.cfg)
+        _seed(self.cfg)
         self.assertEqual(_chunk_count(self.cfg.index_path), 2)
 
     def tearDown(self) -> None:
@@ -156,7 +194,7 @@ class PathRoundTripTests(unittest.TestCase):
             f = repo / "docs" / "lessons.md"
             f.write_text(f"## H2\n\n{LONG_BODY_A}\n")
             cfg = _make_config(repo)
-            indexer.build_index(cfg)
+            _seed(cfg)
 
             # What's stored in the DB?
             conn = sqlite3.connect(str(cfg.index_path))
@@ -187,7 +225,7 @@ class VocabInvalidationTests(unittest.TestCase):
             f = repo / "docs" / "lessons.md"
             f.write_text(f"## H2\n\n{LONG_BODY_A}\n")
             cfg = _make_config(repo)
-            indexer.build_index(cfg)
+            _seed(cfg)
 
             searcher = SemanticSearcher(
                 str(cfg.index_path),
@@ -229,7 +267,7 @@ class GraphReferencesAfterDeltaTests(unittest.TestCase):
                     SourceConfig(
                         name="docs",
                         path_glob="docs/**/*.md",
-                        parser="markdown_section",
+                        parser="auto",
                         recursive=True,
                     ),
                 ),
@@ -245,8 +283,9 @@ class GraphReferencesAfterDeltaTests(unittest.TestCase):
                     ),
                 ),
                 live_reindex=LiveReindexConfig(),
+                workspace_id=_WSID,
             )
-            indexer.build_index(cfg)
+            _seed(cfg)
             initial_count = self._reference_count(cfg.index_path)
 
             # Add a NEW file that mentions `idr-001-target` — should
@@ -288,7 +327,7 @@ class GraphReferencesAfterDeltaTests(unittest.TestCase):
                     SourceConfig(
                         name="docs",
                         path_glob="docs/**/*.md",
-                        parser="markdown_section",
+                        parser="auto",
                         recursive=True,
                     ),
                 ),
@@ -302,8 +341,9 @@ class GraphReferencesAfterDeltaTests(unittest.TestCase):
                     ),
                 ),
                 live_reindex=LiveReindexConfig(),
+                workspace_id=_WSID,
             )
-            indexer.build_index(cfg)
+            _seed(cfg)
 
             # Confirm at least one dst-side reference was built.
             self.assertGreater(
@@ -380,7 +420,7 @@ class FrontmatterOnlyEditRestampsUnchangedChunksTests(unittest.TestCase):
             f = repo / "docs" / "note.md"
             f.write_text(self._doc("2024-01-01", "local"), encoding="utf-8")
             cfg = _make_config(repo)
-            indexer.build_index(cfg)
+            _seed(cfg)
 
             before = self._h2_row(cfg.index_path)
             self.assertEqual(before["corpus_date"], "2024-01-01")
@@ -416,7 +456,7 @@ class FrontmatterOnlyEditRestampsUnchangedChunksTests(unittest.TestCase):
             small = "---\nauthority: local\n---\n\n"
             f.write_text(small + self._BODY, encoding="utf-8")
             cfg = _make_config(repo)
-            indexer.build_index(cfg)
+            _seed(cfg)
 
             f.write_text(
                 "---\nauthority: canonical\n---\n\n" + self._BODY,
@@ -439,7 +479,7 @@ class FrontmatterOnlyEditRestampsUnchangedChunksTests(unittest.TestCase):
             doc = "---\nauthority: local\n---\n\n" + self._BODY
             f.write_text(doc, encoding="utf-8")
             cfg = _make_config(repo)
-            indexer.build_index(cfg)
+            _seed(cfg)
 
             f.write_text(doc, encoding="utf-8")  # identical
             result = indexer.delta_update_for_file(cfg, f)
@@ -458,7 +498,7 @@ class FrontmatterOnlyEditRestampsUnchangedChunksTests(unittest.TestCase):
             f = repo / "docs" / "note.md"
             f.write_text(self._doc("2024-01-01", "local"), encoding="utf-8")
             cfg = _make_config(repo)
-            indexer.build_index(cfg)
+            _seed(cfg)
 
             f.write_text(self._doc("2026-05-31", "canonical"), encoding="utf-8")
             indexer.delta_update_for_file(cfg, f)
@@ -483,7 +523,7 @@ class FreshnessWatermarkTests(unittest.TestCase):
             f = repo / "docs" / "lessons.md"
             f.write_text(f"## H2\n\n{LONG_BODY_A}\n")
             cfg = _make_config(repo)
-            indexer.build_index(cfg)
+            _seed(cfg)
 
             indexed_at_before = _meta(cfg.index_path, "indexed_at")
             nonce_before = _meta(cfg.index_path, "rebuild_nonce")

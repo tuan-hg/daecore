@@ -370,6 +370,13 @@ class MemoryRecord:
     classifier_version: str | None = None
     tau_version: str | None = None
     declared_types: list[str] | None = None
+    # Origin workspace (ws-<base32>) the memory was written under, stamped at
+    # `remember` time from the active workspace. NULL when no workspace is active
+    # (single-repo, or global mode with no `daecore use` pointer). Memory stays
+    # all-visible across workspaces regardless — this tag only makes a record
+    # identifiable by origin, never narrows recall (see the chunks `memory_class`
+    # exemption in the corpus workspace filter).
+    workspace_id: str | None = None
     schema_version: int = MEMORY_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
@@ -446,6 +453,7 @@ class MemoryRecord:
             'classifier_version': self.classifier_version,
             'tau_version': self.tau_version,
             'declared_types': list(self.declared_types) if self.declared_types else None,
+            'workspace_id': self.workspace_id,
         }
 
     @classmethod
@@ -602,6 +610,7 @@ class MemoryRecord:
                 list(data['declared_types'])
                 if isinstance(data.get('declared_types'), list) else None
             ),
+            workspace_id=data.get('workspace_id'),
         )
         from daecore.memory.validation import validate_record
         validate_record(record)

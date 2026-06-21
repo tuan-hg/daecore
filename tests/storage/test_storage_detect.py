@@ -262,7 +262,7 @@ def test_run_install_short_circuits_on_newer_schema(
     opts = InstallOptions(
         skip=frozenset(),
         yes=True,
-        upgrade=False,
+        refresh_templates=False,
         project_root=project,
         config_path=None,
         host=('all',),
@@ -293,7 +293,7 @@ def test_run_install_proceeds_on_same_schema(
     opts = InstallOptions(
         skip=frozenset(),
         yes=True,
-        upgrade=False,
+        refresh_templates=False,
         project_root=project,
         config_path=None,
         host=('all',),
@@ -323,7 +323,7 @@ def test_run_install_proceeds_on_no_store(
     opts = InstallOptions(
         skip=frozenset(),
         yes=True,
-        upgrade=False,
+        refresh_templates=False,
         project_root=project,
         config_path=None,
         host=('all',),

@@ -28,9 +28,8 @@ from daecore.observability import profile_io as _profile_io
 from daecore.parsers import expand_paths
 from daecore.parsers.builtin import collect_for_source
 from daecore.recall_policy import (
+    FACET_SOURCE_CONTENT_TYPE as _FACET_SOURCE_CONTENT_TYPE,
     TRAP_BASE_SHAPES as _TRAP_BASE_SHAPES,
-    TRAP_SOURCE_NAMES as _TRAP_SOURCE_NAMES,
-    TRAP_SOURCE_PARSERS as _TRAP_SOURCE_PARSERS,
 )
 from daecore.term import Progress, task as _term_task
 
@@ -59,9 +58,9 @@ def group_logical_sections(chunks: list[dict]) -> list[list[dict]]:
 
     ONLY genuine multi-part splits reassemble. A chunk with no `section_path`
     (bullet entries, JSONL records, an unsplit preamble) is its own logical
-    unit, keyed uniquely so distinct bullets are never merged — `bullet_lessons`
-    emits no section_path, so empty-base grouping would otherwise collapse a
-    whole lessons.md into one unit. Returns groups in first-encounter order;
+    unit, keyed uniquely so distinct bullets are never merged — the
+    `dated_entries` shape emits no section_path, so empty-base grouping would
+    otherwise collapse a whole lessons.md into one unit. Returns groups in first-encounter order;
     each group is a non-empty list.
     """
     groups: dict[object, list[dict]] = {}
@@ -570,36 +569,35 @@ def _chunk_base_shape(chunk: dict) -> str | None:
     return trace.get('base_shape')
 
 
-def _classify_and_stamp_facets(
+def _plan_facets(
     config: Config,
     chunks: list[dict],
     *,
     classifier=None,
-) -> None:
-    """Stamp facet columns (content_type / content_types / lifecycle_state /
-    authority / facet_confidence / action_vector / facet_posteriors /
-    classifier_version / tau_version / zone / corpus_date) on `chunks` in
-    place — the ingest classify pass.
+    facet_cache: dict | None = None,
+    workspace_id: str | None = None,
+) -> dict | None:
+    """Plan the ingest classify pass over `chunks` WITHOUT touching the GPU.
+
+    Resolves the deterministic facets and the warm-cache hits, returning a plan
+    dict (`groups` / `det` / `corpus_dates` / `clf_idx` / `clf_stamps`) the
+    caller feeds to `_run_classify` (the one batched model pass) and then to
+    `_stamp_chunks_from_plan`. The split lets the global core size ONE progress
+    bar up front: `len(plan['clf_idx'])` is the GPU work this workspace adds.
+    Returns None for an empty chunk list (nothing to stamp).
 
     Deterministic facets (override > frontmatter `type:` > retired trap source
     shapes) always apply and yield a single-element content_types set with NULL
     posteriors/versions/confidence — `facet_confidence IS NULL` remains the
-    deterministic-stamp marker. Sections with no deterministic signal are
-    classified by the comprehension classifier (`classifier`, when supplied)
-    ONLY when their source is `embedding_eligible`; the classifier emits the
-    thresholded facet SET plus the full posterior map, with `observation` as
-    the residual when nothing clears its threshold. Sections with neither a
-    deterministic signal nor an eligible classifier stay unstamped (NULL).
-
-    The classifier is text-in/version-pinned: identical text yields identical
-    stamps on the delta path and a full rebuild, so the two paths cannot
-    diverge — there is no per-corpus state to reconcile.
+    deterministic-stamp marker. Sections with no deterministic signal go to
+    `clf_idx` (the comprehension classifier, run later) ONLY when their source
+    is `embedding_eligible`; a warm `facet_cache` hit reuses the prior stamp
+    verbatim (keyed by the workspace-scoped chunk id, invalidated on a
+    classifier/tau version change). Sections with neither a deterministic signal
+    nor an eligible classifier stay unstamped (NULL).
     """
     if not chunks:
-        return
-    from daecore.memory.coordinates import (
-        ContentType, DEFAULT_ACTION_VECTOR, primary_content_type,
-    )
+        return None
     from daecore.retrieval import facet_classifier as _fc
 
     groups = group_logical_sections(chunks)
@@ -611,15 +609,6 @@ def _classify_and_stamp_facets(
     eligible_sources = {
         s.name for s in config.sources if getattr(s, 'embedding_eligible', False)
     }
-    # Source-level trap shapes: a canonical trap-log NAME (lessons/errors, whose
-    # bullet shape isn't known when parser='auto') or a pinned bullet_* parser.
-    # Per-chunk auto-detected bullet shapes are matched separately below, so a
-    # renamed/archived bullet log is stamped by shape without naming it.
-    trap_source_shapes = {
-        s.name for s in config.sources
-        if s.name in _TRAP_SOURCE_NAMES or s.parser in _TRAP_SOURCE_PARSERS
-    }
-
     from daecore.retrieval.corpus_date import resolve_corpus_date
 
     fm_cache: dict = {}
@@ -638,16 +627,23 @@ def _classify_and_stamp_facets(
             config.overrides,
             config.roots,
         )
-        if resolved.content_type is None and (
-            first.get('source') in trap_source_shapes
-            or _chunk_base_shape(first) in _TRAP_BASE_SHAPES
-        ):
-            resolved = _fc.DeterministicFacets(
-                content_type='trap',
-                lifecycle=resolved.lifecycle,
-                authority=resolved.authority,
-                source='source_parser',
-            )
+        if resolved.content_type is None:
+            # Last-resort deterministic tier. The source NAME maps to its routing
+            # facet first (operator intent: a source named `decisions` is a
+            # decision even if its file happens to parse as a dated log); only an
+            # unnamed/renamed trap log (no facet name) falls back to its detected
+            # trap base_shape. Keeps a zero-config operator's facet sources
+            # reachable through the facet-routed recall tools with no classifier.
+            facet_ct = _FACET_SOURCE_CONTENT_TYPE.get(first.get('source'))
+            if facet_ct is None and _chunk_base_shape(first) in _TRAP_BASE_SHAPES:
+                facet_ct = 'trap'
+            if facet_ct is not None:
+                resolved = _fc.DeterministicFacets(
+                    content_type=facet_ct,
+                    lifecycle=resolved.lifecycle,
+                    authority=resolved.authority,
+                    source='source_parser',
+                )
         det.append(resolved)
         # Resolve from the file HEAD (not the parsed section body) so the
         # frontmatter + in-body marker tiers see real markers; the git tier is
@@ -665,39 +661,134 @@ def _classify_and_stamp_facets(
             corpus_dates.append(resolved)
 
     # Batch the classifier over every section that needs it — one model pass
-    # per facet for the whole file/corpus instead of one per section.
+    # per facet for the whole file/corpus instead of one per section. A
+    # warm-rebuild cache (`facet_cache`, keyed by chunk_id) reuses a prior
+    # stamp verbatim for an unchanged section, so unchanged corpus is never
+    # re-run on the GPU. Invalidation keys are the classifier identity
+    # (classifier_version + tau_version): a model or threshold upgrade leaves
+    # the cached version mismatched, so those sections re-classify.
     clf_idx: list[int] = []
-    if classifier is not None and eligible_sources:
-        for i, (group, d) in enumerate(zip(groups, det)):
-            if d.content_type is None and group[0].get('source') in eligible_sources:
-                clf_idx.append(i)
     clf_stamps: dict[int, object] = {}
-    if clf_idx:
-        # Lazily constructed on the first callback because the unit total
-        # ((facet x batch) forward passes) is the classifier's to compute.
-        _bar: list[Progress] = []
-
-        def _on_progress(done: int, total: int) -> None:
-            if not _bar:
-                _bar.append(Progress('  classifying', total))
-            _bar[0].update(done)
-
-        try:
-            results = classifier.classify_batch(
-                [_section_text(groups[i]) for i in clf_idx],
-                on_progress=_on_progress,
+    if classifier is not None and eligible_sources:
+        cache = facet_cache or {}
+        cur_ver = getattr(classifier, 'version', None)
+        cur_tau = getattr(classifier, 'tau_version', None)
+        for i, (group, d) in enumerate(zip(groups, det)):
+            if d.content_type is not None or group[0].get('source') not in eligible_sources:
+                continue
+            first = group[0]
+            # Workspace-aware key: in the global index the stored chunk id is
+            # workspace-scoped (storage.chunk_id prepends workspace_id), and
+            # _read_existing_facets keys the cache by that STORED id. A bare
+            # 3-arg key would never hit the global cache (silent dead cache).
+            # The single core passes workspace_id=None → falsy → unchanged
+            # 3-arg key, byte-identical to the stored single-repo id.
+            cid = storage.chunk_id(
+                first.get('content') or '',
+                first.get('source_path') or '',
+                first.get('section_path'),
+                workspace_id=workspace_id,
             )
-        except BaseException:
-            # A failed classify pass must render the bar as failed, not green —
-            # the direct close() (no context manager here) needs the status.
-            if _bar:
-                _bar[0].close('fail')
-            raise
-        else:
-            if _bar:
-                _bar[0].close()
-        clf_stamps = dict(zip(clf_idx, results))
+            hit = cache.get(cid)
+            if (hit is not None
+                    and getattr(hit, 'classifier_version', None) == cur_ver
+                    and getattr(hit, 'tau_version', None) == cur_tau):
+                clf_stamps[i] = hit          # warm-cache hit: skip the GPU
+            else:
+                clf_idx.append(i)
+    return {
+        'groups': groups,
+        'det': det,
+        'corpus_dates': corpus_dates,
+        'clf_idx': clf_idx,
+        'clf_stamps': clf_stamps,
+    }
 
+
+def _run_classify(
+    classifier,
+    plans: list[dict],
+    *,
+    progress=None,
+    progress_base: int = 0,
+    progress_span: int | None = None,
+) -> None:
+    """Run the comprehension classifier over every plan's pending sections in
+    ONE batched pass and scatter the stamps back into each plan's `clf_stamps`.
+
+    `plans` is a list of `_plan_facets` results (one per workspace) — the
+    classifier is a global singleton, so all workspaces' eligible sections
+    classify together in a single model pass. With `progress` given, advance
+    that SHARED bar across `[progress_base, progress_base + progress_span]`
+    (the global core's unified `ingesting` bar); otherwise own a private
+    `ingesting (classify)` bar (the single-doc delta path). No-op when nothing
+    needs classifying or `classifier` is None.
+    """
+    if classifier is None:
+        return
+    texts: list[str] = []
+    scatter: list[tuple[dict, int]] = []
+    for plan in plans:
+        for gi in plan['clf_idx']:
+            texts.append(_section_text(plan['groups'][gi]))
+            scatter.append((plan, gi))
+    if not texts:
+        return
+    span = progress_span if progress_span is not None else len(texts)
+
+    if progress is None:
+        # Delta path: surface the classifier identity and own the bar. version
+        # is the artifact id (dir name + weights-hash prefix); ASCII, cp1252-safe.
+        _clf_ver = getattr(classifier, 'version', None)
+        with _term_task('loading classifier', stream=sys.stderr) as _ct:
+            _ct.stop(detail=str(_clf_ver) if _clf_ver else 'comprehension')
+    # Self-bar is lazily constructed on the first callback because the unit
+    # total ((facet x batch) forward passes) is the classifier's to compute.
+    _bar: list[Progress] = []
+
+    def _on_progress(done: int, total: int) -> None:
+        if progress is not None:
+            # Map forward-pass fraction onto this segment of the shared bar.
+            # done/total is monotonic, so the mapped position never regresses.
+            frac = (done / total) if total else 1.0
+            progress.update(progress_base + min(span, round(frac * span)))
+            return
+        if not _bar:
+            _bar.append(Progress('  ingesting (classify)', total))
+        _bar[0].update(done)
+
+    try:
+        results = classifier.classify_batch(texts, on_progress=_on_progress)
+    except BaseException:
+        # A failed classify pass must render the bar as failed, not green — the
+        # direct close() (no context manager here) needs the status. The shared
+        # bar is the caller's to close.
+        if _bar:
+            _bar[0].close('fail')
+        raise
+    else:
+        if _bar:
+            _bar[0].close()
+    for (plan, gi), res in zip(scatter, results):
+        plan['clf_stamps'][gi] = res
+    if progress is not None:
+        # Land the segment exactly on its boundary (rounding may have stopped a
+        # unit short) so the embed/memory segments start from the right base.
+        progress.update(progress_base + span)
+
+
+def _stamp_chunks_from_plan(plan: dict) -> None:
+    """Write the resolved facet columns onto the plan's chunk dicts in place —
+    deterministic facets plus any classifier stamps scattered by `_run_classify`.
+    No GPU work; safe to call whether or not the classify pass ran.
+    """
+    from daecore.memory.coordinates import (
+        ContentType, DEFAULT_ACTION_VECTOR, primary_content_type,
+    )
+    groups = plan['groups']
+    det = plan['det']
+    corpus_dates = plan['corpus_dates']
+    clf_stamps = plan['clf_stamps']
     for i, (group, d, corpus_date) in enumerate(zip(groups, det, corpus_dates)):
         content_type = d.content_type
         content_types: list[str] | None = [content_type] if content_type else None
@@ -741,6 +832,30 @@ def _classify_and_stamp_facets(
             c['tau_version'] = tau_version
             c['zone'] = zone
             c['corpus_date'] = corpus_date
+
+
+def _classify_and_stamp_facets(
+    config: Config,
+    chunks: list[dict],
+    *,
+    classifier=None,
+    facet_cache: dict | None = None,
+    workspace_id: str | None = None,
+) -> None:
+    """Plan, classify, and stamp `chunks` in place — the single-doc delta path's
+    self-contained classify pass (own `ingesting (classify)` bar). The global
+    rebuild drives the three steps directly so it can share one `ingesting` bar
+    across embed + classify + memory; this wrapper keeps the delta caller's
+    contract unchanged.
+    """
+    plan = _plan_facets(
+        config, chunks, classifier=classifier,
+        facet_cache=facet_cache, workspace_id=workspace_id,
+    )
+    if plan is None:
+        return
+    _run_classify(classifier, [plan])
+    _stamp_chunks_from_plan(plan)
 
 
 def _part_order_key(section_path: str | None) -> int:
@@ -828,23 +943,6 @@ def _current_source_file_map(config: Config) -> dict[str, Path]:
     return out
 
 
-def _indexed_source_paths(config: Config) -> set[str]:
-    """Source paths currently present in the SQLite index."""
-
-    conn = storage.open_db(str(config.index_path))
-    try:
-        rows = conn.execute(
-            "SELECT DISTINCT source_path FROM chunks "
-            "WHERE source_path IS NOT NULL AND source_path <> ''"
-        ).fetchall()
-        return {str(row['source_path']) for row in rows}
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
-
-
 def _corpus_source_paths_in_index(config: Config) -> set[str]:
     """Corpus (doc-derived) source paths in the index, EXCLUDING memory rows.
 
@@ -892,159 +990,6 @@ def _source_path_to_abs(config: Config, source_path: str) -> Path:
     if stored.is_absolute():
         return stored
     return Path(config.repo_root) / stored
-
-
-def _incremental_fallback_reason(config: Config) -> str | None:
-    """Return why incremental refresh is unsafe, or None when safe."""
-
-    p = Path(config.index_path)
-    if not p.exists():
-        return 'missing_index'
-
-    effective_embedder = config.embedder_model
-    effective_dim = storage.infer_embed_dim(effective_embedder)
-    conn = None
-    try:
-        conn = storage.open_db(str(config.index_path))
-        storage.verify_schema(
-            conn,
-            embed_dim=effective_dim,
-            embedder_model=effective_embedder,
-        )
-        stored_config_hash = storage.get_meta(conn, 'config_hash')
-    except (storage.SchemaMismatchError, storage.EmbedderMismatchError) as exc:
-        return f'schema_or_embedder_drift:{type(exc).__name__}'
-    except Exception as exc:  # noqa: BLE001
-        return f'unreadable_index:{type(exc).__name__}'
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
-
-    current_hash = config.index_signature()
-    if stored_config_hash != current_hash:
-        return 'config_hash_changed'
-    return None
-
-
-def _chunk_count_for_index(config: Config) -> int:
-    conn = storage.open_db(str(config.index_path))
-    try:
-        return storage.get_chunk_count(conn)
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
-
-
-def build_index_incremental(config: Config) -> dict:
-    """Apply source-file deltas against the existing index.
-
-    This is the CLI-facing incremental refresh planner. It only runs when
-    the on-disk index was built under the current schema, embedder, and
-    config signature. Unsafe cases fall back to `build_index`, which keeps
-    the existing snapshot/restore guardrails.
-    """
-
-    started = time.perf_counter()
-    fallback_reason = _incremental_fallback_reason(config)
-    if fallback_reason is not None:
-        result = build_index(config)
-        result.setdefault('mode', 'full')
-        result['fallback_reason'] = fallback_reason
-        return result
-
-    current_sources = _current_source_file_map(config)
-    indexed_sources = _indexed_source_paths(config)
-
-    changed: dict[str, Path] = {}
-    for src in files_modified_since_indexed(config):
-        try:
-            source_path = normalize_source_path(src, config.repo_root)
-        except OSError:
-            continue
-        if source_path in current_sources:
-            changed[source_path] = current_sources[source_path]
-
-    for source_path in sorted(set(current_sources) - indexed_sources):
-        changed[source_path] = current_sources[source_path]
-
-    deleted = sorted(indexed_sources - set(current_sources))
-
-    inserted_count = 0
-    deleted_count = 0
-    unchanged_count = 0
-    updated_files = 0
-    unchanged_files = 0
-    deleted_files = 0
-    actions: list[dict] = []
-    chunk_count = _chunk_count_for_index(config)
-
-    for source_path in sorted(changed):
-        result = delta_update_for_file(
-            config, changed[source_path], bump_watermark=False,
-        )
-        actions.append(result)
-        if result.get('action') == 'no_index':
-            full = build_index(config)
-            full.setdefault('mode', 'full')
-            full['fallback_reason'] = 'index_disappeared'
-            return full
-        if result.get('action') in {'created', 'modified'}:
-            updated_files += 1
-        elif result.get('action') == 'no_chunks':
-            unchanged_files += 1
-        inserted_count += int(result.get('inserted', 0) or 0)
-        deleted_count += int(result.get('deleted', 0) or 0)
-        unchanged_count += int(result.get('unchanged', 0) or 0)
-        chunk_count = int(result.get('chunk_count', chunk_count) or chunk_count)
-
-    for source_path in deleted:
-        result = delta_update_for_file(
-            config, _source_path_to_abs(config, source_path), bump_watermark=False,
-        )
-        actions.append(result)
-        if result.get('action') == 'deleted':
-            deleted_files += 1
-        deleted_count += int(result.get('deleted', 0) or 0)
-        unchanged_count += int(result.get('unchanged', 0) or 0)
-        chunk_count = int(result.get('chunk_count', chunk_count) or chunk_count)
-
-    if not changed and not deleted:
-        chunk_count = _chunk_count_for_index(config)
-    else:
-        # All per-file deltas committed with the watermark deferred. Advance
-        # it once now, after BOTH the changed and deleted loops succeeded —
-        # any mid-batch raise propagates out of this function before reaching
-        # here, leaving the old watermark so the retry re-discovers every
-        # still-modified file. A touched-but-unchanged file took the
-        # `no_chunks` path (no chunk writes) yet still counts as processed
-        # here, so its mtime is covered by this bump and it is not
-        # re-discovered on every subsequent refresh.
-        _bump_index_watermark(config)
-
-    duration_ms = (time.perf_counter() - started) * 1000
-    _record_last_index_duration(str(config.index_path), duration_ms)
-
-    embedded_count = inserted_count
-    cached_count = max(chunk_count - embedded_count, 0)
-    return {
-        'mode': 'incremental',
-        'chunk_count': chunk_count,
-        'cached': cached_count,
-        'embedded': embedded_count,
-        'inserted': inserted_count,
-        'deleted': deleted_count,
-        'unchanged': unchanged_count,
-        'updated_files': updated_files,
-        'unchanged_files': unchanged_files,
-        'deleted_files': deleted_files,
-        'actions': actions,
-        LAST_INDEX_DURATION_MS_META: duration_ms,
-    }
 
 
 def normalize_source_path(abs_path: Path | str, repo_root: Path) -> str:
@@ -1130,6 +1075,14 @@ def delta_update_for_file(
     repo_root = Path(config.repo_root)
     file_exists = abs_path.exists() and abs_path.is_file()
 
+    # Workspace scoping (global multi-workspace index). `config.workspace_id` is
+    # set by `_resolve_workspace_config` for the workspace this file belongs to;
+    # it namespaces every `storage.chunk_id` and tags inserted chunks so two
+    # absorbed repos with an identical file at the same relative path keep
+    # distinct rows in the shared index. None (single-repo) reproduces the
+    # original 3-arg id + an unscoped SELECT/DELETE byte-for-byte.
+    workspace_id = getattr(config, 'workspace_id', None)
+
     # Normalize path even when the file is gone — the DELETE path
     # still needs to know what `source_path` to target.
     source_path_str = normalize_source_path(abs_path, repo_root)
@@ -1162,7 +1115,7 @@ def delta_update_for_file(
         )
 
     # Dedupe by chunk_id, first-write-wins, exactly as the full rebuild does
-    # before insert (see the dedup block in `_build_index_core`). A parser
+    # before insert (see the dedup block in `_build_global_index_core`). A parser
     # that emits two chunks with identical content+source_path+section_path
     # would otherwise carry both into `to_insert`, and the second
     # `insert_chunk` would hit the FTS5/vec0 rowid uniqueness constraint and
@@ -1177,6 +1130,7 @@ def delta_update_for_file(
         for _c in parsed_chunks:
             _cid = storage.chunk_id(
                 _c['content'], _c.get('source_path', ''), _c.get('section_path'),
+                workspace_id=workspace_id,
             )
             if _cid in _seen_ids:
                 continue
@@ -1187,6 +1141,7 @@ def delta_update_for_file(
     new_ids = [
         storage.chunk_id(
             c['content'], c.get('source_path', ''), c.get('section_path'),
+            workspace_id=workspace_id,
         )
         for c in parsed_chunks
     ]
@@ -1207,12 +1162,26 @@ def delta_update_for_file(
 
     conn = storage.open_db(db_path)
     try:
-        rows = conn.execute(
-            "SELECT id, rowid, content_type, lifecycle_state, authority, "
-            "facet_confidence "
-            "FROM chunks WHERE source_path = ?",
-            (source_path_str,),
-        ).fetchall()
+        # Scope the existing-row lookup by workspace when this is a global-index
+        # delta. A bare `WHERE source_path = ?` would match a SIBLING workspace's
+        # same-relative-path rows. The `AND workspace_id = ?` clause is added ONLY
+        # when workspace_id is set — for single-repo (None) the legacy rows carry
+        # `workspace_id IS NULL`, and `= NULL` matches nothing, so the unscoped
+        # form is kept byte-identical (avoids the NULL-comparison trap).
+        if workspace_id:
+            rows = conn.execute(
+                "SELECT id, rowid, content_type, lifecycle_state, authority, "
+                "facet_confidence "
+                "FROM chunks WHERE source_path = ? AND workspace_id = ?",
+                (source_path_str, workspace_id),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT id, rowid, content_type, lifecycle_state, authority, "
+                "facet_confidence "
+                "FROM chunks WHERE source_path = ?",
+                (source_path_str,),
+            ).fetchall()
         existing_ids = {r['id']: r['rowid'] for r in rows}
         existing_id_set = set(existing_ids)
         # Old facet-filter columns, keyed by chunk id. Only these three drive
@@ -1250,12 +1219,13 @@ def delta_update_for_file(
             insert_ids = [
                 storage.chunk_id(
                     c['content'], c.get('source_path', ''), c.get('section_path'),
+                    workspace_id=workspace_id,
                 )
                 for c in to_insert
             ]
             # parallel=None → in-process; fastembed's spawn workers can't see
             # a runtime-registered custom encoder (gte) and 1 worker gives no
-            # parallelism (see _build_index_core for the full why).
+            # parallelism (see _build_global_index_core for the full why).
             for cid, emb in zip(insert_ids, model.embed(texts, batch_size=EMBED_BATCH_SIZE, parallel=None), strict=False):
                 new_embeddings[cid] = emb.tolist()
             del model
@@ -1276,6 +1246,7 @@ def delta_update_for_file(
         if file_exists and parsed_chunks:
             _classify_and_stamp_facets(
                 config, parsed_chunks, classifier=_load_ingest_classifier(config),
+                workspace_id=workspace_id,
             )
             unchanged_facet_ids = unchanged
 
@@ -1304,6 +1275,7 @@ def delta_update_for_file(
                         chunk['content'],
                         chunk.get('source_path', ''),
                         chunk.get('section_path'),
+                        workspace_id=workspace_id,
                     )
                     refs = graph_extract.extract_references(
                         chunk['content'], registry, compiled,
@@ -1345,17 +1317,41 @@ def delta_update_for_file(
             # `dst_source_path` rows visible to graph expansion queries.
             file_was_deleted = not file_exists and existing_id_set
             if file_was_deleted:
-                cur.execute(
-                    'DELETE FROM chunk_references WHERE dst_source_path = ?',
-                    (source_path_str,),
-                )
+                if workspace_id:
+                    # Global index: refs from OTHER workspaces may point at the
+                    # SAME relative `dst_source_path`. `chunk_references` has no
+                    # workspace_id column, but `src_chunk_id` is
+                    # workspace-namespaced and joins back to `chunks.workspace_id`
+                    # — scope the orphan cleanup to refs whose SOURCE chunk is in
+                    # this workspace so a sibling workspace's same-path refs
+                    # survive. (Refs whose src chunk was itself just deleted are
+                    # already gone via the per-chunk src_chunk_id delete above.)
+                    cur.execute(
+                        'DELETE FROM chunk_references WHERE dst_source_path = ? '
+                        'AND src_chunk_id IN ('
+                        '  SELECT id FROM chunks WHERE workspace_id = ?'
+                        ')',
+                        (source_path_str, workspace_id),
+                    )
+                else:
+                    cur.execute(
+                        'DELETE FROM chunk_references WHERE dst_source_path = ?',
+                        (source_path_str,),
+                    )
 
             now_epoch = int(time.time())
             for chunk in to_insert:
+                # Tag the workspace BEFORE insert so the stored row carries it
+                # (storage.insert_chunk reads chunk['workspace_id']); a None tag
+                # leaves the column NULL, the single-repo shape. Mirrors the
+                # global build core (it sets c['workspace_id'] per workspace).
+                if workspace_id:
+                    chunk['workspace_id'] = workspace_id
                 cid = storage.chunk_id(
                     chunk['content'],
                     chunk.get('source_path', ''),
                     chunk.get('section_path'),
+                    workspace_id=workspace_id,
                 )
                 emb = new_embeddings[cid]
                 storage.insert_chunk(
@@ -1383,6 +1379,7 @@ def delta_update_for_file(
                         c['content'],
                         c.get('source_path', ''),
                         c.get('section_path'),
+                        workspace_id=workspace_id,
                     ): c
                     for c in parsed_chunks
                 }
@@ -1455,6 +1452,7 @@ def delta_update_for_file(
         inserted_ids = [
             storage.chunk_id(
                 c['content'], c.get('source_path', ''), c.get('section_path'),
+                workspace_id=workspace_id,
             )
             for c in to_insert
         ]
@@ -1567,6 +1565,77 @@ def _read_existing_embeddings(
     return cache
 
 
+def _read_existing_facets(conn) -> dict[str, object]:
+    """Read ``{chunk_id: FacetStamps}`` of classifier-derived stamps from the
+    existing index, for warm-rebuild reuse (see `_classify_and_stamp_facets`).
+
+    Only classifier-derived rows are cached (``classifier_version`` NOT NULL);
+    deterministic stamps (override / frontmatter / source-name) are cheap to
+    recompute and carry no classifier_version. Reuse is gated downstream on the
+    cached (classifier_version, tau_version) matching the live classifier, so a
+    model or threshold upgrade invalidates every entry. Fail-soft: any read
+    error returns an empty cache, so the rebuild just re-classifies.
+    """
+    from daecore.inference.comprehension_classifier import FacetStamps
+    try:
+        rows = conn.execute(
+            "SELECT id, content_types, facet_posteriors, classifier_version, "
+            "tau_version FROM chunks WHERE classifier_version IS NOT NULL"
+        ).fetchall()
+    except Exception:
+        return {}
+    out: dict[str, object] = {}
+    for r in rows:
+        out[r['id']] = FacetStamps(
+            content_types=tuple(storage.decode_content_types(r['content_types'])),
+            posteriors=storage.decode_posteriors(r['facet_posteriors']),
+            classifier_version=r['classifier_version'],
+            tau_version=r['tau_version'],
+        )
+    return out
+
+
+def _read_existing_memory_embeddings(
+    conn,
+    embedder_model: str | None = None,
+    embed_dim: int | None = None,
+) -> dict[str, list[float]]:
+    """Read ``{record_content: embedding}`` for the existing memory rows, so a
+    warm rebuild re-projects unchanged memories without re-embedding them.
+
+    Keyed by RAW content (not the `mem:<id>` row id): identical text always
+    embeds identically, and a content edit is a cache miss by construction —
+    no stale vector can survive an edit. Invalidated (empty) on an embedder
+    model/dim change, exactly like `_read_existing_embeddings`. Fail-soft: any
+    read error returns an empty cache, so the memory pass just re-embeds.
+    """
+    import numpy as np
+    eff_model = embedder_model or storage.EMBED_MODEL
+    eff_dim = embed_dim if embed_dim is not None else storage.EMBED_DIM
+    try:
+        old_model = storage.get_meta(conn, 'embedder_model')
+        old_dim = storage.get_meta(conn, 'embedder_dim')
+    except Exception:
+        return {}
+    if old_model != eff_model or old_dim != str(eff_dim):
+        return {}
+    try:
+        rows = conn.execute(
+            "SELECT chunks.content, vec_chunks.embedding "
+            "FROM chunks JOIN vec_chunks ON chunks.rowid = vec_chunks.rowid "
+            "WHERE chunks.source = 'memory'"
+        ).fetchall()
+    except Exception:
+        return {}
+    out: dict[str, list[float]] = {}
+    for r in rows:
+        blob = r['embedding']
+        if blob is None:
+            continue
+        out[r['content']] = np.frombuffer(blob, dtype=np.float32).tolist()
+    return out
+
+
 class EmptyRebuildError(RuntimeError):
     """Raised when a rebuild would produce zero chunks against an existing
     non-empty index. The atomic-rebuild restore path will reinstate the
@@ -1600,92 +1669,39 @@ def _collect_chunks_no_auto(config: Config) -> list[dict]:
 
 
 def build_index(config: Config) -> dict:
-    """Parse, embed, and write to SQLite with content-hash caching.
+    """Full corpus rebuild — the single convenience entry point.
 
-    Atomicity: snapshots the existing index to `<db>.bak` before the
-    destructive `reset_corpus` / `init_schema` sequence. On any failure
-    (model load, embed, write) the snapshot is restored, preserving the
-    user's working index. On success the snapshot is discarded.
+    Thin wrapper over the SOLE build core (`build_global_index`): loads the
+    workspace registry and rebuilds every registered workspace into the shared
+    index. A single-repo user is the N=1 degenerate case (one absorbed
+    workspace), so there is no separate single-repo build path — see
+    plan-phase-15.9 §25.
 
-    Empty-rebuild guard: if `_collect_chunks` returns zero chunks AND an
-    existing non-empty index is on disk, the rebuild is refused before
-    anything destructive runs. Without this guard a typo'd source path
-    or a too-restrictive glob would silently replace a working index
-    with an empty one. Override with `DAECORE_ALLOW_EMPTY_REBUILD=1`.
+    The build core owns atomicity (temp-build + atomic swap, strictly safer than
+    the old in-place snapshot/restore — the live index is never touched until the
+    swap), the empty-rebuild guard, and the per-workspace fail-closed scanner
+    gate (`DAECORE_ALLOW_EMPTY_REBUILD=1` relaxes both).
 
-    Scanner-unavailable guard: if the injection scanner cannot be imported
-    and auto-parser sources are present, ScannerUnavailableError is raised
-    before any destructive operation runs. Override with
-    `DAECORE_ALLOW_EMPTY_REBUILD=1` to build using only non-auto-parser
-    sources (explicit opt-out for testing or known-broken environments).
-
-    Performance contract:
-      - Cold rebuild: re-embeds every chunk in batches of EMBED_BATCH_SIZE.
-        Bounded RAM, monotonic SQLite writes.
-      - Warm rebuild: chunks whose id already produced an embedding under
-        the same EMBED_MODEL/EMBED_DIM are reused verbatim.
+    Raises if no workspace has been absorbed yet — `daecore absorb` (or the
+    confirm-gated `daecore install`) is the deliberate intake that registers the
+    first workspace. In steady state this is unreachable: an index exists only
+    after an absorb, so any caller holding a populated index already has a
+    registry.
     """
-    started = time.perf_counter()
-    db_path = str(config.index_path)
-    try:
-        raw = _collect_chunks(config)
-    except ScannerUnavailableError:
-        if bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD')):
-            # User explicitly opted into proceeding without scannable content.
-            # Collect only non-auto-parser sources to avoid admitting
-            # unscanned chunks while still building a partial index.
-            raw = _collect_chunks_no_auto(config)
-        else:
-            raise
-    # Single shared enrichment seam — runs induction (full-corpus
-    # pattern mining + sidecar emit) and the LoRA prose-span classifier.
-    # The delta path uses the same helper with `full_corpus=False` so
-    # an edited file gets the same per-chunk metadata as a rebuild.
-    raw = _enrich_chunks_after_parse(config, raw, full_corpus=True)
+    from daecore.workspace.registry import load_registry
 
-    existing_populated = _existing_index_is_populated(db_path)
-    backup_path = _maybe_snapshot_existing_index(db_path)
-
-    # Empty-rebuild guard: if an existing populated index is on disk
-    # AND the rebuild would produce zero chunks, refuse before doing anything
-    # destructive. Decoupled from snapshot success: snapshot can fail
-    # (disk full, EBUSY) while the existing index is still populated;
-    # in that case the wipe still MUST be refused.
-    allow_empty = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
-    if not raw and existing_populated and not allow_empty:
-        if backup_path is not None:
-            try:
-                backup_path.unlink()
-            except OSError:
-                pass
+    registry = load_registry()
+    if registry is None or not registry.workspaces:
         raise EmptyRebuildError(
-            "0 chunks parsed from your sources, but the existing index "
-            "is non-empty. Refusing to wipe a working index. "
-            "Likely causes: a typo in a `[[sources]].path`, a too-"
-            "restrictive `glob`, or a moved file. Run `daecore stats` "
-            "and check `[[sources]]` in your daecore.toml. To force the "
-            "wipe (e.g. you actually want to clear the index), set "
-            "DAECORE_ALLOW_EMPTY_REBUILD=1."
+            "no workspace registered — nothing to build. Run `daecore absorb` "
+            "here first (or `daecore install`) to intake this repo as a "
+            "workspace; `daecore refresh` then rebuilds the shared index."
         )
-
-    try:
-        result = _build_index_core(config, raw, db_path)
-    except Exception:
-        if backup_path is not None:
-            _restore_index_snapshot(db_path, backup_path)
-        raise
-
+    started = time.perf_counter()
+    result = build_global_index(config, registry)
     duration_ms = (time.perf_counter() - started) * 1000
     result[LAST_INDEX_DURATION_MS_META] = duration_ms
-    _record_last_index_duration(db_path, duration_ms)
-
-    # Success: discard the snapshot. (The earlier try/except/else shape
-    # never reached `else` because the return in `try` short-circuits it.)
-    if backup_path is not None:
-        try:
-            backup_path.unlink()
-        except OSError:
-            pass
+    _record_last_index_duration(str(config.index_path), duration_ms)
     return result
 
 
@@ -1787,7 +1803,7 @@ def _reembed_core(
             _t.stop(detail=effective_embedder)
         vectors: list[list[float]] = []
         with Progress('  re-embedding', len(texts)) as progress:
-            # parallel=None → in-process (see _build_index_core).
+            # parallel=None → in-process (see _build_global_index_core).
             for k, emb in enumerate(
                 model.embed(texts, batch_size=EMBED_BATCH_SIZE, parallel=None)
             ):
@@ -1915,6 +1931,7 @@ def _build_global_index_core(
     db_path: str,
     *,
     cache_source_path: str | None = None,
+    allow_scanner_fallback: bool = False,
 ) -> dict:
     """Build the shared multi-workspace index at `db_path` (NO snapshot/swap).
 
@@ -1929,6 +1946,15 @@ def _build_global_index_core(
     instead of cold re-embedding every workspace; in-place builds read the cache
     from `db_path` before the reset.
 
+    `allow_scanner_fallback`: fail-closed scanner gate. When a workspace's
+    auto-parser sources can't be scanned (the injection scanner is unavailable),
+    `ScannerUnavailableError` is RE-RAISED unless this is True — only the
+    `DAECORE_ALLOW_EMPTY_REBUILD` opt-out path (via `build_global_index`) sets it,
+    in which case that workspace falls back to its non-auto sources only. The
+    warmup path (`build_index_into`) leaves it False so the orchestrator, not the
+    core, decides whether to warm with an unscanned bundle. Without this gate the
+    core would silently index a partial (un-scanned) corpus.
+
     Callers own atomicity (temp-build + atomic swap) and the empty-rebuild
     guard — see `build_global_index`. Graph references are populated per-workspace
     after the corpus insert (no-op for workspaces with graph disabled).
@@ -1936,54 +1962,25 @@ def _build_global_index_core(
     effective_embedder = config.embedder_model
     effective_dim = storage.infer_embed_dim(effective_embedder)
 
-    per_workspace: list[tuple[str, int]] = []
-    skipped: list[str] = []
-    all_chunks: list[dict] = []
-    cfg_by_wsid: dict[str, Config] = {}
-    for entry in registry.workspaces:
-        pcfg = _resolve_workspace_config(entry, embedder_model=effective_embedder)
-        if pcfg is None:
-            skipped.append(entry.workspace_id)
-            continue
-        try:
-            raw = _collect_chunks(pcfg)
-        except ScannerUnavailableError:
-            raw = _collect_chunks_no_auto(pcfg)
-        raw = _enrich_chunks_after_parse(pcfg, raw, full_corpus=True)
-        _classify_and_stamp_facets(
-            pcfg, raw, classifier=_load_ingest_classifier(pcfg),
-        )
-        for c in raw:
-            c['workspace_id'] = entry.workspace_id
-        per_workspace.append((entry.workspace_id, len(raw)))
-        cfg_by_wsid[entry.workspace_id] = pcfg
-        all_chunks.extend(raw)
-        print(
-            f"  workspace {entry.display_name} ({entry.workspace_id}): "
-            f"{len(raw)} chunks",
-            file=sys.stderr,
-        )
-    if skipped:
-        print(
-            f"  WARNING: {len(skipped)} registered workspace(s) skipped "
-            f"(missing root or unbuildable config): {skipped}",
-            file=sys.stderr,
-        )
-
-    chunk_ids = [
-        storage.chunk_id(
-            c['content'], c.get('source_path', ''), c.get('section_path'),
-            workspace_id=c.get('workspace_id'),
-        )
-        for c in all_chunks
-    ]
-
+    # Read ALL THREE warm caches BEFORE the per-workspace loop (which classifies
+    # each workspace) — the single core's read-caches-first shape. The facet
+    # cache MUST exist when classify runs inside the loop, and the in-place
+    # reset wipes the chunks table, so every cache (embeddings, facets, memory
+    # vectors) is read before reset_corpus. Out-of-place (production temp+swap):
+    # one cache_conn off cache_source_path. In-place: open db_path, read, reset.
     out_of_place = cache_source_path is not None and cache_source_path != db_path
     cache: dict[str, list[float]] = {}
+    facet_cache: dict[str, object] = {}
+    mem_cache: dict[str, list[float]] = {}
     if out_of_place and Path(cache_source_path).exists():
         cache_conn = storage.open_db(cache_source_path)
         try:
             cache = _read_existing_embeddings(
+                cache_conn, embedder_model=effective_embedder,
+                embed_dim=effective_dim,
+            )
+            facet_cache = _read_existing_facets(cache_conn)
+            mem_cache = _read_existing_memory_embeddings(
                 cache_conn, embedder_model=effective_embedder,
                 embed_dim=effective_dim,
             )
@@ -1997,15 +1994,88 @@ def _build_global_index_core(
     try:
         storage.init_schema(conn, embed_dim=effective_dim)
         if not out_of_place:
-            # In-place: warm the cache from the live index, then reset it.
+            # In-place: warm all three caches from the live index, then reset.
             cache = _read_existing_embeddings(
+                conn, embedder_model=effective_embedder, embed_dim=effective_dim,
+            )
+            facet_cache = _read_existing_facets(conn)
+            mem_cache = _read_existing_memory_embeddings(
                 conn, embedder_model=effective_embedder, embed_dim=effective_dim,
             )
             storage.reset_corpus(conn)
             storage.init_schema(conn, embed_dim=effective_dim)
 
+        per_workspace: list[tuple[str, int]] = []
+        skipped: list[str] = []
+        all_chunks: list[dict] = []
+        cfg_by_wsid: dict[str, Config] = {}
+        # Facet PLANS (deterministic resolve + warm-cache hits, NO GPU) gathered
+        # per workspace so the unified `ingesting` bar can be sized before any
+        # model loads. `classifier` is the shared global singleton (load_default)
+        # captured from the first non-opted-out workspace — every workspace's
+        # eligible sections classify together in one batched pass later.
+        facet_plans: list[dict] = []
+        classifier = None
+        for entry in registry.workspaces:
+            pcfg = _resolve_workspace_config(
+                entry, embedder_model=effective_embedder,
+            )
+            if pcfg is None:
+                skipped.append(entry.workspace_id)
+                continue
+            try:
+                raw = _collect_chunks(pcfg)
+            except ScannerUnavailableError:
+                # Fail-closed: do not silently index a workspace's non-auto
+                # sources while its auto-parser content goes unscanned. Only the
+                # explicit DAECORE_ALLOW_EMPTY_REBUILD opt-out (threaded as
+                # allow_scanner_fallback) proceeds with the partial set.
+                if not allow_scanner_fallback:
+                    raise
+                raw = _collect_chunks_no_auto(pcfg)
+            raw = _enrich_chunks_after_parse(pcfg, raw, full_corpus=True)
+            for c in raw:
+                c['workspace_id'] = entry.workspace_id
+            # Plan the facet pass now (no GPU): resolve deterministic facets and
+            # warm-cache hits so the bar knows this workspace's classify work
+            # (len(plan['clf_idx'])) up front; the GPU pass runs once, later,
+            # across all workspaces. Workspace-aware facet-cache key: the stored
+            # chunk id is workspace-scoped, so the lookup must thread this
+            # workspace's id or it never hits (silent dead cache — RED-TEAM BREAK #3).
+            ws_classifier = _load_ingest_classifier(pcfg)
+            plan = _plan_facets(
+                pcfg, raw, classifier=ws_classifier,
+                facet_cache=facet_cache, workspace_id=entry.workspace_id,
+            )
+            if plan is not None:
+                facet_plans.append(plan)
+            if ws_classifier is not None:
+                classifier = ws_classifier
+            per_workspace.append((entry.workspace_id, len(raw)))
+            cfg_by_wsid[entry.workspace_id] = pcfg
+            all_chunks.extend(raw)
+            print(
+                f"  workspace {entry.display_name} ({entry.workspace_id}): "
+                f"{len(raw)} chunks",
+                file=sys.stderr,
+            )
+        if skipped:
+            print(
+                f"  WARNING: {len(skipped)} registered workspace(s) skipped "
+                f"(missing root or unbuildable config): {skipped}",
+                file=sys.stderr,
+            )
+
+        chunk_ids = [
+            storage.chunk_id(
+                c['content'], c.get('source_path', ''), c.get('section_path'),
+                workspace_id=c.get('workspace_id'),
+            )
+            for c in all_chunks
+        ]
+
         # Dedupe by the workspace-scoped id (first-write-wins, matching
-        # _build_index_core); cross-workspace collisions are already avoided by
+        # _build_global_index_core); cross-workspace collisions are already avoided by
         # the workspace_id namespace, so this only collapses intra-workspace dups.
         seen: set[str] = set()
         ded_chunks: list[dict] = []
@@ -2018,69 +2088,112 @@ def _build_global_index_core(
             ded_ids.append(cid)
 
         needs = [i for i, cid in enumerate(ded_ids) if cid not in cache]
+        clf_total = sum(len(p['clf_idx']) for p in facet_plans)
+        # Pre-read the memory store (fail-soft) so its embed misses fold into the
+        # SAME `ingesting` bar; a store-open failure here just zeroes the memory
+        # segment (the projection below also fails soft).
+        mem_records, mem_needs = _plan_memory_embed(config, mem_cache)
+
         new_emb: dict[str, list[float]] = {}
-        if needs:
-            # Same cold-load wait as the single-repo build (see
-            # _build_index_core); spin on stderr so a global refresh shows
-            # progress through the embedder constructor too.
-            with _term_task('loading embedder', stream=sys.stderr) as _t:
-                model = make_embedder(
-                    providers=_embedder_providers(), model_id=effective_embedder,
-                )
-                _t.stop(detail=effective_embedder)
-            texts = [ded_chunks[i]['content'] for i in needs]
-            with Progress('  embedding', len(texts)) as progress:
-                # parallel=None → in-process; fastembed's spawn workers can't
-                # see a runtime-registered custom encoder (gte) and 1 worker
-                # gives no parallelism (see _build_index_core for the full why).
+        embedder = None
+        n_refs = 0
+        n_memory = 0
+        ingest_total = len(needs) + clf_total + mem_needs
+        # One bar across embed -> classify -> memory. Both models are co-loaded
+        # up front (operator choice: single peak-VRAM residency, one progress
+        # line). A zero total renders nothing — a fully warm rebuild stays silent.
+        with Progress('  ingesting', ingest_total, stream=sys.stderr) as ingest:
+            if ingest_total > 0:
+                with _term_task('loading models', stream=sys.stderr) as _t:
+                    detail = []
+                    if needs or mem_needs:
+                        embedder = make_embedder(
+                            providers=_embedder_providers(),
+                            model_id=effective_embedder,
+                        )
+                        detail.append(effective_embedder)
+                    if clf_total and classifier is not None:
+                        # Force GPU residency now so both models are co-loaded
+                        # (idempotent on the real classifier; stubs without
+                        # `_load` have no model and lazy-classify in-process).
+                        _force = getattr(classifier, '_load', None)
+                        if callable(_force):
+                            _force()
+                        _cv = getattr(classifier, 'version', None)
+                        detail.append(str(_cv) if _cv else 'comprehension')
+                    _t.stop(detail=' + '.join(detail) if detail else None)
+
+            # Embed segment first (operator choice). parallel=None -> in-process;
+            # fastembed's spawn workers can't see the runtime-registered custom
+            # encoder (gte) and 1 worker gives no parallelism.
+            if needs:
+                texts = [ded_chunks[i]['content'] for i in needs]
                 for k, emb in enumerate(
-                    model.embed(texts, batch_size=EMBED_BATCH_SIZE, parallel=None)
+                    embedder.embed(texts, batch_size=EMBED_BATCH_SIZE, parallel=None)
                 ):
                     new_emb[ded_ids[needs[k]]] = emb.tolist()
-                    progress.update(k + 1)
-            del model
+                    ingest.update(k + 1)
 
-        now_epoch = int(time.time())
-        from uuid import uuid4 as _uuid4
-        cur = conn.cursor()
-        cur.execute('BEGIN')
-        try:
-            for c, cid in zip(ded_chunks, ded_ids, strict=True):
-                emb = cache.get(cid) or new_emb[cid]
-                storage.insert_chunk(
-                    conn, chunk=c, embedding=emb, now_epoch=now_epoch,
-                )
-            storage.set_meta(conn, 'embedder_model', effective_embedder)
-            storage.set_meta(conn, 'embedder_dim', str(effective_dim))
-            storage.set_meta(conn, 'indexed_at', str(now_epoch))
-            storage.set_meta(conn, 'indexed_at_micro', repr(time.time()))
-            storage.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
-            storage.set_meta(conn, 'config_hash', config.registry_signature or '')
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
+            # Classify segment: one batched pass across every workspace's pending
+            # sections, advancing the shared bar; then stamp ALL chunks (a plan
+            # with no GPU work still carries deterministic / cached facets).
+            _run_classify(
+                classifier, facet_plans, progress=ingest,
+                progress_base=len(needs), progress_span=clf_total,
+            )
+            for plan in facet_plans:
+                _stamp_chunks_from_plan(plan)
 
-        # Per-workspace graph references — grouped by workspace_id so refs never
-        # cross a workspace boundary and each workspace's own graph patterns +
-        # repo_root apply. No-op for workspaces with graph disabled.
-        n_refs = 0
-        if any(pc.graph.enabled for pc in cfg_by_wsid.values()):
-            refs_by_pid: dict[str, list[int]] = {}
-            for i, c in enumerate(ded_chunks):
-                refs_by_pid.setdefault(c.get('workspace_id') or '', []).append(i)
-            for pid, idxs in refs_by_pid.items():
-                pcfg = cfg_by_wsid.get(pid)
-                if pcfg is None:
-                    continue
-                n_refs += _populate_references(
-                    conn,
-                    [ded_chunks[i] for i in idxs],
-                    [ded_ids[i] for i in idxs],
-                    pcfg,
-                )
+            now_epoch = int(time.time())
+            from uuid import uuid4 as _uuid4
+            cur = conn.cursor()
+            cur.execute('BEGIN')
+            try:
+                for c, cid in zip(ded_chunks, ded_ids, strict=True):
+                    emb = cache.get(cid) or new_emb[cid]
+                    storage.insert_chunk(
+                        conn, chunk=c, embedding=emb, now_epoch=now_epoch,
+                    )
+                storage.set_meta(conn, 'embedder_model', effective_embedder)
+                storage.set_meta(conn, 'embedder_dim', str(effective_dim))
+                storage.set_meta(conn, 'indexed_at', str(now_epoch))
+                storage.set_meta(conn, 'indexed_at_micro', repr(time.time()))
+                storage.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
+                storage.set_meta(conn, 'config_hash', config.registry_signature or '')
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
 
-        n_memory = _project_memory_records(conn, config)
+            # Per-workspace graph references — grouped by workspace_id so refs
+            # never cross a workspace boundary and each workspace's own graph
+            # patterns + repo_root apply. No-op for graph-disabled workspaces.
+            if any(pc.graph.enabled for pc in cfg_by_wsid.values()):
+                refs_by_pid: dict[str, list[int]] = {}
+                for i, c in enumerate(ded_chunks):
+                    refs_by_pid.setdefault(c.get('workspace_id') or '', []).append(i)
+                for pid, idxs in refs_by_pid.items():
+                    pcfg = cfg_by_wsid.get(pid)
+                    if pcfg is None:
+                        continue
+                    n_refs += _populate_references(
+                        conn,
+                        [ded_chunks[i] for i in idxs],
+                        [ded_ids[i] for i in idxs],
+                        pcfg,
+                    )
+
+            # Memory projection (final segment of the SAME bar) — root-user/global
+            # (config, NOT a pcfg). Reuses the co-loaded embedder so it never
+            # reloads; advances the shared bar over the memory misses. Fail-soft:
+            # a projection failure costs only memory-side freshness, never the build.
+            n_memory = _project_memory_records(
+                conn, config, embedding_cache=mem_cache, records=mem_records,
+                embedder=embedder, progress=ingest,
+                progress_base=len(needs) + clf_total,
+            )
+            if embedder is not None:
+                del embedder
         n = storage.get_chunk_count(conn)
         return {
             'chunk_count': n,
@@ -2122,14 +2235,30 @@ def build_global_index(config: Config, registry) -> dict:
                 f"daecore: cannot clear orphan rebuild file {temp_path}: {e}"
             ) from e
 
-    result = _build_global_index_core(
-        dataclasses.replace(config, index_path=temp_path),
-        registry,
-        str(temp_path),
-        cache_source_path=str(src_path),
-    )
-
     allow_empty = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
+    try:
+        result = _build_global_index_core(
+            dataclasses.replace(config, index_path=temp_path),
+            registry,
+            str(temp_path),
+            cache_source_path=str(src_path),
+            # The empty-rebuild opt-out also relaxes the per-workspace scanner
+            # gate (proceed with non-auto sources when the scanner is missing).
+            allow_scanner_fallback=allow_empty,
+        )
+    except BaseException:
+        # Atomicity: the live index was never touched (temp+swap), so a mid-build
+        # failure leaves it byte-unchanged. Clear the partial temp so an orphan
+        # `.rebuild` can't accrete (the next build also clears it, but cleaning
+        # up on the failing path keeps the workspace tidy). BaseException so a
+        # KeyboardInterrupt mid-embed is cleaned too.
+        if temp_path.exists():
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
+        raise
+
     if (
         result.get('chunk_count', 0) == 0
         and _existing_index_is_populated(str(src_path))
@@ -2151,29 +2280,45 @@ def build_global_index(config: Config, registry) -> dict:
 
 
 def build_index_into(config: Config, dest_path: str) -> dict:
-    """Build a fresh index at `dest_path`, reusing embeddings from
-    `config.index_path` (the live index) via the content-hash cache.
+    """Build a fresh index at `dest_path` over ALL registered workspaces,
+    reusing embeddings from `config.index_path` (the live index) via the
+    content-hash cache.
 
-    No snapshot/restore — caller manages atomicity (typical use:
-    background rebuild + `os.replace(dest_path, config.index_path)`
-    once the live searcher has released its handle).
+    Out-of-place sibling of `build_global_index`: routes the SOLE build core
+    into `dest_path` instead of the live index, warm-caching from the live
+    index. No snapshot/restore and no empty-rebuild guard — caller manages
+    atomicity (typical use: background rebuild + `os.replace(dest_path,
+    config.index_path)` once the live searcher has released its handle) and
+    decides whether to swap an empty index in. A full rebuild from the registry
+    reconstructs every workspace, so a warmup swap can never silently drop one.
 
-    The empty-rebuild guard does NOT apply here: caller decides whether
-    to swap in an empty index. Out-of-place builds are typically used
-    by the warmup path which has separate skip-rebuild semantics.
-
-    Raises ScannerUnavailableError when an auto-parser source is present
-    and the scanner is unavailable. DAECORE_ALLOW_EMPTY_REBUILD is NOT
-    consulted here — the warmup orchestrator is the right place to decide
-    whether to fall back. Out-of-place builds have separate semantics and
-    the user should not be silently warmed with an unscanned bundle.
+    Raises ScannerUnavailableError when an auto-parser source is present and the
+    scanner is unavailable. DAECORE_ALLOW_EMPTY_REBUILD is NOT consulted here
+    (`allow_scanner_fallback=False`) — the warmup orchestrator is the right
+    place to decide whether to fall back; the user must not be silently warmed
+    with an unscanned bundle.
     """
+    import dataclasses
+
+    from daecore.workspace.registry import load_registry
+
+    registry = load_registry()
+    if registry is None or not registry.workspaces:
+        raise EmptyRebuildError(
+            "no workspace registered — nothing to build into a warmup index. "
+            "Run `daecore absorb` first."
+        )
     started = time.perf_counter()
-    raw = _collect_chunks(config)
-    raw = _enrich_chunks_after_parse(config, raw, full_corpus=True)
-    result = _build_index_core(
-        config, raw, dest_path,
-        cache_source_path=str(config.index_path),
+    # Point the core's config at dest_path (mirror build_global_index's
+    # temp-build replace) and capture cache_source_path from the ORIGINAL live
+    # index first, so the out-of-place build reads the warm cache from the live
+    # index while writing into dest_path.
+    cache_source = str(config.index_path)
+    result = _build_global_index_core(
+        dataclasses.replace(config, index_path=Path(dest_path)),
+        registry, dest_path,
+        cache_source_path=cache_source,
+        allow_scanner_fallback=False,
     )
     duration_ms = (time.perf_counter() - started) * 1000
     result[LAST_INDEX_DURATION_MS_META] = duration_ms
@@ -2334,215 +2479,118 @@ def _restore_index_snapshot(db_path: str, backup_path: Path) -> None:
     )
 
 
-def _build_index_core(
-    config: Config,
-    raw: list[dict],
-    db_path: str,
-    cache_source_path: str | None = None,
-) -> dict:
-    """Destructive build body. Caller wraps for atomicity (see build_index).
+def _plan_memory_embed(
+    config: Config, embedding_cache: dict[str, list[float]] | None = None,
+) -> tuple[list, int]:
+    """Read the memory store and count how many live records will actually embed.
 
-    `cache_source_path`: when set and != db_path, read the warm-rebuild
-    embedding cache from that path instead of `db_path`. Used by
-    `build_index_into` for the atomic-swap pattern — db_path is a fresh
-    temp file and the cache lives in the live index.
-
-    Owns the SQLite connection lifecycle so the file is closed before
-    `_restore_index_snapshot` may need to overwrite it on Windows.
+    Lets the global core fold the memory-embed misses into the unified
+    `ingesting` bar by sizing the segment up front. Mirrors
+    `project_all_records`' gates exactly (TERMINAL_STATES skip + raw-content
+    cache key) so the count never drifts from the work later done. Fail-soft: a
+    store-open failure returns ([], 0) and the projection itself also degrades
+    soft — the bar simply carries no memory segment.
     """
-    # Resolve effective model/dim from Config (env > toml > default).
-    effective_embedder = config.embedder_model
-    effective_dim = storage.infer_embed_dim(effective_embedder)
-
-    pre_cache: dict[str, list[float]] = {}
-    out_of_place = (
-        cache_source_path is not None and cache_source_path != db_path
-    )
-    if out_of_place and Path(cache_source_path).exists():
-        cache_conn = storage.open_db(cache_source_path)
-        try:
-            pre_cache = _read_existing_embeddings(
-                cache_conn,
-                embedder_model=effective_embedder,
-                embed_dim=effective_dim,
-            )
-        finally:
-            try:
-                cache_conn.close()
-            except Exception:
-                pass
-
-    conn = storage.open_db(db_path)
     try:
-        storage.init_schema(conn, embed_dim=effective_dim)
-        if out_of_place:
-            # db_path is a fresh temp file; cache came from elsewhere.
-            cache = pre_cache
-        else:
-            # In-place: read cache from the same conn, then reset.
-            cache = _read_existing_embeddings(
-                conn, embedder_model=effective_embedder, embed_dim=effective_dim,
-            )
-            storage.reset_corpus(conn)
-            storage.init_schema(conn, embed_dim=effective_dim)
-
-        if not raw:
-            conn.commit()
-            return {'chunk_count': 0, 'cached': 0, 'embedded': 0, 'references': 0}
-
-        chunk_ids = [
-            storage.chunk_id(c['content'], c.get('source_path', ''), c.get('section_path'))
-            for c in raw
-        ]
-
-        # Dedupe by chunk_id: two bullets with identical content + path + section
-        # collapse to one chunk. Without this the second insert hits the FTS5/vec0
-        # rowid uniqueness constraint. First-write-wins matches the live indexer's
-        # ON CONFLICT(id) DO UPDATE semantics on the chunks table.
-        seen: set[str] = set()
-        deduped_raw: list[dict] = []
-        deduped_ids: list[str] = []
-        for chunk, cid in zip(raw, chunk_ids, strict=True):
-            if cid in seen:
-                continue
-            seen.add(cid)
-            deduped_raw.append(chunk)
-            deduped_ids.append(cid)
-        if len(deduped_raw) != len(raw):
-            print(
-                f"  dedup: dropped {len(raw) - len(deduped_raw)} duplicate "
-                f"chunk(s) (same content+path+section)",
-                file=sys.stderr,
-            )
-        raw = deduped_raw
-        chunk_ids = deduped_ids
-
-        needs_embed_idx = [i for i, cid in enumerate(chunk_ids) if cid not in cache]
-        cached_count = len(raw) - len(needs_embed_idx)
+        from daecore.memory import MemoryStore
+        from daecore.memory.policy import TERMINAL_STATES
+        records = MemoryStore(config).list_records()
+        cache = embedding_cache or {}
+        n = sum(
+            1 for r in records
+            if r.state not in TERMINAL_STATES and r.content not in cache
+        )
+        return records, n
+    except Exception as e:  # noqa: BLE001 — fail-soft, mirrors _project_memory_records
+        # A store read/decrypt failure here must NOT be silent: the empty result
+        # makes _project_memory_records early-return without its own skip print,
+        # so a rebuild would atomically swap in an index with ZERO memory rows
+        # (recall degraded to lexical) and no operator signal. Emit the same skip
+        # message the projection would — exactly once, since records=[] then
+        # short-circuits the projection's reader.
         print(
-            f"  chunks: {len(raw)}; cached: {cached_count}; re-embedding: "
-            f"{len(needs_embed_idx)} (batch_size={EMBED_BATCH_SIZE})",
+            f"  memory-record projection skipped ({e}); memory recall "
+            f"degrades to the lexical fallback until the next refresh",
             file=sys.stderr,
         )
-
-        new_embeddings: dict[str, list[float]] = {}
-        if needs_embed_idx:
-            providers = _embedder_providers()
-            if providers:
-                print(f"  embedder providers: {providers}", file=sys.stderr)
-            # Cold-loading the embedder (first download / disk-cold ONNX
-            # constructor) is the longest opaque wait in a rebuild — measured
-            # at 1234s on a Win11 reconnect (see make_embedder). Spin a live
-            # indicator on stderr (the same channel as the embed bar that
-            # follows) so the cold-load never reads as a hang.
-            with _term_task('loading embedder', stream=sys.stderr) as _t:
-                model = make_embedder(providers=providers, model_id=effective_embedder)
-                _t.stop(detail=effective_embedder)
-            texts_to_embed = [raw[i]['content'] for i in needs_embed_idx]
-            # parallel=None → embed in-process. fastembed's spawn-method worker
-            # pool re-imports fastembed fresh and resolves the model against its
-            # built-in registry, so a runtime add_custom_model (custom encoders
-            # like gte-modernbert) is invisible to the worker and raises "not
-            # supported in OnnxTextEmbedding". A single worker also gives zero
-            # data-parallelism, so in-process is both correct and faster — and
-            # it removes the multiprocessing-pool deadlock when a worker dies
-            # mid-embed (which previously left refresh hung + the index empty).
-            emb_iter = model.embed(texts_to_embed, batch_size=EMBED_BATCH_SIZE, parallel=None)
-            with Progress('  embedding', len(texts_to_embed)) as progress:
-                for idx_into_needs, emb in enumerate(emb_iter):
-                    i = needs_embed_idx[idx_into_needs]
-                    new_embeddings[chunk_ids[i]] = emb.tolist()
-                    progress.update(idx_into_needs + 1)
-            del model
-
-        # Stamp facet columns before the insert so insert_chunk persists them.
-        # The comprehension classifier (when any source is embedding_eligible
-        # and the model is configured) loads once for the whole pass.
-        _classify_and_stamp_facets(
-            config, raw, classifier=_load_ingest_classifier(config),
-        )
-
-        now_epoch = int(time.time())
-        # Sub-second timestamp + per-rebuild UUID so the UI's
-        # `index_signature` can distinguish back-to-back refreshes.
-        # Whole-second `indexed_at` is kept for legacy callers
-        # (chunks.updated_at, _index_is_stale's mtime comparison) since
-        # those expect epoch seconds.
-        from uuid import uuid4 as _uuid4
-        now_micro = repr(time.time())
-        rebuild_nonce = _uuid4().hex
-        cur = conn.cursor()
-        cur.execute('BEGIN')
-        try:
-            for chunk, cid in zip(raw, chunk_ids, strict=True):
-                emb = cache.get(cid) or new_embeddings[cid]
-                storage.insert_chunk(
-                    conn, chunk=chunk, embedding=emb, now_epoch=now_epoch,
-                )
-            storage.set_meta(conn, 'embedder_model', effective_embedder)
-            storage.set_meta(conn, 'embedder_dim', str(effective_dim))
-            storage.set_meta(conn, 'indexed_at', str(now_epoch))
-            storage.set_meta(conn, 'indexed_at_micro', now_micro)
-            storage.set_meta(conn, 'rebuild_nonce', rebuild_nonce)
-            # Record the config signature so `_index_is_stale` can
-            # invalidate when daecore.toml changes (sources, parsers,
-            # embedder_model, graph patterns).
-            storage.set_meta(conn, 'config_hash', config.index_signature())
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-
-        n_refs = _populate_references(conn, raw, chunk_ids, config)
-        n_memory = _project_memory_records(conn, config)
-
-        n = storage.get_chunk_count(conn)
-        return {
-            'chunk_count': n,
-            'cached': cached_count,
-            'embedded': len(needs_embed_idx),
-            'references': n_refs,
-            'memory_rows': n_memory,
-        }
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
+        return [], 0
 
 
-def _project_memory_records(conn, config: Config) -> int:
+def _project_memory_records(
+    conn, config: Config, *,
+    embedding_cache: dict[str, list[float]] | None = None,
+    records: list | None = None,
+    embedder=None,
+    progress=None,
+    progress_base: int = 0,
+) -> int:
     """Re-project every live memory record into the freshly built index.
 
     The rebuild wiped the chunks table (memory rows included), and the
     memory STORE — not the index — is their source of truth, so the rebuild
     re-derives them the same way it re-derives corpus rows from docs.
+
+    `records` (pre-read by the caller via `_plan_memory_embed`) avoids a second
+    store decrypt; None falls back to reading the store here. `embedding_cache`
+    (raw content -> prior embedding) lets an unchanged record reuse its vector
+    instead of re-embedding — a fully warm memory set never touches the embedder.
+
+    `embedder` is the corpus pass's co-loaded model, reused so the memory phase
+    never reloads; None lazy-loads on the first miss. `progress` (+`progress_base`)
+    folds the memory-embed misses into the caller's shared `ingesting` bar;
+    without it a private `ingesting (memory)` bar is owned (the standalone path).
+
     Fail-soft: a projection failure costs memory-side index freshness only
     (recall falls back to the lexical scorer), never the build. Commits its
     own transaction; runs after the corpus commit so a failure here cannot
     roll back corpus rows.
     """
     try:
-        from daecore.memory import MemoryStore, index_projection
-        store = MemoryStore(config)
-        records = store.list_records()
+        from daecore.memory import index_projection
+        if records is None:
+            from daecore.memory import MemoryStore
+            records = MemoryStore(config).list_records()
         if not records:
             return 0
-        model = make_embedder(
-            providers=_embedder_providers(), model_id=config.embedder_model,
-        )
+        # Reuse the co-loaded embedder; else lazy-build on the first miss only.
+        holder: dict[str, object] = {'m': embedder}
+
+        def _embed(texts):
+            model = holder.get('m')
+            if model is None:
+                with _term_task('loading embedder', stream=sys.stderr) as _t:
+                    model = make_embedder(
+                        providers=_embedder_providers(),
+                        model_id=config.embedder_model,
+                    )
+                    _t.stop(detail=config.embedder_model)
+                holder['m'] = model
+            # parallel=None -> in-process (see _build_global_index_core): the spawn
+            # worker can't see the custom-encoder registration, so projecting
+            # memory records under gte would otherwise crash.
+            emb_iter = model.embed(texts, batch_size=EMBED_BATCH_SIZE, parallel=None)
+            out = []
+            if progress is not None:
+                # Advance the caller's shared `ingesting` bar over the misses.
+                for done, emb in enumerate(emb_iter):
+                    out.append(emb)
+                    progress.update(progress_base + done + 1)
+            else:
+                with Progress('  ingesting (memory)', len(texts)) as p:
+                    for done, emb in enumerate(emb_iter):
+                        out.append(emb)
+                        p.update(done + 1)
+            return out
+
         try:
             count = index_projection.project_all_records(
-                conn, records,
-                # parallel=None → in-process (see _build_index_core): the
-                # spawn worker can't see the custom-encoder registration, so
-                # projecting memory records under gte would otherwise crash.
-                lambda texts: model.embed(
-                    texts, batch_size=EMBED_BATCH_SIZE, parallel=None,
-                ),
+                conn, records, _embed, embedding_cache=embedding_cache,
             )
         finally:
-            del model
+            # Only drop a locally-loaded embedder; a caller-supplied (co-loaded)
+            # one is the caller's to free.
+            if embedder is None and holder.get('m') is not None:
+                del holder['m']
         conn.commit()
         return count
     except Exception as e:  # noqa: BLE001

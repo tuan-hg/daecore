@@ -301,11 +301,12 @@ class CrossWorkspaceConfig:
     """`[recall.cross_workspace]` — default recall scope across absorbed workspaces.
 
     Only meaningful in global (multi-workspace) mode. ``default``:
-      ``all``     (shipped default) a bare recall spans EVERY registered
-                  workspace — the personal-multi-workspace posture (your own
-                  repos, intentionally merged).
-      ``active``  a bare recall narrows the CORPUS to the active workspace (set
-                  via ``daecore use`` / ``set_active_workspace``).
+      ``active``  (shipped default) a bare recall narrows the CORPUS to the
+                  active workspace (set via ``daecore use`` /
+                  ``set_active_workspace``), falling back to all-merged when no
+                  active workspace is set — so a bare recall never errors.
+      ``all``     a bare recall spans EVERY registered workspace — the
+                  intentionally-merged posture (your own repos, all at once).
 
     A per-call ``workspaces=`` argument on a recall tool always overrides this
     default. Memory recall is unaffected by this switch in the current release —
@@ -313,7 +314,7 @@ class CrossWorkspaceConfig:
     future multi-client posture. Query-time only — deliberately NOT part of
     ``index_signature`` (changing it must never trigger an index rebuild).
     """
-    default: str = "all"
+    default: str = "active"
 
 
 @dataclass(frozen=True)

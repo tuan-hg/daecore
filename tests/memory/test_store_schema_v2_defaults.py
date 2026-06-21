@@ -22,6 +22,44 @@ def test_add_populates_content_type_from_types_first_value(tmp_path: Path) -> No
     assert rec.content_type == 'trap'
 
 
+def test_remember_stamps_active_workspace(tmp_path: Path) -> None:
+    # A new memory is stamped with the active workspace at write time.
+    from daecore.workspace.registry import (
+        WorkspaceEntry,
+        register_workspace,
+        write_active_workspace,
+    )
+
+    register_workspace(WorkspaceEntry(
+        workspace_id='ws-active', display_name='r', root_path=str(tmp_path / 'r'),
+    ))
+    write_active_workspace('ws-active')
+    store = _store(tmp_path / 'mem')
+    rec = store.remember(content='x', tier=MemoryTier.LONG, types=['observation'])
+    assert rec.workspace_id == 'ws-active'
+
+
+def test_remember_without_active_workspace_is_unstamped(tmp_path: Path) -> None:
+    # No active pointer (single-repo / not yet `daecore use`d) -> NULL stamp.
+    store = _store(tmp_path / 'mem')
+    rec = store.remember(content='x', tier=MemoryTier.LONG, types=['observation'])
+    assert rec.workspace_id is None
+
+
+def test_record_to_chunk_carries_workspace_id_and_memory_class(tmp_path: Path) -> None:
+    # The projection carries the origin tag onto the chunk row AND marks it
+    # memory_class != 'corpus', so the corpus workspace filter exempts it.
+    from daecore.memory.index_projection import record_to_chunk
+
+    rec = MemoryRecord(
+        id='m', content='x', tier=MemoryTier.LONG, types=['observation'],
+        workspace_id='ws-xyz',
+    )
+    chunk = record_to_chunk(rec)
+    assert chunk['workspace_id'] == 'ws-xyz'
+    assert chunk['memory_class'] != 'corpus'
+
+
 def test_add_populates_action_vector_from_content_type_default(tmp_path: Path) -> None:
     store = _store(tmp_path)
     rec = store.remember(content='trap content', tier=MemoryTier.LONG, types=['trap'])

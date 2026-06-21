@@ -569,7 +569,6 @@ def _to_searcher_row(record: dict) -> dict:
         content     — record['content']  (alias)
         source      — 'memory' (MemTable entries are from the memory lane)
         source_path — None (no file path for memory records)
-        file        — None (legacy alias for source_path)
         section_path — None
         date        — record['created_at'] if present
         type        — first element of record['types'], or 'observation'
@@ -583,7 +582,6 @@ def _to_searcher_row(record: dict) -> dict:
         'content': record.get('content', ''),
         'source': 'memory',
         'source_path': None,
-        'file': None,
         'section_path': None,
         'date': record.get('created_at'),
         'type': types[0] if types else 'observation',

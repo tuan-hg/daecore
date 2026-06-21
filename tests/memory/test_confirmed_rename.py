@@ -103,7 +103,7 @@ class TestSelfReinforcementGuard:
         toml.write_text(
             'schema_version = 1\n'
             '[security]\nencrypt_at_rest = false\n'
-            '[[sources]]\nname = "lessons"\npath = "docs/lessons.md"\nparser = "markdown_section"\n',
+            '[[sources]]\nname = "lessons"\npath = "docs/lessons.md"\n',
             encoding='utf-8',
         )
         from daecore.config import load_config
