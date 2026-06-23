@@ -72,6 +72,32 @@ def test_absorb_registers_and_builds(tmp_path, capsys):
     assert (tmp_path / "home" / "index.db").exists()
 
 
+def test_absorb_build_failure_keeps_registry_and_returns_1(tmp_path, capsys):
+    # An index-build failure must NOT roll back the registry entry: per §25 the
+    # registry is the durable record of the operator's deliberate intake intent
+    # and indexing is retryable via `daecore refresh`. The command surfaces the
+    # failure honestly (rc 1 + an `indexing failed` step) instead of letting the
+    # traceback escape after the "registered workspace" success line.
+    root = tmp_path / "repo-a"
+    _make_workspace(
+        root, doc_name="a.md",
+        body="# Alpha\n\nThe alpha workspace documentation, with enough body "
+             "content for the section parser to index it as a real chunk.\n",
+    )
+    args = SimpleNamespace(path=str(root), yes=True)
+    with mock.patch.object(
+        indexer, "build_workspace_index", side_effect=RuntimeError("boom"),
+    ):
+        rc = cmd_absorb(args)
+
+    assert rc == 1
+    registry = load_registry()
+    assert registry is not None and len(registry.workspaces) == 1
+    err = capsys.readouterr().err
+    assert "registered workspace" in err   # registration committed first
+    assert "indexing failed" in err        # build failure surfaced, not a traceback
+
+
 def test_absorb_emits_loading_states(tmp_path, capsys):
     root = tmp_path / "repo-a"
     _make_workspace(
@@ -90,7 +116,7 @@ def test_absorb_emits_loading_states(tmp_path, capsys):
     assert "resolving sources" in err
     assert "ingesting" in err
     assert "registered workspace" in err
-    assert "global index rebuilt" in err
+    assert "index updated" in err
     # capsys is not a TTY -> the plain/ASCII term tier; never raw ANSI.
     assert "\x1b[" not in err
 
@@ -107,7 +133,7 @@ def test_absorb_invalid_toml_fails_loud(tmp_path, capsys):
     # diagnostic still reaches stderr. The build must not have run.
     assert "resolving sources" in err
     assert "ERROR" in err
-    assert load_registry() is None
+    assert load_registry().workspaces == ()
 
 
 def test_absorb_not_a_directory(tmp_path, capsys):
@@ -135,7 +161,7 @@ def test_absorb_empty_toml_sources_rejects_without_registering(tmp_path, capsys)
     err = capsys.readouterr().err
     assert "ERROR" in err
     assert "sources" in err
-    assert load_registry() is None
+    assert load_registry().workspaces == ()
 
 
 def test_absorb_no_indexable_docs_rejects_without_registering(tmp_path, capsys):
@@ -148,7 +174,7 @@ def test_absorb_no_indexable_docs_rejects_without_registering(tmp_path, capsys):
     assert rc == 1
     err = capsys.readouterr().err
     assert "nothing to index" in err
-    assert load_registry() is None
+    assert load_registry().workspaces == ()
 
 
 def test_absorb_toml_less_workspace_emits_no_daecore_toml(tmp_path, capsys):

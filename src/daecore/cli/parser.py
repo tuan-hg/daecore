@@ -142,6 +142,56 @@ def _finalize_help_surface(
     ]
 
 
+class _SuggestiveParser(argparse.ArgumentParser):
+    """ArgumentParser that turns an invalid `choices=` value -- most visibly a
+    mistyped subcommand (`daecore obsorb`) -- into a clean, suggestion-aware
+    line instead of argparse's full usage dump. Every other usage error keeps
+    the default output. The valid set is read back out of argparse's own error
+    text, so this covers the top-level command and any nested one (the prog in
+    the help hint already names the level, e.g. `daecore memory`)."""
+
+    def error(self, message):
+        parsed = _parse_invalid_choice(message)
+        if parsed is not None:
+            bad, choices = parsed
+            _render_unknown_choice(self.prog, bad, choices)
+            self.exit(2)
+        super().error(message)
+
+
+def _parse_invalid_choice(message: str):
+    """Pull (bad_token, [choices]) out of argparse's invalid-choice message, or
+    None for any other error. Tolerates BOTH the quoted (`'a', 'b'`) and the
+    unquoted (`a, b`) "choose from" formats CPython has shipped across the
+    supported >=3.12 range (gh-130750) -- scraping only the quoted form would
+    silently render no suggestion on a newer interpreter."""
+    import re
+    m = re.search(r"invalid choice: '?([^'\s)]+)'? \(choose from (.+)\)", message)
+    if m is None:
+        return None
+    raw = m.group(2)
+    quoted = re.findall(r"'([^']+)'", raw)
+    choices = quoted or [c.strip() for c in raw.split(',') if c.strip()]
+    return m.group(1), choices
+
+
+def _render_unknown_choice(prog: str, bad: str, choices: list[str]) -> None:
+    """Clean stderr lines for a mistyped command, with a `did you mean` hint."""
+    import difflib
+
+    from daecore import term
+    s = sys.stderr
+    term.step('fail', f'unknown command {bad!r}', stream=s)
+    match = difflib.get_close_matches(bad, choices, n=1, cutoff=0.6)
+    if match:
+        s.write('    ' + term.style('did you mean ', 'dim', stream=s)
+                + term.style(repr(match[0]), 'cyan', 'bold', stream=s)
+                + term.style('?', 'dim', stream=s) + '\n')
+    s.write('    ' + term.style(f'{prog} --help', 'cyan', stream=s)
+            + term.style(' lists all commands', 'dim', stream=s) + '\n')
+    s.flush()
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Construct the top-level CLI parser with every subcommand wired.
 
@@ -152,7 +202,7 @@ def build_parser() -> argparse.ArgumentParser:
     because build_parser() runs at call time, never at import time.
     """
     from daecore import cli as _cli
-    parser = argparse.ArgumentParser(prog='daecore')
+    parser = _SuggestiveParser(prog='daecore')
     # `--version` reads through the same path as `daecore.__version__`
     # (importlib.metadata when installed, _version.py fallback otherwise),
     # so what `daecore --version` prints matches what `pip show daecore`
@@ -163,7 +213,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument('--config', help='Path to daecore.toml (default: ./daecore.toml)')
     show_dev = _show_dev_commands()
-    sub = parser.add_subparsers(dest='cmd', required=True)
+    # parser_class propagates the suggestion-aware error() to first-level
+    # subparsers, so a nested typo (`daecore memory <typo>`) is handled too.
+    sub = parser.add_subparsers(dest='cmd', required=True, parser_class=_SuggestiveParser)
 
     refresh_p = sub.add_parser('refresh', help='Re-index source files')
     refresh_mode = refresh_p.add_mutually_exclusive_group()
@@ -181,14 +233,14 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     refresh_p.add_argument(
-        '--rebuild-global',
+        '--all', '--global', '--rebuild-global',
         dest='rebuild_global',
         action='store_true',
         help=(
-            'rebuild the full index across all registered workspaces, skipping '
-            'the per-workspace intake confirmation. Without this flag, `refresh` '
-            'in a workspace that has not been absorbed refuses and points you at '
-            '`daecore absorb`'
+            'refresh ALL registered workspaces (rebuild the full shared index). '
+            'Without this flag, `refresh` re-indexes ONLY the current '
+            '(cwd-resolved) workspace; if that workspace has not been absorbed it '
+            'refuses and points you at `daecore absorb`'
         ),
     )
     absorb_p = sub.add_parser(
@@ -486,8 +538,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     update_p = sub.add_parser(
         'update',
-        help='Update daecore now (install, templates, schema-aware reindex) '
-             '— or toggle auto-update with --enable/--disable',
+        help='Update daecore now (code + deps + host templates + a cheap in-place '
+             'schema migration; hints `daecore refresh` when a full index rebuild '
+             'is needed) — or toggle auto-update with --enable/--disable',
     )
     update_p.add_argument(
         '--source',
@@ -499,14 +552,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     update_p.add_argument(
         '--no-refresh', action='store_true', dest='no_refresh',
-        help='Skip the expensive index rebuild on a schema-version change '
-             '(a cheap in-place schema migration, when one exists, still runs)',
+        help="Deprecated no-op: `update` never rebuilds the index (a full rebuild "
+             "is `daecore refresh`'s job). Accepted for compatibility; has no effect",
     )
     update_p.add_argument(
         '--full', action='store_true', dest='full',
         help='Force-reinstall every dependency (the old slow path). The default '
              'is an incremental install that reinstalls only daecore and lets '
              'pip/uv skip unchanged dependencies',
+    )
+    update_p.add_argument(
+        '--no-restart', action='store_true', dest='no_restart',
+        help='Do not restart the daemon after a successful update. Default is to '
+             'restart so the new code is live immediately (connected hosts '
+             'reattach through their relay on the next tool call); pass this in '
+             'CI/headless runs where no daemon should be spawned.',
     )
     update_p_group = update_p.add_mutually_exclusive_group()
     update_p_group.add_argument(
@@ -1385,6 +1445,12 @@ def main():
     if delegated is not None:
         command, config_path = delegated
         delegated_args = argparse.Namespace(config=config_path)
+        # setup/install are daecore activities too: fire the same due-forget
+        # sweep the generic path runs below, so a forget that came due while the
+        # daemon was down executes on the next invocation of ANY kind (the
+        # delegated early-return would otherwise skip it). Watermark-gated +
+        # fail-soft, so it is a swallowed no-op on a storeless fresh install.
+        _maybe_autonomous_forget_sweep(delegated_args)
         if command == 'setup':
             return _cli.cmd_setup(delegated_args)
         return _cli.cmd_install(delegated_args)

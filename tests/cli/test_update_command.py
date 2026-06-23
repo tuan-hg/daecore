@@ -50,7 +50,9 @@ class UvResolutionTests(unittest.TestCase):
 
 class ResolveSourceTests(unittest.TestCase):
     def test_default_is_published_package(self):
-        self.assertEqual(up.resolve_source(None), 'daecore')
+        # No --source AND no recorded source -> the published package name.
+        with mock.patch.object(up, '_read_update_marker', return_value={}):
+            self.assertEqual(up.resolve_source(None), 'daecore')
 
     def test_local_tree_with_pyproject_resolves_absolute(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -61,6 +63,23 @@ class ResolveSourceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(ValueError):
                 up.resolve_source(tmp)
+
+    def test_no_source_reuses_recorded_local_source(self):
+        # REGRESSION (local-only install): a bare `daecore update` must reuse the
+        # source recorded by the last update, not default to the unpublished
+        # `daecore` package name (which fails the dependency resolver with a
+        # confusing "not found in the package registry" error).
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'pyproject.toml').write_text('[project]\n', encoding='utf-8')
+            with mock.patch.object(up, '_read_update_marker', return_value={'source': tmp}):
+                self.assertEqual(up.resolve_source(None), str(Path(tmp).resolve()))
+
+    def test_no_source_ignores_stale_recorded_source(self):
+        # A recorded source whose tree is gone (no pyproject) is ignored -> the
+        # published fallback, never a crash.
+        with tempfile.TemporaryDirectory() as tmp:  # exists, but has no pyproject
+            with mock.patch.object(up, '_read_update_marker', return_value={'source': tmp}):
+                self.assertEqual(up.resolve_source(None), 'daecore')
 
 
 class StopDaemonPidfileTests(unittest.TestCase):
@@ -133,7 +152,8 @@ class CmdUpdateFlowTests(unittest.TestCase):
             stop.assert_not_called()
 
     def _run_full(self, *, stored='13', migrate_code=3, no_refresh=False,
-                  workspace=True, gpu_probes=(None, None), full=False, uv=None):
+                  workspace=True, gpu_probes=(None, None), full=False, uv=None,
+                  no_restart=False):
         """Drive the in-process update flow. ``migrate_code`` is the exit code of
         the migrate-schema seam: 0 = migrated/current, 3 = needs rebuild,
         anything else = error. update never rebuilds the index — a non-current
@@ -163,9 +183,35 @@ class CmdUpdateFlowTests(unittest.TestCase):
                  mock.patch('shutil.which', return_value='pipx'), \
                  mock.patch.object(up.Path, 'cwd', return_value=ws), \
                  mock.patch.object(up, '_run', side_effect=_record):
-                rc = up.cmd_update(self._args(no_refresh=no_refresh, full=full))
+                rc = up.cmd_update(self._args(no_refresh=no_refresh, full=full,
+                                              no_restart=no_restart))
             lock_gone_after = not lock.exists()
         return rc, calls, lock_present_during_install, lock_gone_after
+
+    def test_update_restarts_daemon_on_success(self):
+        # Default: after a successful install+reconcile the daemon is restarted
+        # on the new code (a `<daecore> restart` subprocess), so the new surface
+        # is live without a manual `daecore restart`.
+        rc, calls, _, _ = self._run_full(migrate_code=0)
+        self.assertEqual(rc, 0)
+        self.assertTrue(any(c[-1] == 'restart' for c in calls), calls)
+
+    def test_no_restart_flag_skips_restart(self):
+        # `--no-restart` opts out — no daemon is spawned (CI/headless).
+        rc, calls, _, _ = self._run_full(migrate_code=0, no_restart=True)
+        self.assertEqual(rc, 0)
+        self.assertFalse(any(c[-1] == 'restart' for c in calls), calls)
+
+    def test_restart_runs_after_update_lock_released(self):
+        # The restart must follow the lock release — the launcher refuses to
+        # spawn a daemon while the update lock is held. Assert the restart call
+        # appears AFTER the install calls (the lock is unlinked between them).
+        rc, calls, _, _ = self._run_full(migrate_code=0)
+        self.assertEqual(rc, 0)
+        restart_idx = next(i for i, c in enumerate(calls) if c[-1] == 'restart')
+        install_idx = max(i for i, c in enumerate(calls)
+                          if 'install' in c or 'runpip' in c)
+        self.assertGreater(restart_idx, install_idx, calls)
 
     def test_incremental_install_reinstalls_code_then_syncs_deps(self):
         # Default path: force-reinstall daecore only (no deps), then a dep sync
@@ -230,8 +276,12 @@ class CmdUpdateFlowTests(unittest.TestCase):
         self.assertIn('daecore refresh', out.getvalue())  # and refresh hinted
 
     def test_no_workspace_skips_workspace_steps(self):
+        # Without a daecore.toml: host-config setup still runs (global), but
+        # schema reconcile (index-scoped) is skipped.
         rc, calls, _, _ = self._run_full(migrate_code=0, workspace=False)
         self.assertEqual(rc, 0)
+        self.assertTrue(any(c[-4:] == ['setup', '--host', 'all', '--yes'] for c in calls), calls)
+        self.assertFalse(any('migrate-schema' in c for c in calls))
         self.assertFalse(any('refresh' in c for c in calls))
 
     def test_update_lock_held_during_install_and_released_after(self):
@@ -294,7 +344,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
     def test_setup_failure_blocks_success_and_marker(self):
         # A failed `setup --host all --yes` must make the update exit nonzero and
         # NOT write the no-op marker — otherwise the next run would short-circuit
-        # over stale host wiring (Codex F2, in-process path).
+        # over stale host wiring (in-process path).
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp)
             (ws / 'daecore.toml').write_text('', encoding='utf-8')
@@ -335,6 +385,7 @@ class DetachedHandoffTests(unittest.TestCase):
             'parent_pid': 4242,
             'venv_root': 'C:\\u\\pipx\\venvs\\daecore',
             'pipx': 'C:\\py\\Scripts\\pipx.exe',
+            'pipx_home': 'C:\\u\\pipx',
             'python': 'C:\\u\\pipx\\venvs\\daecore\\Scripts\\python.exe',
             'daecore': 'C:\\u\\pipx\\venvs\\daecore\\Scripts\\daecore.exe',
             'install_spec': 'daecore',
@@ -366,6 +417,15 @@ class DetachedHandoffTests(unittest.TestCase):
         self.assertIn("'runpip', 'daecore', 'install', '--force-reinstall', '--no-deps'", src)
         self.assertIn("'--reinstall', '--no-deps'", src)  # uv code-only path
         self.assertIn("'migrate-schema'", src)
+
+    def test_rendered_script_restarts_daemon_by_default(self):
+        # The Windows handoff (a string, no typecheck) must restart the daemon on
+        # the freshly installed code after the install lands — the `daecore
+        # restart` call and its `--no-restart` opt-out gate must both be present.
+        src = up._render_handoff_script(self._cfg())
+        self.assertIn("'restart daemon'", src)
+        self.assertIn("[CFG['daecore'], 'restart']", src)
+        self.assertIn("CFG.get('no_restart')", src)
         self.assertIn('raise SystemExit(overall)', src)  # handoff propagates schema OR setup failure
 
     def test_rendered_script_round_trips_config(self):
@@ -408,6 +468,7 @@ class DetachedHandoffTests(unittest.TestCase):
                  mock.patch.object(up, '_base_python', return_value=base_py), \
                  mock.patch.object(up, '_update_lock_path', return_value=ws / 'update.lock'), \
                  mock.patch.object(up.Path, 'cwd', return_value=ws), \
+                 mock.patch.object(up, '_cwd_workspace_label', return_value=None), \
                  mock.patch.object(up, '_run') as run, \
                  mock.patch('shutil.which', return_value='C:/py/Scripts/pipx.exe'), \
                  mock.patch.object(up.subprocess, 'Popen') as popen:
@@ -442,6 +503,7 @@ class DetachedHandoffTests(unittest.TestCase):
                  mock.patch.object(up, '_stop_daemon', return_value=False), \
                  mock.patch.object(up, '_needs_detached_handoff', return_value=True), \
                  mock.patch.object(up.Path, 'cwd', return_value=ws), \
+                 mock.patch.object(up, '_cwd_workspace_label', return_value=None), \
                  mock.patch('shutil.which', return_value=None), \
                  mock.patch.object(up.subprocess, 'Popen') as popen:
                 rc = up.cmd_update(self._args())
@@ -460,7 +522,8 @@ class HandoffBehaviorTests(unittest.TestCase):
     def _ns(self, **cfg_over):
         cfg = {
             'parent_pid': 1, 'venv_root': r'C:\u\pipx\venvs\daecore',
-            'pipx': r'C:\py\Scripts\pipx.exe', 'python': r'C:\v\python.exe',
+            'pipx': r'C:\py\Scripts\pipx.exe', 'pipx_home': r'C:\u\pipx',
+            'python': r'C:\v\python.exe',
             'daecore': r'C:\v\daecore.exe', 'install_spec': 'whl', 'workspace': r'C:\ws',
             'stored_schema_version': '13', 'no_refresh': False, 'full': False,
             'uv': None, 'color': False, 'update_lock': r'C:\u\.daecore\update.lock',
@@ -569,7 +632,10 @@ class HandoffBehaviorTests(unittest.TestCase):
             ns['write_marker']('0.2.0')
             self.assertEqual(
                 _json.loads(marker.read_text(encoding='utf-8')),
-                {'source_hash': 'H', 'version': '0.2.0', 'venv': 'C:/v/dc'},
+                # `source` is the install_spec (CFG default 'whl' here), recorded
+                # so a later bare `daecore update` reuses it instead of defaulting
+                # to the unpublished `daecore` package name.
+                {'source_hash': 'H', 'version': '0.2.0', 'venv': 'C:/v/dc', 'source': 'whl'},
             )
             marker.unlink()
             # No fingerprint (published spec) -> nothing recorded.
@@ -579,7 +645,7 @@ class HandoffBehaviorTests(unittest.TestCase):
 
     def test_failed_setup_does_not_report_success(self):
         # The detached path: a nonzero `setup` step must surface as a failure
-        # that blocks the success summary + marker (Codex F2). Driven via the
+        # that blocks the success summary + marker. Driven via the
         # handoff's reconcile path is separate; here we assert the step rc that
         # main() folds into `overall` is propagated by `step`.
         ns = self._ns()
@@ -626,7 +692,7 @@ class SourceHashAndMarkerTests(unittest.TestCase):
 
     def test_source_hash_covers_non_python_package_data(self):
         # A template/json/asset-only change MUST move the fingerprint, or the
-        # no-op path would skip shipping it (Codex F1).
+        # no-op path would skip shipping it.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / 'src' / 'daecore' / 'setup' / 'templates').mkdir(parents=True)
@@ -690,10 +756,227 @@ class IsUpToDateTests(unittest.TestCase):
              mock.patch.object(up, '_templates_current', return_value=False):
             self.assertFalse(up._is_up_to_date(plan, 'dc', 'HASH'))
 
-    def test_no_workspace_skips_workspace_checks(self):
+    def test_no_workspace_still_checks_templates(self):
+        # Host templates are global: _templates_current is probed even when
+        # workspace is None.  A stale-templates result makes is_up_to_date False.
         plan = self._plan(workspace=None)
-        with mock.patch.object(up, '_read_update_marker', return_value=self._marker(plan)):
+        with mock.patch.object(up, '_read_update_marker', return_value=self._marker(plan)), \
+             mock.patch.object(up, '_templates_current', return_value=True):
             self.assertTrue(up._is_up_to_date(plan, 'dc', 'HASH'))
+
+    def test_no_workspace_stale_templates_not_current(self):
+        # Even without a workspace, stale host templates make the probe return False.
+        plan = self._plan(workspace=None)
+        with mock.patch.object(up, '_read_update_marker', return_value=self._marker(plan)), \
+             mock.patch.object(up, '_templates_current', return_value=False):
+            self.assertFalse(up._is_up_to_date(plan, 'dc', 'HASH'))
+
+
+class GlobalOnlyTemplateStalenessTests(unittest.TestCase):
+    """`update --check` must surface stale host templates even when cwd has no
+    daecore.toml (global-only install, no workspace)."""
+
+    def _plan_no_ws(self):
+        return up.UpdatePlan(
+            venv_root=Path('C:/u/pipx/venvs/daecore'),
+            install_spec='C:/src',
+            current_version='0.1.0',
+            workspace=None,
+            stored_schema_version=None,
+        )
+
+    def _marker(self, plan):
+        return {'source_hash': 'HASH', 'venv': str(plan.venv_root)}
+
+    def test_stale_templates_detected_without_workspace(self):
+        # Before the fix, _templates_current was skipped when workspace=None,
+        # so `update --check` falsely reported "already up to date" while
+        # `setup --host all --check` found stale files.
+        plan = self._plan_no_ws()
+        with mock.patch.object(up, '_read_update_marker', return_value=self._marker(plan)), \
+             mock.patch.object(up, '_templates_current', return_value=False) as probe:
+            result = up._is_up_to_date(plan, 'dc', 'HASH')
+        self.assertFalse(result)
+        probe.assert_called_once()  # probe ran despite workspace=None
+
+    def test_current_templates_pass_without_workspace(self):
+        plan = self._plan_no_ws()
+        with mock.patch.object(up, '_read_update_marker', return_value=self._marker(plan)), \
+             mock.patch.object(up, '_templates_current', return_value=True):
+            result = up._is_up_to_date(plan, 'dc', 'HASH')
+        self.assertTrue(result)
+
+    def test_templates_probed_with_cwd_fallback_when_no_workspace(self):
+        # When workspace is None the probe must use cwd as its working directory
+        # (setup --check is global and does not require a daecore.toml).
+        plan = self._plan_no_ws()
+        probed_cwds = []
+
+        def capture(exe, cwd):
+            probed_cwds.append(cwd)
+            return True
+
+        with mock.patch.object(up, '_read_update_marker', return_value=self._marker(plan)), \
+             mock.patch.object(up, '_templates_current', side_effect=capture):
+            up._is_up_to_date(plan, 'dc', 'HASH')
+        self.assertEqual(len(probed_cwds), 1)
+        # Must be a Path (cwd fallback), not None
+        self.assertIsNotNone(probed_cwds[0])
+
+    def test_host_config_step_runs_without_workspace_in_cmd_update(self):
+        # cmd_update must call `setup --host all --yes` even without a workspace
+        # toml, so stale host files are refreshed in global-only installs.
+        # Reuse CmdUpdateFlowTests._run_full with workspace=False.
+        helper = CmdUpdateFlowTests()
+        rc, calls, _, _ = helper._run_full(migrate_code=0, workspace=False)
+        self.assertEqual(rc, 0)
+        self.assertTrue(
+            any(c[-4:] == ['setup', '--host', 'all', '--yes'] for c in calls),
+            f'setup not called in global-only update; calls={calls}',
+        )
+
+
+class PipxHomeTargetingTests(unittest.TestCase):
+    """Pipx subprocesses must run with PIPX_HOME pinned to the venv's owning
+    home so a PATH pipx with a different PIPX_HOME cannot install into the wrong
+    location."""
+
+    def test_run_passes_pipx_home_to_pipx_commands(self):
+        # The in-process path: _run receives env={'PIPX_HOME': ...} and merges
+        # it on top of os.environ so PATH remains intact.
+        captured_envs = []
+
+        real_run = up.subprocess.run
+
+        def capture_run(cmd, **kw):
+            captured_envs.append(kw.get('env'))
+            class _R:
+                returncode = 0
+                stdout = stderr = ''
+            return _R()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            (ws / 'daecore.toml').write_text('', encoding='utf-8')
+
+            with mock.patch.object(up, '_venv_root', return_value=Path('C:/u/pipx/venvs/daecore')), \
+                 mock.patch.object(up, '_stored_index_schema_version', return_value=None), \
+                 mock.patch.object(up, '_stop_daemon', return_value=True), \
+                 mock.patch.object(up, '_needs_detached_handoff', return_value=False), \
+                 mock.patch.object(up, '_update_lock_path', return_value=ws / 'update.lock'), \
+                 mock.patch.object(up, '_accelerated_gpu_package', return_value=None), \
+                 mock.patch.object(up, '_uv_exe', return_value=None), \
+                 mock.patch.object(up, '_source_tree_hash', return_value='H'), \
+                 mock.patch.object(up, '_is_up_to_date', return_value=False), \
+                 mock.patch.object(up, '_installed_version', return_value='0.2.0'), \
+                 mock.patch.object(up, '_write_update_marker'), \
+                 mock.patch.object(up, '_reconcile_schema', return_value=(0, 'current')), \
+                 mock.patch('shutil.which', return_value='pipx'), \
+                 mock.patch.object(up.Path, 'cwd', return_value=ws), \
+                 mock.patch.object(up.subprocess, 'run', side_effect=capture_run):
+                import argparse
+                args = argparse.Namespace(source=None, check=False, no_refresh=False,
+                                          full=False, no_restart=True)
+                up.cmd_update(args)
+
+        # At least one subprocess.run call (the pipx install step) must have
+        # received an env dict that includes PIPX_HOME and also includes PATH
+        # (proving it was merged, not replaced).
+        pipx_home_envs = [e for e in captured_envs if e and 'PIPX_HOME' in e]
+        self.assertTrue(pipx_home_envs,
+                        'no subprocess.run call received PIPX_HOME in env')
+        for env in pipx_home_envs:
+            self.assertIn('PATH', env, 'PIPX_HOME env must preserve PATH')
+            # Path('C:/u/pipx/venvs/daecore').parent.parent resolves to native
+            # separators on Windows; compare via Path for cross-platform safety.
+            self.assertEqual(Path(env['PIPX_HOME']), Path('C:/u/pipx'))
+
+    def test_handoff_cfg_embeds_pipx_home(self):
+        # The detached (Windows) path: pipx_home must be serialised into CFG
+        # so the generated updater can pin PIPX_HOME in its own subprocesses.
+        # Check via _render_handoff_script since _handoff_install only writes the
+        # generated script to a temp file.
+        import json as _json
+        cfg = {
+            'venv_root': 'C:\\u\\pipx\\venvs\\daecore',
+            'pipx': 'C:\\py\\Scripts\\pipx.exe',
+            'pipx_home': 'C:\\u\\pipx',
+            'python': 'C:\\u\\pipx\\venvs\\daecore\\Scripts\\python.exe',
+            'daecore': 'C:\\u\\pipx\\venvs\\daecore\\Scripts\\daecore.exe',
+            'install_spec': 'daecore',
+            'workspace': None,
+            'stored_schema_version': None,
+            'no_refresh': False,
+            'full': False,
+            'uv': None,
+            'color': False,
+            'update_lock': 'C:\\u\\.daecore\\update.lock',
+            'source_hash': 'H',
+            'marker_path': 'C:\\u\\.daecore\\update-state.json',
+            'version_before': '0.1.0',
+            'parent_pid': 42,
+            'no_restart': True,
+        }
+        src = up._render_handoff_script(cfg)
+        embedded = src.split("r'''", 1)[1].split("'''", 1)[0]
+        decoded = _json.loads(embedded)
+        self.assertIn('pipx_home', decoded)
+        self.assertEqual(decoded['pipx_home'], 'C:\\u\\pipx')
+
+    def test_handoff_install_sets_pipx_home_in_subprocess_env(self):
+        # Behaviorally verify: when the handoff body's install() runs pipx,
+        # the subprocess receives PIPX_HOME in its environment.
+        ns = HandoffBehaviorTests()._ns(full=False, uv=None,
+                                        pipx_home=r'C:\u\pipx')
+        captured = []
+
+        class _R:
+            returncode = 0
+            stdout = stderr = ''
+
+        def fake_run(cmd, **kw):
+            captured.append({'cmd': list(cmd), 'env': kw.get('env')})
+            return _R()
+
+        with mock.patch('subprocess.run', side_effect=fake_run):
+            ns['install']('whl')
+
+        pipx_calls = [c for c in captured if 'runpip' in c['cmd']
+                      or ('install' in c['cmd'] and '--force' in c['cmd'])]
+        self.assertTrue(pipx_calls, 'no pipx call found')
+        for call in pipx_calls:
+            env = call['env']
+            self.assertIsNotNone(env, f'pipx call missing env: {call["cmd"]}')
+            self.assertIn('PIPX_HOME', env, f'PIPX_HOME not in env for: {call["cmd"]}')
+            self.assertEqual(env['PIPX_HOME'], r'C:\u\pipx')
+            self.assertIn('PATH', env, 'env must preserve PATH (merged, not replaced)')
+
+    def test_handoff_mismatched_pipx_home_uses_cfg_not_ambient(self):
+        # When ambient PIPX_HOME differs from CFG['pipx_home'], the subprocess
+        # env must use CFG's value — not the ambient one.
+        ns = HandoffBehaviorTests()._ns(pipx_home=r'C:\correct\pipx')
+
+        class _R:
+            returncode = 0
+            stdout = stderr = ''
+
+        received_homes = []
+
+        def fake_run(cmd, **kw):
+            env = kw.get('env') or {}
+            if 'runpip' in cmd or ('install' in cmd and '--force' in cmd):
+                received_homes.append(env.get('PIPX_HOME'))
+            return _R()
+
+        import os as _os
+        with mock.patch('subprocess.run', side_effect=fake_run), \
+             mock.patch.dict(_os.environ, {'PIPX_HOME': r'C:\wrong\pipx'}, clear=False):
+            ns['install']('whl')
+
+        self.assertTrue(received_homes, 'no pipx call captured')
+        for home in received_homes:
+            self.assertEqual(home, r'C:\correct\pipx',
+                             'pipx used wrong PIPX_HOME')
 
 
 if __name__ == '__main__':

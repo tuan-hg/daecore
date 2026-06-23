@@ -546,7 +546,9 @@ def cmd_memory_export_training(args):
         examples = build_training_examples(store)
         text = ''.join(json.dumps(example, sort_keys=True) + '\n' for example in examples)
     if args.output:
-        Path(args.output).write_text(text, encoding='utf-8')
+        output = Path(args.output)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(text, encoding='utf-8')
     else:
         print(text, end='')
     return 0

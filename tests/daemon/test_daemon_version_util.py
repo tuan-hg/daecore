@@ -1,4 +1,4 @@
-"""OPS-007 — shared parse_version_tuple helper unit tests."""
+"""Shared parse_version_tuple helper unit tests."""
 from __future__ import annotations
 
 import unittest

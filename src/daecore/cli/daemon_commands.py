@@ -180,7 +180,7 @@ def cmd_status(args):
     if _daemon_alive:
         from daecore.doctor.live_status import _fmt_duration as _dfmt
         term.panel('daemon', [
-            ('state', 'running'),
+            ('state', 'running', ('green',)),
             ('bind', f'{_d_host}:{_d_port}'),
             ('accelerator', _d_accel_label),
             ('models', _d_models_str),
@@ -195,7 +195,7 @@ def cmd_status(args):
     ], stream=sys.stdout)
 
     # A deliberately disabled scope is an operator choice, not a failure:
-    # `skip` (yellow ‒) per the house vocabulary, never `fail` (red ✗).
+    # `skip` (muted ‒) per the house vocabulary, never `fail` (red ✗).
     user_state = 'disabled' if report.user_disabled else 'enabled'
     term.step('skip' if report.user_disabled else 'ok', f'user scope  {user_state}',
               detail=str(report.user_sentinel), stream=sys.stdout)
@@ -382,6 +382,26 @@ def _preflight_embed_warmup() -> None:
         )
 
 
+def _preflight_warmup() -> None:
+    """Warm both inference engines on one startup thread, before traffic.
+
+    Embedder first, then the write-classifier, so both ONNX sessions are
+    constructed sequentially in the quiet pre-traffic window — not lazily on
+    the WAL drainer under concurrent recall load, the native heap-corruption
+    window. Sequential construction on this single thread also avoids the two
+    sessions racing each other's build. Both steps are individually fail-soft.
+    """
+    _preflight_embed_warmup()
+    try:
+        from daecore.memory.engine import warm_write_classifier
+        warm_write_classifier()
+    except Exception as exc:  # noqa: BLE001 — classifier warmup is best-effort
+        print(
+            f"daecore daemon: pre-flight classifier warmup skipped ({exc})",
+            file=sys.stderr,
+        )
+
+
 def cmd_serve(args):
     """`daecore serve` — run the MCP server as a singleton HTTP daemon.
 
@@ -509,16 +529,17 @@ def cmd_serve(args):
                 file=sys.stderr,
             )
 
-            # Embedder warmup runs on a background thread so it cannot block the
-            # bind-and-pidfile readiness path. The launcher's TCP+pidfile probe
-            # has a fixed budget; a cold ONNX model load (especially first-run
-            # download) can exceed it and would otherwise fail auto-start hard.
-            # First real recall may briefly wait on the model lock if warmup
+            # Inference warmup (embedder, then write-classifier) runs on a
+            # background thread so it cannot block the bind-and-pidfile
+            # readiness path. The launcher's TCP+pidfile probe has a fixed
+            # budget; a cold ONNX model load (especially first-run download)
+            # can exceed it and would otherwise fail auto-start hard. First
+            # real recall/write may briefly wait on a model lock if warmup
             # hasn't finished — acceptable; orphan-proc accumulation from a
             # failed launcher is the worse outcome.
             import threading as _warmup_threading
             _warmup_threading.Thread(
-                target=_preflight_embed_warmup,
+                target=_preflight_warmup,
                 name='daecore-warmup',
                 daemon=True,
             ).start()
@@ -606,12 +627,25 @@ def cmd_serve(args):
                 import socket as _sock
                 import time as _t
                 deadline = _t.monotonic() + 30.0
+                bound = False
                 while _t.monotonic() < deadline:
                     try:
                         with _sock.create_connection((host, port), timeout=1.0):
+                            bound = True
                             break
                     except OSError:
                         _t.sleep(0.1)
+                if not bound:
+                    # The port never came live within the bind window — the daemon
+                    # is non-functional. Publishing a pidfile here would advertise a
+                    # daemon that isn't serving; consumers already treat a TCP-dead
+                    # pidfile as stale, but not writing one is strictly cleaner.
+                    print(
+                        f"WARN: {host}:{port} not live within 30s; "
+                        f"skipping pidfile write",
+                        file=sys.stderr,
+                    )
+                    return
                 pidfile.parent.mkdir(parents=True, exist_ok=True)
                 try:
                     # Write-then-rename for atomicity — a launcher reading the
@@ -833,7 +867,28 @@ def _start_scheduler(
     stop_event=None,
     wake_sec: float = 300.0,
 ):
-    """Start daemon background task scheduling when auto-update is enabled."""
+    """Start daemon background task scheduling.
+
+    Registers up to three background tasks behind independent enablement
+    flags; starts the loop thread when at least one task is registered.
+
+    Tasks:
+      ``auto_update_poll``        — gated on ``update.auto``; interval from
+                                    ``DEFAULT_POLL_INTERVAL_SEC``.
+      ``memory_decay``            — gated on ``maintenance.decay_enabled``
+                                    (DEFAULT-OFF); calls ``apply_decay``.
+      ``coactivation_synthesis``  — gated on ``maintenance.synthesis_enabled``
+                                    (DEFAULT-OFF); calls
+                                    ``synthesize_coactivations``.
+
+    The maintenance tasks resolve their ``MemoryStore`` lazily at each fire
+    rather than constructing one at registration time, mirroring the pattern
+    used by the rest of the daemon (no store singleton in ``cmd_serve``).
+    Each maintenance callback is also wrapped fail-soft: any exception is
+    logged and re-raised so the scheduler's own retry logic sets a near-term
+    retry_ts rather than scheduling a full-interval wait.
+    """
+    import logging as _logging
     import threading as _threading
     import time as _time
 
@@ -846,23 +901,78 @@ def _start_scheduler(
 
     if config is None:
         config = _load_config(None)
-    if not auto_update_enabled(config=config):
+
+    _au_enabled = auto_update_enabled(config=config)
+    _maint = getattr(config, 'maintenance', None)
+    _decay_enabled = getattr(_maint, 'decay_enabled', False)
+    _synthesis_enabled = getattr(_maint, 'synthesis_enabled', False)
+    _interval_sec = getattr(_maint, 'interval_sec', 86400)
+
+    # Nothing to do — return None, no thread started.
+    if not (_au_enabled or _decay_enabled or _synthesis_enabled):
         return None
 
+    _log = _logging.getLogger(__name__)
     scheduler = Scheduler(default_state_path())
-    scheduler.register(
-        'auto_update_poll',
-        DEFAULT_POLL_INTERVAL_SEC,
-        lambda: run_auto_update_check(config=config),
-    )
+
+    if _au_enabled:
+        scheduler.register(
+            'auto_update_poll',
+            DEFAULT_POLL_INTERVAL_SEC,
+            lambda: run_auto_update_check(config=config),
+        )
+
+    if _decay_enabled:
+        def _decay_task():
+            from daecore.memory import MemoryStore
+            from daecore.memory.decay import apply_decay
+            store = MemoryStore(config)
+            try:
+                result = apply_decay(store, apply=True)
+                _log.info(
+                    "daecore maintenance [memory_decay]: checked=%d decayed=%d applied=%s",
+                    result['checked'], result['decayed'], result['applied'],
+                )
+            except Exception as exc:
+                _log.error(
+                    "daecore maintenance [memory_decay]: failed — %s: %s",
+                    type(exc).__name__, exc,
+                )
+                raise
+
+        scheduler.register('memory_decay', float(_interval_sec), _decay_task)
+
+    if _synthesis_enabled:
+        def _synthesis_task():
+            from daecore.memory import MemoryStore
+            from daecore.memory.synthesis import synthesize_coactivations
+            store = MemoryStore(config)
+            try:
+                created = synthesize_coactivations(store, apply=True)
+                _log.info(
+                    "daecore maintenance [coactivation_synthesis]: created=%d",
+                    len(created),
+                )
+            except Exception as exc:
+                _log.error(
+                    "daecore maintenance [coactivation_synthesis]: failed — %s: %s",
+                    type(exc).__name__, exc,
+                )
+                raise
+
+        scheduler.register(
+            'coactivation_synthesis', float(_interval_sec), _synthesis_task
+        )
+
     scheduler.replay_overdue()
 
+    _loop_cadence = max(1.0, min(float(wake_sec), float(DEFAULT_POLL_INTERVAL_SEC)))
+
     def _loop():
-        cadence = max(1.0, min(float(wake_sec), float(DEFAULT_POLL_INTERVAL_SEC)))
         while True:
             if stop_event is not None and stop_event.is_set():
                 return
-            _time.sleep(cadence)
+            _time.sleep(_loop_cadence)
             if stop_event is not None and stop_event.is_set():
                 return
             scheduler.replay_overdue()
@@ -1272,7 +1382,7 @@ def cmd_doctor(args):
     """Run health checks on the install + workspace and surface anything broken.
 
     Exit code: 1 if any FAIL, 0 otherwise (WARN does not fail). Designed
-    to be the first thing an AI agent runs after `daecore init` to validate
+    to be the first thing an AI agent runs after `daecore install` to validate
     the setup, and the first thing a human runs when retrieval feels off.
     """
     from daecore.doctor.checks import (
@@ -1392,18 +1502,18 @@ def cmd_doctor(args):
             return 1
         return 0
 
-    # WARN has no dedicated term status (ok|fail|skip|info); 'info' keeps it
-    # visually distinct from SKIP while staying non-alarming for a non-blocking
-    # finding. OK collapses to 'ok', FAIL to 'fail', SKIP to 'skip'.
-    _step_status = {'OK': 'ok', 'FAIL': 'fail', 'SKIP': 'skip', 'WARN': 'info', 'ACTIVATION': 'fail'}
+    # WARN maps to the dedicated 'warn' term status (amber ▲) — a caution that
+    # reads distinctly from INFO (cyan ·) and the muted SKIP (‒). OK -> 'ok',
+    # FAIL -> 'fail', SKIP -> 'skip', ACTIVATION -> 'fail' (loud: applicable-but-inactive).
+    _step_status = {'OK': 'ok', 'FAIL': 'fail', 'SKIP': 'skip', 'WARN': 'warn', 'ACTIVATION': 'fail'}
     term.header("daecore doctor", stream=sys.stdout)
-    for finding in checks:
-        term.step(
-            _step_status.get(finding.status, 'info'),
-            finding.name,
-            detail=finding.message or None,
-            stream=sys.stdout,
-        )
+    term.report(
+        [
+            (_step_status.get(finding.status, 'info'), finding.name, finding.message)
+            for finding in checks
+        ],
+        stream=sys.stdout,
+    )
     if fails or activations:
         term.summary(
             f'{activations} ACTIVATION, {fails} FAIL, {warns} WARN — '

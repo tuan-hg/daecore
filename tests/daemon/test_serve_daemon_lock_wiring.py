@@ -44,9 +44,11 @@ def _make_args(tmp_path: Path) -> Namespace:
 
 
 def _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, srv_mod):
-    """Patch out singleton check, embedder warmup, heartbeat, and run_http."""
+    """Patch out singleton check, inference warmup, heartbeat, and run_http."""
     monkeypatch.setattr(cli_daemon, '_check_singleton', lambda *_a, **_k: None)
-    monkeypatch.setattr(cli_daemon, '_preflight_embed_warmup', lambda: None)
+    # Neutralise the whole startup warmup (embedder + write classifier) in one
+    # stub — the lock-wiring assertions don't need real model loads.
+    monkeypatch.setattr(cli_daemon, '_preflight_warmup', lambda: None)
     monkeypatch.setattr(cli_daemon, '_start_heartbeat', lambda *_a, **_k: None)
     monkeypatch.setattr(srv_mod, 'run_http', lambda host, port: None)
 

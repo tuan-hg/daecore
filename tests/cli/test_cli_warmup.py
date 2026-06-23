@@ -91,6 +91,7 @@ class WarmupCallTests:
         with (
             patch('daecore.cli.daemon_commands._resolve_idle_timeout', return_value=28800),
             patch('daecore.cli.daemon_commands._preflight_embed_warmup', side_effect=_fake_warmup),
+            patch('daecore.memory.engine.warm_write_classifier'),  # don't build a real ONNX session inline
             patch('daecore.cli.daemon_commands._start_idle_watcher'),
             patch('daecore.cli.daemon_commands._start_heartbeat'),
             patch('threading.Thread', FakeThread),
@@ -139,6 +140,7 @@ class WarmupCallTests:
         with (
             patch('daecore.cli.daemon_commands._resolve_idle_timeout', return_value=28800),
             patch('daecore.cli.daemon_commands._preflight_embed_warmup', side_effect=_fake_warmup),
+            patch('daecore.memory.engine.warm_write_classifier'),  # don't build a real ONNX session inline
             patch('daecore.cli.daemon_commands._start_idle_watcher', side_effect=_fake_watcher),
             patch('daecore.cli.daemon_commands._start_heartbeat'),
             patch('threading.Thread', FakeThread),

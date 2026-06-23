@@ -200,28 +200,46 @@ def cmd_absorb(args) -> int:
     # the config picks up global mode (the registry now exists) so index_path
     # resolves to ~/.daecore/index.db and registry_signature is set.
     from daecore.config import load_config as _load
-    from daecore.retrieval.indexer import build_global_index
+    from daecore.retrieval.indexer import build_workspace_index
     global_config = _load(repo_root=root)
-    if not global_config.is_global:
+    term.step(
+        'info',
+        'indexing workspace',
+        detail=entry.display_name,
+        stream=sys.stderr,
+    )
+    try:
+        stats = build_workspace_index(global_config, registry, ident.workspace_id)
+    except Exception as e:  # noqa: BLE001 — registry intent persists; index is retryable
+        # The workspace is registered (the operator's deliberate intake intent),
+        # but the index build failed — typically transient (embedder OOM, model
+        # download stall, Ctrl-C) on a valid root. Per §25 the registry is the
+        # durable record of intent and indexing is retryable, so DON'T roll back
+        # the entry; a plain `daecore refresh` rebuilds it. Surface the failure
+        # honestly so the earlier "registered workspace" step doesn't read as a
+        # full success followed by an unhandled traceback.
+        term.step(
+            'fail', 'indexing failed',
+            detail=f'{type(e).__name__}: {e}', stream=sys.stderr,
+        )
         print(
-            "ERROR: global index mode did not activate after registration",
+            f"ERROR: workspace '{entry.display_name}' was registered, but building "
+            f"its index failed. Re-run `daecore refresh` to retry — nothing was "
+            f"rolled back.",
             file=sys.stderr,
         )
         return 1
-    term.step(
-        'info',
-        'rebuilding the global index',
-        detail='across all registered workspaces',
-        stream=sys.stderr,
-    )
-    stats = build_global_index(global_config, registry)
-    term.step(
-        'ok',
-        'global index rebuilt',
-        detail=f"{stats['chunk_count']} chunks across "
-               f"{stats['workspaces']} workspace(s) -> {target_index}",
-        stream=sys.stderr,
-    )
+    n_ws = stats.get('workspaces', 1)
+    if stats.get('scoped'):
+        detail = (
+            f"{stats['chunk_count']} chunks in workspace "
+            f"'{entry.display_name}' -> {target_index}"
+        )
+    else:
+        detail = (
+            f"{stats['chunk_count']} chunks across {n_ws} workspace(s) -> {target_index}"
+        )
+    term.step('ok', 'index updated', detail=detail, stream=sys.stderr)
     return 0
 
 

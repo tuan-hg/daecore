@@ -59,10 +59,10 @@ def cmd_migrate_schema(args) -> int:
     arrow = term.arrow(sys.stdout)
 
     if not index_path.exists():
-        # No index yet — reconciliation must BUILD it, not skip refresh. Signal
-        # needs-rebuild so `daecore update` runs `daecore refresh` (unless the
-        # operator passed --no-refresh). Returning 0 here would let update finish
-        # "successfully" with no searchable index.
+        # No index yet — reconciliation must BUILD it. Signal needs-rebuild so
+        # `daecore update` HINTS `daecore refresh` (update never rebuilds the
+        # index itself). Returning 0 here would let update finish "successfully"
+        # with no searchable index.
         _emit("skip", "no index — build required",
               detail="run `daecore refresh` to build",
               plain=f"no index at {index_path}; a build is required (run `daecore refresh`)")

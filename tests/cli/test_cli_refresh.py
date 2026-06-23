@@ -1,10 +1,11 @@
 """CLI tests for `daecore refresh`: the unregistered-workspace intake gate and
 builder-mode selection.
 
-`refresh` is global-by-default: it re-indexes a workspace that has been intaken
-via `absorb`. Run in a workspace daecore has never absorbed, it refuses and
-points the operator at `absorb` rather than silently building a throwaway
-per-repo index or rebuilding other registered workspaces.
+`refresh` is workspace-scoped by default: it re-indexes ONLY the current
+(cwd-resolved) workspace, which must have been intaken via `absorb` first (else
+it refuses and points at `absorb`). `--all` / `--global` rebuilds every
+registered workspace. A single-workspace registry makes the scoped path
+fall back to the global core (scoped == full for N=1).
 """
 
 from __future__ import annotations
@@ -265,14 +266,21 @@ def test_cmd_refresh_always_full_rebuilds_no_incremental_mode(
     monkeypatch.setattr(
         "daecore.workspace.registry.load_registry", lambda: object(), raising=False
     )
+    monkeypatch.setattr(
+        "daecore.workspace.identity.identify_workspace",
+        lambda _root: SimpleNamespace(workspace_id="ws-x", display_name="x"),
+        raising=False,
+    )
 
     from daecore.retrieval import indexer
 
+    # Bare `refresh` routes to the SCOPED per-workspace core (default). It is still
+    # a full rebuild — no incremental command-mode.
     monkeypatch.setattr(
         indexer,
-        "build_global_index",
-        lambda _cfg, _reg: calls.append("full")
-        or {"chunk_count": 0, "cached": 0, "embedded": 0, "workspaces": 1},
+        "build_workspace_index",
+        lambda _cfg, _reg, _ws: calls.append("full")
+        or {"chunk_count": 0, "cached": 0, "embedded": 0},
         raising=False,
     )
     # The incremental builder no longer exists; assert no attribute lookup of it.
@@ -287,6 +295,62 @@ def test_cmd_refresh_always_full_rebuilds_no_incremental_mode(
     assert "mode=full" in captured.out
     # The retired incremental detail fields must not surface.
     assert "updated_files" not in captured.out
+
+
+def _register_extra(tmp_path, ws_id):
+    from daecore.workspace.registry import WorkspaceEntry, register_workspace
+    register_workspace(
+        WorkspaceEntry(
+            workspace_id=ws_id, display_name=ws_id, root_path=str(tmp_path / ws_id),
+            git_remote=None, sources_origin="autodetect", added_at="2026-06-19T00:00:00Z",
+        )
+    )
+
+
+def test_refresh_scopes_to_cwd_workspace_when_multiple_registered(monkeypatch, tmp_path):
+    # MULTIPLE registered workspaces: a bare `refresh` re-indexes ONLY the cwd
+    # workspace via the scoped core — NOT the whole global index.
+    repo = tmp_path / "registered-repo"
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+    ident = _register_cwd(repo)
+    _register_extra(tmp_path, "ws-other")  # >1 so scoped != global fallback
+    monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
+    calls: list[tuple] = []
+    from daecore.retrieval import indexer
+    monkeypatch.setattr(
+        indexer, "build_workspace_index",
+        lambda _c, _reg, ws: calls.append(("scoped", ws)) or {"chunk_count": 2, "cached": 0, "embedded": 2},
+        raising=False,
+    )
+    monkeypatch.setattr(
+        indexer, "build_global_index",
+        lambda _c, _reg: calls.append(("global", None)) or {"chunk_count": 9},
+        raising=False,
+    )
+    assert retrieval.cmd_refresh(SimpleNamespace(incremental=False, reembed_only=False)) == 0
+    assert calls == [("scoped", ident.workspace_id)]  # scoped path, cwd workspace, NOT global
+
+
+def test_refresh_all_rebuilds_every_workspace(monkeypatch, tmp_path):
+    # `--all` (rebuild_global=True) routes to the global core even with >1 workspace.
+    repo = tmp_path / "registered-repo"
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+    _register_cwd(repo)
+    _register_extra(tmp_path, "ws-other2")
+    monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
+    calls: list[str] = []
+    from daecore.retrieval import indexer
+    monkeypatch.setattr(indexer, "build_global_index",
+                        lambda _c, _reg: calls.append("global") or {"chunk_count": 9}, raising=False)
+    monkeypatch.setattr(indexer, "build_workspace_index",
+                        lambda _c, _reg, _ws: calls.append("scoped") or {"chunk_count": 2}, raising=False)
+    rc = retrieval.cmd_refresh(
+        SimpleNamespace(incremental=False, reembed_only=False, rebuild_global=True)
+    )
+    assert rc == 0
+    assert calls == ["global"]
 
 
 def test_refresh_skips_registered_workspace_with_missing_root(
@@ -373,8 +437,9 @@ def _make_full_cfg(tmp_path):
 
 
 def _patch_build_global(monkeypatch, result=None):
-    # cmd_refresh always routes through the SOLE global core; patch it (and a
-    # non-empty registry) so the daemon-notice tail is exercised model-free.
+    # Patch BOTH build paths (default scoped + `--all` global), identify_workspace,
+    # and a stub registry so the daemon-notice tail is exercised model-free
+    # regardless of which path the test's args select.
     from daecore.retrieval import indexer
     if result is None:
         result = {"chunk_count": 1, "cached": 0, "embedded": 1, "workspaces": 1}
@@ -382,10 +447,13 @@ def _patch_build_global(monkeypatch, result=None):
         "daecore.workspace.registry.load_registry", lambda: object(), raising=False
     )
     monkeypatch.setattr(
-        indexer,
-        "build_global_index",
-        lambda _c, _reg: result,
+        "daecore.workspace.identity.identify_workspace",
+        lambda _root: SimpleNamespace(workspace_id="ws-test", display_name="test"),
         raising=False,
+    )
+    monkeypatch.setattr(indexer, "build_global_index", lambda _c, _reg: result, raising=False)
+    monkeypatch.setattr(
+        indexer, "build_workspace_index", lambda _c, _reg, _ws: result, raising=False
     )
 
 

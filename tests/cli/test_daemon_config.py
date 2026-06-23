@@ -52,14 +52,15 @@ class TestReadIndexEmbedder:
 
 
 class TestLoadDaemonConfig:
-    def test_single_repo_is_load_config(self, tmp_path, monkeypatch):
-        # No registry -> byte-identical to the existing serving load_config().
-        monkeypatch.chdir(tmp_path)  # empty cwd -> package default both ways
+    def test_no_registry_uses_global_index(self, tmp_path, monkeypatch):
+        # No absorbed workspaces (empty registry) -> daemon config still uses
+        # the global ~/.daecore/index.db; is_global is always True.
+        monkeypatch.chdir(tmp_path)  # empty cwd -> package default
         daemon = _load_daemon_config()
         plain = load_config()
         assert daemon.index_path == plain.index_path
         assert daemon.embedder_model == plain.embedder_model
-        assert daemon.is_global is False
+        assert daemon.is_global is True
 
     def test_global_ignores_workspace_env_and_uses_global_index(self, tmp_path, monkeypatch):
         _make_registry()

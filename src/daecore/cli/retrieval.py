@@ -161,7 +161,19 @@ def cmd_refresh(args):
             return 1
     config = _load_config(args)
     reembed_only = bool(getattr(args, 'reembed_only', False))
-    sub = 'reembed' if reembed_only else 'full'
+    refresh_all = bool(getattr(args, 'rebuild_global', False))
+    # Default `refresh` re-indexes ONLY the current (cwd-resolved) workspace;
+    # `--all` / `--global` rebuilds every registered workspace. Resolve the cwd
+    # workspace up front so the header can name it and the dispatch can target it.
+    scoped_ident = None
+    if not reembed_only and not refresh_all:
+        from daecore.workspace.identity import identify_workspace
+        scoped_ident = identify_workspace(_refresh_workspace_root(args))
+    sub = (
+        'reembed' if reembed_only
+        else 'all workspaces' if refresh_all
+        else scoped_ident.display_name
+    )
     term.header('daecore refresh', sub, stream=sys.stdout)
     term.step('info', 'index', detail=str(config.index_path), stream=sys.stdout)
     notice = accelerator_notice()
@@ -174,18 +186,21 @@ def cmd_refresh(args):
         # of workspace.
         from daecore.retrieval.indexer import reembed_index
         result = reembed_index(config)
-    else:
-        # Refresh ALWAYS rebuilds every registered workspace from the registry
-        # through the SOLE build core. A single-repo user is the N=1 workspace,
-        # so there is no separate single-repo build path. `refresh` is the
-        # deliberate heavyweight full rebuild; the lightweight per-chunk delta is
-        # owned by the live file-watcher (server._apply_delta_event), not a
-        # refresh command-mode. The intake gate above guarantees a non-empty
-        # registry here, so `config.is_global` is True and `config.index_path`
-        # resolves to the shared index.
+    elif refresh_all:
+        # `--all` / `--global`: rebuild the full shared index across EVERY
+        # registered workspace through the sole build core. The deliberate
+        # heavyweight rebuild; the lightweight per-chunk delta is owned by the
+        # live file-watcher (server._apply_delta_event), not a refresh mode.
         from daecore.workspace.registry import load_registry
         from daecore.retrieval.indexer import build_global_index
         result = build_global_index(config, load_registry())
+    else:
+        # Bare `refresh`: re-index ONLY the current workspace via the scoped
+        # per-workspace build path (empty-guarded + atomic). The intake gate
+        # above guaranteed this cwd workspace is registered.
+        from daecore.workspace.registry import load_registry
+        from daecore.retrieval.indexer import build_workspace_index
+        result = build_workspace_index(config, load_registry(), scoped_ident.workspace_id)
     elapsed = time.perf_counter() - t0
     chunk_count = result.get('chunk_count', 0)
     mode = result.get('mode', 'full')

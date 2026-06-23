@@ -16,6 +16,12 @@ try:
 except (AttributeError, OSError):
     pass
 
+# Enable ANSI/VT processing on legacy Windows consoles so foreground color
+# renders instead of leaking raw escape codes. No-op on modern terminals and
+# off Windows; best-effort (never raises). One place, every CLI command.
+from daecore import term as _term  # noqa: E402
+_term.enable_windows_vt()
+
 from daecore.cli import daemon_commands as daemon_commands
 from daecore.cli.absorb_commands import cmd_absorb
 from daecore.cli.align_commands import cmd_hosts

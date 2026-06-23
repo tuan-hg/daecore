@@ -233,12 +233,12 @@ class WarmupNonBlockingTests:
         end = src.find('\ndef ', start + 1)
         body = src[start:end] if end > 0 else src[start:]
 
-        assert 'target=_preflight_embed_warmup' in body, (
+        assert 'target=_preflight_warmup' in body, (
             'cmd_serve must hand warmup to a background thread so a cold '
             'model load cannot exceed the launcher readiness budget'
         )
         direct_call_lines = [
             ln for ln in body.splitlines()
-            if ln.strip().startswith('_preflight_embed_warmup(')
+            if ln.strip().startswith(('_preflight_warmup(', '_preflight_embed_warmup('))
         ]
         assert not direct_call_lines

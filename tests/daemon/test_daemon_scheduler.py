@@ -53,7 +53,7 @@ class TimestampPersistenceTests:
         assert body['tasks'] == {'decay_sweep': 42.0}
 
     def test_last_run_reads_state_under_scheduler_lock(self, tmp_path):
-        """OPS-006 — last_run shares the same lock discipline as mark_run."""
+        """last_run shares the same lock discipline as mark_run."""
         state = tmp_path / 'scheduler_state.json'
         s = Scheduler(state)
         s.mark_run('auto_update_poll', ts=1000.0)
@@ -217,7 +217,7 @@ class StateFileCorruptionTests:
 
 class CallbackErrorTests:
     def test_callback_error_schedules_near_term_retry(self, tmp_path):
-        """OPS-004 — a raising callback reschedules a near-term retry, not a full interval."""
+        """A raising callback reschedules a near-term retry, not a full interval."""
         state = tmp_path / 'scheduler_state.json'
         s = Scheduler(state)
 
@@ -233,7 +233,7 @@ class CallbackErrorTests:
         assert s.last_run('auto_update_poll') == expected
 
     def test_failed_callback_schedules_near_term_retry(self, tmp_path):
-        """OPS-004 — retry-timing math: last_run = now - interval + RETRY_SEC."""
+        """Retry-timing math: last_run = now - interval + RETRY_SEC."""
         state = tmp_path / 'scheduler_state.json'
         s = Scheduler(state)
 
