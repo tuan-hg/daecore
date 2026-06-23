@@ -336,7 +336,12 @@ def _check_schema(config) -> DoctorFinding:
 
 def _check_config(config) -> DoctorFinding:
     if config.config_path is None:
-        return DoctorFinding('config', 'WARN', 'no daecore.toml found — using package default')
+        # A missing daecore.toml is the canonical out-of-the-box state:
+        # the package default supplies all necessary values and no file
+        # is written at install time. Surfacing this as WARN would noise
+        # up every fresh install — only a present-but-invalid toml
+        # warrants operator attention.
+        return DoctorFinding('config', 'OK', 'no daecore.toml — using package default')
     n_sources = len(config.sources)
     return DoctorFinding('config', 'OK', f'{config.config_path} ({n_sources} source[s])')
 
@@ -455,7 +460,7 @@ def _check_source_quality(config) -> DoctorFinding:
         # classifier bundle failed to download) are unreachable: no source tool,
         # no facet match. Surface them so the operator can add [[overrides]]
         # pins, `type:` frontmatter, or repair the classifier.
-        from daecore.server.recall_surface import source_has_facet_recall
+        from daecore.recall_policy import source_has_facet_recall
         suppressed = {s.name for s in config.sources if source_has_facet_recall(s)}
         stranded: dict[str, int] = {}
         if suppressed:
@@ -576,8 +581,13 @@ def _check_live_reindex(config) -> DoctorFinding:
             'live reindex is disabled until installed. Install with '
             '`pip install daecore[live]`.',
         )
-    debounce = getattr(config.live_reindex, 'debounce_ms', '?')
-    return DoctorFinding('live-reindex', 'OK', f'watchdog ready (debounce {debounce}ms)')
+    quiet = getattr(config.live_reindex, 'quiet_window_ms', '?')
+    max_wait = getattr(config.live_reindex, 'max_wait_ms', '?')
+    return DoctorFinding(
+        'live-reindex',
+        'OK',
+        f'watchdog ready (quiet {quiet}ms, max-wait {max_wait}ms)',
+    )
 
 
 def _check_overlapping_sources(config) -> DoctorFinding:
@@ -1505,38 +1515,24 @@ def _check_scope_default(config) -> DoctorFinding:
 
 
 def _check_cwd_workspace_absorbed(config) -> DoctorFinding:
-    """Advisory INFO when running in global mode and the cwd workspace is not absorbed.
+    """Advisory INFO when the cwd workspace has not yet been absorbed.
 
-    In global multi-workspace mode the index/schema checks above see the shared
-    ~/.daecore/index.db which may be populated by other absorbed workspaces. When
-    the current working directory's workspace has never been absorbed those checks
-    will green-flag a healthy global store that does not contain THIS project. This
-    check surfaces that gap as a non-blocking INFO so the operator knows to run
-    `daecore absorb`.
-
-    Skips silently in single-repo mode (is_global=False) — the registry concept
-    does not apply there.
+    The shared ~/.daecore/index.db may be populated by other absorbed workspaces.
+    When the current working directory's workspace has never been absorbed those
+    checks will green-flag a healthy global store that does not contain THIS
+    project. This check surfaces that gap as a non-blocking INFO so the operator
+    knows to run `daecore absorb`.
     """
     from pathlib import Path as _Path
 
     from daecore.workspace import registry as _registry
     from daecore.workspace.identity import identify_workspace
 
-    if not getattr(config, 'is_global', False):
-        return DoctorFinding(
-            'cwd-workspace-absorbed', 'SKIP', 'single-repo mode (no global registry)',
-        )
-
     try:
         reg = _registry.load_registry()
     except ValueError:
         return DoctorFinding(
             'cwd-workspace-absorbed', 'SKIP', 'registry not loadable',
-        )
-
-    if reg is None:
-        return DoctorFinding(
-            'cwd-workspace-absorbed', 'SKIP', 'no global registry',
         )
 
     try:
@@ -3025,7 +3021,7 @@ def _check_salience_fire_unverified(config) -> DoctorFinding:
 def _configured_claude_hosts() -> list[Path]:
     """Return the Claude-Code host roots that have a ``.claude`` dir present.
 
-    The salience relay (``prompt-lessons-injector.js``) installs under both
+    The salience relay (``prompt-salience-relay.js``) installs under both
     the user-scope host (``~/.claude``) and the project-scope host
     (``<cwd>/.claude``). A host is "configured" when its ``.claude`` directory
     exists; an absent ``.claude`` means there is no host to wire the relay
@@ -3043,12 +3039,12 @@ def _salience_relay_installed(claude_dir: Path) -> bool:
     """True if the UserPromptSubmit salience relay is wired into one host.
 
     The relay needs BOTH halves to fire: the hook script on disk
-    (``hooks/prompt/prompt-lessons-injector.js``) AND its registration in
+    (``hooks/prompt/prompt-salience-relay.js``) AND its registration in
     ``settings.json`` under ``/hooks/UserPromptSubmit`` (carrying the Daecore
     sentinel). A script present but unregistered never runs; a registration
     pointing at a missing script errors at prompt time. Require both.
     """
-    hook_file = claude_dir / 'hooks' / 'prompt' / 'prompt-lessons-injector.js'
+    hook_file = claude_dir / 'hooks' / 'prompt' / 'prompt-salience-relay.js'
     if not hook_file.exists():
         return False
     settings = claude_dir / 'settings.json'
@@ -3059,17 +3055,17 @@ def _salience_relay_installed(claude_dir: Path) -> bool:
     except OSError:
         return False
     # Sentinel-substring match: the relay registration carries the Daecore
-    # ownership sentinel (claude.hooks.user-prompt-intent-hint@1). Matching the
+    # ownership sentinel (claude.hooks.user-prompt-salience@1). Matching the
     # sentinel rather than parsing the hook array keeps this read tolerant of
     # the operator's surrounding hook entries.
-    return 'user-prompt-intent-hint' in text and 'UserPromptSubmit' in text
+    return 'user-prompt-salience' in text and 'UserPromptSubmit' in text
 
 
 def _check_salience_relay(config) -> DoctorFinding:
     """Surface a configured-but-unwired UserPromptSubmit salience relay.
 
     The salience firing engine reaches an AI host only through the
-    ``prompt-lessons-injector.js`` UserPromptSubmit relay. When salience is
+    ``prompt-salience-relay.js`` UserPromptSubmit relay. When salience is
     enabled (the default) and a Claude-Code host is configured but the relay
     is not wired into it, firing is silently dead: memories never surface at
     prompt time even though the engine is live. That silent inactivity is the
@@ -3102,7 +3098,7 @@ def _check_salience_relay(config) -> DoctorFinding:
         return DoctorFinding(
             'salience-relay', 'ACTIVATION',
             'salience firing is enabled but the UserPromptSubmit relay '
-            '(prompt-lessons-injector.js) is not wired into any configured host '
+            '(prompt-salience-relay.js) is not wired into any configured host '
             f'({", ".join(str(h) for h in hosts)}) — fired memories never reach '
             'the host. Run `daecore install` to wire the relay.',
         )
@@ -3330,6 +3326,126 @@ def _check_content_rekey_integrity(config) -> DoctorFinding:
     )
 
 
+def _check_setup_template_drift(project_root: Path) -> DoctorFinding:
+    """WARN when installed host files differ from the current templates.
+
+    Uses the same plan engine and host-resolution logic as
+    ``daecore setup --check`` so the two surfaces agree: all hosts with a
+    positive detection signal or existing artifacts are in scope, and the
+    same stale-action set (CREATE, STALE_REFRESH, MERGE_SECTION,
+    MERGE_KEYS, CUSTOMIZED) determines drift. Keeping both surfaces in
+    sync prevents a class of silent failures where ``daecore doctor``
+    reports clean while ``setup --check`` would flag stale Claude hooks or
+    Codex config blocks.
+
+    Advisory-only (no --fix) because ``--refresh-templates`` may prompt
+    for CUSTOMIZED files and is safer driven interactively.
+    """
+    # Lazy imports avoid a circular dependency at module load time
+    # (doctor -> setup is a layering inversion that is safe when deferred).
+    try:
+        from daecore.setup.config import load_setup_config
+        from daecore.setup.detection import detect_all
+        from daecore.setup.plan import build_plan
+        from daecore.setup.render import build_render_params
+        from daecore.setup.cli import HOST_NAMES
+        from daecore.setup.merge import MergeAction
+        from daecore import _version
+    except Exception as exc:  # noqa: BLE001 -- import failure -> SKIP, not crash
+        return DoctorFinding(
+            'setup-template-drift', 'SKIP',
+            f'setup layer not importable ({type(exc).__name__}: {exc}); skipping drift check',
+        )
+
+    _STALE_ACTIONS = frozenset({
+        MergeAction.CREATE,
+        MergeAction.STALE_REFRESH,
+        MergeAction.MERGE_SECTION,
+        MergeAction.MERGE_KEYS,
+        MergeAction.CUSTOMIZED,
+    })
+
+    try:
+        setup_config = load_setup_config(None)
+        signals = detect_all(project_root)
+        # Mirror the host-resolution used by ``setup --check``: include every
+        # host that has a positive detection signal or existing artifacts so
+        # doctor and setup --check agree on what is in scope.
+        enabled: dict[str, bool] = {h: signals[h].detected for h in HOST_NAMES}
+        # Mirror the F8 bake rule: only a real, existing daecore.toml is baked
+        # into the rendered config; a convention-only workspace has none, and an
+        # empty value is tolerated by templates + loader. This keeps the drift
+        # render consistent with what `setup` actually writes.
+        _toml = (project_root / 'daecore.toml').resolve()
+        render_params = build_render_params(
+            daecore_version=_version.__version__,
+            daemon_port=setup_config.daemon_port,
+            daemon_bind_host=setup_config.daemon_bind_host,
+            config_path=str(_toml) if _toml.exists() else '',
+        )
+        plans = build_plan(
+            signals=signals,
+            enabled_hosts=enabled,
+            setup_config=setup_config,
+            render_params=render_params,
+            project_root=project_root,
+            agents_md_strategy='prefer-plural',
+        )
+    except Exception as exc:  # noqa: BLE001 -- plan error -> WARN, not crash
+        return DoctorFinding(
+            'setup-template-drift', 'WARN',
+            f'could not compute setup plan ({type(exc).__name__}: {exc}); '
+            'run `daecore setup --check` manually to verify template state',
+        )
+
+    stale: list[str] = []
+    for host_plan in plans:
+        if not host_plan.enabled:
+            continue
+        for item in host_plan.items:
+            action = item.merge_plan.action
+            if action not in _STALE_ACTIONS:
+                continue
+            # Claude Code owns and continuously rewrites ~/.claude.json (it holds the
+            # user-scope MCP entry). Its re-serialization re-drifts the daecore region's
+            # content hash even when the entry is present and correct, so a CUSTOMIZED
+            # (hash-only) drift there is cosmetic and never clears — skip it. A missing
+            # or template-version-stale entry (CREATE / MERGE_KEYS / STALE_REFRESH) is
+            # still real and surfaces normally.
+            if (
+                host_plan.host == 'claude'
+                and item.target_path.name == '.claude.json'
+                and action == MergeAction.CUSTOMIZED
+            ):
+                continue
+            # Record the host + a short path so the operator knows
+            # which file needs attention without a wall of text.
+            try:
+                rel = item.target_path.relative_to(Path.home())
+                label = f'~/{rel}'
+            except ValueError:
+                try:
+                    label = str(item.target_path.relative_to(Path.cwd()))
+                except ValueError:
+                    label = str(item.target_path)
+            stale.append(f'[{host_plan.host}] {label}')
+
+    if not stale:
+        return DoctorFinding(
+            'setup-template-drift', 'OK',
+            'all installed host templates are current',
+        )
+
+    sample = ', '.join(stale[:5])
+    suffix = f' (+{len(stale) - 5} more)' if len(stale) > 5 else ''
+    return DoctorFinding(
+        'setup-template-drift', 'WARN',
+        f'{len(stale)} host file(s) differ from the current templates: '
+        f'{sample}{suffix}. '
+        'Run `daecore setup --refresh-templates` to update.',
+    )
+
+
 # Ordered registry. Each entry pairs (name, callable, arg_kind). The
 # arg_kind tells :func:`run_all_checks` how to invoke the callable; the
 # order is preserved in the rendered report so output stays stable across
@@ -3387,6 +3503,8 @@ CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
     ('reconciler-readback', _check_reconciler_readback, ARG_CONFIG),
     ('content-rekey-pending', _check_content_rekey_pending, ARG_CONFIG),
     ('content-rekey-integrity', _check_content_rekey_integrity, ARG_CONFIG),
+    # Slotted before read-audit-rate so the registry order pin keeps holding.
+    ('setup-template-drift', _check_setup_template_drift, ARG_PROJECT_ROOT),
     ('read-audit-rate', _check_read_audit_rate, ARG_NONE),
 )
 

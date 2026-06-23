@@ -23,6 +23,7 @@ from daecore.doctor.checks import (  # noqa: E402,I001
     _check_setup_schema_version as _doctor_check_setup_schema_version,
     _check_setup_sentinel_orphans as _doctor_check_setup_sentinel_orphans,
     _check_setup_split_scope as _doctor_check_setup_split_scope,
+    _check_setup_template_drift as _doctor_check_setup_template_drift,
 )
 from daecore.memory.schema import MEMORY_SCHEMA_VERSION  # noqa: E402
 from daecore.setup.merge import WholeFileSentinelEngine  # noqa: E402
@@ -348,3 +349,56 @@ class SchemaVersionTests:
         _name, status, msg = _finding_y4.name, _finding_y4.status, _finding_y4.message
         assert status == 'WARN'
         assert 'no schema_version field' in msg
+
+
+class SetupTemplateDriftExemptionTests:
+    """~/.claude.json is Claude-owned and continuously rewritten, so a
+    CUSTOMIZED (hash-only) drift there is cosmetic and exempt; a genuinely
+    missing/older entry still surfaces, and other hosts are unaffected."""
+
+    @staticmethod
+    def _patch_plan(monkeypatch, plans):
+        from types import SimpleNamespace
+
+        from daecore.setup.cli import HOST_NAMES
+        monkeypatch.setattr(
+            'daecore.setup.config.load_setup_config',
+            lambda *a, **k: SimpleNamespace(daemon_port=7424, daemon_bind_host='127.0.0.1'),
+        )
+        monkeypatch.setattr(
+            'daecore.setup.detection.detect_all',
+            lambda *a, **k: {h: SimpleNamespace(detected=True) for h in HOST_NAMES},
+        )
+        monkeypatch.setattr('daecore.setup.render.build_render_params', lambda **k: object())
+        monkeypatch.setattr('daecore.setup.plan.build_plan', lambda **k: plans)
+
+    @staticmethod
+    def _plan(host, name, action):
+        from types import SimpleNamespace
+        target = Path.home() / name
+        return SimpleNamespace(
+            host=host, enabled=True,
+            items=[SimpleNamespace(target_path=target,
+                                   merge_plan=SimpleNamespace(action=action))],
+        )
+
+    def test_claude_json_customized_drift_is_exempt(self, monkeypatch, tmp_path):
+        from daecore.setup.merge import MergeAction
+        self._patch_plan(monkeypatch, [
+            self._plan('claude', '.claude.json', MergeAction.CUSTOMIZED),
+            self._plan('codex', '.codex/config.toml', MergeAction.CUSTOMIZED),
+        ])
+        finding = _doctor_check_setup_template_drift(tmp_path)
+        assert finding.status == 'WARN'
+        assert 'config.toml' in finding.message
+        assert '.claude.json' not in finding.message
+
+    def test_claude_json_missing_entry_still_flags(self, monkeypatch, tmp_path):
+        from daecore.setup.merge import MergeAction
+        self._patch_plan(monkeypatch, [
+            self._plan('claude', '.claude.json', MergeAction.MERGE_KEYS),
+        ])
+        finding = _doctor_check_setup_template_drift(tmp_path)
+        # A MISSING daecore entry (MERGE_KEYS, not CUSTOMIZED) is real → not exempt.
+        assert finding.status == 'WARN'
+        assert '.claude.json' in finding.message

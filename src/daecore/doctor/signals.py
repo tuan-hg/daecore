@@ -65,6 +65,7 @@ SignalName = Literal[
     'setup-sentinel-orphans',
     'setup-ledger-writer',
     'setup-schema-version',
+    'setup-template-drift',
     'bi_temporal_skew_detected',
     'daecore-on-path',
     'event-log-errors',

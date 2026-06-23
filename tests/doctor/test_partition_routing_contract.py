@@ -124,13 +124,16 @@ EXPECTED_BUCKET: dict[str, str] = {
     # activation band before the name sets are consulted (the synthetic FAIL
     # below exercises only the name route).
     'reconciler-readback':  'internal_handling',
-    # content-rekey-pending emits status='ACTIVATION' (loud, status-routed to the
-    # activation band before the name sets are consulted). Its only non-loud
-    # emissions are OK / SKIP / WARN, none of which the synthetic FAIL below
-    # exercises; the synthetic FAIL falls to the upstream catch-all, exactly like
-    # salience-relay. There is no operator-runs-a-CLI bucket, so upstream is the
-    # correct (and only consistent) declared destination for the FAIL render path.
+    # content-rekey-pending / content-rekey-integrity emit status='ACTIVATION'
+    # (loud, status-routed to the activation band before the name sets are
+    # consulted). Their only non-loud emissions are OK / SKIP / WARN, none of
+    # which the synthetic FAIL below exercises; the synthetic FAIL falls to the
+    # upstream catch-all, exactly like salience-relay. There is no
+    # operator-runs-a-CLI bucket, so upstream is the correct (and only
+    # consistent) declared destination for the FAIL render path.
     'content-rekey-pending': 'upstream_patch_required',
+    'content-rekey-integrity': 'upstream_patch_required',
+    'setup-template-drift': 'upstream_patch_required',
 }
 
 

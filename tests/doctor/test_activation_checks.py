@@ -59,10 +59,10 @@ class TestSalienceRelay:
         host = tmp_path / 'home'
         claude = host / '.claude'
         (claude / 'hooks' / 'prompt').mkdir(parents=True)
-        (claude / 'hooks' / 'prompt' / 'prompt-lessons-injector.js').write_text('x', encoding='utf-8')
+        (claude / 'hooks' / 'prompt' / 'prompt-salience-relay.js').write_text('x', encoding='utf-8')
         (claude / 'settings.json').write_text(
             json.dumps({'hooks': {'UserPromptSubmit': [
-                {'_sentinel': 'claude.hooks.user-prompt-intent-hint@1'},
+                {'_sentinel': 'claude.hooks.user-prompt-salience@1'},
             ]}}),
             encoding='utf-8',
         )
@@ -73,10 +73,10 @@ class TestSalienceRelay:
 
     def _wire_relay(self, claude: Path) -> None:
         (claude / 'hooks' / 'prompt').mkdir(parents=True)
-        (claude / 'hooks' / 'prompt' / 'prompt-lessons-injector.js').write_text('x', encoding='utf-8')
+        (claude / 'hooks' / 'prompt' / 'prompt-salience-relay.js').write_text('x', encoding='utf-8')
         (claude / 'settings.json').write_text(
             json.dumps({'hooks': {'UserPromptSubmit': [
-                {'_sentinel': 'claude.hooks.user-prompt-intent-hint@1'},
+                {'_sentinel': 'claude.hooks.user-prompt-salience@1'},
             ]}}),
             encoding='utf-8',
         )
@@ -125,7 +125,7 @@ class TestSalienceRelay:
         host = tmp_path / 'home'
         claude = host / '.claude'
         (claude / 'hooks' / 'prompt').mkdir(parents=True)
-        (claude / 'hooks' / 'prompt' / 'prompt-lessons-injector.js').write_text('x', encoding='utf-8')
+        (claude / 'hooks' / 'prompt' / 'prompt-salience-relay.js').write_text('x', encoding='utf-8')
         monkeypatch.setattr(Path, 'home', classmethod(lambda cls: host))
         monkeypatch.chdir(tmp_path)
         finding = _check_salience_relay(_salience_cfg())

@@ -52,14 +52,17 @@ def _workspace_id_for(root: Path) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Case 1: single-repo mode (is_global=False) -> SKIP
+# Case 1: empty registry (no workspaces absorbed yet) -> INFO not absorbed
 # ---------------------------------------------------------------------------
 
-def test_skip_when_not_global(tmp_path):
-    cfg = _make_config(tmp_path, is_global=False)
+def test_info_when_no_workspaces_absorbed(tmp_path):
+    # No registry file -> zero workspaces. The check should report INFO (not
+    # absorbed) rather than SKIP, since single-repo mode no longer exists.
+    cfg = _make_config(tmp_path, is_global=True)
     result = _get_check()(cfg)
-    assert result.status == 'SKIP'
-    assert 'single-repo' in result.message
+    # With an empty registry, workspace is not registered -> INFO with absorb hint.
+    assert result.status == 'INFO'
+    assert 'absorb' in result.message.lower()
 
 
 # ---------------------------------------------------------------------------

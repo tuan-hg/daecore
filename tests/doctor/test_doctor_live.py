@@ -60,7 +60,8 @@ class LiveReindexDoctorTests(unittest.TestCase):
             _finding_2 = _doctor_check_live_reindex(cfg)
             _name, status, msg = _finding_2.name, _finding_2.status, _finding_2.message
             self.assertEqual(status, 'OK')
-            self.assertIn('500ms', msg)
+            self.assertIn('quiet 10000ms', msg)
+            self.assertIn('max-wait 60000ms', msg)
 
 
 class OverlappingSourcesDoctorTests(unittest.TestCase):

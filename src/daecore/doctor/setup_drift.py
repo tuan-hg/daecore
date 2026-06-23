@@ -26,7 +26,7 @@ class HookTarget:
 
 HOOK_TARGETS: tuple[HookTarget, ...] = (
     HookTarget('session', 'session-daecore-first-banner.js', 'claude.hooks.session-start-banner'),
-    HookTarget('prompt', 'prompt-lessons-injector.js', 'claude.hooks.user-prompt-intent-hint'),
+    HookTarget('prompt', 'prompt-salience-relay.js', 'claude.hooks.user-prompt-salience'),
     HookTarget('stop', 'stop-daecore-write-nudge.js', 'claude.hooks.stop-write-nudge'),
     HookTarget('pre', 'pre-daecore-subagent-reminder.js', 'claude.hooks.pre-agent-daecore-reminder'),
 )

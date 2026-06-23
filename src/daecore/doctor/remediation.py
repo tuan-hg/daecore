@@ -865,7 +865,7 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
     'config': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='Run daecore init or create daecore.toml for this workspace.',
+        description='Create or correct a `daecore.toml` source override (optional), or run `daecore refresh` to (re)index via convention discovery.',
     ),
     'env-shadow': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
@@ -1010,6 +1010,11 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         fn=_remediate_unfixable,
         description='Inspect mcp_events.jsonl, stop runaway retry loops, or tune DAECORE_MCP_RATE_LIMIT_PER_MIN.',
     ),
+    'setup-template-drift': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Run `daecore setup --refresh-templates` to update stale host files.',
+    ),
     'read-audit-rate': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
@@ -1025,7 +1030,7 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
         description='Run `daecore install` to wire the UserPromptSubmit salience relay '
-                    '(prompt-lessons-injector.js) into the configured Claude-Code host so '
+                    '(prompt-salience-relay.js) into the configured Claude-Code host so '
                     'fired memories reach the agent at prompt time.',
     ),
     'reconciler-readback': RemediationEntry(
