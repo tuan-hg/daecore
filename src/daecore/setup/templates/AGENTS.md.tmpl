@@ -12,43 +12,46 @@ Gemini CLI) reads and writes the same store.
 The cost of checking is one MCP call; the cost of repeating a known
 trap, missing an existing ADR, or rediscovering a resolved error is
 the rest of your session. Daecore's recall tools are intent-routed:
-**pick by what your question is about**, not by reflex.
+**pick by what your question is about**, not by reflex. A non-trivial
+task spans multiple intents — calling several tools across a session is
+expected and correct. That is different from fan-out: do not fire every
+tool at a single query.
 
 | If your question is about… | Tool |
 |---|---|
-| Past failures (TRAPs / PATTERNs) and resolved errors with root cause and fix | `mcp__daecore__recall_learnings` |
-| How a system, schema, or mechanism is built (design rationale) | `mcp__daecore__recall_design` |
-| Design rationale (ADRs) | `mcp__daecore__recall_decisions` |
-| Active conventions / invariants | `mcp__daecore__recall_rules` |
-| Recipes / how-to procedures | `mcp__daecore__recall_implementations` |
-| Where the previous session left off | `mcp__daecore__recall_handoffs` |
-| Skills the workspace defines | `mcp__daecore__recall_skills` |
-| Synthesised research deep-dives | `mcp__daecore__recall_research` |
-| Catch-all for ops / infra / domain docs | `mcp__daecore__recall_docs_general` |
-| What the workspace has remembered (lower authority than canonical) | `mcp__daecore__recall_memory` |
-| Cross-source view, planning, reviewing, deciding, or pre-loading context for a file | `mcp__daecore__brief(task)` |
+| ADRs and design rationale (chose A over B because Z) | `mcp__daecore__recall_decisions` |
+| Active conventions and invariants | `mcp__daecore__recall_rules` |
+| How a system, schema, or mechanism is built | `mcp__daecore__recall_design` |
+| Past failures (TRAPs), resolved errors with root cause + fix, reusable patterns | `mcp__daecore__recall_learnings` |
+| Generated adaptive memory (lower authority than canonical) | `mcp__daecore__recall_memory` |
+| Date-ordered stream — "what changed around \<when\>?" | `mcp__daecore__recall_timeline` |
+| Recency / "what was I just working on?" (no parameter) | `mcp__daecore__recall_history()` |
+| Cross-source packet for planning, reviewing, debugging, or non-trivial implementation | `mcp__daecore__brief(task)` |
 
-A `recall_X` zero-result is a **semantic answer** — "no past failure
-logged on this topic" — not a routing failure. Don't fan out across
-sources hoping for fills; their chunks answer different questions and
-would be categorically wrong content for the original intent. The
-zero-result body itself routes to the correct sibling source.
+A `recall_X` zero-result is a **semantic answer** — "nothing logged on
+this topic" — not a routing failure. The zero-result body itself routes
+to the correct sibling source. Do not fan out across multiple tools in
+response to a single zero-result; the tools answer categorically
+different questions.
 
 ### Default agent loop
 
 1. **Before non-trivial planning, review, debugging, or implementation**,
-   call `mcp__daecore__brief("<your question>")` unless the intent clearly
-   maps to one targeted `recall_<source>` tool.
-2. **During work**, call targeted `recall_<source>` tools when a
-   specific question arises. Do not replace clear intent with broad
-   fan-out.
-3. **After discovering a durable, reusable fact** that should survive
-   this session, call `mcp__daecore__remember(content)`.
-   Do not wait for the user to say "remember this" when the item is
-   a real trap, pattern, decision, constraint, observation, or
-   handoff state. The classifier stamps the facets from the content;
-   no `types=` argument is needed. Avoid secrets, raw PII, transient
-   scratch notes, and vague praise.
+   call `mcp__daecore__brief("<your question>")` to get the cross-source
+   packet, or call the targeted tool whose intent matches your question.
+2. **During work**, call additional targeted tools as new questions arise.
+   Each tool answers a different intent; use whichever fits the question
+   at hand. Calling `recall_decisions` before an ADR-touching change and
+   `recall_learnings` before touching a historically error-prone path in
+   the same session is the expected pattern, not an exception.
+3. **After discovering anything worth keeping** — a trap, pattern,
+   decision, preference, constraint, important observation, or session
+   state — call `mcp__daecore__remember(content)`. Treat it the way a
+   person keeps notes: write whatever a future session (or a teammate)
+   would benefit from knowing, not only failures and not only when the
+   user says "remember this". The classifier stamps the facets from the
+   content; no `types=` argument is needed. Avoid secrets, raw PII,
+   transient scratch notes, and vague praise.
 4. **If generated memory conflicts with canonical evidence**, call
    `mcp__daecore__flag_conflict(...)`; after verification, call
    `mcp__daecore__resolve_conflict(...)`.

@@ -214,7 +214,7 @@ class OrchestratorTests:
 
         assert rc == 0
         assert (
-            fake_home / '.claude' / 'hooks' / 'prompt' / 'prompt-lessons-injector.js'
+            fake_home / '.claude' / 'hooks' / 'prompt' / 'prompt-salience-relay.js'
         ).exists()
         assert (
             fake_home / '.claude' / 'hooks' / 'session' / 'session-start-daecore-daemon.js'
@@ -531,7 +531,10 @@ class AbsorbStepTests:
             encoding='utf-8',
         )
 
-    def test_absorb_step_skips_without_daecore_toml(self, tmp_path, capsys, monkeypatch):
+    def test_absorb_step_skips_empty_dir_without_daecore_toml(self, tmp_path, capsys, monkeypatch):
+        # An empty directory has no daecore.toml and no admitted convention files.
+        # The autodetect gate must skip gracefully rather than register an empty
+        # workspace or crash.
         from daecore.setup import install
         from daecore.workspace.registry import load_registry
 
@@ -544,7 +547,38 @@ class AbsorbStepTests:
 
         assert rc == 0
         assert 'skipping workspace intake' in out
-        assert load_registry() is None
+        assert load_registry().workspaces == ()
+
+    def test_absorb_step_autodetects_convention_only_workspace(self, tmp_path, capsys, monkeypatch):
+        # Core F1 regression guard: a workspace with docs/*.md but NO daecore.toml
+        # must be admitted via convention discovery and registered with
+        # sources_origin='autodetect'. Before the fix, _run_absorb skipped these
+        # on the "no daecore.toml" early-return, so nothing got indexed.
+        from daecore.setup import install
+        from daecore.workspace.identity import identify_workspace
+        from daecore.workspace.registry import load_registry
+
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+        project = tmp_path / 'ws_convention'
+        docs = project / 'docs'
+        docs.mkdir(parents=True)
+        (docs / 'guide.md').write_text(
+            '# Guide\n\nEnough prose for the admission cascade to admit this file '
+            'as an indexable document.\n',
+            encoding='utf-8',
+        )
+        # Deliberately no daecore.toml — pure convention-only workspace.
+
+        rc = install._run_absorb(self._opts(project, yes=True))
+        out = capsys.readouterr().out
+
+        assert rc == 0, f'expected rc=0 but got {rc}; output: {out}'
+        assert 'registered workspace' in out
+        reg = load_registry()
+        assert reg is not None and len(reg.workspaces) == 1
+        entry = reg.get(identify_workspace(project).workspace_id)
+        assert entry is not None
+        assert entry.sources_origin == 'autodetect'
 
     def test_absorb_step_skips_when_sources_resolve_to_no_files(
         self, tmp_path, capsys, monkeypatch
@@ -569,7 +603,7 @@ class AbsorbStepTests:
 
         assert rc == 0
         assert 'no indexable files' in out
-        assert load_registry() is None
+        assert load_registry().workspaces == ()
 
     def test_absorb_step_yes_registers_workspace(self, tmp_path, capsys, monkeypatch):
         from daecore.setup import install
@@ -614,7 +648,7 @@ class AbsorbStepTests:
 
         assert rc == 0
         assert 'non-interactive terminal' in out
-        assert load_registry() is None
+        assert load_registry().workspaces == ()
 
     def test_absorb_step_is_idempotent_on_already_registered(
         self, tmp_path, capsys, monkeypatch
@@ -698,6 +732,64 @@ class AbsorbStepTests:
         assert install._run_absorb(opts) == 0
         assert install._run_refresh(opts) == 0
         assert calls == ['global']
+
+    def test_refresh_step_convention_only_passes_config_none(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        # F1 regression guard for _run_refresh: when no daecore.toml exists the
+        # refresh args must carry config=None so that load_config resolves to
+        # global/registry mode. Passing str(config_path) on a missing file raises
+        # ConfigError, breaking every convention-only install.
+        from daecore.retrieval import indexer
+        from daecore.setup import install
+
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+        project = tmp_path / 'ws_refresh_no_toml'
+        docs = project / 'docs'
+        docs.mkdir(parents=True)
+        (docs / 'note.md').write_text(
+            '# Note\n\nSeed content for the convention-only refresh path.\n',
+            encoding='utf-8',
+        )
+        monkeypatch.setattr(
+            'daecore.inference.accelerator.accelerator_notice', lambda: None
+        )
+
+        captured_args: list = []
+
+        def _capture_refresh(args):
+            captured_args.append(args)
+            return {'chunk_count': 1, 'cached': 0, 'embedded': 1, 'workspaces': 1}
+
+        monkeypatch.setattr(
+            indexer,
+            'build_global_index',
+            lambda _cfg, _reg: _capture_refresh(
+                type('A', (), {'config': _cfg, 'rebuild_global': True})()
+            ) or {'chunk_count': 1, 'cached': 0, 'embedded': 1, 'workspaces': 1},
+            raising=False,
+        )
+
+        import daecore.cli as topcli
+
+        refresh_namespaces: list = []
+
+        def _stub_refresh(args):
+            refresh_namespaces.append(args)
+            return 0
+
+        monkeypatch.setattr(topcli, 'cmd_refresh', _stub_refresh)
+
+        opts = self._opts(project, yes=True)
+        assert install._run_absorb(opts) == 0
+        assert install._run_refresh(opts) == 0
+
+        assert len(refresh_namespaces) == 1, 'cmd_refresh must be called once'
+        assert refresh_namespaces[0].config is None, (
+            'config must be None for convention-only workspace so load_config '
+            'resolves to global/registry mode rather than raising ConfigError'
+        )
+        assert refresh_namespaces[0].rebuild_global is True
 
 
 class AcceleratorPreflightTests:

@@ -150,7 +150,7 @@ class JsonPatchEngine:
             action = MergeAction.CUSTOMIZED
             rationale = (
                 'Daecore-owned settings.json entries have been edited since install. '
-                '--refresh-templates will prompt for resolution.'
+                'Run `daecore setup --refresh-templates` to resolve (prompts first).'
             )
         elif base.get(SETUP_VERSION_KEY) is None:
             action = MergeAction.MERGE_KEYS

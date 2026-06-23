@@ -97,7 +97,7 @@ def build_plan(
         except (SetupError, OSError, ValueError) as exc:
             return HostPlan(host=host, enabled=False, skip_reason=f'planning error: {exc}')
 
-    if enabled_hosts.get('agents_md', True):
+    if enabled_hosts.get('agents_md', False):
         plans.append(safely('agents_md', lambda: _plan_agents_md(
             signals['agents_md'], render_params, project_root, strategy=agents_md_strategy,
         )))
@@ -180,7 +180,7 @@ def _resolve_agents_md_target(
     *,
     strategy: str,
 ) -> Path:
-    """Pick the AGENT(s).md target per `agents_md_strategy` (§5.1).
+    """Pick the AGENT(s).md target per `agents_md_strategy`.
 
     `prefer-plural`: AGENTS.md if present; else AGENT.md if present; else create AGENTS.md.
     `mtime`: most recently modified existing file; else create AGENTS.md.
@@ -272,8 +272,8 @@ def _plan_claude(
          'hooks/session/session-daecore-first-banner.js'),
         ('hooks/session/session-start-daecore-daemon.js',
          'hooks/session/session-start-daecore-daemon.js'),
-        ('hooks/prompt/prompt-lessons-injector.js',
-         'hooks/prompt/prompt-lessons-injector.js'),
+        ('hooks/prompt/prompt-salience-relay.js',
+         'hooks/prompt/prompt-salience-relay.js'),
         ('hooks/stop/stop-daecore-write-nudge.js',
          'hooks/stop/stop-daecore-write-nudge.js'),
         ('hooks/pre/pre-daecore-subagent-reminder.js',
@@ -374,14 +374,25 @@ def _plan_claude(
             )
         )
 
-    # `.mcp.json` MCP server registration. Always project-scoped because
-    # Claude Code reads `.mcp.json` from the project root for per-project
-    # MCP wiring regardless of `--scope`. Closes the MCP registration packaging
-    # gap that left fresh installs missing an operational Claude→Daecore MCP path.
-    mcp_target = project_root / '.mcp.json'
+    # MCP server registration. User-scope (the default) upserts into the
+    # top-level `mcpServers` of ``~/.claude.json`` so one install reaches every
+    # workspace — Claude Code reads user-scope MCP from there (precedence:
+    # local > project `.mcp.json` > user, so a leftover project `.mcp.json`
+    # shadows this until removed). `--scope project` instead writes the
+    # repo's `.mcp.json` for team-shared installs. The JSON-patch path
+    # (`/mcpServers/daecore`) is identical for both targets.
+    if scope == 'user':
+        mcp_target = Path.home() / '.claude.json'
+        # A user-scope server is not bound to one project's daecore.toml, so it
+        # must not bake a project-specific DAECORE_CONFIG (mirrors the user-scope
+        # hook blanking above); the relay falls back to cwd-based discovery.
+        mcp_params = replace(params, config_path='')
+    else:
+        mcp_target = project_root / '.mcp.json'
+        mcp_params = params
     mcp_patch_tmpl = base / 'mcp.json.patch'
     raw_mcp = mcp_patch_tmpl.read_text(encoding='utf-8')
-    mcp_text = render(raw_mcp, params)
+    mcp_text = render(raw_mcp, mcp_params)
     mcp_hash = compute_content_hash(normalise_newlines(raw_mcp))
     mcp_engine = JsonPatchEngine()
     existing_mcp = (
@@ -401,7 +412,7 @@ def _plan_claude(
             template_text=mcp_text,
             template_hash=mcp_hash,
             merge_plan=mcp_plan,
-            scope='project',
+            scope=scope,
         )
     )
 

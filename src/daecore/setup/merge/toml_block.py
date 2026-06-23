@@ -158,7 +158,7 @@ class TomlBlockEngine:
                     diff_preview=_unified_diff(existing_text, new_text),
                     rationale=(
                         'Daecore-owned TOML blocks have been edited since install. '
-                        '--refresh-templates will prompt for resolution.'
+                        'Run `daecore setup --refresh-templates` to resolve (prompts first).'
                     ),
                 )
 

@@ -13,9 +13,9 @@ Two scopes:
   only inside that project. Composed with user scope: hooks/MCP go
   quiet when EITHER sentinel exists.
 
-The memory store at `$DAECORE_HOME/memory/` is never touched by these
-operations — disable is a host-integration toggle, not a memory wipe.
-That's `daecore uninstall --purge-memory` territory.
+The memory store (`$DAECORE_HOME/projects/<id>/store.enc`) is never touched
+by these operations — disable is a host-integration toggle, not a memory
+wipe. That's `daecore uninstall --purge-memory` territory.
 """
 from __future__ import annotations
 
@@ -282,8 +282,8 @@ def status(
         project_sentinel = project_daecore_dir(project_root) / _SENTINEL_FILENAME
         project_off = project_sentinel.exists()
 
-    memory_dir = home / 'memory'
-    memory_present = memory_dir.is_dir() and any(memory_dir.glob('*.jsonl'))
+    from daecore.paths import memory_store_present
+    memory_present = memory_store_present(home)
 
     if user_off and project_off:
         notes.append('Daecore is disabled in BOTH user and project scope.')
@@ -300,8 +300,8 @@ def status(
         )
     if not memory_present:
         notes.append(
-            'No memory store at '
-            f'{memory_dir}. First `daecore remember` will create it.'
+            f'No memory store under {home / "projects"}. '
+            'First `daecore remember` will create it.'
         )
 
     return StatusReport(

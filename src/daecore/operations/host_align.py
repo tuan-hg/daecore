@@ -81,8 +81,12 @@ def align_hosts(
     Both behaviors are best-effort. Failures degrade silently.
     """
     results: list[HostConfigResult] = []
-    expected_command = canonical_command or _default_canonical_command()
-    expected_args = list(canonical_args or [])
+    if canonical_command is not None:
+        expected_command = canonical_command
+        expected_args = list(canonical_args or [])
+    else:
+        expected_command, _derived_args = _canonical_mcp_invocation()
+        expected_args = list(canonical_args) if canonical_args is not None else _derived_args
     for path in config_paths:
         if not path.exists():
             results.append(HostConfigResult(str(path), False, False, False, "missing"))
@@ -119,15 +123,32 @@ def default_host_config_paths(project_root: Path) -> list[Path]:
     ]
 
 
-def _default_canonical_command() -> str:
-    suffixes = [".exe", ".cmd", ".bat", ""] if sys.platform == "win32" else [""]
-    scripts_dir = Path(sys.executable).resolve().parent
-    for suffix in suffixes:
-        candidate = scripts_dir / f"daecore-mcp{suffix}"
-        if candidate.is_file():
-            return str(candidate).replace("\\", "/")
-    command = shutil.which("daecore-mcp") or "daecore-mcp"
-    return command.replace("\\", "/")
+def _canonical_mcp_invocation() -> tuple[str, list[str]]:
+    """Return the canonical MCP (command, args) pair using the same resolution as setup/render.
+
+    Delegating to render's ``_mcp_invocation`` ensures that align always treats
+    the relay form as canonical — the same form setup writes at install time.
+    Hardcoding the console script here was what caused align to flag the relay
+    form as drift and rewrite it back to direct on every ``daecore doctor`` run.
+
+    Lazy import avoids a module-level dependency on setup.render, keeping the
+    import graph acyclic if render ever grows an operations dependency.
+    """
+    try:
+        from daecore.setup.render import _mcp_invocation  # noqa: PLC0415
+    except ImportError:
+        # Graceful fallback: resolve the console script locally so align
+        # remains functional even if the render module is unavailable.
+        suffixes = [".exe", ".cmd", ".bat", ""] if sys.platform == "win32" else [""]
+        scripts_dir = Path(sys.executable).resolve().parent
+        for suffix in suffixes:
+            candidate = scripts_dir / f"daecore-mcp{suffix}"
+            if candidate.is_file():
+                return str(candidate).replace("\\", "/"), []
+        command = shutil.which("daecore-mcp") or "daecore-mcp"
+        return command.replace("\\", "/"), []
+    command, args = _mcp_invocation(sys.executable)
+    return command.replace("\\", "/"), args
 
 
 _ALIGN_MARKER_FILENAME = "last-host-align.json"
@@ -207,7 +228,8 @@ def _probe_daemon_restart() -> bool:
     host = "127.0.0.1"
     if not _tcp_alive(host, port):
         return False
-    cmd = [_default_canonical_command()]
+    restart_command, restart_args = _canonical_mcp_invocation()
+    cmd = [restart_command, *restart_args]
     kwargs: dict = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,

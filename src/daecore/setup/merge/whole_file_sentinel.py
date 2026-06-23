@@ -192,7 +192,7 @@ class WholeFileSentinelEngine:
                 diff_preview=_unified_diff(existing_text, rendered),
                 rationale=(
                     'File body has been edited since install. '
-                    '--refresh-templates will prompt for resolution.'
+                    'Run `daecore setup --refresh-templates` to resolve (prompts first).'
                 ),
                 metadata={
                     'installed_hash_recorded': marker.installed_hash,

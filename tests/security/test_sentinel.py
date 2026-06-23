@@ -164,10 +164,13 @@ class SentinelRegistryTests(unittest.TestCase):
                 if key is not None:
                     expected.add((str(key), match.group('version')))
 
+        # Templates may reference an ACTIVE sentinel (upsert/own) OR a RETIRED
+        # one (a remove-by-sentinel cleanup patch that drops a renamed hook on
+        # upgrade). Both must be accounted for in the registry — an unknown
+        # sentinel in any template still fails this sync contract.
         registry = SentinelRegistry()
         registered = {
-            (str(key), registry.version_for(key))
-            for key in registry.known_keys()
+            (str(key), version) for key, version in registry.all_items().items()
         }
         self.assertEqual(registered, expected)
 

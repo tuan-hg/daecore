@@ -6,8 +6,8 @@ This package implements `daecore setup` (and its CLI siblings:
 Setup architecture is summarised here so the package has a self-contained
 map:
 
-  - `daecore setup` is the third top-level verb alongside `daecore init`
-    (corpus scaffolding) and `daecore serve` (HTTP daemon).
+  - `daecore setup` is a top-level verb alongside `daecore absorb`
+    (workspace registration + indexing) and `daecore serve` (HTTP daemon).
   - Per-host adapters live under `templates/<host>/` as package data.
   - Merge engines under `merge/` handle each file format (JSON, TOML,
     Markdown sections, MDC).

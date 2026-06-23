@@ -173,7 +173,7 @@ class MarkdownSectionEngine:
                 diff_preview=_unified_diff(existing, new_payload),
                 rationale=(
                     'Section content has been edited since install. '
-                    '--refresh-templates will prompt for 3-way merge resolution.'
+                    'Run `daecore setup --refresh-templates` for 3-way merge resolution.'
                 ),
                 metadata={
                     'installed_hash_recorded': recorded_installed_hash,

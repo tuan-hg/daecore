@@ -81,7 +81,7 @@ function daemonAlive() {
   // {"state":"draining","pid":N} while draining — see daemon/runtime.py. It
   // never writes a port, so the old {pid,port} JSON check matched neither form
   // and always returned false (silently breaking autostart-skip + the outbox
-  // flush at prompt-lessons-injector.js). Parse both real forms; a draining
+  // flush at prompt-salience-relay.js). Parse both real forms; a draining
   // daemon is not serving.
   let raw;
   try {

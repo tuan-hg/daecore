@@ -20,20 +20,22 @@ Before non-trivial planning, review, debugging, or implementation:
 
 - Call `mcp__daecore__brief("<your question>")` for the
   cross-source packet, OR
-- Call a targeted recall tool by intent:
-  - `recall_learnings` — past failures (TRAPs/PATTERNs) and resolved errors with root cause + fix
+- Call a targeted recall tool by intent (tools are not interchangeable —
+  pick by what the question is about; a non-trivial task will use several):
+  - `recall_decisions` — ADR rationale (chose A over B because Z)
+  - `recall_rules` — active invariants and conventions
   - `recall_design` — how a system, schema, or mechanism is built
-  - `recall_decisions` — ADR rationale
-  - `recall_rules` — active invariants
-  - `recall_implementations` — how-to recipes
-  - `recall_handoffs` — where the previous session left off
+  - `recall_learnings` — past failures (TRAPs/PATTERNs), resolved errors with root cause + fix, reusable patterns
+  - `recall_memory` — generated adaptive memory (lower authority than canonical)
+  - `recall_timeline` — date-ordered stream; "what changed around \<when\>?"
+  - `recall_history()` — parameter-less recency; "what was I just working on?"
 
-Write side -- call `mcp__daecore__remember(content)` proactively,
+Write side — call `mcp__daecore__remember(content)` proactively,
 throughout the session, not just at the end. Whenever something durable
-surfaces that a future session would benefit from knowing, write it --
+surfaces that a future session would benefit from knowing, write it —
 that is far broader than failures. Content is free-form; the classifier
 stamps the facets. Do not wait for the user to ask. Over-write rather
-than under-write -- noisy writes decay, useful ones earn visibility.
+than under-write — noisy writes decay, useful ones earn visibility.
 
 ## Query style
 

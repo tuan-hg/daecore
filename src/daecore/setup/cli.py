@@ -175,16 +175,20 @@ def _run(opts: CliOptions) -> int:
     with term.task('detect agent hosts', stream=sys.stdout) as _t:
         signals = detect_all(opts.project_root)
         _t.stop(detail=f'{sum(1 for s in signals.values() if s.detected)} detected')
-    config_path = (
-        opts.config_path.resolve()
-        if opts.config_path is not None
-        else (opts.project_root / 'daecore.toml').resolve()
-    )
+    # Only bake a real, existing daecore.toml into host configs' DAECORE_CONFIG.
+    # A convention-only workspace has none; baking its nonexistent path makes the
+    # loader warn to stderr on every machine-readable command. Templates and the
+    # loader both tolerate an empty value. An explicit --config is the user's
+    # responsibility and is baked as given.
+    if opts.config_path is not None:
+        config_path = str(opts.config_path.resolve())
+    else:
+        _derived = (opts.project_root / 'daecore.toml').resolve()
+        config_path = str(_derived) if _derived.exists() else ''
     plan_file_scopes: dict[str, str] | None = None
     if opts.plan_file is not None:
         parsed = load_plan_file(opts.plan_file)
         enabled = dict(parsed.enabled_hosts)
-        enabled.setdefault('agents_md', True)
         strategy = parsed.agents_md_strategy
         # Honor per-host `scope:` from the plan file. `--scope` on the
         # command line still wins below.
@@ -224,7 +228,7 @@ def _run(opts: CliOptions) -> int:
         daecore_version=_version.__version__,
         daemon_port=setup_config.daemon_port,
         daemon_bind_host=setup_config.daemon_bind_host,
-        config_path=str(config_path),
+        config_path=config_path,
     )
 
     host_scopes: dict[str, str] | None = dict(plan_file_scopes) if plan_file_scopes else None
@@ -326,11 +330,15 @@ def _run(opts: CliOptions) -> int:
             return 1
 
     skip_customized = not opts.refresh_templates and not opts.force
-    # `--refresh-templates` refuses to overwrite CUSTOMIZED files; a `<target>.new`
-    # sidecar lands next to each one so the operator can diff and merge
-    # by hand.  `--force` is the explicit escape hatch that re-enables
-    # the overwrite path.
-    sidecar_customized = opts.refresh_templates and not opts.force
+    # Interactive `--refresh-templates` already took per-file consent: the operator
+    # saw each diff and answered [y]es/[a]ll (declines were turned into NOOP above),
+    # so approved CUSTOMIZED files are overwritten in place and the marker re-stamped
+    # — the drift actually clears. Non-interactive bulk refresh (`--yes`, no per-file
+    # review) keeps the non-destructive `<target>.new` sidecar so un-reviewed edits
+    # are never clobbered; `--force` always overwrites.
+    sidecar_customized = (
+        opts.refresh_templates and not opts.force and not opts.prompt_on_tty
+    )
     # Disk writes (or dry-run accounting) for every planned host action. The
     # interactive refresh/confirm prompts already ran above, so this region is
     # prompt-free and the spinner is guaranteed to reach .stop().
@@ -443,8 +451,28 @@ def _enabled_from_flags(hosts: tuple[str, ...], signals: dict) -> dict[str, bool
     if 'all' in hosts:
         return {h: signals[h].detected for h in HOST_NAMES}
     explicit = {h: True for h in hosts}
-    explicit.setdefault('agents_md', True)  # cross-host primer always on
     return explicit
+
+
+# Per-host display for the picker: (name, scope tag, what `daecore setup` writes).
+_HOST_DISPLAY: dict[str, tuple[str, str, str]] = {
+    'claude':    ('Claude Code', 'user', 'hooks + settings + MCP, and ~/.claude/CLAUDE.md'),
+    'codex':     ('Codex CLI',   'user', 'MCP server in ~/.codex/config.toml'),
+    'cursor':    ('Cursor',      'user', 'MCP server + always-on rule in ~/.cursor/'),
+    'agents_md': ('AGENTS.md',   'repo', 'cross-host memory primer, committed to the repo'),
+    'claude_md': ('CLAUDE.md',   'repo', 'Daecore section merged into each CLAUDE.md'),
+    'copilot':   ('Copilot',     'repo', '.github/copilot-instructions.md primer'),
+}
+
+# Grouped so the scope model is legible at a glance: user-scope integrations
+# install once for every workspace; repo primers are opt-in files committed
+# into this repository.
+_PICK_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ('agent integrations  —  user-scope (one setup reaches every workspace)',
+     ('claude', 'codex', 'cursor')),
+    ('repo primers  —  opt-in, committed into this repository',
+     ('agents_md', 'claude_md', 'copilot')),
+)
 
 
 def _interactive_pick(signals: dict) -> dict[str, bool]:
@@ -455,44 +483,63 @@ def _interactive_pick(signals: dict) -> dict[str, bool]:
     """
     try:
         import questionary
+        from prompt_toolkit.styles import Style
     except ImportError:
         return _stdin_pick(signals)
 
-    choices = []
-    for host in HOST_NAMES:
-        sig = signals[host]
-        label = f'{_host_label(host)} — {_signal_summary(sig)}'
-        choices.append(questionary.Choice(label, value=host, checked=sig.detected))
+    # Foreground-only palette: a CHECKED row is green text; the CURSOR row is
+    # accent text plus the pointer — never reverse-video. questionary's default
+    # styles a selected item with reverse video, which reads as an unexplained
+    # highlight bar.
+    qstyle = Style([
+        ('qmark', 'fg:#00afaf bold'),
+        ('question', 'bold'),
+        ('instruction', 'fg:#808080 italic'),
+        ('separator', 'fg:#808080'),
+        ('pointer', 'fg:#00afff bold'),
+        ('highlighted', 'fg:#00afff bold noreverse'),
+        ('selected', 'fg:#5faf87 noreverse'),
+        ('text', ''),
+        ('disabled', 'fg:#808080 italic'),
+    ])
 
-    print('\n  Daecore setup — wire Daecore into your agent hosts.\n')
+    name_w = max(len(v[0]) for v in _HOST_DISPLAY.values())
+    choices: list = []
+    for title, hosts in _PICK_GROUPS:
+        choices.append(questionary.Separator(f'  {title}'))
+        for host in hosts:
+            name, scope, desc = _HOST_DISPLAY[host]
+            label = f'{name:<{name_w}}  {scope:<4}  {desc}'
+            choices.append(questionary.Choice(label, value=host, checked=signals[host].detected))
+
+    print()
+    print('  daecore setup  —  choose which agent hosts to wire into Daecore')
     picked = questionary.checkbox(
-        'Pick hosts (space toggle, enter confirm):',
+        'Select hosts to set up:',
         choices=choices,
+        instruction='(space toggles  ·  enter confirms)',
+        style=qstyle,
     ).ask()
     if picked is None:
         raise KeyboardInterrupt
-    enabled = {h: False for h in HOST_NAMES}
-    for h in picked:
-        enabled[h] = True
-    enabled.setdefault('agents_md', True)
-    return enabled
+    return {h: (h in picked) for h in HOST_NAMES}
 
 
 def _stdin_pick(signals: dict) -> dict[str, bool]:
-    print('\nDaecore setup — pick hosts (questionary not installed; stdin fallback).')
-    enabled = {}
-    for host in HOST_NAMES:
-        sig = signals[host]
-        default = 'Y' if sig.detected else 'n'
-        prompt = f'  [{default}] {_host_label(host)} — {_signal_summary(sig)} : '
-        try:
-            ans = input(prompt).strip().lower()
-        except EOFError:
-            ans = ''
-        if ans in ('', 'y' if default == 'Y' else 'n'):
-            enabled[host] = sig.detected
-        else:
-            enabled[host] = ans.startswith('y')
+    """Plain y/n fallback for when questionary (the TTY UI) isn't available."""
+    print('\n  daecore setup  —  pick hosts (Enter keeps the [default]):')
+    name_w = max(len(v[0]) for v in _HOST_DISPLAY.values())
+    enabled: dict[str, bool] = {}
+    for _title, hosts in _PICK_GROUPS:
+        for host in hosts:
+            name, scope, desc = _HOST_DISPLAY[host]
+            default_on = signals[host].detected
+            tag = 'Y/n' if default_on else 'y/N'
+            try:
+                ans = input(f'  {name:<{name_w}}  {scope}  {desc}  [{tag}] ').strip().lower()
+            except EOFError:
+                ans = ''
+            enabled[host] = default_on if ans == '' else ans.startswith('y')
     return enabled
 
 
@@ -504,36 +551,23 @@ def _confirm(prompt: str) -> bool:
     return ans.startswith('y')
 
 
-def _host_label(host: str) -> str:
-    return {
-        'agents_md': 'AGENTS.md   ',
-        'claude_md': 'CLAUDE.md   ',
-        'claude':    'Claude Code ',
-        'codex':     'Codex CLI   ',
-        'cursor':    'Cursor      ',
-        'copilot':   'Copilot     ',
-    }[host]
-
-
-def _signal_summary(sig) -> str:
-    return sig.notes[0] if sig.notes else ('detected' if sig.detected else 'not detected')
-
-
 def _print_plan_summary(plans: list[HostPlan]) -> None:
     from daecore import term
 
     term.header('daecore setup', 'plan', stream=sys.stdout)
+    rows = []
     for host_plan in plans:
         if not host_plan.enabled:
-            term.step('skip', host_plan.host,
-                      detail=host_plan.skip_reason or 'disabled', stream=sys.stdout)
+            rows.append(('skip', host_plan.host, host_plan.skip_reason or 'disabled'))
             continue
         for item in host_plan.items:
-            label = ACTION_SYMBOL[item.merge_plan.action]
-            path = _shorten_path(item.target_path)
-            rationale = item.merge_plan.rationale
-            term.step(_ACTION_STATUS.get(item.merge_plan.action, 'info'),
-                      f'[{label:6}] {path}', detail=rationale, stream=sys.stdout)
+            action = item.merge_plan.action
+            rows.append((
+                _ACTION_STATUS.get(action, 'info'),
+                _shorten_path(item.target_path),
+                f'[{ACTION_SYMBOL[action]}] {item.merge_plan.rationale}',
+            ))
+    term.report(rows, stream=sys.stdout)
 
 
 def _print_apply_report(report, *, dry_run: bool) -> None:
@@ -541,10 +575,13 @@ def _print_apply_report(report, *, dry_run: bool) -> None:
 
     label = 'DRY-RUN' if dry_run else 'APPLY'
     if report.failed:
-        for outcome in report.outcomes:
-            if outcome.status == 'failed':
-                term.step('fail', _shorten_path(outcome.item.target_path),
-                          detail=str(outcome.error), stream=sys.stdout)
+        term.report(
+            [
+                ('fail', _shorten_path(o.item.target_path), str(o.error))
+                for o in report.outcomes if o.status == 'failed'
+            ],
+            stream=sys.stdout,
+        )
     term.summary(
         f'{label} summary: written={report.written} '
         f'sidecars={report.sidecars} noop={report.noop} failed={report.failed}',
@@ -557,6 +594,7 @@ def _do_check(plans: list[HostPlan], *, project_root: Path | None = None) -> int
     from daecore import term
 
     term.header('daecore setup', 'check', stream=sys.stdout)
+    rows = []
     stale = 0
     for host_plan in plans:
         if not host_plan.enabled:
@@ -567,9 +605,11 @@ def _do_check(plans: list[HostPlan], *, project_root: Path | None = None) -> int
                           MergeAction.MERGE_SECTION, MergeAction.MERGE_KEYS,
                           MergeAction.CUSTOMIZED):
                 stale += 1
-                term.step('info',
-                          f'STALE [{ACTION_SYMBOL[action]}] {_shorten_path(item.target_path)}',
-                          detail=item.merge_plan.rationale, stream=sys.stdout)
+                rows.append((
+                    _ACTION_STATUS.get(action, 'info'),
+                    _shorten_path(item.target_path),
+                    f'[{ACTION_SYMBOL[action]}] {item.merge_plan.rationale}',
+                ))
     project_artefacts: list = []
     if project_root is not None:
         planned_project_paths = {
@@ -584,8 +624,9 @@ def _do_check(plans: list[HostPlan], *, project_root: Path | None = None) -> int
             if p.resolve() not in planned_project_paths
         ]
         for p in project_artefacts:
-            term.step('info', f'PROJECT-SCOPE [auto-repair]  {p}',
-                      detail='pre-existing project-scope artefact', stream=sys.stdout)
+            rows.append(('info', str(p), '[PROJECT] pre-existing project-scope artefact'))
+    if rows:
+        term.report(rows, stream=sys.stdout)
     issues = stale + len(project_artefacts)
     if issues:
         msg = []

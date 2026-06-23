@@ -120,7 +120,7 @@ class ScrubSettingsJsonOrphanBlocksTests(unittest.TestCase):
                                 {
                                     "command": (
                                         "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/"
-                                        "prompt/prompt-lessons-injector.js\""
+                                        "prompt/prompt-salience-relay.js\""
                                     ),
                                 },
                             ],
@@ -139,7 +139,7 @@ class ScrubSettingsJsonOrphanBlocksTests(unittest.TestCase):
                 },
             })
             removed = [
-                root / ".claude" / "hooks" / "prompt" / "prompt-lessons-injector.js",
+                root / ".claude" / "hooks" / "prompt" / "prompt-salience-relay.js",
             ]
             count = scrub_settings_json_orphan_blocks(root, removed)
             self.assertEqual(count, 1)
@@ -163,7 +163,7 @@ class ScrubSettingsJsonOrphanBlocksTests(unittest.TestCase):
                             "hooks": [
                                 {
                                     "command": (
-                                        'node "C:/custom/hooks/prompt-lessons-injector.js"'
+                                        'node "C:/custom/hooks/prompt-salience-relay.js"'
                                     ),
                                 },
                             ],
@@ -172,7 +172,7 @@ class ScrubSettingsJsonOrphanBlocksTests(unittest.TestCase):
                 },
             })
             removed = [
-                root / ".claude" / "hooks" / "prompt" / "prompt-lessons-injector.js",
+                root / ".claude" / "hooks" / "prompt" / "prompt-salience-relay.js",
             ]
             count = scrub_settings_json_orphan_blocks(root, removed)
             self.assertEqual(count, 0)
@@ -182,7 +182,7 @@ class ScrubSettingsJsonOrphanBlocksTests(unittest.TestCase):
                 for entry in after["hooks"]["UserPromptSubmit"]
                 for hook in entry["hooks"]
             ]
-            self.assertEqual(commands, ['node "C:/custom/hooks/prompt-lessons-injector.js"'])
+            self.assertEqual(commands, ['node "C:/custom/hooks/prompt-salience-relay.js"'])
 
 
 class ScrubDispatcherOrphanEntriesTests(unittest.TestCase):

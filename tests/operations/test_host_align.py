@@ -250,19 +250,23 @@ def test_default_host_config_paths_include_project_codex_shadow(tmp_path, monkey
     ]
 
 
-def test_host_alignment_default_command_uses_active_runtime_script(tmp_path, monkeypatch):
-    from daecore.operations import host_align
+def test_host_alignment_default_command_uses_relay_form_when_available(tmp_path, monkeypatch):
+    """Default canonical derives from render, preferring the relay form over the console script.
+
+    When both the base interpreter and relay script resolve (venv install), align
+    treats ``(base_python, [relay_path])`` as canonical — the same pair that setup
+    writes at install time. This prevents ``daecore doctor``'s auto-align from
+    clobbering the relay launcher back to the direct console script.
+    """
+    import daecore.setup.render as render_mod
     from daecore.operations.host_align import align_hosts
 
-    scripts = tmp_path / "Scripts"
-    scripts.mkdir()
-    python = scripts / "python.exe"
-    mcp = scripts / "daecore-mcp.exe"
-    python.write_text("", encoding="utf-8")
-    mcp.write_text("", encoding="utf-8")
-    monkeypatch.setattr(host_align.sys, "platform", "win32")
-    monkeypatch.setattr(host_align.sys, "executable", str(python))
-    monkeypatch.setattr(host_align.shutil, "which", lambda name: "C:/bin/daecore-mcp.exe")
+    relay = tmp_path / "mcp_relay.py"
+    relay.write_text("", encoding="utf-8")
+    base_python = tmp_path / "base_python.exe"
+    base_python.write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(render_mod, "_mcp_invocation", lambda _exe: (str(base_python), [str(relay)]))
 
     mcp_json = tmp_path / ".mcp.json"
     mcp_json.write_text(
@@ -273,6 +277,75 @@ def test_host_alignment_default_command_uses_active_runtime_script(tmp_path, mon
     report = align_hosts([mcp_json], apply=True)
     data = json.loads(mcp_json.read_text(encoding="utf-8"))
 
+    expected_command = str(base_python).replace("\\", "/")
     assert report.changed == 1
-    assert data["mcpServers"]["daecore"]["command"] == str(mcp).replace("\\", "/")
+    assert data["mcpServers"]["daecore"]["command"] == expected_command
+    assert data["mcpServers"]["daecore"]["args"] == [str(relay)]
+
+
+def test_host_alignment_relay_form_is_idempotent(tmp_path, monkeypatch):
+    """align treats the relay form as canonical — no drift when the config already uses it.
+
+    Verifies the clobber loop is broken: running align against a config that
+    was written by setup must be a no-op, not a rewrite.
+    """
+    import daecore.setup.render as render_mod
+    from daecore.operations.host_align import align_hosts
+
+    relay = tmp_path / "mcp_relay.py"
+    relay.write_text("", encoding="utf-8")
+    base_python = tmp_path / "base_python.exe"
+    base_python.write_text("", encoding="utf-8")
+    relay_str = str(relay)
+    base_python_str = str(base_python).replace("\\", "/")
+
+    monkeypatch.setattr(render_mod, "_mcp_invocation", lambda _exe: (str(base_python), [relay_str]))
+
+    mcp_json = tmp_path / ".mcp.json"
+    mcp_json.write_text(
+        json.dumps({"mcpServers": {"daecore": {"command": base_python_str, "args": [relay_str]}}}),
+        encoding="utf-8",
+    )
+
+    report = align_hosts([mcp_json], apply=True)
+
+    assert report.drifted == 0
+    assert report.changed == 0
+
+
+def test_host_alignment_default_command_falls_back_to_console_script(tmp_path, monkeypatch):
+    """Default canonical falls back to the console-script form when relay is unavailable.
+
+    On non-venv installs (pipx, system-wide) neither the base interpreter nor
+    the relay script resolution in _mcp_invocation yields a relay path, so
+    ``(console_script, [])`` is the correct canonical — matching the form setup
+    would write in that install shape.
+    """
+    import daecore.setup.render as render_mod
+    from daecore.operations import host_align
+    from daecore.operations.host_align import align_hosts
+
+    scripts = tmp_path / "Scripts"
+    scripts.mkdir()
+    python = scripts / "python.exe"
+    mcp = scripts / "daecore-mcp.exe"
+    python.write_text("", encoding="utf-8")
+    mcp.write_text("", encoding="utf-8")
+    mcp_posix = str(mcp).replace("\\", "/")
+
+    # Simulate non-venv / no-relay install: _mcp_invocation returns the console script.
+    monkeypatch.setattr(render_mod, "_mcp_invocation", lambda _exe: (mcp_posix, []))
+    monkeypatch.setattr(host_align.sys, "executable", str(python))
+
+    mcp_json = tmp_path / ".mcp.json"
+    mcp_json.write_text(
+        json.dumps({"mcpServers": {"daecore": {"command": "old-python", "args": ["-m", "old"]}}}),
+        encoding="utf-8",
+    )
+
+    report = align_hosts([mcp_json], apply=True)
+    data = json.loads(mcp_json.read_text(encoding="utf-8"))
+
+    assert report.changed == 1
+    assert data["mcpServers"]["daecore"]["command"] == mcp_posix
     assert data["mcpServers"]["daecore"]["args"] == []

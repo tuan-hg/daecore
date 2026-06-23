@@ -10,8 +10,8 @@ Sentinel-preserving uninstall contract:
   `~/.daecore/adoption-ledger.jsonl` survive uninstall so a later
   `daecore install` resumes seamlessly. `--purge-memory` opt-in flag
   removes the entire `~/.daecore/` runtime dir.
-- The user's `daecore.toml` is never touched. `daecore init` is the
-  symmetric undo for that file.
+- The user's `daecore.toml` is never touched -- it is a hand-authored
+  optional override, created and removed by the user.
 - Consumer chain dispatchers (`.claude/hooks/chains/*`) are NEVER
   touched. Dangling references are surfaced via `daecore doctor`, not
   cleaned up by uninstall — that's a consumer-policy file.
@@ -106,7 +106,7 @@ def build_uninstall_plan(
 _DAECORE_HOOK_FILES: tuple[tuple[str, str], ...] = (
     ('session', 'session-daecore-first-banner.js'),
     ('session', 'session-start-daecore-daemon.js'),
-    ('prompt', 'prompt-lessons-injector.js'),
+    ('prompt', 'prompt-salience-relay.js'),
     ('stop', 'stop-daecore-write-nudge.js'),
     ('pre', 'pre-daecore-subagent-reminder.js'),
     ('precompact', 'precompact-salience-budget-reset.js'),
@@ -137,7 +137,7 @@ def _user_scope_targets() -> list[UninstallItem]:
     hook_targets = [
         ('session', 'session-daecore-first-banner.js', 'claude.hooks.session-start-banner@1'),
         ('session', 'session-start-daecore-daemon.js', 'claude.hooks.session-daemon-autostart@1'),
-        ('prompt', 'prompt-lessons-injector.js', 'claude.hooks.user-prompt-intent-hint@1'),
+        ('prompt', 'prompt-salience-relay.js', 'claude.hooks.user-prompt-salience@1'),
         ('stop', 'stop-daecore-write-nudge.js', 'claude.hooks.stop-write-nudge@1'),
         ('pre', 'pre-daecore-subagent-reminder.js', 'claude.hooks.pre-agent-daecore-reminder@1'),
         ('precompact', 'precompact-salience-budget-reset.js', 'claude.hooks.salience-budget-reset@1'),
@@ -162,7 +162,7 @@ def _user_scope_targets() -> list[UninstallItem]:
         sentinels=[
             'claude.hooks.session-start-banner@1',
             'claude.hooks.session-daemon-autostart@1',
-            'claude.hooks.user-prompt-intent-hint@1',
+            'claude.hooks.user-prompt-salience@1',
             'claude.hooks.pre-agent-daecore-reminder@1',
             'claude.hooks.stop-write-nudge@1',
             'claude.hooks.salience-budget-reset@1',
@@ -217,7 +217,7 @@ def _project_scope_targets(project_root: Path) -> list[UninstallItem]:
     hook_targets = [
         ('session', 'session-daecore-first-banner.js'),
         ('session', 'session-start-daecore-daemon.js'),
-        ('prompt', 'prompt-lessons-injector.js'),
+        ('prompt', 'prompt-salience-relay.js'),
         ('stop', 'stop-daecore-write-nudge.js'),
         ('pre', 'pre-daecore-subagent-reminder.js'),
         ('precompact', 'precompact-salience-budget-reset.js'),
@@ -241,7 +241,7 @@ def _project_scope_targets(project_root: Path) -> list[UninstallItem]:
         sentinels=[
             'claude.hooks.session-start-banner@1',
             'claude.hooks.session-daemon-autostart@1',
-            'claude.hooks.user-prompt-intent-hint@1',
+            'claude.hooks.user-prompt-salience@1',
             'claude.hooks.pre-agent-daecore-reminder@1',
             'claude.hooks.stop-write-nudge@1',
             'claude.hooks.salience-budget-reset@1',

@@ -293,7 +293,7 @@ class CliTests:
         fake_home = scaffolded / '_home'
         assert (fake_home / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js').exists()
         assert (fake_home / '.claude' / 'hooks' / 'session' / 'session-start-daecore-daemon.js').exists()
-        assert (fake_home / '.claude' / 'hooks' / 'prompt' / 'prompt-lessons-injector.js').exists()
+        assert (fake_home / '.claude' / 'hooks' / 'prompt' / 'prompt-salience-relay.js').exists()
         assert (fake_home / '.claude' / 'hooks' / 'lib' / 'daecore-client.js').exists()
         assert (fake_home / '.claude' / 'hooks' / 'lib' / 'daecore-write-outbox.js').exists()
         assert (fake_home / '.claude' / 'hooks' / 'lib' / 'daecore-dedup.js').exists()
@@ -318,16 +318,18 @@ class CliTests:
         assert not (scaffolded / '.claude' / 'hooks' / 'lib' / 'daecore-risk-domains.json').exists()
         # Project Claude dirs should NOT carry hook scripts under user-scope default.
         assert not (scaffolded / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js').exists()
-        # `.mcp.json` is project-scoped (Claude reads it from project root)
-        # and must carry the Daecore MCP server entry post-D6 fix.
+        # With default scope, Claude MCP is registered in user-scope ~/.claude.json
+        # (key path mcpServers.daecore). No project-level .mcp.json is written.
         import json as _json
-        mcp_path = scaffolded / '.mcp.json'
-        assert mcp_path.exists()
-        mcp_doc = _json.loads(mcp_path.read_text(encoding='utf-8'))
+        assert not (scaffolded / '.mcp.json').exists()
+        user_claude_json = fake_home / '.claude.json'
+        assert user_claude_json.exists()
+        mcp_doc = _json.loads(user_claude_json.read_text(encoding='utf-8'))
         mcp_command = mcp_doc['mcpServers']['daecore']['command']
         assert mcp_command == 'C:/bin/daecore-mcp.exe'
         assert mcp_doc['mcpServers']['daecore']['args'] == []
-        assert mcp_doc['mcpServers']['daecore']['env']['DAECORE_CONFIG'].endswith('daecore.toml')
+        # F8: no daecore.toml in scaffolded fixture, so DAECORE_CONFIG renders as ''.
+        assert mcp_doc['mcpServers']['daecore']['env']['DAECORE_CONFIG'] == ''
         assert mcp_doc['mcpServers']['daecore']['env']['DAECORE_DAEMON_PORT'] == '7424'
         assert 'DAECORE_EMBED_MODEL' not in mcp_doc['mcpServers']['daecore']['env']
         assert 'DAECORE_RERANKER' not in mcp_doc['mcpServers']['daecore']['env']
@@ -345,7 +347,7 @@ class CliTests:
         fake_home = fresh_scaffolded / '_home'
         hooks_root = fake_home / '.claude' / 'hooks'
         assert (hooks_root / 'session' / 'session-start-daecore-daemon.js').exists()
-        assert (hooks_root / 'prompt' / 'prompt-lessons-injector.js').exists()
+        assert (hooks_root / 'prompt' / 'prompt-salience-relay.js').exists()
         assert (fake_home / '.claude' / 'settings.json').exists()
         user_claude_md = fake_home / '.claude' / 'CLAUDE.md'
         assert user_claude_md.exists()
@@ -510,7 +512,7 @@ class CliTests:
     def test_dry_run_migrate_does_not_delete_project_artefacts(self, scaffolded, capsys):
         """Dry-run must report project-scope auto-repair without mutating disk."""
         from daecore.setup import cli
-        artefact = scaffolded / '.claude' / 'hooks' / 'prompt' / 'prompt-lessons-injector.js'
+        artefact = scaffolded / '.claude' / 'hooks' / 'prompt' / 'prompt-salience-relay.js'
         artefact.parent.mkdir(parents=True, exist_ok=True)
         artefact.write_text('// project-scope\n', encoding='utf-8')
         settings_path = scaffolded / '.claude' / 'settings.json'
@@ -519,7 +521,7 @@ class CliTests:
                 'UserPromptSubmit': [
                     {
                         'hooks': [
-                            {'command': 'node "${CLAUDE_PROJECT_DIR}/.claude/hooks/prompt/prompt-lessons-injector.js"',
+                            {'command': 'node "${CLAUDE_PROJECT_DIR}/.claude/hooks/prompt/prompt-salience-relay.js"',
                              'timeout': 5, 'type': 'command'},
                         ],
                     },
@@ -639,7 +641,7 @@ class ScopeAndDelegationRegressionTests:
         text = settings_path.read_text(encoding='utf-8')
         assert '${CLAUDE_PROJECT_DIR}/.claude/hooks' in text
 
-    def test_claude_setup_installs_rich_reflex_and_autostart(self, scaffolded):
+    def test_claude_setup_installs_rich_salience_relay_and_autostart(self, scaffolded):
         from daecore.setup import cli
 
         rc = cli.main(['--host', 'claude', '--yes',
@@ -649,7 +651,7 @@ class ScopeAndDelegationRegressionTests:
         fake_home = scaffolded / '_home'
         hooks_root = fake_home / '.claude' / 'hooks'
         expected_files = [
-            hooks_root / 'prompt' / 'prompt-lessons-injector.js',
+            hooks_root / 'prompt' / 'prompt-salience-relay.js',
             hooks_root / 'session' / 'session-start-daecore-daemon.js',
             hooks_root / 'lib' / 'daecore-dedup.js',
             hooks_root / 'lib' / 'daecore-telemetry.js',
@@ -665,11 +667,11 @@ class ScopeAndDelegationRegressionTests:
             hook['command']
             for entry in prompt_entries
             for hook in entry.get('hooks', [])
-            if entry.get('_daecore_owned') == 'claude.hooks.user-prompt-intent-hint@1'
+            if entry.get('_daecore_owned') == 'claude.hooks.user-prompt-salience@1'
         ]
         assert len(prompt_commands) == 1
         assert Path(prompt_commands[0].split('"')[1]) == (
-            hooks_root / 'prompt' / 'prompt-lessons-injector.js'
+            hooks_root / 'prompt' / 'prompt-salience-relay.js'
         )
 
         session_entries = settings['hooks']['SessionStart']
@@ -753,6 +755,33 @@ class ScopeAndDelegationRegressionTests:
         post = json.loads(settings_path.read_text(encoding='utf-8'))
         cmd = post['hooks']['SessionStart'][0]['hooks'][0]['command']
         assert '/USER/EDITED/path.js' in cmd, 'refresh-templates clobbered user edit'
+
+    def test_interactive_refresh_overwrites_approved_customized(self, scaffolded, monkeypatch):
+        import json
+
+        from daecore.setup import cli
+        assert cli.main(['--host', 'claude', '--yes',
+                         '--project-root', str(scaffolded)]) == 0
+        fake_home = scaffolded / '_home'
+        settings_path = fake_home / '.claude' / 'settings.json'
+        data = json.loads(settings_path.read_text(encoding='utf-8'))
+        for entry in data['hooks']['SessionStart']:
+            if entry.get('_daecore_owned') == 'claude.hooks.session-start-banner@1':
+                entry['hooks'][0]['command'] = 'node "/USER/EDITED/path.js"'
+        settings_path.write_text(json.dumps(data, indent=2), encoding='utf-8')
+
+        # A real interactive TTY answering [a]ll is informed per-file consent, so
+        # refresh overwrites the approved file in place (no sidecar) and drift clears.
+        monkeypatch.setattr(cli.sys, 'stdin',
+                            type('S', (), {'isatty': lambda self: True})())
+        monkeypatch.setattr('builtins.input', lambda *a, **k: 'a')
+        rc = cli.main(['--host', 'claude', '--refresh-templates',
+                       '--project-root', str(scaffolded)])
+        assert rc == 0, f'expected 0, got {rc}'
+        post = json.loads(settings_path.read_text(encoding='utf-8'))
+        cmd = post['hooks']['SessionStart'][0]['hooks'][0]['command']
+        assert '/USER/EDITED/path.js' not in cmd  # overwritten back to the template
+        assert not (settings_path.parent / 'settings.json.new').exists()  # no sidecar
 
     def test_setup_upgrade_flag_is_removed(self):
         from daecore.setup import cli

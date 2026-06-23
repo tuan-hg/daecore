@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // daecore-setup-template: v{{daecore_version}} sha:{{template_hash}} content_hash:{{installed_hash}}
-// _daecore_owned: claude.hooks.user-prompt-intent-hint@1
+// _daecore_owned: claude.hooks.user-prompt-salience@1
 'use strict';
 /**
- * UserPromptSubmit reflex — Salience relay.
+ * UserPromptSubmit — Daecore salience relay.
  *
  * At each prompt this builds a situation and asks the daemon's
  * `/salience/evaluate` to fire relevant durable memory; the daemon runs the
@@ -12,12 +12,12 @@
  * harness to inject. The hook does no client-side intent classification or
  * rendering — the gate owns relevance, dedup, budget, and pedigree.
  *
- * Salience-only: the former keyword-classifier reflex was removed. Day-0
- * installs stay quiet until salience activation supplies procedural rules.
+ * The former keyword-classifier was removed; this hook is purely a relay.
+ * Day-0 installs stay quiet until salience activation supplies procedural rules.
  *
  * On a down/cold daemon the relay emits nothing. The MCP launcher owns daemon
  * autostart; prompt hooks must not create a second spawn path.
- * The outbox flush (failed `remember()` retries) is independent of the reflex
+ * The outbox flush (failed `remember()` retries) is independent of the relay
  * and runs every turn.
  */
 
@@ -102,7 +102,7 @@ async function runSalience(input) {
     return '';
   }
   if (!res.ok) {
-    // Transport failure: this turn yields no reflex. The MCP launcher owns
+    // Transport failure: this turn yields nothing. The MCP launcher owns
     // daemon autostart, so prompt hooks do not spawn background daemons.
     return '';
   }
@@ -121,7 +121,7 @@ async function run(input) {
   if (disabled() || !salienceEnabled()) return '';
   const prompt = input.user_prompt || input.prompt || '';
   const transcriptPath = input.transcript_path || input.transcriptPath || null;
-  // Outbox flush is independent of the reflex — runs even when salience is quiet.
+  // Outbox flush is independent of the salience relay — runs even when salience is quiet.
   await flushOutboxIfNeeded(transcriptPath, input.session_id || null);
   if (!prompt || prompt.length < 10) return '';
   if (/^\s*\/(?:help|clear|compact|model|cost|status)/.test(prompt)) return '';

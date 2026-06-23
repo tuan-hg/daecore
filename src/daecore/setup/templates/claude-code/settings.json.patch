@@ -36,15 +36,21 @@
       }
     },
     {
-      "op": "upsert-by-sentinel",
+      "op": "remove-by-sentinel",
       "path": "/hooks/UserPromptSubmit",
       "sentinel": "claude.hooks.user-prompt-intent-hint@1",
+      "_comment": "Retire the legacy prompt-lessons-injector registration. It and the new salience relay carry DIFFERENT sentinels, so upsert-by-sentinel alone would leave the old entry registered alongside the new one — firing a stale/missing hook on every prompt after the template was removed. Drop it explicitly so upgrades converge to exactly one Daecore UserPromptSubmit hook."
+    },
+    {
+      "op": "upsert-by-sentinel",
+      "path": "/hooks/UserPromptSubmit",
+      "sentinel": "claude.hooks.user-prompt-salience@1",
       "value": {
-        "_daecore_owned": "claude.hooks.user-prompt-intent-hint@1",
+        "_daecore_owned": "claude.hooks.user-prompt-salience@1",
         "hooks": [
           {
             "type": "command",
-            "command": "node \"{{claude_hooks_root}}/prompt/prompt-lessons-injector.js\"",
+            "command": "node \"{{claude_hooks_root}}/prompt/prompt-salience-relay.js\"",
             "timeout": 5
           }
         ]

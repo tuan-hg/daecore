@@ -4,8 +4,7 @@
 /**
  * Daecore MCP HTTP client for UserPromptSubmit hooks.
  *
- * The agent-loop reflex layer (replacing the [DAECORE HINT] exhortation
- * pattern) calls fetchDaecoreContext() from prompt-lessons-injector.js
+ * The salience relay calls fetchDaecoreContext() from prompt-salience-relay.js
  * to fetch + render `brief` results synchronously,
  * inline, before the agent sees the prompt. The hook then prints the
  * rendered text to stdout, where the harness injects it as a

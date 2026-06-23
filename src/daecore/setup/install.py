@@ -31,7 +31,7 @@ from daecore.setup.fs_probe import (
 )
 
 # Steps and their default skip flags. Ordering matters — earlier steps
-# create state that later steps consume (init → daecore.toml; warm →
+# create state that later steps consume (init → workspace config ack; warm →
 # embedder cache; setup → host hooks; absorb → register cwd as workspace #1;
 # refresh → build the registered workspace's index; doctor reads everything
 # above to verify). `absorb` must precede `refresh`: registration is what makes
@@ -683,7 +683,7 @@ def _print_banner(opts: InstallOptions) -> None:
     term.step(
         'info',
         'language: English-focused retrieval by default',
-        detail='Alibaba-NLP/gte-modernbert-base + jina-reranker-v1-turbo-en · '
+        detail='Alibaba-NLP/gte-modernbert-base + daecore/gte-reranker-modernbert · '
                'set a multilingual model config for non-English corpora',
         stream=sys.stdout,
     )
@@ -1009,30 +1009,48 @@ def _run_absorb(opts: InstallOptions) -> int:
     refresh step's job, so we never build twice. A declined or skipped confirm
     leaves the registry untouched; `_run_refresh` then skips gracefully.
 
-    Skips (rc 0, not a failure) when there is no daecore.toml — `init`/`refresh`
-    already skip a source-less workspace, and an unconfigured workspace has
-    nothing to intake.
+    When no daecore.toml is present the same autodetect path that `cmd_absorb`
+    uses runs: the admission cascade classifies the workspace via convention
+    discovery, and the workspace is registered with sources_origin='autodetect'
+    when at least one file is admitted. Convention-only workspaces (no toml) are
+    the canonical default and must not be silently skipped.
     """
     config_path = opts.config_path or (opts.project_root / 'daecore.toml')
-    if not config_path.exists():
-        print('  no daecore.toml -- skipping workspace intake.')
-        return 0
+    root = opts.project_root
 
-    # Parity with `cmd_absorb`: a daecore.toml whose [[sources]] resolve to zero
-    # files must not register a dead workspace -- it would build a 0-chunk global
-    # index the EmptyRebuildError guard cannot catch on a fresh N=1 install. Gate
-    # on resolved files (the same expand_paths the build uses) before prompting.
-    from daecore.config import load_config
-    from daecore.retrieval.indexer import _collect_source_files
-    try:
-        _cfg = load_config(config_path, repo_root=opts.project_root)
-        _n_resolved = len(_collect_source_files(_cfg)) if _cfg.sources else 0
-    except Exception as e:  # noqa: BLE001
-        print(f'  daecore.toml is present but invalid ({e}) -- skipping workspace intake.')
-        return 0
-    if _n_resolved == 0:
-        print('  daecore.toml resolves to no indexable files -- skipping workspace intake.')
-        return 0
+    if config_path.exists():
+        # Parity with `cmd_absorb`: a daecore.toml whose [[sources]] resolve to
+        # zero files must not register a dead workspace — it would build a 0-chunk
+        # global index the EmptyRebuildError guard cannot catch on a fresh N=1
+        # install. Gate on resolved files (the same expand_paths the build uses)
+        # before prompting.
+        from daecore.config import load_config
+        from daecore.retrieval.indexer import _collect_source_files
+        try:
+            _cfg = load_config(config_path, repo_root=root)
+            _n_resolved = len(_collect_source_files(_cfg)) if _cfg.sources else 0
+        except Exception as e:  # noqa: BLE001
+            print(f'  daecore.toml is present but invalid ({e}) -- skipping workspace intake.')
+            return 0
+        if _n_resolved == 0:
+            print('  daecore.toml resolves to no indexable files -- skipping workspace intake.')
+            return 0
+    else:
+        # No daecore.toml: mirror `cmd_absorb`'s convention-discovery gate.
+        # Stage-1 of the admission cascade (embed_fn=None) is a cheap admit/reject
+        # count — the full build re-runs the cascade with the embedder. When
+        # nothing is admitted the workspace has no indexable content; skip without
+        # error rather than registering an empty entry.
+        from daecore.admission import classify_workspace
+        try:
+            report = classify_workspace(root, embed_fn=None)
+            indexable = len(report.admitted) > 0
+        except Exception as e:  # noqa: BLE001
+            print(f'  convention discovery failed ({e}) -- skipping workspace intake.')
+            return 0
+        if not indexable:
+            print('  no indexable docs found via convention discovery -- skipping workspace intake.')
+            return 0
 
     from daecore.workspace.identity import identify_workspace
     from daecore.workspace.registry import (
@@ -1070,11 +1088,13 @@ def _run_absorb(opts: InstallOptions) -> int:
 
 
 def _run_refresh(opts: InstallOptions) -> int:
-    """Index the corpus. Skips silently if daecore.toml has no `[sources]` blocks."""
+    """Index the corpus via a global rebuild of all registered workspaces.
+
+    Works for both toml-configured and convention-only (no daecore.toml)
+    workspaces: when no toml is present, config=None lets load_config resolve
+    to global/registry mode rather than raising on a missing explicit path.
+    """
     config_path = opts.config_path or (opts.project_root / 'daecore.toml')
-    if not config_path.exists():
-        print('  no daecore.toml -- skipping refresh.')
-        return 0
     # The refresh step rebuilds the registered workspaces' shared index
     # (--rebuild-global). When the absorb step did not register a workspace —
     # the operator declined the trust prompt, or a non-interactive install
@@ -1090,16 +1110,19 @@ def _run_refresh(opts: InstallOptions) -> int:
         )
         return 0
     from daecore import cli as topcli
-    # cmd_refresh signature: needs full / dry_run / verbose / config attrs
+    # cmd_refresh signature: needs full / dry_run / verbose / config attrs.
+    # Pass config=None when no daecore.toml exists: load_config treats an
+    # explicit-but-missing path as a hard error, but None safely resolves to
+    # global/registry mode — the correct behaviour for convention-only workspaces.
     refresh_args = argparse.Namespace(
         full=False,
         dry_run=False,
         verbose=False,
-        config=str(config_path),
+        config=str(config_path) if config_path.exists() else None,
         delta=False,
         sources=None,
-        # Install indexes the project being set up via an explicit --config; it is
-        # not an interactive cwd intake, so it bypasses the per-workspace gate.
+        # Bypasses the per-workspace cwd gate; rebuild targets all registered
+        # workspaces via the shared global index, not only the cwd workspace.
         rebuild_global=True,
     )
     return _safe_call(

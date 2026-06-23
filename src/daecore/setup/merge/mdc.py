@@ -121,7 +121,7 @@ class MdcEngine:
                 diff_preview=_unified_diff(existing_text, rendered),
                 rationale=(
                     'Cursor MDC body has been edited since install. '
-                    '--refresh-templates will prompt for resolution.'
+                    'Run `daecore setup --refresh-templates` to resolve (prompts first).'
                 ),
                 metadata={
                     'installed_hash_recorded': marker.installed_hash,
