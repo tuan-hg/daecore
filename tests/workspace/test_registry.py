@@ -26,8 +26,8 @@ def _entry(pid="ws-aaa", name="repo-a", root="C:\\projects\\repo-a", **kw):
 
 
 class TestLoadSave:
-    def test_no_file_is_single_repo_mode(self):
-        assert load_registry() is None
+    def test_no_file_is_empty_registry(self):
+        assert load_registry().workspaces == ()
         assert registry_exists() is False
 
     def test_round_trip(self):
@@ -169,4 +169,14 @@ class TestMalformed:
             encoding="utf-8",
         )
         with pytest.raises(ValueError):
+            load_registry()
+
+    def test_legacy_projects_schema_raises(self):
+        """A legacy [[projects]] file raises even after the None→empty change."""
+        registry_path().write_text(
+            "registry_version = 1\n\n[[projects]]\n"
+            "workspace_id = \"ws-x\"\nroot_path = \"/x\"\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="legacy"):
             load_registry()

@@ -2,9 +2,10 @@
 
 Every workspace absorbed via `daecore absorb` is recorded here:
 `{workspace_id, display_name, root_path, git_remote, sources_origin, added_at}`.
-The *presence* of this file flips daecore into global-index mode — one
-`~/.daecore/index.db` tagged by `workspace_id` — instead of the per-repo
-default. A repo with no registry stays single-repo (unchanged behavior).
+Daecore is always in global-index mode — one `~/.daecore/index.db` tagged by
+`workspace_id`. An absent registry file means a fresh (un-absorbed) global
+install with zero workspaces, not a per-repo single-repo mode. Once a workspace
+is absorbed the file is written and grows with each subsequent `daecore absorb`.
 
 Read uses stdlib `tomllib`; write uses a small escaped emitter so this
 module carries no third-party dependency (the daemon, which only reads,
@@ -125,20 +126,24 @@ def registry_path() -> Path:
 
 
 def registry_exists() -> bool:
-    """True when global multi-workspace mode is active (registry file present)."""
+    """True when at least one workspace has been absorbed (registry file present)."""
     return registry_path().exists()
 
 
-def load_registry() -> Registry | None:
-    """Load the registry, or None when no registry file exists (single-repo).
+def load_registry() -> Registry:
+    """Load the registry, or an empty Registry when no registry file exists.
 
-    A present-but-malformed registry raises `ValueError` rather than silently
-    degrading to single-repo mode — a corrupt registry must be visible, not
-    swallowed into "your other workspaces vanished".
+    An absent file means a fresh un-absorbed global install (zero workspaces),
+    NOT single-repo mode — the caller always gets a Registry. A present-but-
+    malformed registry raises `ValueError` rather than silently degrading to an
+    empty registry — a corrupt registry must be visible, not swallowed into
+    "your other workspaces vanished".
     """
     path = registry_path()
     if not path.exists():
-        return None
+        # Absent file = un-absorbed global install (zero workspaces), not single-repo.
+        # Corrupt/legacy files still raise below.
+        return Registry()
     try:
         with open(path, "rb") as f:
             data = tomllib.load(f)
@@ -194,7 +199,7 @@ def register_workspace(entry: WorkspaceEntry) -> Registry:
     """Add or replace `entry` (matched by workspace_id) and persist. Returns the
     updated registry. Idempotent: re-absorbing a workspace updates its row in
     place rather than duplicating it."""
-    current = load_registry() or Registry()
+    current = load_registry()
     kept = tuple(p for p in current.workspaces if p.workspace_id != entry.workspace_id)
     updated = Registry(
         workspaces=(*kept, entry),
@@ -251,7 +256,7 @@ def resolve_active_workspace() -> str | None:
         reg = load_registry()
     except (OSError, ValueError):
         return None
-    if reg is None or reg.get(wsid) is None:
+    if reg.get(wsid) is None:
         return None
     return wsid
 

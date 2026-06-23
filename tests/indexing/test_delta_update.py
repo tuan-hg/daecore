@@ -41,8 +41,8 @@ _WSID = "ws-a"
 
 
 def _make_config(repo: Path) -> Config:
-    # `workspace_id=_WSID`: the seed builds through the SOLE global core
-    # (plan-phase-15.9 §25), which tags chunks with this id; subsequent
+    # `workspace_id=_WSID`: the seed builds through the SOLE global core,
+    # which tags chunks with this id; subsequent
     # delta_update_for_file calls scope their existing-row lookup by the same
     # workspace_id, so the delta matches the seeded rows.
     return Config(

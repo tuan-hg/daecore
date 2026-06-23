@@ -60,29 +60,6 @@ def daecore_session_token_budget(
 
 
 @mcp.tool()
-@mcp_tool_guard('recall_session_continuation', breach_check=True)
-def recall_session_continuation(
-    project_id: str,
-    since: str | None = None,
-    limit: int = 20,
-    ctx: Context | None = None,
-) -> dict:
-    """Schema stub for future cross-session continuation recall.
-
-    The retrieval backend is deferred. This tool registers the stable response
-    shape so clients can integrate without depending on the future backend.
-    """
-    return {
-        'schema_version': '1.0',
-        'project_id': project_id,
-        'since': since,
-        'limit': int(limit),
-        'items': [],
-        'status': 'deferred',
-    }
-
-
-@mcp.tool()
 @mcp_tool_guard('recall_memory', breach_check=True)
 def recall_memory(
     query: str,

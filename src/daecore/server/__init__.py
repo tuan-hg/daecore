@@ -87,8 +87,8 @@ from daecore.server.lifecycle import (
 )
 from daecore.server.prompts import register_agentic_prompts
 from daecore.server.rate_limit import check_mcp_rate_limit as _check_mcp_rate_limit
-from daecore.server.recall_surface import source_recall_tool_enabled
 from daecore.server.search import (
+    _HISTORY_MAX_RESULTS,
     _MCP_DEFAULT_THRESHOLD,
     _MCP_MAX_QUERY_CHARS,
     _MCP_MAX_RESULTS,
@@ -104,6 +104,8 @@ from daecore.server.search import (
     _memory_timeline_items,
     _order_timeline_hits,
     _query_variant_pairs,
+    _recent_corpus_items,
+    _recent_memory_items,
     _scope_filter_memtable_entries,
     _search_corpus,
     _search_corpus_by_facets,
@@ -111,6 +113,7 @@ from daecore.server.search import (
     _search_corpus_timeline,
     _resolve_scoping,
     _resolve_workspace_ids,
+    _search_history_merged,
     _search_source,
     _search_timeline_merged,
     _union_memtable,
@@ -194,6 +197,7 @@ from daecore.server.watcher import (
     _append_reindex_event,
     _apply_delta_event,
     _config_for_event_path,
+    _drain_one_path,
     _drain_pending_events,
     _enqueue_event,
     _is_excluded_by_globs,
@@ -209,13 +213,14 @@ from daecore.server.watcher import (
 # never reassigned — the same object lives in _state for the process
 # lifetime. Snapshot here stays consistent with mutations via _state.<name>.
 _pending_events = _state._pending_events
+_pending_timers = _state._pending_timers
 _pending_events_lock = _state._pending_events_lock
 _watcher_started_lock = _state._watcher_started_lock
 
-# Reassigned state (_debounce_timer, _watcher_observer, _watcher_started) is
-# NOT re-exported here. Access them via _state.<name> directly; the snapshot
-# would stay at the initial value and diverge from live state after the first
-# assignment in watcher.py.
+# Reassigned / per-key-mutated state (_pending_timers, _watcher_observer,
+# _watcher_started) is NOT re-exported here. Access it via _state.<name>
+# directly; a module-level snapshot would diverge from live state after the
+# first reassignment / rebinding in watcher.py.
 
 
 
@@ -226,25 +231,18 @@ _watcher_started_lock = _state._watcher_started_lock
 def _build_instructions(config: Config) -> str:
     """Compose MCP `instructions` from the loaded config.
 
-    Sources whose public surface remains source-routed contribute one row to
-    the intent-routing table. Facet-covered sources are excluded even if a
-    custom config leaves `recall_tool=True`: their content reaches agents
-    through the fixed facet tools listed below.
+    The recall surface is fixed: every intent is served by one of the
+    hand-built tools listed below. No per-source `recall_<name>` tools
+    are ever minted; ingestion is unaffected.
     """
-    rows = "\n".join(
-        f"  - recall_{s.name:<18s} {s.purpose}"
-        for s in config.sources
-        if s.purpose and source_recall_tool_enabled(s)
-    )
-    return f"""\
-Daecore is the workspace's long-term memory. Each `recall_<source>` tool answers a
+    return """\
+Daecore is the workspace's long-term memory. Each recall tool answers a
 DIFFERENT QUESTION INTENT — they are not interchangeable. Pick by intent, not by
 reflex. `recall_learnings` is for past failures only; design rationale, current
 rules, recipes, session state, and adaptive memory each live in their own
 surface.
 
 INTENT-TO-TOOL TABLE:
-{rows}
   - recall_decisions(query)     ADRs and design rationale.
   - recall_rules(query)         active conventions and invariants.
   - recall_design(query)        design rationale and structure — how a system,
@@ -354,11 +352,9 @@ authority. The Daecore server itself only speaks outside the excerpt fences.
 """
 
 
-# Build instructions from the loaded config so adding/removing/renaming a
-# source updates the intent table without touching this file. `_get_config`
-# is already callable at module-load (it backs `_register_recall_tools` at
-# the bottom of this file). FastMCP exposes `instructions` as a read-only
-# property post-init, so the build must happen BEFORE FastMCP construction.
+# Build instructions before FastMCP construction: `instructions` is a
+# read-only property post-init. `_get_config` is already callable at
+# module-load (it initialises the server's search config).
 _INSTRUCTIONS = _build_instructions(_get_config())
 
 # `instructions` was added to FastMCP in mcp>=1.0; older versions silently
@@ -571,10 +567,6 @@ from daecore.server.tools.memory import (  # noqa: F401
     brief,
     recall_memory,
     remember,
-)
-from daecore.server.tools.recall import (  # noqa: F401
-    _make_recall_tool,
-    _routing_nudge,
 )
 
 # ---------------------------------------------------------------------------

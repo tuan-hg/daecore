@@ -7,6 +7,7 @@ already produced an embedding under the current model are reused verbatim.
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 import sys
@@ -712,6 +713,7 @@ def _run_classify(
     progress=None,
     progress_base: int = 0,
     progress_span: int | None = None,
+    governor=None,
 ) -> None:
     """Run the comprehension classifier over every plan's pending sections in
     ONE batched pass and scatter the stamps back into each plan's `clf_stamps`.
@@ -747,6 +749,10 @@ def _run_classify(
     _bar: list[Progress] = []
 
     def _on_progress(done: int, total: int) -> None:
+        # Pace-only throttle between the classifier's (facet x batch) forward
+        # passes when RAM is tight (no batch resize -> identical facet stamps).
+        if governor is not None:
+            governor.pace()
         if progress is not None:
             # Map forward-pass fraction onto this segment of the shared bar.
             # done/total is monotonic, so the mapped position never regresses.
@@ -1674,8 +1680,7 @@ def build_index(config: Config) -> dict:
     Thin wrapper over the SOLE build core (`build_global_index`): loads the
     workspace registry and rebuilds every registered workspace into the shared
     index. A single-repo user is the N=1 degenerate case (one absorbed
-    workspace), so there is no separate single-repo build path — see
-    plan-phase-15.9 §25.
+    workspace), so there is no separate single-repo build path.
 
     The build core owns atomicity (temp-build + atomic swap, strictly safer than
     the old in-place snapshot/restore — the live index is never touched until the
@@ -1858,7 +1863,9 @@ def _reembed_core(
             pass
 
 
-def _autodetect_workspace_config(root: Path, *, embedder_model: str | None = None):
+def _autodetect_workspace_config(
+    root: Path, *, embedder_model: str | None = None, embed_for_admission: bool = False,
+):
     """Build a Config for a workspace root with no `daecore.toml` via the
     corpus-admission cascade (convention discovery).
 
@@ -1872,11 +1879,21 @@ def _autodetect_workspace_config(root: Path, *, embedder_model: str | None = Non
     `daecore.toml` (pure convention discovery; the registry records the
     workspace).
 
-    The Stage-2 embedder is loaded lazily and ONLY when Stage-1 leaves UNSURE
-    files -- a workspace whose docs are all under canonical knowledge roots
-    (the common case) admits at Stage-1 with no model cost. When the embedder
-    can't be loaded, admission fails OPEN (admits every unsure file): a doc is
-    never dropped because the model was unavailable.
+    `embed_for_admission` gates the Stage-2 centroid (the model cost). It is
+    True ONLY on the index BUILD path, where knowledge-vs-junk filtering is the
+    job. The recall-tool surface and the watcher's routing map resolve sources
+    without embedding, leaving this False: Stage-2 fail-opens (admits every
+    unsure file, loads no model). The registry-signature fold never calls this
+    function for toml-less workspaces at all -- it uses a cheap sentinel
+    instead (see `_resolve_workspace_config`). A no-embed
+    pass over-admits slightly vs the build, but the index built WITH the embed is
+    authoritative, so an over-listed source merely yields an empty recall tool or
+    a no-op delta. When the embedder can't be loaded (or isn't requested),
+    admission fails OPEN -- a doc is never dropped because the model was absent.
+
+    When requested, the Stage-2 embedder is loaded lazily and ONLY when Stage-1
+    leaves UNSURE files -- a workspace whose docs all sit under canonical
+    knowledge roots admits at Stage-1 with no model cost even on the build path.
 
     Returns None only on an unexpected failure (the workspace then contributes
     no chunks rather than aborting the whole global build). A workspace that
@@ -1910,7 +1927,17 @@ def _autodetect_workspace_config(root: Path, *, embedder_model: str | None = Non
         return list(model.embed(texts, batch_size=EMBED_BATCH_SIZE, parallel=None))
 
     try:
-        report = _admission.classify_workspace(root, embed_fn=_embed_fn)
+        if embed_for_admission:
+            # Build path: the Stage-2 centroid gate may cold-load the embedder
+            # (slow, GPU). Surface it so the per-workspace pass reads as work, not
+            # a blank GPU hang. The non-build callers pass embed_for_admission
+            # False, load no model, and stay silent (no spinner on the daemon
+            # fold / recall / watcher paths). classify_workspace itself writes
+            # nothing to stderr, so the spinner's carriage returns never fight it.
+            with _term_task(f'detecting relevant files ({root.name})', stream=sys.stderr):
+                report = _admission.classify_workspace(root, embed_fn=_embed_fn)
+        else:
+            report = _admission.classify_workspace(root, embed_fn=None)
         data = _admission.build_config_data(report)
         return _loader._build_config(data, None, root)
     except Exception as e:  # noqa: BLE001 — one bad workspace must not kill the build
@@ -1921,13 +1948,98 @@ def _autodetect_workspace_config(root: Path, *, embedder_model: str | None = Non
         return None
 
 
-def _resolve_workspace_config(entry, *, embedder_model: str):
+def _ws_source_manifest_key(workspace_id: str) -> str:
+    """`daecore_meta` key holding a toml-less workspace's synthesized source set.
+
+    Persisted at build time so the daemon-boot recall/watcher paths reconstruct
+    the exact (embed-gated) source set without re-running the convention walk.
+    """
+    return f"workspace_source_manifest:{workspace_id}"
+
+
+def _sources_to_manifest_data(sources) -> dict:
+    """Serialize a resolved source tuple to a `_build_config`-ready `data` dict.
+
+    Emits exactly the fields `loader._parse_source` reads, so a round-trip through
+    `_build_config` reproduces the same SourceConfig set. `parser` is omitted (it
+    is internal/always `auto`; emitting it would trip the parser-pin warning).
+    """
+    from daecore.config.schema import CONFIG_SCHEMA_VERSION
+    out: list[dict] = []
+    for s in sources:
+        d: dict = {
+            'name': s.name,
+            'recursive': bool(s.recursive),
+            'reconstitute': bool(s.reconstitute),
+            'embedding_eligible': bool(s.embedding_eligible),
+        }
+        if s.path is not None:
+            d['path'] = s.path
+        if s.path_glob is not None:
+            d['path_glob'] = s.path_glob
+        if s.glob is not None:
+            d['glob'] = s.glob
+        if s.exclude_globs:
+            d['exclude_globs'] = list(s.exclude_globs)
+        if s.parser_options:
+            d['parser_options'] = dict(s.parser_options)
+        if s.purpose:
+            d['purpose'] = s.purpose
+        if s.examples:
+            d['examples'] = list(s.examples)
+        out.append(d)
+    return {'schema_version': CONFIG_SCHEMA_VERSION, 'sources': out}
+
+
+def _workspace_config_from_manifest(workspace_id: str, root: Path, index_path):
+    """Reconstruct a toml-less workspace's RAW autodetect Config from the source
+    manifest persisted at build (`set_meta`), skipping the convention os.walk.
+
+    Returns None to fall back to autodetect on ANY miss -- no manifest yet
+    (registered but never built, or a pre-upgrade index), an absent/unreadable
+    index, an empty source set, or a deserialize error. The fallback is the
+    load-bearing contract: a manifest miss must never break recall registration.
+    """
+    try:
+        if not Path(index_path).exists():
+            return None
+        from daecore.config import loader as _loader
+        conn = storage.open_db(str(index_path))
+        try:
+            raw = storage.get_meta(conn, _ws_source_manifest_key(workspace_id))
+        finally:
+            conn.close()
+        if not raw:
+            return None
+        data = json.loads(raw)
+        if not data.get('sources'):
+            return None
+        return _loader._build_config(data, None, Path(root))
+    except Exception:  # noqa: BLE001 — manifest is an optimization; any failure falls back
+        return None
+
+
+def _resolve_workspace_config(
+    entry, *, embedder_model: str, embed_for_admission: bool = False,
+    manifest_index_path=None,
+):
     """Resolve one registered workspace's indexing Config.
 
     Loads the repo's `daecore.toml` when present, else autodetects sources.
     Stamps `workspace_id`, pins `repo_root` to the registered root, and aligns
     `embedder_model` with the global model so cached embeddings + the shared
     index agree. Returns None when the root is gone or no config could build.
+
+    `embed_for_admission` forwards to the autodetect path: default False (no
+    Stage-2 model cost -- the signature-fold, recall-tool, and watcher callers);
+    the index build passes True for the real knowledge-vs-junk centroid gate.
+
+    `manifest_index_path`, when set, lets a toml-LESS workspace reconstruct its
+    source set from the manifest persisted at the last build (skipping the os.walk
+    autodetect) -- the daemon-boot recall/watcher callers pass the live index here.
+    The build path leaves it None (it is the manifest's WRITER, and re-reading a
+    stale/absent manifest would defeat the embed-gated resolve). A manifest miss
+    falls back to autodetect, so this is purely an optimization.
     """
     import dataclasses
 
@@ -1939,6 +2051,16 @@ def _resolve_workspace_config(entry, *, embedder_model: str):
             file=sys.stderr,
         )
         return None
+
+    def _toml_less_config():
+        if manifest_index_path is not None:
+            mcfg = _workspace_config_from_manifest(entry.workspace_id, root, manifest_index_path)
+            if mcfg is not None:
+                return mcfg
+        return _autodetect_workspace_config(
+            root, embedder_model=embedder_model, embed_for_admission=embed_for_admission,
+        )
+
     toml_path = root / 'daecore.toml'
     if toml_path.exists():
         try:
@@ -1948,9 +2070,9 @@ def _resolve_workspace_config(entry, *, embedder_model: str):
                 f"  daecore: bad daecore.toml at {root} ({e}); autodetecting",
                 file=sys.stderr,
             )
-            cfg = _autodetect_workspace_config(root, embedder_model=embedder_model)
+            cfg = _toml_less_config()
     else:
-        cfg = _autodetect_workspace_config(root, embedder_model=embedder_model)
+        cfg = _toml_less_config()
     if cfg is None:
         return None
     return dataclasses.replace(
@@ -1960,6 +2082,153 @@ def _resolve_workspace_config(entry, *, embedder_model: str):
         embedder_model=embedder_model,
         is_global=False,
     )
+
+
+def _default_ram_pct_fn():
+    """System-wide used-RAM percent probe (psutil), or None when psutil is
+    absent. System-wide (not process RSS) because the cap protects the whole
+    machine -- other processes' usage counts toward the danger the user fears."""
+    try:
+        import psutil
+    except Exception:  # noqa: BLE001 — psutil optional; governor degrades to no-op
+        return None
+    return lambda: psutil.virtual_memory().percent
+
+
+def _ingest_ram_cap_pct() -> float:
+    try:
+        return float(envconf.get('DAECORE_INGEST_MAX_RAM_PCT'))
+    except Exception:  # noqa: BLE001
+        return 95.0
+
+
+class _IngestRamGovernor:
+    """Last-resort guard against an ingest-driven 100%-RAM freeze.
+
+    Reactive governor for the embed (and, via ``pace``, classify) segments of the
+    build. The cap (default 95%) is the slowdown threshold ITSELF, not a comfort
+    margin: BELOW it the build runs at full batch so the GPU stays fully utilized
+    at normal speed; only at/above it does the batch shrink to claw back headroom
+    before the machine hits the 100% wall. The batch grows back once usage falls 5
+    points under the cap (hysteresis, no flapping). The 5-point gap between the
+    cap and 100% is the in-flight spike buffer -- intentionally narrow so the
+    common case is full-speed, not a wide always-on throttle.
+
+    What it bounds: the transient forward-pass activation spike. What it does NOT
+    bound: the resident O(N) baseline (`all_chunks` content + the accumulating
+    `new_emb` vectors), which is live data no governor can reclaim. If the resident
+    set alone exceeds the cap it stays throttled at the floor -- a deliberate crawl
+    (slow beats a frozen machine), and `gc.collect()` is skipped there because it
+    cannot free live data anyway (the resident-bound trap). Batch-shrink, not
+    gc/sleep, is the real lever; the sleep is only a brief yield. Forward progress
+    is guaranteed by a bounded wait count, never by waiting for RAM to recede.
+
+    Disabled (full batch, no waits, ~zero overhead) when psutil is unavailable, no
+    probe is wired, or the cap is outside (0, 100). GPU embedding spikes VRAM,
+    invisible to system-RAM%, so the governor is a near-no-op on the GPU path.
+    """
+
+    def __init__(
+        self, max_batch: int, *, cap_pct: float | None = None,
+        ram_pct_fn=None, floor_batch: int = 1, max_waits: int = 3,
+        sleep_s: float = 0.5, note_fn=None,
+    ):
+        self.max_batch = max(1, int(max_batch))
+        self.floor_batch = max(1, min(int(floor_batch), self.max_batch))
+        self.batch_size = self.max_batch
+        cap = cap_pct if cap_pct is not None else _ingest_ram_cap_pct()
+        self._probe = ram_pct_fn if ram_pct_fn is not None else _default_ram_pct_fn()
+        self.cap = float(cap)
+        self.enabled = bool(self._probe) and 0.0 < self.cap < 100.0
+        # The cap IS the slowdown line (default 95%): throttle only at/above it,
+        # full batch below. Grow back 5 pts under for hysteresis.
+        self.shrink_at = self.cap
+        self.grow_at = max(1.0, self.cap - 5.0)
+        self._max_waits = max(1, int(max_waits))
+        self._sleep_s = max(0.0, float(sleep_s))
+        self._note_fn = note_fn
+
+    def _safe_pct(self):
+        try:
+            return float(self._probe())
+        except Exception:  # noqa: BLE001 — a flaky probe disables the governor, never crashes ingest
+            return None
+
+    def _emit_note(self, text: str) -> None:
+        """Push the live throttle status to the progress bar's note sink (shown
+        in place on the SAME bar line). A raw print here would inject a newline
+        mid-bar and freeze it; the sink updates the existing line instead. Empty
+        text clears the note (healthy RAM). Never raises into ingest."""
+        if self._note_fn is None:
+            return
+        try:
+            self._note_fn(text)
+        except Exception:  # noqa: BLE001 — a note sink must never break ingest
+            pass
+
+    def before_batch(self) -> int:
+        """Size + pace the NEXT embed batch from current system RAM. Shrinks (and
+        briefly yields) while in the danger band, grows back with headroom, holds
+        otherwise. Bounded by `max_waits` so it always makes forward progress."""
+        if not self.enabled:
+            return self.batch_size
+        import gc
+        import time as _t
+        for _ in range(self._max_waits):
+            pct = self._safe_pct()
+            if pct is None:
+                self.enabled = False
+                self._emit_note('')
+                return self.batch_size
+            if pct >= self.shrink_at:
+                shrank = self.batch_size > self.floor_batch
+                if shrank:
+                    self.batch_size = max(self.floor_batch, self.batch_size // 2)
+                self._emit_note(f'throttling · RAM {pct:.0f}% · batch {self.batch_size}')
+                # gc only when we just shed batch headroom — at the floor the
+                # remaining pressure is live data gc can't reclaim, so a full-heap
+                # collection every batch is pure tax (the resident-bound crawl).
+                if shrank:
+                    gc.collect()
+                if self._sleep_s:
+                    _t.sleep(self._sleep_s)
+                if self.batch_size <= self.floor_batch:
+                    return self.batch_size  # at floor: can't shrink more, proceed
+                continue
+            if pct < self.grow_at and self.batch_size < self.max_batch:
+                self.batch_size = min(self.max_batch, self.batch_size * 2)
+            self._emit_note('')  # healthy RAM: clear any throttle notice
+            return self.batch_size
+        return self.batch_size
+
+    def pace(self) -> None:
+        """Pace-only throttle (no resize) for the classify pass: when RAM is in
+        the danger band, briefly yield so a long classify run does not sustain
+        pressure. No batch resize -> identical batch composition -> bit-identical
+        facet stamps (reproducible index). Bounded by `max_waits`."""
+        if not self.enabled:
+            return
+        import gc
+        import time as _t
+        for _ in range(self._max_waits):
+            pct = self._safe_pct()
+            if pct is None:
+                self.enabled = False
+                self._emit_note('')
+                return
+            if pct >= self.shrink_at:
+                self._emit_note(f'throttling · RAM {pct:.0f}% · pacing classify')
+                # gc on every pressured iteration is INTENTIONAL here: pace() never
+                # resizes the batch (no resident-bound crawl risk), runs per
+                # classify-batch (not the tight embed-batch loop), and is bounded
+                # by max_waits -- unlike before_batch(), which guards gc behind
+                # `if shrank:` to avoid a full-heap scan at the floor.
+                gc.collect()
+                if self._sleep_s:
+                    _t.sleep(self._sleep_s)
+                continue
+            self._emit_note('')  # healthy RAM: clear any throttle notice
+            return
 
 
 def _build_global_index_core(
@@ -2046,6 +2315,11 @@ def _build_global_index_core(
         skipped: list[str] = []
         all_chunks: list[dict] = []
         cfg_by_wsid: dict[str, Config] = {}
+        # Synthesized source manifests for toml-LESS workspaces, written inside
+        # the main insert transaction below so they ride the same atomic commit /
+        # temp-build swap as the chunks -- NOT mid-loop, which would both collide
+        # with the explicit BEGIN and de-atomize the manifest from its corpus.
+        manifest_by_wsid: dict[str, str] = {}
         # Facet PLANS (deterministic resolve + warm-cache hits, NO GPU) gathered
         # per workspace so the unified `ingesting` bar can be sized before any
         # model loads. `classifier` is the shared global singleton (load_default)
@@ -2055,7 +2329,7 @@ def _build_global_index_core(
         classifier = None
         for entry in registry.workspaces:
             pcfg = _resolve_workspace_config(
-                entry, embedder_model=effective_embedder,
+                entry, embedder_model=effective_embedder, embed_for_admission=True,
             )
             if pcfg is None:
                 skipped.append(entry.workspace_id)
@@ -2078,7 +2352,7 @@ def _build_global_index_core(
             # (len(plan['clf_idx'])) up front; the GPU pass runs once, later,
             # across all workspaces. Workspace-aware facet-cache key: the stored
             # chunk id is workspace-scoped, so the lookup must thread this
-            # workspace's id or it never hits (silent dead cache — RED-TEAM BREAK #3).
+            # workspace's id or it never hits (silent dead cache).
             ws_classifier = _load_ingest_classifier(pcfg)
             plan = _plan_facets(
                 pcfg, raw, classifier=ws_classifier,
@@ -2090,6 +2364,18 @@ def _build_global_index_core(
                 classifier = ws_classifier
             per_workspace.append((entry.workspace_id, len(raw)))
             cfg_by_wsid[entry.workspace_id] = pcfg
+            # Collect the synthesized source manifest for toml-LESS workspaces;
+            # the write happens in the insert transaction below (atomic with the
+            # corpus). toml-PRESENT workspaces re-parse their toml cheaply, so they
+            # need no manifest. Best-effort: a serialize failure must never fail
+            # the build (readers fall back to autodetect on any miss).
+            try:
+                if not (Path(entry.root_path) / 'daecore.toml').exists():
+                    manifest_by_wsid[entry.workspace_id] = json.dumps(
+                        _sources_to_manifest_data(pcfg.sources),
+                    )
+            except Exception:  # noqa: BLE001 — manifest is an optimization
+                pass
             all_chunks.extend(raw)
             print(
                 f"  workspace {entry.display_name} ({entry.workspace_id}): "
@@ -2163,20 +2449,37 @@ def _build_global_index_core(
             # Embed segment first (operator choice). parallel=None -> in-process;
             # fastembed's spawn workers can't see the runtime-registered custom
             # encoder (gte) and 1 worker gives no parallelism.
+            #
+            # The RAM governor sizes each embed batch from live system memory so
+            # the forward-pass spike stays under the soft cap on a small machine,
+            # and slows the pass when memory is tight (see _IngestRamGovernor). One
+            # instance is shared with the classify segment below (pace-only there).
+            gov = _IngestRamGovernor(EMBED_BATCH_SIZE, note_fn=ingest.set_note)
             if needs:
-                texts = [ded_chunks[i]['content'] for i in needs]
-                for k, emb in enumerate(
-                    embedder.embed(texts, batch_size=EMBED_BATCH_SIZE, parallel=None)
-                ):
-                    new_emb[ded_ids[needs[k]]] = emb.tolist()
-                    ingest.update(k + 1)
+                done_embed = 0
+                pos = 0
+                while pos < len(needs):
+                    bs = gov.before_batch()
+                    window = needs[pos:pos + bs]
+                    wtexts = [ded_chunks[j]['content'] for j in window]
+                    for off, emb in enumerate(
+                        embedder.embed(wtexts, batch_size=bs, parallel=None)
+                    ):
+                        new_emb[ded_ids[window[off]]] = emb.tolist()
+                        done_embed += 1
+                        ingest.update(done_embed)
+                    pos += len(window)
 
             # Classify segment: one batched pass across every workspace's pending
             # sections, advancing the shared bar; then stamp ALL chunks (a plan
-            # with no GPU work still carries deterministic / cached facets).
+            # with no GPU work still carries deterministic / cached facets). The
+            # governor PACES (no resize) between the classifier's forward passes —
+            # resizing could shift a borderline facet stamp, so the index stays
+            # reproducible while still yielding when memory is tight.
             _run_classify(
                 classifier, facet_plans, progress=ingest,
                 progress_base=len(needs), progress_span=clf_total,
+                governor=gov,
             )
             for plan in facet_plans:
                 _stamp_chunks_from_plan(plan)
@@ -2197,6 +2500,10 @@ def _build_global_index_core(
                 storage.set_meta(conn, 'indexed_at_micro', repr(time.time()))
                 storage.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
                 storage.set_meta(conn, 'config_hash', config.registry_signature or '')
+                # toml-less source manifests, atomic with the corpus insert (set_meta
+                # inside the already-open explicit tx needs no BEGIN of its own).
+                for _wsid, _manifest in manifest_by_wsid.items():
+                    storage.set_meta(conn, _ws_source_manifest_key(_wsid), _manifest)
                 conn.commit()
             except Exception:
                 conn.rollback()
@@ -2314,6 +2621,230 @@ def build_global_index(config: Config, registry) -> dict:
 
     temp_path.replace(src_path)  # atomic same-filesystem swap
     return result
+
+
+def build_workspace_index(config: Config, registry, workspace_id: str) -> dict:
+    """Incrementally (re)index ONLY `workspace_id` into the shared global index,
+    surgically replacing that workspace's rows in one transaction and leaving
+    every OTHER workspace + the memory store untouched. `daecore absorb <dir>`
+    uses this so adding/updating one repo is O(that repo), not O(all registered
+    workspaces) -- no re-walk / re-admit / re-embed of the others.
+
+    Falls back to the trusted full `build_global_index` whenever a scoped update
+    is not provably safe: the index file is absent (nothing to merge into), the
+    target is the only registered workspace (scoped == full), or the on-disk
+    embedder differs from the configured one (every stored vector would be a
+    stale / dim-mismatched cache miss). The full path stays byte-unchanged.
+
+    Embeddings are computed BEFORE the write transaction (ONNX inference is slow);
+    the delete+insert+meta then commit atomically, so a mid-embed failure leaves
+    the live index untouched and a tx error rolls back cleanly.
+    """
+    src_path = Path(config.index_path)
+    entry = next(
+        (e for e in registry.workspaces if e.workspace_id == workspace_id), None,
+    )
+    if (entry is None or len(registry.workspaces) <= 1
+            or not src_path.exists()
+            or not _existing_index_is_populated(str(src_path))):
+        return build_global_index(config, registry)
+
+    effective_embedder = config.embedder_model
+    effective_dim = storage.infer_embed_dim(effective_embedder)
+    probe = storage.open_db(str(src_path))
+    try:
+        idx_model = storage.get_meta(probe, 'embedder_model')
+    finally:
+        probe.close()
+    if idx_model and idx_model != effective_embedder:
+        # Whole index is stale under a new embedder — only a full rebuild is correct.
+        return build_global_index(config, registry)
+
+    pcfg = _resolve_workspace_config(
+        entry, embedder_model=effective_embedder, embed_for_admission=True,
+    )
+    if pcfg is None:
+        return build_global_index(config, registry)
+    # Same opt-out the global core reads (~2582): lets an operator force a
+    # populated→empty scoped wipe past the F1 fail-closed guard below.
+    allow_empty = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
+    raw = _collect_chunks(pcfg)  # ScannerUnavailableError propagates (fail-closed), as in the full build
+    raw = _enrich_chunks_after_parse(pcfg, raw, full_corpus=True)
+    for c in raw:
+        c['workspace_id'] = workspace_id
+
+    conn = storage.open_db(str(src_path))
+    try:
+        storage.init_schema(conn, embed_dim=effective_dim)
+        cache = _read_existing_embeddings(
+            conn, embedder_model=effective_embedder, embed_dim=effective_dim,
+        )
+        facet_cache = _read_existing_facets(conn)
+        ws_classifier = _load_ingest_classifier(pcfg)
+        plan = _plan_facets(
+            pcfg, raw, classifier=ws_classifier,
+            facet_cache=facet_cache, workspace_id=workspace_id,
+        )
+        plans = [plan] if plan is not None else []
+
+        chunk_ids = [
+            storage.chunk_id(
+                c['content'], c.get('source_path', ''), c.get('section_path'),
+                workspace_id=workspace_id,
+            )
+            for c in raw
+        ]
+        seen: set[str] = set()
+        ded_chunks: list[dict] = []
+        ded_ids: list[str] = []
+        for c, cid in zip(raw, chunk_ids, strict=True):
+            if cid in seen:
+                continue
+            seen.add(cid)
+            ded_chunks.append(c)
+            ded_ids.append(cid)
+
+        needs = [i for i, cid in enumerate(ded_ids) if cid not in cache]
+        clf_total = sum(len(p['clf_idx']) for p in plans)
+        new_emb: dict[str, list[float]] = {}
+        embedder = None
+        ingest_total = len(needs) + clf_total
+        with Progress('  ingesting', ingest_total, stream=sys.stderr) as ingest:
+            if ingest_total > 0:
+                with _term_task('loading models', stream=sys.stderr) as _t:
+                    detail = []
+                    if needs:
+                        embedder = make_embedder(
+                            providers=_embedder_providers(), model_id=effective_embedder,
+                        )
+                        detail.append(effective_embedder)
+                    if clf_total and ws_classifier is not None:
+                        _force = getattr(ws_classifier, '_load', None)
+                        if callable(_force):
+                            _force()
+                        _cv = getattr(ws_classifier, 'version', None)
+                        detail.append(str(_cv) if _cv else 'comprehension')
+                    _t.stop(detail=' + '.join(detail) if detail else None)
+
+            gov = _IngestRamGovernor(EMBED_BATCH_SIZE, note_fn=ingest.set_note)
+            if needs:
+                done_embed = 0
+                pos = 0
+                while pos < len(needs):
+                    bs = gov.before_batch()
+                    window = needs[pos:pos + bs]
+                    wtexts = [ded_chunks[j]['content'] for j in window]
+                    for off, emb in enumerate(
+                        embedder.embed(wtexts, batch_size=bs, parallel=None)
+                    ):
+                        new_emb[ded_ids[window[off]]] = emb.tolist()
+                        done_embed += 1
+                        ingest.update(done_embed)
+                    pos += len(window)
+
+            _run_classify(
+                ws_classifier, plans, progress=ingest,
+                progress_base=len(needs), progress_span=clf_total, governor=gov,
+            )
+            for p in plans:
+                _stamp_chunks_from_plan(p)
+
+            now_epoch = int(time.time())
+            from uuid import uuid4 as _uuid4
+            cur = conn.cursor()
+            cur.execute('BEGIN')
+            try:
+                # CORPUS rows only. Memory records are projected into `chunks`
+                # carrying their ORIGIN workspace_id (memory/index_projection.py),
+                # so an unscoped `WHERE workspace_id = ?` would also delete the
+                # target workspace's origin-memory rows — and the scoped path does
+                # NOT re-project memory (the full refresh / outbox hook own that),
+                # which would silently drop them from the index. `memory_id IS NULL`
+                # is the corpus/memory discriminator (storage chunks schema).
+                old = cur.execute(
+                    'SELECT id, rowid FROM chunks '
+                    'WHERE workspace_id = ? AND memory_id IS NULL',
+                    (workspace_id,),
+                ).fetchall()
+                # F1 — fail-closed empty-result guard. A registered workspace
+                # whose source path/glob now resolves to zero files yields
+                # ded_chunks=[] WITHOUT an exception (expand_paths returns empty).
+                # Committing the delete below would silently wipe this
+                # workspace's corpus. Keyed off `old` so it is workspace-scoped:
+                # refuse only populated→empty; a legitimately-new empty
+                # workspace (old empty) still indexes to 0. Mirrors the global
+                # core's whole-index guard (~2606). Roll the (empty) tx back and
+                # raise BEFORE any delete — the F3 ref population later in this
+                # same tx is then simply never reached.
+                if not ded_chunks and old and not allow_empty:
+                    conn.rollback()
+                    raise EmptyRebuildError(
+                        f"scoped re-index of workspace '{workspace_id}' produced "
+                        f"0 chunks but it currently has {len(old)} indexed corpus "
+                        "row(s) — refusing to wipe it. Check the workspace root "
+                        "for a moved/empty source or a glob that now matches "
+                        "nothing. Set DAECORE_ALLOW_EMPTY_REBUILD=1 to force."
+                    )
+                for r in old:
+                    # FTS5 + vec0 sidecars need explicit DELETE-by-rowid (no FK cascade).
+                    cur.execute('DELETE FROM chunks_fts WHERE rowid = ?', (r['rowid'],))
+                    cur.execute('DELETE FROM vec_chunks WHERE rowid = ?', (r['rowid'],))
+                    cur.execute(
+                        'DELETE FROM chunk_references WHERE src_chunk_id = ?', (r['id'],),
+                    )
+                    cur.execute('DELETE FROM chunks WHERE id = ?', (r['id'],))
+
+                for c, cid in zip(ded_chunks, ded_ids, strict=True):
+                    emb = cache.get(cid) or new_emb[cid]
+                    storage.insert_chunk(
+                        conn, chunk=c, embedding=emb, now_epoch=now_epoch,
+                    )
+                storage.set_meta(conn, 'embedder_model', effective_embedder)
+                storage.set_meta(conn, 'embedder_dim', str(effective_dim))
+                storage.set_meta(conn, 'indexed_at', str(now_epoch))
+                storage.set_meta(conn, 'indexed_at_micro', repr(time.time()))
+                storage.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
+                storage.set_meta(conn, 'config_hash', config.registry_signature or '')
+                try:
+                    if not (Path(entry.root_path) / 'daecore.toml').exists():
+                        storage.set_meta(
+                            conn, _ws_source_manifest_key(workspace_id),
+                            json.dumps(_sources_to_manifest_data(pcfg.sources)),
+                        )
+                except Exception:  # noqa: BLE001 — manifest is an optimization
+                    pass
+
+                # F3 — graph refs populated INSIDE the corpus tx so the refresh
+                # is atomic with the replacement. The shared live index has no
+                # temp+swap (unlike the global core), so a ref-extraction failure
+                # AFTER a separate corpus commit would leave new chunks committed
+                # but old refs deleted with no replacement. `_populate_references_locked`
+                # does NOT manage its own tx; if it raises, the except below rolls
+                # the whole delete/insert/refs unit back to the pre-absorb state.
+                n_refs = 0
+                if pcfg.graph.enabled:
+                    # Refs never cross a workspace boundary (full core invariant),
+                    # so re-populating just this workspace's refs is complete.
+                    n_refs = _populate_references_locked(
+                        conn, ded_chunks, ded_ids, pcfg,
+                    )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+
+            if embedder is not None:
+                del embedder
+        return {
+            'chunk_count': storage.get_chunk_count(conn),
+            'workspace': workspace_id,
+            'references': n_refs,
+            'embedded': len(needs),
+            'cached': len(ded_ids) - len(needs),
+            'scoped': True,
+        }
+    finally:
+        conn.close()
 
 
 def build_index_into(config: Config, dest_path: str) -> dict:
@@ -2640,7 +3171,38 @@ def _project_memory_records(
 
 
 def _populate_references(conn, raw_chunks, chunk_ids, config: Config) -> int:
-    """Build the reference registry, extract refs per chunk, bulk-insert."""
+    """Build the reference registry, extract refs per chunk, bulk-insert.
+
+    Owns its own BEGIN/commit — the global rebuild calls this AFTER its corpus
+    tx has already committed (the temp+swap makes that whole path atomic). The
+    scoped per-workspace absorb instead needs ref population to be atomic WITH
+    its in-place corpus replacement, so it calls `_populate_references_locked`
+    directly inside its open tx rather than this wrapper.
+    """
+    if not config.graph.enabled or not config.graph.patterns:
+        return 0
+
+    cur = conn.cursor()
+    cur.execute('BEGIN')
+    try:
+        n_inserted = _populate_references_locked(conn, raw_chunks, chunk_ids, config)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    return n_inserted
+
+
+def _populate_references_locked(conn, raw_chunks, chunk_ids, config: Config) -> int:
+    """Reference-population body with NO transaction management — the caller
+    owns the open transaction.
+
+    Lets the scoped per-workspace absorb run ref population inside the SAME tx
+    as its corpus delete+insert, so a ref-extraction failure rolls the whole
+    replacement back: no committed-corpus + deleted-refs partial state on the
+    shared live index. References FK to chunks inserted earlier in the same tx
+    (visible without an intervening commit).
+    """
     if not config.graph.enabled or not config.graph.patterns:
         return 0
 
@@ -2664,20 +3226,13 @@ def _populate_references(conn, raw_chunks, chunk_ids, config: Config) -> int:
     compiled = graph_extract.compile_patterns(config.graph)
 
     n_inserted = 0
-    cur = conn.cursor()
-    cur.execute('BEGIN')
-    try:
-        for chunk, cid in zip(raw_chunks, chunk_ids, strict=True):
-            refs = graph_extract.extract_references(
-                chunk['content'], registry, compiled,
-            )
-            own_path = chunk.get('source_path') or ''
-            refs = [(d, t, c) for d, t, c in refs if d != own_path]
-            n_inserted += storage.insert_references(conn, cid, refs)
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
+    for chunk, cid in zip(raw_chunks, chunk_ids, strict=True):
+        refs = graph_extract.extract_references(
+            chunk['content'], registry, compiled,
+        )
+        own_path = chunk.get('source_path') or ''
+        refs = [(d, t, c) for d, t, c in refs if d != own_path]
+        n_inserted += storage.insert_references(conn, cid, refs)
 
     print(f"  chunk_references rows: {n_inserted} edges inserted", file=sys.stderr)
     return n_inserted

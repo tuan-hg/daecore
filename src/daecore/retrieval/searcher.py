@@ -1009,7 +1009,7 @@ class SemanticSearcher:
         permutes the whole pool (legacy / unbounded callers). Each emitted
         result carries its feature layer under 'oci'; shadow mode keeps order.
         """
-        # §24 boundary: scoping reads only the corpus `workspace_id` axis within
+        # Workspace-scoping boundary: scoping reads only the corpus `workspace_id` axis within
         # one operator's ~/.daecore. It NEVER reads project_id / store.enc (the
         # multi-CLIENT encryption axis), which is governed in the store layer.
         rowids = self._scope_reorder(
@@ -1258,7 +1258,7 @@ class SemanticSearcher:
         bm25_dt = 0.0
         fusion_dt = 0.0
         for variant_text, variant_embedding in variants:
-            # Vocabulary preflight (§6.3). An out-of-vocab token proves only
+            # Vocabulary preflight. An out-of-vocab token proves only
             # that the LEXICAL lane cannot match — BM25 is skipped, the dense
             # lane still runs (semantic neighbors need no term overlap). With
             # decomposed queries this applies per-variant; a sibling subquery
@@ -1554,7 +1554,7 @@ class SemanticSearcher:
         rerank_mode = envconf.get('DAECORE_RERANK_MODE').lower()
         if rerank_mode != 'replace':
             return None
-        # Reranker early-exit (§6.3). If the top-3 dense scores are all
+        # Reranker early-exit. If the top-3 dense scores are all
         # below the early-exit floor, the cross-encoder has nothing
         # strong to work with — running it costs 50-200ms to confirm
         # what `_build_results`'s `dense_threshold` filter would reject

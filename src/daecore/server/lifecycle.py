@@ -209,7 +209,7 @@ def _get_config() -> Config:
             # Resolve the SERVER's config: in global multi-workspace mode this is
             # daecore's own global config + index + index-matched embedder, not
             # the workspace that launched the daemon. Because this runs at server
-            # import time (it backs `_INSTRUCTIONS` + `_register_recall_tools`),
+            # import time (it backs `_INSTRUCTIONS` + `_register_facet_recall_tools`),
             # the registered recall tools and the intent instructions reflect the
             # GLOBAL config — not just the lazily-built searcher. Single-repo mode
             # (no registry) is identical to `load_config()`.

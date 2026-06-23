@@ -107,7 +107,7 @@ def _match_override(source_path: str | None, overrides: Sequence) -> object | No
 def _match_root_authority(source_path: str | None, roots: Sequence) -> str | None:
     """Authority of the longest `[[roots]]` path that contains `source_path`.
 
-    A root `path` is a directory prefix (RFC §7): it matches the file itself or
+    A root `path` is a directory prefix: it matches the file itself or
     anything beneath it. Longest match wins, so a nested `local` root overrides
     a broader `canonical` one.
     """

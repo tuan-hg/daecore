@@ -56,6 +56,34 @@ def format_simple_results(label: str, results: list[dict]) -> list[str]:
     return parts
 
 
+def format_history_results(items: list[dict]) -> list[str]:
+    """Render recall_history items: most-recently-modified first, each led by
+    its last-modified timestamp and memory class.
+
+    Recency (not relevance) is the ordering axis, so there is no score token.
+    The timestamp is truncated to minute-granularity for readability; the full
+    ISO value is preserved in the underlying item dict for callers that need it.
+    """
+    if not items:
+        return []
+    parts = [f"## Recent activity ({len(items)} items, newest first)\n"]
+    for it in items:
+        ts = (it.get('last_modified') or '?')[:16].replace('T', ' ')
+        memory_class = it.get('memory_class') or 'corpus'
+        title = it.get('title') or it.get('source_path') or '?'
+        parts.append(f"### {ts} [{memory_class}] {title}")
+        parts.append(wrap_excerpt((it.get('text') or '')[:400], it.get('source_path')))
+        suffix = []
+        if it.get('memory_id'):
+            suffix.append(f"memory_id={it['memory_id']}")
+        if it.get('lifecycle_state'):
+            suffix.append(f"lifecycle={it['lifecycle_state']}")
+        if suffix:
+            parts.append(f"`{' '.join(suffix)}`")
+        parts.append('')
+    return parts
+
+
 def format_memory_results(label: str, items: list[dict]) -> list[str]:
     """Render generated-memory items returned by `retrieve_memory_context`.
 

@@ -335,6 +335,8 @@ class ToResultContractTests(unittest.TestCase):
             'facet_confidence', 'action_vector', 'facet_posteriors',
             # Memory provenance — nullable v12 additions.
             'memory_class', 'memory_id', 'zone', 'valid_at', 'invalid_at',
+            # Origin workspace for relevance-first scoped recall (nullable).
+            'workspace_id',
             # Per-document temporal stamp — nullable, surfaced for timeline order.
             'corpus_date',
         }

@@ -1,9 +1,9 @@
-"""Filesystem discovery for `daecore init --auto`.
+"""Filesystem discovery for convention-based corpus discovery.
 
-Walks the repo looking for markdown files worth indexing. The auto-detect
-pipeline downstream infers parser shape per file and groups files into
-sources; the walker's only job is finding plausibly-indexable markdown
-without dragging in build artifacts, vendored deps, or rotation logs.
+Walks the repo looking for markdown files worth indexing. The corpus-admission
+cascade downstream (`daecore.admission`) decides knowledge-vs-junk per file;
+the walker's only job is finding plausibly-indexable markdown without dragging
+in build artifacts, vendored deps, or rotation logs.
 
 Discovery rules:
   - `docs/` if present (recursive)
@@ -72,8 +72,8 @@ WALK_DEPTH_CAP: int = 6
 
 # CHANGELOG files larger than this are treated as rotation artifacts —
 # their size hurts retrieval (tons of low-signal "bumped X to Y" lines)
-# and they're rarely the docs an agent recalls. User can re-include
-# manually in the generated daecore.toml after init.
+# and they're rarely the docs an agent recalls. User can re-include one
+# manually in a hand-authored daecore.toml override.
 LARGE_CHANGELOG_BYTES: int = 100_000
 
 # Extensions the walker considers indexable. The universal `auto` parser
@@ -250,7 +250,7 @@ def _consider_md_file(
         rel_path = path.resolve().relative_to(repo_root.resolve()).as_posix()
     except ValueError:
         # File resolved outside repo_root (junction/symlink). Drop it
-        # rather than emit absolute paths into the generated daecore.toml.
+        # rather than index a path that resolves outside repo_root.
         excluded.append(ExcludedPath(
             rel_path=str(path),
             reason='resolves outside repo_root (symlink/junction)',

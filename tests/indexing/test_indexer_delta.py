@@ -75,8 +75,8 @@ _WSID = "ws-a"
 
 
 def _make_config(repo: Path, *, graph: GraphConfig | None = None) -> Config:
-    # `workspace_id=_WSID`: `_seeded_index` builds through the SOLE global core
-    # (plan-phase-15.9 §25), which tags chunks with this id; the subsequent
+    # `workspace_id=_WSID`: `_seeded_index` builds through the SOLE global core,
+    # which tags chunks with this id; the subsequent
     # delta_update_for_file calls scope by the same id so they match.
     return Config(
         repo_root=repo,
@@ -216,7 +216,7 @@ class _stub_embedder:
 
 
 def _seed_via_global_core(cfg: Config) -> dict:
-    """Build `cfg` through the SOLE global build core (plan-phase-15.9 §25).
+    """Build `cfg` through the SOLE global build core.
 
     The single-repo build core was deleted; the global core loops over
     registered workspaces and re-resolves each from disk. These tests build

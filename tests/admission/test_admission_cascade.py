@@ -414,6 +414,7 @@ def test_build_config_empty_when_nothing_admitted():
     assert data["sources"] == []
 
 
+
 def test_deep_dir_source_name_survives_loader_parse(tmp_path):
     """A >=3-level knowledge dir must build a VALID source name through the
     real loader.
@@ -656,10 +657,62 @@ def test_autodetect_loads_embedder_once_for_stage2(tmp_path):
         return _FakeEmbedder()
 
     with mock.patch.object(indexer, "make_embedder", side_effect=_factory):
-        cfg = indexer._autodetect_workspace_config(repo, embedder_model="daecore/x")
+        # Stage-2's embed is opt-in: `embed_for_admission=True` is the index
+        # BUILD path; the signature-fold / recall / watcher callers resolve
+        # without it. This test pins the model memoization ON that opt-in path.
+        cfg = indexer._autodetect_workspace_config(
+            repo, embedder_model="daecore/x", embed_for_admission=True,
+        )
 
     assert cfg is not None, "autodetect must build a config for a toml-less repo"
     assert calls["n"] == 1, (
         f"embedder built {calls['n']} times; the Stage-2 _embed_fn closure must "
         "memoize the model so both embed_fn calls reuse one instance"
     )
+
+
+def test_autodetect_default_does_not_load_embedder(tmp_path):
+    """REGRESSION (daemon crash-loop / `/mcp` timeout): autodetect WITHOUT
+    `embed_for_admission` must never load the embedder, even with UNSURE files.
+
+    The registry-signature fold, the recall-tool surface, and the watcher's
+    routing map all resolve toml-less workspaces on hot paths (every CLI call,
+    the daemon startup, a file event). They need only the source LIST, so
+    Stage-2 must fail-open (admit all unsure, load no model) by default --
+    otherwise a single toml-less registered workspace embeds the repo through
+    onnxruntime on those hot paths and the daemon spawn-loops past the relay
+    timeout.
+    """
+    from daecore.retrieval import indexer
+
+    repo = tmp_path / "repo-d"
+    docs = repo / "docs"
+    docs.mkdir(parents=True)
+    for i in range(3):
+        (docs / f"k{i}.md").write_text(
+            f"# Knowledge {i}\n\nReal documentation body number {i} with several\n"
+            "sentences of varying length so the dump sniff reads it as prose.\n",
+            encoding="utf-8",
+        )
+    # A stray UNSURE file -> Stage-2 WOULD fire if embedding were on by default.
+    (repo / "STRAY.md").write_text(
+        "# Stray note\n\nRoot-level prose left UNSURE by Stage-1.\n",
+        encoding="utf-8",
+    )
+
+    calls = {"n": 0}
+
+    def _factory(*args, **kwargs):
+        calls["n"] += 1
+        return _FakeEmbedder()
+
+    with mock.patch.object(indexer, "make_embedder", side_effect=_factory):
+        # Default path (embed_for_admission omitted) -- the hot-path callers.
+        cfg = indexer._autodetect_workspace_config(repo, embedder_model="daecore/x")
+
+    assert cfg is not None, "autodetect must still build a config (fail-open admit)"
+    assert calls["n"] == 0, (
+        f"embedder built {calls['n']} times on the default (no-embed) autodetect "
+        "path; the signature/recall/watcher hot paths must never trigger an embed"
+    )
+    assert {s.path for s in cfg.sources}, "fail-open admission must still yield sources"

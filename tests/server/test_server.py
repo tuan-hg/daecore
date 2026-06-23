@@ -14,32 +14,37 @@ from tests._server_test_helpers import (  # noqa: E402
 _stub_deps()
 
 class AutoToolRegistrationTests(unittest.TestCase):
-    def test_recall_tool_per_source_plus_generics(self):
+    def test_fixed_recall_surface_registered(self):
+        # The recall surface is fully fixed: exactly the facet tools, timeline,
+        # history, and the generic helpers. No per-source recall_<name> tools.
         server, _ = _load_server_with_config(_BASIC_TOML)
         tool_names = set(server.mcp._tools)
-        # recall_learnings replaces the retired source-routed trap tools.
-        # pair; brief replaces the retired prepare_* family.
+        # Fixed facet tools always present.
         self.assertIn('recall_learnings', tool_names)
+        self.assertIn('recall_decisions', tool_names)
+        self.assertIn('recall_rules', tool_names)
+        self.assertIn('recall_design', tool_names)
+        self.assertIn('recall_timeline', tool_names)
+        self.assertIn('recall_history', tool_names)
+        # Generic helpers.
         self.assertIn('brief', tool_names)
         self.assertIn('refresh_archive', tool_names)
         self.assertIn('health', tool_names)
+        # Retired tools absent.
         self.assertNotIn('recall_' + 'lessons', tool_names)
         self.assertNotIn('recall_' + 'errors', tool_names)
         self.assertNotIn('prepare_context', tool_names)
         self.assertNotIn('prepare_agent_context', tool_names)
 
-    def test_facet_tool_names_are_not_source_registered_before_override(self):
-        toml = (
+    def test_explicit_toml_sources_do_not_mint_recall_tools(self):
+        # Even when a daecore.toml declares custom sources (handoffs,
+        # project_notes), no per-source recall_<name> tools are minted.
+        # The fixed facet tools are the entire public recall surface.
+        ws_toml = (
             'schema_version = 1\n'
             '[[sources]]\n'
             'name = "decisions"\n'
             'path = "docs/decisions"\n'
-            '[[sources]]\n'
-            'name = "rules"\n'
-            'path = "docs/RULES.md"\n'
-            '[[sources]]\n'
-            'name = "design"\n'
-            'path = "docs/design"\n'
             '[[sources]]\n'
             'name = "handoffs"\n'
             'path = ".claude/handoffs"\n'
@@ -48,13 +53,17 @@ class AutoToolRegistrationTests(unittest.TestCase):
             'name = "project_notes"\n'
             'path = "docs/notes"\n'
         )
-        server, _ = _load_server_with_config(toml)
-        tool_names = list(server.mcp._tools)
+        server, _ = _load_server_with_config(ws_toml)
+        tool_names = set(server.mcp._tools)
 
-        for facet_tool in ('recall_decisions', 'recall_rules', 'recall_design'):
-            self.assertEqual(tool_names.count(facet_tool), 1)
-        self.assertIn('recall_handoffs', tool_names)
-        self.assertIn('recall_project_notes', tool_names)
+        # Fixed facet tools are present regardless of source config.
+        for facet_tool in ('recall_decisions', 'recall_rules', 'recall_design',
+                           'recall_learnings', 'recall_timeline', 'recall_history'):
+            self.assertIn(facet_tool, tool_names, f'{facet_tool} must always register')
+
+        # No per-source tools are minted, even for explicitly declared sources.
+        self.assertNotIn('recall_handoffs', tool_names)
+        self.assertNotIn('recall_project_notes', tool_names)
 
     def test_agentic_workflow_prompts_registered(self):
         server, _ = _load_server_with_config(_BASIC_TOML)

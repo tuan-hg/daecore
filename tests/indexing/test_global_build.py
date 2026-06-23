@@ -150,24 +150,24 @@ def test_identical_docs_across_workspaces_do_not_collide(tmp_path):
     assert by_wsid.get("ws-b", 0) >= 1
 
 
-def test_single_repo_index_is_not_global(tmp_path):
-    # No registry file → single-repo mode, per-repo index path, is_global False.
+def test_no_registry_is_global_not_single_repo(tmp_path):
+    # Global-only: with no absorbed workspaces the config is STILL global -- the
+    # single-repo / per-repo-index mode is gone. is_global True, signature set.
     a = tmp_path / "solo"
     _make_workspace(a, doc_name="x.md", body="# X\n\nSolo content.\n")
-    assert load_registry() is None
+    assert load_registry().workspaces == ()
     cfg = load_config(a / "daecore.toml", repo_root=a)
-    assert cfg.is_global is False
-    assert cfg.registry_signature is None
-    assert cfg.index_path == (a / ".daecore" / "index.db")
+    assert cfg.is_global is True
+    assert cfg.registry_signature is not None
 
 
 def test_warm_global_rebuild_reuses_facet_and_memory_caches(tmp_path):
-    # Stage C: a warm global rebuild (N=1 workspace) reuses classifier facet
-    # stamps + memory vectors — the global core mirror of
+    # A warm global rebuild (N=1 workspace) reuses classifier facet stamps +
+    # memory vectors — the global core mirror of
     # test_facet_ingest::test_warm_rebuild_reuses_facet_cache_skips_classifier
     # and test_warm_rebuild_reuses_memory_embed_cache, but via build_global_index.
     #
-    # Pins RED-TEAM BREAK #3 directly: the facet cache is keyed by the STORED,
+    # The facet cache is keyed by the STORED,
     # workspace-SCOPED chunk id, so the warm hit only lands if the per-workspace
     # classify threads workspace_id into its chunk_id lookup. A bare port (3-arg
     # key) silently dead-caches → the classifier re-runs on the warm build.
@@ -259,8 +259,8 @@ def test_warm_global_rebuild_reuses_facet_and_memory_caches(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Build-core contracts re-homed from the deleted single-repo `_build_index_core`
-# (plan-phase-15.9 §25 Stage E). These pinned snapshot/restore + empty-guard on
+# Build-core contracts re-homed from the deleted single-repo `_build_index_core`.
+# These pinned snapshot/restore + empty-guard on
 # the old in-place core; the SOLE core (`build_global_index` / `build_index`)
 # uses a strictly safer temp-build + atomic-swap, so the same contracts —
 # "a failed or empty rebuild never destroys a working index" — are re-pinned
@@ -372,7 +372,7 @@ def test_build_index_wrapper_raises_without_registry(tmp_path):
     # With no registry it raises (the deliberate-intake contract: absorb first).
     a = tmp_path / "solo"
     _make_workspace(a, doc_name="x.md", body="# X\n\nSolo content.\n")
-    assert load_registry() is None
+    assert load_registry().workspaces == ()
     cfg = load_config(a / "daecore.toml", repo_root=a)
     with pytest.raises(indexer.EmptyRebuildError):
         indexer.build_index(cfg)

@@ -95,7 +95,7 @@ def test_refresh_empty_registry_rejects_and_hints(tmp_path, capsys):
     from daecore.cli.retrieval import cmd_refresh
 
     repo = _make_repo(tmp_path / "repo")
-    assert load_registry() is None  # empty registry precondition
+    assert load_registry().workspaces == ()  # empty registry precondition
 
     rc = cmd_refresh(_refresh_args(repo))
 
@@ -103,7 +103,7 @@ def test_refresh_empty_registry_rejects_and_hints(tmp_path, capsys):
     err = capsys.readouterr().err.lower()
     assert "absorb" in err, f"reject hint must mention absorb; got: {err!r}"
     # No index should have been built into the global home.
-    assert load_registry() is None, "refresh must not have registered anything"
+    assert load_registry().workspaces == (), "refresh must not have registered anything"
 
 
 # --------------------------------------------------------------------------
@@ -123,7 +123,7 @@ def test_absorb_no_docs_no_toml_rejects_without_register(tmp_path, capsys):
     assert "nothing to index" in err or "no indexable" in err, (
         f"reject must hint why; got: {err!r}"
     )
-    assert load_registry() is None, (
+    assert load_registry().workspaces == (), (
         "absorb must NOT register an empty workspace"
     )
     assert not registry_path().exists(), "no registry file should be written"
@@ -156,7 +156,7 @@ def test_absorb_toml_source_but_empty_dir(tmp_path):
     # The operator invariant: a no-docs target must REJECT and must NOT leave a
     # workspace registered.
     assert rc != 0, "absorb on an empty toml source dir must reject (rc != 0)"
-    assert registered is None, (
+    assert registered.workspaces == (), (
         "absorb must NOT register a workspace whose sources yield 0 docs"
     )
     assert n == 0

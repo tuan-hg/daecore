@@ -241,10 +241,15 @@ class BriefBudgetTests(unittest.TestCase):
         self.assertIn(' · 3 results found · ', banner)
         self.assertIn(' · 2 context items retrieved · ', banner)
         self.assertNotIn('hits', banner)
+        # Assert the count phrase only — not the trailing punctuation. The
+        # banner may append an honest "; index build in progress — results
+        # incomplete" note when the global index has no built rows yet (the
+        # test env has an empty ~/.daecore index), which is correct behavior
+        # and orthogonal to what this test checks (context-item counts, not hits).
         self.assertIn(
             '**Retrieval:** 2 sources searched; 3 results found; '
             '2 context items retrieved (1 canonical corpus, '
-            '1 generated memory; 1 memory filtered).',
+            '1 generated memory; 1 memory filtered)',
             body,
         )
 

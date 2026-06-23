@@ -12,7 +12,7 @@ from daecore.memory.search import MemorySearchHit, search_memory
 CONTEXT_SCHEMA_VERSION = 1
 GENERATED_MEMORY_AUTHORITY = 0.68
 CANONICAL_AUTHORITY = 1.0
-# Local/imported-root corpus ranks below canonical (RFC §5: a canonical ADR
+# Local/imported-root corpus ranks below canonical (a canonical ADR
 # outranks a local RFC at equal retrieval score) but above generated memory.
 LOCAL_AUTHORITY = 0.9
 GENERATED_MEMORY_COMPOSITE_CEILING = CANONICAL_AUTHORITY - 0.01
@@ -21,7 +21,7 @@ GENERATED_MEMORY_RAW_MAX = 0.92 + 1.0 + 0.3
 
 def _corpus_authority_score(authority: str | None) -> float:
     """Authority weight for corpus ranking. An unstamped chunk (None) stays
-    canonical — the pre-15.6 behavior where every corpus hit was canonical."""
+    canonical — the prior behavior where every corpus hit was canonical."""
     if authority in ("local", "imported"):
         return LOCAL_AUTHORITY
     return CANONICAL_AUTHORITY
@@ -197,7 +197,7 @@ def _corpus_item(result: dict[str, Any], rank: int = 0, total: int = 1) -> dict[
     # discarded that order and zeroed BM25-only hits (score=None -> 0.0,
     # sorting every lexical-lane hit below every dense hit). The authority
     # term stays: a canonical ADR outranks a local RFC at equal retrieval
-    # rank (RFC §5), and corpus composites must clear the generated-memory
+    # rank, and corpus composites must clear the generated-memory
     # ceiling for cross-channel precedence.
     rank_score = (total - rank) / total if total > 0 else 0.0
     return {

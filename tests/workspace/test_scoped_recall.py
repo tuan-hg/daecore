@@ -1,4 +1,4 @@
-"""Phase C — scoped recall across absorbed workspaces.
+"""Scoped recall across absorbed workspaces.
 
 Covers the workspace-scoping surface added on top of the multi-workspace
 `absorb` foundation: the active-workspace pointer, the `[recall.cross_workspace]`
@@ -161,9 +161,11 @@ def _fake_global_config(default="active"):
 
 
 class TestResolveWorkspaceIds:
-    def test_single_repo_returns_none(self):
-        cfg = SimpleNamespace(is_global=False)
-        assert server._resolve_workspace_ids(cfg, "ws-a") is None
+    def test_empty_registry_explicit_selector_fails_loud(self):
+        # No absorbed workspaces -> explicit selector must fail loud (not silently return None).
+        cfg = SimpleNamespace(is_global=True, cross_workspace=SimpleNamespace(default="active"))
+        with pytest.raises(ValueError, match="no workspaces are registered"):
+            server._resolve_workspace_ids(cfg, "ws-a")
 
     def test_posture_all_unspecified_returns_none(self, tmp_path):
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
@@ -435,9 +437,11 @@ class TestResolveScoping:
         with pytest.raises(ValueError, match="unknown workspace"):
             server._resolve_scoping(_fake_global_config("global"), "bogus")
 
-    def test_single_repo_all_none(self):
-        cfg = SimpleNamespace(is_global=False)
-        assert server._resolve_scoping(cfg, None) == (None, None, None)
+    def test_empty_registry_omitted_selector_is_all_merged(self, tmp_path):
+        # No absorbed workspaces + omitted selector + 'global' posture -> pure relevance
+        # (no hard filter, no soft boost, no floor). A bare recall never errors.
+        hard, local, floor = server._resolve_scoping(_fake_global_config("global"), None)
+        assert (hard, local, floor) == (None, None, None)
 
 
 # ---------------------------------------------------------------------------
@@ -906,12 +910,14 @@ class TestMemoryScopeCoherence:
         assert cfg.scope.mode == "strict"
         assert cfg.scope._auto_detected is False
 
-    def test_single_repo_scope_unchanged(self, tmp_path):
-        # No registry -> single-repo; the loader must NOT force 'all'.
+    def test_no_registry_scope_not_forced_all(self, tmp_path):
+        # No absorbed workspaces -> zero-workspace global install; the loader
+        # must NOT force scope.mode to 'all' (no workspaces -> auto-detect
+        # finds <=1 distinct scope, so relaxed/strict, not all).
         a = tmp_path / "solo"
         _make_workspace(a, doc_name="x.md", body="# X\n\nSolo content body here.\n")
         cfg = load_config(a / "daecore.toml", repo_root=a)
-        assert cfg.is_global is False
+        assert cfg.is_global is True
         assert cfg.scope.mode in ("relaxed", "strict")
 
 

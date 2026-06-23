@@ -1,7 +1,7 @@
 """build_index / build_index_into — ScannerUnavailableError handling.
 
 Covers the fail-closed scanner gate on the SOLE build core
-(`_build_global_index_core`, plan-phase-15.9 §25). When a workspace's
+(`_build_global_index_core`). When a workspace's
 auto-parser sources can't be scanned (the injection scanner is unavailable):
 
 1. build_index re-raises ScannerUnavailableError when the scanner is missing

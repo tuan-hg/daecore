@@ -1,35 +1,30 @@
-"""Shared trap-source policy — one source of truth for the recall surface and
-the ingest trap-stamp, so the two cannot drift.
+"""Shared trap-source policy — one source of truth for the ingest trap-stamp.
 
 A source's content reaches agents through `recall_learnings` (the trap facet
 tool) when it is a canonical trap log (`lessons`/`errors`) or carries a trap
-shape (the `auto` parser's detected `base_shape`). Such a source mints no
-source-routed `recall_<name>` tool and is deterministically trap-stamped at
-ingest -- the invariant that keeps a tool-suppressed source reachable.
+shape (the `auto` parser's detected `base_shape`). The recall surface is now
+entirely fixed (no per-source `recall_<name>` tools are minted); all sources
+are indexed and reachable through the fixed facet tools.
 
 Since `auto` is the sole parser, the source-config layer carries no shape
-signal: a source is recognised as trap by its canonical NAME at config time
-(recall-surface suppression, before any chunk is parsed) and by its parsed
-`base_shape` at ingest time (the trap-stamp). Only the TWO canonical log names
-are enumerated; archived or renamed logs (`lessons_archive`, a quarterly
-`q1-2026`, ...) are stamped from the parsed `base_shape`, never an archive name
-list.
+signal: a source is recognised as trap by its canonical NAME at config time and
+by its parsed `base_shape` at ingest time (the trap-stamp). Only the TWO
+canonical log names are enumerated; archived or renamed logs
+(`lessons_archive`, a quarterly `q1-2026`, ...) are stamped from the parsed
+`base_shape`, never an archive name list.
 
-One safe asymmetry: a renamed/archived log is trap-stamped at ingest via
-`base_shape`, yet -- because suppression keys on the source NAME at registration
-time, before any chunk is parsed -- still mints its `recall_<name>` tool. That
-is double-exposure (reachable via `recall_learnings` AND a source tool), never
-silent loss; an operator suppresses the redundant tool with `recall_tool =
-false`. Tighten it globally only if a source-name suppression heuristic is added.
+`source_has_facet_recall` is a facet-COVERAGE diagnostic helper: it answers
+whether a source's intent is already served by one of the fixed facet tools,
+which is useful for operator-facing checks (e.g. the doctor) but has no effect
+on tool registration (which is fixed regardless).
 """
 from __future__ import annotations
 
-# The two canonical trap-log source names. The recall surface suppresses their
-# source-routed tool (served by recall_learnings instead). Trap content_type is
-# NOT stamped from these names -- it is detected from the parsed base_shape
-# (TRAP_BASE_SHAPES), the general structural signal that recognises any trap log
-# regardless of its source name. So this list is purely a suppression concern and
-# carries no corpus-specific stamping rule.
+# The two canonical trap-log source names. Their content reaches agents through
+# recall_learnings (the trap facet tool). Trap content_type is NOT stamped from
+# these names -- it is detected from the parsed base_shape (TRAP_BASE_SHAPES),
+# the general structural signal that recognises any trap log regardless of its
+# source name. This list is a coverage-diagnostic concern only.
 TRAP_SOURCE_NAMES = frozenset({"lessons", "errors"})
 
 # `detect_shape()` / `parser_trace.base_shape` values for the trap shapes. The
@@ -51,3 +46,16 @@ FACET_SOURCE_CONTENT_TYPE: dict[str, str] = {
     "design": "design",
 }
 FACET_SOURCE_NAMES = frozenset(FACET_SOURCE_CONTENT_TYPE)
+
+
+def source_has_facet_recall(source) -> bool:
+    """True when a source's intent is already served by a fixed facet tool.
+
+    A diagnostic helper for operator-facing tools (e.g. the doctor): a source
+    whose name is in FACET_SOURCE_NAMES or TRAP_SOURCE_NAMES has its content
+    reachable through recall_decisions / recall_rules / recall_design /
+    recall_learnings. This has no effect on tool registration (the recall
+    surface is fixed regardless of source config).
+    """
+    name = getattr(source, "name", "")
+    return name in FACET_SOURCE_NAMES or name in TRAP_SOURCE_NAMES

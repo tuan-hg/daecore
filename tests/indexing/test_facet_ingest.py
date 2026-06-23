@@ -40,7 +40,7 @@ from daecore.workspace.registry import (
 
 
 def _seed_via_global_core(cfg, *, workspace_id="ws-a"):
-    """Build `cfg` through the SOLE build core (plan-phase-15.9 §25).
+    """Build `cfg` through the SOLE build core.
 
     The single-repo build core was deleted; `build_index`/`build_global_index`
     now loop over registered workspaces and re-resolve each one's Config from
@@ -307,7 +307,7 @@ class FacetIngestCompositionTests(unittest.TestCase):
             self.assertIsNone(row["classifier_version"], name)
 
     def test_renamed_auto_parser_bullet_log_stamps_trap_without_classifier(self) -> None:
-        # Codex F1: a renamed/archived lesson log with parser='auto' (NOT named
+        # A renamed/archived lesson log with parser='auto' (NOT named
         # lessons/errors, NOT a pinned bullet_* parser) must still trap-stamp by
         # its parsed base_shape, so its content stays reachable through
         # recall_learnings when no classifier bundle is staged.

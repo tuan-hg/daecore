@@ -11,7 +11,7 @@ built from the corpus's own filenames + filename stems.
 
 Two reference shapes:
 
-  type = "code"    matches against filename stems / IDs (e.g. "IDR-007")
+  type = "code"    matches against filename stems / IDs (e.g. "ADR-0007")
   type = "path"    matches against repo-relative file paths (e.g. "decisions/foo.md")
   type = "slug"    (deferred — fuzzy slug matching, not currently implemented)
 

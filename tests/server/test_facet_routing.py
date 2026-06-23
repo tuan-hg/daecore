@@ -497,7 +497,7 @@ class FacetIngestAndSearchCompositionTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def _build(self) -> None:
-        # Seed via the SOLE global build core (plan-phase-15.9 §25): register one
+        # Seed via the SOLE global build core: register one
         # workspace and patch the resolver to return this in-memory cfg, so the
         # core collects the test's real on-disk fixtures and builds into
         # cfg.index_path. Chunks carry workspace_id; the facet readers ignore it.

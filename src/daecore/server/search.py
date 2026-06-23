@@ -265,10 +265,10 @@ def _workspace_rowids_for(workspace_ids, config):
 
     Confined to the corpus channel — NEVER applied to the memory/timeline
     channel, whose rows carry NULL workspace_id and are governed by their own
-    scope axis. Returns None in single-repo mode (no registry) and when no
-    selection is given, so single-repo behaviour is byte-identical.
+    scope axis. Returns None when no workspace selection is given (no
+    narrowing; all workspaces are searched).
     """
-    if not workspace_ids or not config.is_global:
+    if not workspace_ids:
         return None
     import daecore.server as _s
     return _s._get_searcher()._rowids_for_workspace(tuple(workspace_ids))
@@ -286,9 +286,6 @@ def _resolve_workspace_ids(config, workspaces, *, cwd=None):
     exactly today's behavior. ``scope=active`` stays FAIL-CLOSED: it still
     raises when neither cwd nor pointer resolves to a registered workspace.
 
-    Single-repo (not is_global) always returns None (one corpus; nothing to
-    narrow). In global mode:
-
     OMITTED (``workspaces`` None/empty) -> the configured posture
     (``[recall.cross_workspace].default``): "all" -> None (merged); "active" ->
     the active workspace, or None (merged) when none is set. A BARE recall never
@@ -304,8 +301,6 @@ def _resolve_workspace_ids(config, workspaces, *, cwd=None):
       * comma-separated ids / display-names -> those ids; RAISES if ANY token is
         unknown, so the bad token surfaces instead of degrading the scope.
     """
-    if not getattr(config, 'is_global', False):
-        return None
     import daecore.server as _s
     from daecore.workspace.registry import load_registry
 
@@ -404,11 +399,10 @@ def _resolve_scoping(config, workspaces, *, cwd=None):
     posture = getattr(
         getattr(config, 'cross_workspace', None), 'default', 'global'
     )
-    is_global = getattr(config, 'is_global', False)
     # Soft boost is ONLY the bare-recall `global` posture. An explicit
     # `workspaces=` selector is always hard isolation or pure-`all` — never
     # boosted (the caller asked for a specific scope, honor it literally).
-    if is_global and not workspaces and posture == 'global' and hard_ws is None:
+    if not workspaces and posture == 'global' and hard_ws is None:
         import daecore.server as _s
         active = _s._resolve_active_workspace(cwd)
         if active:
@@ -783,6 +777,148 @@ def _search_timeline_merged(
         order=order,
         max_results=max_results,
     )
+
+
+_HISTORY_MAX_RESULTS = 25  # fixed: recall_history is parameter-less
+
+
+def _to_utc_iso(dt) -> str:
+    """Canonical UTC ISO-8601 string for the recency sort key.
+
+    `_search_history_merged` orders the merged stream by a plain string compare,
+    so both surfaces must emit the SAME timestamp shape. Corpus carries an
+    explicit `+00:00`; a memory `updated_at` may be tz-naive (legacy records) or
+    tz-aware. A naive string lacks the offset and lexically sorts BEFORE a
+    same-instant offset string, mis-ranking same-date memory-vs-corpus items.
+    Normalizing every memory timestamp to a UTC offset keeps the compare monotone.
+    """
+    from datetime import timezone
+    aware = dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+    return aware.astimezone(timezone.utc).isoformat()
+
+
+def _recent_memory_items(max_results: int) -> list[dict]:
+    """Active written/imported memory records, most-recently-MODIFIED first.
+
+    Ordered by updated_at (true wall-clock write time). Derived (shelf-class)
+    records are excluded. Reads the store directly and does NOT activate the
+    records (no recall_count bump — this is a non-mutating recency browse).
+    """
+    import daecore.server as _s
+    from daecore.memory import MemoryStore
+    from daecore.memory.index_projection import memory_class_for_record
+    from daecore.memory.search import _scope_matches
+    config = _s._get_config()
+    try:
+        records = MemoryStore(config).list_records(include_inactive=False)
+    except Exception:  # noqa: BLE001 — memory best-effort; degrade to corpus-only
+        return []
+
+    # Resolve the scope predicate. Mirrors `_memory_timeline_items` EXACTLY so a
+    # strict-scope workspace never leaks another project's records onto its
+    # recency browse. `_recent_memory_items` is parameter-less (no per-call scope
+    # override), so the ladder starts at config mode:
+    #   - 'all' (the shipped global-recency default) → no filtering (every scope).
+    #   - strict → only records matching the detected current scope.
+    #   - relaxed → the CURRENT scope OR unscoped records (NOT every scope);
+    #     `_scope_matches` alone does not admit an empty scope, so "OR unscoped"
+    #     is explicit. Unfiltered behaviour stays reserved for the 'all' opt-in.
+    scope_mode = getattr(getattr(config, 'scope', None), 'mode', 'all')
+    filter_scope: str | None = None
+    allow_unscoped = False
+    span_all = False
+    if scope_mode == 'all':
+        span_all = True
+    elif scope_mode == 'strict':
+        from pathlib import Path as _Path
+        filter_scope = _s._detect_scope(_Path(config.repo_root))
+    else:  # relaxed: current scope OR unscoped records
+        from pathlib import Path as _Path
+        filter_scope = _s._detect_scope(_Path(config.repo_root))
+        allow_unscoped = True
+
+    rows = []
+    for rec in records:
+        if not span_all:
+            record_unscoped = not rec.scope
+            scoped_match = filter_scope is not None and _scope_matches(rec, filter_scope)
+            if not ((allow_unscoped and record_unscoped) or scoped_match):
+                continue
+        klass = memory_class_for_record(rec)
+        if klass == 'derived':
+            continue
+        updated = getattr(rec, 'updated_at', None)
+        if updated is None:
+            continue
+        rows.append((updated, rec, klass))
+    rows.sort(key=lambda t: t[0], reverse=True)
+    items = []
+    for updated, rec, klass in rows[:max_results]:
+        state = getattr(rec, 'state', None)
+        items.append({
+            'title': f'memory:{rec.id}',
+            'text': rec.content,
+            'source_path': 'generated_memory',
+            'memory_class': klass,
+            'memory_id': rec.id,
+            'lifecycle_state': getattr(state, 'value', None) or (str(state) if state else None),
+            'last_modified': _to_utc_iso(updated),
+        })
+    return items
+
+
+def _recent_corpus_items(max_results: int) -> list[dict]:
+    """Most-recently-dated corpus documents, one row per source_path.
+
+    corpus_date is the recency signal; NULL-dated docs are omitted. Spans all
+    absorbed workspaces — recall_history shows ANY/ALL recent activity, not
+    just the active workspace.
+    """
+    import daecore.server as _s
+    searcher = _s._get_searcher()
+    conn = getattr(searcher, 'conn', None)
+    if conn is None:
+        return []
+    try:
+        rows = conn.execute(
+            "SELECT source, source_path, content, MAX(corpus_date) AS corpus_date "
+            "FROM chunks "
+            "WHERE memory_class = 'corpus' AND corpus_date IS NOT NULL "
+            "GROUP BY source_path ORDER BY corpus_date DESC LIMIT ?",
+            (max_results,),
+        ).fetchall()
+    except Exception:  # noqa: BLE001 — corpus recency best-effort
+        return []
+    items = []
+    for row in rows:
+        get = (lambda k, i: row[k] if hasattr(row, 'keys') else row[i])
+        cd = get('corpus_date', 3)
+        items.append({
+            'title': get('source_path', 1) or get('source', 0) or '?',
+            'text': get('content', 2) or '',
+            'source_path': get('source_path', 1),
+            'memory_class': 'corpus',
+            'last_modified': f'{cd}T00:00:00+00:00' if cd else None,
+        })
+    return items
+
+
+def _search_history_merged(max_results: int) -> list[dict]:
+    """Most-recently-modified items across corpus + written + imported memory.
+
+    No query or embedding — pure recency browse. Merges both surfaces, sorts
+    newest-first on the ISO last_modified key, caps to max_results. Derived
+    memory records are excluded (written/imported only). Corpus items appear
+    only when their corpus_date is stamped (schema-v10+ index); against a
+    freshly-built index the result is memory-only, which is acceptable and
+    never errors.
+    """
+    items = [
+        it for it in (_recent_memory_items(max_results) + _recent_corpus_items(max_results))
+        if it.get('last_modified')
+    ]
+    items.sort(key=lambda it: it['last_modified'], reverse=True)
+    return items[:max_results]
 
 
 def _search_corpus(
