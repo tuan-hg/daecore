@@ -44,8 +44,11 @@ def test_inspect_memory_record_returns_record_events_edges_and_links(tmp_path):
     assert payload['record']['metadata'] == {'provenance': 'unit-test'}
     assert [item['id'] for item in payload['linked_records']] == [linked.id]
     assert {event['event_type'] for event in payload['events']} >= {'created', 'used'}
-    assert payload['edges'][0]['source_id'] == linked.id
-    assert payload['edges'][0]['target_id'] == record.id
+    # COACTIVATED edges are symmetric and canonicalized to source_id < target_id
+    # (a content-addressed-id sort), so assert the edge CONNECTS the two records
+    # rather than hard-coding a direction.
+    edge = payload['edges'][0]
+    assert {edge['source_id'], edge['target_id']} == {record.id, linked.id}
 
 
 def test_inspect_memory_record_raises_for_missing_record(tmp_path):

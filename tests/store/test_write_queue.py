@@ -23,7 +23,12 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.store.write_queue import MemTableFullError, WriteQueue  # noqa: E402
+from daecore.store.write_queue import (  # noqa: E402
+    MemTableFullError,
+    WriteQueue,
+    _DLQ_MAX,
+    _MAX_FLUSH_ATTEMPTS,
+)
 
 _PROFILE = settings(max_examples=40, deadline=2000)
 
@@ -248,6 +253,222 @@ class WriteQueuePropertyTests(unittest.TestCase):
             self.assertEqual(first, set(ids))
         finally:
             shutil.rmtree(d, ignore_errors=True)
+
+
+class _FailingMemoryStore:
+    """Store that raises for records whose content starts with 'POISON' and
+    flushes everything else. Models a single record-specific poison amid a
+    HEALTHY store (the only condition under which eviction is correct).
+
+    _flush_one never forwards 'id' to remember(), so discrimination must use
+    a forwarded field — content is the natural choice.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    def remember(self, **kwargs):
+        if str(kwargs.get('content', '')).startswith('POISON'):
+            raise RuntimeError('simulated flush failure')
+        self.calls.append(kwargs)
+        return None
+
+
+class _OutageMemoryStore:
+    """Store that fails for EVERY record while ``up`` is False (a transient
+    store-wide outage, e.g. 'database is locked'), and flushes everything once
+    ``up`` is flipped True. Models the recoverable-outage case that must NEVER
+    evict ack'd writes."""
+
+    def __init__(self) -> None:
+        self.up = False
+        self.calls: list[dict] = []
+
+    def remember(self, **kwargs):
+        if not self.up:
+            raise RuntimeError('database is locked')
+        self.calls.append(kwargs)
+        return None
+
+
+class DLQTests(WriteQueueTestBase):
+    """Dead-letter queue / poison-pill eviction behaviour.
+
+    Eviction is gated on the store proving HEALTHY in the same drain cycle (a
+    concurrent successful flush). The ``_drain_with_canary`` helper writes a
+    fresh healthy record before each drain so the store is provably up every
+    cycle — the realistic interleaved-write stream under which a record-specific
+    poison is isolated and evicted.
+    """
+
+    def _queue_with_failing_store(self, **kwargs) -> tuple[WriteQueue, _FailingMemoryStore]:
+        store = _FailingMemoryStore()
+        kwargs.setdefault('_start_drainer', False)
+        q = WriteQueue(self._wal, memory_store=store, **kwargs)
+        return q, store
+
+    def _drain_with_canary(self, q: WriteQueue, n: int) -> None:
+        """Drain ``n`` cycles, each with a fresh healthy write so the store is
+        proven healthy that cycle (the precondition for poison eviction)."""
+        for i in range(n):
+            q.write(_record(f'canary-{i}', f'healthy {i}'))
+            q._drain_once()
+
+    def test_poison_record_evicted_when_store_healthy(self) -> None:
+        """A record that always fails while the store is HEALTHY (other records
+        flush each cycle) is evicted after exactly _MAX_FLUSH_ATTEMPTS cycles."""
+        q, _store = self._queue_with_failing_store()
+        q.write(_record('poison-1', 'POISON payload'))
+
+        self._drain_with_canary(q, _MAX_FLUSH_ATTEMPTS - 1)
+        self.assertIsNotNone(q.get('poison-1'), 'should still be in MemTable')
+        self.assertEqual(len(q.dead_letters()), 0)
+
+        # The _MAX_FLUSH_ATTEMPTS-th healthy cycle triggers eviction.
+        self._drain_with_canary(q, 1)
+        self.assertIsNone(q.get('poison-1'), 'record must be removed from MemTable')
+        dl = q.dead_letters()
+        self.assertEqual(len(dl), 1)
+        rec_id, rec, exc_repr = dl[0]
+        self.assertEqual(rec_id, 'poison-1')
+        self.assertIn('POISON', rec.get('content', ''))
+        self.assertIn('simulated flush failure', exc_repr)
+
+    def test_total_outage_never_evicts_ackd_writes(self) -> None:
+        """REGRESSION: a transient store-wide outage must NOT evict ack'd writes.
+        Every record fails each cycle (the outage signature), so none is evicted
+        even past _MAX_FLUSH_ATTEMPTS; when the store recovers, all flush."""
+        store = _OutageMemoryStore()  # up = False
+        q = WriteQueue(self._wal, memory_store=store, _start_drainer=False)
+        for i in range(10):
+            q.write(_record(f'good-{i}', f'ack-d write {i}'))
+
+        # Drain well past the eviction threshold while the store is DOWN.
+        for _ in range(_MAX_FLUSH_ATTEMPTS + 3):
+            q._drain_once()
+
+        # Nothing evicted; every ack'd write survives in the MemTable.
+        self.assertEqual(len(q.dead_letters()), 0)
+        self.assertEqual(q.memtable_size()[0], 10)
+        self.assertFalse(q._dlq_path.exists(), 'no durable dead-letter on an outage')
+
+        # Store recovers -> the buffered writes flush, none lost.
+        store.up = True
+        q._drain_once()
+        self.assertEqual(q.memtable_size()[0], 0)
+        self.assertEqual(len(store.calls), 10)
+        self.assertEqual(len(q.dead_letters()), 0)
+
+    def test_transient_failure_then_recovery_resets_counter(self) -> None:
+        """A record that fails N<_MAX during an outage then succeeds on recovery
+        is never evicted and its failure counter resets."""
+        store = _OutageMemoryStore()
+        q = WriteQueue(self._wal, memory_store=store, _start_drainer=False)
+        q.write(_record('survivor', 'transient failure then ok'))
+
+        for _ in range(_MAX_FLUSH_ATTEMPTS - 1):  # all-fail cycles (outage)
+            q._drain_once()
+        self.assertIsNotNone(q.get('survivor'))
+        self.assertEqual(len(q.dead_letters()), 0)
+
+        store.up = True
+        q._drain_once()
+        self.assertIsNone(q.get('survivor'), 'flushed on recovery')
+        self.assertEqual(len(store.calls), 1)
+        self.assertEqual(len(q.dead_letters()), 0)
+        self.assertNotIn('survivor', q._flush_failures)  # counter reset
+
+    def test_memtable_bytes_reclaimed_after_eviction(self) -> None:
+        """Evicted record's bytes are reclaimed from _table_bytes."""
+        q, _store = self._queue_with_failing_store()
+        q.write(_record('poison-2', 'POISON bytes check'))
+
+        self._drain_with_canary(q, _MAX_FLUSH_ATTEMPTS)
+
+        count_after, bytes_after = q.memtable_size()
+        self.assertEqual(count_after, 0)
+        self.assertEqual(bytes_after, 0)
+
+    def test_tombstone_and_durable_dead_letter_written_on_eviction(self) -> None:
+        """Eviction tombstones the record (no WAL-replay resurrection) AND
+        persists it to the durable dead-letter file (recoverable, never silent)."""
+        q, _store = self._queue_with_failing_store()
+        q.write(_record('poison-3', 'POISON tomb'))
+
+        self._drain_with_canary(q, _MAX_FLUSH_ATTEMPTS)
+
+        self.assertIn('poison-3', q._read_tombstone())
+        # A fresh queue over the same WAL must not re-surface the evicted record.
+        q2 = WriteQueue(self._wal, _start_drainer=False)
+        self.assertIsNone(q2.get('poison-3'))
+
+        # Durable dead-letter file holds the recoverable payload.
+        self.assertTrue(q._dlq_path.exists())
+        body = q._dlq_path.read_text(encoding='utf-8')
+        self.assertIn('poison-3', body)
+        self.assertIn('POISON tomb', body)
+
+    def test_healthy_record_never_blocked_by_poison(self) -> None:
+        """A healthy record drains immediately regardless of a co-resident
+        poison record (which is retried, not evicted, while it is alone)."""
+        q, store = self._queue_with_failing_store()
+        q.write(_record('poison-4', 'POISON block'))
+        q.write(_record('healthy-1', 'good content'))
+
+        q._drain_once()  # one cycle: healthy flushes, poison fails
+
+        self.assertIn('good content', [c['content'] for c in store.calls])
+        self.assertIsNone(q.get('healthy-1'), 'healthy record flushed')
+        self.assertIsNotNone(q.get('poison-4'), 'poison retried, not evicted yet')
+
+    def test_dlq_maxlen_respected(self) -> None:
+        """dead_letters() never exceeds _DLQ_MAX; oldest entries are dropped."""
+        q, _store = self._queue_with_failing_store()
+        total = _DLQ_MAX + 5
+        for i in range(total):
+            q.write(_record(f'p-{i}', f'POISON item {i}'))
+
+        # Each cycle a fresh canary proves the store healthy, so all poison
+        # records increment together and evict on the _MAX_FLUSH_ATTEMPTS-th.
+        self._drain_with_canary(q, _MAX_FLUSH_ATTEMPTS)
+
+        self.assertLessEqual(len(q.dead_letters()), _DLQ_MAX)
+
+    def test_eviction_aborted_when_dead_letter_persist_fails(self) -> None:
+        """Codex HIGH#1: if the durable dead-letter persist FAILS, the poison
+        record must NOT be popped/tombstoned (an ack'd write is never destroyed
+        without a recoverable copy) — it is retained + retried. Once persist
+        succeeds, the next healthy cycle evicts it."""
+        q, _store = self._queue_with_failing_store()
+        q.write(_record('poison-pf', 'POISON persist-fail'))
+
+        original = q._persist_dead_letter
+        q._persist_dead_letter = lambda *a, **k: False  # force durable persist to fail
+        try:
+            self._drain_with_canary(q, _MAX_FLUSH_ATTEMPTS + 2)
+            # Eviction aborted every cycle: record retained, not tombstoned, deque empty.
+            self.assertIsNotNone(q.get('poison-pf'), 'must NOT drop an unpersisted ack-d write')
+            self.assertNotIn('poison-pf', q._read_tombstone())
+            self.assertEqual(len(q.dead_letters()), 0)
+        finally:
+            q._persist_dead_letter = original
+
+        # Persist now succeeds -> the next healthy cycle evicts (counter >= _MAX).
+        self._drain_with_canary(q, 1)
+        self.assertIsNone(q.get('poison-pf'), 'evicted once the durable persist succeeds')
+        self.assertEqual(len(q.dead_letters()), 1)
+
+    def test_successful_flush_unaffected(self) -> None:
+        """Records that flush on the first try are unaffected by the DLQ path."""
+        store = _FakeMemoryStore()
+        q = WriteQueue(self._wal, memory_store=store, _start_drainer=False)
+        q.write(_record('ok-1', 'hello'))
+        q.write(_record('ok-2', 'world'))
+        q._drain_once()
+
+        self.assertEqual(len(store.calls), 2)
+        self.assertEqual(q.memtable_size()[0], 0)
+        self.assertEqual(len(q.dead_letters()), 0)
 
 
 if __name__ == '__main__':  # pragma: no cover

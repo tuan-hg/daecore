@@ -161,10 +161,10 @@ assert set(DEFAULT_MEMORY_KIND) == set(ContentType), (
 
 
 def epistemic_class_for_authority(authority: str | None) -> str:
-    """Config authority label → EpistemicClass value (RFC §5 provenance bridge).
+    """Config authority label → EpistemicClass value (provenance bridge).
 
     Only an explicit `canonical` (or an unstamped chunk, authority None) clears
-    the Salience floor as `canonical`. None→canonical preserves the pre-15.6
+    the Salience floor as `canonical`. None→canonical preserves the prior
     "curated corpus is canonical" behavior. Every other value — `local`,
     `imported`, or any unrecognized non-None (a hand-edited / restored store) —
     maps to `imported`, which sits OUTSIDE the floor `{canonical, confirmed}`:

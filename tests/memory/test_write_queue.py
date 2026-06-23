@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from daecore.store.write_queue import (
+    _MAX_FLUSH_ATTEMPTS,
     MAX_BYTES,
     MAX_ENTRIES,
     MemTableFullError,
@@ -447,12 +448,18 @@ def test_runtime_compaction_preserves_undrained(tmp_path):
     # Required to free byte budget before the loop's writes.
     wq._drain_once()
 
-    # Drive several drain cycles so the WAL crosses the trigger.
-    for i in range(5):
+    # Drive enough drain cycles to cross the compaction trigger, but keep
+    # stays-1's count of failures-while-the-store-is-healthy BELOW
+    # _MAX_FLUSH_ATTEMPTS — otherwise the (correct) poison-pill eviction would
+    # remove stays-1 as record-specific poison (it fails every cycle while the
+    # cycle-N records flush), and this test is about COMPACTION preserving an
+    # undrained record, not about eviction. stays-1 accrues 1 healthy-cycle
+    # failure on the initial drain above, so cap the loop at _MAX-2.
+    for i in range(_MAX_FLUSH_ATTEMPTS - 2):
         wq.write(_record('z' * 500, record_id=f'cycle-{i}'))
         wq._drain_once()
 
-    # The stay record is still in the MemTable.
+    # The stay record is still in the MemTable (not yet poison-evicted).
     assert wq.get('stays-1') is not None
 
     # WAL retains the stay record's line; flushed-and-compacted lines are gone.

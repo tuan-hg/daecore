@@ -48,8 +48,17 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
                     # Each content string is globally unique → 200 distinct records.
                     content = f"thread-{thread_idx}-record-{i:03d}"
                     try:
+                        # Declared types skip the free-form comprehension
+                        # classifier: this is a file-lock contention test
+                        # (PST-008), not a classifier-throughput test. Real
+                        # ONNX classify here would make the test slow and
+                        # environment-dependent (only when the bundle is
+                        # staged), and concurrent classifier inference has its
+                        # own dedicated coverage (test_locked_session,
+                        # test_write_classifier_warmup).
                         record = store.remember(
                             content,
+                            types=["observation"],
                             tier=MemoryTier.SHORT,
                             source="agent",
                         )

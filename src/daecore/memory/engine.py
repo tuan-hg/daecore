@@ -7,6 +7,7 @@ and have the intercept fire correctly.
 """
 from __future__ import annotations
 
+import threading
 from itertools import combinations
 from typing import TYPE_CHECKING, Any
 
@@ -47,12 +48,29 @@ from daecore.memory.coordinates import (
 from daecore.memory.validation import validate_record as _validate_record
 from daecore.memory.zone import derive_zone as _derive_zone
 
-# Lazy write-path comprehension classifier. Loaded once per process on the
-# first free-form remember (no declared types); None when unconfigured —
-# free-form writes then stamp the observation residual, the pre-classifier
-# behavior. Never loaded on declared-type writes.
+# Write-path comprehension classifier. Built once per process on the first
+# free-form remember (no declared types); None when unconfigured or when the
+# build failed — free-form writes then stamp the observation residual, the
+# pre-classifier behavior. Never built on declared-type writes.
+#
+# Construction is serialized under _write_classifier_lock and the ONNX session
+# is built eagerly while the lock is held (see _get_write_classifier). Two
+# threads on the lockless lazy path could otherwise each construct an
+# InferenceSession on the same instance concurrently. The embedder avoids this
+# via its own singleton lock plus a startup warmup; this mirrors that proven path.
+#
+# The classifier is pinned to the CPU execution provider. DirectML is ~4x
+# faster per classify, but this is a process-wide SINGLETON run from multiple
+# threads — the startup warmup builds it on the daecore-warmup thread, the WAL
+# drainer runs it, and the public store.remember() API runs it from caller
+# threads. DML sessions are thread-affine + device-serialized, so a singleton
+# built on one thread and run on another crashes the GPU (0xc0000374), and a
+# lock cannot fix cross-thread affinity. CPU has neither constraint, the write
+# path is async (its latency never reaches the caller), and CPU keeps the GPU
+# free for the heavy index-build batch work. Output is bit-identical CPU vs DML.
 _write_classifier = None
 _write_classifier_loaded = False
+_write_classifier_lock = threading.Lock()
 
 # Sentinel distinguishing "caller supplied no workspace origin" (resolve it from
 # the active-workspace pointer -- the legacy path for direct callers like the
@@ -65,12 +83,59 @@ _WORKSPACE_UNSET = object()
 
 
 def _get_write_classifier():
+    """The process-wide write classifier with its inference session already
+    built, or None when classification is unavailable or its build failed.
+
+    Construction is serialized and happens at most once. The ONNX session is
+    built eagerly here under the lock (via a throwaway classify), so the WAL
+    drainer that calls this on the hot write path always receives a ready
+    session and never first-constructs one itself. A late caller racing the
+    startup warmup blocks on the lock until the single build finishes rather
+    than starting a second concurrent construction.
+
+    Fail-soft: a build failure degrades to deterministic stamping for the life
+    of the process (returns None) — it never blocks a write and never
+    re-attempts a doomed native build on every subsequent write.
+    """
     global _write_classifier, _write_classifier_loaded
-    if not _write_classifier_loaded:
+    if _write_classifier_loaded:
+        return _write_classifier
+    with _write_classifier_lock:
+        if _write_classifier_loaded:
+            return _write_classifier
         from daecore.inference import comprehension_classifier as _cc
-        _write_classifier = _cc.load_default()
+        from daecore.inference.providers import query_path_providers
+        # Pin CPU. DML is ~4x faster per classify (≈25ms vs ≈103ms), but this
+        # singleton is built on the warmup thread and run from the drainer / the
+        # public store.remember() API on other threads; DML sessions are
+        # thread-affine + device-serialized, so cross-thread run crashes the GPU
+        # (0xc0000374) and a lock cannot fix affinity (empirically: DML here
+        # segfaults, CPU does not). The write path is async so CPU's latency is
+        # invisible, and CPU keeps the GPU free for the heavy index build.
+        clf = None
+        try:
+            clf = _cc.load_default(providers=query_path_providers())
+            if clf is not None:
+                clf.classify('warmup')  # force the ONNX session build here,
+                                        # under the lock, on the warming thread
+        except Exception:  # noqa: BLE001 — build failure (resolve/detect/load
+            # OR the warmup classify) must never block a write. Degrade to None
+            # and cache it (loaded=True below) so the doomed build is not
+            # re-attempted on every subsequent write.
+            clf = None
+        _write_classifier = clf
         _write_classifier_loaded = True
     return _write_classifier
+
+
+def warm_write_classifier() -> None:
+    """Pre-build the write classifier's inference session at daemon startup so
+    the WAL drainer never first-constructs it on the hot path. Fail-soft —
+    callers run this off the critical bind/readiness path."""
+    try:
+        _get_write_classifier()
+    except Exception:  # noqa: BLE001 — startup warmup must never abort serve
+        pass
 
 if TYPE_CHECKING:
     from daecore.memory.store import MemoryStore

@@ -60,6 +60,7 @@ works without an adapter layer.
 """
 from __future__ import annotations
 
+import collections
 import json
 import os
 import sys
@@ -84,6 +85,15 @@ DEFAULT_DRAIN_INTERVAL: float = 0.3  # 300 ms
 
 # Stall threshold multiplier.
 _STALL_MULTIPLIER: int = 5
+
+# Poison-pill eviction: max flush failures (on cycles where the store was
+# HEALTHY — see _drain_once) before a record is moved to the dead-letter file.
+# A store-wide outage never counts toward this, so eviction is record-specific.
+_MAX_FLUSH_ATTEMPTS: int = 5
+
+# In-memory dead-letter snapshot cap (oldest dropped when full); the DURABLE
+# trace is the dead-letter file (_dlq_path), which is never bounded here.
+_DLQ_MAX: int = 128
 
 
 class MemTableFullError(RuntimeError):
@@ -138,6 +148,11 @@ class WriteQueue:
 
         self._wal_path = Path(wal_path)
         self._tombstone_path = self._wal_path.with_suffix('.wal.tombstone')
+        # Durable dead-letter file: an evicted poison record is appended here
+        # (NDJSON) before it is tombstoned, so a record dropped from the live
+        # queue is still recoverable by an operator — the in-memory deque is
+        # bounded + process-local and would otherwise be the only trace.
+        self._dlq_path = self._wal_path.with_suffix('.wal.deadletter')
         self._memory_store = memory_store
         # Optional post-flush hook: called with the durably-stored
         # MemoryRecord after each successful flush (the index-projection
@@ -158,6 +173,15 @@ class WriteQueue:
         self._wal_bytes: int = 0
 
         self._lock = threading.Lock()
+
+        # Poison-pill eviction tracking: per-id flush failure counts, incremented
+        # ONLY on a drain cycle where the store proved healthy (>=1 other flush
+        # succeeded). Touched only from _drain_once (single drainer thread).
+        self._flush_failures: dict[str, int] = {}
+        # Dead-letter queue: bounded deque of (record_id, record, repr(exc)) tuples
+        # for records evicted as poison. The durable trace is _dlq_path; this is
+        # the live observability snapshot (dead_letters()).
+        self._dead_letters: collections.deque = collections.deque(maxlen=_DLQ_MAX)
 
         # Stall tracking.
         self._last_flush_at: float | None = None
@@ -376,6 +400,17 @@ class WriteQueue:
         with self._lock:
             return len(self._table), self._table_bytes
 
+    def dead_letters(self) -> list[tuple[str, dict, str]]:
+        """Return a snapshot of the dead-letter queue for observability.
+
+        Each entry is a (record_id, record, repr_exc) tuple representing a
+        record evicted after _MAX_FLUSH_ATTEMPTS consecutive flush failures.
+        The list is ordered oldest-first; the deque is bounded to _DLQ_MAX
+        entries (oldest are silently dropped when the queue is full).
+        """
+        with self._lock:
+            return list(self._dead_letters)
+
     # ------------------------------------------------------------------
     # Drainer
     # ------------------------------------------------------------------
@@ -399,16 +434,44 @@ class WriteQueue:
             to_flush = list(self._table.items())
 
         flushed_ids: list[str] = []
+        failed: list[tuple[str, dict, Exception]] = []
         for record_id, record in to_flush:
             try:
                 self._flush_one(record)
                 flushed_ids.append(record_id)
+                # Clear any prior failure count on success.
+                self._flush_failures.pop(record_id, None)
             except Exception as exc:
                 # Log but do not abort the drainer — other records may succeed.
                 print(
                     f"daecore drainer: flush failed for id={record_id!r}: {exc}",
                     file=sys.stderr,
                 )
+                failed.append((record_id, record, exc))
+
+        # Poison-pill eviction — ONLY when the store proved healthy THIS cycle
+        # (>=1 record flushed). A drain where EVERY record failed is the
+        # signature of a transient store-wide outage (e.g. SQLite "database is
+        # locked" / a Windows file-lock) — NOT a poison record. Evicting then
+        # would convert a recoverable outage into permanent loss of ack'd
+        # writes, violating the WAL's ack-after-fsync contract. So on an all-fail
+        # cycle we increment nothing and retry next cycle (the original safe
+        # behavior). A record that keeps failing WHILE OTHERS SUCCEED is
+        # genuinely record-specific poison and is evicted after
+        # _MAX_FLUSH_ATTEMPTS such cycles. A lone always-failing record (every
+        # cycle is all-fail) is never evicted — retried forever, the accepted
+        # fallback, since it cannot be distinguished from an outage of one.
+        if failed and flushed_ids:
+            for record_id, record, exc in failed:
+                self._flush_failures[record_id] = (
+                    self._flush_failures.get(record_id, 0) + 1
+                )
+                if self._flush_failures[record_id] >= _MAX_FLUSH_ATTEMPTS:
+                    # Clear the counter ONLY if the record was durably evicted;
+                    # a persist-failed eviction keeps the counter so the next
+                    # healthy cycle re-attempts (the record stays in the queue).
+                    if self._evict_poison(record_id, record, exc):
+                        self._flush_failures.pop(record_id, None)
 
         if flushed_ids:
             # Remove from MemTable and write tombstones.
@@ -432,6 +495,88 @@ class WriteQueue:
             # Reclaim WAL space if the file has grown past threshold.
             # No-op when the WAL is still small; cheap stat-free check.
             self._maybe_compact_wal()
+
+    def _evict_poison(self, record_id: str, record: dict, exc: Exception) -> bool:
+        """Evict a proven-poison record (repeatedly failed while the store was
+        healthy). Returns True iff the record was durably moved to the
+        dead-letter file AND removed from the queue.
+
+        Durability ordering is load-bearing: the record is persisted to the
+        durable dead-letter file FIRST (fsync'd), and ONLY after that is
+        confirmed do we pop it from the MemTable + tombstone it (which makes it
+        unrecoverable from the WAL). If the dead-letter persist fails, the
+        eviction is ABORTED — the record is left in the MemTable + WAL and
+        retried on the next healthy cycle (eviction re-attempted), so an ack'd
+        write is never destroyed without a recoverable copy. Fail-soft: never
+        propagates out of the drain loop."""
+        try:
+            # Persist FIRST. A failure here aborts the eviction (return False) so
+            # the record stays durable in the WAL — never popped/tombstoned
+            # without its dead-letter copy on disk.
+            if not self._persist_dead_letter(record_id, record, exc):
+                return False
+            self._dead_letters.append((record_id, record, repr(exc)))
+            with self._lock:
+                evicted = self._table.pop(record_id, None)
+                if evicted is not None:
+                    self._table_bytes -= len(evicted.get('content', '').encode('utf-8'))
+                    if self._table_bytes < 0:
+                        self._table_bytes = 0
+            print(
+                f"daecore drainer: POISON - dropping id={record_id!r} after "
+                f"{_MAX_FLUSH_ATTEMPTS} failed flushes while the store was healthy "
+                f"(record-specific; preserved to {self._dlq_path.name}): {exc}",
+                file=sys.stderr,
+            )
+            # Tombstone so replay never resurrects the evicted record into an
+            # endless re-eviction loop. Safe now that the payload is durably
+            # captured in the dead-letter file above. A tombstone-write failure
+            # is tolerated: the record reappears on a crash restart and is
+            # re-evicted (a harmless duplicate dead-letter line) — never lost.
+            try:
+                self._append_tombstone(record_id)
+            except Exception as tomb_exc:
+                print(
+                    f"daecore drainer: tombstone write failed for evicted "
+                    f"{record_id!r}: {tomb_exc}",
+                    file=sys.stderr,
+                )
+            return True
+        except Exception as evict_exc:
+            # Eviction itself must never propagate out of the drain loop.
+            print(
+                f"daecore drainer: eviction error for id={record_id!r}: {evict_exc}",
+                file=sys.stderr,
+            )
+            return False
+
+    def _persist_dead_letter(self, record_id: str, record: dict, exc: Exception) -> bool:
+        """Append an evicted record to the durable dead-letter NDJSON file and
+        fsync it. Returns True iff the line is confirmed durable.
+
+        Never raises — but the boolean return is the eviction's durability gate:
+        a False here keeps the record in the queue (see _evict_poison) rather
+        than tombstoning a write whose only recoverable copy failed to land. The
+        fsync matches the WAL/tombstone durability discipline so the dead-letter
+        copy is on disk before the WAL entry is tombstoned away."""
+        import json as _json
+        try:
+            line = _json.dumps(
+                {'record_id': record_id, 'record': record, 'error': repr(exc)},
+                ensure_ascii=False, separators=(',', ':'), default=str,
+            ) + '\n'
+            with open(self._dlq_path, 'a', encoding='utf-8') as f:
+                f.write(line)
+                f.flush()
+                os.fsync(f.fileno())
+            return True
+        except Exception as e:  # noqa: BLE001 — never raise; signal via return
+            print(
+                f"daecore drainer: dead-letter persist failed for {record_id!r} "
+                f"(eviction aborted, record retained): {e}",
+                file=sys.stderr,
+            )
+            return False
 
     def _flush_one(self, record: dict) -> None:
         """Persist one MemTable record to MemoryStore.
@@ -604,4 +749,6 @@ __all__ = [
     'MAX_ENTRIES',
     'MAX_BYTES',
     'WAL_COMPACT_TRIGGER_MULTIPLIER',
+    '_MAX_FLUSH_ATTEMPTS',
+    '_DLQ_MAX',
 ]
