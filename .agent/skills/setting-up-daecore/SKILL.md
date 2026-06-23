@@ -85,7 +85,21 @@ Tell the user to add this to `.mcp.json` at the repo root:
 }
 ```
 
-Then restart their MCP host (Claude Code, Cursor, Continue, etc.). The host will register one `recall_<source>` tool per `[[sources]]` entry in their `daecore.toml`, plus `recall_memory`, `recall_learnings` (past failures and reusable patterns), `recall_design` (design rationale and structure), `brief` (canonical corpus + generated memory in one budget-aware bundle), `remember`, `refresh_archive`, and `health` tools.
+Then restart their MCP host (Claude Code, Cursor, Codex, etc.). The recall surface is fixed and intent-routed — `[[sources]]` entries control what gets indexed, not what tools exist. Pick by the question being answered, and use several proactively before any planning, review, or debug session:
+
+| Tool | Answer it gives |
+|------|-----------------|
+| `recall_decisions(query)` | ADRs and design rationale — *why* a decision was made |
+| `recall_rules(query)` | Active conventions and invariants |
+| `recall_design(query)` | How a system, schema, or mechanism is built — structure, not rationale |
+| `recall_learnings(query)` | Past failures (TRAPs), resolved errors with root cause + fix, reusable patterns |
+| `recall_memory(query)` | Generated adaptive memory — "is there an active note on X?" |
+| `recall_timeline(query)` | Date-ordered stream — "what changed around a given time?" |
+| `recall_history()` | Parameter-less recency — "what was I just working on?" (most-recently-modified corpus + written + imported memory; derived excluded) |
+| `brief(task)` | Cross-source canonical + memory packet in one budget-aware bundle; default for planning, review, and debug |
+| `remember(content, ...)` | Durable free-form write — call proactively after discovering a trap, pattern, or decision; no type labels required (the classifier stamps the facets) |
+| `refresh_archive` | Re-index the corpus after config changes |
+| `health` | Server liveness and index stats |
 
 ## Step 6 (optional): evaluate retrieval quality
 

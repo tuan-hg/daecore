@@ -32,7 +32,7 @@ markdown corpus (per daecore.toml [[sources]])
        │                                 → optional cross-encoder rerank
        ▼
    server.py  → FastMCP stdio
-                + fixed facet recalls and source recalls for non-facet [[sources]]
+                + fixed, hand-built recall tools (facet + recency); NO per-source tools
                 + generated-memory write/recall tools
                 + generic brief / health
                 + read-only inventory resources
@@ -80,13 +80,13 @@ These shape identifiers are informational — they surface in diagnostics and pa
 
 ## MCP tool surface
 
-Auto-registered for non-facet `[[sources]]` entries in `daecore.toml`:
-
-- `recall_<source_name>(query, threshold, max_results)` — one per source whose intent is not covered by a fixed facet recall (for example handoffs or custom runbooks). Per-call K contract: `max_results=K` is the cap on this single tool invocation, not on the agent's per-question budget. Cross-source orchestration is the agent's responsibility. Default `max_results=20` matches the eval framework's hit@K target so agents reading top-K see the same set evals score against.
+The recall surface is **fixed and hand-built** — every recall tool is designed deliberately (listed below). There are **no per-source `recall_<source>` tools**: a `[[sources]]` entry (auto-detected, or explicitly declared in `daecore.toml`) feeds ingestion only. Its content reaches agents through the fixed facet/recency tools and `recall_memory`, never a dedicated `recall_<name>` tool. Per-call K contract: `max_results=K` caps a single tool invocation, not the agent's per-question budget; default `max_results=20` matches the eval framework's hit@K target.
 
 Always present:
 
 - `recall_learnings(query, threshold, max_results, ...)`, `recall_decisions(...)`, `recall_rules(...)`, and `recall_design(...)` — fixed facet-routed recalls over stamped content. Lessons and resolved errors route through `recall_learnings`; decision/rule/design sources route through their matching facet tools instead of source-routed duplicates.
+- `recall_timeline(query, since?, until?, ...)` — a topic's date-ordered evolution: corpus `corpus_date` hits merged with generated-memory's bi-temporal chain (`valid_at`), windowed and sorted by date rather than relevance.
+- `recall_history()` — **parameter-less** recency browse answering "what was I just working on": the most-recently-modified items across corpus + written + imported memory (**derived excluded**), newest first. Ordered by last-modified — `updated_at` for memory records, `corpus_date` for corpus docs. Non-mutating (does not activate the records it lists). Complements `recall_timeline` (topic evolution) and `recall_memory` (semantic relevance) with the recency axis.
 - `recall_memory(query, max_results, scope?)` — peer recall over the generated adaptive memory channel. Same per-call K shape as `recall_<source>`. By default, candidates are included so freshly written memories can surface and feed the distinct-query promotion gate; pass `include_candidates=false` for stricter promoted-memory-only recall. Under `[scope].mode = "strict"`, omitted `scope` is resolved to the current workspace scope; explicit `scope=` can still query another workspace, and `[scope].mode = "all"` restores cross-workspace recall. Overload-flagged memories are suppressed. Recall is itself a lifecycle event (recall_count++); the tool bypasses the result cache for this reason.
 - `remember(content, scope?, tags?, confidence?)` — generated-memory write path for reusable traps, patterns, decisions, constraints, observations, and handoff state. Content is free-form; a comprehension classifier stamps the facet set (trap / decision / rule / design; observation residual) from the content, and durability derives from the stamps. Records are attributed to the MCP producer, scoped to the current repo by default, stored under the portable memory home, and inserted as lower-trust candidates until lifecycle gates promote them. A success response is a confirmed persistence acknowledgement; lock, disk, or fsync failures return an explicit unpersisted-write error instead of silently dropping the memory.
 - `daecore export --format portable FILE` / `daecore import FILE [--force]` — cross-machine generated-memory backup path. Plaintext homes use records-only JSONL with local absolute paths tokenized. Encrypted homes use an inspectable tar.gz archive with per-project records, events, edges, bindings, and conversations, and export requires TTY confirmation plus fresh keychain re-authentication. Import refuses to overwrite existing records, project stores, or pending App-WAL entries without `--force`, replaces stale encrypted destination projects on forced restore, and runs a full `daecore refresh`.

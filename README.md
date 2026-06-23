@@ -31,8 +31,8 @@ search box.
 
 ## What's in the box
 
-- **Hybrid retrieval pipeline** — BM25 (FTS5) + dense (sqlite-vec) + RRF / TM2C2 fusion, with optional cross-encoder rerank via `DAECORE_RERANK_MODE`, all local. SQLite single-file index. Full refreshes reuse unchanged embeddings through a content-hash cache; `daecore refresh --incremental` applies source-file deltas when you want a fast opt-in update. No cloud, no API keys, no recurring cost at query time.
-- **Intent-routed MCP tools** — fixed facet tools such as `recall_learnings`, `recall_decisions`, `recall_rules`, and `recall_design`, plus source-routed tools for non-facet `[[sources]]` such as handoffs or custom runbooks. The agent calls the tool whose intent matches the question's shape, not a generic `search()`. `parser = "auto"` is the normal default, so users do not need to pre-format docs before indexing.
+- **Hybrid retrieval pipeline** — BM25 (FTS5) + dense (sqlite-vec) + RRF / TM2C2 fusion, with optional cross-encoder rerank via `DAECORE_RERANK_MODE`, all local. SQLite single-file index. Refreshes reuse unchanged embeddings through a content-hash cache (a refresh with no source changes re-embeds nothing); a bare `daecore refresh` re-indexes the current workspace, `--all`/`--global` rebuilds every registered workspace, and the live file-watcher applies per-file deltas in the background. No cloud, no API keys, no recurring cost at query time.
+- **Fixed, hand-built MCP recall surface** — `recall_learnings`, `recall_decisions`, `recall_rules`, `recall_design` (facet-routed over stamped content), `recall_timeline` (date-ordered topic evolution: corpus + generated memory), `recall_history` (parameter-less recency: most-recently-modified across corpus and written + imported memory, derived excluded), and `recall_memory` (semantic search over generated adaptive memory). The recall surface is deliberately fixed; adding a `[[sources]]` entry feeds ingestion, not the tool list. The agent calls the tool whose intent matches the question's shape, not a generic `search()`.
 - **Daecore Console** — localhost FastAPI + React UI. 3D graph visualization of the corpus, recent activations as the agent retrieves, drag-to-pin layout, UMAP-3D embedding-space toggle, and read-only operational stats. Launch with `daecore ui`.
 - **Latency layer** — vocabulary preflight short-circuits short queries with no corpus-term overlap (saves the full ~100-250ms pipeline); reranker early-exit skips the cross-encoder when no candidate has reasonable dense affinity. Both fail open.
 - **Agentic maintenance + evidence** — `daecore maintain` gives MCP-aware agents a report-only memory health check; it is dev-only in default help and `--apply-safe` writes generated artifacts only. `daecore explain` returns retrieval provenance for queries and W3C PROV-style generated-memory provenance for `mem_*` ids, so agents and operators can verify context before relying on it.
@@ -59,12 +59,12 @@ Daecore indexes that markdown corpus once, exposes it to your agent through MCP 
 |---|---|---|---|---|---|
 | Local-only by default | partial | no | no (cloud) | yes | **yes** |
 | Markdown-first | no | no | code-first | yes | **yes** |
-| Per-source MCP tools | no | no | no | no | **yes** |
+| Fixed intent-routed MCP recall | no | no | no | no | **yes** |
 | Structure-aware parsers | no | partial | no | no | **yes (4 built-in)** |
 | Localhost observability UI | no | no | opaque indexes | no MCP | **yes (Console)** |
 | Single-user corpus assumption | yes | no | no | yes | **yes (by design)** |
 
-None of those rows alone is novel. The combination — local, structure-aware, per-source-tooled, observable — is what Daecore is for.
+None of those rows alone is novel. The combination — local, structure-aware, intent-routed recall, observable — is what Daecore is for.
 
 ## Install
 
@@ -74,7 +74,7 @@ daecore install --yes  # config + warm + setup + refresh + doctor
 ```
 
 Language note: v1 defaults are English-focused (`Alibaba-NLP/gte-modernbert-base`
-embedder and `jinaai/jina-reranker-v1-turbo-en` reranker). Non-English
+embedder and `daecore/gte-reranker-modernbert` reranker). Non-English
 corpora can be indexed, but semantic recall quality is not a supported
 baseline; configure and evaluate a multilingual model before relying on it.
 
@@ -196,7 +196,7 @@ Add to your project's `.mcp.json`:
 }
 ```
 
-Restart your MCP host. The MCP tools include fixed facet recalls (`recall_learnings`, `recall_decisions`, `recall_rules`, `recall_design`), source-routed `recall_<source>` tools for non-facet sources such as handoffs/custom corpus blocks, plus `recall_memory`, `remember`, `brief`, `health`, guarded maintenance tools, and read-only `daecore://...` inventory resources.
+Restart your MCP host. The MCP recall surface is fixed and hand-built: `recall_learnings`, `recall_decisions`, `recall_rules`, `recall_design` (facet-routed over stamped content), `recall_timeline` (date-ordered topic evolution), `recall_history` (parameter-less recency browse over corpus + written + imported memory, derived excluded), `recall_memory` (generated adaptive memory), plus `remember`, `brief`, `health`, guarded maintenance tools, and read-only `daecore://...` inventory resources. Adding a `[[sources]]` entry to `daecore.toml` controls what gets indexed — it does not create a new tool.
 
 The MCP write surface is intentionally narrow. `remember` writes generated memory to the portable user-home store; conflict tools write lifecycle events; `refresh_archive` rebuilds the corpus index and defaults to refusing the call unless `DAECORE_MCP_ALLOW_REFRESH=1` is set in the environment that launches the MCP server. CLI `daecore refresh` is unaffected — that path runs as the user, not the agent.
 
@@ -207,7 +207,7 @@ The MCP write surface is intentionally narrow. `remember` writes generated memor
 | `daecore install [--yes]` | Happy-path bootstrap: config, model warm, host setup, refresh, and doctor |
 | `daecore warm` | Warm local cache with embedder + reranker bundles (~150 MB) |
 | `daecore setup` | Wire Daecore into agent hosts (.claude/, .codex/, .cursor/, AGENTS.md) |
-| `daecore refresh [--incremental]` | Re-index source files; default is a full metadata rebuild with content-hash embedding reuse, `--incremental` applies source-file deltas |
+| `daecore refresh [--all]` | Re-index the current workspace (full rebuild with content-hash embedding reuse); `--all`/`--global` rebuilds every registered workspace |
 | `daecore export --format portable FILE` | Export a portable generated-memory archive |
 | `daecore import FILE [--force]` | Restore a portable generated-memory archive and refresh the index |
 | `daecore backup DIR [--force]` | Create a WAL-safe same-host backup directory |
@@ -251,7 +251,7 @@ Memory-specific model work should start with `daecore memory bootstrap-golden`, 
 
 Agents that need both durable corpus evidence and generated memory should prefer MCP `brief`. It keeps canonical corpus and generated memory as separate channels, filters unvalidated overload/candidate memories, and labels generated memory as lower-authority context. Use `brief(..., format="json")` plus `daecore memory eval-context` to measure canonical-precedence and memory-noise cases.
 
-Recommended agent loop: before non-trivial planning, review, debugging, or implementation, call `brief` or a targeted `recall_<source>` tool. During work, use targeted recalls instead of broad fan-out when the intent is clear. After discovering a durable reusable trap, pattern, decision, constraint, observation, or handoff state, call `remember`; generated memories enter lifecycle gates as lower-trust candidates and either earn recall strength or decay. If generated memory conflicts with canonical corpus evidence, use `flag_conflict` and then `resolve_conflict` after verification.
+Recommended agent loop: before non-trivial planning, review, debugging, or implementation, call `brief` or a targeted recall tool (`recall_learnings`, `recall_decisions`, `recall_rules`, `recall_design`, or `recall_timeline`). During work, prefer targeted recalls over broad fan-out when the intent is clear. After discovering a durable reusable trap, pattern, decision, constraint, observation, or handoff state, call `remember`; generated memories enter lifecycle gates as lower-trust candidates and either earn recall strength or decay. If generated memory conflicts with canonical corpus evidence, use `flag_conflict` and then `resolve_conflict` after verification.
 
 The checked-in context-composition baseline lives in `eval/fixtures/memory_context/golden.jsonl`, `eval/fixtures/memory_context/bundles.baseline.json`, and `eval/fixtures/memory_context/baseline.json`. Treat it as a small regression fixture for the composer, not as a broad model-quality benchmark. To get live metrics from the current index/store, run `daecore memory capture-context --golden eval/fixtures/memory_context/golden.jsonl --output eval/memory_context_live.json`, then `daecore memory eval-context --golden eval/fixtures/memory_context/golden.jsonl --bundle eval/memory_context_live.json`.
 
@@ -276,7 +276,7 @@ See [`docs/ai-workflow-template.md`](docs/ai-workflow-template.md) for optional 
 
 ## Architecture (one-paragraph)
 
-Markdown corpus → parser → SQLite + sqlite-vec + FTS5 single file. Query routes through hybrid BM25 + dense fusion (RRF or TM2C2), with optional cross-encoder rerank when `DAECORE_RERANK_MODE` is set, then MCP response. Default index storage path is per-repo at `<repo_root>/.daecore/index.db` (override via `[index].path` or `DAECORE_INDEX`). Generated memory lives under the Daecore home: legacy plaintext homes use `~/.daecore/memory/`, while encrypted homes use per-project `store.enc` databases. Default embedder: `Alibaba-NLP/gte-modernbert-base`. Default reranker: `jinaai/jina-reranker-v1-turbo-en`. Both defaults are English-focused and swappable per config.
+Markdown corpus → parser → SQLite + sqlite-vec + FTS5 single file. Query routes through hybrid BM25 + dense fusion (RRF or TM2C2), with optional cross-encoder rerank when `DAECORE_RERANK_MODE` is set, then MCP response. Default index storage path is per-repo at `<repo_root>/.daecore/index.db` (override via `[index].path` or `DAECORE_INDEX`). Generated memory lives under the Daecore home: legacy plaintext homes use `~/.daecore/memory/`, while encrypted homes use per-project `store.enc` databases. Default embedder: `Alibaba-NLP/gte-modernbert-base`. Default reranker: `daecore/gte-reranker-modernbert`. Both defaults are English-focused and swappable per config.
 
 Full details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 

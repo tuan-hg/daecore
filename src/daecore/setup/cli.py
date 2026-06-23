@@ -459,18 +459,22 @@ _HOST_DISPLAY: dict[str, tuple[str, str, str]] = {
     'claude':    ('Claude Code', 'user', 'hooks + settings + MCP, and ~/.claude/CLAUDE.md'),
     'codex':     ('Codex CLI',   'user', 'MCP server in ~/.codex/config.toml'),
     'cursor':    ('Cursor',      'user', 'MCP server + always-on rule in ~/.cursor/'),
-    'agents_md': ('AGENTS.md',   'repo', 'cross-host memory primer, committed to the repo'),
-    'claude_md': ('CLAUDE.md',   'repo', 'Daecore section merged into each CLAUDE.md'),
-    'copilot':   ('Copilot',     'repo', '.github/copilot-instructions.md primer'),
+    'agents_md': ('AGENTS.md',   'workspace', 'cross-host memory primer, committed to the workspace'),
+    'claude_md': ('CLAUDE.md',   'workspace', 'Daecore section merged into each CLAUDE.md'),
+    'copilot':   ('Copilot',     'workspace', '.github/copilot-instructions.md primer'),
 }
 
+# Width of the scope tag column ('user' vs 'workspace'), so the description
+# column lines up across both groups.
+_SCOPE_W = max(len(v[1]) for v in _HOST_DISPLAY.values())
+
 # Grouped so the scope model is legible at a glance: user-scope integrations
-# install once for every workspace; repo primers are opt-in files committed
-# into this repository.
+# install once for every workspace; workspace primers are opt-in files
+# committed into the workspace.
 _PICK_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ('agent integrations  —  user-scope (one setup reaches every workspace)',
      ('claude', 'codex', 'cursor')),
-    ('repo primers  —  opt-in, committed into this repository',
+    ('workspace primers  —  opt-in, committed into the workspace',
      ('agents_md', 'claude_md', 'copilot')),
 )
 
@@ -487,18 +491,18 @@ def _interactive_pick(signals: dict) -> dict[str, bool]:
     except ImportError:
         return _stdin_pick(signals)
 
-    # Foreground-only palette: a CHECKED row is green text; the CURSOR row is
-    # accent text plus the pointer — never reverse-video. questionary's default
-    # styles a selected item with reverse video, which reads as an unexplained
-    # highlight bar.
+    # The CURSOR row gets an explicit accent BACKGROUND BAR so "where am I" is
+    # unmistakable at a glance; a CHECKED row is green. We choose the bar colour
+    # rather than questionary's default reverse-video, which inverts a row's
+    # fg/bg unpredictably across themes and reads as an unexplained highlight.
     qstyle = Style([
         ('qmark', 'fg:#00afaf bold'),
         ('question', 'bold'),
         ('instruction', 'fg:#808080 italic'),
         ('separator', 'fg:#808080'),
-        ('pointer', 'fg:#00afff bold'),
-        ('highlighted', 'fg:#00afff bold noreverse'),
-        ('selected', 'fg:#5faf87 noreverse'),
+        ('pointer', 'fg:#00d7ff bold'),
+        ('highlighted', 'fg:#ffffff bold bg:#005f87'),
+        ('selected', 'fg:#5faf87 bold'),
         ('text', ''),
         ('disabled', 'fg:#808080 italic'),
     ])
@@ -509,7 +513,7 @@ def _interactive_pick(signals: dict) -> dict[str, bool]:
         choices.append(questionary.Separator(f'  {title}'))
         for host in hosts:
             name, scope, desc = _HOST_DISPLAY[host]
-            label = f'{name:<{name_w}}  {scope:<4}  {desc}'
+            label = f'{name:<{name_w}}  {scope:<{_SCOPE_W}}  {desc}'
             choices.append(questionary.Choice(label, value=host, checked=signals[host].detected))
 
     print()
@@ -536,7 +540,7 @@ def _stdin_pick(signals: dict) -> dict[str, bool]:
             default_on = signals[host].detected
             tag = 'Y/n' if default_on else 'y/N'
             try:
-                ans = input(f'  {name:<{name_w}}  {scope}  {desc}  [{tag}] ').strip().lower()
+                ans = input(f'  {name:<{name_w}}  {scope:<{_SCOPE_W}}  {desc}  [{tag}] ').strip().lower()
             except EOFError:
                 ans = ''
             enabled[host] = default_on if ans == '' else ans.startswith('y')

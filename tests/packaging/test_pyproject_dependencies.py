@@ -91,4 +91,4 @@ def test_readme_documents_canonical_install_and_language_limit() -> None:
     assert 'daecore install --yes' in text
     assert 'Language note: v1 defaults are English-focused' in text
     assert 'Alibaba-NLP/gte-modernbert-base' in text
-    assert 'jinaai/jina-reranker-v1-turbo-en' in text
+    assert 'daecore/gte-reranker-modernbert' in text

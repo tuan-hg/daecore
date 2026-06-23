@@ -21,6 +21,7 @@ Pipeline:
 Usage:
     <python> scripts/lora_reranker_finetune.py train [--train-file P] [--dev-file P]
                                                       [--epochs N] [--lr F] [--batch N] [--temp F]
+                                                      [--loss flat|gain|lambda]
     <python> scripts/lora_reranker_finetune.py export
     <python> scripts/lora_reranker_finetune.py all
 """
@@ -95,6 +96,33 @@ def _ndcg_at_10(scores, teacher) -> float:
     return dcg / idcg if idcg > 0 else 0.0
 
 
+def _lambda_loss(logits, teacher):
+    """LambdaRank loss: pairwise logistic loss weighted by the |ΔNDCG| of swapping
+    each pair at the student's CURRENT ranking — optimizes NDCG directly rather than
+    matching a soft distribution. `logits` = student scores (n,), `teacher` = graded
+    relevance (n,). Returns the summed per-row loss (caller divides by the grad-accum
+    batch). The ΔNDCG weight is detached (a constant multiplier; the gradient flows
+    only through the pairwise score margin)."""
+    import torch
+    import torch.nn.functional as F
+
+    n = logits.shape[0]
+    g = 2.0 ** teacher - 1.0                                     # gains
+    order = torch.argsort(logits, descending=True)
+    ranks = torch.empty(n, device=logits.device, dtype=torch.float32)
+    ranks[order] = torch.arange(1, n + 1, device=logits.device, dtype=torch.float32)
+    disc = 1.0 / torch.log2(1.0 + ranks)                        # discount at the student rank
+    ideal_g, _ = torch.sort(g, descending=True)
+    ideal_disc = 1.0 / torch.log2(2.0 + torch.arange(n, device=logits.device, dtype=torch.float32))
+    maxdcg = (ideal_g * ideal_disc).sum().clamp_min(1e-8)
+    g_diff = g.unsqueeze(1) - g.unsqueeze(0)                     # (n,n) g_i - g_j
+    delta_ndcg = (g_diff.abs() * (disc.unsqueeze(1) - disc.unsqueeze(0)).abs() / maxdcg).detach()
+    s_diff = logits.unsqueeze(1) - logits.unsqueeze(0)          # (n,n) s_i - s_j
+    pos = (g_diff > 0).float()                                  # 1 where i is more relevant than j
+    # For each such pair, want s_i > s_j: log(1+exp(-(s_i-s_j))) = softplus(-s_diff).
+    return (pos * delta_ndcg * F.softplus(-s_diff)).sum()
+
+
 def cmd_train(args) -> None:
     # pyarrow before torch — same load-order guard as lora_retrain.py.
     import copy
@@ -118,7 +146,7 @@ def cmd_train(args) -> None:
     lr = getattr(args, 'lr', LR)
     batch = getattr(args, 'batch', TRAIN_BATCH)
     temp = getattr(args, 'temp', TEMP)
-    loss_mode = getattr(args, 'loss', 'gain')   # 'gain' = relevance-weighted (default); 'flat' = unweighted
+    loss_mode = getattr(args, 'loss', 'flat')   # 'flat' = unweighted soft-CE (gate winner); 'gain'/'lambda' = alternatives
     print(f"loss mode: {loss_mode}", file=sys.stderr)
 
     # Train and dev are SEPARATE files (the builder holds out a seeded dev
@@ -220,29 +248,33 @@ def cmd_train(args) -> None:
                 outputs = model(**encodings)
                 # outputs.logits shape: (len(candidates), 1); squeeze to (len(candidates),)
                 logits = outputs.logits.squeeze(-1)
-                # Listwise soft cross-entropy (distillation): soft teacher target
-                # over candidates vs student log-probs, both at temperature T.
                 teacher = torch.tensor(
                     [c["teacher_score"] for c in candidates],
                     dtype=torch.float32, device=dev,
                 )
-                t_prob = F.softmax(teacher / temp, dim=0)        # soft target
-                s_logp = F.log_softmax(logits / temp, dim=0)     # student log-probs
-                # T^2 keeps the gradient scale ~constant across T; /batch folds
-                # the grad-accumulation window into the loss.
-                if loss_mode == "flat":
-                    # Unweighted listwise soft-CE: every candidate term weighs
-                    # equally. Kept as an ablation control for the gain weighting.
-                    loss = -(t_prob * s_logp).sum() * (temp * temp) / batch
+                if loss_mode == "lambda":
+                    # LambdaRank: pairwise logistic loss weighted by the |ΔNDCG| of
+                    # swapping each pair at the student's current ranking — optimizes
+                    # NDCG directly. Unlike gain-weighting (which scales per-candidate
+                    # soft-CE magnitude), it targets PAIR ORDER, concentrating capacity
+                    # on the swaps that most move the ranking metric. Raw logits (no
+                    # temperature); /batch folds the grad-accum window.
+                    loss = _lambda_loss(logits.float(), teacher) / batch
                 else:
-                    # Gain-weighted (default): scale each candidate's term by its
-                    # graded GAIN (2**score-1 -> 3:7, 2:3, 1:1, 0:0). The target is
-                    # RELEVANCE, not a fixed top-k cut: because the served top_k is
-                    # adaptive, capacity concentrates on lifting answer-bearing
-                    # (high-gain) chunks rather than deep positional ordering.
-                    # Per-row loss scales with the row's gains.
-                    gains = 2.0 ** teacher - 1.0
-                    loss = -(gains * t_prob * s_logp).sum() * (temp * temp) / batch
+                    # Listwise soft cross-entropy (distillation): soft teacher target
+                    # over candidates vs student log-probs, both at temperature T.
+                    t_prob = F.softmax(teacher / temp, dim=0)        # soft target
+                    s_logp = F.log_softmax(logits / temp, dim=0)     # student log-probs
+                    # T^2 keeps the gradient scale ~constant across T; /batch folds
+                    # the grad-accumulation window into the loss.
+                    if loss_mode == "flat":
+                        # Unweighted listwise soft-CE: every candidate term weighs equally.
+                        loss = -(t_prob * s_logp).sum() * (temp * temp) / batch
+                    else:  # gain
+                        # Gain-weighted: scale each term by graded GAIN (2**score-1).
+                        # NOTE: lost the served gate to flat — retained for ablation only.
+                        gains = 2.0 ** teacher - 1.0
+                        loss = -(gains * t_prob * s_logp).sum() * (temp * temp) / batch
 
             scaler.scale(loss).backward()
             total_loss += float(loss) * batch
@@ -387,8 +419,9 @@ def main() -> None:
                          help="gradient-accumulation step count (not tokeniser batch)")
     p_train.add_argument("--temp", type=float, default=TEMP,
                          help="distillation temperature for the soft-CE loss")
-    p_train.add_argument("--loss", choices=("gain", "flat"), default="gain",
-                         help="gain=relevance-weighted (default); flat=unweighted soft-CE")
+    p_train.add_argument("--loss", choices=("gain", "flat", "lambda"), default="flat",
+                         help="flat=unweighted soft-CE (default, gate winner); gain=relevance-weighted "
+                              "(lost the gate); lambda=LambdaRank pairwise NDCG-direct")
 
     sp.add_parser("export", help="Export merged model to ONNX + int8").set_defaults(
         func=cmd_export
@@ -402,7 +435,7 @@ def main() -> None:
     p_all.add_argument("--lr", type=float, default=LR)
     p_all.add_argument("--batch", type=int, default=TRAIN_BATCH)
     p_all.add_argument("--temp", type=float, default=TEMP)
-    p_all.add_argument("--loss", choices=("gain", "flat"), default="gain")
+    p_all.add_argument("--loss", choices=("gain", "flat", "lambda"), default="flat")
 
     args = ap.parse_args()
     args.func(args)

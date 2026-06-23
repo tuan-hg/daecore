@@ -16,6 +16,10 @@ Commands:
             distillation is scale-invariant, so it sidesteps MarginMSE
             scale-matching and the base-anchored-negative failure mode of
             margin mining — prepare/mine_neg are retained for reference only.
+            ``--objective infonce`` instead trains a multi-positive supervised
+            contrastive loss with in-batch negatives — a retriever-shaped
+            objective where positives must beat the whole batch's passage pool,
+            not just re-order one candidate list — selected on a global dev MRR.
   export    merge_and_unload the LoRA adapter, optimum-cli ONNX export,
             dynamic int8 quantization via _ft_onnx.quantize_to_int8
 
@@ -86,6 +90,16 @@ TEMP = 2.0
 # them into usable logits before the temperature softmax. Constant (not learned)
 # for reproducibility.
 SIM_SCALE = 20.0
+
+# Retriever (InfoNCE) objective. SIM_SCALE doubles as the contrastive logit
+# scale: 20.0 == temperature 0.05, the standard for L2-normalized embeddings.
+# The batch IS the contrastive batch — every other query's passages are in-batch
+# negatives — so a larger batch means more negatives, bounded by GPU memory.
+# Positives and negatives are defined by the graded teacher, never by the
+# student's own similarity, so the objective carries no self-distillation loop.
+INFONCE_SCALE = SIM_SCALE
+INFONCE_BATCH = 8
+SHUFFLE_SEED = 13
 
 
 # ---------------------------------------------------------------------------
@@ -229,10 +243,247 @@ def _ndcg_at_10(scores, teacher) -> float:
     return dcg / idcg if idcg > 0 else 0.0
 
 
+def _infonce_dev_mrr(encode, dev_rows, dev, amp):
+    """Global dev MRR for the retriever objective: each dev query's positives
+    ranked against the ENTIRE dev passage bank, not a per-row candidate list.
+    Retrieval-shaped, so checkpoint selection tracks corpus ranking rather than
+    local re-ordering of an already-retrieved list."""
+    import torch
+
+    rows = [r for r in dev_rows
+            if any(c["teacher_score"] >= 2 for c in r["candidates"]) and len(r["candidates"]) >= 2]
+    if not rows:
+        return 0.0
+    qtexts = [r["query"] for r in rows]
+    texts, owner, is_pos = [], [], []
+    for ri, r in enumerate(rows):
+        for c in r["candidates"]:
+            texts.append(c["text"])
+            owner.append(ri)
+            is_pos.append(c["teacher_score"] >= 2)
+
+    def _bank(items, sub=128):
+        return torch.cat([encode(items[i:i + sub]) for i in range(0, len(items), sub)], dim=0)
+
+    with torch.no_grad(), torch.autocast(device_type=dev.type, dtype=torch.float16, enabled=amp):
+        q_emb = _bank(qtexts)              # (Nq, d)
+        p_emb = _bank(texts)              # (P, d)
+        sims = (q_emb @ p_emb.T).float()  # (Nq, P)
+    owner_t = torch.tensor(owner, device=sims.device)
+    pos_t = torch.tensor(is_pos, device=sims.device)
+    order = sims.argsort(dim=1, descending=True)
+    mrr = 0.0
+    for i in range(len(rows)):
+        tgt = (owner_t == i) & pos_t            # this query's positives in the bank
+        hit = tgt[order[i]].nonzero()           # ranked positions of those positives
+        if len(hit):
+            mrr += 1.0 / (int(hit[0]) + 1)
+    return mrr / len(rows)
+
+
+def _infonce_loss(logits, owner_t, gain_t, gain_weight):
+    """Multi-positive InfoNCE from a (B, P) query-passage logit matrix.
+
+    owner_t (P,): which query 0..B-1 owns each passage. gain_t (P,): graded gain
+    per passage, >0 iff it is a positive. For each query, its positives must beat
+    a negative pool = every passage EXCEPT that query's own positives (its own
+    graded non-positives + all other queries' passages). Each positive
+    contributes log P(positive over its pool), weighted by gain unless
+    gain_weight is off. Other positives of the same query are excluded from its
+    own denominator so positives are not pushed apart."""
+    import torch
+
+    B = logits.shape[0]
+    own = owner_t.unsqueeze(0) == torch.arange(B, device=logits.device).unsqueeze(1)  # (B,P)
+    pos_mask = own & (gain_t.unsqueeze(0) > 0)                    # query i's own positives
+    neg_logits = logits.masked_fill(pos_mask, float("-inf"))
+    lse_neg = torch.logsumexp(neg_logits, dim=1)                  # (B,) over each query's negatives
+    pos_idx = pos_mask.nonzero(as_tuple=False)                   # (Npos, 2): (query, passage)
+    i_ix, j_ix = pos_idx[:, 0], pos_idx[:, 1]
+    s_ip = logits[i_ix, j_ix]                                    # (Npos,)
+    logp = s_ip - torch.logaddexp(s_ip, lse_neg[i_ix])          # log P(positive over its neg pool)
+    w = gain_t[j_ix] if gain_weight else torch.ones_like(logp)
+    return -(w * logp).sum() / w.sum().clamp_min(1e-6)
+
+
+def _train_infonce(peft_model, encode, train_rows, dev_rows, opt, scaler, sched,
+                   dev, amp, epochs, batch, scale, gain_weight):
+    """Multi-positive supervised InfoNCE for the bi-encoder retriever.
+
+    Each batch is a real contrastive batch. A query's graded positives
+    (teacher_score >= 2) must out-score a pool of negatives drawn from the rest
+    of the batch: the query's own teacher-graded non-positives AND every other
+    query's passages (cross-query in-batch negatives). The distillation
+    objective's per-row softmax only ever saw one base-retrieved candidate list;
+    here the negatives are global to the batch, so the encoder gets pressure to
+    separate positives from unrelated chunks corpus-wide, not just to re-order a
+    list it already ranks well. Positives and negatives are defined by the graded
+    teacher, never the student's own similarity, so there is no self-distillation
+    loop.
+
+    Multi-positive: each positive contributes a term, weighted by its graded gain
+    (2**score - 1) unless gain_weight is off. Checkpoint selection uses the global
+    dev MRR from _infonce_dev_mrr."""
+    import copy
+    import random
+
+    import torch
+    from peft import get_peft_model_state_dict, set_peft_model_state_dict
+
+    rng = random.Random(SHUFFLE_SEED)
+    rows = [r for r in train_rows
+            if any(c["teacher_score"] >= 2 for c in r["candidates"]) and len(r["candidates"]) >= 2]
+
+    def _bank(items, sub=64):
+        return torch.cat([encode(items[i:i + sub]) for i in range(0, len(items), sub)], dim=0)
+
+    best_dev, best_state = -1.0, None
+    for ep in range(epochs):
+        rng.shuffle(rows)
+        peft_model.train()
+        total_loss, n_steps = 0.0, 0
+        for bstart in range(0, len(rows), batch):
+            brows = rows[bstart:bstart + batch]
+            if len(brows) < 2:
+                continue   # need >=2 queries for cross-query in-batch negatives
+            queries = [r["query"] for r in brows]
+            texts, owner, gain = [], [], []
+            for ri, r in enumerate(brows):
+                for c in r["candidates"]:
+                    texts.append(c["text"])
+                    owner.append(ri)
+                    s = c["teacher_score"]
+                    gain.append((2.0 ** s - 1.0) if s >= 2 else 0.0)
+            with torch.autocast(device_type=dev.type, dtype=torch.float16, enabled=amp):
+                q_emb = encode(queries)        # (B, d)
+                p_emb = _bank(texts)           # (P, d)
+                # fp32 for a numerically stable masked logsumexp over negatives.
+                logits = (q_emb @ p_emb.T).float() * scale     # (B, P)
+            owner_t = torch.tensor(owner, device=logits.device)
+            gain_t = torch.tensor(gain, device=logits.device, dtype=torch.float32)
+            loss = _infonce_loss(logits, owner_t, gain_t, gain_weight)
+
+            scaler.scale(loss).backward()
+            scaler.step(opt)
+            scaler.update()
+            sched.step()
+            opt.zero_grad()
+            total_loss += float(loss)
+            n_steps += 1
+
+        peft_model.eval()
+        dev_mrr = _infonce_dev_mrr(encode, dev_rows, dev, amp)
+        peft_model.train()
+        print(f"epoch {ep + 1}/{epochs} loss {total_loss / max(n_steps, 1):.4f} "
+              f"({len(rows)} rows / {n_steps} batches) dev_mrr {dev_mrr:.4f} "
+              f"(n_dev={len(dev_rows)})", file=sys.stderr)
+        if dev_mrr > best_dev:
+            best_dev = dev_mrr
+            best_state = copy.deepcopy(get_peft_model_state_dict(peft_model))
+
+    if best_state is not None:
+        set_peft_model_state_dict(peft_model, best_state)
+        print(f"restored best-dev adapter (dev_mrr {best_dev:.4f})", file=sys.stderr)
+    return best_state, best_dev
+
+
+def _train_distill(peft_model, encode, train_rows, dev_rows, opt, scaler, sched,
+                   dev, amp, epochs, batch, temp):
+    """Listwise soft-label distillation of the bi-encoder (the default objective).
+
+    Embed the query and its candidates, take cosine sims, and match the student's
+    softmax over candidates to the teacher's softmax over teacher_score —
+    temperature-scaled soft cross-entropy. One row at a time (query + ~12
+    candidates), grad-accumulated over `batch` rows. Selected on a graded
+    candidate-list NDCG@10."""
+    import copy
+
+    import torch
+    import torch.nn.functional as F
+    from peft import get_peft_model_state_dict, set_peft_model_state_dict
+
+    best_dev = -1.0
+    best_state = None
+    peft_model.train()
+    for ep in range(epochs):
+        total_loss = 0.0
+        opt.zero_grad()
+        n_contrib = 0     # contributing (non-skipped) rows in this accum window
+        contributed = 0   # epoch total, for the log line
+        for row in train_rows:
+            candidates = row["candidates"]
+            if len(candidates) < 2:
+                # Soft-CE over a single candidate is degenerate. Skipped rows
+                # must NOT advance the accumulation window.
+                continue
+
+            texts = [c["text"] for c in candidates]
+            with torch.autocast(device_type=dev.type, dtype=torch.float16, enabled=amp):
+                q_emb = encode([row["query"]])           # (1, dim)
+                cand_emb = encode(texts)                 # (n, dim)
+                sims = (q_emb @ cand_emb.T).squeeze(0)   # (n,) cosine sims in [-1, 1]
+                teacher = torch.tensor(
+                    [c["teacher_score"] for c in candidates],
+                    dtype=torch.float32, device=dev,
+                )
+                t_prob = F.softmax(teacher / temp, dim=0)               # soft target
+                s_logp = F.log_softmax(sims * SIM_SCALE / temp, dim=0)  # student log-probs
+                # T^2 keeps grad scale ~constant across T; /batch folds the
+                # grad-accumulation window into the loss.
+                loss = -(t_prob * s_logp).sum() * (temp * temp) / batch
+
+            scaler.scale(loss).backward()
+            total_loss += float(loss) * batch
+            n_contrib += 1
+            contributed += 1
+            if n_contrib == batch:
+                scaler.step(opt)
+                scaler.update()
+                sched.step()
+                opt.zero_grad()
+                n_contrib = 0
+
+        if n_contrib > 0:   # flush the final partial accumulation window
+            scaler.step(opt)
+            scaler.update()
+            sched.step()
+            opt.zero_grad()
+
+        # Dev pass: graded NDCG@10 of the student ranking against teacher gains.
+        peft_model.eval()
+        ndcg_sum = 0.0
+        with torch.no_grad():
+            for row in dev_rows:
+                candidates = row["candidates"]
+                if len(candidates) < 2:
+                    continue
+                texts = [c["text"] for c in candidates]
+                teacher = [c["teacher_score"] for c in candidates]
+                with torch.autocast(device_type=dev.type, dtype=torch.float16, enabled=amp):
+                    q_emb = encode([row["query"]])
+                    cand_emb = encode(texts)
+                    sims = (q_emb @ cand_emb.T).squeeze(0)
+                ndcg_sum += _ndcg_at_10(sims.float().tolist(), teacher)
+        peft_model.train()
+        dev_ndcg = ndcg_sum / max(1, len(dev_rows))
+        print(f"epoch {ep + 1}/{epochs} loss {total_loss:.3f} "
+              f"({contributed}/{len(train_rows)} contributing) "
+              f"dev_ndcg@10 {dev_ndcg:.4f} (n_dev={len(dev_rows)})",
+              file=sys.stderr)
+
+        if dev_ndcg > best_dev:
+            best_dev = dev_ndcg
+            best_state = copy.deepcopy(get_peft_model_state_dict(peft_model))
+
+    if best_state is not None:
+        set_peft_model_state_dict(peft_model, best_state)
+        print(f"restored best-dev adapter (dev_ndcg@10 {best_dev:.4f})", file=sys.stderr)
+    return best_state, best_dev
+
+
 def cmd_train(args) -> None:
     # pyarrow MUST load before torch on Windows + CUDA — torch's shared libs
     # clash with pyarrow's loader at the first datasets import otherwise.
-    import copy
     import os as _os
     import pyarrow  # noqa: F401
     # Expandable-segments allocator mitigates CUDA address-space fragmentation
@@ -245,8 +496,6 @@ def cmd_train(args) -> None:
         LoraConfig,
         TaskType,
         get_peft_model,
-        get_peft_model_state_dict,
-        set_peft_model_state_dict,
     )
     from sentence_transformers import SentenceTransformer
     from transformers import get_cosine_schedule_with_warmup
@@ -255,8 +504,14 @@ def cmd_train(args) -> None:
     dev_file = Path(getattr(args, 'dev_file', None) or _DEFAULT_DISTILL_DEV)
     epochs = getattr(args, 'epochs', TRAIN_EPOCHS)
     lr = getattr(args, 'lr', LR)
-    batch = getattr(args, 'batch', TRAIN_BATCH)
     temp = getattr(args, 'temp', TEMP)
+    objective = getattr(args, 'objective', 'distill')
+    infonce_scale = getattr(args, 'infonce_scale', INFONCE_SCALE)
+    gain_weight = not getattr(args, 'no_gain_weight', False)
+    # Batch default is objective-dependent: the contrastive forward encodes the
+    # whole batch's passages at once, so it needs a smaller batch than the
+    # one-row-at-a-time distillation. An explicit --batch overrides either.
+    batch = getattr(args, 'batch', None) or (INFONCE_BATCH if objective == "infonce" else TRAIN_BATCH)
 
     # Train and dev are SEPARATE files (graded-teacher distill sets). No internal
     # split — a held-out dev keeps checkpoint selection honest, unlike a slice
@@ -295,6 +550,17 @@ def cmd_train(args) -> None:
     peft_model = get_peft_model(transformer, lora_cfg)
     model._first_module().auto_model = peft_model
     peft_model.print_trainable_parameters()
+    if objective == "infonce":
+        # The contrastive forward holds every passage in the batch live for the
+        # backward (the InfoNCE denominator couples them, so sub-batching the
+        # forward cannot bound it). Gradient checkpointing trades recompute for
+        # the activation memory that keeps the batch within a 16 GB T4.
+        # enable_input_require_grads must come first: with a frozen base + LoRA,
+        # checkpointed segments otherwise see no input requiring grad and the
+        # backward breaks.
+        peft_model.enable_input_require_grads()
+        peft_model.gradient_checkpointing_enable(
+            gradient_checkpointing_kwargs={"use_reentrant": False})
 
     def _encode(texts: list[str]) -> "torch.Tensor":
         """CLS-pool + L2-normalize embeddings for `texts`, mirroring serving.
@@ -328,8 +594,13 @@ def cmd_train(args) -> None:
 
     # Cosine LR schedule with warmup over the optimizer steps. total_steps counts
     # only contributing rows (>=2 candidates) batched by `batch`.
-    n_contrib_total = sum(1 for r in train_rows if len(r.get("candidates", [])) >= 2)
-    total_steps = max(1, epochs * ((n_contrib_total + batch - 1) // batch))
+    if objective == "infonce":
+        n_units = sum(1 for r in train_rows
+                      if any(c["teacher_score"] >= 2 for c in r["candidates"])
+                      and len(r["candidates"]) >= 2)
+    else:
+        n_units = sum(1 for r in train_rows if len(r.get("candidates", [])) >= 2)
+    total_steps = max(1, epochs * ((n_units + batch - 1) // batch))
     warmup_steps = max(1, getattr(args, 'warmup_steps', WARMUP_STEPS))
     sched = get_cosine_schedule_with_warmup(
         opt, num_warmup_steps=min(warmup_steps, total_steps), num_training_steps=total_steps,
@@ -337,100 +608,14 @@ def cmd_train(args) -> None:
     print(f"  cosine schedule: {total_steps} optimizer steps, "
           f"{min(warmup_steps, total_steps)} warmup", file=sys.stderr)
 
-    # Listwise soft-label distillation of the BI-ENCODER. For each row, embed the
-    # query and its candidates, take cosine sims, and match the student's softmax
-    # over candidates to the teacher's softmax over teacher_score — the SAME
-    # temperature-scaled soft cross-entropy the reranker uses. Scale-invariant
-    # (the SIM_SCALE/softmax wash out absolute magnitude), so it avoids the
-    # MarginMSE scale-matching headaches; and it distills the teacher's grades
-    # rather than base-anchored negatives.
-    #
-    # One row at a time (n+1 short forwards: query + ~12 candidates), grad-
-    # accumulated over `batch` rows.
-    best_dev = -1.0
-    best_state = None
-
-    peft_model.train()
-    for ep in range(epochs):
-        total_loss = 0.0
-        opt.zero_grad()
-        n_contrib = 0     # contributing (non-skipped) rows in this accum window
-        contributed = 0   # epoch total, for the log line
-        for row in train_rows:
-            candidates = row["candidates"]
-            if len(candidates) < 2:
-                # Soft-CE over a single candidate is degenerate. Skipped rows
-                # must NOT advance the accumulation window.
-                continue
-
-            texts = [c["text"] for c in candidates]
-            with torch.autocast(device_type=dev.type, dtype=torch.float16, enabled=amp):
-                q_emb = _encode([row["query"]])          # (1, dim)
-                cand_emb = _encode(texts)                # (n, dim)
-                sims = (q_emb @ cand_emb.T).squeeze(0)   # (n,) cosine sims in [-1, 1]
-                # SIM_SCALE sharpens the flat cosine sims into usable logits
-                # before the temperature softmax (sims * SIM_SCALE / T, NOT
-                # divided by SIM_SCALE — division would flatten them to noise).
-                teacher = torch.tensor(
-                    [c["teacher_score"] for c in candidates],
-                    dtype=torch.float32, device=dev,
-                )
-                t_prob = F.softmax(teacher / temp, dim=0)               # soft target
-                s_logp = F.log_softmax(sims * SIM_SCALE / temp, dim=0)  # student log-probs
-                # T^2 keeps grad scale ~constant across T; /batch folds the
-                # grad-accumulation window into the loss.
-                loss = -(t_prob * s_logp).sum() * (temp * temp) / batch
-
-            scaler.scale(loss).backward()
-            total_loss += float(loss) * batch
-            n_contrib += 1
-            contributed += 1
-            if n_contrib == batch:
-                scaler.step(opt)
-                scaler.update()
-                sched.step()
-                opt.zero_grad()
-                n_contrib = 0
-
-        if n_contrib > 0:   # flush the final partial accumulation window
-            scaler.step(opt)
-            scaler.update()
-            sched.step()
-            opt.zero_grad()
-
-        # Dev pass: graded NDCG@10 of the student ranking (by cosine sim) against
-        # teacher_score gains.
-        peft_model.eval()
-        ndcg_sum = 0.0
-        with torch.no_grad():
-            for row in dev_rows:
-                candidates = row["candidates"]
-                if len(candidates) < 2:
-                    continue
-                texts = [c["text"] for c in candidates]
-                teacher = [c["teacher_score"] for c in candidates]
-                with torch.autocast(device_type=dev.type, dtype=torch.float16, enabled=amp):
-                    q_emb = _encode([row["query"]])
-                    cand_emb = _encode(texts)
-                    sims = (q_emb @ cand_emb.T).squeeze(0)
-                ndcg_sum += _ndcg_at_10(sims.float().tolist(), teacher)
-        peft_model.train()
-        n_dev_eval = max(1, len(dev_rows))
-        dev_ndcg = ndcg_sum / n_dev_eval
-        print(f"epoch {ep + 1}/{epochs} loss {total_loss:.3f} "
-              f"({contributed}/{len(train_rows)} contributing) "
-              f"dev_ndcg@10 {dev_ndcg:.4f} (n_dev={len(dev_rows)})",
-              file=sys.stderr)
-
-        if dev_ndcg > best_dev:
-            best_dev = dev_ndcg
-            best_state = copy.deepcopy(get_peft_model_state_dict(peft_model))
-
-    # Restore the best-dev adapter before merging so a later overfit epoch never
-    # ships. best_state is None only when there were no dev rows at all.
-    if best_state is not None:
-        set_peft_model_state_dict(peft_model, best_state)
-        print(f"restored best-dev adapter (dev_ndcg@10 {best_dev:.4f})", file=sys.stderr)
+    if objective == "infonce":
+        best_state, best_dev = _train_infonce(
+            peft_model, _encode, train_rows, dev_rows, opt, scaler, sched,
+            dev, amp, epochs, batch, infonce_scale, gain_weight)
+    else:
+        best_state, best_dev = _train_distill(
+            peft_model, _encode, train_rows, dev_rows, opt, scaler, sched,
+            dev, amp, epochs, batch, temp)
 
     print("merging LoRA adapter ...", file=sys.stderr)
     # Keep the ST directory shape: cmd_export (UNCHANGED) opens
@@ -553,10 +738,18 @@ def main() -> None:
     )
     p_train.add_argument("--epochs", type=int, default=TRAIN_EPOCHS)
     p_train.add_argument("--lr", type=float, default=LR)
-    p_train.add_argument("--batch", type=int, default=TRAIN_BATCH)
+    p_train.add_argument("--batch", type=int, default=None,
+                         help="train batch size; defaults per --objective (infonce smaller)")
     p_train.add_argument("--temp", type=float, default=TEMP,
                          help="distillation temperature for the soft-CE loss")
     p_train.add_argument("--warmup-steps", dest="warmup_steps", type=int, default=WARMUP_STEPS)
+    p_train.add_argument("--objective", choices=["distill", "infonce"], default="distill",
+                         help="distill = listwise soft-CE (default); infonce = multi-positive "
+                              "retriever contrastive with in-batch negatives")
+    p_train.add_argument("--infonce-scale", dest="infonce_scale", type=float, default=INFONCE_SCALE,
+                         help="infonce logit scale (== 1/temperature for L2-normalized embeddings)")
+    p_train.add_argument("--no-gain-weight", dest="no_gain_weight", action="store_true",
+                         help="infonce: weight positives equally instead of by graded gain")
 
     sp.add_parser("export", help="Export merged model to ONNX + int8").set_defaults(
         func=cmd_export

@@ -287,14 +287,14 @@ Wire archives in `daecore.toml`:
 [[sources]]
 name = "lessons"
 path = "docs/agents/logs/lessons.md"
-parser = "auto"
-recall_tool = false   # trap-shaped: reached through recall_learnings, never a per-source recall tool
 
 [[sources]]
 name = "lessons_archive"
 path_glob = "docs/agents/logs/archive/lessons-*.md"
-recall_tool = false   # never a recall_lessons_archive tool — same intent as `lessons`
 ```
+
+Both sources are indexed and reached through `recall_learnings` — the recall
+surface is fixed and does not grow with the source list.
 
 When to add it: the live `lessons.md` exceeds **~500 entries** or
 **~50 KB**, whichever comes first. Below that, rotation is overhead;

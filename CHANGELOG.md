@@ -6,6 +6,18 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Per-source `recall_<source>` MCP tools and the `recall_tool` config
+  field are removed (2026-06-22).** The recall surface is now fixed and
+  hand-built. Adding a `[[sources]]` entry feeds ingestion only; its
+  content reaches agents through the fixed facet and recency tools —
+  never a dynamically generated `recall_<name>` tool. The fixed surface
+  is: `recall_decisions`, `recall_rules`, `recall_design`,
+  `recall_learnings`, `recall_timeline`, `recall_history`, and
+  `recall_memory`, plus `remember`, `brief`, `health`, and the guarded
+  maintenance tools. `recall_history` is new: a parameter-less recency
+  browse returning the most-recently-modified items across corpus and
+  written + imported memory (derived excluded), newest first.
+
 - **`auto` is the sole parser; per-source `parser` selection is retired
   (2026-06-19).** Every source is chunked by the universal `auto` parser, which
   detects each file's shape and dispatches to the matching extractor internally.
@@ -158,7 +170,7 @@ over-surfacing). Raw JSONL logs retain full history for manual audit.
 ### Liveness-gate the prompt hint when the daemon is unreachable (2026-05-29)
 
 The UserPromptSubmit hint hooks pointed the agent at `mcp__daecore__recall_*`
-even when the daemon was unreachable: `prompt-lessons-injector.js` fell back to
+even when the daemon was unreachable: `prompt-salience-relay.js` (then named `prompt-lessons-injector.js`) fell back to
 the static `[DAECORE HINT]` lessons-recall string on `daemon_down` /
 `timeout` / `transport_error` (and re-emitted it ungated when the reflex was
 disabled), and the legacy `prompt-daecore-intent-hint.js` emitted it with no

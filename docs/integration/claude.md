@@ -17,7 +17,7 @@ workspace.
 ├── hooks/
 │   ├── session/session-daecore-first-banner.js   # SessionStart — banner + intent table
 │   ├── session/session-start-daecore-daemon.js   # SessionStart — daemon auto-spawn
-│   ├── prompt/prompt-lessons-injector.js         # UserPromptSubmit — salience relay
+│   ├── prompt/prompt-salience-relay.js            # UserPromptSubmit — salience relay
 │   ├── stop/stop-daecore-write-nudge.js          # Stop — write nudge after busy sessions
 │   ├── pre/pre-daecore-subagent-reminder.js      # PreToolUse:Agent — subagent reminder
 │   └── lib/                                    # shared HTTP/outbox helpers
@@ -45,7 +45,7 @@ MCP wiring are config-only; this env doesn't affect them.)
 |---|---|---|
 | `session-daecore-first-banner` | SessionStart | One-time banner with intent → tool table; teaches the agent what `recall_*` / `brief` / `remember` are. |
 | `session-start-daecore-daemon` | SessionStart | Provides shared daemon liveness helpers for Claude hooks. It does not start the daemon by default; the MCP launcher owns daemon autostart so Windows hosts do not get competing background spawn paths. Set `DAECORE_DAEMON_AUTOSTART=1` only if you intentionally want the legacy SessionStart spawn path. |
-| `prompt-lessons-injector` | UserPromptSubmit | Relays each prompt to the daemon's `/salience/evaluate` endpoint and injects the pre-rendered `<system-reminder>` when salience fires. No client-side keyword classification. When the daemon is unavailable or `DAECORE_SALIENCE_ENABLED=0`, the hook emits nothing (day-0 quiet). |
+| `prompt-salience-relay` | UserPromptSubmit | Relays each prompt to the daemon's `/salience/evaluate` endpoint and injects the pre-rendered `<system-reminder>` when salience fires. No client-side keyword classification. When the daemon is unavailable or `DAECORE_SALIENCE_ENABLED=0`, the hook emits nothing (day-0 quiet). |
 | `stop-daecore-write-nudge` | Stop | If the session had ≥12 tool calls or ≥3 edits AND zero `remember` calls, prints a stderr nudge. It also scans the transcript for explicit `remember` tool calls that failed with `Session terminated`, queues their exact inputs in a local outbox, and flushes them through the HTTP daemon when available with `daecore-write-recovery` attribution. |
 | `pre-daecore-subagent-reminder` | PreToolUse (Agent matcher) | Reminds dispatched subagents to use Daecore. Skips `Explore` / `Plan` subagents to avoid noise. |
 
@@ -54,7 +54,7 @@ hooks honor their own opt-out env vars listed in the hook source.
 Prompt-time behavior has two separate knobs: `DAECORE_SALIENCE_ENABLED=0`
 disables daemon-backed salience relay injection, and `DAECORE_OUTBOX=0`
 disables failed-write outbox recovery.
-Prompt Reflex also writes a local-only trace at
+The salience relay also writes a local-only trace at
 `~/.claude/hooks/data/daecore-reflex-trace.jsonl` so operators can
 inspect fire/suppression behavior. Set `DAECORE_HOOK_DATA_DIR` to
 relocate this trace and the per-session dedup cache.

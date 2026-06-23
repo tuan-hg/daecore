@@ -233,17 +233,36 @@ def report(rows, *, stream=None) -> None:
     # Geometry: '  ' + mark + ' ' + label + ' ' + leader + ' ' before the value,
     # with the value column fixed at label_w + 7 so every leader ends together.
     value_col = label_w + 7
-    value_w = max(16, term_width(s) - value_col) if is_tty else 0
     cont_indent = ' ' * value_col
+    tw = term_width(s)
+    # Below this much room for the right-hand value, the aligned two-column
+    # layout would crush the value into a few-char ribbon (long labels eat the
+    # width on a narrow terminal). Fall back to a stacked layout instead so the
+    # value stays readable at ANY width.
+    _MIN_VALUE_W = 24
+    stacked = is_tty and (tw - value_col) < _MIN_VALUE_W
     out: list[str] = []
     for st, label, detail in norm:
         mark_ch, codes = _STATUS.get(st, ('·', ()))
         mark = style(glyph(mark_ch, s), *codes, stream=s)
+        # A label that alone overflows a narrow terminal is clipped so the
+        # status line never soft-wraps under the glyph.
+        lbl = _truncate(label, tw - 4) if (is_tty and 4 + len(label) > tw) else label
         if not detail:
-            out.append(f'  {mark} {label}')
+            out.append(f'  {mark} {lbl}')
             continue
+        if stacked:
+            # Status + label on one line; the value wraps onto indented
+            # continuation lines below — no crushed right column.
+            out.append(f'  {mark} {lbl}')
+            indent = '      '
+            vw = max(8, tw - len(indent))
+            out.extend(indent + c for c in _wrap_text(detail, vw))
+            continue
+        # Wide: aligned two-column with a dim dot leader bridging label -> value.
         leader = style(dot * (label_w + 1 - len(label)), 'dim', stream=s)
         head = f'  {mark} {label} {leader} '
+        value_w = max(16, tw - value_col) if is_tty else 0
         chunks = _wrap_text(detail, value_w) if value_w else [detail]
         out.append(head + chunks[0])
         out.extend(cont_indent + c for c in chunks[1:])

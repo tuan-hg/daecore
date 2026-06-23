@@ -106,7 +106,7 @@ agent discipline — install once per machine) and **project-scope**
 | Cross-host primer | `AGENTS.md` (project root) | project | section-marker merge |
 | Claude Code | `~/.claude/hooks/session/session-daecore-first-banner.js` | **user** | wholly owned |
 | Claude Code | `~/.claude/hooks/session/session-start-daecore-daemon.js` | **user** | wholly owned |
-| Claude Code | `~/.claude/hooks/prompt/prompt-lessons-injector.js` | **user** | wholly owned |
+| Claude Code | `~/.claude/hooks/prompt/prompt-salience-relay.js` | **user** | wholly owned |
 | Claude Code | `~/.claude/hooks/stop/stop-daecore-write-nudge.js` | **user** | wholly owned |
 | Claude Code | `~/.claude/hooks/pre/pre-daecore-subagent-reminder.js` | **user** | wholly owned |
 | Claude Code | `~/.claude/hooks/lib/daecore-*.js` | **user** | wholly owned shared helpers |
@@ -233,7 +233,7 @@ adoption rate at the top of every session. The Stop hook emits a
 `[DAECORE FINDING]` line at session end when a substantive session
 (>=12 tool calls or >=3 edits) called `remember` zero times.
 
-Prompt Reflex writes a separate local-only trace at
+The salience relay writes a separate local-only trace at
 `~/.claude/hooks/data/daecore-reflex-trace.jsonl` (or the project-scope
 equivalent when installed with `--scope project`). It records prompt
 hashes, fire/suppression outcomes, chunk ids, byte counts, and elapsed

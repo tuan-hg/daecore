@@ -105,15 +105,26 @@ Add to your project's `.mcp.json`:
 }
 ```
 
-Restart Claude Code, Codex, Cursor, Continue, or any MCP host. The agent
-now sees one `recall_<source>` tool per `[[sources]]` block in your
-`daecore.toml`, plus:
+Restart Claude Code, Codex, Cursor, Continue, or any MCP host. The recall
+surface is fixed and hand-built — `[[sources]]` blocks in `daecore.toml`
+control what gets indexed, not what tools exist. The agent sees:
 
-- `recall_memory(query, max_results=20, scope?)` — peer recall over the
-  generated adaptive memory channel. Lifecycle-gated; lower-authority
-  than canonical recalls. In strict scope mode, omitted `scope` means
-  the current workspace; pass explicit `scope=` to query another
-  workspace's generated memory.
+- `recall_learnings(query, ...)` — past failures (TRAPs), resolved errors
+  with root cause, and reusable patterns.
+- `recall_decisions(query, ...)` — ADRs and design rationale.
+- `recall_rules(query, ...)` — active conventions and invariants.
+- `recall_design(query, ...)` — how a system, schema, or mechanism is built.
+- `recall_timeline(query, since?, until?, ...)` — a topic's date-ordered
+  evolution: corpus hits merged with generated-memory's bi-temporal chain,
+  sorted by date rather than relevance.
+- `recall_history()` — **parameter-less** recency browse answering "what
+  was just worked on": the most-recently-modified items across corpus and
+  written + imported memory (derived excluded), newest first.
+- `recall_memory(query, max_results=20, scope?)` — semantic search over the
+  generated adaptive memory channel. Lifecycle-gated; lower-authority than
+  canonical recalls. In strict scope mode, omitted `scope` means the current
+  workspace; pass explicit `scope=` to query another workspace's generated
+  memory.
 - `remember(content, scope?, tags?, confidence?)` —
   write reusable generated memory under the Daecore home. Content is
   free-form; a comprehension classifier stamps the facet set
@@ -231,16 +242,16 @@ golden set and run `daecore memory eval` against it. See the
 [`eval/README.md`](../eval/README.md) for the file schema and metrics.
 
 **Recommended agent loop.** Before non-trivial planning, review,
-debugging, or implementation, call `brief` or a targeted
-`recall_<source>` tool. During work, prefer targeted recalls over broad
+debugging, or implementation, call `brief` or a targeted recall tool
+(`recall_learnings`, `recall_decisions`, `recall_rules`, `recall_design`,
+or `recall_timeline`). During work, prefer targeted recalls over broad
 fan-out when the intent is clear. After discovering a durable reusable
 trap, pattern, decision, constraint, observation, or handoff state, call
 `remember`; generated memories are lower-trust candidates until
 future recall traffic proves they are useful. Treat any unpersisted-write
 error as a failed save and retry intentionally after fixing the underlying
-store issue. If generated memory
-conflicts with canonical corpus evidence, flag and resolve the conflict
-instead of deleting either side.
+store issue. If generated memory conflicts with canonical corpus evidence,
+flag and resolve the conflict instead of deleting either side.
 
 ### "Wiring daecore into existing tooling."
 

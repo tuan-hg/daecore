@@ -21,15 +21,15 @@ Daecore is a local-first retrieval and memory workbench for coding agents. It is
 
 Daecore's strict-scope mode (set via `[scope].mode = "strict"` in
 `daecore.toml`) filters generated memory recall but does NOT filter
-per-source canonical-corpus `recall_*` tools.
+canonical-corpus recall.
 
 That means a multi-project deployment with strict scope:
 
 - `recall_memory(query, scope="projectA")` correctly filters to
   `projectA`'s generated memory only.
-- `recall_handoffs(query)` (and every other source-routed `recall_<source>` tool)
-  returns matches from EVERY indexed source regardless of current
-  scope.
+- `recall_learnings(query)`, `recall_decisions(query)`, and every other
+  canonical-corpus recall tool return matches from EVERY indexed source
+  regardless of current scope.
 
 If you operate multi-project with sensitive cross-project isolation
 requirements, deploy one Daecore instance per project until this gap

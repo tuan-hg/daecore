@@ -67,13 +67,15 @@ allowed and don't need the env override.
 
 ## Refresh / indexing
 
-### When to use `daecore refresh --incremental`
+### When to use `daecore refresh` vs `--all`
 
-Use `--incremental` when you already have a healthy index and only a few
-source files changed. It applies file-level deltas and re-embeds only
-new chunk ids. If the index is missing, unreadable, schema-stale, built
-with another embedder, or built under a different `daecore.toml` index
-signature, Daecore falls back to a normal full refresh.
+A bare `daecore refresh` re-indexes ONLY the current workspace (the repo
+resolved from your cwd); `daecore refresh --all` (alias `--global`) rebuilds
+every registered workspace. Both reuse unchanged embeddings through the
+content-hash cache, so a refresh with no source changes re-embeds nothing; an
+embedder or classifier change invalidates the cache and re-embeds/re-classifies.
+Between refreshes, the live file-watcher applies per-file deltas automatically
+when daemon reindex is enabled.
 
 ### `daecore refresh` reports `chunks: 0`
 

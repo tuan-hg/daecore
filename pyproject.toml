@@ -78,6 +78,12 @@ dependencies = [
     # `_uv_exe` (cli/update_commands.py) and only falls back to `pipx runpip`
     # when neither PATH nor the venv has one.
     "uv>=0.5",
+    # psutil backs the ingest RAM governor (retrieval/indexer._IngestRamGovernor):
+    # it reads system memory% to throttle the embed/classify forward-pass spike
+    # under a soft cap on small machines. Import-guarded — a missing psutil
+    # degrades the governor to a no-op rather than failing ingest — but declared
+    # so a default install actually ships the protection.
+    "psutil>=5.9",
 ]
 # `onnxruntime` is intentionally NOT a base dependency. fastembed pulls
 # the CPU runtime transitively, and listing it here would conflict with
