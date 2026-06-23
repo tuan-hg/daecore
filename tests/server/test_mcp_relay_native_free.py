@@ -604,11 +604,73 @@ def test_pump_unreachable_during_update_fails_back_without_spawning():
     assert reply["error"]["code"] == -32000
 
 
-def test_pump_unreachable_when_idle_shutdown_spawns_daemon():
-    """A daemon absent from idle self-shutdown (NOT an update) must be respawned
-    so MCP service resumes without a manual host restart."""
+def test_pump_unreachable_respawns_but_fails_back_tools_call_at_most_once():
+    """A daemon absent from idle self-shutdown / crash (NOT an update) is
+    respawned, but the triggering tools/call is NOT replayed into the fresh
+    daemon -- it fails back with -32000 (Codex HIGH#2: at-most-once). The
+    transport cannot prove the original POST was never applied (connection-
+    refused and accepted-then-died both surface as _DaemonUnreachable), so
+    replaying a non-idempotent tool could double-apply. The host re-sends the
+    call, which then succeeds against the now-live daemon -- proven here by the
+    SECOND tools/call (id 3), which returns the real result."""
     relay = _load_relay()
     transport = _UnreachableTransport()
+    transport._DaemonUnreachable = relay._DaemonUnreachable
+    transport._terminated = relay._SessionTerminated
+    spawn_calls = {"n": 0}
+
+    def _heal_on_spawn(host, port, timeout):
+        spawn_calls["n"] += 1
+        transport.healed = True  # the freshly spawned daemon now answers
+        return True
+
+    frames = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {}},
+    ]
+    in_stream = io.StringIO("".join(json.dumps(f) + "\n" for f in frames))
+    out_stream = io.StringIO()
+    saved_post = relay._post_jsonrpc
+    saved_spawn = relay._maybe_spawn_daemon
+    saved_update = relay._update_in_progress
+    saved_tcp = relay._tcp_alive
+    relay._post_jsonrpc = transport
+    relay._maybe_spawn_daemon = _heal_on_spawn
+    relay._update_in_progress = lambda: False
+    relay._tcp_alive = lambda *a, **kw: False  # daemon down -> spawn
+    try:
+        relay.run_relay(
+            in_stream, out_stream, url="http://x/mcp", host="127.0.0.1",
+            port=7424, timeout=5.0, spawn_timeout=1.0,
+        )
+    finally:
+        relay._post_jsonrpc = saved_post
+        relay._maybe_spawn_daemon = saved_spawn
+        relay._update_in_progress = saved_update
+        relay._tcp_alive = saved_tcp
+    out = [json.loads(line) for line in out_stream.getvalue().splitlines() if line.strip()]
+    assert spawn_calls["n"] == 1, "a down (non-update) daemon must be respawned"
+    reply2 = next(f for f in out if f.get("id") == 2)
+    # At-most-once: the triggering tools/call FAILS BACK, never replayed.
+    assert reply2.get("error", {}).get("code") == -32000, reply2
+    # Service restored: the host's re-send (id 3) succeeds against the respawned
+    # daemon -- executed exactly once, not double-applied.
+    reply3 = next(f for f in out if f.get("id") == 3)
+    assert "error" not in reply3, reply3
+    assert reply3.get("result", {}).get("echo") == "tools/call"
+
+
+def test_pump_unreachable_tool_call_but_daemon_alive_fails_back_no_replay():
+    """The at-most-once safety the recovery path must hold: an alive-but-SLOW
+    daemon (read-timeout, not down) tripping the unreachable path on a tools/call
+    must fail back, never replay -- the original call may still be executing on
+    the live daemon, so a replay could double-apply. (Post-HIGH#2 a respawned
+    down daemon also fails back its triggering tools/call -- no tools/call is
+    ever replayed in recovery.)"""
+    relay = _load_relay()
+    transport = _UnreachableTransport()  # unreachable_for defaults to "tools/call"
     transport._DaemonUnreachable = relay._DaemonUnreachable
     frames = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
@@ -617,12 +679,11 @@ def test_pump_unreachable_when_idle_shutdown_spawns_daemon():
     ]
     out, spawn_n = _run_pump_with_recovery(
         relay, frames, transport, spawn_result=True, in_progress=False,
+        daemon_alive=True,  # alive but slow -> no spawn, must fail back
     )
-    assert spawn_n == 1, "a down (non-update) daemon must be respawned"
-    # tools/call still fails back (unconfirmed write) -- but now into a live
-    # daemon, so the host's retry succeeds.
+    assert spawn_n == 0, "alive-but-slow daemon must not be respawned"
     reply = next(f for f in out if f.get("id") == 2)
-    assert reply["error"]["code"] == -32000
+    assert reply["error"]["code"] == -32000, "slow-case tools/call must fail back"
 
 
 def test_pump_unreachable_protocol_read_recovers_after_spawn():
@@ -767,6 +828,46 @@ def test_pump_unreachable_but_daemon_alive_skips_spawn():
         daemon_alive=True,
     )
     assert spawn_n == 0, "alive-but-slow daemon must not be respawned"
+
+
+class _AllUnreachableTransport(_FakeTransport):
+    """Raises _DaemonUnreachable for EVERY call — the forward AND the recovery
+    reinitialize. Models an alive-but-slow daemon that dies in the
+    probe->reinit window, so _reinitialize raises from inside the recovery
+    path."""
+
+    def __call__(self, url, payload, *, session_id, timeout):
+        raise self._DaemonUnreachable("daemon died during recovery")
+
+
+def test_pump_survives_reinit_failure_during_alive_but_slow_recovery():
+    """REGRESSION (GAP-2): an alive-but-slow daemon that dies in the
+    probe->reinit window makes _reinitialize raise from inside the recovery
+    path. The relay must fail that frame back with retry-me and KEEP PUMPING —
+    never let the raise escape the read loop and kill the host's MCP. Before the
+    guard, the first frame's reinit raise propagated out of the loop and the
+    second frame was never processed."""
+    relay = _load_relay()
+    transport = _AllUnreachableTransport()
+    transport._DaemonUnreachable = relay._DaemonUnreachable
+    frames = [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {}},
+    ]
+    out, spawn_n = _run_pump_with_recovery(
+        relay, frames, transport, spawn_result=True, in_progress=False,
+        daemon_alive=True,  # alive-but-slow -> the guarded reinit branch
+    )
+    assert spawn_n == 0, "alive daemon -> no spawn"
+    # BOTH frames answered with retry-me => the pump survived the first reinit
+    # raise and went on to process the second frame.
+    reply1 = next((f for f in out if f.get("id") == 1), None)
+    reply2 = next((f for f in out if f.get("id") == 2), None)
+    assert reply1 is not None and reply1["error"]["code"] == -32000
+    assert reply2 is not None and reply2["error"]["code"] == -32000, (
+        "second frame must be processed — the relay pump must not die on a "
+        "recovery-path reinit failure"
+    )
 
 
 # --------------------------------------------------------------------------- #

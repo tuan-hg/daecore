@@ -550,6 +550,19 @@ def _write_frame(out, frame: dict) -> None:
     out.flush()
 
 
+def _settle_retry(out, state: _RelayState, frame: dict) -> None:
+    """Fail one request frame back to the host with retry-me and settle its id.
+
+    The relay pump's last-resort backstop: when any handler raises for a frame,
+    answer that frame (so the host retries) instead of letting the exception
+    exit the read loop and kill the relay (host MCP dead). A notification (no
+    id) has nothing to answer — drop it silently."""
+    rid = _frame_id(frame)
+    if rid is not None:
+        state.settle(rid)
+        _write_frame(out, _retry_me_error(rid))
+
+
 def _stamp_launch_cwd(frame: dict, cwd: str | None = _LAUNCH_CWD) -> dict:
     """Stamp the relay's launch cwd into a host->daemon REQUEST's ``params._meta``.
 
@@ -762,33 +775,56 @@ def _recover_unreachable_daemon(
         return
 
     # Daemon is reachable again (respawned, or alive-but-was-slow). A protocol
-    # read retries in-band against a fresh session; a tools/call fails back --
-    # but now into a LIVE daemon, so the host's retry succeeds.
+    # read retries in-band; a tools/call ALWAYS fails back (at-most-once — see
+    # below), never replayed, regardless of whether we respawned the daemon.
     if _is_notification(frame):
         return
     # A respawn / swap may have changed the daemon's effective tool timeout;
     # re-read it so the in-band retry below uses the current value, not the
     # startup-cached one.
     _refresh_session_timeout(session)
-    if not _RelayState.is_replay_safe(frame):
-        session_id, init_response = _reinitialize(url, state, session["timeout"])
-        session["id"] = session_id
-        _resume_after_reconnect(out, state, init_response)
-        return
+    # Recovery is STRICTLY at-most-once for state-changing calls. A tools/call is
+    # NEVER replayed here: _post_jsonrpc maps every (URLError, TimeoutError,
+    # OSError) to _DaemonUnreachable, so connection-refused (POST never sent) and
+    # accepted-then-died (POST already APPLIED) are indistinguishable. Replaying a
+    # non-idempotent tool (recall ACTIVATE, flag/resolve_conflict, forget) could
+    # double-apply. So reinitialize the session (so SUBSEQUENT frames work) and
+    # fail THIS call back with retry-me; the host re-sends it against the now-live
+    # daemon, where it executes exactly once. Only replay-SAFE protocol frames
+    # (idempotent reads / the handshake) are re-driven in-band. The cost: the
+    # first tools/call after a cold start / idle shutdown gets one retry-me then
+    # succeeds on the host's resend, rather than transparently replaying. This
+    # mirrors _forward_request's own stale-session (404) recovery contract.
     try:
         session_id, init_response = _reinitialize(url, state, session["timeout"])
         session["id"] = session_id
-        if _frame_method(frame) == "initialize":
-            # The reinit already satisfied this handshake; re-POSTing would run a
-            # second initialize on the now-initialized session. Forward the
-            # reinit's response under the host's original id instead.
-            if init_response is not None:
-                state.settle(request_id)
-                _write_frame(out, init_response)
-            elif request_id is not None:
-                state.settle(request_id)
-                _write_frame(out, _retry_me_error(request_id))
-            return
+    except (_SessionTerminated, _DaemonUnreachable):
+        # Daemon died in the probe->reinit window. Fail the frame back with
+        # retry-me rather than letting the raise escape run_relay's
+        # `except _DaemonUnreachable` handler (which does NOT re-catch) and kill
+        # the relay pump -> host MCP dead.
+        if request_id is not None:
+            state.settle(request_id)
+            _write_frame(out, _retry_me_error(request_id))
+        return
+    if not _RelayState.is_replay_safe(frame):
+        # tools/call: reconcile the swap (fails this call back with retry-me via
+        # split_pending's fail-back + nudges a tool re-list). NOT replayed.
+        _resume_after_reconnect(out, state, init_response)
+        return
+    if _frame_method(frame) == "initialize":
+        # The reinit already satisfied this handshake; re-POSTing would run a
+        # second initialize on the now-initialized session. Forward the reinit's
+        # response under the host's original id instead.
+        if init_response is not None:
+            state.settle(request_id)
+            _write_frame(out, init_response)
+        elif request_id is not None:
+            state.settle(request_id)
+            _write_frame(out, _retry_me_error(request_id))
+        return
+    # Replay-safe protocol read: re-drive in-band under the fresh session.
+    try:
         frames, new_session = _post_jsonrpc(
             url, frame, session_id=session["id"], timeout=session["timeout"],
         )
@@ -872,10 +908,18 @@ def run_relay(
         try:
             _forward_request(url, frame, state, session, out_stream, session["timeout"])
         except _DaemonUnreachable:
-            _recover_unreachable_daemon(
-                url, host, port, frame, state, session,
-                out_stream, spawn_timeout,
-            )
+            try:
+                _recover_unreachable_daemon(
+                    url, host, port, frame, state, session,
+                    out_stream, spawn_timeout,
+                )
+            except Exception:  # noqa: BLE001 — recovery must never kill the pump
+                _settle_retry(out_stream, state, frame)
+        except Exception:  # noqa: BLE001 — no single frame may kill the relay pump
+            # The relay is the transport every recall/memory/brief flow rides; an
+            # unexpected raise must fail THAT frame back to the host (retry-me) and
+            # keep pumping, never exit the loop and leave the host MCP dead.
+            _settle_retry(out_stream, state, frame)
 
 
 # --------------------------------------------------------------------------- #
@@ -914,12 +958,37 @@ def _daecore_serve_command() -> list[str] | None:
     return [found] if found else None
 
 
+def _windowless_prefix(prefix: list[str] | None) -> list[str] | None:
+    """Rewrite a daemon-spawn prefix to a GUI-subsystem interpreter on Windows.
+
+    A bare ``daecore.exe`` (a console-subsystem pip entry-point) launched with
+    ``DETACHED_PROCESS`` STILL gets a visible console on Windows -- and that
+    console OWNS the daemon, so closing it kills the daemon. ``pythonw.exe`` is
+    GUI-subsystem: it has no console to show or to close, while ``DETACHED_PROCESS``
+    still makes the daemon outlive this relay. So prefer ``pythonw.exe -m
+    daecore.cli`` (mirrors ``mcp_launcher`` daemon spawn). No-op off Windows or
+    when no sibling ``pythonw.exe`` exists (then the console-exe path stands)."""
+    if os.name != "nt" or not prefix:
+        return prefix
+    first = Path(prefix[0])
+    # daecore.exe (or any non-python console entry-point) -> sibling pythonw.exe.
+    if first.suffix.lower() == ".exe" and first.stem.lower() not in ("python", "pythonw"):
+        pyw = first.with_name("pythonw.exe")
+        return [str(pyw), "-m", "daecore.cli"] if pyw.is_file() else prefix
+    # python.exe -m daecore.cli -> pythonw.exe -m daecore.cli.
+    if first.name.lower() == "python.exe":
+        pyw = first.with_name("pythonw.exe")
+        if pyw.is_file():
+            return [str(pyw), *prefix[1:]]
+    return prefix
+
+
 def _maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
     """Best-effort cold-start: shell out to the venv ``daecore serve`` (no
     daecore import). Returns True once the daemon binds, False otherwise."""
     import subprocess
 
-    prefix = _daecore_serve_command()
+    prefix = _windowless_prefix(_daecore_serve_command())
     if prefix is None:
         return False
     cmd = [*prefix, "serve", "--host", host, "--port", str(port)]

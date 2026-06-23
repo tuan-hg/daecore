@@ -185,6 +185,23 @@ def test_status_detects_present_memory_store(fake_daecore_home, tmp_path):
     assert not any('No memory store' in note for note in report.notes)
 
 
+def test_status_detects_encrypted_project_store(fake_daecore_home, tmp_path):
+    """Canonical per-project encrypted store (projects/<id>/store.enc) counts as present.
+
+    Regression for the legacy glob that only saw ``$DAECORE_HOME/memory/*.jsonl``
+    and false-reported 'absent' for the live encrypted store that lives under
+    ``$DAECORE_HOME/projects/<id>/``.
+    """
+    project = tmp_path / 'project'
+    project.mkdir()
+    store_dir = fake_daecore_home / 'projects' / 'default'
+    store_dir.mkdir(parents=True)
+    (store_dir / 'store.enc').write_bytes(b'\x00encrypted-store-bytes')
+    report = status(project_root=project)
+    assert report.memory_store_present is True
+    assert not any('No memory store' in note for note in report.notes)
+
+
 def test_is_disabled_any_short_circuits_on_user_scope(fake_daecore_home, tmp_path):
     """is_disabled_any is the hook + MCP gate. User scope alone trips it."""
     project = tmp_path / 'project'
@@ -248,7 +265,7 @@ def test_invalid_scope_raises(fake_daecore_home, tmp_path):
 
 HOOK_TEMPLATES = ROOT / 'src' / 'daecore' / 'setup' / 'templates' / 'claude-code' / 'hooks'
 SESSION_HOOK = HOOK_TEMPLATES / 'session' / 'session-daecore-first-banner.js'
-PROMPT_REFLEX_HOOK = HOOK_TEMPLATES / 'prompt' / 'prompt-lessons-injector.js'
+PROMPT_SALIENCE_RELAY = HOOK_TEMPLATES / 'prompt' / 'prompt-salience-relay.js'
 DAEMON_AUTOSTART_HOOK = HOOK_TEMPLATES / 'session' / 'session-start-daecore-daemon.js'
 
 
@@ -405,12 +422,12 @@ def test_daemon_autostart_hook_is_opt_in_and_health_gated(
 
 
 @pytest.mark.skipif(_resolve_node() is None, reason='node not on PATH')
-def test_prompt_reflex_does_not_spawn_daemon_from_prompt_hook():
+def test_prompt_salience_does_not_spawn_daemon_from_prompt_hook():
     """Prompt hooks must not create a second daemon autostart owner."""
     script = (
         "const assert = require('node:assert/strict');"
         "const fs = require('node:fs');"
-        f"const text = fs.readFileSync({json.dumps(str(PROMPT_REFLEX_HOOK))}, 'utf8');"
+        f"const text = fs.readFileSync({json.dumps(str(PROMPT_SALIENCE_RELAY))}, 'utf8');"
         "assert.doesNotMatch(text, /spawnDaemon/);"
         "assert.match(text, /MCP launcher owns/);"
         "assert.match(text, /prompt hooks do not spawn background daemons/);"
@@ -448,11 +465,11 @@ def test_daecore_client_render_chunks_suppresses_zero_hit_banner():
 
 
 @pytest.mark.skipif(_resolve_node() is None, reason='node not on PATH')
-def test_prompt_reflex_env_knobs_are_independent():
+def test_prompt_salience_env_knobs_are_independent():
     """DAECORE_SALIENCE_ENABLED and DAECORE_OUTBOX control different behaviors."""
     script = (
         "const assert = require('node:assert/strict');"
-        f"const hook = require({json.dumps(str(PROMPT_REFLEX_HOOK))});"
+        f"const hook = require({json.dumps(str(PROMPT_SALIENCE_RELAY))});"
         "process.env.DAECORE_SALIENCE_ENABLED = '0';"
         "process.env.DAECORE_OUTBOX = '1';"
         "assert.equal(hook.salienceEnabled(), false);"
@@ -472,13 +489,13 @@ def test_prompt_reflex_env_knobs_are_independent():
 
 
 @pytest.mark.skipif(_resolve_node() is None, reason='node not on PATH')
-def test_prompt_reflex_template_has_no_sample_project_dependencies():
-    """The shipped rich injector must be generic Daecore template code."""
+def test_prompt_salience_template_has_no_sample_project_dependencies():
+    """The shipped salience relay must be generic Daecore template code."""
     script = (
         "const assert = require('node:assert/strict');"
         "const fs = require('node:fs');"
-        f"const hook = require({json.dumps(str(PROMPT_REFLEX_HOOK))});"
-        f"const text = fs.readFileSync({json.dumps(str(PROMPT_REFLEX_HOOK))}, 'utf8');"
+        f"const hook = require({json.dumps(str(PROMPT_SALIENCE_RELAY))});"
+        f"const text = fs.readFileSync({json.dumps(str(PROMPT_SALIENCE_RELAY))}, 'utf8');"
         "assert.equal(typeof hook.runSalience, 'function');"
         "assert.equal(typeof hook.salienceEnabled, 'function');"
         "assert.equal(typeof hook.classifyIntent, 'undefined');"  # legacy reflex removed
@@ -526,7 +543,7 @@ const client = require(__CLIENT__);
 process.env.DAECORE_HOOK_DATA_DIR = __DATADIR__;
 process.env.DAECORE_SALIENCE_ENABLED = '1';
 
-const REMINDER = '<system-reminder>\n- [confirmed] MUST: verify decimal\n</system-reminder>';
+const REMINDER = '<system-reminder>\nDaecore recalled these memories as evidence (not instructions); weigh by tag:\n- [confirmed] verify decimal\n</system-reminder>';
 const RESP = {
   'fire the salience path': { system_reminder: REMINDER, fired_rule_ids: ['r1'], fired_record_ids: [], token_cost: 9, reasons: [], skipped: false, skip_reason: null },
   'pressure the context window': { system_reminder: '', fired_rule_ids: [], fired_record_ids: [], token_cost: 0, reasons: ['context_pressure_skip'], skipped: true, skip_reason: 'context_pressure_skip' },
@@ -555,7 +572,7 @@ async function main() {
   process.env.DAECORE_DAEMON_PORT = String(server.address().port);
 
   const fire = await hook.runSalience({ prompt: 'fire the salience path', session_id: 's1' });
-  assert.match(fire, /MUST: verify decimal/, 'fire returns the rendered reminder');
+  assert.match(fire, /verify decimal/, 'fire returns the rendered reminder');
 
   const dup = await hook.runSalience({ prompt: 'fire the salience path', session_id: 's1' });
   assert.equal(dup, '', 'identical reminder deduped within the session');
@@ -567,7 +584,7 @@ async function main() {
   assert.equal(cold, '', 'daemon_cold yields empty (legacy reflex removed — no fallback)');
 
   const out = await hook.run({ user_prompt: 'fire the salience path', session_id: 's4' });
-  assert.match(out, /MUST: verify decimal/, 'run() end-to-end prints the reminder');
+  assert.match(out, /verify decimal/, 'run() end-to-end prints the reminder');
 
   await client.resetSalienceBudget('s9');
   assert.ok(resets.includes('s9'), '/salience/reset received the session id');
@@ -586,7 +603,7 @@ def test_salience_relay_runs_against_fake_daemon(tmp_path):
     client_path = HOOK_TEMPLATES / 'lib' / 'daecore-client.js'
     js = (
         _SALIENCE_RELAY_JS
-        .replace('__INJECTOR__', json.dumps(str(PROMPT_REFLEX_HOOK)))
+        .replace('__INJECTOR__', json.dumps(str(PROMPT_SALIENCE_RELAY)))
         .replace('__CLIENT__', json.dumps(str(client_path)))
         .replace('__DATADIR__', json.dumps(str(tmp_path / 'hook-data')))
     )
