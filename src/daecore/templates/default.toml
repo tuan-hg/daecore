@@ -16,6 +16,10 @@ name = "docs"
 path = "docs"
 recursive = true
 glob = "*.md"
+# This is the daemon-self default corpus (no per-repo corpus).
+# Absorbed workspaces are indexed from the registry into the shared index.
+# All recall tools are fixed (facet + timeline + history); no per-source
+# recall_<name> tools are ever registered from any source config.
 # Shape detection is automatic — Daecore's universal parser detects each file's
 # shape (markdown variants / JSONL / plain text) and chunks it accordingly.
 # There is no `parser =` field to set.

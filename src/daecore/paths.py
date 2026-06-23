@@ -49,4 +49,29 @@ def paths_equal(a: Path, b: Path) -> bool:
         return a == b
 
 
-__all__ = ["home", "paths_equal"]
+def memory_store_present(home: Path) -> bool:
+    """True when a generated-memory store exists on disk under ``home``.
+
+    Canonical layout is ``<home>/projects/<id>/store.enc`` (see
+    ``daecore.memory.store`` — ``DEFAULT_PROJECT_ID`` and the auto-route
+    resolver). A plaintext ``records.jsonl`` (pre-encryption) and the
+    pre-per-project ``<home>/memory/*.jsonl`` layout are accepted as
+    fallbacks so a presence probe never false-reports "absent" for an
+    older on-disk store.
+
+    Pure path probing — no decryption, key derivation, or store
+    construction — so it is safe in the ``status`` hot path and cannot
+    misread a key/backend error as absence.
+    """
+    projects_root = home / "projects"
+    if projects_root.is_dir():
+        for child in projects_root.iterdir():
+            if child.is_dir() and (
+                (child / "store.enc").exists() or (child / "records.jsonl").exists()
+            ):
+                return True
+    legacy = home / "memory"
+    return legacy.is_dir() and any(legacy.glob("*.jsonl"))
+
+
+__all__ = ["home", "paths_equal", "memory_store_present"]

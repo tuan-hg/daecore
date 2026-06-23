@@ -6,6 +6,7 @@ pins one validation branch in ``_build_config`` / ``_parse_*``.
 """
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 import tempfile
@@ -18,6 +19,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from daecore.config import ConfigError, load_config  # noqa: E402
+from daecore.paths import home  # noqa: E402
 
 _MINIMAL = 'schema_version = 1\n[[sources]]\nname = "docs"\npath = "docs"\n'
 
@@ -25,9 +27,20 @@ _MINIMAL = 'schema_version = 1\n[[sources]]\nname = "docs"\npath = "docs"\n'
 class ConfigLoaderTestBase(unittest.TestCase):
     def setUp(self) -> None:
         self._root = Path(tempfile.mkdtemp(prefix='daecore-config-'))
+        # Isolate DAECORE_HOME so load_config() resolves home() to a temp dir,
+        # not the real ~/.daecore. Without this, _build_config reads the real
+        # registry and the real index.db (silent test pollution).
+        self._home_dir = Path(tempfile.mkdtemp(prefix='daecore-home-'))
+        self._saved_home = os.environ.get('DAECORE_HOME')
+        os.environ['DAECORE_HOME'] = str(self._home_dir)
 
     def tearDown(self) -> None:
+        if self._saved_home is None:
+            os.environ.pop('DAECORE_HOME', None)
+        else:
+            os.environ['DAECORE_HOME'] = self._saved_home
         shutil.rmtree(self._root, ignore_errors=True)
+        shutil.rmtree(self._home_dir, ignore_errors=True)
 
     def _load(self, toml_text: str):
         path = self._root / 'daecore.toml'
@@ -35,18 +48,43 @@ class ConfigLoaderTestBase(unittest.TestCase):
         return load_config(config_path=path, repo_root=self._root)
 
 
+class IndexOverrideTests(ConfigLoaderTestBase):
+    """Index defaults to ~/.daecore/index.db, but an explicit DAECORE_INDEX env
+    or [index].path override must be HONORED. REGRESSION: the global-only refactor
+    dropped the override branch, raising UnboundLocalError whenever either was set
+    (the override path had zero coverage -- conftest strips DAECORE_INDEX)."""
+
+    def test_env_index_override_honored(self) -> None:
+        target = self._root / 'custom' / 'idx.db'
+        saved = os.environ.get('DAECORE_INDEX')
+        os.environ['DAECORE_INDEX'] = str(target)
+        try:
+            cfg = self._load(_MINIMAL)
+        finally:
+            if saved is None:
+                os.environ.pop('DAECORE_INDEX', None)
+            else:
+                os.environ['DAECORE_INDEX'] = saved
+        self.assertEqual(cfg.index_path.resolve(), target.resolve())
+
+    def test_toml_index_path_override_honored(self) -> None:
+        target = self._root / 'toml-idx.db'
+        cfg = self._load(_MINIMAL + f'[index]\npath = "{target.as_posix()}"\n')
+        self.assertEqual(cfg.index_path.resolve(), target.resolve())
+
+
 class ValidConfigTests(ConfigLoaderTestBase):
     def test_minimal_config_loads(self) -> None:
         config = self._load(_MINIMAL)
         self.assertEqual(len(config.sources), 1)
         self.assertEqual(config.sources[0].name, 'docs')
-        # Per-repo default index lives inside the repo root. Compare
-        # resolved paths: the loader resolves repo_root, while mkdtemp may
-        # hand back a Windows 8.3 short path.
+        # Global-only mode: index always resolves to ~/.daecore/index.db
+        # (the isolated DAECORE_HOME temp dir, not the per-repo path).
         self.assertEqual(
             config.index_path.resolve(),
-            (self._root / '.daecore' / 'index.db').resolve(),
+            (home() / 'index.db').resolve(),
         )
+        self.assertTrue(config.is_global)
 
     def test_missing_config_file_raises(self) -> None:
         with self.assertRaises(ConfigError):
@@ -186,6 +224,41 @@ class RootConfigTests(ConfigLoaderTestBase):
             with self.subTest(case=label):
                 with self.assertRaises(ConfigError):
                     self._load(self._BASE + frag)
+
+
+class DanglingEnvConfigTests(ConfigLoaderTestBase):
+    """A dangling ``$DAECORE_CONFIG`` (set, but the file is missing) must NOT
+    raise -- daecore.toml is an OPTIONAL power-user override, never a hard
+    requirement, so nothing may depend on its presence.
+
+    REGRESSION: a stale ``DAECORE_CONFIG`` pointing at a deleted workspace toml
+    took the daemon down at ``server/__init__`` import (``load_config`` raised),
+    crash-looping the daemon and timing out ``/mcp``. The explicit ``config_path``
+    ARG stays strict (``test_missing_config_file_raises``); only the AMBIENT env
+    pointer falls through.
+    """
+
+    def test_dangling_env_config_falls_back_not_raises(self) -> None:
+        import os
+        from unittest import mock
+        missing = self._root / 'deleted.toml'  # never created
+        # repo_root has no daecore.toml either -> must fall to the built-in default.
+        with mock.patch.dict(os.environ, {'DAECORE_CONFIG': str(missing)}, clear=False):
+            cfg = load_config(repo_root=self._root)  # must NOT raise
+        self.assertGreaterEqual(
+            len(cfg.sources), 1, 'dangling DAECORE_CONFIG must fall back to a usable default'
+        )
+
+    def test_dangling_env_config_still_prefers_repo_root_toml(self) -> None:
+        import os
+        from unittest import mock
+        # A real toml at repo_root still wins -- the dangling env is ignored,
+        # resolution proceeds as if it were unset.
+        (self._root / 'daecore.toml').write_text(_MINIMAL, encoding='utf-8')
+        missing = self._root / 'deleted.toml'
+        with mock.patch.dict(os.environ, {'DAECORE_CONFIG': str(missing)}, clear=False):
+            cfg = load_config(repo_root=self._root)
+        self.assertEqual(cfg.sources[0].name, 'docs')
 
 
 if __name__ == '__main__':  # pragma: no cover

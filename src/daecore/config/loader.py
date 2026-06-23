@@ -71,6 +71,7 @@ from daecore.config.schema import (
     InduceClassifierConfig,
     InduceConfig,
     LiveReindexConfig,
+    MaintenanceConfig,
     McpConfig,
     MemoryConfig,
     OverrideConfig,
@@ -85,9 +86,6 @@ from daecore.config.scope import _build_scope_config
 from daecore.paths import home
 
 _COMPANION_SCHEMA_VERSION = 1
-
-DEFAULT_INDEX_DIRNAME = ".daecore"
-DEFAULT_INDEX_FILENAME = "index.db"
 
 _COMPANION_PATH_DEFAULTS = {
     "decisions": {
@@ -110,14 +108,6 @@ _COMPANION_PATH_DEFAULTS = {
     "handoffs": ".claude/handoffs",
 }
 
-
-def _default_index_path(repo_root: Path) -> Path:
-    """Per-repo default index location.
-
-    Resolves relative to the repo root rather than the user home so two
-    different repos with the same `[[sources]]` shape can never collide.
-    """
-    return repo_root / DEFAULT_INDEX_DIRNAME / DEFAULT_INDEX_FILENAME
 
 
 def _expand(path: str, repo_root: Path) -> Path:
@@ -180,7 +170,6 @@ def _parse_source(d: dict, idx: int) -> SourceConfig:
         purpose=raw_purpose,
         examples=tuple(raw_examples),
         embedding_eligible=bool(d.get("embedding_eligible", True)),
-        recall_tool=bool(d.get("recall_tool", True)),
     )
 
 
@@ -206,7 +195,7 @@ def _warn_if_parser_pinned(raw_sources: list) -> None:
         )
 
 
-# Config-level authority labels (RFC §5). A distinct vocabulary from
+# Config-level authority labels. A distinct vocabulary from
 # EpistemicClass: `local` is config-only and bridges to the `imported`
 # epistemic value at ingest. Validated here so a typo fails the
 # load, not silently mis-stamps every matched chunk.
@@ -380,6 +369,41 @@ def _parse_cross_workspace(d: dict) -> CrossWorkspaceConfig:
     return CrossWorkspaceConfig(default=raw)
 
 
+def _parse_maintenance(d: dict) -> MaintenanceConfig:
+    """Parse `[maintenance]` — autonomous daemon maintenance tasks (default OFF).
+
+    Both ``decay_enabled`` and ``synthesis_enabled`` default to False so a
+    clean install changes nothing. A quoted-string TOML value (e.g.
+    ``decay_enabled = "true"``) coerces truthy under ``bool(...)`` and would
+    silently arm a task the operator did not intend — reject any non-boolean
+    rather than guess, mirroring the strict ``[salience]`` bool handling.
+    ``interval_sec`` must be >= 1.
+    """
+    default = MaintenanceConfig()
+    if not d:
+        return default
+    decay_enabled = d.get("decay_enabled", default.decay_enabled)
+    if not isinstance(decay_enabled, bool):
+        raise ConfigError(
+            f"maintenance.decay_enabled must be a boolean (got {decay_enabled!r})"
+        )
+    synthesis_enabled = d.get("synthesis_enabled", default.synthesis_enabled)
+    if not isinstance(synthesis_enabled, bool):
+        raise ConfigError(
+            f"maintenance.synthesis_enabled must be a boolean (got {synthesis_enabled!r})"
+        )
+    interval_sec = int(d.get("interval_sec", default.interval_sec))
+    if interval_sec < 1:
+        raise ConfigError(
+            f"maintenance.interval_sec must be >= 1 (got {interval_sec})"
+        )
+    return MaintenanceConfig(
+        decay_enabled=decay_enabled,
+        synthesis_enabled=synthesis_enabled,
+        interval_sec=interval_sec,
+    )
+
+
 def _parse_memory(d: dict) -> MemoryConfig:
     """Parse `[memory]` -- generated-memory write-path knobs (R9 near-dup gate).
 
@@ -477,21 +501,18 @@ def _default_config_from_companion_paths(paths: dict) -> dict:
                 "name": "lessons",
                 "path": agents["lessons"],
                 "purpose": "Past failures (TRAPs) and reusable approaches (PATTERNs).",
-                "recall_tool": False,
             },
             {
                 "name": "errors",
                 "path": agents["errors_resolved"],
                 "reconstitute": True,
                 "purpose": "Resolved errors with root cause and fix.",
-                "recall_tool": False,
             },
             {
                 "name": "decisions",
                 "path": decisions["platform"],
                 "glob": "*.md",
                 "purpose": "ADRs and design rationale.",
-                "recall_tool": False,
             },
             {
                 "name": "handoffs",
@@ -566,8 +587,10 @@ def load_config(
     """Load daecore.toml. Falls back to the package default when no file exists.
 
     Resolution order:
-      1. `config_path` if given (must exist)
-      2. `$DAECORE_CONFIG` env var
+      1. `config_path` if given (must exist -- an explicit arg names a file)
+      2. `$DAECORE_CONFIG` env var (ignored WITH A WARNING if it points at a
+         missing file -- daecore.toml is an optional override, never required, so
+         a dangling ambient pointer falls through, it does not raise)
       3. `<repo_root>/daecore.toml`
       4. Package default
 
@@ -585,11 +608,24 @@ def load_config(
             raise ConfigError(f"daecore.toml not found at {found_path}")
     else:
         env_path = envconf.get('DAECORE_CONFIG')
-        if env_path:
-            found_path = Path(env_path).expanduser().resolve()
-            if not found_path.exists():
-                raise ConfigError(f"$DAECORE_CONFIG points at missing file: {found_path}")
+        env_resolved = Path(env_path).expanduser().resolve() if env_path else None
+        if env_resolved is not None and env_resolved.exists():
+            found_path = env_resolved
         else:
+            # A dangling $DAECORE_CONFIG (set, but pointing at a now-deleted file)
+            # must NOT be a hard error: daecore.toml is an OPTIONAL power-user
+            # override, never a requirement, so nothing may depend on its presence.
+            # Warn and resolve as if it were unset -- the repo-root daecore.toml if
+            # present, else the built-in default. (An explicit `config_path` ARG
+            # above stays strict: naming a missing file is a caller error, not an
+            # ambient stale pointer.)
+            if env_resolved is not None:
+                print(
+                    f"daecore: $DAECORE_CONFIG points at a missing file "
+                    f"({env_resolved}); ignoring it (daecore.toml is an optional "
+                    f"override) and resolving from the repo root / built-in default.",
+                    file=sys.stderr,
+                )
             search_root = explicit_root or Path.cwd()
             candidate = (search_root / "daecore.toml").resolve()
             if candidate.exists():
@@ -599,17 +635,12 @@ def load_config(
         with open(found_path, "rb") as f:
             data = tomllib.load(f)
     else:
+        # daecore.toml is an optional power-user override; in the global-registry
+        # model its absence is the normal case, so resolve defaults SILENTLY rather
+        # than print a "no daecore.toml found" line on every command (it fired twice
+        # per invocation — once per load_config call).
         companion_paths = _companion_paths_probe(explicit_root or Path.cwd())
         data = _load_default_from_package(companion_paths)
-        print(
-            "daecore: no daecore.toml found; using "
-            + (
-                ".companion/settings.json paths"
-                if companion_paths
-                else "built-in default (docs/**/*.md)"
-            ),
-            file=sys.stderr,
-        )
 
     return _build_config(data, found_path, explicit_root)
 
@@ -635,16 +666,19 @@ def _compute_registry_signature(registry, embedder_model: str) -> str:
     not enough: editing a registered workspace's `[[sources]]`/`parser`/
     `[[overrides]]`/`[[roots]]`/`[graph]`/`[induce]`/sidecar leaves membership
     unchanged but changes what the build core indexes for that workspace, so the
-    shared index would be served stale (RED-TEAM BREAK #1, plan-phase-15.9 §25).
+    shared index would be served stale.
 
-    Resolves each workspace's Config through the SAME helper the build core uses
-    (`indexer._resolve_workspace_config`) so the signature is faithful to what is
-    actually indexed (toml-vs-autodetect, embedder alignment, missing-root skip),
-    then folds each workspace's `index_signature()` in `workspace_id` order. A
-    skipped/unresolvable workspace contributes a `MISSING` sentinel so a root
-    going away (or coming back) still flips the signature. `index_signature()`
-    excludes `index_path`, so the per-workspace index_path differences in global
-    mode do not perturb the fold.
+    Folds each registered workspace into the signature in `workspace_id` order.
+    A toml-PRESENT workspace is resolved through the same helper the build core
+    uses (`indexer._resolve_workspace_config`, a pure parse on this path) and
+    folds its `index_signature()`. A toml-LESS or root-gone workspace contributes
+    a cheap sentinel INSTEAD of resolving: resolving a toml-less workspace runs
+    the admission embedding gate (autodetect), and this fold is on the
+    `load_config` hot path (see the loop below), so embedding here would hang
+    every CLI call and the daemon startup. The sentinel still flips when a toml
+    (re)appears, so a workspace coming/going is detected without embedding.
+    `index_signature()` excludes `index_path`, so per-workspace index_path
+    differences in global mode do not perturb the fold.
 
     The `_computing_registry_signature` ContextVar guards the nested
     `_resolve_workspace_config` -> `load_config` -> `_build_config` calls so they
@@ -659,17 +693,31 @@ def _compute_registry_signature(registry, embedder_model: str) -> str:
     token = _computing_registry_signature.set(True)
     try:
         for entry in sorted(registry.workspaces, key=lambda e: e.workspace_id):
-            # Fail-soft per workspace: this runs on the recall hot path, so a
-            # single degraded sibling (missing root, broken toml, autodetect
-            # error) must NOT break loading every workspace's config. Map any
-            # unresolved/raising workspace to a MISSING sentinel — a degraded
-            # workspace still perturbs the signature (so it re-resolves once it
-            # recovers) without aborting recall. Mirrors §25's "warn + skip, not
-            # crash" rule. `_resolve_workspace_config` already returns None
-            # rather than raising, so the except is defense-in-depth.
+            # This fold runs on the load_config hot path -- every CLI call and
+            # the daemon startup -- so each per-workspace contribution MUST stay
+            # cheap. The trap: `_resolve_workspace_config` for a toml-LESS
+            # workspace falls through to convention autodetect, which loads a
+            # fresh embedder and embeds the repo's head-samples through
+            # onnxruntime (the admission centroid gate). That is the correct work
+            # at build/refresh time, but HERE it turns config-load into a
+            # seconds-to-minutes hang -- and on a live daemon, a relay
+            # spawn-timeout crash-loop. So only a toml-PRESENT workspace is
+            # resolved (a pure parse, no model); a toml-less or root-gone
+            # workspace contributes a cheap sentinel. The sentinel still flips
+            # when a toml (re)appears, so a workspace coming/going is detected and
+            # marked stale -- without ever embedding here. Per-doc freshness for a
+            # convention workspace is the file watcher's and an explicit
+            # `refresh`'s job, never this fingerprint's. Fail-soft: any error maps
+            # to MISSING so one bad sibling cannot abort recall.
             try:
-                pcfg = _resolve_workspace_config(entry, embedder_model=embedder_model)
-                sig = pcfg.index_signature() if pcfg is not None else "MISSING"
+                root = Path(entry.root_path)
+                if not root.is_dir():
+                    sig = "MISSING"
+                elif (root / 'daecore.toml').exists():
+                    pcfg = _resolve_workspace_config(entry, embedder_model=embedder_model)
+                    sig = pcfg.index_signature() if pcfg is not None else "MISSING"
+                else:
+                    sig = "NOTOML"
             except Exception:  # noqa: BLE001
                 sig = "MISSING"
             parts.append(f"{entry.workspace_id}={sig}")
@@ -694,15 +742,12 @@ def _build_config(
     repo_root = _resolve_repo_root(config_path, explicit_root)
 
     index_section = data.get("index") or {}
-    # Precedence: env > toml > per-repo default. The per-repo default
-    # (`<repo_root>/.daecore/index.db`) is critical for security: a global
-    # default (the old shape) would let two repos with similar configs
-    # silently share an index file and serve cross-repo content.
+    # Precedence: env > toml > global default. The global default is
+    # ~/.daecore/index.db (one shared index tagged by workspace_id).
+    # An explicit DAECORE_INDEX / [index].path override is still honored so
+    # operators can relocate the index; the override is expanded against
+    # repo_root so relative paths work.
     index_path_raw = envconf.get('DAECORE_INDEX') or index_section.get("path")
-    if index_path_raw is None:
-        index_path = _default_index_path(repo_root)
-    else:
-        index_path = _expand(index_path_raw, repo_root)
 
     embedder_section = data.get("embedder") or {}
     env_embed = envconf.get('DAECORE_EMBED_MODEL')
@@ -731,26 +776,29 @@ def _build_config(
             file=sys.stderr,
         )
 
-    # Global multi-workspace mode: a `~/.daecore/config.toml` registry flips the
-    # index to the shared `~/.daecore/index.db` tagged by workspace_id. Single-repo
-    # (no registry) is unchanged — `is_global` stays False and `index_signature()`
-    # drives stale detection (this branch leaves index_path + signature exactly as
-    # before). An explicit DAECORE_INDEX / [index].path override is still honored.
+    # Global-only mode: daecore always uses the shared ~/.daecore/index.db tagged
+    # by workspace_id. Security is workspace_id tagging in one shared index, not
+    # path separation. An explicit DAECORE_INDEX / [index].path override is still
+    # honored so operators can relocate the index.
     from daecore.workspace import registry as _registry
     _reg = _registry.load_registry()
-    is_global = _reg is not None
+    is_global = True
+    if index_path_raw is None:
+        index_path = home() / 'index.db'
+    else:
+        # Explicit DAECORE_INDEX / [index].path override -- honored so an operator
+        # can relocate the shared index away from the ~/.daecore/index.db default.
+        index_path = _expand(index_path_raw, repo_root)
     registry_signature: str | None = None
-    if is_global:
-        if index_path_raw is None:
-            index_path = home() / 'index.db'
-        # Re-entrancy: when THIS _build_config is itself a per-workspace
-        # resolution nested inside an outer registry_signature fold, leave
-        # registry_signature None and skip the per-workspace loop. The outer
-        # fold reads only the nested config's `index_signature()`, which does
-        # not depend on registry_signature, so None here is harmless and breaks
-        # the unbounded recursion.
-        if not _computing_registry_signature.get():
-            registry_signature = _compute_registry_signature(_reg, embedder_model)
+    # Re-entrancy: when THIS _build_config is itself a per-workspace
+    # resolution nested inside an outer registry_signature fold, leave
+    # registry_signature None and skip the per-workspace loop. The outer
+    # fold reads only the nested config's `index_signature()`, which does
+    # not depend on registry_signature, so None here is harmless and breaks
+    # the unbounded recursion. _compute_registry_signature no-ops over zero
+    # workspaces (returns a stable hash of the empty registry + embedder).
+    if not _computing_registry_signature.get():
+        registry_signature = _compute_registry_signature(_reg, embedder_model)
 
     fusion = _parse_fusion(data.get("fusion") or {})
     spatial_bias = _parse_spatial_bias(
@@ -785,7 +833,8 @@ def _build_config(
     lr_section = data.get("live_reindex") or {}
     live_reindex = LiveReindexConfig(
         enabled=bool(lr_section.get("enabled", True)),
-        debounce_ms=int(lr_section.get("debounce_ms", 500)),
+        quiet_window_ms=int(lr_section.get("quiet_window_ms", 10000)),
+        max_wait_ms=int(lr_section.get("max_wait_ms", 60000)),
     )
 
     # Loader fallbacks MUST match the dataclass defaults — otherwise a user
@@ -919,17 +968,23 @@ def _build_config(
     # returns 'strict' at >=2 distinct scopes — exactly the multi-workspace
     # absorb case. Left as-is, memory recall would silently narrow to the current
     # workspace while corpus recall spans all of them, contradicting the locked
-    # all-merged default. When a registry is present AND the mode was
+    # all-merged default. When >=2 workspaces are absorbed AND the mode was
     # auto-detected (not an explicit operator override), span every workspace's
-    # memory so both axes default to all-merged. Per-workspace memory isolation
-    # is a future multi-client posture.
-    if is_global and getattr(scope_cfg, "_auto_detected", False) and scope_cfg.mode != "all":
+    # memory so both axes default to all-merged. With 0 or 1 workspace there is
+    # nothing to merge across, so the auto-detected mode (relaxed/strict) stands.
+    # Per-workspace memory isolation is a future multi-client posture.
+    if (
+        len(_reg.workspaces) > 1
+        and getattr(scope_cfg, "_auto_detected", False)
+        and scope_cfg.mode != "all"
+    ):
         from dataclasses import replace as _replace
         scope_cfg = _replace(scope_cfg, mode="all")
     cross_workspace_cfg = _parse_cross_workspace(
         (data.get("recall") or {}).get("cross_workspace") or {}
     )
     memory_cfg = _parse_memory(data.get("memory") or {})
+    maintenance_cfg = _parse_maintenance(data.get("maintenance") or {})
 
     return Config(
         repo_root=repo_root,
@@ -953,6 +1008,7 @@ def _build_config(
         salience=salience,
         cross_workspace=cross_workspace_cfg,
         memory=memory_cfg,
+        maintenance=maintenance_cfg,
         memory_root=memory_root,
         is_global=is_global,
         registry_signature=registry_signature,
@@ -986,23 +1042,15 @@ def _load_daemon_config() -> Config:
     """Config for the SERVER PROCESS — daecore's own config, not the workspace
     that happened to launch it.
 
-    In GLOBAL multi-workspace mode (a `~/.daecore/config.toml` registry exists),
-    load daecore's own config (`~/.daecore/daecore.toml` if present, else the
+    Load daecore's own config (`~/.daecore/daecore.toml` if present, else the
     package default) resolved against the shared `~/.daecore/index.db`, IGNORING
     the workspace-launch `DAECORE_CONFIG`/`DAECORE_INDEX` env, and pin the
     embedder to whatever the global index was actually built with. The server's
     `_get_config()` uses this so the served corpus, the registered recall tools,
     and the intent instructions all reflect the GLOBAL config regardless of which
     workspace's MCP launch spawned the daemon.
-
-    Single-repo mode (no registry) is byte-identical to `load_config()` — the
-    exact call the serving path made before — so off the registry path nothing
-    changes (and tests with no registry see no behavior change).
     """
-    if _registry_load() is None:
-        return load_config()  # single-repo: unchanged serving path
-
-    # Global mode: pop the workspace-launch env so load_config falls through to
+    # Pop the workspace-launch env so load_config falls through to
     # the global ~/.daecore topology (envconf reads os.environ live). Restore in
     # finally — the pidfile + singleton-attach checks still read the launch env.
     saved = {
@@ -1028,10 +1076,3 @@ def _load_daemon_config() -> Config:
         import dataclasses
         cfg = dataclasses.replace(cfg, embedder_model=stored)
     return cfg
-
-
-def _registry_load():
-    """Lazy `daecore.workspace.registry.load_registry` — imported at call time so
-    `daecore.config` carries no import-time dependency on the workspace package."""
-    from daecore.workspace.registry import load_registry
-    return load_registry()

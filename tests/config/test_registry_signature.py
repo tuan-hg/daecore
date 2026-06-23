@@ -1,8 +1,8 @@
 """`registry_signature` must fold each workspace's full `index_signature()`.
 
-RED-TEAM BREAK #1 (plan-phase-15.9 §25): `registry.signature()` hashes only
-membership (workspace_id::root::git_remote::sources_origin). If the global-mode
-staleness check folds only that + embedder + SCHEMA_VERSION, then editing a
+`registry.signature()` hashes only membership
+(workspace_id::root::git_remote::sources_origin). If the global-mode staleness
+check folds only that + embedder + SCHEMA_VERSION, then editing a
 registered workspace's `[[sources]]`/`parser`/`[induce]` no longer invalidates
 the shared index -> silent stale-serve. These tests pin that an N=1 (and N=2)
 workspace's resolved indexing config flows into `registry_signature`.
@@ -157,3 +157,64 @@ def test_signature_deterministic_across_calls(_isolate_config_env):
     _write_workspace(ws, sources_toml=_SOURCES_BASE)
     _register("ws_a", ws)
     assert _sig(home) == _sig(home), "registry_signature must be deterministic"
+
+
+def _write_workspace_no_toml(root: Path) -> None:
+    """A registered workspace whose root exists but has NO daecore.toml -- the
+    deleted-toml / convention-mode state that the signature fold must treat as a
+    cheap sentinel rather than autodetecting."""
+    docs = root / "docs"
+    docs.mkdir(parents=True, exist_ok=True)
+    (docs / "lessons.md").write_text(_WS_DOC, encoding="utf-8")
+
+
+def test_missing_toml_workspace_does_not_autodetect_in_signature(
+    _isolate_config_env, monkeypatch
+):
+    """REGRESSION (daemon crash-loop / `/mcp` timeout incident): a registered
+    workspace whose `daecore.toml` was deleted MUST contribute a cheap sentinel
+    to registry_signature -- never the admission embedding gate. Resolving a
+    toml-less workspace autodetects (loads a fresh embedder + embeds the repo's
+    head-samples through onnxruntime); this fold runs on the `load_config` hot
+    path, so a single deleted toml would hang every CLI call and the daemon
+    startup. The fold must stay model-free."""
+    home = _isolate_config_env
+    ws = home / "ws_notoml"
+    _write_workspace_no_toml(ws)
+    _register("ws_notoml", ws)
+
+    import daecore.retrieval.indexer as _indexer
+
+    calls: list = []
+
+    def _must_not_autodetect(*args, **kwargs):
+        calls.append((args, kwargs))
+        raise AssertionError("autodetect/embed must not run in the signature fold")
+
+    # Patched at the indexer module so the signature fold's late import sees it.
+    monkeypatch.setattr(_indexer, "_autodetect_workspace_config", _must_not_autodetect)
+
+    sig = _sig(home)  # must neither raise nor embed
+    assert calls == [], (
+        "a toml-less registered workspace must not trigger autodetect in the "
+        "registry_signature fold (the load_config hot-path embed that caused the "
+        "daemon crash-loop)"
+    )
+    assert sig, "signature must still compute for a toml-less workspace"
+
+
+def test_missing_toml_signature_flips_when_toml_appears(_isolate_config_env):
+    """The cheap toml-less sentinel must still FLIP when a `daecore.toml`
+    (re)appears, so staleness is detected and the workspace re-resolves on the
+    next build -- without embedding to compute the fingerprint."""
+    home = _isolate_config_env
+    ws = home / "ws_notoml"
+    _write_workspace_no_toml(ws)
+    _register("ws_notoml", ws)
+    before = _sig(home)  # toml-less sentinel
+
+    (ws / "daecore.toml").write_text(
+        "schema_version = 1\n\n" + _SOURCES_BASE, encoding="utf-8"
+    )
+    after = _sig(home)
+    assert before != after, "a daecore.toml (re)appearing must flip the signature"

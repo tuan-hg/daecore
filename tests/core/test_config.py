@@ -205,17 +205,19 @@ class LoadConfigTests(unittest.TestCase):
         self.assertEqual(cfg.reranker_model, 'jinaai/jina-reranker-v1-turbo-en')
 
     def test_live_reindex_section_parses(self):
-        # [live_reindex] enabled + debounce_ms round-trip through the loader.
+        # [live_reindex] enabled + per-file debounce windows round-trip.
         f = self._write(
             'schema_version = 1\n'
             '[live_reindex]\n'
             'enabled = true\n'
-            'debounce_ms = 500\n'
+            'quiet_window_ms = 8000\n'
+            'max_wait_ms = 45000\n'
             '[[sources]]\nname = "x"\npath = "x"\n'
         )
         cfg = config.load_config(f)
         self.assertIs(cfg.live_reindex.enabled, True)
-        self.assertEqual(cfg.live_reindex.debounce_ms, 500)
+        self.assertEqual(cfg.live_reindex.quiet_window_ms, 8000)
+        self.assertEqual(cfg.live_reindex.max_wait_ms, 45000)
 
     def test_daemon_idle_timeout_sec_parses(self):
         # [daemon] idle_timeout_sec must survive as an int, not None.
@@ -602,13 +604,12 @@ class IndexSignatureInduceTests(unittest.TestCase):
 
 
 class DefaultIndexPathTests(unittest.TestCase):
-    """The default index path lives *inside the repo*, not the user home.
+    """Global-only index path: the default resolves to the shared
+    ``~/.daecore/index.db`` (``daecore.paths.home()/'index.db'``), NOT a
+    per-repo path. Cross-repo isolation is now provided by per-row
+    ``workspace_id`` tagging on one shared index, not by separate files.
 
-    This is the primary defense against cross-repo index bleed: two
-    repos with the same `daecore.toml` shape never share a default index
-    file because the default resolves under each repo's root.
-
-    Explicit `[index].path` and `DAECORE_INDEX` still win.
+    Explicit ``[index].path`` and ``DAECORE_INDEX`` still win.
     """
 
     def setUp(self):
@@ -626,7 +627,8 @@ class DefaultIndexPathTests(unittest.TestCase):
         Path(fname).write_text(body, encoding='utf-8')
         return fname
 
-    def test_default_resolves_inside_repo_root(self):
+    def test_default_resolves_to_global_home(self):
+        from daecore.paths import home
         with tempfile.TemporaryDirectory() as repo:
             fname = self._make_toml(
                 'schema_version = 1\n'
@@ -636,10 +638,13 @@ class DefaultIndexPathTests(unittest.TestCase):
                 cfg = config.load_config(fname, repo_root=repo)
             finally:
                 Path(fname).unlink(missing_ok=True)
-            expected = Path(repo).resolve() / '.daecore' / 'index.db'
+            expected = home() / 'index.db'
             self.assertEqual(cfg.index_path.resolve(), expected.resolve())
 
-    def test_two_repos_get_different_default_paths(self):
+    def test_two_repos_share_global_default_path(self):
+        # Global-only mode: the default index is shared across repos (rows are
+        # isolated by workspace_id, not by separate files), so two repos with no
+        # explicit [index].path resolve to the SAME default.
         with tempfile.TemporaryDirectory() as r1, tempfile.TemporaryDirectory() as r2:
             fname1 = self._make_toml(
                 'schema_version = 1\n[[sources]]\nname = "x"\npath = "x"\n'
@@ -653,7 +658,7 @@ class DefaultIndexPathTests(unittest.TestCase):
             finally:
                 Path(fname1).unlink(missing_ok=True)
                 Path(fname2).unlink(missing_ok=True)
-            self.assertNotEqual(a.index_path, b.index_path)
+            self.assertEqual(a.index_path, b.index_path)
 
     def test_explicit_toml_path_overrides_default(self):
         # An explicit `[index].path` is honored, even when it points at

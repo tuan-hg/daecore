@@ -1,0 +1,186 @@
+"""term.py rendering primitives: tier degrade, semantic status vocabulary,
+terminal-width clamping, and opt-in semantic value-color in panels.
+
+term.py is the foundation for ~20 CLI commands + doctor + setup, so these pin
+the refinement contract: a refresh must never crash over a glyph, a captured
+line must never carry stray escapes, a box/bar must never overflow a narrow
+terminal, and WARN must read distinctly from SKIP/INFO.
+"""
+from __future__ import annotations
+
+import io
+import os
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[2]
+SRC = ROOT / 'src'
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from daecore import term  # noqa: E402
+
+
+class _ColorTTY(io.StringIO):
+    """A UTF-8, color-capable TTY (glyphs + ANSI, with FORCE_COLOR)."""
+    encoding = 'utf-8'
+
+    def isatty(self) -> bool:
+        return True
+
+
+class _Plain(io.StringIO):
+    """A captured/legacy stream: not a TTY, no UTF-8 -> ASCII, no color."""
+    encoding = None
+
+    def isatty(self) -> bool:
+        return False
+
+
+class TermWidthTests(unittest.TestCase):
+    def test_columns_env_honored_and_floored(self):
+        with mock.patch.dict(os.environ, {'COLUMNS': '50'}, clear=False):
+            self.assertEqual(term.term_width(_Plain()), 50)
+        with mock.patch.dict(os.environ, {'COLUMNS': '5'}, clear=False):
+            self.assertGreaterEqual(term.term_width(_Plain()), 24)  # floored
+
+    def test_default_when_unknown(self):
+        with mock.patch.dict(os.environ, {}, clear=True), \
+             mock.patch.object(term.os, 'get_terminal_size', side_effect=OSError):
+            self.assertEqual(term.term_width(_Plain(), default=77), 77)
+
+
+class TruncateTests(unittest.TestCase):
+    def test_no_clip_when_fits(self):
+        self.assertEqual(term._truncate('abc', 5), 'abc')
+
+    def test_ellipsizes_unicode_and_ascii(self):
+        self.assertEqual(term._truncate('abcdef', 4), 'abc…')
+        self.assertEqual(term._truncate('abcdef', 4, '...'), 'a...')
+
+    def test_zero_width_is_empty(self):
+        self.assertEqual(term._truncate('abc', 0), '')
+
+
+class StatusVocabTests(unittest.TestCase):
+    def test_warn_is_distinct_from_skip_and_info(self):
+        self.assertIn('warn', term._STATUS)
+        warn_glyph, warn_codes = term._STATUS['warn']
+        self.assertEqual(warn_codes, ('yellow',))
+        skip_glyph, skip_codes = term._STATUS['skip']
+        self.assertEqual(skip_codes, ('dim',))           # muted, not a caution color
+        self.assertNotEqual(warn_glyph, skip_glyph)
+        self.assertNotEqual(term._STATUS['info'][1], warn_codes)
+
+    def test_warn_step_renders_amber_glyph(self):
+        with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
+            s = _ColorTTY()
+            term.step('warn', 'something degraded', stream=s)
+            out = s.getvalue()
+        self.assertIn('▲', out)
+        self.assertIn('\x1b[33m', out)                   # yellow
+
+    def test_warn_glyph_has_ascii_fallback(self):
+        self.assertEqual(term.glyph('▲', _Plain()), '!')
+
+
+class PanelTests(unittest.TestCase):
+    def test_value_color_applied_and_box_is_rounded(self):
+        with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
+            s = _ColorTTY()
+            term.panel(
+                'daemon',
+                [('state', 'running', ('green',)), ('bind', '127.0.0.1:7424')],
+                stream=s,
+            )
+            out = s.getvalue()
+        self.assertIn('\x1b[32m', out)                   # green value
+        self.assertIn('running', out)
+        self.assertIn('╭', out)                          # rounded box on UTF-8
+
+    def test_ascii_degrade_no_escapes(self):
+        s = _Plain()
+        with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False):
+            term.panel('t', [('k', 'v')], stream=s)
+            out = s.getvalue()
+        self.assertNotIn('\x1b[', out)                   # no ANSI in a captured stream
+        self.assertIn('+', out)                          # ASCII box
+        self.assertNotIn('╭', out)
+
+    def test_two_tuple_rows_still_supported(self):
+        s = _Plain()
+        with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False):
+            term.panel('t', [('k', 'v')], stream=s)      # legacy 2-tuple: no crash
+        self.assertIn('v', s.getvalue())
+
+    def test_width_clamp_no_line_overflows(self):
+        with mock.patch.dict(os.environ, {'COLUMNS': '30', 'NO_COLOR': '1'}, clear=False):
+            s = _Plain()
+            term.panel(
+                'title',
+                [('a-very-long-label-name',
+                  'a-very-long-value-that-would-overflow-this-narrow-terminal-badly')],
+                stream=s,
+            )
+            out = s.getvalue()
+        for line in out.splitlines():
+            self.assertLessEqual(len(line), 30, f'line overflows 30 cols: {line!r}')
+
+
+class ProgressWidthTests(unittest.TestCase):
+    def test_bar_width_fits_narrow_terminal(self):
+        with mock.patch.dict(os.environ, {'COLUMNS': '40'}, clear=False):
+            p = term.Progress('ingesting', 100, stream=_Plain())
+        self.assertLessEqual(p.width, 24)
+        self.assertGreaterEqual(p.width, 6)
+
+
+class VtEnableTests(unittest.TestCase):
+    def test_idempotent_and_never_raises(self):
+        term.enable_windows_vt()
+        term.enable_windows_vt()
+
+
+class ProgressNoteTests(unittest.TestCase):
+    """A transient note (e.g. a RAM-throttle notice) must ride the SAME bar line,
+    never break it onto a new one — the bug this channel exists to fix."""
+
+    def test_note_rides_the_live_line_without_a_newline(self):
+        with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
+            p = term.Progress('ingesting', 100, stream=_ColorTTY())
+            p._done = 20  # set state without starting the animation thread
+            p.set_note('throttling · RAM 81% · batch 32')
+            line = p._compose_live_line('⠋')
+        self.assertIn('throttling', line)
+        self.assertIn('81%', line)
+        self.assertNotIn('\n', line)   # the whole point: one line, never two
+
+    def test_clearing_note_drops_it_from_the_line(self):
+        p = term.Progress('ingesting', 100, stream=_Plain())
+        p.set_note('busy')
+        self.assertIn('busy', p._render_line(20, ''))
+        p.set_note('')
+        self.assertNotIn('busy', p._render_line(20, ''))
+
+    def test_non_tty_prints_a_sparse_line_once_per_change(self):
+        s = _Plain()
+        p = term.Progress('ingesting', 100, stream=s)
+        p.set_note('throttling x')
+        p.set_note('throttling x')   # unchanged -> no duplicate line
+        out = s.getvalue()
+        self.assertEqual(out.count('throttling x'), 1)
+        self.assertIn('ingesting: throttling x', out)
+
+    def test_note_is_truncated_to_terminal_width(self):
+        with mock.patch.dict(os.environ, {'COLUMNS': '40', 'NO_COLOR': '1'}, clear=False):
+            p = term.Progress('ingesting', 100, stream=_Plain())
+            p._done = 20
+            p.set_note('x' * 200)
+            line = p._render_line(20, '~5 min')
+        self.assertLessEqual(len(line), 40, f'note must not overflow 40 cols: {line!r}')
+
+
+if __name__ == '__main__':  # pragma: no cover
+    unittest.main()

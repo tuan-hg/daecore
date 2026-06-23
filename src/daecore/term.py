@@ -25,7 +25,10 @@ import time
 _TRUTHY = {'1', 'true', 'yes', 'on'}
 
 # Single-width ASCII stand-ins so a downgrade never shifts column alignment.
-_ASCII = {'✓': '+', '✗': 'x', '‒': '-', '◆': '*', '✔': '*', '·': '-', '→': '->', '…': '...'}
+_ASCII = {
+    '✓': '+', '✗': 'x', '‒': '-', '◆': '*', '✔': '*', '·': '-', '→': '->',
+    '…': '...', '▲': '!', '⟳': '~', '⌛': '~',
+}
 
 _CODES = {
     'reset': '0', 'bold': '1', 'dim': '2',
@@ -57,6 +60,53 @@ def use_unicode(stream=None) -> bool:
     return 'utf' in enc
 
 
+def term_width(stream=None, *, default: int = 80, floor: int = 24) -> int:
+    """Visible column count for ``stream``'s terminal, or ``default`` when unknown.
+
+    Prefers the stream's OWN fd (a redirected stdout must not borrow the tty's
+    width), then ``$COLUMNS``, then the controlling terminal. Clamped to ``floor``
+    so a tiny/garbage value never collapses a panel or bar to nothing."""
+    s = _resolve(stream)
+    for getter in (
+        lambda: os.get_terminal_size(s.fileno()).columns,
+        lambda: int(os.environ['COLUMNS']),
+        lambda: os.get_terminal_size().columns,
+    ):
+        try:
+            cols = getter()
+            if cols and cols > 0:
+                return max(floor, int(cols))
+        except Exception:  # noqa: BLE001 — no fd / not a tty / bad COLUMNS: try next source
+            continue
+    return default
+
+
+_vt_enabled = False
+
+
+def enable_windows_vt() -> None:
+    """Best-effort enable of ANSI/VT processing on a legacy Windows console.
+
+    Modern Windows Terminal (and conhost on Win10 1809+) usually has VT on, but a
+    legacy conhost renders raw escape codes without ENABLE_VIRTUAL_TERMINAL_PROCESSING.
+    Idempotent, Windows-only, fail-soft -- call once from the CLI entrypoint so every
+    foreground command's color works. No-op off Windows or when ctypes is absent."""
+    global _vt_enabled
+    if _vt_enabled or os.name != 'nt':
+        return
+    _vt_enabled = True
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        for handle_id in (-11, -12):  # STD_OUTPUT_HANDLE, STD_ERROR_HANDLE
+            handle = kernel32.GetStdHandle(handle_id)
+            mode = ctypes.c_uint32()
+            if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+                kernel32.SetConsoleMode(handle, mode.value | 0x0004)
+    except Exception:  # noqa: BLE001 — VT enable is best-effort cosmetics
+        pass
+
+
 def glyph(ch: str, stream=None) -> str:
     """The glyph as-is on a UTF-8 stream, else its ASCII stand-in."""
     return ch if use_unicode(stream) else _ASCII.get(ch, ch)
@@ -78,7 +128,8 @@ def arrow(stream=None) -> str:
 _STATUS = {
     'ok': ('✓', ('green',)),
     'fail': ('✗', ('red',)),
-    'skip': ('‒', ('yellow',)),
+    'warn': ('▲', ('yellow',)),   # caution: applicable-but-degraded, distinct from skip
+    'skip': ('‒', ('dim',)),      # not-applicable: muted, not a caution color
     'info': ('·', ('cyan',)),
 }
 
@@ -118,6 +169,85 @@ def step(
     if detail:
         line += '  ' + style(detail, 'dim', stream=s)
     s.write(line.rstrip() + '\n')
+    s.flush()
+
+
+def _wrap_text(text: str, width: int) -> list[str]:
+    """Greedy word-wrap ``text`` to ``width`` visible columns.
+
+    Breaks on spaces; a single token longer than ``width`` (a long path/URL) is
+    hard-split so it still fits the column. Always returns at least one line.
+    """
+    if width <= 0 or len(text) <= width:
+        return [text]
+    lines: list[str] = []
+    cur = ''
+    for word in text.split(' '):
+        while len(word) > width:
+            if cur:
+                lines.append(cur)
+                cur = ''
+            lines.append(word[:width])
+            word = word[width:]
+        if not cur:
+            cur = word
+        elif len(cur) + 1 + len(word) <= width:
+            cur = f'{cur} {word}'
+        else:
+            lines.append(cur)
+            cur = word
+    lines.append(cur)
+    return lines
+
+
+def report(rows, *, stream=None) -> None:
+    """Render aligned status rows as a table — ``  ✓ label ········· value``.
+
+    A dim dot leader bridges each label to its value so the eye tracks the
+    pairing horizontally across the gap; the value column is fixed to the widest
+    label so the leaders all end at the same place. A value too long for the line
+    wraps with a hanging indent: continuation lines align under the value column,
+    never back under the label.
+
+    Wrapping applies only on an interactive terminal (where the line would
+    otherwise soft-wrap under the label). A captured/redirected stream gets one
+    un-wrapped line per row, so piped and CI output stays stable and grep-able.
+
+    ``rows`` is a sequence of ``(status, label, detail)``; ``status`` keys into
+    the shared glyph/color map (ok | fail | warn | skip | info). A row whose
+    detail is empty renders as a bare ``  ✓ label`` with no leader.
+    """
+    s = _resolve(stream)
+    norm = [
+        (st, str(label), '' if detail is None else str(detail))
+        for st, label, detail in rows
+    ]
+    if not norm:
+        return
+    label_w = max(len(label) for _, label, _ in norm)
+    dot = '·' if use_unicode(s) else '.'
+    try:
+        is_tty = bool(s.isatty())
+    except Exception:  # noqa: BLE001 — a stream without isatty is non-interactive
+        is_tty = False
+    # Geometry: '  ' + mark + ' ' + label + ' ' + leader + ' ' before the value,
+    # with the value column fixed at label_w + 7 so every leader ends together.
+    value_col = label_w + 7
+    value_w = max(16, term_width(s) - value_col) if is_tty else 0
+    cont_indent = ' ' * value_col
+    out: list[str] = []
+    for st, label, detail in norm:
+        mark_ch, codes = _STATUS.get(st, ('·', ()))
+        mark = style(glyph(mark_ch, s), *codes, stream=s)
+        if not detail:
+            out.append(f'  {mark} {label}')
+            continue
+        leader = style(dot * (label_w + 1 - len(label)), 'dim', stream=s)
+        head = f'  {mark} {label} {leader} '
+        chunks = _wrap_text(detail, value_w) if value_w else [detail]
+        out.append(head + chunks[0])
+        out.extend(cont_indent + c for c in chunks[1:])
+    s.write('\n'.join(out) + '\n')
     s.flush()
 
 
@@ -215,38 +345,67 @@ _BOX = {'tl': '╭', 'tr': '╮', 'bl': '╰', 'br': '╯', 'h': '─', 'v': '�
 _BOX_ASCII = {'tl': '+', 'tr': '+', 'bl': '+', 'br': '+', 'h': '-', 'v': '|', 'ml': '+', 'mr': '+'}
 
 
+def _truncate(text: str, width: int, ell: str = '…') -> str:
+    """Clip ``text`` to ``width`` visible columns, ellipsizing if it overflows."""
+    if width <= 0:
+        return ''
+    if len(text) <= width:
+        return text
+    if width <= len(ell):
+        return text[:width]
+    return text[:width - len(ell)] + ell
+
+
 def panel(
     title: str,
     rows,
     *,
     title_styles=('cyan', 'bold'),
     border_styles=('dim',),
+    label_styles=('dim',),
     stream=None,
 ) -> None:
     """A rounded box with a styled title and aligned ``label  value`` rows.
 
-    Values are rendered plain (no embedded ANSI) so the box width is measured
-    correctly; the title and border carry the color. Downgrades to an ASCII box
-    with no color on a legacy/captured stream — the same content, safely.
+    Each row is ``(label, value)`` or ``(label, value, value_styles)``; the third
+    element colors just that value (e.g. green ``ready`` / red ``down``), applied
+    AFTER width measurement so the box stays aligned. Labels render dim for
+    hierarchy; the title and border carry color. The box clamps to the terminal
+    width — values truncate with ``…`` before the border would overflow — and
+    downgrades to an ASCII box with no color on a legacy/captured stream.
     """
     s = _resolve(stream)
     box = _BOX if use_unicode(s) else _BOX_ASCII
-    rows = list(rows)
-    label_w = max((len(str(k)) for k, _ in rows), default=0)
-    body = [f'{str(k).rjust(label_w)}  {v}' for k, v in rows]
-    inner = max([len(title), *(len(line) for line in body), 0]) + 2
+    ell = '…' if use_unicode(s) else '...'
+    norm = [
+        (str(r[0]), str(r[1]), tuple(r[2]) if len(r) >= 3 and r[2] else ())
+        for r in rows
+    ]
+    label_w = max((len(k) for k, _, _ in norm), default=0)
+    plain_rows = [f'{k.rjust(label_w)}  {v}' for k, v, _ in norm]
+    content_w = max([len(title), *(len(p) for p in plain_rows), 0])
+    inner = min(content_w + 2, max(8, term_width(s) - 2))
 
     def edge(left, right):
         return style(left + box['h'] * inner + right, *border_styles, stream=s)
 
-    def row(text, styles=()):
+    def line(plain_text, styled_text):
+        pad = ' ' * max(0, (inner - 1) - len(plain_text))
         v = style(box['v'], *border_styles, stream=s)
-        return f'{v} {style(text.ljust(inner - 1), *styles, stream=s)}{v}'
+        return f'{v} {styled_text}{pad}{v}'
 
-    out = [edge(box['tl'], box['tr']), row(title, title_styles)]
-    if body:
+    t = _truncate(title, inner - 1, ell)
+    out = [edge(box['tl'], box['tr']), line(t, style(t, *title_styles, stream=s))]
+    if norm:
         out.append(edge(box['ml'], box['mr']))
-        out.extend(row(line) for line in body)
+        for k, v, vstyles in norm:
+            prefix = f'{k.rjust(label_w)}  '
+            v_clipped = _truncate(v, max(0, (inner - 1) - len(prefix)), ell)
+            styled = (
+                style(prefix, *label_styles, stream=s)
+                + (style(v_clipped, *vstyles, stream=s) if vstyles else v_clipped)
+            )
+            out.append(line(prefix + v_clipped, styled))
     out.append(edge(box['bl'], box['br']))
     s.write('\n'.join(out) + '\n')
     s.flush()
@@ -321,7 +480,9 @@ def render_panel(title: str, rows, *, stream=None) -> None:
     rows = list(rows)
     label_w = max((len(str(k)) for k, _ in rows), default=0)
     lines = [f'{str(k).rjust(label_w)} : {v}' for k, v in rows]
-    inner = max([len(title), *(len(line) for line in lines), 0])
+    inner = min(max([len(title), *(len(line) for line in lines), 0]), max(6, term_width(out) - 4))
+    title = _truncate(title, inner, '...')
+    lines = [_truncate(line, inner, '...') for line in lines]
     bar = '+' + '-' * (inner + 2) + '+'
     out.write(bar + '\n')
     out.write('| ' + title.ljust(inner) + ' |\n')
@@ -401,7 +562,10 @@ class Progress:
         self.label = label
         self.total = max(0, int(total))
         self.stream = stream if stream is not None else sys.stderr
-        self.width = width
+        # Fit the bar to the terminal so the whole line (spinner+label+bar+pct+eta)
+        # never wraps on a narrow terminal — a wrapped bar reads as broken. Floor
+        # at 6 cells so it stays a recognizable bar; never widen past the request.
+        self.width = max(6, min(width, term_width(self.stream) - (len(label) + 20)))
         self.milestone_pct = max(1, int(milestone_pct))
         self.min_interval = min_interval
         self._start = time.monotonic()
@@ -410,6 +574,7 @@ class Progress:
         self._last_line_len = 0
         self._last_frame_key: tuple[int, str] | None = None
         self._done = 0
+        self._note = ''
         self._closed = False
         self._cursor_hidden = False
         try:
@@ -436,7 +601,19 @@ class Progress:
         parts = [self.label, bar, f'{pct:3d}%']
         if eta:
             parts.append(eta)
-        return '  '.join(parts)
+        return self._with_note('  '.join(parts))
+
+    def _with_note(self, line: str) -> str:
+        """Ride the transient note on the SAME line as the bar, truncated to fit
+        the terminal, so a throttle/status message updates in place instead of
+        breaking the bar onto a new line. Dropped (not wrapped) when there is no
+        room — a missing note beats a broken-looking bar."""
+        if not self._note:
+            return line
+        avail = term_width(self.stream) - len(_ANSI_RE.sub('', line)) - 2
+        if avail < 4:
+            return line
+        return line + '  ' + style(_truncate(self._note, avail), 'yellow', stream=self.stream)
 
     def _compose_live_line(self, spinner: str) -> str:
         """Animated frame: ``  ⠹ label  ▕bar▏  62%  ~2 min`` (color-TTY tier).
@@ -451,7 +628,7 @@ class Progress:
         parts = [f'  {spin} {self.label.strip()}', bar, f'{pct:3d}%']
         if eta:
             parts.append(eta)
-        return '  '.join(parts)
+        return self._with_note('  '.join(parts))
 
     def _ensure_anim(self) -> None:
         """Start the animation thread once; hide the cursor synchronously first."""
@@ -480,6 +657,23 @@ class Progress:
             except Exception:  # noqa: BLE001 — a stream hiccup must not kill the thread
                 break
             self._anim_stop.wait(_PROGRESS_ANIM_INTERVAL)
+
+    def set_note(self, text: str) -> None:
+        """Set a short transient status (e.g. a RAM-throttle notice) shown on the
+        SAME bar line, updating in place — never a new line that freezes the bar.
+        A color TTY repaints via its animation thread; a plain TTY on the next
+        ``update``. A non-TTY stream has no live bar to break, so a changed note
+        prints once as a sparse line. ``''`` clears the note."""
+        text = (text or '').strip()
+        if text == self._note:
+            return
+        self._note = text
+        if not self._tty and text:
+            try:
+                self.stream.write(f'{self.label.strip()}: {text}\n')
+                self.stream.flush()
+            except Exception:  # noqa: BLE001 — a note must never break ingest
+                pass
 
     def update(self, done: int) -> None:
         if self._closed or self.total <= 0:

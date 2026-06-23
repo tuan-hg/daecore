@@ -272,6 +272,14 @@ _REGISTRY: dict[str, EnvVar] = {
         'DAECORE_EMBED_BATCH_SIZE', int, 64,
         'Embedder batch size', OwnerCategory.SEARCH,
     ),
+    'DAECORE_INGEST_MAX_RAM_PCT': EnvVar(
+        'DAECORE_INGEST_MAX_RAM_PCT', int, 95,
+        'System-RAM percent at/above which ingest slows down — a last-resort '
+        'guard against a 100%-RAM freeze, NOT a comfort margin. Below it the '
+        'build runs at full batch (GPU fully utilized); at/above it the embed '
+        'batch shrinks to claw back headroom. 0 or 100+ disables (also a no-op '
+        'without psutil).', OwnerCategory.SEARCH,
+    ),
     'DAECORE_RESULT_CACHE': EnvVar(
         'DAECORE_RESULT_CACHE', bool, True,
         'Enable in-memory recall result cache', OwnerCategory.SEARCH,

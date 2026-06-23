@@ -64,20 +64,13 @@ class SourceConfig:
     # workspace only a cheap availability check. Part of index_signature
     # (a change re-stamps facets).
     embedding_eligible: bool = True
-    # Whether this source may mint a per-source `recall_<name>` MCP tool.
-    # Default True, but server.recall_surface also suppresses facet-covered
-    # intents (lessons/errors -> recall_learnings; decisions/rules/design ->
-    # fixed facet tools) even when custom configs leave this enabled. The source
-    # still parses + indexes; only the public source-routed tool is skipped.
-    # Query-time only; not part of index_signature.
-    recall_tool: bool = True
 
 
 @dataclass(frozen=True)
 class OverrideConfig:
     """Deterministic facet pin for sections whose source path matches `path_glob`.
 
-    The determinism hatch (RFC §4): an operator pins `content_type` / `authority`
+    The determinism hatch: an operator pins `content_type` / `authority`
     / `lifecycle` on a critical path so its facets never depend on the embedding
     classifier. A pinned facet wins over frontmatter and the classifier; any
     facet left unset falls through to the next resolution tier. Values are
@@ -91,10 +84,10 @@ class OverrideConfig:
 
 @dataclass(frozen=True)
 class RootConfig:
-    """An ingestion root's authority label (RFC §5/§7). Stamps `authority` on
+    """An ingestion root's authority label. Stamps `authority` on
     every chunk whose source path falls under `path` (longest match wins);
     bridges to epistemic_class at fire/rank time. Parallel to `[[sources]]`
-    during cutover — `[[sources]]` still drives file discovery until P5 folds
+    during cutover — `[[sources]]` still drives file discovery until a later cutover folds
     the two. `authority ∈ {canonical, local, imported}`, validated at load.
     """
     path: str
@@ -147,11 +140,19 @@ class LiveReindexConfig:
     leave unchanged). Default ON so edits propagate without a manual
     `refresh_archive`.
 
-    `enabled` and `debounce_ms` apply at daecore-mcp startup; mid-session
-    changes require a server restart.
+    Per-file trailing debounce: a file re-indexes `quiet_window_ms` after
+    ITS last edit, but no later than `max_wait_ms` after its first pending
+    edit. The quiet window gives a doc under active editing a settle period;
+    the max-wait cap bounds staleness so a continuously-touched file still
+    gets indexed. Timers are per-file, so a hot file never starves indexing
+    of quiet files.
+
+    `enabled`, `quiet_window_ms`, and `max_wait_ms` apply at daecore-mcp
+    startup; mid-session changes require a server restart.
     """
     enabled: bool = True
-    debounce_ms: int = 500
+    quiet_window_ms: int = 10000
+    max_wait_ms: int = 60000
 
 
 @dataclass(frozen=True)
@@ -342,6 +343,25 @@ class CrossWorkspaceConfig:
 
 
 @dataclass(frozen=True)
+class MaintenanceConfig:
+    """`[maintenance]` table — autonomous daemon maintenance tasks.
+
+    Both tasks are DEFAULT-OFF so a clean install changes nothing. Enable
+    per-task to let the daemon run memory decay sweeps and coactivation
+    synthesis on a configurable interval.
+
+      decay_enabled        Arm the periodic ``apply_decay`` sweep (default False).
+      synthesis_enabled    Arm the periodic ``synthesize_coactivations`` pass
+                           (default False).
+      interval_sec         How often each enabled task fires, in seconds.
+                           Default 86400 (daily). Must be >= 1.
+    """
+    decay_enabled: bool = False
+    synthesis_enabled: bool = False
+    interval_sec: int = 86400
+
+
+@dataclass(frozen=True)
 class MemoryConfig:
     """`[memory]` table — generated-memory write-path knobs.
 
@@ -387,11 +407,12 @@ class Config:
     salience: SalienceConfig = field(default_factory=SalienceConfig)
     cross_workspace: CrossWorkspaceConfig = field(default_factory=CrossWorkspaceConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
-    # Deterministic facet pins (RFC §4 hatch). Parsed from `[[overrides]]`;
+    maintenance: MaintenanceConfig = field(default_factory=MaintenanceConfig)
+    # Deterministic facet pins (determinism hatch). Parsed from `[[overrides]]`;
     # consumed by the ingest-time facet resolver. Hashed into
     # `index_signature` because a pin change re-stamps chunk facets.
     overrides: tuple[OverrideConfig, ...] = ()
-    # Ingestion-root authority labels (RFC §5). Parsed from `[[roots]]`; stamp
+    # Ingestion-root authority labels. Parsed from `[[roots]]`; stamp
     # the `authority` facet by longest-path match. Hashed into `index_signature`
     # (an authority change re-stamps + re-bridges epistemic_class).
     roots: tuple[RootConfig, ...] = ()
@@ -402,13 +423,15 @@ class Config:
     # back-compat for tests / scripts that construct stores without a
     # full Config).
     memory_root: Path | None = None
-    # Multi-workspace fields (global-index mode). `is_global` is True when a
-    # `~/.daecore/config.toml` registry exists — the index lives at
-    # `~/.daecore/index.db` and every chunk is tagged with `workspace_id`.
-    # `workspace_id` is the active workspace's id (set by the global build /
-    # absorb per-workspace pass; None in single-repo mode). `registry_signature`
-    # is the global index's `config_hash` (registry membership + embedder),
-    # used instead of `index_signature()` for stale detection in global mode.
+    # Global-index mode fields. `is_global` is set True by the loader for all
+    # served configs — the index lives at `~/.daecore/index.db` and every chunk
+    # is tagged with `workspace_id`. Default False for hand-built / sub-configs
+    # (e.g. per-workspace indexer.py sub-configs which legitimately use the
+    # else-branch of index_signature logic). `workspace_id` is the active
+    # workspace's id (set by the global build / absorb per-workspace pass; None
+    # for the top-level daemon config). `registry_signature` is the global
+    # index's `config_hash` (registry membership + embedder), used instead of
+    # `index_signature()` for stale detection in global mode.
     is_global: bool = False
     workspace_id: str | None = None
     registry_signature: str | None = None
