@@ -261,15 +261,16 @@ class EngineCommitTests:
 
     def test_chars_per_token_forwarded_to_compose_cap(self) -> None:
         # The compose CAP (not just the charge) must use the engine's
-        # chars_per_token. With per_reminder_tokens=30 + cpt=8 the budget is 240
-        # chars, so a 200-char candidate renders IN FULL; if the engine failed to
-        # forward cpt, render would fall back to its default 4 (budget 120) and
-        # truncate it. This pins the cap-forwarding regression guard.
+        # chars_per_token. With per_reminder_tokens=45 + cpt=8 the budget (360
+        # chars) clears the reserved evidence-frame overhead plus the 200-char
+        # candidate, so it renders IN FULL; if the engine failed to forward cpt,
+        # render would fall back to its default 4 (budget 180 — below the framing
+        # + content) and truncate it. This pins the cap-forwarding regression.
         content = 'C' * 200
         rec = _rec('m1', content)
         backend = _FakeBackend(items=[{'memory_id': 'm1', 'composite_score': 0.9}], records={'m1': rec})
         res = _engine(backend, gate_config=GateConfig(chars_per_token=8),
-                      per_reminder_tokens=30).evaluate(_situation())
+                      per_reminder_tokens=45).evaluate(_situation())
         assert res.fired
         assert content in res.system_reminder    # full content → cap used cpt=8 (240 chars)
         assert '…' not in res.system_reminder     # not truncated (would be, at the default ratio 4)

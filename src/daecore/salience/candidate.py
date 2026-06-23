@@ -29,6 +29,9 @@ class SalienceCandidate:
     epistemic_class: str | None
     validation_status: str | None
     action_vector: str | None
+    content_type: str | None = None  # intake comprehension facet (trap/decision/
+    # rule/design/observation) — the non-imperative label the push surface renders
+    # so inferred memory presents as evidence, never as a MUST:/Caution: directive.
     zone: str = 'unanchored'
     code_anchors: tuple[dict[str, Any], ...] = ()
     valid_at: datetime | None = None
@@ -53,6 +56,7 @@ class SalienceCandidate:
             epistemic_class=record.epistemic_class,
             validation_status=record.validation_status,
             action_vector=record.action_vector,
+            content_type=record.content_type,
             zone=record.zone or 'unanchored',
             code_anchors=tuple(record.code_anchors or ()),
             valid_at=record.valid_at,
@@ -65,11 +69,11 @@ class SalienceCandidate:
     @classmethod
     def from_corpus_hit(cls, hit: dict[str, Any], *, source: str = 'canonical_corpus') -> SalienceCandidate:
         """Normalize a corpus search hit. Pedigree is bridged from the chunk's
-        stored `authority` facet (RFC §5), NOT hardcoded: a canonical-root chunk
+        stored `authority` facet, NOT hardcoded: a canonical-root chunk
         stays floor-eligible `canonical`; a local/imported-root chunk becomes
         `imported` (outside the floor — recall-able but never pushed
-        pre-attentively, resolving H1 for local roots). A hit with no authority
-        defaults to canonical (pre-15.6 behavior). `action_vector` is carried
+        pre-attentively). A hit with no authority
+        defaults to canonical (the prior behavior). `action_vector` is carried
         from the stamped facet. OCI coordinate axes stay null (no spatial bias)."""
         epistemic = epistemic_class_for_authority(hit.get('authority'))
         return cls(
@@ -80,6 +84,7 @@ class SalienceCandidate:
             epistemic_class=epistemic,
             validation_status='canonical' if epistemic == 'canonical' else 'unverified',
             action_vector=hit.get('action_vector'),
+            content_type=hit.get('content_type'),
             zone='unanchored',
             code_anchors=(),
             valid_at=None,

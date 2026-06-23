@@ -11,7 +11,7 @@ mini-model.
 Inference is the sole firing model: there are no explicit operator rules. Each
 inferred candidate is scoped to the engine's project (cross-project candidates
 are refused). A corpus candidate's pedigree is bridged from its stored
-`authority` facet (RFC §5): a canonical-root chunk is floor-eligible, a
+`authority` facet: a canonical-root chunk is floor-eligible, a
 local/imported-root chunk maps to `imported` and stays outside the floor —
 recall-able but never pushed pre-attentively.
 
