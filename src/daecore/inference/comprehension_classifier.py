@@ -52,6 +52,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from daecore import envconf
+from daecore.inference._locked_session import LockedSession
 from daecore.memory.coordinates import CLASSIFIER_FACETS
 
 # The asserted facets (single taxonomy source: memory/coordinates.py), in
@@ -325,6 +326,7 @@ class ComprehensionClassifier:
         tau: dict[str, float] | None = None,
         tau_version: str = TAU_VERSION_RECALL_LEANING,
         backend: str | None = None,
+        providers: list[str] | None = None,
     ) -> None:
         if backend not in (None, 'onnx', 'torch'):
             raise ValueError(f'unknown backend {backend!r}')
@@ -334,6 +336,13 @@ class ComprehensionClassifier:
         # An explicit backend pins the engine (parity harnesses compare both
         # over one bundle); None auto-detects at first load.
         self._backend: str | None = backend
+        # Explicit ONNX execution providers, or None for the bulk (GPU-first)
+        # default. The shared write-path classifier pins CPU: DirectML sessions
+        # are thread-affine + device-serialized, so a singleton constructed on
+        # one thread (the daemon warmup) and run on another (the WAL drainer /
+        # a test main thread) crashes the GPU (0xc0000374). CPU has neither
+        # constraint, and the write path is async so its latency is invisible.
+        self._providers = providers
         self._model = None
         self._tokenizer = None
         self._session = None
@@ -397,12 +406,15 @@ class ComprehensionClassifier:
             pad_id=int(config.get('pad_token_id') or 0), pad_token=pad_token,
         )
         self._tok = tok
-        # Bulk-inference provider policy (DML > CUDA > CPU, DAECORE_USE_GPU
-        # override) — the classifier batches like the embedder, not like the
-        # query path. Always returns a CPU-terminated provider list.
-        self._session = ort.InferenceSession(
-            str(self.model_dir / 'model.onnx'), providers=_embedder_providers(),
-        )
+        # Explicit `providers` (the write path pins CPU) wins; otherwise the
+        # bulk default (DML > CUDA > CPU, DAECORE_USE_GPU override) — corpus
+        # ingest batches like the embedder, constructed+run on the same build
+        # thread (no cross-thread DML hazard). LockedSession serializes run()
+        # for non-concurrency-safe EPs.
+        self._session = LockedSession(ort.InferenceSession(
+            str(self.model_dir / 'model.onnx'),
+            providers=self._providers or _embedder_providers(),
+        ))
 
     def _load_torch(self) -> None:
         import torch
@@ -539,18 +551,24 @@ def available() -> bool:
     return True
 
 
-def load_default() -> ComprehensionClassifier | None:
+def load_default(
+    providers: list[str] | None = None,
+) -> ComprehensionClassifier | None:
     """The resolved classifier, or None when unavailable (no env override AND no
     staged bundle, or missing inference dependencies). Callers treat None as
     'stamp deterministically only' — the degraded mode is the pre-classifier
     behavior, never an error. Resolution is offline: staging the bundle is a
-    `warm`-time concern, never paid on the load path."""
+    `warm`-time concern, never paid on the load path.
+
+    `providers` pins the ONNX execution providers; None keeps the bulk
+    (GPU-first) default. The async write path passes CPU (see
+    `engine._get_write_classifier`); batched corpus ingest keeps the default."""
     if not available():
         return None
     model_dir = _resolve_model_dir()
     if model_dir is None:  # pragma: no cover - available() already gated this
         return None
-    return ComprehensionClassifier(str(model_dir))
+    return ComprehensionClassifier(str(model_dir), providers=providers)
 
 
 __all__ = [

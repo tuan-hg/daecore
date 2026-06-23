@@ -14,6 +14,8 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from daecore.inference._locked_session import LockedSession  # noqa: E402
+
 
 def _make_bundle_dir(tmp: Path, *, include_int8: bool) -> Path:
     """Write a minimal ONNX bundle directory for LoraOnnxEmbedder.
@@ -70,6 +72,9 @@ class EmbedderInt8PreferenceTests(unittest.TestCase):
             self.assertIn("model_int8.onnx", session_calls[0])
             self.assertNotIn("model.onnx", session_calls[0].replace("model_int8.onnx", ""))
             self.assertEqual(emb.weights_path, str(bundle / "model_int8.onnx"))
+            # The session must be LockedSession-wrapped so concurrent run() is
+            # serialized for non-concurrent-safe providers (DirectML).
+            self.assertIsInstance(emb.session, LockedSession)
 
     def test_falls_back_to_fp32_when_int8_absent(self):
         with tempfile.TemporaryDirectory(prefix="emb-fp32-") as tmp_str:
@@ -93,6 +98,7 @@ class EmbedderInt8PreferenceTests(unittest.TestCase):
             self.assertEqual(len(session_calls), 1)
             self.assertIn("model.onnx", session_calls[0])
             self.assertEqual(emb.weights_path, str(bundle / "model.onnx"))
+            self.assertIsInstance(emb.session, LockedSession)
 
 
 if __name__ == "__main__":

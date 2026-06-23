@@ -43,6 +43,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from daecore import envconf
+from daecore.inference._locked_session import LockedSession
 from daecore.observability import profile_io as _profile_io
 from daecore.paths import home
 
@@ -134,10 +135,10 @@ class LoraOnnxReranker:
         weights_path = int8_path if int8_path.exists() else fp32_path
         self.weights_path = str(weights_path)
         t = _time.perf_counter()
-        self.session = ort.InferenceSession(
+        self.session = LockedSession(ort.InferenceSession(
             self.weights_path,
             providers=providers or ["CPUExecutionProvider"],
-        )
+        ))
         _emit_init('lora.session_create', (_time.perf_counter() - t) * 1000)
         self.input_names = {i.name for i in self.session.get_inputs()}
         self.max_length = max_length
