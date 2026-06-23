@@ -88,13 +88,11 @@ def _workspace_config_map() -> dict[str, Config] | None:
     event maps to its workspace by containment and runs the per-chunk delta
     against that workspace's config so only the right workspace's rows move.
 
-    None in single-repo mode (no registry) — the watcher keeps using the daemon
-    config unchanged. Per-event resolution is deliberately avoided: it would
-    re-run git/autodetect on every keystroke.
+    Always returns a dict (empty when no workspaces are registered). Per-event
+    resolution is deliberately avoided: it would re-run git/autodetect on every
+    keystroke.
     """
     daemon_cfg = _get_config()
-    if not getattr(daemon_cfg, 'is_global', False):
-        return None
     with _state._singleton_lock:
         cached = _state._watcher_workspace_configs
         if cached is not None:
@@ -109,6 +107,7 @@ def _workspace_config_map() -> dict[str, Config] | None:
         for entry in reg.workspaces:
             cfg = _resolve_workspace_config(
                 entry, embedder_model=daemon_cfg.embedder_model,
+                manifest_index_path=daemon_cfg.index_path,
             )
             if cfg is None:
                 continue
@@ -126,19 +125,14 @@ def _workspace_config_map() -> dict[str, Config] | None:
 def _config_for_event_path(abs_path: Path) -> Config | None:
     """Resolve the indexing Config for a watched file event.
 
-    Single-repo: the daemon config (workspace-unaware, unchanged path). Global:
-    the registered workspace CONTAINING the file (longest-root-wins), looked up
-    in the cached map. Returns None in global mode when no registered workspace
-    owns the path (a stray event for a dir we no longer track) so the caller can
-    skip rather than misattribute the edit to daecore's own corpus.
+    Looks up the registered workspace CONTAINING the file (longest-root-wins)
+    in the cached workspace-config map. Returns None when no registered workspace
+    owns the path (an un-absorbed edit is not indexed) so the caller can skip
+    rather than misattribute the edit to daecore's own corpus.
     """
     ws_map = _workspace_config_map()
-    if ws_map is None:
-        return _get_config()  # single-repo: unchanged
     from daecore.workspace.registry import load_registry
     reg = load_registry()
-    if reg is None:
-        return None
     entry = reg.workspace_for_path(abs_path)
     if entry is None:
         return None
@@ -152,10 +146,9 @@ def _apply_delta_event(abs_path: Path) -> None:
     background-rebuild + swap cannot interleave with the per-file write.
     """
     from daecore.retrieval.indexer import delta_update_for_file
-    # Resolve the OWNING workspace's config (global) or the daemon config
-    # (single-repo). In global mode this carries the right repo_root, sources,
-    # and workspace_id so the delta is scoped to that workspace's rows in the
-    # shared index. None means no registered workspace owns this path -> skip.
+    # Resolve the OWNING workspace's config — carries the right repo_root,
+    # sources, and workspace_id so the delta is scoped to that workspace's rows
+    # in the shared index. None means no registered workspace owns this path -> skip.
     # Guarded symmetrically with `_Handler._accept`: load_registry() fails LOUD on
     # an unreadable/legacy registry, and this runs on the unsupervised drain
     # thread AFTER the pending buffer is cleared -- an uncaught raise would kill
@@ -306,25 +299,64 @@ def _apply_watched_event(abs_path: Path) -> None:
 
 
 def _drain_pending_events() -> None:
-    """Drain the debounce buffer and apply each pending event."""
+    """Drain ALL pending paths now, applying each. Shutdown + test helper.
+
+    Unlike the per-path quiet-window timers, this forces an immediate flush of
+    everything outstanding (e.g. at watcher shutdown). Snapshot the pending
+    paths under the lock, cancel and clear every live per-path timer, then
+    apply each path OUTSIDE the lock (``_apply_watched_event`` does I/O and
+    acquires ``_rebuild_lock``).
+    """
     with _state._pending_events_lock:
-        snapshot = dict(_state._pending_events)
+        snapshot = list(_state._pending_events)
+        for timer in _state._pending_timers.values():
+            timer.cancel()
+        _state._pending_timers.clear()
         _state._pending_events.clear()
     for abs_path_str in snapshot:
         _apply_watched_event(Path(abs_path_str))
 
 
-def _enqueue_event(abs_path: str) -> None:
-    """Add ``abs_path`` to the debounce buffer; (re)schedule the drain timer."""
-    config = _get_config()
-    debounce_s = max(0.05, config.live_reindex.debounce_ms / 1000)
+def _drain_one_path(abs_path: str) -> None:
+    """Apply the single ``abs_path`` whose quiet-window timer just fired.
+
+    Pop the path from BOTH pending dicts under the lock, then apply it OUTSIDE
+    the lock (``_apply_watched_event`` does I/O + acquires ``_rebuild_lock``).
+    """
     with _state._pending_events_lock:
-        _state._pending_events[abs_path] = 'event'
-        if _state._debounce_timer is not None:
-            _state._debounce_timer.cancel()
-        _state._debounce_timer = threading.Timer(debounce_s, _drain_pending_events)
-        _state._debounce_timer.daemon = True
-        _state._debounce_timer.start()
+        _state._pending_events.pop(abs_path, None)
+        _state._pending_timers.pop(abs_path, None)
+    _apply_watched_event(Path(abs_path))
+
+
+def _enqueue_event(abs_path: str) -> None:
+    """Per-file trailing debounce; (re)schedule ``abs_path``'s quiet-window timer.
+
+    The file re-indexes ``quiet_window`` after its LAST edit (so a doc under
+    active editing gets a settle period), but no later than ``max_wait`` after
+    its FIRST pending edit (the continuous-edit cap bounds staleness). Each
+    path owns its own timer, so a file being hammered with edits never starves
+    indexing of quiet files — only its own timer keeps sliding.
+    """
+    cfg = _get_config()
+    quiet_s = max(0.05, cfg.live_reindex.quiet_window_ms / 1000)
+    max_wait_s = max(quiet_s, cfg.live_reindex.max_wait_ms / 1000)
+    now = time.monotonic()
+    with _state._pending_events_lock:
+        first_seen = _state._pending_events.setdefault(abs_path, now)
+        existing = _state._pending_timers.get(abs_path)
+        if existing is not None:
+            existing.cancel()
+            _state._pending_timers.pop(abs_path, None)
+        # Quiet window slides on each edit; max-wait clamps the deadline so a
+        # continuously-touched file still drains once first_seen + max_wait
+        # passes (delay floors at 0 when the cap is already exceeded).
+        deadline = min(now + quiet_s, first_seen + max_wait_s)
+        delay = max(0.0, deadline - now)
+        timer = threading.Timer(delay, _drain_one_path, args=(abs_path,))
+        timer.daemon = True
+        _state._pending_timers[abs_path] = timer
+        timer.start()
 
 
 def _consented_native_memory_sources(config: Config) -> list:
@@ -387,10 +419,10 @@ def _make_watcher_handler():
             if not path.lower().endswith('.md'):
                 return False
             # Match check: only enqueue if a [[sources]] block covers the file.
-            # Cheap (O(sources)); avoids burning the worker thread on noise. In
-            # global mode the owning workspace's config (resolved by containment)
-            # supplies the right sources + repo_root; single-repo uses the daemon
-            # config. A path no registered workspace owns resolves to None -> skip.
+            # Cheap (O(sources)); avoids burning the worker thread on noise. The
+            # owning workspace's config (resolved by containment) supplies the
+            # right sources + repo_root. A path no registered workspace owns
+            # resolves to None -> skip.
             try:
                 from daecore.retrieval.indexer import _matching_source
                 match_cfg = _config_for_event_path(Path(path))
@@ -459,9 +491,11 @@ def _resolve_watch_specs(config: Config) -> list[tuple[Path, bool]]:
     # (repo_root=~/.daecore), so iterating only its sources would watch nothing
     # in the absorbed workspaces. Expand to EVERY registered workspace's sources
     # (each resolved against its own repo_root) so a live edit anywhere reaches
-    # the delta path. Single-repo mode resolves to just the daemon config.
+    # the delta path. With ZERO absorbed workspaces ws_map is empty -> fall back
+    # to the daemon config's own (inert global default) sources; harmless and
+    # keeps the spec-derivation logic unit-testable.
     ws_map = _workspace_config_map()
-    configs = list(ws_map.values()) if ws_map is not None else [config]
+    configs = list(ws_map.values()) if ws_map else [config]
     for cfg in configs:
         for source in cfg.sources:
             if source.path:
@@ -640,7 +674,8 @@ def _start_file_watcher() -> None:
             f"{p.name}{' (recursive)' if r else ''}" for p, r in specs
         )
         print(
-            f"daecore: live reindex active (debounce={config.live_reindex.debounce_ms}ms, "
+            f"daecore: live reindex active (quiet={config.live_reindex.quiet_window_ms}ms "
+            f"max-wait={config.live_reindex.max_wait_ms}ms, "
             f"watching: {watch_summary})",
             file=sys.stderr,
         )

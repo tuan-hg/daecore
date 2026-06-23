@@ -60,13 +60,14 @@ _rebuild_lock: threading.Lock = threading.Lock()
 # Watcher state variables
 # ---------------------------------------------------------------------------
 
-# Debounce buffer: abs_path -> event kind. Protected by _pending_events_lock.
-# Watchdog handler writes, drain timer reads and clears.
-_pending_events: dict[str, str] = {}
+# Per-file debounce state. Both dicts are protected by _pending_events_lock.
+# `_pending_events` maps abs_path -> the monotonic timestamp at which the path
+# was FIRST seen since its last drain (anchors the max-wait cap).
+# `_pending_timers` maps abs_path -> its live quiet-window timer; the watchdog
+# handler (re)schedules per path, the per-path drain pops both on fire.
+_pending_events: dict[str, float] = {}
+_pending_timers: dict[str, threading.Timer] = {}
 _pending_events_lock: threading.Lock = threading.Lock()
-
-# Live debounce timer; reassigned on every enqueue to extend the window.
-_debounce_timer: threading.Timer | None = None
 
 # watchdog.observers.Observer instance; None until watcher boots.
 _watcher_observer = None

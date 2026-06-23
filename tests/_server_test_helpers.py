@@ -256,49 +256,47 @@ def _load_server_with_config(toml_text: str):
     except AttributeError:
         pass
 
-    # Warm the _config singleton NOW while DAECORE_CONFIG is set correctly and
-    # no patches are active.  This ensures server._get_config() returns the
-    # cached Config object throughout the test body — even if the test later
-    # patches Path.exists (which would break load_config if _config were None).
+    # Warm the _config singleton from the test's DAECORE_CONFIG toml. The
+    # helper's contract is "load the server WITH this config". Under global-only
+    # mode `server._get_config()` -> `_load_daemon_config()` deliberately POPS the
+    # launch DAECORE_CONFIG and loads daecore's OWN global config, so warming via
+    # `_get_config()` would cache the global default and the passed `toml_text`
+    # would never take effect — silently breaking source-config-dependent tests
+    # (brief source profiles, banner counts). Cache `load_config()` (which honors
+    # DAECORE_CONFIG) directly so `_get_config()` returns the toml the test passed.
     try:
-        server._get_config()
+        from daecore.config import load_config as _load_config
+        with server._state._singleton_lock:
+            server._state._config = _load_config()
     except Exception:  # noqa: BLE001
         # Config load failures surface as test failures, not helper failures;
-        # don't swallow the config-load error here — re-raise so the caller
-        # sees it immediately rather than getting a confusing downstream error.
+        # re-raise so the caller sees it immediately, not a confusing downstream
+        # error.
         raise
 
     return server, tmp.name
 
 
 def _cancel_debounce(server_mod) -> None:
-    """Cancel any live debounce timer and null the state reference."""
-    # _debounce_timer is reassigned state that lives in _state, not on the
-    # server module itself. Try _state first; fall back to the legacy
-    # module attribute for any pre-extraction server object.
+    """Cancel every live per-file quiet-window timer and clear the timer map.
+
+    Per-file debounce keeps one timer per pending path in
+    ``_state._pending_timers``; cancel them all so none fires during a later
+    test.
+    """
     _st = getattr(server_mod, '_state', None)
-    if _st is not None:
-        timer = getattr(_st, '_debounce_timer', None)
-        if timer is not None:
-            try:
-                timer.cancel()
-            except Exception:  # noqa: BLE001
-                pass
-        try:
-            _st._debounce_timer = None
-        except AttributeError:
-            pass
-    else:
-        timer = getattr(server_mod, '_debounce_timer', None)
-        if timer is not None:
-            try:
-                timer.cancel()
-            except Exception:  # noqa: BLE001
-                pass
-        try:
-            server_mod._debounce_timer = None
-        except AttributeError:
-            pass
+    if _st is None:
+        return
+    try:
+        with _st._pending_events_lock:
+            for timer in list(_st._pending_timers.values()):
+                try:
+                    timer.cancel()
+                except Exception:  # noqa: BLE001
+                    pass
+            _st._pending_timers.clear()
+    except AttributeError:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -310,10 +308,8 @@ _BASIC_TOML = (
     '[[sources]]\n'
     'name = "lessons"\n'
     'path = "docs/lessons.md"\n'
-    'recall_tool = false\n'
     '[[sources]]\n'
     'name = "errors"\n'
     'path = "docs/errors.md"\n'
     'reconstitute = true\n'
-    'recall_tool = false\n'
 )

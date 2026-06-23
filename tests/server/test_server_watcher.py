@@ -3,8 +3,11 @@
 Covers:
   - _is_excluded_by_globs: glob-exclusion edge cases
   - _resolve_watch_specs: file / dir / path_glob source shapes
-  - _enqueue_event: debounce coalescing (rapid events for same path -> one entry)
-  - _drain_pending_events: empties buffer and calls _apply_delta_event per path
+  - _enqueue_event: per-file trailing debounce (rapid same-path events -> one
+    entry + one timer; distinct paths -> independent entries + timers;
+    max-wait cap clamps the delay)
+  - _drain_one_path: applies one path and clears only that path's pending state
+  - _drain_pending_events: force-flush — applies every pending path, clears all
   - _apply_delta_event: cache-invalidation on insert/delete; outside-repo skip;
     exclude_globs pre-filter; error path
 """
@@ -12,6 +15,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -304,33 +308,37 @@ class ResolveWatchSpecsTests(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 class EnqueueEventDebounceTests(unittest.TestCase):
-    """Tests for _enqueue_event debounce coalescing.
+    """Tests for _enqueue_event per-file trailing debounce.
 
-    Use a very large debounce_ms so the timer is scheduled but won't fire
-    during the test. Verify coalescing and timer scheduling structurally
-    rather than waiting for the timer to drain.
+    Use a very large quiet_window_ms so the timers are scheduled but won't fire
+    during the test. Verify per-file coalescing, independent per-path timers,
+    and the max-wait cap structurally rather than waiting for a timer to drain.
     """
 
     _TOML = (
         'schema_version = 1\n'
         '[live_reindex]\n'
         'enabled = true\n'
-        'debounce_ms = 60000\n'
+        'quiet_window_ms = 60000\n'
+        'max_wait_ms = 60000\n'
         '[[sources]]\n'
         'name = "docs"\n'
         'path = "docs"\n'
     )
 
-    def setUp(self):
-        self.server, self.toml_path = _load_server_with_config(self._TOML)
+    def _reset_state(self):
         with self.server._pending_events_lock:
             self.server._pending_events.clear()
+            self.server._pending_timers.clear()
+
+    def setUp(self):
+        self.server, self.toml_path = _load_server_with_config(self._TOML)
         _cancel_debounce(self.server)
+        self._reset_state()
 
     def tearDown(self):
         _cancel_debounce(self.server)
-        with self.server._pending_events_lock:
-            self.server._pending_events.clear()
+        self._reset_state()
         try:
             os.unlink(self.toml_path)
         except OSError:
@@ -343,36 +351,88 @@ class EnqueueEventDebounceTests(unittest.TestCase):
         self.assertIn('/repo/docs/lessons.md', keys)
 
     def test_rapid_events_same_path_coalesce(self):
-        """Ten rapid events for the same path -> exactly one entry."""
+        """Ten rapid events for the same path -> exactly one entry + one timer."""
         path = '/repo/docs/lessons.md'
         for _ in range(10):
             self.server._enqueue_event(path)
         with self.server._pending_events_lock:
-            count = len(self.server._pending_events)
-        self.assertEqual(count, 1)
+            self.assertEqual(len(self.server._pending_events), 1)
+            self.assertEqual(len(self.server._pending_timers), 1)
+            self.assertIn(path, self.server._pending_timers)
 
-    def test_rapid_events_different_paths_all_present(self):
-        """Events for distinct paths are all buffered."""
+    def test_rapid_events_same_path_preserve_first_seen(self):
+        """Re-enqueuing the same path keeps its original first-seen timestamp
+        (the max-wait anchor), it does not reset on every edit."""
+        path = '/repo/docs/lessons.md'
+        self.server._enqueue_event(path)
+        with self.server._pending_events_lock:
+            first_seen = self.server._pending_events[path]
+        # A later edit must NOT overwrite the first-seen anchor.
+        self.server._enqueue_event(path)
+        with self.server._pending_events_lock:
+            self.assertEqual(self.server._pending_events[path], first_seen)
+
+    def test_rapid_events_same_path_reschedule_timer(self):
+        """Re-enqueuing the same path cancels its old timer and installs a new
+        one (rescheduled, not duplicated)."""
+        path = '/repo/docs/lessons.md'
+        self.server._enqueue_event(path)
+        with self.server._pending_events_lock:
+            first_timer = self.server._pending_timers[path]
+        self.server._enqueue_event(path)
+        with self.server._pending_events_lock:
+            second_timer = self.server._pending_timers[path]
+            self.assertEqual(len(self.server._pending_timers), 1)
+        self.assertIsNot(first_timer, second_timer)
+
+    def test_different_paths_independent_entries_and_timers(self):
+        """Events for distinct paths -> independent entries + independent timers."""
         paths = [f'/repo/docs/file{i}.md' for i in range(5)]
         for p in paths:
             self.server._enqueue_event(p)
         with self.server._pending_events_lock:
             buffered = set(self.server._pending_events.keys())
-        for p in paths:
-            self.assertIn(p, buffered)
+            timer_keys = set(self.server._pending_timers.keys())
+            timers = list(self.server._pending_timers.values())
+        self.assertEqual(buffered, set(paths))
+        self.assertEqual(timer_keys, set(paths))
+        # Each path owns a DISTINCT timer object (no shared/global timer).
+        self.assertEqual(len({id(t) for t in timers}), len(paths))
 
     def test_timer_is_scheduled_after_enqueue(self):
-        self.server._enqueue_event('/repo/docs/lessons.md')
-        # _debounce_timer is reassigned state; read via _state after extraction.
-        self.assertIsNotNone(self.server._state._debounce_timer)
+        path = '/repo/docs/lessons.md'
+        self.server._enqueue_event(path)
+        with self.server._pending_events_lock:
+            self.assertIn(path, self.server._pending_timers)
+            self.assertIsNotNone(self.server._pending_timers[path])
 
-    def test_repeated_enqueue_reschedules_timer(self):
-        """Each enqueue cancels the previous timer and creates a new one."""
-        self.server._enqueue_event('/repo/docs/a.md')
-        first_timer = self.server._state._debounce_timer
-        self.server._enqueue_event('/repo/docs/b.md')
-        second_timer = self.server._state._debounce_timer
-        self.assertIsNot(first_timer, second_timer)
+    def test_max_wait_cap_clamps_delay_for_old_first_seen(self):
+        """A path whose first_seen is already older than max_wait gets a delay
+        clamped to ~0 (the continuous-edit cap bounds staleness)."""
+        path = '/repo/docs/hot.md'
+        cfg = self.server._get_config()
+        max_wait_s = cfg.live_reindex.max_wait_ms / 1000
+        # Seed first_seen far enough in the past that first_seen + max_wait is
+        # already behind us -> deadline clamps to now -> delay floors at 0.
+        with self.server._pending_events_lock:
+            self.server._pending_events[path] = time.monotonic() - (max_wait_s + 5)
+        self.server._enqueue_event(path)
+        with self.server._pending_events_lock:
+            timer = self.server._pending_timers[path]
+        # threading.Timer stores its scheduled delay on `.interval`.
+        self.assertLess(timer.interval, 0.5)
+
+    def test_fresh_path_uses_quiet_window_delay(self):
+        """A newly-seen path schedules at ~quiet_window (not clamped), since the
+        max-wait cap is far in the future."""
+        path = '/repo/docs/fresh.md'
+        cfg = self.server._get_config()
+        quiet_s = cfg.live_reindex.quiet_window_ms / 1000
+        self.server._enqueue_event(path)
+        with self.server._pending_events_lock:
+            timer = self.server._pending_timers[path]
+        # 60000ms quiet window -> interval close to quiet_s, far above the cap test.
+        self.assertGreater(timer.interval, quiet_s - 5)
 
 
 # ---------------------------------------------------------------------------
@@ -380,7 +440,8 @@ class EnqueueEventDebounceTests(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 class DrainPendingEventsTests(unittest.TestCase):
-    """Tests for _drain_pending_events."""
+    """Tests for _drain_one_path (per-path drain) and _drain_pending_events
+    (force-flush)."""
 
     _TOML = (
         'schema_version = 1\n'
@@ -389,56 +450,86 @@ class DrainPendingEventsTests(unittest.TestCase):
         'path = "docs"\n'
     )
 
-    def setUp(self):
-        self.server, self.toml_path = _load_server_with_config(self._TOML)
+    def _reset_state(self):
         with self.server._pending_events_lock:
             self.server._pending_events.clear()
+            self.server._pending_timers.clear()
+
+    def setUp(self):
+        self.server, self.toml_path = _load_server_with_config(self._TOML)
         _cancel_debounce(self.server)
+        self._reset_state()
 
     def tearDown(self):
         _cancel_debounce(self.server)
-        with self.server._pending_events_lock:
-            self.server._pending_events.clear()
+        self._reset_state()
         try:
             os.unlink(self.toml_path)
         except OSError:
             pass
 
-    def test_drain_calls_apply_for_each_path(self):
-        """_drain_pending_events calls _apply_delta_event for every buffered path."""
-        paths = ['/repo/docs/a.md', '/repo/docs/b.md']
+    def _seed_pending(self, *paths):
+        """Insert paths into the pending state as a real enqueue would
+        (float first-seen timestamp + a (cancelled-friendly) timer)."""
+        now = time.monotonic()
         with self.server._pending_events_lock:
             for p in paths:
-                self.server._pending_events[p] = 'event'
+                self.server._pending_events[p] = now
+                t = self.server.threading.Timer(60000, lambda: None)
+                t.daemon = True
+                self.server._pending_timers[p] = t
+
+    def test_drain_one_path_applies_only_that_path(self):
+        """_drain_one_path(p) applies p and clears ONLY p's pending state."""
+        self._seed_pending('/repo/docs/a.md', '/repo/docs/b.md')
+        called_with = []
+        with patch('daecore.server.watcher._apply_delta_event',
+                   side_effect=lambda p: called_with.append(p)):
+            self.server._drain_one_path('/repo/docs/a.md')
+
+        self.assertEqual([Path(p) for p in called_with], [Path('/repo/docs/a.md')])
+        with self.server._pending_events_lock:
+            self.assertNotIn('/repo/docs/a.md', self.server._pending_events)
+            self.assertNotIn('/repo/docs/a.md', self.server._pending_timers)
+            # b's pending state is untouched.
+            self.assertIn('/repo/docs/b.md', self.server._pending_events)
+            self.assertIn('/repo/docs/b.md', self.server._pending_timers)
+
+    def test_drain_one_path_missing_path_is_noop(self):
+        """Draining a path with no pending state still applies it once, harmless."""
+        called = []
+        with patch('daecore.server.watcher._apply_delta_event',
+                   side_effect=lambda p: called.append(p)):
+            self.server._drain_one_path('/repo/docs/gone.md')
+        self.assertEqual([Path(p) for p in called], [Path('/repo/docs/gone.md')])
+
+    def test_drain_pending_events_flushes_all_paths(self):
+        """_drain_pending_events applies _apply_delta_event for every buffered path."""
+        paths = ['/repo/docs/a.md', '/repo/docs/b.md']
+        self._seed_pending(*paths)
 
         called_with = []
-        # _drain_pending_events and _apply_delta_event are co-located in
-        # daecore.server.watcher; patch the watcher module so the call is
-        # intercepted at the call site.
         with patch('daecore.server.watcher._apply_delta_event',
                    side_effect=lambda p: called_with.append(p)):
             self.server._drain_pending_events()
 
         self.assertEqual(len(called_with), 2)
-        # _drain wraps each key in Path(), so normalize for comparison.
         self.assertCountEqual(
             [Path(p) for p in called_with],
             [Path(p) for p in paths],
         )
 
-    def test_drain_empties_pending_dict(self):
-        """After drain, _pending_events is empty."""
-        with self.server._pending_events_lock:
-            self.server._pending_events['/repo/docs/a.md'] = 'event'
-
+    def test_drain_pending_events_clears_both_maps(self):
+        """After a force-flush, both _pending_events and _pending_timers empty."""
+        self._seed_pending('/repo/docs/a.md', '/repo/docs/b.md')
         with patch('daecore.server.watcher._apply_delta_event', return_value=None):
             self.server._drain_pending_events()
-
         with self.server._pending_events_lock:
             self.assertEqual(len(self.server._pending_events), 0)
+            self.assertEqual(len(self.server._pending_timers), 0)
 
-    def test_drain_empty_buffer_is_noop(self):
-        """Draining an empty buffer doesn't error and calls apply zero times."""
+    def test_drain_pending_events_empty_buffer_is_noop(self):
+        """Force-flushing an empty buffer doesn't error and applies zero times."""
         called = []
         with patch('daecore.server.watcher._apply_delta_event',
                    side_effect=lambda p: called.append(p)):
@@ -469,7 +560,14 @@ class ApplyDeltaEventTests(unittest.TestCase):
         self._patch_config()
 
     def _patch_config(self):
-        """Replace the singleton config so repo_root == self.tmpdir."""
+        """Replace the singleton config so repo_root == self.tmpdir.
+
+        Also patches _config_for_event_path to return the config directly,
+        bypassing the workspace registry lookup. In the global-only world,
+        _config_for_event_path requires a registered workspace; these unit tests
+        exercise _apply_delta_event in isolation (delta + cache behaviour), not
+        the registry dispatch, so patching the resolver is the right seam.
+        """
         from daecore.config import (
             DEFAULT_EMBED_MODEL,
             DEFAULT_RERANKER_MODEL,
@@ -498,6 +596,14 @@ class ApplyDeltaEventTests(unittest.TestCase):
         )
         with self.server._singleton_lock:
             self.server._state._config = cfg
+        # Patch _config_for_event_path so it returns cfg without hitting the
+        # workspace registry (these tests isolate _apply_delta_event's cache
+        # and delta behaviour, not the global dispatch seam).
+        self._config_for_event_path_patcher = patch(
+            'daecore.server.watcher._config_for_event_path',
+            return_value=cfg,
+        )
+        self._config_for_event_path_patcher.start()
 
     def tearDown(self):
         _cancel_debounce(self.server)
@@ -506,6 +612,8 @@ class ApplyDeltaEventTests(unittest.TestCase):
         with self.server._singleton_lock:
             self.server._state._config = None
             self.server._state._searcher = None
+        if hasattr(self, '_config_for_event_path_patcher'):
+            self._config_for_event_path_patcher.stop()
         try:
             os.unlink(self.toml_path)
         except OSError:
@@ -654,7 +762,10 @@ class ApplyDeltaEventTests(unittest.TestCase):
             self.server._state._config = cfg
 
         excluded_file = self._make_test_file('docs/drafts/scratch.md')
+        # setUp patched _config_for_event_path to the no-exclude config; this test
+        # needs ITS exclude_globs config to reach the delta path, so override it.
         with patch('daecore.retrieval.indexer.delta_update_for_file') as mock_delta, \
+             patch('daecore.server.watcher._config_for_event_path', return_value=cfg), \
              patch('daecore.server.watcher._append_reindex_event'):
             self.server._apply_delta_event(excluded_file)
         mock_delta.assert_not_called()
@@ -940,34 +1051,17 @@ class GlobalWatcherDispatchTests(unittest.TestCase):
             self.assertTrue(any('Alpha2' in r[0] for r in a_rows))
             self.assertEqual(_b_row(), b_before)
 
-    def test_single_repo_mode_unchanged(self):
-        """Non-global daemon config: _config_for_event_path returns the daemon
-        config unchanged (workspace-blind, single-repo path preserved)."""
-        from daecore.config import (
-            DEFAULT_EMBED_MODEL,
-            DEFAULT_RERANKER_MODEL,
-            Config,
-            FusionConfig,
-            GraphConfig,
-            LiveReindexConfig,
-        )
-        single = Config(
-            repo_root=self.repo_a,
-            config_path=None,
-            index_path=self.repo_a / '.daecore' / 'index.db',
-            embedder_model=DEFAULT_EMBED_MODEL,
-            reranker_model=DEFAULT_RERANKER_MODEL,
-            sources=(),
-            fusion=FusionConfig(),
-            graph=GraphConfig(),
-            live_reindex=LiveReindexConfig(),
-            is_global=False,
-        )
-        with self.server._state._singleton_lock:
-            self.server._state._config = single
-            self.server._state._watcher_workspace_configs = None
-        cfg = self.server._config_for_event_path(self.repo_a / 'docs' / 'x.md')
-        self.assertIs(cfg, single)
+    def test_unabsorbed_path_returns_none(self):
+        """Single-repo mode is gone. A file under a path that is NOT in the
+        workspace registry resolves to None — un-absorbed edits are not indexed."""
+        from unittest.mock import patch
+        # No workspaces registered (empty DAECORE_HOME) -> any path returns None.
+        with patch.dict(os.environ, {'DAECORE_HOME': str(self.home)}):
+            with self.server._state._singleton_lock:
+                self.server._state._config = self._global_daemon_cfg()
+                self.server._state._watcher_workspace_configs = None
+            cfg = self.server._config_for_event_path(self.repo_a / 'docs' / 'x.md')
+        self.assertIsNone(cfg)
 
 
 if __name__ == '__main__':
