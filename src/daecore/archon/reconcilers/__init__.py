@@ -1,6 +1,6 @@
 """Archon reconciler framework + v1 reconciler set.
 
-Eight reconcilers register on the framework:
+Seven reconcilers register on the framework:
 
   * Fully populated: :class:`DoctorSignalReconciler`,
     :class:`ChainIntegrityReconciler`.
@@ -8,7 +8,7 @@ Eight reconcilers register on the framework:
     :class:`EncryptionReconciler` (encrypted-store doctor checks),
     :class:`EventSchemaReconciler` (semantic conventions).
   * Promotion of the bi-temporal stub: :class:`BiTemporalSkewReconciler`.
-  * Stubs awaiting native implementations: :class:`PWIReconciler`,
+  * Stubs awaiting native implementations:
     :class:`AnchorFreshnessReconciler`, :class:`FeedbackConsumptionReconciler`.
 """
 from __future__ import annotations
@@ -34,11 +34,23 @@ from daecore.archon.reconcilers.doctor_signal import (
 from daecore.archon.reconcilers.encryption import EncryptionReconciler
 from daecore.archon.reconcilers.event_schema import EventSchemaReconciler
 from daecore.archon.reconcilers.feedback_consumption_stub import FeedbackConsumptionReconciler
-from daecore.archon.reconcilers.pwi_stub import PWIReconciler
+
+# Declarative manifest of every reconciler ``build_default_registry`` is
+# expected to register. Completeness tests derive their cardinality and
+# id-set assertions from this single source of truth.
+EXPECTED_RECONCILER_IDS = (
+    'FeedbackConsumptionReconciler',
+    'EventSchemaReconciler',
+    'EncryptionReconciler',
+    'BiTemporalSkewReconciler',
+    'DoctorSignalReconciler',
+    'AnchorFreshnessReconciler',
+    'ChainIntegrityReconciler',
+)
 
 
 def build_default_registry(bus=None) -> ReconcilerRegistry:
-    """Build a :class:`ReconcilerRegistry` populated with all 8 v1 reconcilers.
+    """Build a :class:`ReconcilerRegistry` populated with all 7 v1 reconcilers.
 
     Daemon startup calls this; tests can construct the registry directly
     for finer-grained assertions.
@@ -53,13 +65,13 @@ def build_default_registry(bus=None) -> ReconcilerRegistry:
     # Promotion from the bi-temporal stub.
     registry.register(BiTemporalSkewReconciler())
     # Stubs awaiting native implementations.
-    registry.register(PWIReconciler())
     registry.register(AnchorFreshnessReconciler())
     registry.register(FeedbackConsumptionReconciler())
     return registry
 
 
 __all__ = [
+    'EXPECTED_RECONCILER_IDS',
     'AnchorFreshnessReconciler',
     'BiTemporalSkewReconciler',
     'ChainIntegrityReconciler',
@@ -69,7 +81,6 @@ __all__ = [
     'EncryptionReconciler',
     'EventSchemaReconciler',
     'FeedbackConsumptionReconciler',
-    'PWIReconciler',
     'Reconciler',
     'ReconcilerBase',
     'ReconcilerCadence',

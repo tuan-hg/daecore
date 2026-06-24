@@ -1,7 +1,7 @@
-"""Reconciler framework + 8 reconcilers tests.
+"""Reconciler framework + 7 reconcilers tests.
 
 Covers: state contract; 2 fully-populated reconcilers' evaluate paths;
-2 retrofit wrappers correctly emit typed state; 4 stubs register
+2 retrofit wrappers correctly emit typed state; 2 stubs register
 correctly + emit IN_SYNC until population; cross-reconciler Bus
 communication via correlation_id; reconciler crash recovery via the
 registry's exception path; aggregate state-emission completeness.
@@ -50,15 +50,14 @@ class ReconcilerStateContractTests(unittest.TestCase):
 class StubReconcilerTests(unittest.TestCase):
     def test_stubs_register_and_emit_in_sync(self) -> None:
         # The salience firing engine no longer has a reconciler (explicit-rule
-        # machinery was removed). The three below remain stubs awaiting native
+        # machinery was removed). The two below remain stubs awaiting native
         # implementations.
         from daecore.archon.reconcilers import (
             AnchorFreshnessReconciler,
             FeedbackConsumptionReconciler,
-            PWIReconciler,
             ReconcilerState,
         )
-        for cls in (PWIReconciler, AnchorFreshnessReconciler,
+        for cls in (AnchorFreshnessReconciler,
                     FeedbackConsumptionReconciler):
             r = cls()
             ev = r.evaluate()
@@ -334,26 +333,29 @@ class RegistryDispatchTests(unittest.TestCase):
     def test_registry_evaluates_all_and_emits_to_bus(self) -> None:
         from daecore.archon.bus import ArchonBus, EventType
         from daecore.archon.reconcilers import (
-            PWIReconciler,
+            FeedbackConsumptionReconciler,
             ReconcilerRegistry,
         )
         bus = ArchonBus()
         captured = []
         bus.subscribe(captured.append, event_type=EventType.RECONCILER_STATE)
         registry = ReconcilerRegistry(bus=bus)
-        registry.register(PWIReconciler())
+        registry.register(FeedbackConsumptionReconciler())
         evals = registry.evaluate_all()
         self.assertEqual(len(evals), 1)
         bus.drain()
         self.assertEqual(len(captured), 1)
-        self.assertEqual(captured[0].reconciler_id, 'PWIReconciler')
+        self.assertEqual(captured[0].reconciler_id, 'FeedbackConsumptionReconciler')
 
     def test_registry_rejects_duplicate_id(self) -> None:
-        from daecore.archon.reconcilers import PWIReconciler, ReconcilerRegistry
+        from daecore.archon.reconcilers import (
+            FeedbackConsumptionReconciler,
+            ReconcilerRegistry,
+        )
         registry = ReconcilerRegistry()
-        registry.register(PWIReconciler())
+        registry.register(FeedbackConsumptionReconciler())
         with self.assertRaises(ValueError):
-            registry.register(PWIReconciler())
+            registry.register(FeedbackConsumptionReconciler())
 
     def test_registry_handles_evaluate_exception_gracefully(self) -> None:
         """Reconciler whose evaluate() raises → registry emits REPAIR_STARTED."""
@@ -382,32 +384,32 @@ class RegistryDispatchTests(unittest.TestCase):
 
 
 class CompletenessAndAuditTests(unittest.TestCase):
-    def test_build_default_registry_has_eight_reconcilers(self) -> None:
-        from daecore.archon.reconcilers import build_default_registry
+    def test_build_default_registry_has_expected_reconcilers(self) -> None:
+        from daecore.archon.reconcilers import (
+            EXPECTED_RECONCILER_IDS,
+            build_default_registry,
+        )
         registry = build_default_registry()
-        self.assertEqual(len(registry.all()), 8)
+        self.assertEqual(len(registry.all()), len(EXPECTED_RECONCILER_IDS))
         ids = set(registry.reconciler_ids())
-        expected_ids = {
-            'DoctorSignalReconciler', 'ChainIntegrityReconciler',
-            'EncryptionReconciler', 'EventSchemaReconciler',
-            'BiTemporalSkewReconciler', 'PWIReconciler',
-            'AnchorFreshnessReconciler', 'FeedbackConsumptionReconciler',
-        }
-        self.assertEqual(ids, expected_ids)
+        self.assertEqual(ids, set(EXPECTED_RECONCILER_IDS))
 
     def test_state_emission_completeness_is_100pct(self) -> None:
         """Every registered reconciler MUST emit a state on every evaluate."""
-        from daecore.archon.reconcilers import build_default_registry
+        from daecore.archon.reconcilers import (
+            EXPECTED_RECONCILER_IDS,
+            build_default_registry,
+        )
         registry = build_default_registry()
         evals = registry.evaluate_all()
-        self.assertEqual(len(evals), 8)
+        self.assertEqual(len(evals), len(EXPECTED_RECONCILER_IDS))
         # Every evaluation has a state (the dataclass enforces this).
         self.assertTrue(all(ev.state is not None for ev in evals))
 
     def test_subscribe_reconciler_audit_persists_evaluations(self) -> None:
         from daecore.archon.bus import ArchonBus
         from daecore.archon.reconcilers import (
-            PWIReconciler,
+            FeedbackConsumptionReconciler,
             ReconcilerRegistry,
             subscribe_reconciler_audit,
         )
@@ -415,11 +417,11 @@ class CompletenessAndAuditTests(unittest.TestCase):
         sunk: list = []
         subscribe_reconciler_audit(bus, sunk.append)
         registry = ReconcilerRegistry(bus=bus)
-        registry.register(PWIReconciler())
+        registry.register(FeedbackConsumptionReconciler())
         registry.evaluate_all()
         bus.drain()
         self.assertEqual(len(sunk), 1)
-        self.assertEqual(sunk[0].reconciler_id, 'PWIReconciler')
+        self.assertEqual(sunk[0].reconciler_id, 'FeedbackConsumptionReconciler')
 
 
 if __name__ == '__main__':  # pragma: no cover
