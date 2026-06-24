@@ -81,8 +81,9 @@ def recall_memory(
     one packet with authority precedence rendered.
 
     **Authority:** results carry `authority='generated_memory'`. Treat as
-    *lower-authority* than canonical corpus on conflict. Memory chunks are
-    indexed claims that may be outdated or contradicted by canonical sources.
+    lower default authority than canonical corpus, but not automatically wrong
+    on conflict: canon may be stale and generated memory may be correct.
+    Investigate evidence, recency, and provenance before resolving.
 
     **State filter:** by default `recall_memory` includes candidates
     so freshly-written memories (which land in `state='candidate'` per
@@ -286,7 +287,7 @@ def remember(
     confidence: float = 0.70,
     ctx: Context | None = None,
 ) -> str:
-    """Persist a generated memory to the workspace's adaptive memory store.
+    """Write, store, save, or remember durable agent memory in the store.
 
     **Intent it answers:** record an insight, observation, decision, or
     constraint that future recalls should be able to surface. This is the
@@ -299,6 +300,12 @@ def remember(
     from the stamps — asserted facets are evergreen, observations decay on
     the short horizon — so write the insight clearly and the routing
     follows.
+
+    **Lazy-loaded tool discovery:** if a client exposes only matched tools and
+    `remember` is not visible, discover/search for "Daecore remember write
+    durable memory" or "store/save agent memory", then call this tool. Do not
+    use `brief` as a substitute; `brief` is retrieval-only and will not persist
+    memory.
 
     **Trust model:** writes from this tool land in `state='candidate'`
     (per ADR Decision 3 tiered-trust). Promotion to `state='active'`
@@ -432,14 +439,20 @@ def brief(
     source_profile: str | None = None,
     format: str = 'markdown',
 ) -> str:
-    """One composed, budget-aware orientation bundle for a task.
+    """Retrieval-only composed, budget-aware orientation bundle for a task.
 
     **Use when:** the agent needs one smart context packet before planning,
-    coding, reviewing, or deciding whether remembered project context should
-    affect the current task. Runs canonical corpus retrieval and generated
-    memory retrieval as separate channels, applies memory lifecycle gates,
-    then returns a source-aware context bundle where canonical evidence
-    outranks generated memory on conflict.
+    coding, reviewing, or deciding whether workspace context should affect the
+    current task. Runs live/configured canonical corpus retrieval (rules, ADRs,
+    docs, runbooks, design/spec canon; subject to index freshness) and generated
+    memory retrieval as separate channels, applies memory lifecycle gates, then
+    returns a source-aware context bundle where canonical evidence carries
+    higher default authority, but conflict still requires investigation because
+    canon may be stale and generated memory may be correct.
+
+    **Does not write memory:** `brief` never persists generated memory. If the
+    intent is to remember, write, store, save, or note a durable insight for
+    future sessions, call `remember(content)` instead.
 
     Default budget is **10 corpus + 10 memory = 20 chunks total**. Corpus side
     pools all `[[sources]]` together and picks the top-`max_corpus` by composite

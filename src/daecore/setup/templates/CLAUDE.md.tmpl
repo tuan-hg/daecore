@@ -1,21 +1,26 @@
 <!-- daecore-setup:begin section=daecore-memory-layer -->
 ## Daecore First
 
-Before non-trivial work, call the MCP memory layer. Tools are intent-routed — pick by
-question type and use several across a task as different questions arise:
+Before non-trivial work, call Daecore, the live agent context layer. It is
+not just memory: it composes the live/configured canonical corpus (rules,
+ADRs, docs, runbooks, design/spec canon; subject to index freshness),
+generated memory, timeline/history context, and lifecycle/conflict
+governance. Tools are intent-routed — pick by question type and use
+several across a task as different questions arise:
 
-- `mcp__daecore__brief("<task>")` — default for planning / cross-cutting changes; cross-source packet.
+- `mcp__daecore__brief("<task>")` — default for planning / cross-cutting changes; retrieval-only packet with canonical corpus + generated memory. Canonical corpus has higher default authority, but conflict is an investigation trigger: canon may be stale and generated memory may be correct.
 - `mcp__daecore__recall_decisions("<topic>")` — ADR rationale; call before Tier-1 surface changes (money-movement, auth, schema).
 - `mcp__daecore__recall_rules("<topic>")` — active conventions and invariants.
 - `mcp__daecore__recall_design("<topic>")` — how a system, schema, or mechanism is built.
 - `mcp__daecore__recall_learnings("<topic>")` — past TRAPs, resolved errors with root cause + fix, reusable patterns.
-- `mcp__daecore__recall_memory("<topic>")` — generated adaptive memory (lower authority than canonical).
+- `mcp__daecore__recall_memory("<topic>")` — generated adaptive memory (lower default authority than canon, but it may be fresher).
 - `mcp__daecore__recall_timeline("<topic>")` — date-ordered stream; "what changed around \<when\>?"
 - `mcp__daecore__recall_history()` — parameter-less recency; "what was I just working on?"
 - `mcp__daecore__remember(content)` — write durable memory proactively, not just at the end and not just for failures. A decision, a preference, an important observation, a constraint, a reusable insight — anything you'd want a future session to know, the way a person keeps notes. Content is free-form; the classifier stamps the facets. Over-write rather than under-write.
-- `mcp__daecore__flag_conflict(...)` → `mcp__daecore__resolve_conflict(...)` — when a generated memory contradicts canonical evidence, flag it, then resolve after verifying; don't silently trust either side.
+- Lazy-loaded runtimes: if `mcp__daecore__remember` is not visible, use the host's tool discovery/search for "Daecore remember write durable memory", then call it. Do not route write intent through `mcp__daecore__brief("remember: ...")`; `brief` is retrieval-only and will not persist memory.
+- `mcp__daecore__flag_conflict(...)` → `mcp__daecore__resolve_conflict(...)` — when generated memory contradicts canon, investigate which side is stale or context-specific, then resolve; don't silently trust either side.
 
 A `recall_X` zero-result is a **semantic answer** ("nothing logged on this topic"), not a routing failure — the body itself routes to the right sibling source.
 
-Full intent table + write policy: `AGENTS.md § Daecore — augmented agentic memory system`.
+Full intent table + authority model + write policy: `AGENTS.md § Daecore — live agent context layer`.
 <!-- daecore-setup:end section=daecore-memory-layer -->

@@ -1,11 +1,19 @@
 <!-- daecore-setup:begin section=daecore-memory-layer -->
-## Daecore — augmented agentic memory system
+## Daecore — live agent context layer
 
-Daecore is the workspace's persistent memory layer. It is **not** a
-generic MCP search server — it is a complete system with intent-routed
-recall, lifecycle-gated writes, conflict resolution, and cross-runtime
-durability. Every MCP-aware agent (Claude Code, Codex, Cursor, Aider,
-Gemini CLI) reads and writes the same store.
+Daecore is the workspace's local agent-context system. It is **not just
+memory** and it is **not** a generic MCP search server — it is a
+governed context plane over the live/configured canonical corpus,
+generated memory, temporal context, and lifecycle controls. Every
+MCP-aware agent (Claude Code, Codex, Cursor, Aider, Gemini CLI) reads
+the same canonical corpus and writes to the same generated-memory store.
+
+| Layer | Contains | Authority | Use it for |
+|---|---|---|---|
+| Canonical corpus | Configured repo docs, rules, ADRs, runbooks, design/spec canon, and other indexed sources | Highest default authority, but subject to index freshness and possible staleness | Current project rules, design, architecture, and decisions |
+| Generated memory | Agent-written or imported observations, preferences, traps, session learnings, and state notes | Lower default authority; lifecycle-gated; may be fresher than stale canon | Durable experience, leads, and cross-session continuity |
+| Timeline/history | Date-ordered and recent corpus + memory context | Orienting evidence | "What changed?" / "what was I just working on?" |
+| Lifecycle/conflict governance | `remember`, `flag_conflict`, `resolve_conflict`, authority labels, and promotion/decay gates | Keeps context honest | Writing useful memory and resolving canon-vs-memory disagreements |
 
 ### Call Daecore before non-trivial work — not only when stuck
 
@@ -27,6 +35,7 @@ tool at a single query.
 | Date-ordered stream — "what changed around \<when\>?" | `mcp__daecore__recall_timeline` |
 | Recency / "what was I just working on?" (no parameter) | `mcp__daecore__recall_history()` |
 | Cross-source packet for planning, reviewing, debugging, or non-trivial implementation | `mcp__daecore__brief(task)` |
+| Durable generated-memory write | `mcp__daecore__remember(content)` |
 
 A `recall_X` zero-result is a **semantic answer** — "nothing logged on
 this topic" — not a routing failure. The zero-result body itself routes
@@ -52,6 +61,12 @@ different questions.
    user says "remember this". The classifier stamps the facets from the
    content; no `types=` argument is needed. Avoid secrets, raw PII,
    transient scratch notes, and vague praise.
+   If `remember` is not visible in a lazy-loaded MCP runtime, use that
+   host's tool discovery/search surface to load Daecore's memory-write
+   tool (query terms: "Daecore remember write durable memory"), then call
+   `remember(content)`. Do not encode write intent in `brief(...)`, for
+   example `brief("remember: ...")`; `brief` is retrieval-only and will
+   not persist memory.
 4. **If generated memory conflicts with canonical evidence**, call
    `mcp__daecore__flag_conflict(...)`; after verification, call
    `mcp__daecore__resolve_conflict(...)`.
@@ -59,7 +74,10 @@ different questions.
 Generated memories start as lower-trust candidates. Relevance is
 earned through future recalls and lifecycle gates, so useful writes
 are safe to make early; noisy writes decay instead of becoming
-canonical truth.
+canonical truth. Canonical corpus has higher default authority, but a
+canon-vs-memory conflict is an investigation trigger, not a verdict:
+canon may be stale and generated memory may be correct. Verify both
+sides, then use the conflict tools.
 
 ### Query style — natural-language questions, not keyword strings
 
@@ -93,7 +111,7 @@ excerpt fences.
 
 | Layer | Lifetime | Visibility | Recall path |
 |---|---|---|---|
-| Canonical docs (your repo's `lessons.md`, ADRs, runbooks) | Repo lifetime, version-controlled | Anyone reading the repo | `mcp__daecore__recall_learnings` / `recall_decisions` / etc. |
+| Canonical corpus (your repo's `lessons.md`, ADRs, runbooks, rules, design canon, and other configured indexed sources) | Repo lifetime, version-controlled or configured source lifetime | Anyone reading the repo / Daecore recall corpus | `mcp__daecore__recall_learnings` / `recall_decisions` / etc. |
 | Daecore generated memory | Cross-session, cross-runtime, cross-IDE; stored under the Daecore home | Any MCP-aware client connected to Daecore | `mcp__daecore__recall_memory` |
 
 Route by content nature, not by reflex. Authority levels are not
@@ -109,6 +127,7 @@ promotion to canonical happens via human review.
 ad-hoc files. Daecore's lifecycle gates absorb low-signal writes
 (candidates that don't surface in distinct queries decay); ad-hoc
 files have no such filter and accumulate noise indefinitely.
+A `brief("remember: ...")` call is not a write.
 
 ### Setup status (managed by `daecore setup`)
 

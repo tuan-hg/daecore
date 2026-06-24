@@ -36,6 +36,11 @@ def _load_session_daemon_template() -> str:
     return template_path.read_text(encoding="utf-8")
 
 
+def _load_setup_template(*parts: str) -> str:
+    template_path = ROOT / "src" / "daecore" / "setup" / "templates" / Path(*parts)
+    return template_path.read_text(encoding="utf-8")
+
+
 def test_claude_mcp_command_uses_installed_console_script(monkeypatch, tmp_path):
     """Rendered Claude Code MCP config must not bake a source-checkout launcher path.
 
@@ -130,6 +135,65 @@ def test_agents_template_uses_stable_setup_status_text():
 
     assert '{{installed_at}}' not in rendered
     assert 'This section is managed by `daecore setup` for Daecore version 0.0.0-test.' in rendered
+
+
+def test_memory_templates_explain_lazy_loaded_remember_write_path():
+    templates = [
+        ('AGENTS.md.tmpl',),
+        ('CLAUDE.md.tmpl',),
+        ('cursor', 'rules', '00-daecore-memory-layer.mdc'),
+        ('copilot', 'instructions-section.md'),
+        ('claude-code', 'hooks', 'session', 'session-daecore-first-banner.js'),
+        ('claude-code', 'hooks', 'pre', 'pre-daecore-subagent-reminder.js'),
+        ('claude-code', 'hooks', 'stop', 'stop-daecore-write-nudge.js'),
+    ]
+    for parts in templates:
+        text = _load_setup_template(*parts)
+        assert 'Daecore remember write durable memory' in text, parts
+        assert 'remember' in text, parts
+        assert 'brief' in text, parts
+        assert 'retrieval-only' in text, parts
+
+
+def test_core_adoption_templates_frame_daecore_as_live_context_layer():
+    templates = [
+        ('AGENTS.md.tmpl',),
+        ('CLAUDE.md.tmpl',),
+        ('cursor', 'rules', '00-daecore-memory-layer.mdc'),
+        ('copilot', 'instructions-section.md'),
+        ('claude-code', 'hooks', 'session', 'session-daecore-first-banner.js'),
+    ]
+    for parts in templates:
+        text = _load_setup_template(*parts)
+        flat = ' '.join(text.lower().split())
+        assert 'live agent context layer' in flat, parts
+        assert 'not just memory' in flat, parts
+        assert 'live/configured canonical corpus' in flat, parts
+        assert 'subject to index freshness' in flat, parts
+        assert 'generated memory' in flat, parts
+        assert 'timeline/history' in flat, parts
+        assert 'lifecycle/conflict governance' in flat or 'lifecycle controls' in flat, parts
+        assert 'canonical corpus has higher default authority' in flat, parts
+        assert 'conflict is an investigation trigger' in flat, parts
+        assert 'canon may be stale' in flat, parts
+        assert 'generated memory may be correct' in flat, parts
+
+
+def test_short_adoption_hooks_preserve_context_layer_and_authority_model():
+    templates = [
+        ('claude-code', 'hooks', 'pre', 'pre-daecore-subagent-reminder.js'),
+        ('claude-code', 'hooks', 'stop', 'stop-daecore-write-nudge.js'),
+    ]
+    for parts in templates:
+        text = _load_setup_template(*parts)
+        flat = ' '.join(text.lower().split())
+        assert 'live agent context layer' in flat, parts
+        assert 'canonical corpus + generated memory + timeline/history + governance' in flat, parts
+        assert 'not just memory' in flat, parts
+        assert 'canonical corpus has higher default authority' in flat, parts
+        assert 'conflict is an investigation trigger' in flat, parts
+        assert 'canon may be stale' in flat, parts
+        assert 'generated memory may be correct' in flat, parts
 
 
 def test_render_normalises_backslash_paths_in_substituted_values():

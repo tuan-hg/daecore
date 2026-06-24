@@ -236,11 +236,28 @@ def _build_instructions(config: Config) -> str:
     are ever minted; ingestion is unaffected.
     """
     return """\
-Daecore is the workspace's long-term memory. Each recall tool answers a
-DIFFERENT QUESTION INTENT — they are not interchangeable. Pick by intent, not by
-reflex. `recall_learnings` is for past failures only; design rationale, current
-rules, recipes, session state, and adaptive memory each live in their own
-surface.
+Daecore is the workspace's live agent context layer. It is not just memory and
+not a generic MCP search server; it is a governed context plane over the
+live/configured canonical corpus (rules, ADRs, docs, runbooks, design/spec
+canon, and other indexed sources; subject to index freshness), generated
+memory, timeline/history context, and lifecycle/conflict governance.
+
+Each recall tool answers a DIFFERENT QUESTION INTENT — they are not
+interchangeable. Pick by intent, not by reflex. `recall_learnings` is for past
+failures only; design rationale, current rules, recipes, session state, and
+adaptive memory each live in their own surface.
+
+AUTHORITY LAYERS:
+  - canonical corpus           configured docs/rules/ADRs/runbooks/design canon;
+                               highest default authority, subject to index
+                               freshness and possible staleness
+  - generated memory           written/imported observations, preferences, traps,
+                               and session learnings; lower default authority
+                               than canon, but may be fresher than stale docs
+  - timeline/history           date-ordered and recent corpus + memory context;
+                               orientation, not proof by itself
+  - lifecycle/conflict tools   remember / flag_conflict / resolve_conflict,
+                               authority labels, promotion, and decay gates
 
 INTENT-TO-TOOL TABLE:
   - recall_decisions(query)     ADRs and design rationale.
@@ -259,17 +276,22 @@ INTENT-TO-TOOL TABLE:
                                 <when>?", ordered by time, not best-match
                                 relevance.
   - remember(content, scope?, tags?, confidence?)
-                                write durable agent memory — free-form prose, no
+                                write/store/save durable agent memory — free-form prose, no
                                 type labels (the classifier stamps the facets).
                                 Anything a future session would benefit from
-                                knowing belongs here, not just failures.
+                                knowing belongs here, not just failures. Tool
+                                discovery keywords: remember, write, store,
+                                save, durable memory, note.
   - flag_conflict(...)    flag generated-memory vs canonical-corpus
                                 disagreement without deleting either side
   - resolve_conflict(...) resolve a flagged memory/canonical conflict
                                 into the lifecycle gradient, not a hard delete
-  - brief(task)                 one packet: canonical + memory chunks with
-                                authority precedence rendered (use this for
-                                planning / reviewing / deciding)
+  - brief(task)                 retrieval-only packet: canonical corpus +
+                                generated memory chunks with authority
+                                precedence rendered
+                                (use this for planning / reviewing /
+                                deciding). Does not persist memory; for
+                                write/store/save intent, call remember.
   - refresh_archive             only after sources are known to have changed
 
 ZERO-RESULT IS A SEMANTIC ANSWER. If `recall_learnings` finds nothing, that means
@@ -293,7 +315,14 @@ measured per-session via `~/.daecore/adoption-ledger.jsonl` and surfaced in the
 next session's banner — a session that did 12+ tool calls or 3+ edits without
 any `remember` call gets a [DAECORE FINDING] line at Stop time and lowers
 the rolling adoption rate. Don't skip it because "the user didn't ask"; the
-write contract is what makes the memory layer work cross-session.
+write contract is what makes the context layer work cross-session.
+
+LAZY-LOADED TOOL SURFACES. Some MCP hosts expose only tools that match the
+current discovery query. If `remember` is not callable but you have durable
+write intent, use the host's tool discovery/search with terms like "Daecore
+remember write durable memory", then call `remember(content)`. Do not encode
+write intent in `brief(...)`, for example `brief("remember: ...")`; `brief`
+is retrieval-only and will not persist memory.
 
 WHEN to write — proactively, throughout the session, not at the end. Whenever
 something durable surfaces that a future session would be better off knowing,
@@ -306,8 +335,8 @@ insight plainly: what you would want to see again, why it happens, and what to d
 about it; add a file:symbol reference when one anchors the point. The classifier
 reads the content and stamps the facets for you.
 
-DEFAULT AGENT LOOP. Treat Daecore as the active memory layer, not as a passive
-search server:
+DEFAULT AGENT LOOP. Treat Daecore as the active context layer, not as a passive
+search server or a bag of old notes:
 
     1. Before non-trivial planning, review, debugging, or implementation, call
        `brief("<natural-language task question>")` unless the
@@ -325,7 +354,10 @@ search server:
 Generated memories start as lower-trust candidates. Relevance is earned through
 future recalls and lifecycle gates, so useful writes are safe to make early while
 noisy writes decay instead of becoming canonical truth — there is no downside
-to over-writing.
+to over-writing. Canonical corpus has higher default authority, but a
+canon-vs-memory conflict is an investigation trigger, not a verdict: canon may
+be stale and generated memory may be correct. Verify evidence, recency, and
+provenance, then use flag_conflict / resolve_conflict.
 
 QUERY STYLE. **Prefer natural-language questions over keyword strings.** Daecore
 fuses BM25 with dense embeddings, and can optionally apply cross-encoder rerank;

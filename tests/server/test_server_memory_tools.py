@@ -35,7 +35,50 @@ class RecallMemoryTests(unittest.TestCase):
         # Whitespace-collapse the text since the table wraps "lower\n   authority"
         # across lines.
         flat = ' '.join(text.lower().split())
-        self.assertIn('authority than canonical', flat)
+        self.assertIn('lower default authority than canon', flat)
+
+    def test_instructions_frame_daecore_as_live_context_layer(self):
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        flat = ' '.join(server._INSTRUCTIONS.lower().split())
+
+        self.assertIn('live agent context layer', flat)
+        self.assertIn('not just memory', flat)
+        self.assertIn('not a generic mcp search server', flat)
+        self.assertIn('live/configured canonical corpus', flat)
+        self.assertIn('subject to index freshness', flat)
+        self.assertIn('generated memory', flat)
+        self.assertIn('timeline/history context', flat)
+        self.assertIn('lifecycle/conflict governance', flat)
+        self.assertIn('authority layers', flat)
+        self.assertIn('canonical corpus has higher default authority', flat)
+        self.assertIn('conflict is an investigation trigger', flat)
+        self.assertIn('canon may be stale', flat)
+        self.assertIn('generated memory may be correct', flat)
+
+    def test_instructions_route_write_intent_to_remember_not_brief(self):
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        flat = ' '.join(server._INSTRUCTIONS.lower().split())
+        self.assertIn('lazy-loaded tool surfaces', flat)
+        self.assertIn('daecore remember write durable memory', flat)
+        self.assertIn('brief("remember: ...")', flat)
+        self.assertIn('retrieval-only', flat)
+        self.assertIn('will not persist memory', flat)
+
+    def test_tool_docstrings_make_remember_discoverable_and_brief_read_only(self):
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        remember_doc = ' '.join((server.remember.__doc__ or '').lower().split())
+        brief_doc = ' '.join((server.brief.__doc__ or '').lower().split())
+
+        self.assertIn('write, store, save', remember_doc)
+        self.assertIn('tool discovery', remember_doc)
+        self.assertIn('daecore remember write durable memory', remember_doc)
+        self.assertIn('retrieval-only', brief_doc)
+        self.assertIn('live/configured canonical corpus', brief_doc)
+        self.assertIn('subject to index freshness', brief_doc)
+        self.assertIn('conflict still requires investigation', brief_doc)
+        self.assertIn('canon may be stale', brief_doc)
+        self.assertIn('generated memory may be correct', brief_doc)
+        self.assertIn('never persists generated memory', brief_doc)
 
     def test_recall_memory_renders_memory_items(self):
         from unittest.mock import patch
@@ -486,7 +529,8 @@ class Phase25McpRememberTests(unittest.TestCase):
     """
 
     def _temp_store_config(self, td):
-        return types.SimpleNamespace(repo_root=Path(td))
+        root = Path(td)
+        return types.SimpleNamespace(repo_root=root, index_path=root / 'index.db')
 
     def _ctx_with_client(self, client_name):
         info = types.SimpleNamespace(name=client_name)
@@ -494,6 +538,11 @@ class Phase25McpRememberTests(unittest.TestCase):
         sess = types.SimpleNamespace()
         sess.client_params = params
         return types.SimpleNamespace(session=sess)
+
+    def _stop_queue(self, server):
+        if server._state._write_queue is not None:
+            server._state._write_queue.stop()
+            server._state._write_queue = None
 
     def test_remember_registered_as_mcp_tool(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
@@ -514,7 +563,7 @@ class Phase25McpRememberTests(unittest.TestCase):
         wq = server._get_write_queue()
         wq._memory_store = store
         wq._drain_once()
-        server._state._write_queue = None  # reset so next call gets a fresh singleton
+        self._stop_queue(server)  # reset so next call gets a fresh singleton
 
     def test_write_queue_wal_tracks_active_memory_store(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
@@ -524,11 +573,13 @@ class Phase25McpRememberTests(unittest.TestCase):
 
             wq = server._get_write_queue()
 
-            self.assertEqual(
-                wq._wal_path,
-                Path(td) / '.daecore' / 'write_queue.wal.jsonl',
-            )
-            server._state._write_queue = None
+            try:
+                self.assertEqual(
+                    wq._wal_path,
+                    Path(td) / '.daecore' / 'write_queue.wal.jsonl',
+                )
+            finally:
+                self._stop_queue(server)
 
     def test_remember_writes_record_in_candidate_state(self):
         server, _ = _load_server_with_config(_BASIC_TOML)
@@ -652,8 +703,11 @@ class Phase25McpRememberTests(unittest.TestCase):
                     ctx=ctx,
                 )
 
-            self.assertIn('ERROR', body)
-            self.assertIn('timed out waiting for memory store lock', body)
+            try:
+                self.assertIn('ERROR', body)
+                self.assertIn('timed out waiting for memory store lock', body)
+            finally:
+                self._stop_queue(server)
 
     def test_remember_reports_unpersisted_write_os_errors(self):
         # Delta 1: patch WriteQueue.write to simulate a disk failure.
@@ -672,8 +726,11 @@ class Phase25McpRememberTests(unittest.TestCase):
                     ctx=ctx,
                 )
 
-            self.assertIn('ERROR', body)
-            self.assertIn('disk write failed', body)
+            try:
+                self.assertIn('ERROR', body)
+                self.assertIn('disk write failed', body)
+            finally:
+                self._stop_queue(server)
 
 
 class Phase2RecallMemoryScopeMcpTests(unittest.TestCase):

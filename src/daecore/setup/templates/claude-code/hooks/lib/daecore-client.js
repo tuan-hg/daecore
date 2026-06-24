@@ -292,9 +292,10 @@ function renderChunks(query, chunks, ms) {
   lines.push(`**\`Daecore\`** · reflex · ${chunks.length} hits · ${ms}ms\n`);
   lines.push(`# Agent context for: ${query}\n`);
   lines.push(
-    'Guardrail: canonical corpus evidence outranks generated memory when ' +
-    'they conflict. Captured dates are inline; verify against current code ' +
-    'before acting on time-sensitive guidance.\n',
+    'Guardrail: canonical corpus has higher default authority, but a ' +
+    'canon-vs-memory conflict is an investigation trigger, not a verdict. ' +
+    'Canon may be stale and generated memory may be correct; verify evidence, ' +
+    'recency, provenance, and current code before acting.\n',
   );
   chunks.forEach((c, i) => {
     const score = typeof c.score === 'number' ? c.score.toFixed(4) : '?';

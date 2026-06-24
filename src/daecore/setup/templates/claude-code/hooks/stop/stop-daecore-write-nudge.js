@@ -166,8 +166,12 @@ function buildFinding(stats) {
     `${stats.total_tool_calls} tool calls, ${stats.edits} edits, ` +
     `${recall} daecore recall_* calls, ${writes} remember calls. ` +
     'Zero remember calls for a session this size is low. ' +
+    'Daecore is the live agent context layer: canonical corpus + generated memory + timeline/history + governance, not just memory. ' +
+    'Canonical corpus has higher default authority, but conflict is an investigation trigger: canon may be stale and generated memory may be correct. ' +
     'Call mcp__daecore__remember(content) now -- memory is for durable insights of all kinds, ' +
     'not just failures; the classifier reads the content and stamps the facets, no labels needed. ' +
+    'If remember is not visible in a lazy-loaded runtime, discover/load Daecore remember with ' +
+    '"Daecore remember write durable memory"; do not route write intent through brief, which is retrieval-only. ' +
     'Writes land in candidate state and decay if not surfaced under 2+ distinct queries -- ' +
     'over-write rather than under-write. Per-session adoption is recorded at ' +
     '~/.daecore/adoption-ledger.jsonl and quoted in the next session\'s banner.\n'
