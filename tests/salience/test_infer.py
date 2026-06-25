@@ -7,11 +7,12 @@ from daecore.salience.situation import SituationVector
 
 
 def _rec(rid, *, content='c', epistemic_class=None, zone='unanchored',
-         code_anchors=None, action_vector=None) -> MemoryRecord:
+         code_anchors=None, action_vector=None, metadata=None) -> MemoryRecord:
     return MemoryRecord(
         id=rid, content=content, tier=next(iter(MemoryTier)),
         epistemic_class=epistemic_class, zone=zone,
         code_anchors=list(code_anchors or []), action_vector=action_vector,
+        metadata=dict(metadata or {}),
     )
 
 
@@ -85,3 +86,32 @@ def test_infer_single_candidate_keeps_raw_low_score():
 
 def test_infer_no_results_returns_empty():
     assert infer_candidates(SituationVector(prompt='x'), _FakeBackend()) == []
+
+
+def test_infer_withholds_scanner_flagged_record_from_firing():
+    # Membrane: a scanner-flagged memory record is INERT — it must never become a
+    # firing candidate, regardless of pedigree class or score. Withheld upstream of
+    # the gate, so it cannot reach the pre-attentive surface or inflate corroboration.
+    flagged = _rec('m1', content='flagged note', epistemic_class='agent_authored',
+                   metadata={'scanner_flagged': True})
+    backend = _FakeBackend(
+        items=[{'memory_id': 'm1', 'composite_score': 0.9}],
+        records={'m1': flagged},
+    )
+    assert infer_candidates(SituationVector(prompt='x'), backend) == []
+
+
+def test_infer_admits_unflagged_record_alongside_flagged():
+    # Record-scoped, not a blanket drop: a clean record on the same surface still
+    # becomes a candidate while only the flagged one is withheld (even though the
+    # flagged record carries the higher score).
+    clean = _rec('ok', content='clean note', epistemic_class='agent_authored')
+    flagged = _rec('bad', content='flagged note', epistemic_class='agent_authored',
+                   metadata={'scanner_flagged': True})
+    backend = _FakeBackend(
+        items=[{'memory_id': 'ok', 'composite_score': 0.8},
+               {'memory_id': 'bad', 'composite_score': 0.9}],
+        records={'ok': clean, 'bad': flagged},
+    )
+    out = infer_candidates(SituationVector(prompt='x'), backend)
+    assert [c.id for c in out] == ['ok']

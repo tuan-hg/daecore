@@ -834,6 +834,19 @@ def build_parser() -> argparse.ArgumentParser:
         help='Output format (default: markdown)',
     )
 
+    correction_p = sub.add_parser(
+        'correction',
+        help='Revert a supersession correction (operator parity for the MCP tool)',
+    )
+    correction_sub = correction_p.add_subparsers(dest='correction_cmd', required=True)
+    correction_revert_p = correction_sub.add_parser(
+        'revert',
+        help='Undo a supersession (restore the corrected memory)',
+    )
+    correction_revert_p.add_argument('correction_id', help='The correction id to revert')
+    correction_revert_p.add_argument('--reason', help='Optional reason recorded on the authorship chain')
+    correction_revert_p.set_defaults(correction_func=_cli.cmd_correction_revert)
+
     archon_p = sub.add_parser('archon', help='Browse the Archon decision log')
     archon_sub = archon_p.add_subparsers(dest='archon_cmd', required=True)
     archon_log_p = archon_sub.add_parser('log', help='Browse the cross-project Archon decision log')
@@ -1429,6 +1442,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'remember': _cli.cmd_remember,
         'brief': _cli.cmd_brief,
         'memory': _cli.cmd_memory,
+        'correction': _cli.cmd_correction,
         'maintain': _cli.cmd_maintain,
         'migrate': _cmd_migrate,
         'migrate-to-encrypted': _cmd_migrate_to_encrypted,

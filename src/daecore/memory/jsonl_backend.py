@@ -185,6 +185,14 @@ class JsonlBackend:
                 records[record.id] = record
         return records
 
+    def get_record(self, record_id: str) -> MemoryRecord | None:
+        """Single-record read by id. The JSONL backend has no on-disk index, so
+        this is O(store) — acceptable for the small / fresh-install / test stores
+        it serves; the production SqlcipherBackend reads by PK in O(1). Mirrors
+        that method's contract: returns terminal records too (state gating is a
+        recall-layer concern)."""
+        return self._read_records().get(record_id)
+
     def last_observed_at(self):
         """Return the maximum ``observed_at`` across all on-disk records.
 

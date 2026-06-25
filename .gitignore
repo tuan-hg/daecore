@@ -183,3 +183,19 @@ eval/shadow_replay/private/
 eval/shadow_replay/real_sessions/
 eval/shadow_replay/private_runs/
 eval/shadow_replay/redaction_reports/
+
+# Private experimental / FT-pipeline scripts (cf. eval/phase*.py above):
+# reference private golden sets / training data, or are one-off probes.
+eval/scripts/retrieval/_rtv_*.py
+eval/scripts/retrieval/*_4b.py
+eval/scripts/retrieval/build_hard_candidates.py
+eval/scripts/retrieval/score_recall_tool_value.py
+eval/scripts/retrieval/postproc_recall_tool_value.py
+eval/scripts/retrieval/score_action_routing.py
+eval/scripts/retrieval/score_oci_l1_quality.py
+eval/scripts/retrieval/postproc_oci_l1.py
+eval/scripts/retrieval/gate_*.py
+# Private research notes / pre-registrations (cf. eval/docs/).
+eval/research/
+# Private model-finetune launch harness.
+scripts/kaggle/

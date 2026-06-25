@@ -84,18 +84,33 @@ class PedigreeFloorTests:
         r = apply_gate([_cand(**_confirmed())], _anchored(), SessionState(), self.cfg)
         assert len(r.survivors) == 1
 
-    def test_agent_authored_never_fires(self) -> None:
+    def test_agent_authored_fires(self) -> None:
+        # Operator-ratified widening (2026-06-24): durable agent-authored memory
+        # now clears the pedigree floor (the hard-won written traps/decisions),
+        # where it was previously dropped below_floor.
         r = apply_gate([_cand(epistemic_class=EpistemicClass.AGENT_AUTHORED.value)],
                        _anchored(), SessionState(), self.cfg)
-        assert r.survivors == ()
-        assert r.drops[0].reason == 'below_floor'
+        assert len(r.survivors) == 1
 
-    def test_synth_and_imported_classes_never_fire(self) -> None:
+    def test_imported_memory_fires(self) -> None:
+        # Operator-ratified (2026-06-24): an imported MEMORY (native Claude/Codex
+        # import — a generated-memory record, which is the _cand default source)
+        # clears the floor. An imported-class CORPUS draft does NOT — that
+        # source-aware split is pinned in test_local_corpus_hit_is_outside_salience_floor.
+        r = apply_gate([_cand(epistemic_class=EpistemicClass.IMPORTED.value)],
+                       _anchored(), SessionState(), self.cfg)
+        assert len(r.survivors) == 1
+
+    def test_synth_and_expertise_canonical_never_fire(self) -> None:
+        # The floor still EXCLUDES auto-synthesized content (the prime indirect-
+        # injection laundering surface — stays pull-only) and the ambiguous
+        # expertise_canonical (out of the injection barrier until separately
+        # ratified). Only the synth/expertise classes remain floor-blocked.
         for ec in (
             EpistemicClass.GENERATED_SYNTH.value,
             EpistemicClass.ADVISORY_SYNTH.value,
             EpistemicClass.DERIVED_SYNTHESIS.value,
-            EpistemicClass.IMPORTED.value,
+            EpistemicClass.EXPERTISE_CANONICAL.value,
         ):
             r = apply_gate([_cand(epistemic_class=ec)], _anchored(), SessionState(), self.cfg)
             assert r.survivors == (), f'{ec} must not fire pre-attentively'
@@ -105,6 +120,20 @@ class PedigreeFloorTests:
         r = apply_gate([_cand(epistemic_class=None)], _anchored(), SessionState(), self.cfg)
         assert r.survivors == ()
         assert r.drops[0].reason == 'below_floor'
+
+    def test_nan_score_drops_fail_closed(self) -> None:
+        # A bare `score < threshold` is fail-OPEN on NaN (`nan < x` is False), so a
+        # NaN-scored candidate would fire — and the floor-passing memory channel
+        # carries no dense-cosine floor, so an uncalibrated NaN can reach the gate.
+        # The relevance gate is fail-CLOSED: a floor-passing canonical candidate
+        # with a NaN score still drops below_relevance, never fires.
+        import math
+        r = apply_gate(
+            [_cand(epistemic_class=EpistemicClass.CANONICAL.value, score=math.nan)],
+            _anchored(), SessionState(), self.cfg,
+        )
+        assert r.survivors == ()
+        assert r.drops[0].reason == 'below_relevance'
 
     def test_observed_runtime_unpromoted_does_not_fire(self) -> None:
         r = apply_gate(
@@ -247,12 +276,13 @@ class CorroborationTests:
         assert len(r.survivors) == 1
 
     def test_below_floor_candidate_not_counted_as_signal(self) -> None:
-        # An agent-authored inferred candidate is not a corroboration signal —
-        # only floor-passing candidates count toward strength (pins the
-        # _passes_floor clause in the precount).
+        # A synth inferred candidate is not a corroboration signal — only
+        # floor-passing candidates count toward strength (pins the _passes_floor
+        # clause in the precount). agent_authored now clears the floor, so the
+        # below-floor example here is a synth class.
         canonical = _cand(cid='ok', content='canon signal')
         below = _cand(cid='bad', content='synth signal',
-                      epistemic_class=EpistemicClass.AGENT_AUTHORED.value)
+                      epistemic_class=EpistemicClass.GENERATED_SYNTH.value)
         r = apply_gate([canonical, below], self._research(), SessionState(),
                        GateConfig(corroboration_min_signals=2))
         assert r.survivors == ()

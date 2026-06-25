@@ -508,6 +508,7 @@ def cmd_train(args) -> None:
     objective = getattr(args, 'objective', 'distill')
     infonce_scale = getattr(args, 'infonce_scale', INFONCE_SCALE)
     gain_weight = not getattr(args, 'no_gain_weight', False)
+    base_model = getattr(args, 'base_model', None) or BASE_MODEL
     # Batch default is objective-dependent: the contrastive forward encodes the
     # whole batch's passages at once, so it needs a smaller batch than the
     # one-row-at-a-time distillation. An explicit --batch overrides either.
@@ -527,7 +528,8 @@ def cmd_train(args) -> None:
     amp = dev.type == "cuda"
     print(f"device: {dev}", file=sys.stderr)
 
-    model = SentenceTransformer(BASE_MODEL)
+    print(f"base model: {base_model}", file=sys.stderr)
+    model = SentenceTransformer(base_model)
     # Cap sequence length to the serving length. ModernBERT's native context is
     # very large; leaving it uncapped lets a long chunk balloon activation memory
     # and OOM the GPU.
@@ -750,6 +752,8 @@ def main() -> None:
                          help="infonce logit scale (== 1/temperature for L2-normalized embeddings)")
     p_train.add_argument("--no-gain-weight", dest="no_gain_weight", action="store_true",
                          help="infonce: weight positives equally instead of by graded gain")
+    p_train.add_argument("--base-model", dest="base_model", default=None,
+                         help=f"base encoder to fine-tune (default: {BASE_MODEL})")
 
     sp.add_parser("export", help="Export merged model to ONNX + int8").set_defaults(
         func=cmd_export

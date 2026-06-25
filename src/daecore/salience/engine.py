@@ -23,6 +23,7 @@ log without the firing modules taking an I/O dependency.
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -119,7 +120,10 @@ class SalienceEngine:
         #    here, so this stays outside the per-session lock.
         inferred = infer_candidates(situation, self._backend, coeffs=self._coeffs)
         candidates = [c for c in inferred if self._in_scope(c.project_id)]
-        top_score = max((c.score for c in candidates), default=None)
+        # Skip NaN: the generated-memory channel carries no dense floor, so an
+        # uncalibrated composite can be NaN, and `max` over a NaN is undefined.
+        # top_score is audit-only (gates nothing) — keep it honest regardless.
+        top_score = max((c.score for c in candidates if not math.isnan(c.score)), default=None)
 
         # ②③④ Gate → compose → commit is a read-modify-write on the session's
         #     firing state (budget / dedup / nudge cooldown). Serialize it per

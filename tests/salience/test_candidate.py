@@ -80,10 +80,20 @@ def test_from_corpus_hit_local_authority_bridges_to_imported():
 
 
 def test_local_corpus_hit_is_outside_salience_floor():
-    # H1 regression: a local-root chunk must NOT fire pre-attentively, while a
-    # canonical one still does. The floor reads epistemic_class.
-    from daecore.salience.gate import _FLOOR_CLASSES
+    # H1 regression: a local-root CORPUS chunk must NOT fire pre-attentively (it is
+    # imported-class but corpus-sourced), while a canonical one still does. A native
+    # imported MEMORY (imported-class, memory-record source) DOES clear the floor:
+    # both are epistemic_class='imported', and the source tag is what separates them.
+    from daecore.memory.coordinates import EpistemicClass
+    from daecore.salience.gate import _passes_floor
     local = SalienceCandidate.from_corpus_hit({'chunk_id': 'r', 'text': 'x', 'authority': 'local'})
     canon = SalienceCandidate.from_corpus_hit({'chunk_id': 'c', 'text': 'y', 'authority': 'canonical'})
-    assert local.epistemic_class not in _FLOOR_CLASSES   # never pushed
-    assert canon.epistemic_class in _FLOOR_CLASSES        # still floor-eligible
+    imported_memory = SalienceCandidate(
+        id='m', content='imported note', score=0.9, source='generated_memory',
+        epistemic_class=EpistemicClass.IMPORTED.value, validation_status='unverified',
+        action_vector=None,
+    )
+    assert local.epistemic_class == EpistemicClass.IMPORTED.value
+    assert not _passes_floor(local)        # local-root corpus draft: never pushed
+    assert _passes_floor(canon)            # canonical corpus: floor-eligible
+    assert _passes_floor(imported_memory)  # native imported MEMORY: floor-eligible

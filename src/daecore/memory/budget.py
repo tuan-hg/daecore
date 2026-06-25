@@ -106,16 +106,26 @@ def memory_compaction_plan(
     archived_ids: list[str] = []
     if apply and budget['archive_candidates']:
         archive_ids = {candidate['id'] for candidate in budget['archive_candidates']}
-        changed = []
-        for record in store.list_records(include_inactive=True):
-            if record.id not in archive_ids or record.validated_use_count:
-                continue
+
+        def _archive(record):
             record.state = MemoryState.ARCHIVED
-            record.updated_at = now
-            changed.append(record)
             archived_ids.append(record.id)
-        if changed:
-            store.update_many(changed, event_type=MemoryEventType.ARCHIVED, reason='memory compaction archived low-value records')
+
+        # Re-check eligibility on the FRESH in-lock record. A VALIDATED
+        # activation landing between the budget snapshot and the write may have
+        # raised validated_use_count (no longer low-value) or otherwise updated
+        # the record. patch_matching_under_lock applies the predicate to the
+        # in-lock copy and mutates only `state` (+ stamps updated_at, emits one
+        # ARCHIVED event per match), so it never clobbers that concurrent update
+        # the way a whole-record update_many of the stale snapshot would.
+        store.patch_matching_under_lock(
+            match=lambda record: record.id in archive_ids and not record.validated_use_count,
+            patch=_archive,
+            apply=True,
+            event_type=MemoryEventType.ARCHIVED,
+            reason='memory compaction archived low-value records',
+            now=now,
+        )
     return {
         'applied': apply,
         'budget': budget,

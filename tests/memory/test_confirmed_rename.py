@@ -87,7 +87,8 @@ class TestSelfReinforcementGuard:
     """Verify the two paths are genuinely distinct after the rename.
 
     manual-source seed (operator CLI) → CONFIRMED → floor-eligible
-    plain remember() (agent write)    → agent_authored → NOT floor-eligible
+    plain engine remember()           → derived_synthesis (catch-all) → NOT floor-eligible
+    MCP remember() stamp              → agent_authored → floor-eligible (Membrane guards content)
     """
 
     def test_manual_source_seed_uses_confirmed_and_is_floor_eligible(self, tmp_path, monkeypatch):
@@ -129,24 +130,26 @@ class TestSelfReinforcementGuard:
         # Floor eligibility: 'confirmed' is in _FLOOR_CLASSES
         assert rule.epistemic_class in _FLOOR_CLASSES
 
-    def test_plain_remember_writes_are_not_floor_eligible(self, tmp_path):
-        """An agent write via store.remember() must NOT be floor-eligible.
+    def test_plain_engine_write_is_below_floor(self, tmp_path):
+        """A plain engine store.remember() lands at the fail-closed catch-all
+        'derived_synthesis' (synthetic) — NOT floor-eligible. A bare engine write
+        never self-promotes into the pre-attentive floor.
 
-        At the engine layer a plain write lands at the fail-closed catch-all
-        'derived_synthesis'; the MCP `remember` tool stamps 'agent_authored'
-        (server/tools/memory.py). Both are outside _FLOOR_CLASSES — an agent
-        cannot self-promote a write into the pre-attentive floor."""
+        The MCP `remember` tool stamps 'agent_authored', which IS floor-eligible
+        as of the 2026-06-24 widening: written memory fires pre-attentively, with
+        the scanner-flagged Membrane (salience/infer.py) — not the pedigree floor
+        — as the content-safety gate. So the floor is no longer the agent-write
+        guard; the engine catch-all staying synthetic is."""
         from daecore.memory.store import MemoryStore
 
         store = MemoryStore(tmp_path)
         rec = store.remember('some agent observation', _stamped_source='claude-code')
         loaded = store.get(rec.id)
         assert loaded.epistemic_class not in _FLOOR_CLASSES, (
-            f"agent write must not be floor-eligible, got {loaded.epistemic_class!r}"
+            f"plain engine write must not be floor-eligible, got {loaded.epistemic_class!r}"
         )
-        # Both non-floor agent-write classes are pinned (engine catch-all + MCP stamp):
-        assert 'agent_authored' not in _FLOOR_CLASSES
-        assert 'derived_synthesis' not in _FLOOR_CLASSES
+        assert 'derived_synthesis' not in _FLOOR_CLASSES   # engine catch-all stays synth
+        assert 'agent_authored' in _FLOOR_CLASSES           # MCP stamp fires by design (Membrane guards content)
 
     def test_confirmed_is_distinct_from_agent_authored(self):
         """Ensure the two values are different strings — sanity pin."""

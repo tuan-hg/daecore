@@ -78,6 +78,16 @@ def infer_candidates(
         record = backend.load_record(memory_id)
         if record is None:
             continue
+        # Membrane enforcement: a scanner-flagged record is INERT and must not
+        # reach the pre-attentive firing surface (the write path admits flagged
+        # content fail-open, stamping metadata.scanner_flagged). This content-safety
+        # boundary is distinct from the pedigree floor in gate.py — neither
+        # substitutes for the other. Scoped to firing (a new surface, so nothing
+        # regresses); the symmetric recall/synthesis withhold is the shared
+        # fire-eligibility chokepoint, which carries a backfill + operator un-flag
+        # this guard does not.
+        if record.metadata.get('scanner_flagged'):
+            continue
         base = item.get('composite_score')
         if base is None:
             base = item.get('score') or 0.0

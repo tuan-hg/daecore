@@ -21,7 +21,8 @@ from daecore.memory.conflict_signals import (
     evaluate_conflict,
     shared_terms,
 )
-from daecore.memory.policy import CONFLICT_FLAG_THRESHOLD
+from daecore.memory.correction import apply_supersession_fields
+from daecore.memory.policy import CONFLICT_FLAG_THRESHOLD, TERMINAL_STATES
 from daecore.memory.schema import (
     MEMORY_SCHEMA_VERSION,
     MemoryEvent,
@@ -319,75 +320,88 @@ def apply_agent_resolution(
             'reason': reasoning,
         }
 
-    if action == ResolutionAction.SUPERSEDE:
-        if winner is None or loser is None:
-            raise ValueError('supersede requires winner_id and loser_id')
-        loser.state = MemoryState.SUPERSEDED
-        loser.superseded_by = winner.id
-        loser.conflict_count += 1
-        loser.updated_at = now
-        winner.linked_memory_ids = sorted(set(winner.linked_memory_ids).union([loser.id]))
-        winner.updated_at = now
-        changed = [winner, loser]
+    winner_id = winner.id if winner is not None else None
+    loser_id = loser.id if loser is not None else None
+    # Mutate + write + events under one lock hold against a FRESH read so a
+    # concurrent writer to a participant between validation and the write is not
+    # clobbered by update_many substituting this pass's stale copy. Participants
+    # are re-resolved to the live record (a concurrent forget may have removed
+    # one) and the supersede target is re-checked live before it is retired. The
+    # conflict-active validation above stays outside the lock because it embeds
+    # records; the precondition recheck here covers the narrow race it leaves.
+    with store._locked():
+        records = {r.id: r for r in store.list_records(include_inactive=True)}
+        winner = records.get(winner_id) if winner_id is not None else None
+        loser = records.get(loser_id) if loser_id is not None else None
 
-    elif action == ResolutionAction.MERGE:
-        if winner is None or loser is None:
-            raise ValueError('merge requires winner_id and loser_id')
-        merged_content = str(decision.get('merged_content') or '').strip()
-        if not merged_content:
-            raise ValueError('merge requires merged_content')
-        merged_scope = decision.get('scope') or winner.scope
-        if memory_id(merged_content, merged_scope) in {winner.id, loser.id}:
-            raise ValueError(
-                'merge resolved to an existing conflict participant; use supersede or provide distinct merged_content'
+        if action == ResolutionAction.SUPERSEDE:
+            if winner is None or loser is None:
+                raise ValueError('supersede requires winner_id and loser_id')
+            if loser.state in TERMINAL_STATES:
+                raise ValueError(
+                    f'supersede loser {loser.id!r} is already retired '
+                    f'(state={loser.state.value})'
+                )
+            apply_supersession_fields(loser, winner, now=now)
+            loser.conflict_count += 1
+            changed = [winner, loser]
+
+        elif action == ResolutionAction.MERGE:
+            if winner is None or loser is None:
+                raise ValueError('merge requires winner_id and loser_id')
+            merged_content = str(decision.get('merged_content') or '').strip()
+            if not merged_content:
+                raise ValueError('merge requires merged_content')
+            merged_scope = decision.get('scope') or winner.scope
+            if memory_id(merged_content, merged_scope) in {winner.id, loser.id}:
+                raise ValueError(
+                    'merge resolved to an existing conflict participant; use supersede or provide distinct merged_content'
+                )
+            created = store.remember(
+                merged_content,
+                tier=winner.tier,
+                source='agent-resolution',
+                types=list(winner.types),
+                scope=merged_scope,
+                confidence=confidence,
+                now=now,
+                state=MemoryState.CANDIDATE,
+                linked_memory_ids=[winner.id, loser.id],
+                metadata={'merged_from': [winner.id, loser.id], 'conflict_id': conflict_id},
             )
-        created = store.remember(
-            merged_content,
-            tier=winner.tier,
-            source='agent-resolution',
-            types=list(winner.types),
-            scope=merged_scope,
-            confidence=confidence,
-            now=now,
-            state=MemoryState.CANDIDATE,
-            linked_memory_ids=[winner.id, loser.id],
-            metadata={'merged_from': [winner.id, loser.id], 'conflict_id': conflict_id},
-        )
-        for record in (winner, loser):
-            record.state = MemoryState.SUPERSEDED
-            record.superseded_by = created.id
-            record.updated_at = now
-        changed = [winner, loser, created]
+            for record in (winner, loser):
+                apply_supersession_fields(record, created, now=now)
+            changed = [winner, loser, created]
 
-    elif action == ResolutionAction.QUARANTINE:
-        target_ids = list(decision.get('record_ids') or [])
-        if not target_ids and loser is not None:
-            target_ids = [loser.id]
-        if not target_ids:
-            raise ValueError('quarantine requires record_ids or loser_id')
-        for record_id in target_ids:
-            record = records.get(record_id)
-            if record is None:
-                raise ValueError(f'Unknown quarantine record_id: {record_id}')
-            record.state = MemoryState.QUARANTINED
-            record.conflict_count += 1
-            record.updated_at = now
-            changed.append(record)
+        elif action == ResolutionAction.QUARANTINE:
+            target_ids = list(decision.get('record_ids') or [])
+            if not target_ids and loser is not None:
+                target_ids = [loser.id]
+            if not target_ids:
+                raise ValueError('quarantine requires record_ids or loser_id')
+            for record_id in target_ids:
+                record = records.get(record_id)
+                if record is None:
+                    raise ValueError(f'Unknown quarantine record_id: {record_id}')
+                record.state = MemoryState.QUARANTINED
+                record.conflict_count += 1
+                record.updated_at = now
+                changed.append(record)
 
-    elif action == ResolutionAction.SCOPE_SPLIT:
-        scope_overrides = dict(decision.get('scope_overrides') or {})
-        if not scope_overrides:
-            raise ValueError('scope_split requires scope_overrides')
-        for record_id, scope in scope_overrides.items():
-            record = records.get(record_id)
-            if record is None:
-                raise ValueError(f'Unknown scope_split record_id: {record_id}')
-            record.scope = str(scope)
-            record.updated_at = now
-            changed.append(record)
+        elif action == ResolutionAction.SCOPE_SPLIT:
+            scope_overrides = dict(decision.get('scope_overrides') or {})
+            if not scope_overrides:
+                raise ValueError('scope_split requires scope_overrides')
+            for record_id, scope in scope_overrides.items():
+                record = records.get(record_id)
+                if record is None:
+                    raise ValueError(f'Unknown scope_split record_id: {record_id}')
+                record.scope = str(scope)
+                record.updated_at = now
+                changed.append(record)
 
-    store.update_many(changed)
-    _append_agent_resolution_events(store, changed, now=now, reasoning=reasoning, metadata=metadata)
+        store.update_many(changed)
+        _append_agent_resolution_events(store, changed, now=now, reasoning=reasoning, metadata=metadata)
     return {
         'applied': True,
         'action': action.value,
@@ -411,7 +425,7 @@ def resolve_conflicts(
     records = _active_records(store)
     vectors = _maybe_embed_records(records, embedder)
     decisions: list[MemoryResolution] = []
-    changed: list[MemoryRecord] = []
+    pairs: list[tuple[str, str]] = []  # (winner_id, loser_id), in detection order
     resolved_ids: set[str] = set()
     for idx, left in enumerate(records):
         if left.id in resolved_ids:
@@ -431,13 +445,7 @@ def resolve_conflicts(
                     reason='Potential conflict had insufficient confidence for automatic supersession.',
                 ))
                 continue
-            loser.state = MemoryState.SUPERSEDED
-            loser.superseded_by = winner.id
-            loser.updated_at = now
-            loser.conflict_count += 1
-            winner.linked_memory_ids = sorted(set(winner.linked_memory_ids).union([loser.id]))
-            winner.updated_at = now
-            changed.extend([winner, loser])
+            pairs.append((winner.id, loser.id))
             resolved_ids.add(loser.id)
             decisions.append(MemoryResolution(
                 action=ResolutionAction.SUPERSEDE,
@@ -447,6 +455,24 @@ def resolve_conflicts(
                 reason='Higher-confidence same-scope memory superseded weaker conflicting memory.',
             ))
             break
-    if apply and changed:
-        store.update_many(changed, event_type=MemoryEventType.RESOLVED, reason='auto conflict resolution')
+    if apply and pairs:
+        # Mutate + write under one lock hold against a FRESH read. Detection ran
+        # lockless (it embeds every active record — too slow to hold the lock
+        # across), so re-resolve each pair to the live record here: a concurrent
+        # writer to a winner/loser between detection and the write must not be
+        # clobbered by update_many substituting this pass's stale copy. Skip a
+        # loser a concurrent op already retired (idempotent precondition recheck).
+        with store._locked():
+            live = {r.id: r for r in store.list_records(include_inactive=True)}
+            changed: list[MemoryRecord] = []
+            for winner_id, loser_id in pairs:
+                winner = live.get(winner_id)
+                loser = live.get(loser_id)
+                if winner is None or loser is None or loser.state in TERMINAL_STATES:
+                    continue
+                apply_supersession_fields(loser, winner, now=now)
+                loser.conflict_count += 1
+                changed.extend([winner, loser])
+            if changed:
+                store.update_many(changed, event_type=MemoryEventType.RESOLVED, reason='auto conflict resolution')
     return decisions

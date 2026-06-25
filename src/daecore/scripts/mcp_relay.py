@@ -787,7 +787,7 @@ def _recover_unreachable_daemon(
     # NEVER replayed here: _post_jsonrpc maps every (URLError, TimeoutError,
     # OSError) to _DaemonUnreachable, so connection-refused (POST never sent) and
     # accepted-then-died (POST already APPLIED) are indistinguishable. Replaying a
-    # non-idempotent tool (recall ACTIVATE, flag/resolve_conflict, forget) could
+    # non-idempotent tool (recall ACTIVATE, daecore_supersede / daecore_annotate, forget) could
     # double-apply. So reinitialize the session (so SUBSEQUENT frames work) and
     # fail THIS call back with retry-me; the host re-sends it against the now-live
     # daemon, where it executes exactly once. Only replay-SAFE protocol frames

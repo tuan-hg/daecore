@@ -140,9 +140,8 @@ control what gets indexed, not what tools exist. The agent sees:
   canonical-corpus retrieval with lifecycle-gated generated memory, with
   canonical evidence outranking memory. The generated-memory channel
   follows the configured scope mode.
-- `flag_conflict(...)` / `resolve_conflict(...)` — record
-  generated-memory versus canonical-corpus disagreements and feed the
-  lifecycle gradient after verification.
+- `daecore_supersede(target_memory_id, correction_reason, new_content?, evidence_refs?)` — hard-correct a wrong or stale generated memory: retire it (omit `new_content`) or replace it with corrected content. Reversible for 30 days via `daecore_revert_correction(correction_id)`.
+- `daecore_annotate(target_memory_id, annotation_class, content, evidence_refs?)` — attach a non-mutating signal to a generated memory without disposing it. Use class `conflicts_with` (with the canonical chunk id in `evidence_refs`) to record a memory↔canon disagreement when certainty is insufficient to supersede.
 - `health()` and read-only `daecore://...` resources — status and
   inventory checks. `refresh_archive()` is a guarded write op.
 

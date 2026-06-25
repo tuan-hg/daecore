@@ -69,12 +69,16 @@ Cross-reference before acting.
 
 When generated memory contradicts canonical evidence:
 
-1. Call `mcp__daecore__flag_conflict(memory_record_id, canonical_chunk_id, note)`.
-2. Investigate evidence, recency, and provenance; canon may be stale and
+1. Investigate evidence, recency, and provenance; canon may be stale and
    memory may be correct.
-3. After verifying which side is correct, call
-   `mcp__daecore__resolve_conflict(memory_record_id, resolution="canonical_stale" | "memory_outdated" | "both_valid", note)`.
-
-The memory is not deleted; lifecycle gradients absorb the resolution.
+2. If the memory is wrong or stale, call
+   `mcp__daecore__daecore_supersede(memory_record_id, correction_reason,
+   new_content?, evidence_refs?)` to retire it (omit `new_content`) or
+   replace it with corrected content. Reversible at any time via
+   `mcp__daecore__daecore_revert_correction(correction_id)`.
+3. If certainty is insufficient to supersede, call
+   `mcp__daecore__daecore_annotate(memory_record_id, "conflicts_with",
+   note, evidence_refs=[canonical_chunk_id])` to record the disagreement
+   as a non-mutating signal without disposing the memory.
 
 <!-- daecore-setup:end section=daecore-memory-layer -->

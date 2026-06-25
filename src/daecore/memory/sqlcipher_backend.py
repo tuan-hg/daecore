@@ -135,6 +135,24 @@ class SqlcipherBackend:
             out[record.id] = record
         return out
 
+    def get_record(self, record_id: str) -> MemoryRecord | None:
+        """O(1) single-record read by primary key — NOT a full-store scan.
+
+        ``read_records`` deserializes every row (O(store)); this reads exactly
+        one via the ``id`` PK index. Because supersession is lossless (tombstones
+        accumulate while the recallable set stays bounded), reading a specific
+        record — e.g. a reaped supersession tombstone — must stay constant-time
+        as the store grows. Returns terminal/superseded records too: state
+        gating is a recall-layer concern, not a get-by-id concern.
+        """
+        conn = self._connection()
+        row = conn.execute(
+            'SELECT payload FROM records WHERE id = ?', (record_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        return MemoryRecord.from_dict(json.loads(row['payload']))
+
     def write_records(self, records: dict[str, MemoryRecord]) -> None:
         """Replace the stored records with the supplied mapping.
 

@@ -18,7 +18,8 @@ several across a task as different questions arise:
 - `mcp__daecore__recall_history()` — parameter-less recency; "what was I just working on?"
 - `mcp__daecore__remember(content)` — write durable memory proactively, not just at the end and not just for failures. A decision, a preference, an important observation, a constraint, a reusable insight — anything you'd want a future session to know, the way a person keeps notes. Content is free-form; the classifier stamps the facets. Over-write rather than under-write.
 - Lazy-loaded runtimes: if `mcp__daecore__remember` is not visible, use the host's tool discovery/search for "Daecore remember write durable memory", then call it. Do not route write intent through `mcp__daecore__brief("remember: ...")`; `brief` is retrieval-only and will not persist memory.
-- `mcp__daecore__flag_conflict(...)` → `mcp__daecore__resolve_conflict(...)` — when generated memory contradicts canon, investigate which side is stale or context-specific, then resolve; don't silently trust either side.
+- `mcp__daecore__daecore_supersede(target_memory_id, correction_reason, new_content?, evidence_refs?)` — when a generated memory is wrong or stale: retire it (omit `new_content`) or replace it with corrected content. Reversible at any time via `mcp__daecore__daecore_revert_correction(correction_id)`.
+- `mcp__daecore__daecore_annotate(target_memory_id, annotation_class, content, evidence_refs?)` — attach a non-mutating signal to a generated memory without disposing it. Use class `conflicts_with` (with the canonical chunk id in `evidence_refs`) to record a memory↔canon disagreement when certainty is insufficient to supersede. Other classes: `stale`, `confirmed`, `rejected`, `corrected`, `grounded`, `custom`.
 
 A `recall_X` zero-result is a **semantic answer** ("nothing logged on this topic"), not a routing failure — the body itself routes to the right sibling source.
 

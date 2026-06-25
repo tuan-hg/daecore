@@ -258,7 +258,10 @@ class Engine:
     # ------------------------------------------------------------------
 
     def get(self, record_id: str) -> MemoryRecord | None:
-        return self._b._read_records().get(record_id)
+        # Indexed single-row read (O(1) on the production backend), not a
+        # full-store scan — keeps get-by-id constant-time as lossless
+        # supersession tombstones accumulate. See backend.get_record.
+        return self._b.get_record(record_id)
 
     def list_records(self, *, include_inactive: bool = False) -> list[MemoryRecord]:
         records = list(self._b._read_records().values())

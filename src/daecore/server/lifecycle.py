@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 
 from daecore import envconf, storage
-from daecore.config import Config, load_config
+from daecore.config import Config
 from daecore.memory.store import migrate_per_repo_memory_if_needed
 from daecore.observability import profile_io as _profile_io
 from daecore.retrieval.indexer import (
@@ -349,6 +349,58 @@ def _project_record_into_index(record) -> None:
     searcher = _state._searcher
     if searcher is not None:
         searcher.invalidate_caches()
+
+
+def _remove_record_from_index(memory_id: str) -> None:
+    """Drop a record's index row — the active reaper for SAC supersession (and the
+    cycle-back winner on revert). Mirror of ``_project_record_into_index``: a short
+    write connection + searcher cache invalidation, no embedder (removal is
+    content-free). Raising is fine — the store is the source of truth and the next
+    full reindex reconciles."""
+    from daecore.memory import index_projection
+
+    cfg = _get_config()
+    db_path = str(cfg.index_path)
+    if not Path(db_path).exists():
+        return
+    conn = storage.open_db(db_path)
+    try:
+        index_projection.remove_record(conn, memory_id)
+        conn.commit()
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+    searcher = _state._searcher
+    if searcher is not None:
+        searcher.invalidate_caches()
+
+
+def _sync_record_index(record) -> None:
+    """Maintain the SAC invariant: a record's index embedding exists IFF the record
+    is in a retrieval (non-terminal) state. Project (re-embed) a non-terminal
+    record; reap a terminal one. Supersession drives the loser terminal (reaped)
+    and activates a replacement (projected); revert restores the loser (re-embedded)
+    and cycles the winner back (reaped)."""
+    from daecore.memory.policy import TERMINAL_STATES
+
+    if record.state in TERMINAL_STATES:
+        _remove_record_from_index(record.id)
+    else:
+        _project_record_into_index(record)
+
+
+def _sync_record_index_safe(record) -> None:
+    """Fail-soft ``_sync_record_index``: tolerate a None record (vanished) and
+    contain any index error — a correction must never fail because index freshness
+    lagged (the store is authoritative; the next reindex reconciles)."""
+    if record is None:
+        return
+    try:
+        _sync_record_index(record)
+    except Exception as e:  # noqa: BLE001 — index freshness only; store is truth
+        print(f"daecore: index sync after correction failed: {e}", file=sys.stderr)
 
 
 def _get_model():

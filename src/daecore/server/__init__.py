@@ -82,6 +82,8 @@ from daecore.server.lifecycle import (
     _recall_path_is_warm,
     _resolve_active_workspace,
     _resolve_rerank_eager,
+    _sync_record_index,
+    _sync_record_index_safe,
     _warmup,
     index_build_in_progress,
 )
@@ -256,7 +258,7 @@ AUTHORITY LAYERS:
                                than canon, but may be fresher than stale docs
   - timeline/history           date-ordered and recent corpus + memory context;
                                orientation, not proof by itself
-  - lifecycle/conflict tools   remember / flag_conflict / resolve_conflict,
+  - lifecycle/correction tools remember / daecore_supersede / daecore_annotate,
                                authority labels, promotion, and decay gates
 
 INTENT-TO-TOOL TABLE:
@@ -282,10 +284,13 @@ INTENT-TO-TOOL TABLE:
                                 knowing belongs here, not just failures. Tool
                                 discovery keywords: remember, write, store,
                                 save, durable memory, note.
-  - flag_conflict(...)    flag generated-memory vs canonical-corpus
-                                disagreement without deleting either side
-  - resolve_conflict(...) resolve a flagged memory/canonical conflict
-                                into the lifecycle gradient, not a hard delete
+  - daecore_supersede(target_memory_id, correction_reason, new_content?, evidence_refs?)
+                                correct a wrong or stale generated memory — retire
+                                it or replace it with corrected content (reversible
+                                at any time via daecore_revert_correction)
+  - daecore_annotate(target_memory_id, annotation_class, content, evidence_refs?)
+                                non-mutating signal on a generated memory (stale /
+                                confirmed / conflicts_with / corrected / …)
   - brief(task)                 retrieval-only packet: canonical corpus +
                                 generated memory chunks with authority
                                 precedence rendered
@@ -347,9 +352,10 @@ search server or a bag of old notes:
        call `remember(...)`. The bar is "future sessions would benefit
        from knowing this", not "the user explicitly asked me to remember".
        Avoid secrets, raw PII, transient scratch notes, and vague praise.
-    4. If generated memory conflicts with canonical corpus evidence, call
-       `flag_conflict(...)`; after verification, call
-       `resolve_conflict(...)`.
+    4. If a generated memory is wrong or stale, correct it with
+       `daecore_supersede(...)` (retire or replace, reversible at any time); to record a
+       non-mutating signal — e.g. it conflicts with a canonical chunk — call
+       `daecore_annotate(...)` with class `conflicts_with`.
 
 Generated memories start as lower-trust candidates. Relevance is earned through
 future recalls and lifecycle gates, so useful writes are safe to make early while
@@ -357,7 +363,8 @@ noisy writes decay instead of becoming canonical truth — there is no downside
 to over-writing. Canonical corpus has higher default authority, but a
 canon-vs-memory conflict is an investigation trigger, not a verdict: canon may
 be stale and generated memory may be correct. Verify evidence, recency, and
-provenance, then use flag_conflict / resolve_conflict.
+provenance; then supersede the memory if it is wrong, or annotate it
+(conflicts_with) to record the disagreement without disposing it.
 
 QUERY STYLE. **Prefer natural-language questions over keyword strings.** Daecore
 fuses BM25 with dense embeddings, and can optionally apply cross-encoder rerank;
@@ -578,6 +585,7 @@ for _tools_mod in (
     'daecore.server.tools.recall',
     'daecore.server.tools.memory',
     'daecore.server.tools.admin',
+    'daecore.server.tools.correction',
     'daecore.server.tools',
 ):
     if _tools_mod in _sys.modules:
@@ -589,11 +597,14 @@ from daecore.server import tools  # noqa: F401 — ensures sub-package is import
 # Re-export tool functions as module attributes so existing call-sites
 # (`server.remember(...)`, `server.health()`, etc.) continue to resolve.
 from daecore.server.tools.admin import (  # noqa: F401
-    flag_conflict,
     health,
     refresh_archive,
-    resolve_conflict,
     set_active_workspace,
+)
+from daecore.server.tools.correction import (  # noqa: F401
+    daecore_annotate,
+    daecore_revert_correction,
+    daecore_supersede,
 )
 from daecore.server.tools.memory import (  # noqa: F401
     brief,

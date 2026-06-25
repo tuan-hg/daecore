@@ -7,6 +7,8 @@ from html import escape
 from typing import Any
 
 from daecore.memory import MemoryEventType, MemoryState, MemoryStore
+from daecore.memory.correction import annotation_summary, correction_summary
+from daecore.memory.policy import TERMINAL_STATES
 from daecore.memory.search import MemorySearchHit, search_memory
 
 CONTEXT_SCHEMA_VERSION = 1
@@ -29,6 +31,15 @@ def _corpus_authority_score(authority: str | None) -> float:
 
 def _memory_filter_reason(hit: MemorySearchHit, *, include_candidates: bool) -> str | None:
     record = hit.record
+    if record.state in TERMINAL_STATES:
+        # A terminal record (superseded/expired/archived/quarantined) must never
+        # surface, even if a stale index embedding lingers — an active-reaper miss
+        # before the next reindex, or a hybrid index row whose live record has since
+        # gone terminal. The lexical scorer filters terminal at source; gating on the
+        # live state here too makes recall correctness independent of index freshness
+        # (and keeps a SAC-superseded loser out of recall — it surfaces only as the
+        # winner's `correction.original` under include_superseded).
+        return 'inactive_state'
     if record.metadata.get('overload') and not (record.validated_use_count or record.successful_use_count):
         return 'overload'
     if (
@@ -98,6 +109,10 @@ def _memory_item(hit: MemorySearchHit) -> dict[str, Any]:
         'tags': list(record.tags),
         'linked_memory_ids': list(record.linked_memory_ids),
         'content_types': list(record.types or []),
+        'annotations_summary': annotation_summary(record),
+        # Winner-side correction provenance ("corrected mem_X: <reason>"), O(1)
+        # from denormalized metadata; None unless this record superseded another.
+        'correction': correction_summary(record),
         'evidence': {
             'retrieval_pipeline': 'generated_memory_lifecycle',
             'memory_id': record.id,
@@ -124,8 +139,16 @@ def retrieve_memory_context(
     query_embedding=None,
     local_workspace_ids: tuple[str, ...] | None = None,
     foreign_floor: float | None = None,
+    include_superseded: bool = False,
 ) -> dict[str, Any]:
     """Retrieve generated-memory candidates and apply context-injection gates.
+
+    ``include_superseded`` is the opt-in heavy read: for each surfaced winner
+    (a record that corrected another), it attaches the retired loser's content
+    under ``item['correction']['original']``. Reaping removed the loser from the
+    index, so it is fetched from the store by id — O(1) via the PK get — never
+    re-surfaced through retrieval. Default off; the cheap winner-side provenance
+    (``item['correction']``: corrected id + reason) is always present.
 
     `scope` filters results to a single workspace identifier (typically a
     git remote URL). None spans all scopes — agents can opt into either
@@ -163,7 +186,19 @@ def retrieve_memory_context(
         if reason:
             filtered_reasons[reason] += 1
             continue
-        items.append(_memory_item(hit))
+        item = _memory_item(hit)
+        if include_superseded and item.get('correction'):
+            # Opt-in heavy read: attach the retired loser's content. Reaping
+            # removed it from the index, so fetch from the store by id — O(1) via
+            # the PK get regardless of tombstone count — never via retrieval.
+            original = store.get(item['correction']['corrected_memory_id'])
+            if original is not None:
+                item['correction']['original'] = {
+                    'memory_id': original.id,
+                    'content': original.content,
+                    'state': original.state.value,
+                }
+        items.append(item)
         activated_ids.append(hit.record.id)
         if len(items) >= limit:
             break

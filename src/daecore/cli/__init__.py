@@ -61,6 +61,8 @@ from daecore.cli.memory_commands import (
     _memory_store,
     _record_json,
     cmd_brief,
+    cmd_correction,
+    cmd_correction_revert,
     cmd_maintain,
     cmd_memory,
     cmd_memory_activate,

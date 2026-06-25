@@ -1,0 +1,478 @@
+"""SAC MCP tools — daecore_supersede + daecore_revert_correction (server surface).
+
+Field-validation pins plus end-to-end retire/replace/revert against a temp store,
+mirroring test_server_conflict_validation.py's harness.
+"""
+import tempfile
+import types
+import unittest
+from pathlib import Path
+
+from tests._server_test_helpers import (  # noqa: E402
+    _BASIC_TOML,
+    _load_server_with_config,
+    _stub_deps,
+)
+
+_stub_deps()
+
+
+def _temp_cfg(td: str):
+    return types.SimpleNamespace(repo_root=Path(td))
+
+
+def _fresh_store(server):
+    """A store reading the tool's on-disk writes from a clean instance."""
+    from daecore.memory import MemoryStore
+    return MemoryStore(server._state._config)
+
+
+def _correction_id(server) -> str:
+    from daecore.memory.schema import MemoryEventType
+    for event in _fresh_store(server).list_events():
+        if event.event_type == MemoryEventType.SUPERSEDED and (event.metadata or {}).get('correction_id'):
+            return event.metadata['correction_id']
+    raise AssertionError('no supersession event with a correction_id found')
+
+
+class SyncRecordIndexTests(unittest.TestCase):
+    """The active reaper: state-driven index sync + fail-soft wrapper.
+
+    Maintains the invariant 'index embedding exists IFF the record is in a
+    retrieval state' — supersede reaps the loser, revert re-embeds it. Here we pin
+    the dispatch and the fail-soft contract; the real index effect is exercised
+    end-to-end through the tools."""
+
+    def test_sync_dispatches_project_for_live_remove_for_terminal(self):
+        from unittest.mock import patch
+        from daecore.memory.schema import MemoryRecord, MemoryState, MemoryTier
+        from daecore.server import lifecycle
+        live = MemoryRecord(id='m1', content='x', tier=MemoryTier.LONG, state=MemoryState.ACTIVE)
+        dead = MemoryRecord(id='m2', content='y', tier=MemoryTier.LONG, state=MemoryState.SUPERSEDED)
+        with patch.object(lifecycle, '_project_record_into_index') as proj, \
+                patch.object(lifecycle, '_remove_record_from_index') as rem:
+            lifecycle._sync_record_index(live)
+            lifecycle._sync_record_index(dead)
+        proj.assert_called_once_with(live)        # non-terminal → re-embed
+        rem.assert_called_once_with('m2')          # terminal → reap
+
+    def test_sync_safe_tolerates_none_and_contains_errors(self):
+        from unittest.mock import patch
+        from daecore.memory.schema import MemoryRecord, MemoryState, MemoryTier
+        from daecore.server import lifecycle
+        lifecycle._sync_record_index_safe(None)    # vanished record → no-op, must not raise
+        rec = MemoryRecord(id='m3', content='z', tier=MemoryTier.LONG, state=MemoryState.ACTIVE)
+        with patch.object(lifecycle, '_sync_record_index', side_effect=RuntimeError('boom')):
+            lifecycle._sync_record_index_safe(rec)  # index error contained — a correction must not fail
+
+
+class SupersedeValidationTests(unittest.TestCase):
+    def test_rejects_empty_target(self):
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = _temp_cfg(td)
+            result = server.daecore_supersede(target_memory_id='', correction_reason='x')
+        self.assertEqual(result, 'ERROR: target_memory_id must be a non-empty string.')
+
+    def test_rejects_empty_reason(self):
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = _temp_cfg(td)
+            result = server.daecore_supersede(target_memory_id='mem_x', correction_reason='')
+        self.assertIn('correction_reason must be a non-empty string', result)
+
+    def test_target_not_found(self):
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = _temp_cfg(td)
+            result = server.daecore_supersede(target_memory_id='mem_phantom', correction_reason='x')
+        self.assertEqual(result, "ERROR: memory record 'mem_phantom' not found.")
+
+
+class SupersedeEndToEndTests(unittest.TestCase):
+    def test_retire_hides_record(self):
+        from daecore.memory.schema import MemoryState
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = _temp_cfg(td)
+            rec = _fresh_store(server).remember('Staff portal is on port 3001.', scope='daecore')
+
+            result = server.daecore_supersede(
+                target_memory_id=rec.id, correction_reason='Staff portal is 3002, not 3001.',
+            )
+
+            after = _fresh_store(server).get(rec.id)
+            self.assertEqual(after.state, MemoryState.SUPERSEDED)
+            self.assertEqual(after.lifecycle_state, 'superseded')
+            self.assertIn('Retired', result)
+            self.assertIn('corr_', result)
+
+    def test_replace_authors_corrected_record(self):
+        from daecore.memory.schema import MemoryState
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = _temp_cfg(td)
+            rec = _fresh_store(server).remember('Web portal is on port 3001.', scope='daecore')
+
+            result = server.daecore_supersede(
+                target_memory_id=rec.id,
+                correction_reason='Web portal is 3000.',
+                new_content='The web portal runs on port 3000.',
+            )
+
+            store = _fresh_store(server)
+            after = store.get(rec.id)
+            self.assertEqual(after.state, MemoryState.SUPERSEDED)
+            self.assertIsNotNone(after.superseded_by)
+            winner = store.get(after.superseded_by)
+            self.assertEqual(winner.state, MemoryState.ACTIVE)
+            self.assertEqual(winner.metadata.get('_sac_corrects'), rec.id)
+            self.assertIn('replaced by', result)
+
+    def test_source_anchored_refused_with_redirect(self):
+        from daecore.memory.schema import MemoryState
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = _temp_cfg(td)
+            rec = _fresh_store(server).remember(
+                'Canonical doc says X.', scope='daecore', epistemic_class='canonical',
+            )
+
+            result = server.daecore_supersede(target_memory_id=rec.id, correction_reason='try')
+
+            self.assertIn('REFUSED', result)
+            self.assertIn('source-anchored', result)
+            self.assertIn('edit the source', result)
+            self.assertEqual(_fresh_store(server).get(rec.id).state, MemoryState.ACTIVE)
+
+
+class RevertToolTests(unittest.TestCase):
+    def test_revert_restores_target(self):
+        from daecore.memory.schema import MemoryState
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = _temp_cfg(td)
+            rec = _fresh_store(server).remember('Reversible fact.', scope='daecore')
+            server.daecore_supersede(target_memory_id=rec.id, correction_reason='retire it')
+            cid = _correction_id(server)
+
+            result = server.daecore_revert_correction(correction_id=cid)
+
+            self.assertEqual(_fresh_store(server).get(rec.id).state, MemoryState.ACTIVE)
+            self.assertIn('Reverted correction', result)
+
+    def test_replace_then_revert_cycles_back(self):
+        from daecore.memory.schema import MemoryState
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = _temp_cfg(td)
+            rec = _fresh_store(server).remember('Web portal is on port 3001.', scope='daecore')
+            server.daecore_supersede(
+                target_memory_id=rec.id,
+                correction_reason='Correct port.',
+                new_content='The web portal runs on port 3000.',
+            )
+            winner_id = _fresh_store(server).get(rec.id).superseded_by
+            cid = _correction_id(server)
+
+            result = server.daecore_revert_correction(correction_id=cid)
+
+            store = _fresh_store(server)
+            self.assertEqual(store.get(rec.id).state, MemoryState.ACTIVE)
+            self.assertEqual(store.get(winner_id).state, MemoryState.SUPERSEDED)
+            self.assertIn('replacement retired: True', result)
+
+    def test_revert_rejects_empty_id(self):
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = _temp_cfg(td)
+            result = server.daecore_revert_correction(correction_id='')
+        self.assertEqual(result, 'ERROR: correction_id must be a non-empty string.')
+
+    def test_revert_unknown_correction_errors(self):
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = _temp_cfg(td)
+            result = server.daecore_revert_correction(correction_id='corr_nope')
+        self.assertIn('ERROR', result)
+        self.assertIn('no supersession', result)
+
+
+class AnnotateToolTests(unittest.TestCase):
+    def test_rejects_unknown_class(self):
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = _temp_cfg(td)
+            rec = _fresh_store(server).remember('A memory.', scope='daecore')
+            result = server.daecore_annotate(
+                target_memory_id=rec.id, annotation_class='bogus', content='x',
+            )
+        self.assertIn('annotation_class must be one of', result)
+
+    def test_rejects_empty_content(self):
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = _temp_cfg(td)
+            rec = _fresh_store(server).remember('A memory.', scope='daecore')
+            result = server.daecore_annotate(
+                target_memory_id=rec.id, annotation_class='stale', content='',
+            )
+        self.assertIn('content must be a non-empty string', result)
+
+    def test_annotate_records_signal(self):
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = _temp_cfg(td)
+            rec = _fresh_store(server).remember('Outbox polled every 60s.', scope='daecore')
+            result = server.daecore_annotate(
+                target_memory_id=rec.id, annotation_class='conflicts_with',
+                content='canonical says 10s', evidence_refs=['canon.md::chunk-3'],
+            )
+            after = _fresh_store(server).get(rec.id)
+            self.assertEqual(after.metadata['annotations'][0]['class'], 'conflicts_with')
+            self.assertIn('Annotated', result)
+            self.assertIn('conflicts_with', result)
+
+    def test_source_anchored_refused(self):
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = _temp_cfg(td)
+            rec = _fresh_store(server).remember(
+                'Canonical fact.', scope='daecore', epistemic_class='imported',
+            )
+            result = server.daecore_annotate(
+                target_memory_id=rec.id, annotation_class='stale', content='x',
+            )
+        self.assertIn('REFUSED', result)
+        self.assertIn('source-anchored', result)
+
+    def test_membrane_unavailable_verdict_is_threaded(self):
+        # The tool must thread the membrane's scanner-unavailable verdict into
+        # the persisted entry — content surfaces in recall, so absence of a scan
+        # must be recorded as provenance (the L1 wiring).
+        from unittest import mock
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = _temp_cfg(td)
+            rec = _fresh_store(server).remember('A memory.', scope='daecore')
+            with mock.patch(
+                'daecore.server.tools.correction._scan_new_content',
+                return_value=(False, True),
+            ):
+                server.daecore_annotate(
+                    target_memory_id=rec.id, annotation_class='custom',
+                    content='minted while membrane down',
+                )
+            entry = _fresh_store(server).get(rec.id).metadata['annotations'][0]
+            self.assertTrue(entry['scanner_unavailable'])
+            self.assertNotIn('scanner_flagged', entry)
+
+
+class SupersedeOrphanGuardTests(unittest.TestCase):
+    """A replacement must never be recallable while its supersession has not
+    committed (recall would surface both the bad original and the new one). The
+    replacement is minted HIDDEN (state=superseded) and flipped ACTIVE only in the
+    same write that hides the target, so a crash/failure between mint and
+    supersession leaves it out of recall — never both visible. A content-addressed
+    retry re-finds the hidden record and completes."""
+
+    def test_replace_on_retired_target_mints_no_orphan(self):
+        # Already-retired target is refused BEFORE remember — no winner minted.
+        from daecore.memory.correction import supersede_record
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = _temp_cfg(td)
+            store = _fresh_store(server)
+            rec = store.remember('Port is 3001.', scope='daecore')
+            supersede_record(store, rec.id, reason='retire it')  # target now retired
+
+            before = len(_fresh_store(server)._backend._read_records())
+            result = server.daecore_supersede(
+                target_memory_id=rec.id, correction_reason='try to replace',
+                new_content='Port is 3000.',
+            )
+            after = len(_fresh_store(server)._backend._read_records())
+
+            self.assertIn('already retired', result)
+            self.assertEqual(after, before)  # no replacement minted
+
+    def test_residual_supersede_failure_leaves_winner_hidden(self):
+        # If supersession fails AFTER the replacement is minted (simulated crash /
+        # concurrent retire of the target), the replacement stays HIDDEN — it was
+        # minted state=superseded and never flipped — so recall never surfaces both.
+        from unittest import mock
+
+        from daecore.memory.correction import (
+            SAC_PENDING_WINNER_MARKER,
+            CorrectionError,
+        )
+        from daecore.memory.correction import supersede_record as real_supersede
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = _temp_cfg(td)
+            store = _fresh_store(server)
+            rec = store.remember('Port is 3001.', scope='daecore')
+
+            def _selective(store_, mid, **kwargs):
+                if mid == rec.id:
+                    raise CorrectionError('simulated concurrent retire of target')
+                return real_supersede(store_, mid, **kwargs)
+
+            with mock.patch('daecore.memory.correction.supersede_record', _selective):
+                result = server.daecore_supersede(
+                    target_memory_id=rec.id, correction_reason='replace it',
+                    new_content='Port is 3000.',
+                )
+
+            self.assertIn('ERROR', result)
+            recs = _fresh_store(server)._backend._read_records()
+            self.assertEqual(recs[rec.id].state.value, 'active')  # target not retired
+            winners = [r for r in recs.values()
+                       if r.content == 'Port is 3000.' and r.id != rec.id]
+            self.assertEqual(len(winners), 1)
+            self.assertEqual(winners[0].state.value, 'superseded')  # hidden, not recallable
+            # Pending marker present → an interrupted correction a retry can complete.
+            self.assertEqual(
+                (winners[0].metadata or {}).get(SAC_PENDING_WINNER_MARKER), rec.id,
+            )
+
+    def test_replace_retry_after_failure_self_heals(self):
+        # The core self-heal guarantee: after a supersession failure leaves the
+        # replacement hidden, re-running the correction re-finds it (content-
+        # addressed exact-dup), activates it, and hides the target — all without
+        # minting a second record, and the cycle-back marker is stamped so a later
+        # revert still retires the replacement.
+        from unittest import mock
+
+        from daecore.memory.correction import (
+            SAC_PENDING_WINNER_MARKER,
+            SAC_REPLACEMENT_MARKER,
+            CorrectionError,
+        )
+        from daecore.memory.correction import supersede_record as real_supersede
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = _temp_cfg(td)
+            store = _fresh_store(server)
+            target = store.remember('Port is 3001.', scope='daecore')
+
+            def _fail_on_target(store_, mid, **kwargs):
+                if mid == target.id:
+                    raise CorrectionError('simulated crash before the flip')
+                return real_supersede(store_, mid, **kwargs)
+
+            with mock.patch('daecore.memory.correction.supersede_record', _fail_on_target):
+                r1 = server.daecore_supersede(
+                    target_memory_id=target.id, correction_reason='replace it',
+                    new_content='Port is 3000.',
+                )
+            self.assertIn('ERROR', r1)
+
+            # Retry, no fault injected: exact-dup re-finds the hidden winner.
+            r2 = server.daecore_supersede(
+                target_memory_id=target.id, correction_reason='replace it',
+                new_content='Port is 3000.',
+            )
+            self.assertIn('Superseded', r2)
+
+            recs = _fresh_store(server)._backend._read_records()
+            winners = [r for r in recs.values()
+                       if r.content == 'Port is 3000.' and r.id != target.id]
+            self.assertEqual(len(winners), 1)  # no second record minted
+            winner = winners[0]
+            self.assertEqual(winner.state.value, 'active')  # activated by the flip
+            self.assertNotIn(SAC_PENDING_WINNER_MARKER, winner.metadata or {})  # cleared
+            self.assertEqual(
+                (winner.metadata or {}).get(SAC_REPLACEMENT_MARKER), target.id,
+            )  # cycle-back marker stamped on the retry path
+            self.assertEqual(recs[target.id].state.value, 'superseded')  # target hidden now
+
+    def test_collapse_failure_does_not_retire_bystander(self):
+        # HIGH regression: when new_content collapses onto a PRE-EXISTING record, a
+        # failed supersession must NOT retire that record — it is a good independent
+        # memory we did not author. The flip gates on the pending marker (which a
+        # collapsed-onto record lacks) and there is no compensation, so the bystander
+        # is never touched beyond a benign back-link.
+        from unittest import mock
+
+        from daecore.memory.correction import CorrectionError
+        from daecore.memory.correction import supersede_record as real_supersede
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = _temp_cfg(td)
+            store = _fresh_store(server)
+            target = store.remember('Port is 3001.', scope='daecore')
+            bystander = store.remember('Port is 3000.', scope='daecore')  # independent, good
+
+            def _fail_on_target(store_, mid, **kwargs):
+                if mid == target.id:
+                    raise CorrectionError('simulated concurrent retire of target')
+                return real_supersede(store_, mid, **kwargs)
+
+            with mock.patch('daecore.memory.correction.supersede_record', _fail_on_target):
+                result = server.daecore_supersede(
+                    target_memory_id=target.id, correction_reason='replace it',
+                    new_content='Port is 3000.',  # collapses onto `bystander`
+                )
+
+            self.assertIn('ERROR', result)
+            after = _fresh_store(server).get(bystander.id)
+            self.assertEqual(after.state.value, 'active')  # bystander NOT retired
+
+    def test_oserror_in_commit_leaves_winner_hidden(self):
+        # MEDIUM regression: an OSError (write fault) during the core commit is
+        # caught, and the replacement stays HIDDEN (minted state=superseded), never
+        # surfacing both records.
+        from unittest import mock
+
+        from daecore.memory.correction import supersede_record as real_supersede
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = _temp_cfg(td)
+            store = _fresh_store(server)
+            target = store.remember('Port is 3001.', scope='daecore')
+
+            def _oserror_on_target(store_, mid, **kwargs):
+                if mid == target.id:
+                    raise OSError('disk full during commit')
+                return real_supersede(store_, mid, **kwargs)
+
+            with mock.patch('daecore.memory.correction.supersede_record', _oserror_on_target):
+                result = server.daecore_supersede(
+                    target_memory_id=target.id, correction_reason='replace it',
+                    new_content='Port is 3000.',  # fresh mint → winner_created=True
+                )
+
+            self.assertIn('ERROR', result)
+            recs = _fresh_store(server)._backend._read_records()
+            winners = [r for r in recs.values()
+                       if r.content == 'Port is 3000.' and r.id != target.id]
+            self.assertEqual(len(winners), 1)
+            self.assertEqual(winners[0].state.value, 'superseded')  # hidden, not escaped
+
+    def test_replace_marks_winner_activated_in_event(self):
+        # The SUPERSEDED event records that the hidden replacement was flipped to
+        # ACTIVE in the same commit (winner_activated), distinguishing a
+        # replace-with-mint from a pure retire or a collapse-onto-existing.
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = _temp_cfg(td)
+            store = _fresh_store(server)
+            target = store.remember('Port is 3001.', scope='daecore')
+
+            server.daecore_supersede(
+                target_memory_id=target.id, correction_reason='replace it',
+                new_content='Port is 3000.',
+            )
+
+            events = [
+                e for e in _fresh_store(server).list_events()
+                if e.event_type.value == 'superseded'
+                and (e.metadata or {}).get('target_id') == target.id
+            ]
+            self.assertEqual(len(events), 1)
+            self.assertTrue(events[0].metadata.get('winner_activated'))
+
+
+if __name__ == '__main__':
+    unittest.main()

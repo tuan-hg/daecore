@@ -233,40 +233,53 @@ def restamp_record(store, record, *, classifier=None) -> None:
             'comprehension classifier unavailable — set '
             'DAECORE_COMPREHENSION_CLASSIFIER_DIR before re-stamping'
         )
+    # Classify outside the lock (it is the slow step); a re-stamp never changes
+    # content, so the stamp stays valid for the live record.
     stamps = classifier.classify(record.content)
-    declared = list(record.declared_types or record.types)
-    record.declared_types = declared
-    record.types = list(stamps.content_types)
-    record.facet_posteriors = dict(stamps.posteriors)
-    record.classifier_version = stamps.classifier_version
-    record.tau_version = stamps.tau_version
-    record.content_type = primary_content_type(record.types)
-    record.tier = tier_for_types(record.types)
     soft = max(stamps.posteriors.values(), default=0.0)
-    record.base_half_life_hours = max(
-        TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.SHORT],
-        soft * TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.LONG],
-    )
-    record.updated_at = utc_now()
-    store.save_record(
-        record,
-        event_type=MemoryEventType.RESTAMPED,
-        reason='content migration: re-stamped in place',
-    )
+    now = utc_now()
+    # Apply under one lock hold against a fresh read so a concurrent activation
+    # between the plan-read and the save is not clobbered by save_record
+    # substituting this pass's stale copy.
+    with store._locked():
+        fresh = store.get(record.id) or record
+        fresh.declared_types = list(fresh.declared_types or fresh.types)
+        fresh.types = list(stamps.content_types)
+        fresh.facet_posteriors = dict(stamps.posteriors)
+        fresh.classifier_version = stamps.classifier_version
+        fresh.tau_version = stamps.tau_version
+        fresh.content_type = primary_content_type(fresh.types)
+        fresh.tier = tier_for_types(fresh.types)
+        fresh.base_half_life_hours = max(
+            TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.SHORT],
+            soft * TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.LONG],
+        )
+        fresh.updated_at = now
+        store.save_record(
+            fresh,
+            event_type=MemoryEventType.RESTAMPED,
+            reason='content migration: re-stamped in place',
+        )
 
 
 def _supersede_original(store, record, child_ids: list[str]) -> None:
-    record.lifecycle_state = 'superseded'
-    record.superseded_by = child_ids[0] if child_ids else None
-    meta = dict(record.metadata or {})
-    meta['content_migration'] = {'children': child_ids}
-    record.metadata = meta
-    record.updated_at = utc_now()
-    store.save_record(
-        record,
-        event_type=MemoryEventType.SUPERSEDED,
-        reason=f'content migration: superseded by {len(child_ids)} rewritten record(s)',
-    )
+    # Re-read + patch + save under one lock hold so a concurrent writer to the
+    # original between the plan-read and the save is not clobbered by
+    # save_record substituting this pass's stale, migration-only copy.
+    now = utc_now()
+    with store._locked():
+        fresh = store.get(record.id) or record
+        fresh.lifecycle_state = 'superseded'
+        fresh.superseded_by = child_ids[0] if child_ids else None
+        meta = dict(fresh.metadata or {})
+        meta['content_migration'] = {'children': child_ids}
+        fresh.metadata = meta
+        fresh.updated_at = now
+        store.save_record(
+            fresh,
+            event_type=MemoryEventType.SUPERSEDED,
+            reason=f'content migration: superseded by {len(child_ids)} rewritten record(s)',
+        )
 
 
 def migration_report(store, out_dir: str | Path) -> dict[str, Any]:

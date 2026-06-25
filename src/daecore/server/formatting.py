@@ -121,5 +121,12 @@ def format_memory_results(label: str, items: list[dict]) -> list[str]:
         if isinstance(authority, int | float):
             suffix_bits.append(f"authority_score={authority:.3f}")
         parts.append(f"`{' '.join(suffix_bits)}`")
+        annotations = item.get('annotations_summary') or []
+        if annotations:
+            ann_bits = '; '.join(
+                f"{a.get('class')}: {(a.get('content') or '')[:80]}"
+                for a in annotations[-3:]
+            )
+            parts.append(f"annotations: {ann_bits}")
         parts.append('')
     return parts

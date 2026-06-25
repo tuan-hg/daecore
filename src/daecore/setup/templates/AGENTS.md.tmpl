@@ -13,7 +13,7 @@ the same canonical corpus and writes to the same generated-memory store.
 | Canonical corpus | Configured repo docs, rules, ADRs, runbooks, design/spec canon, and other indexed sources | Highest default authority, but subject to index freshness and possible staleness | Current project rules, design, architecture, and decisions |
 | Generated memory | Agent-written or imported observations, preferences, traps, session learnings, and state notes | Lower default authority; lifecycle-gated; may be fresher than stale canon | Durable experience, leads, and cross-session continuity |
 | Timeline/history | Date-ordered and recent corpus + memory context | Orienting evidence | "What changed?" / "what was I just working on?" |
-| Lifecycle/conflict governance | `remember`, `flag_conflict`, `resolve_conflict`, authority labels, and promotion/decay gates | Keeps context honest | Writing useful memory and resolving canon-vs-memory disagreements |
+| Lifecycle/correction governance | `remember`, `daecore_supersede`, `daecore_annotate`, authority labels, and promotion/decay gates | Keeps context honest | Writing useful memory and correcting or annotating canon-vs-memory disagreements |
 
 ### Call Daecore before non-trivial work — not only when stuck
 
@@ -67,9 +67,15 @@ different questions.
    `remember(content)`. Do not encode write intent in `brief(...)`, for
    example `brief("remember: ...")`; `brief` is retrieval-only and will
    not persist memory.
-4. **If generated memory conflicts with canonical evidence**, call
-   `mcp__daecore__flag_conflict(...)`; after verification, call
-   `mcp__daecore__resolve_conflict(...)`.
+4. **If generated memory conflicts with canonical evidence**, investigate
+   evidence, recency, and provenance — canon may be stale and memory may
+   be correct. If the memory is wrong or stale, call
+   `mcp__daecore__daecore_supersede(target_memory_id, correction_reason,
+   new_content?, evidence_refs?)` to retire or replace it (reversible at
+   any time). If certainty is insufficient to supersede, call
+   `mcp__daecore__daecore_annotate(target_memory_id, "conflicts_with",
+   content, evidence_refs=[canonical_chunk_id])` to record the
+   disagreement as a non-mutating signal without disposing the memory.
 
 Generated memories start as lower-trust candidates. Relevance is
 earned through future recalls and lifecycle gates, so useful writes
@@ -77,7 +83,7 @@ are safe to make early; noisy writes decay instead of becoming
 canonical truth. Canonical corpus has higher default authority, but a
 canon-vs-memory conflict is an investigation trigger, not a verdict:
 canon may be stale and generated memory may be correct. Verify both
-sides, then use the conflict tools.
+sides, then correct or annotate accordingly.
 
 ### Query style — natural-language questions, not keyword strings
 

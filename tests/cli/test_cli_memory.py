@@ -106,6 +106,11 @@ def test_delegated_subcommand_config_overrides_global_config(
             {'memory_cmd': 'sync-native', 'confirm_detected': True, 'format': 'json'},
         ),
         (
+            ['daecore', 'correction', 'revert', 'corr_123', '--reason', 'oops'],
+            'cmd_correction_revert',
+            {'correction_cmd': 'revert', 'correction_id': 'corr_123', 'reason': 'oops'},
+        ),
+        (
             ['daecore', 'export', '--format', 'portable', 'backup.jsonl'],
             'cmd_export',
             {'cmd': 'export', 'format': 'portable', 'archive': 'backup.jsonl'},

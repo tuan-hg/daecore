@@ -28,10 +28,11 @@ durable surfaces — a decision, a preference, an important observation, a
 constraint, a reusable insight — write it, the way a person keeps notes.
 Content is free-form; the classifier stamps the facets. Over-write rather
 than under-write — noisy writes decay, useful ones earn visibility. When a
-generated memory contradicts canonical evidence, call
-`mcp__daecore__flag_conflict(...)` then `mcp__daecore__resolve_conflict(...)`
-after investigating evidence, recency, and provenance — don't silently trust
-either side.
+generated memory contradicts canonical evidence, investigate evidence,
+recency, and provenance — don't silently trust either side. If the memory
+is wrong or stale, call `mcp__daecore__daecore_supersede(...)` to retire
+or replace it; to record a disagreement without disposing the memory, call
+`mcp__daecore__daecore_annotate(..., "conflicts_with", ...)` instead.
 
 If `remember` is not visible in a lazy-loaded MCP runtime, use that host's
 tool discovery/search surface to load Daecore's memory-write tool (query

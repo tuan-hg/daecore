@@ -50,22 +50,16 @@ class MemoryEventType(str, Enum):
     # human / agent decides one memory supersedes another. It penalises
     # strength via ACTIVATION_PROFILES.
     CONTRADICTED = 'contradicted'
-    # `CONFLICT_WITH_CANONICAL` is the lighter sibling — emitted by
-    # `flag_conflict` when an agent observes a memory chunk and a
-    # canonical chunk addressing the same topic with contradictory
-    # claims. The memory record is NOT deleted (canonical may be stale)
-    # and strength is NOT penalised; only `conflict_count` increments
-    # so a future human-review pipeline can find disputed records.
-    # See ADR `2026-05-08-daecore-memory-write-policy.md` Decision 4.
+    # `CONFLICT_WITH_CANONICAL` — retained only to read events written before
+    # the SAC soft-tier removal. It was emitted by the former `flag_conflict`
+    # tool, now removed; recording a memory↔canonical disagreement is done with
+    # `daecore_annotate` (class `conflicts_with`). No code emits this anymore;
+    # the member stays so `from_dict` can still read historical events.
     CONFLICT_WITH_CANONICAL = 'conflict_with_canonical'
-    # `CONFLICT_RESOLVED` closes the loop — emitted by
-    # `resolve_conflict` after the agent has verified which side
-    # of a previously-flagged conflict was correct. Disposition lives
-    # in `metadata['resolution']` (one of `canonical_stale` /
-    # `memory_outdated` / `both_valid`); the tool also nudges
-    # `record.confidence` so the lifecycle gradient absorbs the
-    # signal — no direct state mutation, agent error is recoverable
-    # via subsequent recalls.
+    # `CONFLICT_RESOLVED` — likewise retained for back-compat reading. Emitted by
+    # the former `resolve_conflict` confidence-nudge tool, removed in the SAC
+    # soft-tier kill (a wrong memory is now corrected with `daecore_supersede`,
+    # not nudged). No code emits this anymore.
     CONFLICT_RESOLVED = 'conflict_resolved'
     SYNTHESIZED = 'synthesized'
     DECAYED = 'decayed'
@@ -93,6 +87,18 @@ class MemoryEventType(str, Enum):
     # existing content (classifier re-stamp); declared types are preserved
     # as provenance so the rewrite of routing authority is audited.
     RESTAMPED = 'restamped'
+    # Emitted by the SAC revert primitive when a supersession is undone — the
+    # target is restored from its pre-supersession
+    # snapshot and any authored replacement is cycled back. Carries the
+    # `correction_id` so a revert is matched to exactly one prior SUPERSEDED
+    # event and is idempotent (a second revert is refused).
+    CORRECTION_REVERTED = 'correction_reverted'
+    # Emitted by the SAC annotate verb — a non-mutating signal (stale /
+    # confirmed / rejected / corrected / grounded / conflicts_with / custom)
+    # recorded against a generated memory. Lifecycle/trust are untouched; the
+    # signal is denormalised onto the record's metadata for O(1) recall surfacing
+    # and audited here. Replaces flag_conflict's CONFLICT_WITH_CANONICAL sidecar.
+    ANNOTATED = 'annotated'
 
 
 class MemoryEdgeType(str, Enum):

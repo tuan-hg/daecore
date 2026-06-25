@@ -196,6 +196,53 @@ class ContextComposerTests(unittest.TestCase):
 
             self.assertLess(item["composite_score"], 1.0)
 
+    def test_include_superseded_attaches_retired_original(self):
+        from daecore.memory.correction import supersede_record
+        from daecore.retrieval.context_composer import retrieve_memory_context
+
+        now = datetime(2026, 6, 25, tzinfo=UTC)
+        with tempfile.TemporaryDirectory() as td:
+            store = MemoryStore(_config(Path(td)))
+            old = store.remember("Web portal port is 3001 legacy value", now=now)
+            new = store.remember("Web portal port is 3000 current value", now=now)
+            supersede_record(
+                store, old.id, reason="Port corrected to 3000.",
+                winner=new, winner_created=True, now=now,
+            )
+
+            # Default: cheap winner-side provenance only, no original content.
+            base = retrieve_memory_context(
+                store, "web portal port", limit=5, record_activation=False,
+            )
+            win = next(i for i in base["items"] if i["memory_id"] == new.id)
+            self.assertEqual(win["correction"]["corrected_memory_id"], old.id)
+            self.assertNotIn("original", win["correction"])
+            # The superseded loser must NOT surface as its own recall item.
+            self.assertNotIn(old.id, {i["memory_id"] for i in base["items"]})
+
+            # Opt-in: the retired loser's content is attached via the O(1) store get.
+            expanded = retrieve_memory_context(
+                store, "web portal port", limit=5, record_activation=False,
+                include_superseded=True,
+            )
+            win2 = next(i for i in expanded["items"] if i["memory_id"] == new.id)
+            self.assertEqual(win2["correction"]["original"]["memory_id"], old.id)
+            self.assertEqual(win2["correction"]["original"]["content"], old.content)
+            self.assertNotIn(old.id, {i["memory_id"] for i in expanded["items"]})
+
+    def test_terminal_record_is_filtered_from_recall_by_state(self):
+        # Recall correctness must not depend on index freshness: a terminal record
+        # is gated by STATE, so a stale embedding the active reaper hasn't removed
+        # yet (or a hybrid row whose live record has gone terminal) can never surface.
+        from daecore.memory.schema import MemoryRecord, MemoryState, MemoryTier
+        from daecore.memory.search import MemorySearchHit
+        from daecore.retrieval.context_composer import _memory_filter_reason
+
+        dead = MemoryRecord(id="m1", content="superseded", tier=MemoryTier.LONG,
+                            state=MemoryState.SUPERSEDED)
+        hit = MemorySearchHit(record=dead, score=0.9, reasons=["stale"])
+        self.assertEqual(_memory_filter_reason(hit, include_candidates=True), "inactive_state")
+
     def test_context_eval_scores_canonical_precedence_over_conflicting_memory(self):
         bundle = compose_context_bundle(
             "Daecore mirror parity",

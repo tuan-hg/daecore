@@ -34,19 +34,42 @@ from daecore.salience.candidate import SalienceCandidate
 from daecore.salience.situation import SituationVector
 from daecore.salience.stats import SessionState
 
-# Fail-closed floor: only these provenance-bound classes push pre-attentively by
-# default. Operator `manual-source` seeds resolve to CONFIRMED upstream, so
-# they are covered. `observed_runtime` additionally requires evidence-promotion
-# (see `_is_evidence_promoted`). `expertise_canonical` is intentionally NOT here:
-# the locked floor enumerates only canonical / confirmed / promoted
-# observed_runtime, and an ambiguous class defaults OUT of an injection barrier —
-# it stays fully recall-able, just not pushed. Widen only behind an
-# operator-write-channel check plus ratification.
+# Fail-closed floor: only these provenance-bound classes push pre-attentively.
+# Operator-ratified widening (2026-06-24): admits durable agent-authored memory
+# (the remember()/MCP-write class — the hard-won written traps and decisions)
+# alongside operator-curated canonical / confirmed, plus imported MEMORY (native
+# Claude/Codex memory imports) via the source-aware clause in `_passes_floor`.
+# These written/imported memories were previously RETRIEVED by infer but dropped
+# here, so salience effectively fired corpus-only.
+#
+# `imported` is NOT in this frozenset because the authority→epistemic_class bridge
+# (memory/coordinates.py) maps BOTH native imported memory AND local-root corpus
+# drafts (in-progress RFCs / design-canon) onto `imported`. They are separated by
+# the candidate's surface tag — a memory record carries source='generated_memory',
+# a corpus chunk 'canonical_corpus' — so `_passes_floor` admits the imported
+# MEMORY and keeps the local-root corpus draft pull-only (H1: local drafts never
+# push pre-attentively; test_local_corpus_hit_is_outside_salience_floor).
+#
+# Still EXCLUDED: the synthetic classes (generated_synth / advisory_synth /
+# derived_synthesis) — the prime indirect-injection laundering surface, pull-only —
+# and the ambiguous `expertise_canonical`. `observed_runtime` requires evidence-
+# promotion (see `_is_evidence_promoted`). The floor is the TRUST boundary only;
+# content trust is the orthogonal Membrane boundary — a scanner-flagged record is
+# withheld from firing upstream at infer, independent of class (neither boundary
+# substitutes for the other). compose.py additionally frames every fired record as
+# non-imperative "evidence, not instructions". Widen further only behind an
+# operator-write-channel check plus ratification; loosening is the reversible-safe
+# direction.
 _FLOOR_CLASSES = frozenset({
     EpistemicClass.CANONICAL.value,
     EpistemicClass.CONFIRMED.value,
+    EpistemicClass.AGENT_AUTHORED.value,
 })
 _PROMOTABLE_CLASS = EpistemicClass.OBSERVED_RUNTIME.value
+# A generated-memory record's surface tag (corpus chunks carry 'canonical_corpus').
+# It is the discriminator that admits an imported MEMORY at the floor while keeping
+# an imported-class local-root CORPUS draft out — both are epistemic_class=imported.
+_MEMORY_RECORD_SOURCE = 'generated_memory'
 
 
 @dataclass(frozen=True)
@@ -123,9 +146,23 @@ def _passes_floor(candidate: SalienceCandidate) -> bool:
     epistemic_class = candidate.epistemic_class
     if epistemic_class in _FLOOR_CLASSES:
         return True
+    # Imported MEMORY (a native Claude/Codex import — a generated-memory record)
+    # clears the floor; an imported-class CORPUS chunk (a local-root draft) does
+    # not. Both carry epistemic_class='imported'; the source tag separates them.
+    if epistemic_class == EpistemicClass.IMPORTED.value and candidate.source == _MEMORY_RECORD_SOURCE:
+        return True
     if epistemic_class == _PROMOTABLE_CLASS and _is_evidence_promoted(candidate):
         return True
     return False
+
+
+def _below_relevance(score: float, threshold: float) -> bool:
+    """Relevance gate, fail-CLOSED on NaN. A bare ``score < threshold`` lets a
+    NaN-scored candidate ride through (``nan < x`` is False) — and the generated-
+    memory channel carries no dense-cosine floor, so an uncalibrated/NaN composite
+    score can reach the gate. ``not (score >= threshold)`` drops NaN instead of
+    firing it (the floor widening makes more candidates reach this check)."""
+    return not (score >= threshold)
 
 
 def _context_pressure(situation: SituationVector) -> float:
@@ -187,7 +224,7 @@ def apply_gate(
     for candidate in candidates:
         if not (cfg.fire_unverified or _passes_floor(candidate)):
             continue
-        if candidate.score < cfg.relevance_threshold:
+        if _below_relevance(candidate.score, cfg.relevance_threshold):
             continue
         precount_hash = _content_hash(candidate.content)
         if session.was_shown(precount_hash) or precount_hash in precount_seen:
@@ -218,8 +255,9 @@ def apply_gate(
         # deviation; the published artifact carries no IDR/ADR registry to point
         # at.
 
-        # Relevance threshold — only sufficiently-similar memory pushes.
-        if candidate.score < cfg.relevance_threshold:
+        # Relevance threshold — only sufficiently-similar memory pushes
+        # (fail-closed on NaN; see _below_relevance).
+        if _below_relevance(candidate.score, cfg.relevance_threshold):
             drops.append(GateDrop(candidate.id, 'below_relevance'))
             continue
 

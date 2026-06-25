@@ -66,6 +66,7 @@ def recall_memory(
     max_results: int = 20,
     scope: str | None = None,
     include_candidates: bool = True,
+    include_superseded: bool = False,
     ctx: Context | None = None,
 ) -> str:
     """Hybrid search over generated adaptive memory (peer source to canonical recalls).
@@ -116,6 +117,12 @@ def recall_memory(
         max_results: cap on returned memories (default 20).
         scope: optional workspace identifier to filter on. None follows the
             configured scope mode.
+        include_superseded: opt-in heavy read. When True, a returned winner (a
+            memory that corrected another) carries the retired original's content
+            under `correction.original`, fetched by id from the store — the loser
+            is reaped from the index, so it never surfaces as its own result.
+            Default False; the cheap winner-side provenance (`correction`:
+            corrected id + reason) is always present.
     """
     import daecore.server as _s
     from daecore.memory import MemoryStore
@@ -159,6 +166,7 @@ def recall_memory(
     memory_context = retrieve_memory_context(
         store, query, limit=max_results, scope=read_scope,
         include_candidates=include_candidates,
+        include_superseded=include_superseded,
         searcher=_searcher, query_embedding=_q_emb,
         local_workspace_ids=_local_workspace_ids,
         foreign_floor=_foreign_floor,
