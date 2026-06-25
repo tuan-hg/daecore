@@ -14,7 +14,7 @@ Daecore is a local-first retrieval and memory workbench for coding agents. It is
 
 - **Memory eval scoring is only as honest as the golden set.** `daecore memory eval` supports unresolved-entry handling and bootstrap confidence intervals, but biased or stale expected substrings still produce biased metrics.
 - **Hybrid retrieval still depends on corpus quality.** BM25 + dense + fusion + rerank helps common coding-memory queries, but a poorly structured corpus will still produce poor recall.
-- **English-focused default models.** The default embedder (`BAAI/bge-base-en-v1.5`) and reranker (`jinaai/jina-reranker-v1-turbo-en`) are English-focused. Non-English corpora can be indexed, but quality is not a supported baseline until a multilingual configuration is evaluated.
+- **English-focused default models.** The default embedder (`Alibaba-NLP/gte-modernbert-base`) and reranker (`daecore/gte-reranker-modernbert`) are English-focused. Non-English corpora can be indexed, but quality is not a supported baseline until a multilingual configuration is evaluated.
 - **Substring resolution is brittle.** Golden-set entries use source substrings to resolve expected chunks. Large doc rewrites can invalidate entries even when the intent still exists.
 
 ## Scope filtering — coverage gap

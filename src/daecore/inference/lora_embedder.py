@@ -21,7 +21,7 @@ id=1) bundles, by reading the pad config from `tokenizer.json` itself.
 """
 # Status: DORMANT — no active LoRA bundles ship by default. Wiring is
 # retained for opt-in via ``DAECORE_EMBED_MODEL=daecore/<name>``; the
-# default install routes through fastembed (``BAAI/bge-base-en-v1.5``).
+# default install routes through fastembed (``Alibaba-NLP/gte-modernbert-base``).
 # Retrieval research did not produce a quality lift over fastembed on
 # the daecore eval corpora, so no production caller exercises this path.
 from __future__ import annotations

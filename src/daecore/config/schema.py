@@ -366,24 +366,25 @@ class MemoryConfig:
     """`[memory]` table — generated-memory write-path knobs.
 
     ``near_dup_dedup`` is the kill switch for the R9 write-time near-duplicate
-    gate (shape A: suppress-and-reinforce). DEFAULT-OFF: when False (the
-    shipped default) ``engine.remember`` behaves EXACTLY as the pre-R9 baseline
-    — the probe is never consulted and a reworded write that an embedder would
-    flag as a near-dup inserts as a brand-new record, byte-for-byte today's
-    behavior. When True, an exact-id MISS additionally embeds the incoming
-    content and (only if the daemon wired a probe) reinforces the nearest
-    PROJECTED memory whose cosine clears ``near_dup_threshold`` instead of
-    accumulating a twin; the incoming wording is preserved as an alternate
+    gate (shape A: suppress-and-reinforce). DEFAULT-ON: an exact-id MISS embeds
+    the incoming content and (when the daemon wired a probe) reinforces the
+    nearest PROJECTED memory whose cosine clears ``near_dup_threshold`` instead
+    of accumulating a twin; the incoming wording is preserved as an alternate
     phrasing and confidence stays flat (a near-dup can never RAISE confidence).
+    Set False to restore the pre-R9 baseline (probe never consulted; every
+    reworded write inserts a brand-new record). The gate is doubly inert without
+    a wired probe (bare engine / cold daemon), so it always fails safe to INSERT.
 
     ``near_dup_threshold`` is the cosine bar (raw cosine in [0,1], NOT the
-    RRF-fused recall score). The default 0.93 is a deliberately-high GUESS
-    pending a calibration pass — biased toward INSERT so a false suppress
-    (silently dropping a genuinely-new write) stays rare. When the gate is
-    disabled this value is inert.
+    RRF-fused recall score). The default 0.94 was calibrated against the live
+    operator store (~1009 memories): every nearest-neighbour pair at or above
+    0.93 was a true restatement (zero false-suppress) and the first
+    distinct-but-similar pairs appear at ~0.92, so 0.94 keeps a safety margin —
+    biased toward INSERT so a false suppress (silently dropping a genuinely-new
+    write) stays rare. When the gate is disabled this value is inert.
     """
-    near_dup_dedup: bool = False
-    near_dup_threshold: float = 0.93
+    near_dup_dedup: bool = True
+    near_dup_threshold: float = 0.94
 
 
 @dataclass(frozen=True)

@@ -60,7 +60,7 @@ provider.
 your config.
 
 **Fix:** either pick a model from the allow-list (default
-`BAAI/bge-base-en-v1.5` for embedder, `jinaai/jina-reranker-v1-turbo-en`
+`Alibaba-NLP/gte-modernbert-base` for embedder, `daecore/gte-reranker-modernbert`
 for reranker) or set `DAECORE_ALLOW_ARBITRARY_MODELS=1` if you trust the
 source. Local LoRA bundles (any `daecore/<name>` model id) are always
 allowed and don't need the env override.

@@ -17,18 +17,15 @@ max_length=N, return_tensors='np')` when padding/truncation are read
 from the bundle's `tokenizer.json` metadata. RoBERTa-style bundles
 (jina-reranker family) correctly omit `token_type_ids`.
 """
-# Status: DORMANT -- no ``daecore/`` reranker ships active by default; the
-# default install routes through fastembed (``jinaai/jina-reranker-v1-turbo-en``).
-# Wiring is retained for opt-in via ``DAECORE_RERANKER=daecore/<name>`` until the
-# reranker upgrade is promoted.
-# This path serves int8 ONNX cross-encoders torch-free. It backs both private
-# LoRA bundles (bring-your-own via ``DAECORE_LORA_RERANKER_DIR``) AND the
-# off-the-shelf ``daecore/gte-reranker-modernbert`` bundle, which is staged on
-# first use (``RERANK_BUNDLE_SPECS``) and selected via
-# ``DAECORE_RERANKER=daecore/gte-reranker-modernbert``. ``AdaptiveReranker``
-# GPU↔CPU routing fires whenever a ``daecore/`` reranker is active. The default
-# install still routes through fastembed (``jinaai/jina-reranker-v1-turbo-en``)
-# until the reranker upgrade is promoted.
+# This path serves int8 ONNX cross-encoders torch-free, and it is the DEFAULT
+# reranker path: ``storage.DEFAULT_RERANKER_MODEL = daecore/gte-reranker-modernbert``
+# ships active, staged on first use from a pinned, checksum-verified HF revision
+# (``RERANK_BUNDLE_SPECS``) so a fresh install serves it zero-config. The same
+# path also backs private LoRA bundles (bring-your-own via
+# ``DAECORE_LORA_RERANKER_DIR`` or any ``daecore/<name>`` id). ``AdaptiveReranker``
+# GPU↔CPU routing fires whenever a ``daecore/`` reranker is active. A fastembed
+# cross-encoder (e.g. ``jinaai/jina-reranker-v1-turbo-en``) remains selectable
+# from the allow-list via ``DAECORE_RERANKER=<id>``.
 from __future__ import annotations
 
 # Default location of the exported reranker ONNX bundle. Same resolution

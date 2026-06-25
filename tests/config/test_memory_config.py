@@ -1,7 +1,8 @@
 """[memory] config -- defaults, TOML parse, strict-bool + threshold validation.
 
-The R9 near-duplicate gate is DEFAULT-OFF; these tests pin the default and the
-fail-fast validation (non-boolean kill switch, out-of-range cosine threshold).
+The R9 near-duplicate gate is DEFAULT-ON (threshold calibrated to 0.94); these
+tests pin the default and the fail-fast validation (non-boolean kill switch,
+out-of-range cosine threshold).
 """
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ from daecore.config.schema import MemoryConfig
 def test_defaults_match_dataclass():
     assert _parse_memory({}) == MemoryConfig()
     d = MemoryConfig()
-    assert (d.near_dup_dedup, d.near_dup_threshold) == (False, 0.93)
+    assert (d.near_dup_dedup, d.near_dup_threshold) == (True, 0.94)
 
 
 def test_toml_values_parsed():

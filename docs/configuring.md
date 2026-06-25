@@ -25,10 +25,10 @@ schema_version = 1                   # required; current schema = 1
 path = "<repo_root>/.daecore/index.db"    # default
 
 [embedder]
-model = "BAAI/bge-base-en-v1.5"      # default
+model = "Alibaba-NLP/gte-modernbert-base"   # default
 
 [reranker]
-model = "jinaai/jina-reranker-v1-turbo-en"   # default
+model = "daecore/gte-reranker-modernbert"     # default
 
 [fusion]
 mode = "rrf"                          # "rrf" (default) | "tm2c2"
@@ -64,7 +64,7 @@ regex = '\b(ADR|IDR)-(\d{3,4})\b'
 
 | Field | Type | Default | Purpose |
 |---|---|---|---|
-| `model` | string | `BAAI/bge-base-en-v1.5` | Embedder model identifier. Override with `DAECORE_EMBED_MODEL` env var (env wins; warning logged at config load if env shadows toml). |
+| `model` | string | `Alibaba-NLP/gte-modernbert-base` | Embedder model identifier. Override with `DAECORE_EMBED_MODEL` env var (env wins; warning logged at config load if env shadows toml). |
 
 Allowed values are constrained to a built-in allow-list
 (`storage.ALLOWED_EMBEDDER_MODELS`) plus any name starting with
@@ -78,16 +78,16 @@ For local LoRA bundles, set `DAECORE_LORA_ONNX_DIR` to the bundle directory.
 
 | Field | Type | Default | Purpose |
 |---|---|---|---|
-| `model` | string | `jinaai/jina-reranker-v1-turbo-en` | Cross-encoder reranker. Override with `DAECORE_RERANKER` env var. Same allow-list semantics as the embedder. |
+| `model` | string | `daecore/gte-reranker-modernbert` | Cross-encoder reranker. Override with `DAECORE_RERANKER` env var. `daecore/<name>` ids are always allowed; other ids share the embedder allow-list semantics. |
 
 For local reranker LoRA bundles, set `DAECORE_LORA_RERANKER_DIR`.
 
 ### Model selection — defaults vs LoRA opt-in
 
-By default, Daecore uses fastembed-shipped models on the CPU path:
+By default, Daecore uses zero-config CPU models:
 
-- Embedder: `BAAI/bge-base-en-v1.5`
-- Reranker: `jinaai/jina-reranker-v1-turbo-en`
+- Embedder: `Alibaba-NLP/gte-modernbert-base` (fastembed-served)
+- Reranker: `daecore/gte-reranker-modernbert` (torch-free int8 ONNX bundle, staged on first use)
 
 Both defaults are English-focused. Non-English corpora can be indexed,
 but configure and evaluate a multilingual model before relying on

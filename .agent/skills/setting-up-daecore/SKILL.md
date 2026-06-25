@@ -50,7 +50,7 @@ If they want to customise which directories are indexed, create or edit
 `--skip warm` or `--skip refresh`), run them individually:
 
 ```bash
-daecore setup     # ~150 MB: bge-base embedder + jina-reranker
+daecore setup     # gte-modernbert embedder + gte reranker (CPU, torch-free)
 daecore refresh   # build the SQLite index
 ```
 

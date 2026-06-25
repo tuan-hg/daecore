@@ -49,7 +49,7 @@ class StartReconcilerLoopTests(unittest.TestCase):
         except Exception:
             pass
 
-    def test_loop_builds_default_registry_with_eight_reconcilers(self) -> None:
+    def test_loop_builds_default_registry_with_all_reconcilers(self) -> None:
         from daecore.archon.reconcilers import build_default_registry
         from daecore.cli.daemon_commands import _start_reconciler_loop
         registry = _start_reconciler_loop(
@@ -63,7 +63,7 @@ class StartReconcilerLoopTests(unittest.TestCase):
         ids = sorted(registry.reconciler_ids())
         expected = sorted(r.reconciler_id for r in build_default_registry().all())
         self.assertEqual(ids, expected, 'every default reconciler must register')
-        self.assertEqual(len(ids), 8)
+        self.assertEqual(len(ids), len(expected))
 
     def test_loop_wires_doctor_signal_findings_supplier(self) -> None:
         # The DoctorSignalReconciler must get a findings-supplier so it stops
@@ -204,6 +204,7 @@ class StartReconcilerLoopTests(unittest.TestCase):
         )
 
     def test_loop_writes_snapshot_each_iteration(self) -> None:
+        from daecore.archon.reconcilers import EXPECTED_RECONCILER_IDS
         from daecore.cli.daemon_commands import (
             RECONCILER_STATE_SNAPSHOT_FILENAME,
             _start_reconciler_loop,
@@ -229,8 +230,8 @@ class StartReconcilerLoopTests(unittest.TestCase):
         self.assertIn('reconcilers', payload)
         # Snapshot must include every registered reconciler.
         self.assertEqual(
-            len(payload['reconcilers']), 8,
-            'snapshot must include all 8 reconcilers',
+            len(payload['reconcilers']), len(EXPECTED_RECONCILER_IDS),
+            'snapshot must include every registered reconciler',
         )
 
     def test_loop_continues_after_per_iteration_exception(self) -> None:
@@ -346,7 +347,7 @@ class WriteReconcilerSnapshotTests(unittest.TestCase):
         _write_reconciler_snapshot(self._tmp, registry)
         path = self._tmp / '.archon' / RECONCILER_STATE_SNAPSHOT_FILENAME
         payload = json.loads(path.read_text(encoding='utf-8'))
-        self.assertEqual(len(payload['reconcilers']), 8)
+        self.assertEqual(len(payload['reconcilers']), len(registry.reconciler_ids()))
         for rid in registry.reconciler_ids():
             self.assertIn(rid, payload['reconcilers'])
 

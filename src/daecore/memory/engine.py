@@ -231,21 +231,20 @@ class Engine:
     def __init__(self, store: MemoryStore) -> None:
         self._store = store
         # Write-time near-duplicate dedup gate (R9, shape A: suppress-and-
-        # reinforce). DEFAULT-OFF: the whole mechanism is inert until an
-        # operator sets `near_dup_dedup=true` in `[memory]` AND the daemon
-        # wires a probe. The engine never reads config itself (MemoryStore does
-        # not retain the Config); the daemon sets these attributes when it
-        # constructs the store/engine with a hot searcher. Tests set them
-        # directly. Three independent states so "disabled" and "enabled but no
-        # probe wired" stay distinguishable:
-        #   _near_dup_enabled  — operator kill switch (False == today's behavior)
-        #   _near_dup_threshold — cosine bar (a GUESS pending calibration)
+        # reinforce). The engine attributes default OFF/None here (fail-safe):
+        # the engine never reads config itself (MemoryStore does not retain the
+        # Config), so the daemon arms these when it builds the store/engine with
+        # a hot searcher — driven by `[memory] near_dup_dedup` (now DEFAULT-ON)
+        # and `near_dup_threshold`. Tests set them directly. Three independent
+        # states so "disabled" and "enabled but no probe wired" stay distinct:
+        #   _near_dup_enabled  — kill switch (False == pre-R9 insert-always)
+        #   _near_dup_threshold — cosine bar (calibrated 0.94; daemon overrides)
         #   _near_dup_probe    — Callable[[str], tuple[str, float] | None] that
         #                        embeds the incoming content + returns the
         #                        nearest PROJECTED memory's (record_id, cosine),
         #                        or None. None == fail-soft skip (insert as new).
         self._near_dup_enabled: bool = False
-        self._near_dup_threshold: float = 0.93
+        self._near_dup_threshold: float = 0.94
         self._near_dup_probe = None
 
     @property
