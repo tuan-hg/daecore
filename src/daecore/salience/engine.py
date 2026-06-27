@@ -49,6 +49,8 @@ class SalienceResult:
     system_reminder: str = ''
     fired_rule_ids: tuple[str, ...] = ()      # always empty (no explicit rules)
     fired_record_ids: tuple[str, ...] = ()    # inferred-memory fires that surfaced
+    fired_content_types: tuple[str | None, ...] = ()   # content_type per surfaced record
+    fired_epistemic_classes: tuple[str | None, ...] = ()  # epistemic_class per surfaced record
     token_cost: int = 0                       # authoritative post-compose cost
     reasons: tuple[str, ...] = ()             # drop/skip reasons, for observability
     skipped: bool = False
@@ -132,6 +134,9 @@ class SalienceEngine:
         #     daemon serves /salience/evaluate off a thread pool.
         with self._sessions.lock_for(situation.session_id):
             session = self._sessions.get_or_create(situation.session_id)
+            # Count this evaluation BEFORE the gate reads `evals_since_fire`, so the
+            # rate limit paces fires by evaluations-since-last-fire (≈ tool calls).
+            session.record_eval()
 
             # ② Gate (fail-closed pedigree floor + the rest). Reads session only.
             gate = apply_gate(candidates, situation, session, self._cfg, now=now)
@@ -189,15 +194,23 @@ class SalienceEngine:
         top_score: float | None,
     ) -> SalienceResult:
         fired_record_ids: list[str] = []
+        fired_content_types: list[str | None] = []
+        fired_epistemic_classes: list[str | None] = []
         for candidate in composed.rendered:
             session.mark_shown(_content_hash(candidate.content))
             fired_record_ids.append(candidate.id)
+            fired_content_types.append(candidate.content_type)
+            fired_epistemic_classes.append(candidate.epistemic_class)
         # Authoritative cost = the rendered reminder, not the gate's pre-estimate.
         token_cost = max(1, len(composed.text) // self._cfg.chars_per_token)
         session.consume_tokens(token_cost, zone=situation.zone)
+        # Stamp this eval as the last fire so the rate limit paces the next one.
+        session.record_fire()
         return SalienceResult(
             system_reminder=composed.text,
             fired_record_ids=tuple(fired_record_ids),
+            fired_content_types=tuple(fired_content_types),
+            fired_epistemic_classes=tuple(fired_epistemic_classes),
             token_cost=token_cost,
             decision='fire',
             top_score=top_score,

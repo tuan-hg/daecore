@@ -107,6 +107,7 @@ _DAECORE_HOOK_FILES: tuple[tuple[str, str], ...] = (
     ('session', 'session-daecore-first-banner.js'),
     ('session', 'session-start-daecore-daemon.js'),
     ('prompt', 'prompt-salience-relay.js'),
+    ('post', 'post-tooluse-salience-relay.js'),
     ('stop', 'stop-daecore-write-nudge.js'),
     ('pre', 'pre-daecore-subagent-reminder.js'),
     ('precompact', 'precompact-salience-budget-reset.js'),
@@ -138,6 +139,7 @@ def _user_scope_targets() -> list[UninstallItem]:
         ('session', 'session-daecore-first-banner.js', 'claude.hooks.session-start-banner@1'),
         ('session', 'session-start-daecore-daemon.js', 'claude.hooks.session-daemon-autostart@1'),
         ('prompt', 'prompt-salience-relay.js', 'claude.hooks.user-prompt-salience@1'),
+        ('post', 'post-tooluse-salience-relay.js', 'claude.hooks.posttooluse-salience@1'),
         ('stop', 'stop-daecore-write-nudge.js', 'claude.hooks.stop-write-nudge@1'),
         ('pre', 'pre-daecore-subagent-reminder.js', 'claude.hooks.pre-agent-daecore-reminder@1'),
         ('precompact', 'precompact-salience-budget-reset.js', 'claude.hooks.salience-budget-reset@1'),
@@ -163,6 +165,7 @@ def _user_scope_targets() -> list[UninstallItem]:
             'claude.hooks.session-start-banner@1',
             'claude.hooks.session-daemon-autostart@1',
             'claude.hooks.user-prompt-salience@1',
+            'claude.hooks.posttooluse-salience@1',
             'claude.hooks.pre-agent-daecore-reminder@1',
             'claude.hooks.stop-write-nudge@1',
             'claude.hooks.salience-budget-reset@1',
@@ -173,6 +176,7 @@ def _user_scope_targets() -> list[UninstallItem]:
             '/hooks/SessionStart',   # session-start-banner
             '/hooks/SessionStart',   # session-daemon-autostart
             '/hooks/UserPromptSubmit',
+            '/hooks/PostToolUse',
             '/hooks/PreToolUse',
             '/hooks/Stop',
             '/hooks/PreCompact',
@@ -218,6 +222,7 @@ def _project_scope_targets(project_root: Path) -> list[UninstallItem]:
         ('session', 'session-daecore-first-banner.js'),
         ('session', 'session-start-daecore-daemon.js'),
         ('prompt', 'prompt-salience-relay.js'),
+        ('post', 'post-tooluse-salience-relay.js'),
         ('stop', 'stop-daecore-write-nudge.js'),
         ('pre', 'pre-daecore-subagent-reminder.js'),
         ('precompact', 'precompact-salience-budget-reset.js'),
@@ -242,6 +247,7 @@ def _project_scope_targets(project_root: Path) -> list[UninstallItem]:
             'claude.hooks.session-start-banner@1',
             'claude.hooks.session-daemon-autostart@1',
             'claude.hooks.user-prompt-salience@1',
+            'claude.hooks.posttooluse-salience@1',
             'claude.hooks.pre-agent-daecore-reminder@1',
             'claude.hooks.stop-write-nudge@1',
             'claude.hooks.salience-budget-reset@1',
@@ -252,6 +258,7 @@ def _project_scope_targets(project_root: Path) -> list[UninstallItem]:
             '/hooks/SessionStart',   # session-start-banner
             '/hooks/SessionStart',   # session-daemon-autostart
             '/hooks/UserPromptSubmit',
+            '/hooks/PostToolUse',
             '/hooks/PreToolUse',
             '/hooks/Stop',
             '/hooks/PreCompact',

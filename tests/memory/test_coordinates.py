@@ -9,8 +9,10 @@ from daecore.memory.coordinates import (
     ContentType,
     EpistemicClass,
     LifecycleState,
+    MemoryClass,
     MemoryKind,
     ValidationStatus,
+    memory_class_for_epistemic,
 )
 
 
@@ -30,6 +32,25 @@ def test_epistemic_class_has_no_refuted_value() -> None:
 
 def test_epistemic_class_includes_agent_authored() -> None:
     assert EpistemicClass.AGENT_AUTHORED in EpistemicClass
+
+
+def test_memory_class_for_epistemic_maps_record_classes() -> None:
+    # The single source of truth for the record-side epistemic -> governance split.
+    assert memory_class_for_epistemic('imported') is MemoryClass.IMPORTED
+    for synth in ('generated_synth', 'advisory_synth', 'derived_synthesis'):
+        assert memory_class_for_epistemic(synth) is MemoryClass.DERIVED
+    for written in ('agent_authored', 'confirmed', 'observed_runtime',
+                    'canonical', 'expertise_canonical'):
+        assert memory_class_for_epistemic(written) is MemoryClass.WRITTEN
+    # Unknown / empty falls through to WRITTEN (the authored default).
+    assert memory_class_for_epistemic('') is MemoryClass.WRITTEN
+    assert memory_class_for_epistemic(None) is MemoryClass.WRITTEN
+
+
+def test_memory_class_for_epistemic_covers_every_epistemic_class() -> None:
+    # No EpistemicClass value may fall into a gap — each maps to a MemoryClass.
+    for ec in EpistemicClass:
+        assert isinstance(memory_class_for_epistemic(ec.value), MemoryClass)
 
 
 def test_lifecycle_state_includes_refuted() -> None:

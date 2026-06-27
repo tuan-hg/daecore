@@ -610,8 +610,11 @@ def _get_salience_engine():
                 scope=scope,
                 gate_config=GateConfig(
                     relevance_threshold=sal.relevance_threshold,
+                    observation_relevance_threshold=sal.observation_relevance_threshold,
                     advisory_token_budget=sal.advisory_token_budget,
                     fire_unverified=sal.fire_unverified,
+                    max_fire_items=sal.max_fire_items,
+                    fire_min_gap_evals=sal.fire_min_gap_evals,
                     nudge_cooldown_seconds=sal.nudge_cooldown_seconds,
                 ),
                 coeffs=config.spatial_bias,

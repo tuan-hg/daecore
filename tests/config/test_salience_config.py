@@ -18,7 +18,7 @@ def test_defaults_match_dataclass():
     d = SalienceConfig()
     assert (d.enabled, d.fire_unverified, d.relevance_threshold, d.advisory_token_budget,
             d.nudge_cooldown_seconds) == (
-        True, False, 0.30, 1500, 0,
+        True, False, 0.30, 5000, 0,
     )
 
 

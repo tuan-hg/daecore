@@ -18,10 +18,16 @@ Schema:
       "top_score":  <float?>,   // best candidate score this turn (null when none)
       "token_cost": <int>,      // tokens charged (0 on skip)
       "fired":      <int>,      // count of surfaced inferred memories (fire only)
+      "fired_facets":  ["trap", "observation", ...],   // content_type per surfaced record (fire only)
+      "fired_classes": ["agent_authored", ...],        // epistemic_class per surfaced record (fire only)
       "reasons":    ["below_relevance", ...],   // drop/skip reasons
       "session":    "<session-id?>",
-      "zone":       "<zone?>"
+      "zone":       "<zone?>",
+      "channel":    "prompt" | "tool" | "code"   // firing lane (per-lane budget telemetry)
     }
+
+``fired_facets`` / ``fired_classes`` make the observation-vs-actionable fire mix and
+the pedigree-class mix measurable from the log (otherwise only the COUNT is known).
 
 Best-effort: any IO error is swallowed (an audit-write failure must never break a
 firing decision); errors surface on stderr so real misconfiguration is visible.
@@ -61,9 +67,12 @@ def append_decision(
     top_score: float | None = None,
     token_cost: int = 0,
     fired: int = 0,
+    fired_facets: tuple[str | None, ...] | list[str | None] = (),
+    fired_classes: tuple[str | None, ...] | list[str | None] = (),
     reasons: tuple[str, ...] | list[str] = (),
     session_id: str | None = None,
     zone: str | None = None,
+    channel: str | None = None,
 ) -> bool:
     """Append one fire/nudge/skip audit entry. Returns True if written.
 
@@ -86,10 +95,16 @@ def append_decision(
             'fired': int(fired),
             'reasons': list(reasons),
         }
+        if fired_facets:
+            entry['fired_facets'] = list(fired_facets)
+        if fired_classes:
+            entry['fired_classes'] = list(fired_classes)
         if session_id is not None:
             entry['session'] = session_id
         if zone is not None:
             entry['zone'] = zone
+        if channel is not None:
+            entry['channel'] = channel
         path = log_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         line = json.dumps(entry, ensure_ascii=False, separators=(',', ':')) + '\n'

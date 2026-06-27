@@ -176,6 +176,45 @@ def epistemic_class_for_authority(authority: str | None) -> str:
     return EpistemicClass.IMPORTED.value
 
 
+# --- MemoryClass <-> EpistemicClass: the single bridge ----------------------
+# Governance `MemoryClass` (corpus/written/imported/derived) and trust-pedigree
+# `EpistemicClass` (9 finer-grained values) are ORTHOGONAL axes, not one enum
+# that drifted: a MemoryClass is the coarse origin / mutation-rights bucket, an
+# EpistemicClass the fine-grained provenance trust WITHIN it (so the salience
+# floor can admit `canonical`/`confirmed` while excluding the `*_synth` classes
+# that all share MemoryClass.DERIVED). They are bridged HERE, once, so the floor,
+# the index projection, and the corpus bridge never re-derive the split and drift:
+#   * CORPUS chunks take their epistemic class from `epistemic_class_for_authority`
+#     (canonical-root -> canonical, else imported); surface-discriminated, so they
+#     are MemoryClass.CORPUS regardless of the record map below.
+#   * a memory RECORD's epistemic class -> governance MemoryClass via
+#     `memory_class_for_epistemic` (below).
+_DERIVED_EPISTEMICS: frozenset[str] = frozenset({
+    EpistemicClass.GENERATED_SYNTH.value,
+    EpistemicClass.ADVISORY_SYNTH.value,
+    EpistemicClass.DERIVED_SYNTHESIS.value,
+})
+
+
+def memory_class_for_epistemic(epistemic_class: str | None) -> MemoryClass:
+    """Governance MemoryClass for a MEMORY RECORD of the given epistemic class.
+
+    The single source of truth for the record-side epistemic -> governance split:
+      * ``imported``                                          -> IMPORTED
+      * ``generated_synth`` / ``advisory_synth`` / ``derived_synthesis`` -> DERIVED
+      * everything else (``agent_authored`` / ``confirmed`` / ``observed_runtime``
+        / ``canonical`` / ``expertise_canonical``)            -> WRITTEN
+
+    Corpus CHUNKS are ``MemoryClass.CORPUS`` by surface and take their epistemic
+    class from ``epistemic_class_for_authority`` — they are NOT mapped here.
+    """
+    if epistemic_class == EpistemicClass.IMPORTED.value:
+        return MemoryClass.IMPORTED
+    if epistemic_class in _DERIVED_EPISTEMICS:
+        return MemoryClass.DERIVED
+    return MemoryClass.WRITTEN
+
+
 @dataclass
 class CodeAnchor:
     file_path_pattern: str
@@ -203,5 +242,6 @@ __all__ = [
     'DEFAULT_ACTION_VECTOR', 'DEFAULT_MEMORY_KIND', 'MemoryClass',
     'EpistemicClass', 'LifecycleState', 'MemoryKind',
     'PRIMARY_TYPE_PRECEDENCE', 'ValidationStatus',
-    'epistemic_class_for_authority', 'primary_content_type',
+    'epistemic_class_for_authority', 'memory_class_for_epistemic',
+    'primary_content_type',
 ]

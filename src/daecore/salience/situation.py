@@ -77,4 +77,25 @@ def build_situation(payload: dict[str, Any]) -> SituationVector:
     )
 
 
-__all__ = ['SituationVector', 'build_situation']
+def channel_of(situation: SituationVector) -> str:
+    """The firing lane an evaluation belongs to — the key for per-channel budget
+    telemetry (and, later, per-channel caps). Derived from the EVENT shape, not
+    the outcome, so it also tags skips:
+
+      - ``prompt`` — a user-prompt turn (no tool).
+      - ``code``   — a file-anchored tool turn (Edit/Write/MultiEdit); the lane
+                     the Memory Anchor code intake routes through.
+      - ``tool``   — an NL-anchored tool turn (Bash / TodoWrite: a command or
+                     plan digest, no file anchor).
+
+    One function, one taxonomy: when Memory Anchors splits the code lane further,
+    extend HERE — the budget/telemetry machinery never changes.
+    """
+    if not situation.tool:
+        return 'prompt'
+    if situation.file_path:
+        return 'code'
+    return 'tool'
+
+
+__all__ = ['SituationVector', 'build_situation', 'channel_of']

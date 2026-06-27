@@ -58,6 +58,22 @@
     },
     {
       "op": "upsert-by-sentinel",
+      "path": "/hooks/PostToolUse",
+      "sentinel": "claude.hooks.posttooluse-salience@1",
+      "value": {
+        "_daecore_owned": "claude.hooks.posttooluse-salience@1",
+        "matcher": "Edit|Write|MultiEdit|Bash|TodoWrite",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"{{claude_hooks_root}}/post/post-tooluse-salience-relay.js\"",
+            "timeout": 5
+          }
+        ]
+      }
+    },
+    {
+      "op": "upsert-by-sentinel",
       "path": "/hooks/PreToolUse",
       "sentinel": "claude.hooks.pre-agent-daecore-reminder@1",
       "value": {

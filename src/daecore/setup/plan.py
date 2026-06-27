@@ -274,6 +274,8 @@ def _plan_claude(
          'hooks/session/session-start-daecore-daemon.js'),
         ('hooks/prompt/prompt-salience-relay.js',
          'hooks/prompt/prompt-salience-relay.js'),
+        ('hooks/post/post-tooluse-salience-relay.js',
+         'hooks/post/post-tooluse-salience-relay.js'),
         ('hooks/stop/stop-daecore-write-nudge.js',
          'hooks/stop/stop-daecore-write-nudge.js'),
         ('hooks/pre/pre-daecore-subagent-reminder.js',

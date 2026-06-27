@@ -30,6 +30,13 @@ class SessionState:
     shown_hashes: set[str] = field(default_factory=set)
     tokens_used: int = 0
     tokens_by_zone: dict[str, int] = field(default_factory=dict)
+    # Rate-limit state: total evaluations seen this window, and the eval index of
+    # the last FIRE. The gate paces fires to at most one per `fire_min_gap_evals`
+    # evaluations (≈ tool calls), so a window's budget is spread across the session
+    # instead of spent in an early burst. `last_fire_eval` starts far negative so
+    # the first fire of a window is never rate-limited.
+    evals_seen: int = 0
+    last_fire_eval: int = -1_000_000_000
     # Generic adoption-nudge frequency cap: the timestamp of the last NUDGE
     # surfaced in this session. Per-session by design — a fresh context window
     # (working memory reset) re-arms the reminder. Cross-session durability is
@@ -48,6 +55,10 @@ class SessionState:
             return float('inf')
         return ((now or utc_now()) - self.last_nudge_at).total_seconds()
 
+    def evals_since_fire(self) -> int:
+        """Evaluations elapsed since the last FIRE — the gate's rate-limit input."""
+        return self.evals_seen - self.last_fire_eval
+
     # --- commit side (engine, on actual surface) ---
     def mark_shown(self, content_hash: str) -> None:
         self.shown_hashes.add(content_hash)
@@ -62,6 +73,16 @@ class SessionState:
         if zone:
             self.tokens_by_zone[zone] = self.tokens_by_zone.get(zone, 0) + n
 
+    def record_eval(self) -> None:
+        """Count one evaluation (the engine calls this once per evaluate, before
+        the gate reads `evals_since_fire`)."""
+        self.evals_seen += 1
+
+    def record_fire(self) -> None:
+        """Stamp the current eval as the last fire (the engine calls this on a
+        committed FIRE, resetting the rate-limit gap)."""
+        self.last_fire_eval = self.evals_seen
+
     def reset(self) -> None:
         """Clear the window — the engine calls this on a compaction boundary so
         the token budget, dedup memory, and nudge cooldown start fresh each
@@ -69,6 +90,8 @@ class SessionState:
         self.shown_hashes.clear()
         self.tokens_used = 0
         self.tokens_by_zone.clear()
+        self.evals_seen = 0
+        self.last_fire_eval = -1_000_000_000
         self.last_nudge_at = None
 
 

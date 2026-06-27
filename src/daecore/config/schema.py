@@ -183,7 +183,10 @@ class UpdateConfig:
 class McpConfig:
     """`[mcp]` table — MCP server behavior."""
     rate_limit_per_min: int = 60
-    tool_timeout_sec: float = 25.0
+    # 30s headroom over a cold/contended daemon: the first tool after an idle gap
+    # can queue behind a warmup or a stacked retrieval, and a too-tight cap turns
+    # that into a spurious relay timeout (read as "unreachable").
+    tool_timeout_sec: float = 30.0
 
 
 @dataclass(frozen=True)
@@ -297,7 +300,15 @@ class SalienceConfig:
     enabled: bool = True
     fire_unverified: bool = False
     relevance_threshold: float = 0.30
-    advisory_token_budget: int = 1500
+    # Higher relevance bar for the observation facet to PUSH pre-attentively (the
+    # least-actionable residual facet); other facets use `relevance_threshold`.
+    observation_relevance_threshold: float = 0.50
+    advisory_token_budget: int = 5000
+    # Items per fire (top-K) and the minimum evaluations (≈ tool calls) between
+    # fires. Together they keep each fire small and pace fires across the session,
+    # so a window's budget is well-distributed instead of spent in an early burst.
+    max_fire_items: int = 3
+    fire_min_gap_evals: int = 5
     nudge_cooldown_seconds: int = 0
 
 

@@ -25,6 +25,7 @@ def _cand(
     validation_status=ValidationStatus.CANONICAL.value,
     evidence=None,
     project_id=None,
+    content_type=None,
 ):
     return SalienceCandidate(
         id=cid,
@@ -34,6 +35,7 @@ def _cand(
         epistemic_class=epistemic_class,
         validation_status=validation_status,
         action_vector=None,
+        content_type=content_type,
         evidence=dict(evidence or {}),
         project_id=project_id,
     )
@@ -70,6 +72,76 @@ def _confirmed():
         epistemic_class=EpistemicClass.CONFIRMED.value,
         validation_status=ValidationStatus.EMPIRICALLY_VALIDATED.value,
     )
+
+
+class RateLimitAndTopKTests:
+    def test_max_fire_items_caps_survivors(self) -> None:
+        # Five floor-passing, above-threshold, distinct candidates; the top-K cap
+        # keeps only the strongest 3 (candidates arrive OCI-ranked best-first).
+        cands = [_cand(cid=f'c{i}', content=f'distinct advisory number {i}')
+                 for i in range(5)]
+        r = apply_gate(cands, _anchored(), SessionState(),
+                       GateConfig(max_fire_items=3, fire_min_gap_evals=0))
+        assert len(r.survivors) == 3
+        assert [c.id for c in r.survivors] == ['c0', 'c1', 'c2']
+
+    def test_rate_limit_defers_fire_within_gap(self) -> None:
+        s = SessionState()
+        s.evals_seen, s.last_fire_eval = 3, 0   # 3 evals since fire, gap of 5
+        r = apply_gate([_cand()], _anchored(), s, GateConfig(fire_min_gap_evals=5))
+        assert r.skipped and r.skip_reason == 'rate_limited'
+        assert r.survivors == ()
+
+    def test_rate_limit_allows_after_gap(self) -> None:
+        s = SessionState()
+        s.evals_seen, s.last_fire_eval = 6, 0   # 6 >= 5
+        r = apply_gate([_cand()], _anchored(), s, GateConfig(fire_min_gap_evals=5))
+        assert len(r.survivors) == 1
+
+    def test_rate_limit_zero_disables(self) -> None:
+        s = SessionState()
+        s.evals_seen, s.last_fire_eval = 1, 0   # 1 since fire, but gap=0 disables
+        r = apply_gate([_cand()], _anchored(), s, GateConfig(fire_min_gap_evals=0))
+        assert len(r.survivors) == 1
+
+    def test_rate_limit_inert_without_survivors(self) -> None:
+        # A survivor-less turn is NOT rate-limited; the gap only paces real fires.
+        s = SessionState()
+        s.evals_seen, s.last_fire_eval = 1, 0
+        r = apply_gate([_cand(score=0.1)], _anchored(), s,
+                       GateConfig(relevance_threshold=0.3, fire_min_gap_evals=5))
+        assert r.skip_reason != 'rate_limited'
+        assert r.survivors == ()
+
+
+class ObservationFloorTests:
+    cfg = GateConfig(relevance_threshold=0.3, observation_relevance_threshold=0.5)
+
+    def test_observation_below_higher_bar_dropped(self) -> None:
+        # 0.4 clears the base 0.3 bar but NOT the 0.5 observation bar -> dropped.
+        r = apply_gate([_cand(content_type='observation', score=0.4)],
+                       _anchored(), SessionState(), self.cfg)
+        assert r.survivors == ()
+        assert any(d.reason == 'below_relevance' for d in r.drops)
+
+    def test_observation_above_higher_bar_fires(self) -> None:
+        r = apply_gate([_cand(content_type='observation', score=0.6)],
+                       _anchored(), SessionState(), self.cfg)
+        assert len(r.survivors) == 1
+
+    def test_actionable_facet_keeps_base_bar(self) -> None:
+        # A trap at the same 0.4 score clears the base bar — the higher
+        # observation bar does NOT apply to actionable facets.
+        for facet in ('trap', 'decision', 'rule', 'design'):
+            r = apply_gate([_cand(content_type=facet, score=0.4)],
+                           _anchored(), SessionState(), self.cfg)
+            assert len(r.survivors) == 1, f'{facet} should fire at 0.4'
+
+    def test_untyped_candidate_keeps_base_bar(self) -> None:
+        # content_type=None (unclassified) is not the observation facet -> base bar.
+        r = apply_gate([_cand(content_type=None, score=0.4)],
+                       _anchored(), SessionState(), self.cfg)
+        assert len(r.survivors) == 1
 
 
 class PedigreeFloorTests:

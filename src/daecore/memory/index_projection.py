@@ -18,7 +18,7 @@ import time
 from typing import Any, Callable
 
 from daecore import storage
-from daecore.memory.coordinates import primary_content_type
+from daecore.memory.coordinates import memory_class_for_epistemic, primary_content_type
 from daecore.memory.policy import TERMINAL_STATES
 from daecore.memory.schema import MemoryRecord, format_time
 
@@ -26,20 +26,14 @@ from daecore.memory.schema import MemoryRecord, format_time
 # at projection so recall_rules covers legacy constraint-typed records.
 _TYPE_FOLD = {'constraint': 'rule'}
 
-# Epistemic classes that mark a record as machine-derived (shelf-class).
-_DERIVED_EPISTEMIC = frozenset(
-    {'derived_synthesis', 'generated_synth', 'advisory_synth'}
-)
-
-
 def memory_class_for_record(record: MemoryRecord) -> str:
-    """Governance class of a record: imported / derived / written."""
-    ec = record.epistemic_class or ''
-    if ec == 'imported':
-        return 'imported'
-    if ec in _DERIVED_EPISTEMIC:
-        return 'derived'
-    return 'written'
+    """Governance class of a record: imported / derived / written.
+
+    Delegates the epistemic -> governance split to the single source of truth
+    (`coordinates.memory_class_for_epistemic`), so the rule lives in one place
+    rather than being re-derived here.
+    """
+    return memory_class_for_epistemic(record.epistemic_class or '').value
 
 
 def index_content_types(record: MemoryRecord) -> list[str]:

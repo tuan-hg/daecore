@@ -336,6 +336,13 @@ def _parse_salience(d: dict) -> SalienceConfig:
         raise ConfigError(
             f"salience.relevance_threshold must be in [0,1] (got {threshold})"
         )
+    obs_threshold = float(
+        d.get("observation_relevance_threshold", default.observation_relevance_threshold)
+    )
+    if not (0.0 <= obs_threshold <= 1.0):
+        raise ConfigError(
+            f"salience.observation_relevance_threshold must be in [0,1] (got {obs_threshold})"
+        )
     nudge_cooldown = int(d.get("nudge_cooldown_seconds", default.nudge_cooldown_seconds))
     if os.environ.get('DAECORE_NUDGE_COOLDOWN_SECONDS', '').strip():
         nudge_cooldown = int(envconf.get('DAECORE_NUDGE_COOLDOWN_SECONDS'))
@@ -343,11 +350,24 @@ def _parse_salience(d: dict) -> SalienceConfig:
         raise ConfigError(
             f"salience.nudge_cooldown_seconds must be >= 0 (got {nudge_cooldown})"
         )
+    max_fire_items = int(d.get("max_fire_items", default.max_fire_items))
+    if max_fire_items < 0:
+        raise ConfigError(
+            f"salience.max_fire_items must be >= 0 (got {max_fire_items})"
+        )
+    fire_min_gap_evals = int(d.get("fire_min_gap_evals", default.fire_min_gap_evals))
+    if fire_min_gap_evals < 0:
+        raise ConfigError(
+            f"salience.fire_min_gap_evals must be >= 0 (got {fire_min_gap_evals})"
+        )
     return SalienceConfig(
         enabled=enabled,
         fire_unverified=fire_unverified,
         relevance_threshold=threshold,
+        observation_relevance_threshold=obs_threshold,
         advisory_token_budget=budget,
+        max_fire_items=max_fire_items,
+        fire_min_gap_evals=fire_min_gap_evals,
         nudge_cooldown_seconds=nudge_cooldown,
     )
 

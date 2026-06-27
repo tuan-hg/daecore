@@ -28,7 +28,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from daecore.memory.coordinates import EpistemicClass, ValidationStatus
+from daecore.memory.coordinates import ContentType, EpistemicClass, ValidationStatus
 from daecore.memory.schema import normalize_content, utc_now
 from daecore.salience.candidate import SalienceCandidate
 from daecore.salience.situation import SituationVector
@@ -60,6 +60,13 @@ from daecore.salience.stats import SessionState
 # non-imperative "evidence, not instructions". Widen further only behind an
 # operator-write-channel check plus ratification; loosening is the reversible-safe
 # direction.
+#
+# In MemoryClass terms (the governance axis; single mapping in
+# coordinates.memory_class_for_epistemic): the floor admits CORPUS (canonical-root
+# chunks -> canonical) + WRITTEN records (agent_authored, confirmed, and evidence-
+# promoted observed_runtime) + IMPORTED memory (via the source clause in
+# _passes_floor). It EXCLUDES DERIVED (the *_synth classes) and local/imported-root
+# CORPUS drafts.
 _FLOOR_CLASSES = frozenset({
     EpistemicClass.CANONICAL.value,
     EpistemicClass.CONFIRMED.value,
@@ -82,11 +89,23 @@ class GateConfig:
     """
 
     relevance_threshold: float = 0.30
-    context_pressure_ratio: float = 0.60
-    advisory_token_budget: int = 1500
+    # Observation-facet memory must clear a HIGHER bar to PUSH pre-attentively: it
+    # is the residual/general-pool facet (no asserted trap/decision/rule/design),
+    # the least-actionable, so it fires only when strongly on-topic. Every other
+    # facet keeps `relevance_threshold`. Calibrate from the fired_facets audit.
+    observation_relevance_threshold: float = 0.50
+    context_pressure_ratio: float = 0.85
+    advisory_token_budget: int = 5000
     corroboration_min_signals: int = 2
     fire_unverified: bool = False
     chars_per_token: int = 4
+    # Items per fire (top-K). A tight cap keeps each fire small so the window
+    # budget spans more, well-distributed fires instead of a few greedy ones.
+    max_fire_items: int = 3
+    # Rate limit: fire at most once per this many evaluations (≈ tool calls), so a
+    # window's budget is paced across the session rather than spent in a burst. 0
+    # disables the rate limit.
+    fire_min_gap_evals: int = 5
     # Generic adoption-nudge frequency cap (seconds). When no candidate FIREs and
     # this many seconds have elapsed since the last nudge in the session, the gate
     # emits a NUDGE. 0 disables nudging entirely.
@@ -165,6 +184,15 @@ def _below_relevance(score: float, threshold: float) -> bool:
     return not (score >= threshold)
 
 
+def _threshold_for(candidate: SalienceCandidate, cfg: GateConfig) -> float:
+    """The relevance bar this candidate must clear. Observation-facet memory uses
+    the higher `observation_relevance_threshold` (the least-actionable residual
+    facet); every other facet uses the base `relevance_threshold`."""
+    if candidate.content_type == ContentType.OBSERVATION.value:
+        return cfg.observation_relevance_threshold
+    return cfg.relevance_threshold
+
+
 def _context_pressure(situation: SituationVector) -> float:
     if situation.context_window_tokens <= 0:
         return 0.0
@@ -224,7 +252,7 @@ def apply_gate(
     for candidate in candidates:
         if not (cfg.fire_unverified or _passes_floor(candidate)):
             continue
-        if _below_relevance(candidate.score, cfg.relevance_threshold):
+        if _below_relevance(candidate.score, _threshold_for(candidate, cfg)):
             continue
         precount_hash = _content_hash(candidate.content)
         if session.was_shown(precount_hash) or precount_hash in precount_seen:
@@ -257,7 +285,7 @@ def apply_gate(
 
         # Relevance threshold — only sufficiently-similar memory pushes
         # (fail-closed on NaN; see _below_relevance).
-        if _below_relevance(candidate.score, cfg.relevance_threshold):
+        if _below_relevance(candidate.score, _threshold_for(candidate, cfg)):
             drops.append(GateDrop(candidate.id, 'below_relevance'))
             continue
 
@@ -287,6 +315,21 @@ def apply_gate(
         call_cost += cost
         shown.append(content_hash)
         local_seen.add(content_hash)
+        # Top-K cap: keep each fire to the strongest few. The candidates are
+        # OCI-ranked best-first, so the first `max_fire_items` are the top picks.
+        if cfg.max_fire_items > 0 and len(survivors) >= cfg.max_fire_items:
+            break
+
+    # Rate limit (distribution): if a fire WOULD happen but too few evaluations
+    # have elapsed since the last fire, defer it — skip WITHOUT committing, so the
+    # candidate can surface a few turns later instead of bursting the window's
+    # budget up front. Gates only real fires; a survivor-less turn is unaffected.
+    if (
+        survivors
+        and cfg.fire_min_gap_evals > 0
+        and session.evals_since_fire() < cfg.fire_min_gap_evals
+    ):
+        return GateResult(skipped=True, skip_reason='rate_limited')
 
     # No FIRE survivors → consider the generic adoption nudge. The nudge is a
     # fixed reminder (not one of the candidates), gated only by its own

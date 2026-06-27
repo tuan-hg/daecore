@@ -606,7 +606,7 @@ def _salience_evaluate_sync(payload: dict) -> dict:
         return {**_SALIENCE_EMPTY, 'skip_reason': 'daemon_cold'}
     if not isinstance(payload, dict):
         payload = {}
-    from daecore.salience.situation import build_situation
+    from daecore.salience.situation import build_situation, channel_of
     situation = build_situation(payload)
     result = mod._get_salience_engine().evaluate(situation)
     # Audit every real gate outcome (fire/nudge/skip) so firing behavior is
@@ -620,9 +620,12 @@ def _salience_evaluate_sync(payload: dict) -> dict:
             top_score=result.top_score,
             token_cost=result.token_cost,
             fired=len(result.fired_record_ids),
+            fired_facets=result.fired_content_types,
+            fired_classes=result.fired_epistemic_classes,
             reasons=result.reasons,
             session_id=situation.session_id,
             zone=situation.zone,
+            channel=channel_of(situation),
         )
     except Exception:  # noqa: BLE001 — audit logging is best-effort, never fatal.
         pass

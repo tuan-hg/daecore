@@ -56,6 +56,22 @@ class _FakeBackend:
         return self._corpus[:limit]
 
 
+class _SequenceBackend(_FakeBackend):
+    """Returns a fresh, distinct fireable record on each ``memory_items`` call, so
+    successive evals present NEW (non-deduped) content -- isolating the rate limit
+    from the dedup gate."""
+
+    def __init__(self):
+        super().__init__()
+        self._n = 0
+
+    def memory_items(self, query, *, limit):
+        self._n += 1
+        rid = f'm{self._n}'
+        self._records[rid] = _rec(rid, f'distinct guidance number {self._n} for the ledger')
+        return [{'memory_id': rid, 'composite_score': 0.9}]
+
+
 def _situation(
     *,
     session_id='s1',
@@ -86,6 +102,22 @@ def _engine(backend, *, scope='proj', on_fire=None, gate_config=None,
         gate_config=gate_config,
         per_reminder_tokens=per_reminder_tokens,
     )
+
+
+class RateLimitPacingTests:
+    def test_rate_limit_paces_fires_across_evals(self) -> None:
+        # Each eval presents NEW fireable content; a gap of 3 lets eval 1 fire,
+        # throttles evals 2-3, then fires again at eval 4 -- spreading fires across
+        # the session instead of bursting them up front.
+        backend = _SequenceBackend()
+        eng = _engine(backend, gate_config=GateConfig(fire_min_gap_evals=3))
+        sit = _situation(session_id='rl')
+        assert eng.evaluate(sit).decision == 'fire'
+        r2 = eng.evaluate(sit)
+        assert r2.decision == 'skip' and 'rate_limited' in r2.reasons
+        r3 = eng.evaluate(sit)
+        assert r3.decision == 'skip' and 'rate_limited' in r3.reasons
+        assert eng.evaluate(sit).decision == 'fire'   # gap elapsed -> fires again
 
 
 class EngineFiringTests:
@@ -258,7 +290,7 @@ class EngineStateTests:
     def test_context_pressure_skips(self) -> None:
         rec = _rec('m1', 'canonical guidance')
         backend = _FakeBackend(items=[{'memory_id': 'm1', 'composite_score': 0.9}], records={'m1': rec})
-        sit = _situation(context_window_tokens=1000, estimated_used_tokens=700)  # 70% >= 60%
+        sit = _situation(context_window_tokens=1000, estimated_used_tokens=900)  # 90% >= 85%
         res = _engine(backend).evaluate(sit)
         assert res.skipped is True
         assert res.skip_reason == 'context_pressure_skip'
