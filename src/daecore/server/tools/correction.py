@@ -1,4 +1,4 @@
-"""Correction MCP tools: daecore_supersede, daecore_revert_correction.
+"""Correction MCP tools: supersede_memory, revert_correction.
 
 Supersession-as-Correction (SAC) — the agent-facing, per-record hard-correction
 surface that pairs with `forget` as the only two ways a memory leaves recall.
@@ -33,8 +33,8 @@ def _scan_new_content(content: str) -> tuple[bool, bool]:
 
 
 @mcp.tool()
-@mcp_tool_guard('daecore_supersede')
-def daecore_supersede(
+@mcp_tool_guard('supersede_memory')
+def supersede_memory(
     target_memory_id: str,
     correction_reason: str,
     new_content: str | None = None,
@@ -47,7 +47,7 @@ def daecore_supersede(
     reality, and it is wrong — fix it." This is the hard-correction primitive;
     it is the successor to the soft `resolve_conflict` nudge. The target is
     retired from recall and preserved on disk (lossless, reversible at any time
-    via `daecore_revert_correction`).
+    via `revert_correction`).
 
     **Two shapes:**
       - **retire** — omit `new_content`: the memory is simply wrong and should
@@ -95,7 +95,7 @@ def daecore_supersede(
     from daecore.memory.policy import TERMINAL_STATES
     from daecore.memory.schema import MemoryState, utc_now
 
-    _s._check_mcp_rate_limit('daecore_supersede', ctx)
+    _s._check_mcp_rate_limit('supersede_memory', ctx)
     if not target_memory_id or not isinstance(target_memory_id, str):
         return "ERROR: target_memory_id must be a non-empty string."
     if not correction_reason or not isinstance(correction_reason, str):
@@ -151,7 +151,27 @@ def daecore_supersede(
                 "ERROR: new_content is identical to the target memory. Change it, "
                 "or omit new_content to retire the memory instead."
             )
-        existed_before = store.get(prospective_id) is not None
+        prospective_winner = store.get(prospective_id)
+        existed_before = prospective_winner is not None
+        if (
+            prospective_winner is not None
+            and prospective_winner.state in TERMINAL_STATES
+            # ...unless it is THIS correction's own hidden pending winner from an
+            # interrupted attempt (marker == target): that record is meant to be
+            # re-found and activated by the retry, not refused.
+            and (prospective_winner.metadata or {}).get(SAC_PENDING_WINNER_MARKER) != target_memory_id
+        ):
+            # new_content content-addresses onto an already-retired record. remember
+            # would reinforce-and-return it WITHOUT activating it (activate() blocks
+            # terminal states) and WITHOUT the pending marker (reinforce ignores it),
+            # so the supersede would point the target at a hidden winner — both vanish
+            # from recall. Refuse rather than silently hide the corrected content.
+            return (
+                f"ERROR: new_content matches an existing retired memory `{prospective_id}` "
+                f"(state={prospective_winner.state.value}); superseding `{target_memory_id}` "
+                "onto a retired record would hide both. Revert that record's correction "
+                "first, or use different content."
+            )
         flagged, unavailable = _scan_new_content(new_content)
         replacement_meta = {
             AUTHORS_KEY: [
@@ -232,17 +252,17 @@ def daecore_supersede(
             f"Superseded `{target_memory_id}` → replaced by `{result['winner_id']}`\n"
             f"  correction_id: {result['correction_id']}\n"
             f"  reason: {correction_reason[:120] + ('…' if len(correction_reason) > 120 else '')}\n"
-            f"  reverse anytime: daecore_revert_correction({result['correction_id']!r})"
+            f"  reverse anytime: revert_correction({result['correction_id']!r})"
         )
     else:
         body = (
             f"Retired `{target_memory_id}` from recall (preserved on disk)\n"
             f"  correction_id: {result['correction_id']}\n"
             f"  reason: {correction_reason[:120] + ('…' if len(correction_reason) > 120 else '')}\n"
-            f"  reverse anytime: daecore_revert_correction({result['correction_id']!r})"
+            f"  reverse anytime: revert_correction({result['correction_id']!r})"
         )
     return _s._wrap_with_banner(
-        'daecore_supersede',
+        'supersede_memory',
         body,
         hits=1,
         ms=None,
@@ -251,8 +271,242 @@ def daecore_supersede(
 
 
 @mcp.tool()
-@mcp_tool_guard('daecore_revert_correction')
-def daecore_revert_correction(
+@mcp_tool_guard('merge_memories')
+def merge_memories(
+    target_memory_ids: list[str],
+    new_content: str,
+    correction_reason: str,
+    evidence_refs: list[str] | None = None,
+    ctx: Context | None = None,
+) -> str:
+    """Consolidate several memories into one — supersede ≥2 memories in favour of a
+    single corrected record, as one atomic, reversible correction.
+
+    **Intent it answers:** "these N memories are duplicates / fragments of one fact
+    — collapse them into a single consolidated memory." The N→1 sibling of
+    `supersede_memory`. Every target is retired from recall (lossless, preserved on
+    disk) and replaced by one new `new_content` record that records all of them as
+    merged.
+
+    **Use this instead of calling `supersede_memory` N times.** A merge is ONE
+    correction with ONE id, so a single `revert_correction` undoes the whole
+    consolidation and brings every merged memory back. N separate supersedes would
+    need N separate reverts and could leave a torn half-merged state.
+
+    **Generated-only.** Any source-anchored target (`canonical` / `imported` /
+    `expertise_canonical`) is refused — its content re-syncs from a source document,
+    so the merge would be undone by the next reindex. Edit the source instead.
+
+    **Trust model — supersede, don't delete.** Each target moves to
+    `state=superseded` (hidden from default recall) but is never erased; the merge
+    is audited (one `superseded` event per target, all sharing the correction id)
+    and reversible at any time.
+
+    Args:
+        target_memory_ids: ≥2 distinct memory ids to consolidate (e.g.
+            `[mem_abc…, mem_def…]`), as returned by `recall_memory`. Must share a
+            scope.
+        new_content: the consolidated memory body. Required — a merge always
+            authors a replacement (there is no retire-only merge).
+        correction_reason: short (≤256 char) why — what is being consolidated and
+            into what. Required.
+        evidence_refs: optional supporting memory ids, recorded on the events.
+
+    Returns: a confirmation with the correction id (needed to revert), the new
+    consolidated memory id, and the merged target ids.
+    """
+    import daecore.server as _s
+    from daecore.memory import MemoryStore
+    from daecore.memory.coordinates import EpistemicClass
+    from daecore.memory.correction import (
+        AUTHORS_KEY,
+        SAC_PENDING_WINNER_MARKER,
+        CorrectionError,
+        author_chain,
+        build_author_entry,
+        is_source_anchored,
+        merge_records,
+    )
+    from daecore.memory.policy import TERMINAL_STATES
+    from daecore.memory.schema import MemoryState, utc_now
+
+    _s._check_mcp_rate_limit('merge_memories', ctx)
+    if not isinstance(target_memory_ids, list) or not all(
+        isinstance(t, str) and t for t in target_memory_ids
+    ):
+        return "ERROR: target_memory_ids must be a non-empty list of memory id strings."
+    # Dedup but preserve the user's intent; merge requires ≥2 DISTINCT targets.
+    distinct = sorted(dict.fromkeys(target_memory_ids))
+    if len(distinct) < 2:
+        return "ERROR: merge requires at least 2 distinct target_memory_ids (use supersede_memory for one)."
+    if not new_content or not isinstance(new_content, str) or not new_content.strip():
+        return (
+            "ERROR: new_content is required for a merge — a merge always authors a "
+            "single consolidated memory."
+        )
+    if not correction_reason or not isinstance(correction_reason, str):
+        return "ERROR: correction_reason must be a non-empty string explaining the merge."
+
+    config = _s._get_config()
+    store = MemoryStore(config)
+
+    # Pre-mint validation of EVERY target (cheap deterministic guards before any
+    # mint): exists, generated, not already retired, single shared scope. The core
+    # re-checks under the commit lock; this rejects the common refusals before a
+    # replacement is minted, so a refused merge never leaves an orphan replacement.
+    targets = []
+    for tid in distinct:
+        t = store.get(tid)
+        if t is None:
+            return f"ERROR: memory record {tid!r} not found."
+        if is_source_anchored(t):
+            return (
+                f"REFUSED: `{tid}` is source-anchored ({t.epistemic_class}). Its "
+                "content re-syncs from the source document, so a merge would be undone "
+                "by the next reindex — edit the source document instead."
+            )
+        if t.state in TERMINAL_STATES:
+            return (
+                f"ERROR: `{tid}` is already retired (state={t.state.value}); "
+                "cannot merge a retired memory."
+            )
+        targets.append(t)
+
+    # memory_id is content+scope addressed, so a cross-scope merge would mint a
+    # winner in one scope while superseding targets in another — incoherent. Refuse.
+    scope = targets[0].scope
+    if any(t.scope != scope for t in targets):
+        return "ERROR: all merge targets must share a scope; cannot merge across scopes."
+
+    agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
+    now = utc_now()
+
+    # Mirror supersede_memory's content-addressed id derivation to detect (a)
+    # new_content collapsing onto one of the targets and (b) fresh mint vs collapse
+    # onto a pre-existing record. winner_created drives the cycle-back/merge marker,
+    # so it must be true ONLY for a genuinely new record — never a collapse, or a
+    # revert would retire a bystander. Drift fails safe (id mismatch → not-created).
+    from daecore.memory.schema import MemoryTier, memory_id
+    from daecore.memory.store import TIER_CONTENT_BYTE_LIMITS, _constrain_content
+    constrained, _ = _constrain_content(
+        new_content, TIER_CONTENT_BYTE_LIMITS[MemoryTier.LONG],
+    )
+    prospective_id = memory_id(constrained, scope)
+    if prospective_id in set(distinct):
+        return (
+            "ERROR: new_content is identical to one of the merge targets. Change it "
+            "so the consolidated memory is distinct from every target."
+        )
+    prospective_winner = store.get(prospective_id)
+    existed_before = prospective_winner is not None
+    if (
+        prospective_winner is not None
+        and prospective_winner.state in TERMINAL_STATES
+        # ...unless it is THIS merge's own hidden pending winner from an interrupted
+        # attempt (its marker is one of these targets): the retry re-finds + activates it.
+        and (prospective_winner.metadata or {}).get(SAC_PENDING_WINNER_MARKER) not in set(distinct)
+    ):
+        # new_content content-addresses onto an already-retired record; remember would
+        # reinforce-and-return it still terminal + marker-less, so the merge would
+        # consolidate into a hidden winner — the consolidated content would never
+        # surface. Refuse (same hazard as the supersede replace path).
+        return (
+            f"ERROR: new_content matches an existing retired memory `{prospective_id}` "
+            f"(state={prospective_winner.state.value}); merging onto a retired record "
+            "would hide it. Revert that record's correction first, or use different content."
+        )
+    flagged, unavailable = _scan_new_content(new_content)
+    # The consolidated record asserts a single truth at least as strong as its
+    # strongest part — take the max confidence across the merged targets.
+    confs = [t.confidence for t in targets if t.confidence is not None]
+    winner_confidence = max(confs) if confs else 0.70
+
+    replacement_meta = {
+        AUTHORS_KEY: [
+            # Inherit the primary (first sorted) target's lineage + a fresh authored
+            # entry, mirroring supersede. The full union would be unbounded; the
+            # merged target ids are recorded on the winner's provenance + events.
+            *author_chain(targets[0]),
+            build_author_entry(
+                runtime=agent_runtime, session=agent_session,
+                action='authored', now=now,
+            ),
+        ],
+        # Pending marker: the core's merge commit flips this record hidden→ACTIVE
+        # only because the marker is one of the merged targets, so a pre-existing
+        # record new_content collapses onto is never resurrected.
+        SAC_PENDING_WINNER_MARKER: distinct[0],
+    }
+    # Mint the consolidated record HIDDEN (state=superseded; lifecycle_state stays
+    # 'active' so the superseded sweep ignores it) so a crash between this mint and
+    # the merge commit leaves it OUT of recall — the targets stay the only visible
+    # records (benign pre-correction state), never both. The merge commit
+    # (activate_winner) flips it ACTIVE in the SAME write that hides the targets.
+    winner = store.remember(
+        new_content,
+        scope=scope,
+        confidence=winner_confidence,
+        source=agent_runtime,
+        source_origin='override',
+        epistemic_class=EpistemicClass.AGENT_AUTHORED.value,
+        linked_memory_ids=list(distinct),
+        metadata=replacement_meta,
+        now=now,
+        state=MemoryState.SUPERSEDED,
+        lifecycle_state='active',
+        scanner_flagged=flagged,
+        scanner_unavailable=unavailable,
+    )
+    winner_created = (not existed_before) and (winner.id == prospective_id)
+
+    try:
+        result = merge_records(
+            store,
+            distinct,
+            reason=correction_reason,
+            winner=winner,
+            winner_created=winner_created,
+            activate_winner=True,
+            runtime=agent_runtime,
+            session=agent_session,
+            evidence_refs=evidence_refs,
+            now=now,
+        )
+    except (CorrectionError, OSError) as e:
+        # The winner was minted HIDDEN, so a refused/failed merge leaves it out of
+        # recall — benign, never "all visible". A content-addressed retry re-finds it
+        # and the merge commit activates it; nothing surfaces both, so no orphan to
+        # compensate. The pre-mint guards above already reject the common refusals.
+        return f"ERROR: {e}"
+
+    # Active reaping (fail-soft, outside the store lock): each merged target is now
+    # terminal → reap its embedding; the winner is now ACTIVE (minted hidden, never
+    # projected) → project it. Re-load post-commit so the sync sees authoritative state.
+    for tid in result['target_ids']:
+        _s._sync_record_index_safe(store.get(tid))
+    if result.get('winner_id'):
+        _s._sync_record_index_safe(store.get(result['winner_id']))
+
+    merged = ', '.join(f'`{t}`' for t in result['target_ids'])
+    body = (
+        f"Merged {len(result['target_ids'])} memories → `{result['winner_id']}`\n"
+        f"  merged: {merged}\n"
+        f"  correction_id: {result['correction_id']}\n"
+        f"  reason: {correction_reason[:120] + ('…' if len(correction_reason) > 120 else '')}\n"
+        f"  reverse anytime: revert_correction({result['correction_id']!r})"
+    )
+    return _s._wrap_with_banner(
+        'merge_memories',
+        body,
+        hits=1,
+        ms=None,
+        count_label=('merge', 'merges'),
+    )
+
+
+@mcp.tool()
+@mcp_tool_guard('revert_correction')
+def revert_correction(
     correction_id: str,
     reason: str | None = None,
     ctx: Context | None = None,
@@ -266,7 +520,7 @@ def daecore_revert_correction(
     same correction is refused.
 
     Args:
-        correction_id: the id returned by `daecore_supersede`.
+        correction_id: the id returned by `supersede_memory`.
         reason: optional note on why the correction is being undone.
 
     Returns: a confirmation with the restored target id and whether a
@@ -274,9 +528,12 @@ def daecore_revert_correction(
     """
     import daecore.server as _s
     from daecore.memory import MemoryStore
-    from daecore.memory.correction import CorrectionError, revert_correction
+    # Aliased: this MCP tool is itself named `revert_correction`, so import the
+    # core under a private name to keep the call unambiguous (not self-recursive).
+    from daecore.memory.correction import CorrectionError
+    from daecore.memory.correction import revert_correction as _revert_correction
 
-    _s._check_mcp_rate_limit('daecore_revert_correction', ctx)
+    _s._check_mcp_rate_limit('revert_correction', ctx)
     if not correction_id or not isinstance(correction_id, str):
         return "ERROR: correction_id must be a non-empty string."
 
@@ -285,7 +542,7 @@ def daecore_revert_correction(
     agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
 
     try:
-        result = revert_correction(
+        result = _revert_correction(
             store,
             correction_id,
             runtime=agent_runtime,
@@ -295,21 +552,32 @@ def daecore_revert_correction(
     except CorrectionError as e:
         return f"ERROR: {e}"
 
-    # Active re-embed (fail-soft): the restored target was reaped at supersede →
-    # re-project it (non-terminal now); a cycled-back replacement is now terminal →
-    # reap it. The symmetric partner to the supersede reaper — together they keep
-    # the embedding ⟺ retrieval-state invariant true incrementally.
-    _s._sync_record_index_safe(store.get(result['target_id']))
+    # Active re-embed (fail-soft): each restored target was reaped at supersede/merge
+    # → re-project it (non-terminal now); a cycled-back replacement or merge winner
+    # is now terminal → reap it. The symmetric partner to the supersede/merge reaper
+    # — together they keep the embedding ⟺ retrieval-state invariant true
+    # incrementally. A merge revert restores every merged target (`target_ids`); a
+    # single revert restores one (`target_id`).
+    restored_ids = result.get('target_ids') or [result['target_id']]
+    for tid in restored_ids:
+        _s._sync_record_index_safe(store.get(tid))
     if result['replacement_retired'] and result.get('winner_id'):
         _s._sync_record_index_safe(store.get(result['winner_id']))
 
-    body = (
-        f"Reverted correction `{correction_id}`\n"
-        f"  restored: `{result['target_id']}` (state={result['restored_state']})\n"
-        f"  replacement retired: {result['replacement_retired']}"
-    )
+    if result.get('mode') == 'merge':
+        body = (
+            f"Reverted merge `{correction_id}`\n"
+            f"  restored {len(restored_ids)}: {', '.join(f'`{t}`' for t in restored_ids)}\n"
+            f"  consolidated record retired: {result['replacement_retired']}"
+        )
+    else:
+        body = (
+            f"Reverted correction `{correction_id}`\n"
+            f"  restored: `{result['target_id']}` (state={result['restored_state']})\n"
+            f"  replacement retired: {result['replacement_retired']}"
+        )
     return _s._wrap_with_banner(
-        'daecore_revert_correction',
+        'revert_correction',
         body,
         hits=1,
         ms=None,
@@ -318,8 +586,8 @@ def daecore_revert_correction(
 
 
 @mcp.tool()
-@mcp_tool_guard('daecore_annotate')
-def daecore_annotate(
+@mcp_tool_guard('annotate_memory')
+def annotate_memory(
     target_memory_id: str,
     annotation_class: str,
     content: str,
@@ -337,7 +605,7 @@ def daecore_annotate(
 
     **Non-mutating.** Lifecycle, state, confidence, and ranking are untouched —
     the signal is denormalised onto the record and surfaces on future recalls. If
-    a memory is actually *wrong*, use ``daecore_supersede`` (hard correction), not
+    a memory is actually *wrong*, use ``supersede_memory`` (hard correction), not
     annotate.
 
     **Generated-only.** Source-anchored memory (canonical / imported /
@@ -364,7 +632,7 @@ def daecore_annotate(
         is_source_anchored,
     )
 
-    _s._check_mcp_rate_limit('daecore_annotate', ctx)
+    _s._check_mcp_rate_limit('annotate_memory', ctx)
     if not target_memory_id or not isinstance(target_memory_id, str):
         return "ERROR: target_memory_id must be a non-empty string."
     if not annotation_class or not isinstance(annotation_class, str):
@@ -413,7 +681,7 @@ def daecore_annotate(
         f"  annotations on record: {result['annotation_count']}"
     )
     return _s._wrap_with_banner(
-        'daecore_annotate',
+        'annotate_memory',
         body,
         hits=1,
         ms=None,

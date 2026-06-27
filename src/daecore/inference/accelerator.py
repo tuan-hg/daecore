@@ -9,6 +9,7 @@ human-facing remediation text so doctor, install, and refresh do not drift.
 """
 from __future__ import annotations
 
+import functools
 import shutil
 import subprocess
 import sys
@@ -164,6 +165,87 @@ def detect_gpu_hardware() -> tuple[bool, str | None]:
     return False, None
 
 
+def _nvidia_smi_vram_gb() -> float | None:
+    """Total VRAM of the first NVIDIA GPU in GiB via ``nvidia-smi``, or None.
+
+    Exact and the common case for discrete cards (incl. NVIDIA-on-DirectML).
+    Non-NVIDIA machines have no ``nvidia-smi`` and fall through to the registry.
+    """
+    exe = shutil.which("nvidia-smi")
+    if not exe:
+        return None
+    try:
+        out = subprocess.run(
+            [exe, "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=3.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    first = next((line.strip() for line in out.stdout.splitlines() if line.strip()), "")
+    try:
+        mib = float(first.split()[0])  # MiB (nounits)
+    except (ValueError, IndexError):
+        return None
+    return round(mib / 1024.0, 1) if mib > 0 else None
+
+
+def _windows_registry_vram_gb() -> float | None:
+    """Largest adapter's dedicated VRAM (GiB) from the Windows display-class
+    registry, or None. Cross-vendor (AMD/Intel/NVIDIA on DirectML) where
+    ``nvidia-smi`` is absent; reads ``HardwareInformation.qwMemorySize`` — a
+    qword that is accurate above 4 GB, unlike ``Win32_VideoController.AdapterRAM``
+    (a uint32 that wraps). Takes the max across adapters so a discrete GPU wins
+    over an iGPU. Any failure (no key, no PowerShell) returns None.
+    """
+    if sys.platform != "win32":
+        return None
+    powershell = shutil.which("powershell") or shutil.which("pwsh")
+    if not powershell:
+        return None
+    prop = "HardwareInformation.qwMemorySize"
+    script = (
+        "$k='HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\"
+        "{4d36e968-e325-11ce-bfc1-08002be10318}';$m=0;"
+        "Get-ChildItem $k -ErrorAction SilentlyContinue | ForEach-Object {"
+        f"$v=(Get-ItemProperty $_.PSPath -Name '{prop}' -ErrorAction SilentlyContinue).'{prop}';"
+        "if ($v -and $v -gt $m) {$m=$v}};$m"
+    )
+    try:
+        out = subprocess.run(
+            [powershell, "-NoProfile", "-Command", script],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    first = next((line.strip() for line in out.stdout.splitlines() if line.strip()), "")
+    try:
+        nbytes = float(first)
+    except ValueError:
+        return None
+    return round(nbytes / (1024.0 ** 3), 1) if nbytes > 0 else None
+
+
+@functools.lru_cache(maxsize=1)
+def detect_gpu_vram_gb() -> float | None:
+    """Best-effort total VRAM of the primary GPU in GiB, or None when unknown.
+
+    Cached for the process: the probes shell out (``nvidia-smi``, then the
+    Windows registry qword), so this must never be called per item — see the
+    ``/health`` hot-path trap where the accelerator probes blocked the event
+    loop. NEVER raises; an unknown result is a valid 'use the conservative
+    default' signal for the caller, not an error.
+    """
+    return _nvidia_smi_vram_gb() or _windows_registry_vram_gb()
+
+
 def detect_accelerator_status() -> AcceleratorStatus:
     """Return the current ONNX provider + hardware state."""
 
@@ -257,5 +339,6 @@ __all__ = [
     "choose_runtime_install",
     "detect_accelerator_status",
     "detect_gpu_hardware",
+    "detect_gpu_vram_gb",
     "format_runtime_install_hint",
 ]

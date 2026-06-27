@@ -53,12 +53,12 @@ class MemoryEventType(str, Enum):
     # `CONFLICT_WITH_CANONICAL` — retained only to read events written before
     # the SAC soft-tier removal. It was emitted by the former `flag_conflict`
     # tool, now removed; recording a memory↔canonical disagreement is done with
-    # `daecore_annotate` (class `conflicts_with`). No code emits this anymore;
+    # `annotate_memory` (class `conflicts_with`). No code emits this anymore;
     # the member stays so `from_dict` can still read historical events.
     CONFLICT_WITH_CANONICAL = 'conflict_with_canonical'
     # `CONFLICT_RESOLVED` — likewise retained for back-compat reading. Emitted by
     # the former `resolve_conflict` confidence-nudge tool, removed in the SAC
-    # soft-tier kill (a wrong memory is now corrected with `daecore_supersede`,
+    # soft-tier kill (a wrong memory is now corrected with `supersede_memory`,
     # not nudged). No code emits this anymore.
     CONFLICT_RESOLVED = 'conflict_resolved'
     SYNTHESIZED = 'synthesized'

@@ -166,6 +166,10 @@ CREATE TABLE IF NOT EXISTS daecore_meta (
 INDEX_DDL = [
     'CREATE INDEX IF NOT EXISTS idx_records_lifecycle_state ON records(lifecycle_state)',
     'CREATE INDEX IF NOT EXISTS idx_records_state ON records(state)',
+    # Reverse supersession edge: bi-temporal `as_of` recall walks a chain
+    # backward from a head via `WHERE superseded_by = ?`. Without this it is an
+    # O(N) scan per chain step.
+    'CREATE INDEX IF NOT EXISTS idx_records_superseded_by ON records(superseded_by)',
     'CREATE INDEX IF NOT EXISTS idx_events_record_id ON events(record_id)',
     'CREATE INDEX IF NOT EXISTS idx_events_created_at ON events(created_at)',
     'CREATE INDEX IF NOT EXISTS idx_edges_source_id ON edges(source_id)',

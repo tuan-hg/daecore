@@ -72,12 +72,16 @@ When generated memory contradicts canonical evidence:
 1. Investigate evidence, recency, and provenance; canon may be stale and
    memory may be correct.
 2. If the memory is wrong or stale, call
-   `mcp__daecore__daecore_supersede(memory_record_id, correction_reason,
+   `mcp__daecore__supersede_memory(memory_record_id, correction_reason,
    new_content?, evidence_refs?)` to retire it (omit `new_content`) or
    replace it with corrected content. Reversible at any time via
-   `mcp__daecore__daecore_revert_correction(correction_id)`.
+   `mcp__daecore__revert_correction(correction_id)`. To fold ≥2 duplicate
+   or fragment memories into one corrected record, call
+   `mcp__daecore__merge_memories(memory_record_ids, new_content,
+   correction_reason, evidence_refs?)` — one atomic, reversible N→1
+   consolidation (one revert restores them all).
 3. If certainty is insufficient to supersede, call
-   `mcp__daecore__daecore_annotate(memory_record_id, "conflicts_with",
+   `mcp__daecore__annotate_memory(memory_record_id, "conflicts_with",
    note, evidence_refs=[canonical_chunk_id])` to record the disagreement
    as a non-mutating signal without disposing the memory.
 

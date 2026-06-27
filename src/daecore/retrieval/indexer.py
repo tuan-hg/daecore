@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import sys
 import time
@@ -193,6 +194,81 @@ def _index_is_stale(config: Config) -> bool:
     return False
 
 
+class _DmlBatchCapEmbedder:
+    """Caps `.embed()` batch on DirectML so the gte-modernbert seq-512 attention
+    FusedMatMul (batch x seq x seq) can't OOM the GPU. A DML OOM kills the ONNX
+    session with no recovery, so the cap AVOIDS the OOM rather than retrying
+    through a dead session. The cliff is sharp: on an 8GB card batch 16 runs
+    clean while batch 24 already spills nodes to CPU ~7x slower, so the cap is
+    set per-VRAM-tier (see `_auto_dml_embed_cap`). Transparent — every other
+    attribute delegates to the wrapped embedder; CPU/CUDA paths are never wrapped."""
+
+    def __init__(self, inner, cap: int):
+        self._inner = inner
+        self._cap = cap
+
+    def embed(self, texts, batch_size: int = 64, parallel=None):
+        return self._inner.embed(
+            texts, batch_size=min(batch_size, self._cap), parallel=parallel,
+        )
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+# Conservative VRAM tiers for the gte (seq-512) embedder's DirectML batch cap.
+# The 8GB -> 16 anchor is MEASURED (batch 16 clean; batch 24 spills ~7x slower;
+# the seq-512 attention is the binding cost). Larger tiers are deliberately
+# conservative EXTRAPOLATIONS — a too-high cap OOMs fatally on hardware that
+# can't be tested here, and the cliff is sharp — so they sit well below the
+# linear projection. Power users pin the exact ceiling with DAECORE_DML_EMBED_BATCH.
+_DML_EMBED_CAP_FLOOR = 16
+_DML_EMBED_CAP_TIERS: tuple[tuple[float, int], ...] = (
+    (24.0, 48),   # >=24GB (3090/4090-class)
+    (16.0, 32),   # >=16GB
+    (12.0, 24),   # >=12GB
+)
+
+
+def _auto_dml_embed_cap(vram_gb: float | None) -> int:
+    """The DirectML embed-batch cap for a GPU with `vram_gb` of VRAM. Unknown
+    VRAM (None) falls to the measured-safe floor (16) — fail toward the value
+    proven not to OOM rather than guess high."""
+    if vram_gb is not None:
+        for min_gb, cap in _DML_EMBED_CAP_TIERS:
+            if vram_gb >= min_gb:
+                return cap
+    return _DML_EMBED_CAP_FLOOR
+
+
+def _resolve_dml_embed_cap() -> int:
+    """The effective DirectML embed-batch cap from `DAECORE_DML_EMBED_BATCH`:
+    0 (default) -> auto (VRAM tier); >0 -> that explicit cap; <0 -> 0 meaning
+    'disabled, no cap'. The VRAM probe (memoized, shells out) is reached ONLY in
+    auto mode, so an explicit or disabled setting pays nothing."""
+    raw = int(envconf.get('DAECORE_DML_EMBED_BATCH'))
+    if raw > 0:
+        return raw
+    if raw < 0:
+        return 0
+    from daecore.inference.accelerator import detect_gpu_vram_gb
+    return _auto_dml_embed_cap(detect_gpu_vram_gb())
+
+
+def _maybe_cap_dml_batch(result, providers):
+    """Wrap `result` with the DirectML embed-batch cap when on DML; a no-op on
+    CPU/CUDA (the VRAM probe never fires there) or when the cap is disabled
+    (`DAECORE_DML_EMBED_BATCH` < 0). The cap defaults to a VRAM-tier value so a
+    capable GPU runs larger batches with no manual tuning while an 8GB card stays
+    at its measured-safe floor."""
+    if not (providers and 'DmlExecutionProvider' in providers):
+        return result
+    cap = _resolve_dml_embed_cap()
+    if cap > 0:
+        return _DmlBatchCapEmbedder(result, cap)
+    return result
+
+
 def make_embedder(providers=None, model_id: str | None = None):
     """Return an embedder for `model_id` (defaults to `storage.EMBED_MODEL`).
 
@@ -236,7 +312,7 @@ def make_embedder(providers=None, model_id: str | None = None):
         result = LoraOnnxEmbedder(providers=providers)
         _emit_embed_init('factory_call', (time.perf_counter() - t) * 1000)
         _emit_embed_init('total', (time.perf_counter() - t_total) * 1000)
-        return result
+        return _maybe_cap_dml_batch(result, providers)
     t = time.perf_counter()
     from fastembed import TextEmbedding
     _emit_embed_init('fastembed_import', (time.perf_counter() - t) * 1000)
@@ -249,7 +325,7 @@ def make_embedder(providers=None, model_id: str | None = None):
     result = TextEmbedding(effective, providers=providers, **kwargs)
     _emit_embed_init('factory_call', (time.perf_counter() - t) * 1000)
     _emit_embed_init('total', (time.perf_counter() - t_total) * 1000)
-    return result
+    return _maybe_cap_dml_batch(result, providers)
 
 
 def _collect_chunks(config: Config) -> list[dict]:
@@ -1865,6 +1941,7 @@ def _reembed_core(
 
 def _autodetect_workspace_config(
     root: Path, *, embedder_model: str | None = None, embed_for_admission: bool = False,
+    scope_label: str | None = None,
 ):
     """Build a Config for a workspace root with no `daecore.toml` via the
     corpus-admission cascade (convention discovery).
@@ -1934,7 +2011,13 @@ def _autodetect_workspace_config(
             # False, load no model, and stay silent (no spinner on the daemon
             # fold / recall / watcher paths). classify_workspace itself writes
             # nothing to stderr, so the spinner's carriage returns never fight it.
-            with _term_task(f'detecting relevant files ({root.name})', stream=sys.stderr):
+            # `scope_label` lets the --all/global build label this "all
+            # workspaces" instead of each workspace's own dir name; the
+            # single-workspace build leaves it None and names the workspace.
+            with _term_task(
+                f'detecting relevant files ({scope_label or root.name})',
+                stream=sys.stderr,
+            ):
                 report = _admission.classify_workspace(root, embed_fn=_embed_fn)
         else:
             report = _admission.classify_workspace(root, embed_fn=None)
@@ -2021,7 +2104,7 @@ def _workspace_config_from_manifest(workspace_id: str, root: Path, index_path):
 
 def _resolve_workspace_config(
     entry, *, embedder_model: str, embed_for_admission: bool = False,
-    manifest_index_path=None,
+    manifest_index_path=None, scope_label: str | None = None,
 ):
     """Resolve one registered workspace's indexing Config.
 
@@ -2040,6 +2123,10 @@ def _resolve_workspace_config(
     The build path leaves it None (it is the manifest's WRITER, and re-reading a
     stale/absent manifest would defeat the embed-gated resolve). A manifest miss
     falls back to autodetect, so this is purely an optimization.
+
+    `scope_label` overrides the autodetect spinner's name: the --all/global build
+    passes "all workspaces" so it reads as one scope; the single-workspace build
+    leaves it None and the spinner names the workspace dir.
     """
     import dataclasses
 
@@ -2059,6 +2146,7 @@ def _resolve_workspace_config(
                 return mcfg
         return _autodetect_workspace_config(
             root, embedder_model=embedder_model, embed_for_admission=embed_for_admission,
+            scope_label=scope_label,
         )
 
     toml_path = root / 'daecore.toml'
@@ -2330,6 +2418,7 @@ def _build_global_index_core(
         for entry in registry.workspaces:
             pcfg = _resolve_workspace_config(
                 entry, embedder_model=effective_embedder, embed_for_admission=True,
+                scope_label='all workspaces',
             )
             if pcfg is None:
                 skipped.append(entry.workspace_id)
@@ -2555,6 +2644,63 @@ def _build_global_index_core(
             pass
 
 
+def _atomic_swap_index(temp_path: Path, src_path: Path) -> None:
+    """Install the freshly built index over the live one with one atomic rename.
+
+    POSIX renames over an open file fine; Windows does NOT — a serving daemon
+    holds `src_path` open (SQLite opens it without FILE_SHARE_DELETE), so the
+    rename raises ``PermissionError`` (WinError 5). In that one case, stop the
+    daemon under the update lock — so the launcher cannot respawn it into the
+    swap window; it relaunches lazily afterward and the relay reattaches the host
+    transparently — then retry until the OS releases the handle. The POSIX path
+    and the daemon-not-running Windows path never enter the retry. On ultimate
+    failure the rebuilt index is preserved at `temp_path` (the caller does not
+    clear it on the swap path), so no work is lost.
+    """
+    try:
+        temp_path.replace(src_path)
+        return
+    except PermissionError:
+        if os.name != 'nt':
+            raise  # POSIX has no open-file-rename block — a denial here is real
+
+    # Windows + a live daemon holds src_path. Hold the update lock (the launcher
+    # refuses to respawn while it exists), stop the daemon, and retry the swap
+    # until the handle drops. The daemon relaunches on the next MCP call.
+    from daecore.cli.update_commands import _stop_daemon, _update_lock_path
+    lock = _update_lock_path()
+    print(
+        '  daecore: the index is being served; stopping the daemon to install '
+        'the rebuild (it relaunches on the next call)...',
+        file=sys.stderr,
+    )
+    try:
+        lock.write_text(json.dumps({'pid': os.getpid()}), encoding='utf-8')
+    except OSError:
+        pass
+    try:
+        _stop_daemon()
+        last: PermissionError | None = None
+        for _ in range(40):  # ~8s: process exit + Windows handle-release lag
+            try:
+                temp_path.replace(src_path)
+                return
+            except PermissionError as e:
+                last = e
+                time.sleep(0.2)
+        raise RuntimeError(
+            f'could not install the rebuilt index over {src_path}: it stayed '
+            f'locked after the daemon was stopped. The rebuilt index is kept at '
+            f'{temp_path} — stop every process using the index and move it into '
+            f'place, or re-run refresh with the daemon stopped.'
+        ) from last
+    finally:
+        try:
+            lock.unlink()
+        except OSError:
+            pass
+
+
 def build_global_index(config: Config, registry) -> dict:
     """Atomic global rebuild from the registry. Used by `daecore absorb` /
     `daecore refresh`.
@@ -2619,7 +2765,7 @@ def build_global_index(config: Config, registry) -> dict:
             "DAECORE_ALLOW_EMPTY_REBUILD=1 to force."
         )
 
-    temp_path.replace(src_path)  # atomic same-filesystem swap
+    _atomic_swap_index(temp_path, src_path)  # atomic swap; bounces a serving daemon on Windows
     return result
 
 

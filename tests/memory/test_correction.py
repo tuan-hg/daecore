@@ -9,10 +9,14 @@ from pathlib import Path
 
 from daecore.memory import MemoryStore, MemoryTier
 from daecore.memory.correction import (
+    SAC_MERGE_MARKER,
+    SAC_PENDING_WINNER_MARKER,
     CorrectionError,
     annotate_record,
     annotations_for,
     author_chain,
+    correction_summary,
+    merge_records,
     revert_correction,
     supersede_record,
 )
@@ -36,6 +40,17 @@ def _remember(store, content, **kw):
     kw.setdefault('scope', 'daecore')
     kw.setdefault('now', NOW)
     return store.remember(content, **kw)
+
+
+def _mint_hidden_winner(store, content, pending_target_id, *, now=NOW):
+    """Mirror the merge_memories tool's winner mint: a HIDDEN record
+    (state=superseded, lifecycle 'active') carrying the pending marker so
+    merge_records flips it ACTIVE in the same write that hides the targets."""
+    return store.remember(
+        content, tier=MemoryTier.LONG, scope='daecore',
+        state=MemoryState.SUPERSEDED, lifecycle_state='active',
+        metadata={SAC_PENDING_WINNER_MARKER: pending_target_id}, now=now,
+    )
 
 
 class SupersedeRetireTests(unittest.TestCase):
@@ -498,6 +513,304 @@ class RevertAtomicityTests(unittest.TestCase):
                  if e.event_type == MemoryEventType.CORRECTION_REVERTED],
                 [],  # record-first: write failed before the event, none leaked
             )
+
+
+class MergeTests(unittest.TestCase):
+    """N->1 merge core: hide every target, activate the consolidated winner,
+    multi-valued provenance, and a single reversible correction id."""
+
+    def _setup(self, store):
+        a = _remember(store, 'Stripe handles debit cards.')
+        b = _remember(store, 'Stripe handles ACH transfers.')
+        targets = sorted([a.id, b.id])
+        winner = _mint_hidden_winner(store, 'Stripe handles debit and ACH.', targets[0])
+        return a, b, targets, winner
+
+    def test_merge_hides_all_targets_activates_winner_and_links(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = _store(td)
+            a, b, targets, winner = self._setup(store)
+            result = merge_records(
+                store, [a.id, b.id], reason='consolidate payment rails',
+                winner=winner, winner_created=True, activate_winner=True, now=NOW,
+            )
+            self.assertEqual(result['mode'], 'merge')
+            self.assertEqual(result['target_ids'], targets)
+            self.assertEqual(result['winner_id'], winner.id)
+
+            after = _store(td)
+            for tid in targets:
+                rec = after.get(tid)
+                self.assertEqual(rec.state, MemoryState.SUPERSEDED)
+                self.assertEqual(rec.superseded_by, winner.id)
+                self.assertEqual(rec.superseded_at, NOW)
+            win = after.get(winner.id)
+            self.assertEqual(win.state, MemoryState.ACTIVE)
+            self.assertEqual(win.metadata.get(SAC_MERGE_MARKER), targets)
+            self.assertEqual(sorted(win.linked_memory_ids), targets)  # both linked
+
+    def test_merge_stamps_multi_valued_provenance(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = _store(td)
+            a, b, targets, winner = self._setup(store)
+            merge_records(store, [a.id, b.id], reason='consolidate', winner=winner,
+                          winner_created=True, activate_winner=True, now=NOW)
+            summary = correction_summary(_store(td).get(winner.id))
+            self.assertIsNotNone(summary)
+            self.assertEqual(summary['corrected_memory_ids'], targets)
+            self.assertEqual(summary['corrected_memory_id'], targets[0])  # scalar = first
+
+    def test_merge_emits_one_superseded_event_per_target(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = _store(td)
+            a, b, targets, winner = self._setup(store)
+            result = merge_records(store, [a.id, b.id], reason='consolidate', winner=winner,
+                                   winner_created=True, activate_winner=True, now=NOW)
+            evs = [e for e in _store(td).list_events()
+                   if e.event_type == MemoryEventType.SUPERSEDED
+                   and (e.metadata or {}).get('correction_id') == result['correction_id']]
+            self.assertEqual({e.metadata['target_id'] for e in evs}, set(targets))
+            self.assertTrue(all(e.metadata.get('merge') for e in evs))
+            self.assertTrue(all(e.metadata.get('merge_targets') == targets for e in evs))
+
+    def test_revert_merge_restores_all_targets_and_retires_winner(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = _store(td)
+            a, b, targets, winner = self._setup(store)
+            result = merge_records(store, [a.id, b.id], reason='consolidate', winner=winner,
+                                   winner_created=True, activate_winner=True, now=NOW)
+
+            out = revert_correction(store, result['correction_id'], now=NOW + timedelta(days=1))
+
+            after = _store(td)
+            for tid in targets:
+                rec = after.get(tid)
+                self.assertEqual(rec.state, MemoryState.ACTIVE)
+                self.assertIsNone(rec.superseded_by)
+                self.assertIsNone(rec.superseded_at)
+            win = after.get(winner.id)
+            self.assertEqual(win.state, MemoryState.SUPERSEDED)
+            self.assertIsNone(win.superseded_by)  # pure retire — no single predecessor
+            self.assertEqual(out['mode'], 'merge')
+            self.assertEqual(sorted(out['target_ids']), targets)
+            self.assertTrue(out['replacement_retired'])
+
+    def test_revert_merge_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = _store(td)
+            a, b, _, winner = self._setup(store)
+            result = merge_records(store, [a.id, b.id], reason='c', winner=winner,
+                                   winner_created=True, activate_winner=True, now=NOW)
+            revert_correction(store, result['correction_id'], now=NOW + timedelta(days=1))
+            with self.assertRaises(CorrectionError):
+                revert_correction(store, result['correction_id'], now=NOW + timedelta(days=2))
+
+
+class MergeRefusalTests(unittest.TestCase):
+    def test_refuses_fewer_than_two_distinct_targets(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = _store(td)
+            a = _remember(store, 'Only one.')
+            winner = _remember(store, 'Winner.')
+            with self.assertRaises(CorrectionError):
+                merge_records(store, [a.id, a.id], reason='x', winner=winner, now=NOW)
+
+    def test_refuses_winner_among_targets(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = _store(td)
+            a = _remember(store, 'A.')
+            b = _remember(store, 'B.')
+            with self.assertRaises(CorrectionError):
+                merge_records(store, [a.id, b.id], reason='x', winner=store.get(a.id), now=NOW)
+
+    def test_refuses_missing_winner(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = _store(td)
+            a = _remember(store, 'A.')
+            b = _remember(store, 'B.')
+            with self.assertRaises(CorrectionError):
+                merge_records(store, [a.id, b.id], reason='x', winner=None, now=NOW)
+
+    def test_refuses_empty_reason(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = _store(td)
+            a = _remember(store, 'A.')
+            b = _remember(store, 'B.')
+            with self.assertRaises(CorrectionError):
+                merge_records(store, [a.id, b.id], reason='   ', winner=_remember(store, 'W.'), now=NOW)
+
+    def test_refuses_terminal_target_all_or_nothing(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = _store(td)
+            a = _remember(store, 'A.')
+            b = _remember(store, 'B.')
+            supersede_record(store, b.id, reason='retire b', now=NOW)  # b terminal
+            winner = _mint_hidden_winner(store, 'Merged AB.', sorted([a.id, b.id])[0])
+            with self.assertRaises(CorrectionError):
+                merge_records(store, [a.id, b.id], reason='x', winner=winner,
+                              winner_created=True, activate_winner=True, now=NOW)
+            self.assertEqual(_store(td).get(a.id).state, MemoryState.ACTIVE)  # untouched
+
+    def test_refuses_source_anchored_target(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = _store(td)
+            a = _remember(store, 'A.', epistemic_class='canonical')
+            b = _remember(store, 'B.')
+            winner = _mint_hidden_winner(store, 'Merged AB.', sorted([a.id, b.id])[0])
+            with self.assertRaises(CorrectionError):
+                merge_records(store, [a.id, b.id], reason='x', winner=winner,
+                              winner_created=True, activate_winner=True, now=NOW)
+
+
+class MergeAtomicityTests(unittest.TestCase):
+    def test_event_write_failure_leaves_all_targets_recallable(self):
+        # Event-before-record: the SUPERSEDED events write first, so a failure there
+        # aborts before ANY target is hidden — all targets stay active, no dangling
+        # event. The same ordering guard the single supersede uses, over N targets.
+        with tempfile.TemporaryDirectory() as td:
+            store = _store(td)
+            a = _remember(store, 'A fact.')
+            b = _remember(store, 'B fact.')
+            winner = _mint_hidden_winner(store, 'Merged AB fact.', sorted([a.id, b.id])[0])
+
+            def _boom(_event):
+                raise OSError('disk full')
+            store._backend._append_event_unlocked = _boom
+
+            with self.assertRaises(OSError):
+                merge_records(store, [a.id, b.id], reason='merge', winner=winner,
+                              winner_created=True, activate_winner=True, now=NOW)
+
+            after = _store(td)
+            self.assertEqual(after.get(a.id).state, MemoryState.ACTIVE)
+            self.assertEqual(after.get(b.id).state, MemoryState.ACTIVE)
+            self.assertEqual(
+                [e for e in after.list_events() if e.event_type == MemoryEventType.SUPERSEDED], [],
+            )
+
+
+class RevertForkGuardTests(unittest.TestCase):
+    """Reverting a correction whose winner was ITSELF later superseded would restore
+    the predecessor(s) alongside the winner's live successor — a fork. Both the 1→1
+    and N→1 revert paths must refuse (revert the newer correction first)."""
+
+    def test_single_revert_refuses_when_winner_further_superseded(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = _store(td)
+            target = _remember(store, 'Port is 3001.')
+            winner = _remember(store, 'Port is 3000.')
+            c1 = supersede_record(store, target.id, reason='fix port', winner=winner,
+                                  winner_created=True, now=NOW)
+            # The winner is itself corrected by a further supersede.
+            w2 = _remember(store, 'Port is 8080.')
+            supersede_record(store, winner.id, reason='fix again', winner=w2,
+                             winner_created=True, now=NOW)
+
+            # Assert the FORK guard fired (not some other refusal) — a bare
+            # assertRaises would pass even if revert refused for an unrelated reason.
+            with self.assertRaisesRegex(CorrectionError, 'forking the chain'):
+                revert_correction(store, c1['correction_id'], now=NOW + timedelta(days=1))
+            # Nothing restored — the target stays superseded.
+            self.assertEqual(_store(td).get(target.id).state, MemoryState.SUPERSEDED)
+
+    def test_merge_revert_refuses_when_winner_further_superseded(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = _store(td)
+            a = _remember(store, 'Fragment A.')
+            b = _remember(store, 'Fragment B.')
+            targets = sorted([a.id, b.id])
+            winner = _mint_hidden_winner(store, 'Consolidated AB.', targets[0])
+            result = merge_records(store, [a.id, b.id], reason='consolidate', winner=winner,
+                                   winner_created=True, activate_winner=True, now=NOW)
+            # The consolidated winner is itself corrected by a further supersede.
+            w2 = _remember(store, 'Newer consolidated truth.')
+            supersede_record(store, winner.id, reason='correct the merge', winner=w2,
+                             winner_created=True, now=NOW)
+
+            with self.assertRaisesRegex(CorrectionError, 'forking the chain'):
+                revert_correction(store, result['correction_id'], now=NOW + timedelta(days=1))
+            after = _store(td)
+            self.assertEqual(after.get(a.id).state, MemoryState.SUPERSEDED)  # not restored
+            self.assertEqual(after.get(b.id).state, MemoryState.SUPERSEDED)
+
+    def test_revert_still_succeeds_when_winner_pure_retired(self):
+        # A winner RETIRED with no successor (superseded_by None) is not a live fork —
+        # revert still proceeds and restores the target.
+        with tempfile.TemporaryDirectory() as td:
+            store = _store(td)
+            target = _remember(store, 'Port is 3001.')
+            winner = _remember(store, 'Port is 3000.')
+            c1 = supersede_record(store, target.id, reason='fix port', winner=winner,
+                                  winner_created=True, now=NOW)
+            supersede_record(store, winner.id, reason='retire the winner', now=NOW)  # pure retire
+
+            revert_correction(store, c1['correction_id'], now=NOW + timedelta(days=1))
+            self.assertEqual(_store(td).get(target.id).state, MemoryState.ACTIVE)  # restored
+
+
+class MergeAsOfIntegrationTests(unittest.TestCase):
+    """End-to-end tie between the write-side merge and read-side as_of: two
+    separately-active memories merged into one; an as_of BEFORE the merge expands
+    the winner back into BOTH (they coexisted then), while as_of after sees only
+    the winner. Proves the as_of chain walk reads the real supersession edges a
+    merge writes."""
+
+    def test_as_of_before_merge_expands_winner_into_all_merged(self):
+        from daecore.memory.as_of import apply_as_of
+        t0 = datetime(2026, 1, 1, tzinfo=UTC)
+        t1 = datetime(2026, 2, 1, tzinfo=UTC)
+        t2 = datetime(2026, 3, 1, tzinfo=UTC)
+        with tempfile.TemporaryDirectory() as td:
+            store = _store(td)
+            a = _remember(store, 'Stripe for debit.', now=t0)
+            b = _remember(store, 'Stripe for ACH.', now=t0)
+            targets = sorted([a.id, b.id])
+            winner = _mint_hidden_winner(store, 'Stripe for all rails.', targets[0], now=t2)
+            merge_records(store, [a.id, b.id], reason='consolidate', winner=winner,
+                          winner_created=True, activate_winner=True, now=t2)
+
+            item = {'memory_id': winner.id, 'text': 'Stripe for all rails.', 'score': 0.9}
+            out_before, sub, drop, exp = apply_as_of([dict(item)], t1, store)
+            self.assertEqual({r['memory_id'] for r in out_before}, set(targets))  # both surface
+            self.assertEqual((sub, drop, exp), (1, 0, 1))
+
+            out_now, *_ = apply_as_of([dict(item)], NOW, store)
+            self.assertEqual([r['memory_id'] for r in out_now], [winner.id])  # winner only
+
+
+class RevertRetryPathTests(unittest.TestCase):
+    """Self-heal retry: a crashed replace leaves the winner minted HIDDEN, so the
+    retry re-finds it (winner_created=False) and ACTIVATES it (winner_activated=True).
+    The SUPERSEDED event then records replacement_created=False — but the winner WAS
+    authored by this correction, so revert must still retire it. Keying the cycle-back
+    off replacement_created alone forked (target restored + winner left active)."""
+
+    def test_revert_retires_winner_authored_via_retry_activation(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = _store(td)
+            target = _remember(store, 'Port is 3001.')
+            # Mint the hidden winner exactly as the tool does on a crashed attempt 1.
+            winner = _mint_hidden_winner(store, 'Port is 3000.', target.id)
+            # Retry: winner already exists (winner_created=False), activate it.
+            result = supersede_record(
+                store, target.id, reason='replace', winner=winner,
+                winner_created=False, activate_winner=True, now=NOW,
+            )
+            evs = [e for e in _store(td).list_events()
+                   if e.event_type == MemoryEventType.SUPERSEDED
+                   and (e.metadata or {}).get('correction_id') == result['correction_id']]
+            self.assertEqual(len(evs), 1)
+            self.assertFalse(evs[0].metadata['replacement_created'])  # winner_created=False
+            self.assertTrue(evs[0].metadata['winner_activated'])      # activated on retry
+            self.assertEqual(_store(td).get(winner.id).state, MemoryState.ACTIVE)
+
+            out = revert_correction(store, result['correction_id'], now=NOW + timedelta(days=1))
+
+            after = _store(td)
+            self.assertEqual(after.get(target.id).state, MemoryState.ACTIVE)       # restored
+            self.assertEqual(after.get(winner.id).state, MemoryState.SUPERSEDED)   # winner retired (no fork)
+            self.assertEqual(after.get(winner.id).superseded_by, target.id)        # cycled back
+            self.assertTrue(out['replacement_retired'])
 
 
 if __name__ == '__main__':

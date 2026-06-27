@@ -560,7 +560,7 @@ def cmd_memory(args):
 
 def cmd_correction_revert(args):
     """Undo a supersession at any time — operator parity for
-    the agent-facing daecore_revert_correction MCP tool. Restores the target from
+    the agent-facing revert_correction MCP tool. Restores the target from
     its revert snapshot; cycles back an authored replacement. Idempotent."""
     from daecore.memory.correction import CorrectionError, revert_correction
 

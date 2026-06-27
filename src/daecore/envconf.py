@@ -272,6 +272,18 @@ _REGISTRY: dict[str, EnvVar] = {
         'DAECORE_EMBED_BATCH_SIZE', int, 64,
         'Embedder batch size', OwnerCategory.SEARCH,
     ),
+    'DAECORE_DML_EMBED_BATCH': EnvVar(
+        'DAECORE_DML_EMBED_BATCH', int, 0,
+        'Max embed batch on DirectML, where the gte-modernbert seq-512 attention '
+        '(batch x seq x seq) OOMs a small GPU with no recovery — a DML OOM kills '
+        'the session, so this caps to AVOID the OOM, never retries it. 0 (default) '
+        '= auto: derive the cap from detected VRAM (8GB-class -> 16, the '
+        'measured-safe max where batch 24 already spills ~7x slower; larger GPUs '
+        'scale up conservatively). >0 = pin the cap explicitly (per-machine '
+        'tuning). <0 = disable the cap (advanced/non-OOM hardware). CPU/CUDA '
+        'ignore it.',
+        OwnerCategory.SEARCH,
+    ),
     'DAECORE_INGEST_MAX_RAM_PCT': EnvVar(
         'DAECORE_INGEST_MAX_RAM_PCT', int, 95,
         'System-RAM percent at/above which ingest slows down — a last-resort '
@@ -443,7 +455,7 @@ _REGISTRY: dict[str, EnvVar] = {
         OwnerCategory.SERVER,
     ),
     'DAECORE_MCP_TOOL_TIMEOUT_SEC': EnvVar(
-        'DAECORE_MCP_TOOL_TIMEOUT_SEC', float, 25.0,
+        'DAECORE_MCP_TOOL_TIMEOUT_SEC', float, 30.0,
         'Native per-tool MCP execution timeout in seconds; 0 disables',
         OwnerCategory.SERVER,
     ),
@@ -474,8 +486,9 @@ _REGISTRY: dict[str, EnvVar] = {
         OwnerCategory.DAEMON,
     ),
     'DAECORE_IDLE_TIMEOUT_SEC': EnvVar(
-        'DAECORE_IDLE_TIMEOUT_SEC', int, 1800,
-        'Idle-timeout before auto-shutdown', OwnerCategory.DAEMON,
+        'DAECORE_IDLE_TIMEOUT_SEC', int, 28800,
+        'Idle seconds before daemon auto-shutdown (default 28800 = 8h, matching '
+        'the CLI/hook default); 0 disables', OwnerCategory.DAEMON,
     ),
     'DAECORE_AUTO_UPDATE': EnvVar(
         'DAECORE_AUTO_UPDATE', bool, False,
@@ -489,7 +502,7 @@ _REGISTRY: dict[str, EnvVar] = {
         OwnerCategory.SALIENCE,
     ),
     'DAECORE_ADVISORY_TOKEN_BUDGET': EnvVar(
-        'DAECORE_ADVISORY_TOKEN_BUDGET', int, 1500,
+        'DAECORE_ADVISORY_TOKEN_BUDGET', int, 5000,
         'Per-session advisory token budget for pre-attentive Salience reminders',
         OwnerCategory.SALIENCE,
     ),

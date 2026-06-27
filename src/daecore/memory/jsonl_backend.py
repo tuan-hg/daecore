@@ -193,6 +193,18 @@ class JsonlBackend:
         recall-layer concern)."""
         return self._read_records().get(record_id)
 
+    def predecessors_of(self, record_id: str) -> list[MemoryRecord]:
+        """Records whose ``superseded_by`` points at ``record_id`` — the reverse
+        supersession edge for walking a bi-temporal chain backward. O(store) here
+        (no on-disk index); the SqlcipherBackend serves this from
+        ``idx_records_superseded_by``. Mirrors that contract: returns terminal
+        rows, never the record itself.
+        """
+        return [
+            r for r in self._read_records().values()
+            if r.superseded_by == record_id
+        ]
+
     def last_observed_at(self):
         """Return the maximum ``observed_at`` across all on-disk records.
 

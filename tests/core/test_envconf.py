@@ -82,7 +82,10 @@ class DaemonDefaultsTests(unittest.TestCase):
         self.assertEqual(envconf.REGISTRY['DAECORE_DAEMON_PORT'].default, 7424)
 
     def test_mcp_tool_timeout_default_is_below_codex_client_timeout(self):
-        self.assertEqual(envconf.REGISTRY['DAECORE_MCP_TOOL_TIMEOUT_SEC'].default, 25.0)
+        # 30s + the relay's 15s read buffer = 45s, still under the ~60s MCP client
+        # read timeout, so the daemon's own timeout error always arrives first.
+        self.assertEqual(envconf.REGISTRY['DAECORE_MCP_TOOL_TIMEOUT_SEC'].default, 30.0)
+        self.assertLess(envconf.REGISTRY['DAECORE_MCP_TOOL_TIMEOUT_SEC'].default, 60.0)
 
 
 class RegistryShapeTests(unittest.TestCase):

@@ -1,10 +1,13 @@
-"""Status banners pin the LoRA modules as dormant / deprecated.
+"""Status banners pin the dormant / deprecated LoRA modules.
 
-Three modules carry no active production callers but stay in the wheel
-so an existing bundle remains usable when opted in. Each must carry a
-status banner immediately after its module docstring; the regression
-guard reads the file and asserts the banner survived future docstring
-edits.
+Two modules — lora_bundle (DEPRECATED) and lora_embedder (DORMANT, the default
+embedder is the fastembed gte path, not the LoRA one) — carry no active
+production callers but stay in the wheel so an existing bundle remains usable
+when opted in. Each must carry a status banner immediately after its module
+docstring; the regression guard reads the file and asserts the banner survived
+future docstring edits. lora_reranker is NOT covered: it became the active
+default reranker path (daecore/gte-reranker-modernbert), so it carries no
+dormancy banner.
 """
 from __future__ import annotations
 
@@ -25,9 +28,3 @@ class LoraStatusBannerTests(unittest.TestCase):
         content = (SRC / 'lora_embedder.py').read_text(encoding='utf-8')
         self.assertIn('Status: DORMANT', content)
         self.assertIn('DAECORE_EMBED_MODEL', content)
-
-    def test_lora_reranker_has_dormant_banner(self):
-        content = (SRC / 'lora_reranker.py').read_text(encoding='utf-8')
-        self.assertIn('Status: DORMANT', content)
-        self.assertIn('DAECORE_RERANKER', content)
-        self.assertIn('AdaptiveReranker', content)

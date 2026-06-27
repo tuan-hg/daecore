@@ -75,7 +75,17 @@ SAC_PENDING_WINNER_MARKER = '_sac_pending_winner'
 # ("corrected mem_X: <reason>") without scanning the event log — same rationale as
 # the authors/annotations denormalization. The reason otherwise lives only on the
 # SUPERSEDED event (keyed by the loser), so a winner→reason join would be O(events).
+# A 1→1 correction stamps a scalar ``target_id``; an N→1 merge stamps a
+# ``target_ids`` list (see merge_records).
 SAC_CORRECTION_PROVENANCE_KEY = '_sac_correction'
+
+# Marker stamped on a winner authored by an N→1 MERGE (the sorted list of merged
+# target ids). Revert consults it for two jobs the scalar SAC_REPLACEMENT_MARKER
+# can't do: (1) confirm the winner is one THIS merge minted, and (2) select the
+# merge revert mode — cycle the winner back as a PURE RETIRE (superseded_by=None),
+# because a merged winner has no single predecessor to point at, unlike a 1→1
+# replacement which points back at its one restored target.
+SAC_MERGE_MARKER = '_sac_merges'
 
 # Annotate — non-mutating signals denormalised onto the record (capped) so recall
 # surfaces them O(1) without scanning the event log. The FIFO cap is also the
@@ -421,20 +431,175 @@ def supersede_record(
 
 
 # --------------------------------------------------------------------------
+# Merge (N→1 supersede — the multi-target sibling of supersede_record)
+# --------------------------------------------------------------------------
+
+def merge_records(
+    store: Any,
+    target_ids: list[str],
+    *,
+    reason: str,
+    winner: MemoryRecord,
+    winner_created: bool = False,
+    activate_winner: bool = False,
+    runtime: str | None = None,
+    session: str | None = None,
+    evidence_refs: list[str] | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Merge ≥2 memories into one winner — supersede every target in favour of a
+    single consolidated replacement, atomically, under one correction id.
+
+    The N→1 sibling of :func:`supersede_record`. Each target is hidden from recall
+    (lossless, preserved on disk) and back-linked to ``winner``; the winner carries
+    multi-valued provenance (every merged target id) plus :data:`SAC_MERGE_MARKER`,
+    so a later :func:`revert_correction` restores ALL targets and retires the winner
+    as a pure retire. All N hides + the winner activation land in ONE record-file
+    write, so atomicity is identical to a single supersede: a crash leaves nothing
+    hidden (retry-clean) or everything hidden behind durable events — never a torn
+    subset.
+
+    ``winner`` is required (a merge always replaces); ``winner.id`` must not be a
+    target; ≥2 distinct targets are required (one target is a plain supersede, not a
+    merge). ``winner_created`` / ``activate_winner`` carry the same crash-window
+    semantics as :func:`supersede_record`: the caller mints the winner HIDDEN, and
+    this commit flips it ACTIVE in the same write that hides the targets, gated on
+    the pending marker so a pre-existing record ``new_content`` collapsed onto is
+    never resurrected or marked.
+
+    Refuses missing / already-retired / source-anchored targets. Emits one
+    ``SUPERSEDED`` event per target (all sharing ``correction_id`` and carrying
+    ``merge=True`` + the full ``merge_targets`` list + that target's revert
+    snapshot). Returns ``{correction_id, target_ids, winner_id, mode='merge'}``.
+    """
+    now = now or utc_now()
+    reason = (reason or '').strip()
+    if not reason:
+        raise CorrectionError('merge requires a non-empty correction reason')
+    reason = reason[:_REASON_MAX]
+    if winner is None:
+        raise CorrectionError('merge requires a winner record')
+    targets = sorted(dict.fromkeys(target_ids or []))  # distinct, deterministic order
+    if len(targets) < 2:
+        raise CorrectionError('merge requires at least 2 distinct target memory ids')
+    if winner.id in targets:
+        raise CorrectionError('a record cannot be a merge target of itself')
+
+    correction_id = new_correction_id('+'.join(targets), now, reason)
+    winner_id = winner.id
+
+    def _mutate(records):
+        # Mutate the winner object that lives in `records` so winner-side writes
+        # (linked_memory_ids, activation, markers) persist; fall back to the passed
+        # winner only if it vanished (concurrent forget) — its back-links then
+        # simply won't persist, same benign fallback as supersede.
+        fresh_winner = records.get(winner_id)
+        winner_for_fields = fresh_winner if fresh_winner is not None else winner
+
+        # Validate EVERY target before mutating ANY — a refusal aborts the whole
+        # merge with nothing written (all-or-nothing; a torn merge never persists).
+        resolved: list[MemoryRecord] = []
+        for tid in targets:
+            target = records.get(tid)
+            if target is None:
+                raise CorrectionError(f'merge target {tid!r} not found')
+            if target.state in TERMINAL_STATES:
+                raise CorrectionError(
+                    f'{tid!r} is already retired (state={target.state.value}); '
+                    'nothing to merge'
+                )
+            if is_source_anchored(target):
+                raise CorrectionError(
+                    f'{tid!r} is source-anchored ({target.epistemic_class}); edit the '
+                    'source document instead — a merge would be undone by the next reindex'
+                )
+            resolved.append(target)
+
+        # All validated — hide each target and emit its SUPERSEDED event (carrying
+        # its own pre-mutation snapshot, captured BEFORE the field mutation).
+        events: list[MemoryEvent] = []
+        for target in resolved:
+            snapshot = capture_snapshot(target)
+            apply_supersession_fields(target, winner_for_fields, now=now)
+            append_author(target, build_author_entry(
+                runtime=runtime, session=session, action='superseded',
+                now=now, correction_id=correction_id,
+            ))
+            events.append(MemoryEvent(
+                record_id=target.id,
+                event_type=MemoryEventType.SUPERSEDED,
+                created_at=now,
+                reason=reason,
+                metadata={
+                    'correction_id': correction_id,
+                    'target_id': target.id,
+                    'winner_id': winner_id,
+                    'merge': True,
+                    'merge_targets': list(targets),
+                    'replacement_created': bool(winner_created),
+                    'snapshot': snapshot,
+                    'evidence_refs': list(evidence_refs or []),
+                    'runtime': runtime,
+                    'session': session,
+                },
+            ))
+
+        # Winner side: activate the hidden mint (gated on the pending marker, so a
+        # pre-existing record new_content collapsed onto is never resurrected), then
+        # stamp the merge marker + multi-valued provenance.
+        winner_activated = False
+        if fresh_winner is not None:
+            wmeta = dict(fresh_winner.metadata or {})
+            if (
+                activate_winner
+                and fresh_winner.state == MemoryState.SUPERSEDED
+                and wmeta.get(SAC_PENDING_WINNER_MARKER) in targets
+            ):
+                fresh_winner.state = MemoryState.ACTIVE
+                wmeta.pop(SAC_PENDING_WINNER_MARKER, None)
+                fresh_winner.updated_at = now
+                winner_activated = True
+            if winner_created or winner_activated:
+                # Cycle-back + mode marker for revert, and denormalized provenance so
+                # recall surfaces "merged mem_A, mem_B: <reason>" O(1). Gated on
+                # created/activated so a collapse onto a pre-existing record (no
+                # mint) is never marked — revert then leaves that bystander alone.
+                wmeta[SAC_MERGE_MARKER] = list(targets)
+                wmeta[SAC_CORRECTION_PROVENANCE_KEY] = {
+                    'target_ids': list(targets),
+                    'reason': reason,
+                    'correction_id': correction_id,
+                    'at': format_time(now),
+                }
+            fresh_winner.metadata = wmeta
+
+        result = {
+            'correction_id': correction_id,
+            'target_ids': list(targets),
+            'winner_id': winner_id,
+            'mode': 'merge',
+        }
+        return events, result
+
+    # Event-before-record (same as supersede): the SUPERSEDED events carry the revert
+    # snapshots, so they must be durable before any target is hidden.
+    return _commit_correction_under_lock(store, _mutate, event_before_record=True)
+
+
+# --------------------------------------------------------------------------
 # Revert (reversibility primitive)
 # --------------------------------------------------------------------------
 
-def _find_supersession_event(store: Any, correction_id: str) -> MemoryEvent | None:
-    """The SUPERSEDED event bearing this correction_id. Correction ids are unique,
-    and content-migration SUPERSEDED events carry no correction_id, so this never
-    collides with a non-SAC supersession."""
-    for event in store.list_events():
-        if (
-            event.event_type == MemoryEventType.SUPERSEDED
-            and (event.metadata or {}).get('correction_id') == correction_id
-        ):
-            return event
-    return None
+def _find_supersession_events(store: Any, correction_id: str) -> list[MemoryEvent]:
+    """Every SUPERSEDED event bearing this correction_id — exactly one for a 1→1
+    supersede, one per merged target for an N→1 merge (all share the id). Correction
+    ids are unique and content-migration SUPERSEDED events carry no correction_id,
+    so this never collides with a non-SAC supersession."""
+    return [
+        event for event in store.list_events()
+        if event.event_type == MemoryEventType.SUPERSEDED
+        and (event.metadata or {}).get('correction_id') == correction_id
+    ]
 
 
 def _already_reverted(store: Any, correction_id: str) -> bool:
@@ -459,6 +624,10 @@ def revert_correction(
     cycled back (itself retired, pointing at the restored original). Idempotent:
     a second revert of the same correction is refused.
 
+    An N→1 merge correction is dispatched to the multi-target path, which restores
+    EVERY merged target and retires the consolidated winner as a pure retire (it
+    has no single predecessor to point back at).
+
     Restores the TARGET exactly to its pre-supersession state. It does not unwind
     winner-side write residue (the back-link added to a replacement's
     ``linked_memory_ids``, or reinforcement side effects when ``new_content``
@@ -466,16 +635,37 @@ def revert_correction(
     is not a recall filter and a cycled-back replacement is itself retired."""
     now = now or utc_now()
 
-    event = _find_supersession_event(store, correction_id)
-    if event is None:
+    events = _find_supersession_events(store, correction_id)
+    if not events:
         raise CorrectionError(f'no supersession found for correction {correction_id!r}')
     if _already_reverted(store, correction_id):
         raise CorrectionError(f'correction {correction_id!r} has already been reverted')
 
+    # An N→1 merge wrote one SUPERSEDED event per target (all carrying merge=True);
+    # restoring it takes the multi-target path. A 1→1 supersede stays on the single
+    # path below, byte-for-byte unchanged.
+    if any((e.metadata or {}).get('merge') for e in events):
+        return _revert_merge(
+            store, correction_id, events,
+            runtime=runtime, session=session, reason=reason, now=now,
+        )
+
+    event = events[0]
     meta = event.metadata or {}
     target_id = meta['target_id']
     winner_id = meta.get('winner_id')
-    cycle_back_winner = bool(meta.get('replacement_created') and winner_id)
+    # A replacement authored by THIS correction must be cycled back on revert.
+    # `replacement_created` is true only on a first-try mint (winner_created); the
+    # self-heal RETRY path re-finds the hidden winner (winner_created=False) and
+    # ACTIVATES it (winner_activated=True), authoring it just the same. Keying off
+    # `replacement_created` alone would skip the cycle-back on that retry path and
+    # leave the target restored alongside a still-active replacement (a fork). Both
+    # signals are persisted on the SUPERSEDED event; consume both. The inner guard
+    # still confirms SAC_REPLACEMENT_MARKER so a bystander new_content collapsed
+    # onto is never retired.
+    cycle_back_winner = bool(
+        (meta.get('replacement_created') or meta.get('winner_activated')) and winner_id
+    )
 
     def _mutate(records):
         target = records.get(target_id)
@@ -491,6 +681,25 @@ def revert_correction(
                 f"correction {correction_id!r} target {target.id!r} is not in a superseded "
                 f'state (state={target.state.value}); refusing to overwrite it'
             )
+        if cycle_back_winner:
+            # Fail-closed against forking the chain: if this correction's authored
+            # replacement was ITSELF later superseded by a FURTHER correction,
+            # restoring the target now would leave it active alongside that live
+            # successor. Refuse — revert the newer correction first (LIFO). A winner
+            # superseded back onto our own target (a crashed prior revert's cycle-back,
+            # superseded_by == target_id) or pure-retired (None) is not a live fork.
+            w = records.get(winner_id)
+            if (
+                w is not None
+                and (w.metadata or {}).get(SAC_REPLACEMENT_MARKER) == target_id
+                and w.state in TERMINAL_STATES
+                and w.superseded_by not in (None, target_id)
+            ):
+                raise CorrectionError(
+                    f"correction {correction_id!r}: its replacement {winner_id!r} was itself "
+                    f"superseded (by {w.superseded_by!r}); revert that newer correction first "
+                    'to avoid forking the chain'
+                )
         _restore_snapshot(target, meta['snapshot'], now=now)
         append_author(target, build_author_entry(
             runtime=runtime, session=session, action='reverted',
@@ -545,6 +754,138 @@ def revert_correction(
     return _commit_correction_under_lock(store, _mutate, event_before_record=False)
 
 
+def _revert_merge(
+    store: Any,
+    correction_id: str,
+    events: list[MemoryEvent],
+    *,
+    runtime: str | None,
+    session: str | None,
+    reason: str | None,
+    now: datetime,
+) -> dict[str, Any]:
+    """Restore EVERY target of an N→1 merge and retire the consolidated winner.
+
+    Mirrors single revert's record-before-event ordering, but over N targets in ONE
+    mutate (one record-file write) so the restore is atomic — a crash leaves all
+    targets restored (REVERTED events may be lost, retry-safe) or none. The winner
+    is a PURE RETIRE (``superseded_by=None``): a merged winner has no single
+    predecessor to point at. All-or-nothing: if any target can no longer be cleanly
+    restored (forgotten, or already restored), the whole revert refuses with nothing
+    written — a partially-reverted merge (winner gone but only some parents back)
+    would be incoherent.
+    """
+    winner_id = (events[0].metadata or {}).get('winner_id')
+    # Each merged target restores from ITS OWN event's snapshot (targets were
+    # authored at different times / had different confidence). Keyed by target id.
+    snap_by_target = {
+        (e.metadata or {})['target_id']: (e.metadata or {})['snapshot']
+        for e in events
+    }
+
+    def _mutate(records):
+        # Fail-closed against forking the chain: if the consolidated winner was
+        # ITSELF later superseded by a further correction, restoring all merged
+        # targets now would leave them active alongside that live successor. Refuse
+        # — revert the newer correction first. A winner pure-retired with no successor
+        # (superseded_by None, e.g. by this revert's own crashed retry) is not a fork.
+        _w = records.get(winner_id) if winner_id else None
+        if (
+            _w is not None
+            and (_w.metadata or {}).get(SAC_MERGE_MARKER)
+            and _w.state in TERMINAL_STATES
+            and _w.superseded_by is not None
+        ):
+            raise CorrectionError(
+                f"merge {correction_id!r}: the consolidated record {winner_id!r} was itself "
+                f"superseded (by {_w.superseded_by!r}); revert that newer correction first "
+                'to avoid forking the chain'
+            )
+        # Validate every target before mutating any (all-or-nothing). A SUPERSEDED
+        # record can't be re-superseded, so the only ways out of SUPERSEDED are this
+        # revert or a forget — both leave state != SUPERSEDED, which this guard
+        # catches (also the idempotency guard: a second revert finds them restored).
+        resolved: list[MemoryRecord] = []
+        for tid in snap_by_target:
+            target = records.get(tid)
+            if target is None:
+                raise CorrectionError(
+                    f"merge {correction_id!r} target {tid!r} not found"
+                )
+            if target.state != MemoryState.SUPERSEDED:
+                raise CorrectionError(
+                    f"merge {correction_id!r} target {tid!r} is not in a superseded "
+                    f'state (state={target.state.value}); refusing to overwrite it'
+                )
+            resolved.append(target)
+
+        events_out: list[MemoryEvent] = []
+        for target in resolved:
+            _restore_snapshot(target, snap_by_target[target.id], now=now)
+            append_author(target, build_author_entry(
+                runtime=runtime, session=session, action='reverted',
+                now=now, correction_id=correction_id,
+            ))
+            events_out.append(MemoryEvent(
+                record_id=target.id,
+                event_type=MemoryEventType.CORRECTION_REVERTED,
+                created_at=now,
+                reason=(reason or '').strip()[:_REASON_MAX] or None,
+                metadata={
+                    'correction_id': correction_id,
+                    'target_id': target.id,
+                    'winner_id': winner_id,
+                    'merge': True,
+                    'runtime': runtime,
+                    'session': session,
+                },
+            ))
+
+        # Retire the shared winner ONCE — pure retire (no single predecessor). Gated
+        # on SAC_MERGE_MARKER + this correction's id in the winner's provenance, so a
+        # bystander new_content collapsed onto (unmarked) is left untouched, exactly
+        # as the single path guards its cycle-back with SAC_REPLACEMENT_MARKER.
+        winner_retired = False
+        if winner_id:
+            winner = records.get(winner_id)
+            prov = (winner.metadata or {}).get(SAC_CORRECTION_PROVENANCE_KEY) if winner else None
+            if (
+                winner is not None
+                and winner.state != MemoryState.SUPERSEDED
+                and (winner.metadata or {}).get(SAC_MERGE_MARKER)
+                and prov is not None
+                and prov.get('correction_id') == correction_id
+            ):
+                winner.state = MemoryState.SUPERSEDED
+                winner.lifecycle_state = 'superseded'
+                winner.superseded_at = now
+                winner.superseded_by = None  # merged winner has no single predecessor
+                winner.updated_at = now
+                append_author(winner, build_author_entry(
+                    runtime=runtime, session=session, action='reverted',
+                    now=now, correction_id=correction_id,
+                ))
+                winner_retired = True
+
+        result = {
+            'correction_id': correction_id,
+            # `target_id` (scalar) kept for result-shape parity with single revert;
+            # `target_ids` is the full restored set.
+            'target_id': resolved[0].id,
+            'target_ids': [t.id for t in resolved],
+            'restored_state': resolved[0].state.value,
+            'replacement_retired': winner_retired,
+            'winner_id': winner_id,
+            'mode': 'merge',
+        }
+        return events_out, result
+
+    # Record-before-event (same as single revert): restores are durable before the
+    # REVERTED markers, so a crash never strands a target superseded behind a
+    # REVERTED event.
+    return _commit_correction_under_lock(store, _mutate, event_before_record=False)
+
+
 # --------------------------------------------------------------------------
 # Annotate (non-mutating signal)
 # --------------------------------------------------------------------------
@@ -573,19 +914,29 @@ def annotation_summary(record: MemoryRecord) -> list[dict[str, Any]]:
 
 
 def correction_summary(record: MemoryRecord) -> dict[str, Any] | None:
-    """Correction provenance for recall surfacing on a WINNER: which memory this
-    record corrected and why. Denormalized at supersede (SAC_CORRECTION_PROVENANCE_KEY)
-    so this is an O(1) metadata read — no event-log scan. None when the record
-    superseded nothing (the common case)."""
+    """Correction provenance for recall surfacing on a WINNER: which memory/memories
+    this record corrected and why. Denormalized at supersede/merge
+    (SAC_CORRECTION_PROVENANCE_KEY) so this is an O(1) metadata read — no event-log
+    scan. None when the record superseded nothing (the common case).
+
+    A 1→1 correction carries a scalar ``corrected_memory_id``; an N→1 merge carries
+    a ``corrected_memory_ids`` list AND a scalar ``corrected_memory_id`` (its first
+    entry) so a scalar-only consumer still sees a corrected id."""
     prov = (record.metadata or {}).get(SAC_CORRECTION_PROVENANCE_KEY)
     if not prov:
         return None
-    return {
-        'corrected_memory_id': prov.get('target_id'),
+    summary = {
         'reason': prov.get('reason'),
         'correction_id': prov.get('correction_id'),
         'at': prov.get('at'),
     }
+    merged = prov.get('target_ids')
+    if merged is not None:
+        summary['corrected_memory_ids'] = list(merged)
+        summary['corrected_memory_id'] = merged[0] if merged else None
+    else:
+        summary['corrected_memory_id'] = prov.get('target_id')
+    return summary
 
 
 def annotate_record(
@@ -685,6 +1036,7 @@ __all__ = [
     'AUTHORS_KEY',
     'CorrectionError',
     'SAC_CORRECTION_PROVENANCE_KEY',
+    'SAC_MERGE_MARKER',
     'SAC_PENDING_WINNER_MARKER',
     'SAC_REPLACEMENT_MARKER',
     'SOURCE_ANCHORED_CLASSES',
@@ -698,6 +1050,7 @@ __all__ = [
     'capture_snapshot',
     'correction_summary',
     'is_source_anchored',
+    'merge_records',
     'new_correction_id',
     'revert_correction',
     'supersede_record',

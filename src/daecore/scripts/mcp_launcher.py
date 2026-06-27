@@ -1342,8 +1342,8 @@ async def _resume_after_reconnect(state, up_write, down_write, init_response) ->
             id=request_id,
             error=ErrorData(
                 code=-32000,
-                message="daecore daemon restarted mid-call; the call was not "
-                        "confirmed — retry it",
+                message="daecore daemon was slow or unreachable; the call is "
+                        "unconfirmed -- retry it",
             ),
         )
         await down_write.send(SessionMessage(message=JSONRPCMessage(error)))

@@ -11,6 +11,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 def _stub_sqlite_vec():
@@ -603,6 +604,165 @@ class LoraTokenizerSwapTests(unittest.TestCase):
         # the unrelated webhook passage. Tests the pair-mode tokenization
         # produces meaningful cross-encoder scores end-to-end.
         self.assertGreater(scores[1], scores[0])
+
+
+class DmlBatchCapTests(unittest.TestCase):
+    """The VRAM-tiered DirectML embed-batch cap: `_auto_dml_embed_cap`,
+    `_resolve_dml_embed_cap`, `_maybe_cap_dml_batch`, `_DmlBatchCapEmbedder`.
+
+    Invariants pinned here: the cap wraps ONLY on DirectML; the expensive VRAM
+    probe is reached ONLY in auto mode (env 0) AND only on DML — never on the
+    CPU query path (the /health hot-path trap); unknown VRAM falls to the
+    measured-safe floor (16), never a guess-high.
+    """
+
+    _PROBE = 'daecore.inference.accelerator.detect_gpu_vram_gb'
+
+    def test_auto_cap_unknown_vram_uses_floor(self):
+        self.assertEqual(indexer._auto_dml_embed_cap(None), 16)
+
+    def test_auto_cap_tiers_and_boundaries(self):
+        cases = [
+            (6.0, 16), (8.0, 16), (11.9, 16),   # <12GB and the 8GB anchor
+            (12.0, 24), (15.0, 24),             # 12-16GB tier (boundary inclusive)
+            (16.0, 32), (23.9, 32),             # 16-24GB tier
+            (24.0, 48), (48.0, 48), (80.0, 48),  # >=24GB tier, no runaway
+        ]
+        for vram, expected in cases:
+            with self.subTest(vram_gb=vram):
+                self.assertEqual(indexer._auto_dml_embed_cap(vram), expected)
+
+    def test_resolve_explicit_positive_wins_without_probing(self):
+        with mock.patch.dict(os.environ, {'DAECORE_DML_EMBED_BATCH': '40'}), \
+                mock.patch(self._PROBE) as probe:
+            self.assertEqual(indexer._resolve_dml_embed_cap(), 40)
+        probe.assert_not_called()  # an explicit cap must not pay the VRAM probe
+
+    def test_resolve_negative_disables_without_probing(self):
+        with mock.patch.dict(os.environ, {'DAECORE_DML_EMBED_BATCH': '-1'}), \
+                mock.patch(self._PROBE) as probe:
+            self.assertEqual(indexer._resolve_dml_embed_cap(), 0)  # 0 == no cap
+        probe.assert_not_called()
+
+    def test_resolve_zero_is_auto_from_detected_vram(self):
+        with mock.patch.dict(os.environ, {'DAECORE_DML_EMBED_BATCH': '0'}), \
+                mock.patch(self._PROBE, return_value=24.0):
+            self.assertEqual(indexer._resolve_dml_embed_cap(), 48)
+
+    def test_cpu_path_never_wraps_or_probes(self):
+        sentinel = _RecordingEmbedder(dim=4)
+        with mock.patch.dict(os.environ, {'DAECORE_DML_EMBED_BATCH': '0'}), \
+                mock.patch(self._PROBE) as probe:
+            out = indexer._maybe_cap_dml_batch(sentinel, ['CPUExecutionProvider'])
+        self.assertIs(out, sentinel)   # identity: unwrapped off DML
+        probe.assert_not_called()      # hot-path safety: no VRAM probe off DML
+
+    def test_dml_auto_wraps_with_tier_cap(self):
+        inner = _RecordingEmbedder(dim=4)
+        with mock.patch.dict(os.environ, {'DAECORE_DML_EMBED_BATCH': '0'}), \
+                mock.patch(self._PROBE, return_value=8.0):
+            out = indexer._maybe_cap_dml_batch(
+                inner, ['DmlExecutionProvider', 'CPUExecutionProvider'])
+        self.assertIsInstance(out, indexer._DmlBatchCapEmbedder)
+        self.assertEqual(out._cap, 16)  # 8GB-class -> measured-safe floor
+
+    def test_dml_disabled_does_not_wrap(self):
+        inner = _RecordingEmbedder(dim=4)
+        with mock.patch.dict(os.environ, {'DAECORE_DML_EMBED_BATCH': '-1'}):
+            out = indexer._maybe_cap_dml_batch(inner, ['DmlExecutionProvider'])
+        self.assertIs(out, inner)  # disabled -> no wrap even on DML
+
+    def test_wrapper_clamps_batch_size_then_delegates(self):
+        recorded = {}
+
+        class _Spy:
+            def embed(self, texts, batch_size=None, parallel=None):
+                recorded['batch_size'] = batch_size
+                return iter(())
+
+        capped = indexer._DmlBatchCapEmbedder(_Spy(), cap=16)
+        list(capped.embed(['a'], batch_size=64))
+        self.assertEqual(recorded['batch_size'], 16)  # 64 clamped down to cap
+        list(capped.embed(['a'], batch_size=8))
+        self.assertEqual(recorded['batch_size'], 8)   # below cap: passed through
+
+    def test_wrapper_delegates_unknown_attributes(self):
+        capped = indexer._DmlBatchCapEmbedder(_RecordingEmbedder(dim=7), cap=16)
+        self.assertEqual(capped.dim, 7)  # __getattr__ delegates to the inner embedder
+
+
+class RefreshScopeLabelTests(unittest.TestCase):
+    """The --all/global build labels the 'detecting relevant files' spinner
+    'all workspaces'; the single-workspace build leaves it None so the spinner
+    names the workspace dir (`scope_label or root.name`). Pins the threading
+    from `_resolve_workspace_config` into `_autodetect_workspace_config`.
+    """
+
+    def _fake_entry(self, root):
+        return types.SimpleNamespace(root_path=root, workspace_id='ws1')
+
+    def test_resolve_forwards_scope_label_to_autodetect(self):
+        with tempfile.TemporaryDirectory() as tmp:  # no daecore.toml -> autodetect
+            with mock.patch.object(
+                indexer, '_autodetect_workspace_config', return_value=None,
+            ) as auto:
+                indexer._resolve_workspace_config(
+                    self._fake_entry(tmp), embedder_model='m',
+                    embed_for_admission=True, scope_label='all workspaces',
+                )
+            auto.assert_called_once()
+            self.assertEqual(auto.call_args.kwargs.get('scope_label'), 'all workspaces')
+
+    def test_resolve_defaults_scope_label_to_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                indexer, '_autodetect_workspace_config', return_value=None,
+            ) as auto:
+                indexer._resolve_workspace_config(
+                    self._fake_entry(tmp), embedder_model='m', embed_for_admission=True,
+                )
+            self.assertIsNone(auto.call_args.kwargs.get('scope_label'))
+
+
+class AtomicSwapTests(unittest.TestCase):
+    """`_atomic_swap_index` — the index install. Normally one atomic rename; on
+    Windows where a serving daemon holds the target open, it stops the daemon
+    under the update lock, retries, and lets it relaunch. POSIX and the
+    daemon-not-running Windows path must never bounce the daemon.
+    """
+
+    def test_swap_succeeds_without_touching_the_daemon(self):
+        tmp, src = mock.Mock(), mock.Mock()
+        with mock.patch('daecore.cli.update_commands._stop_daemon') as stop:
+            indexer._atomic_swap_index(tmp, src)
+        tmp.replace.assert_called_once_with(src)
+        stop.assert_not_called()  # the happy path never imports/stops the daemon
+
+    def test_windows_lock_bounces_daemon_then_retries(self):
+        tmp, src = mock.Mock(), mock.Mock()
+        # First rename is blocked (daemon holds it); after the stop it succeeds.
+        tmp.replace.side_effect = [PermissionError(5, 'Access is denied'), None]
+        lock = mock.Mock()
+        with mock.patch('os.name', 'nt'), \
+                mock.patch('daecore.cli.update_commands._stop_daemon',
+                           return_value=True) as stop, \
+                mock.patch('daecore.cli.update_commands._update_lock_path',
+                           return_value=lock), \
+                mock.patch.object(indexer.time, 'sleep'):
+            indexer._atomic_swap_index(tmp, src)
+        stop.assert_called_once()
+        self.assertEqual(tmp.replace.call_count, 2)  # blocked, then succeeded
+        lock.write_text.assert_called_once()         # update lock taken...
+        lock.unlink.assert_called_once()             # ...and released in finally
+
+    def test_posix_permission_error_is_real_and_reraises(self):
+        tmp, src = mock.Mock(), mock.Mock()
+        tmp.replace.side_effect = PermissionError(13, 'Permission denied')
+        with mock.patch('os.name', 'posix'), \
+                mock.patch('daecore.cli.update_commands._stop_daemon') as stop:
+            with self.assertRaises(PermissionError):
+                indexer._atomic_swap_index(tmp, src)
+        stop.assert_not_called()  # POSIX denial is real, not a daemon-lock artifact
 
 
 if __name__ == '__main__':

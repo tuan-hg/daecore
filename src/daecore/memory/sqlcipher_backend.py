@@ -153,6 +153,22 @@ class SqlcipherBackend:
             return None
         return MemoryRecord.from_dict(json.loads(row['payload']))
 
+    def predecessors_of(self, record_id: str) -> list[MemoryRecord]:
+        """Records whose ``superseded_by`` points at ``record_id`` — the reverse
+        supersession edge, used to walk a bi-temporal chain backward from a head.
+
+        Served from ``idx_records_superseded_by`` so it stays cheap as the
+        tombstone set grows. Usually 0 or 1 row; >1 only under content-addressed
+        convergence (two records corrected to the same winner id), which the
+        caller resolves deterministically. Returns terminal/superseded rows
+        (those ARE the predecessors); never the record itself.
+        """
+        conn = self._connection()
+        rows = conn.execute(
+            'SELECT payload FROM records WHERE superseded_by = ?', (record_id,)
+        ).fetchall()
+        return [MemoryRecord.from_dict(json.loads(r['payload'])) for r in rows]
+
     def write_records(self, records: dict[str, MemoryRecord]) -> None:
         """Replace the stored records with the supplied mapping.
 

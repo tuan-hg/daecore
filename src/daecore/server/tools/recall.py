@@ -12,8 +12,6 @@ from __future__ import annotations
 import json
 import time
 
-from mcp.server.fastmcp import Context
-
 from daecore.server import mcp  # mcp is bound before tools is imported
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.workspace.registry import load_registry  # module-level so tests can patch it
@@ -110,7 +108,7 @@ def _make_facet_recall_tool(
         memory_class: str | None = None,
         include_derived: bool = False,
         include_memory: bool = True,
-        as_of: str | None = None,  # TODO: recency filtering (accepted, unused)
+        as_of: str | None = None,
         workspaces: str | None = None,
         ctx=None,
     ) -> str:
@@ -127,6 +125,14 @@ def _make_facet_recall_tool(
         max_results = _s._clamp_max_results(max_results)
         agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
         request_cwd = _s._extract_request_cwd(ctx)
+
+        as_of_dt = None
+        if as_of is not None:
+            from daecore.memory.as_of import parse_as_of
+            try:
+                as_of_dt = parse_as_of(as_of)
+            except ValueError as e:
+                return f"ERROR: {e}"
 
         try:
             workspace_ids, local_workspace_ids, foreign_floor = _s._resolve_scoping(
@@ -155,7 +161,11 @@ def _make_facet_recall_tool(
         # Query-time memory federation reads the mutable store and activates
         # recalled memories — same reasons recall_memory / recall_timeline /
         # brief bypass the result cache. Corpus-only calls keep caching.
-        cached = _s._cache_get(cache_key) if not federate_memory else None
+        cached = (
+            _s._cache_get(cache_key)
+            if not federate_memory and as_of_dt is None
+            else None
+        )
         if cached is not None:
             body, hits, results = cached
             memory_items: list[dict] = []
@@ -187,6 +197,7 @@ def _make_facet_recall_tool(
             )
             _s._profile_recall('search_total', (time.perf_counter() - t) * 1000)
             memory_items = []
+            memory_scope = None
             if federate_memory:
                 from pathlib import Path
 
@@ -210,6 +221,9 @@ def _make_facet_recall_tool(
                         query_embedding=q,
                         local_workspace_ids=local_workspace_ids,
                         foreign_floor=foreign_floor,
+                        # as_of is a read-only historical view — do not activate /
+                        # promote the current heads on a time-travel query.
+                        record_activation=(as_of_dt is None),
                     )
                     memory_items = [
                         item for item in memory_context.get('items', [])
@@ -217,10 +231,36 @@ def _make_facet_recall_tool(
                     ]
                 except Exception:  # noqa: BLE001 — memory channel must never break corpus recall
                     memory_items = []
+
+            as_of_note = ''
+            if as_of_dt is not None:
+                from daecore.memory import MemoryStore
+                from daecore.memory.as_of import apply_as_of, resolve_history
+                _as_of_store = MemoryStore(_s._get_config())
+                # Corpus rows pass through apply_as_of (no memory_id). The memory
+                # axis additionally pulls in this facet's supersession-chain
+                # predecessors, so a term that lives only in a retired version
+                # still surfaces — and SUPERSEDED-only keeps archived/quarantined
+                # records hidden. Only when memory is actually being federated.
+                results, _sub_c, _drop_c, _exp_c = apply_as_of(results, as_of_dt, _as_of_store)
+                _sub_m = _drop_m = _exp_m = 0
+                if federate_memory:
+                    memory_items, _sub_m, _drop_m, _exp_m = resolve_history(
+                        memory_items, query, as_of_dt, _as_of_store,
+                        scope=memory_scope, limit=max_results, facet=query_facet,
+                    )
+                as_of_note = (
+                    f"\n\n_as_of {as_of}: substituted {_sub_c + _sub_m}, "
+                    f"dropped {_drop_c + _drop_m}, expanded {_exp_c + _exp_m} "
+                    f"(versions current at that time)._"
+                )
+
             t = time.perf_counter()
 
             from daecore.server.formatting import (
                 format_memory_results as _format_memory_results,
+            )
+            from daecore.server.formatting import (
                 format_simple_results as _format_simple_results,
             )
             corpus_parts = _format_simple_results(label, results)
@@ -242,9 +282,11 @@ def _make_facet_recall_tool(
                     + json.dumps(metadata, sort_keys=True)
                 )
                 body = f'{no_match_msg}{metadata_block}'
+            if as_of_note:
+                body = body + as_of_note
             _s._profile_recall('format', (time.perf_counter() - t) * 1000)
             hits = len(results) + len(memory_items)
-            if not federate_memory:
+            if not federate_memory and as_of_dt is None:
                 _s._cache_put(cache_key, body, hits, results)
             cache_hit = False
 
@@ -322,7 +364,9 @@ def _make_facet_recall_tool(
         f"    include_memory: also surface facet-matching generated memory "
         f"from store.enc at query time (default True). Corpus-only when "
         f"False; memory is lower-authority evidence.\n"
-        f"    as_of: accepted for forward-compatibility; currently unused."
+        f"    as_of: ISO-8601 timestamp for bi-temporal recall — returns the "
+        f"version of each memory current at that time (supersession-aware). "
+        f"Omit for current state."
     )
     return _tool
 
@@ -351,6 +395,7 @@ def _make_timeline_recall_tool():
         max_results: int = 20,
         order: str = 'desc',
         scope: str | None = None,
+        as_of: str | None = None,
         ctx=None,
     ) -> str:
         import daecore.server as _s
@@ -365,6 +410,14 @@ def _make_timeline_recall_tool():
         max_results = _s._clamp_max_results(max_results)
         order = 'asc' if str(order).lower() == 'asc' else 'desc'
         agent_runtime, agent_session = _s._extract_agent_attribution(ctx)
+
+        as_of_dt = None
+        if as_of is not None:
+            from daecore.memory.as_of import parse_as_of
+            try:
+                as_of_dt = parse_as_of(as_of)
+            except ValueError as e:
+                return f"ERROR: {e}"
 
         # No result cache: the merged stream reads the mutable memory store
         # (records.jsonl), which never bumps the index DB mtime the result
@@ -389,6 +442,17 @@ def _make_timeline_recall_tool():
             scope=scope,
         )
         _s._profile_recall('search_total', (time.perf_counter() - t) * 1000)
+        as_of_note = ''
+        if as_of_dt is not None:
+            from daecore.memory import MemoryStore
+            from daecore.memory.as_of import apply_as_of
+            results, _sub, _drop, _exp = apply_as_of(
+                results, as_of_dt, MemoryStore(_s._get_config())
+            )
+            as_of_note = (
+                f"\n\n_as_of {as_of}: substituted {_sub}, dropped {_drop}, "
+                f"expanded {_exp} (versions current at that time)._"
+            )
         t = time.perf_counter()
         from daecore.server.formatting import (
             format_simple_results as _format_simple_results,
@@ -410,6 +474,8 @@ def _make_timeline_recall_tool():
                 + json.dumps(metadata, sort_keys=True)
             )
             body = f'{no_match_msg}{metadata_block}'
+        if as_of_note:
+            body = body + as_of_note
         _s._profile_recall('format', (time.perf_counter() - t) * 1000)
         hits = len(results)
         cache_hit = False
@@ -482,6 +548,8 @@ def _make_timeline_recall_tool():
         "    until: optional inclusive upper bound, ISO date (YYYY-MM-DD).\n"
         "    max_results: cap on returned items (default 20).\n"
         "    order: 'desc' (newest first, default) or 'asc' (oldest first).\n"
+        "    as_of: ISO-8601 timestamp — reconstruct the stream as believed at "
+        "that time (each thread shown at the version current then).\n"
         "    scope: None follows `[scope] mode`; 'all' spans every scope; any "
         "other value filters memory items to that workspace scope.\n\n"
         "Honest degradation: corpus `corpus_date` is empty until the schema-v10 "
@@ -633,6 +701,5 @@ def _register_facet_recall_tools():
 
 # Register all fixed recall tools immediately on import. The parent module
 # (mcp + config) is fully initialized before this module is imported.
-import daecore.server as _parent_server  # noqa: E402 -- after mcp is bound
 
 _register_facet_recall_tools()

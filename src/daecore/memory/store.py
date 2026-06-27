@@ -553,6 +553,15 @@ class MemoryStore:
     def get(self, record_id: str) -> MemoryRecord | None:
         return self._engine.get(record_id)
 
+    def predecessors_of(self, record_id: str) -> list[MemoryRecord]:
+        """Reverse supersession edge — records superseded BY ``record_id``.
+
+        Reads the durable backend (chain edges are committed at supersede);
+        used by bi-temporal ``as_of`` recall to walk a chain backward from a
+        head. Returns terminal/superseded rows; never the record itself.
+        """
+        return self._backend.predecessors_of(record_id)
+
     def list_records(self, *, include_inactive: bool = False) -> list[MemoryRecord]:
         return self._engine.list_records(include_inactive=include_inactive)
 

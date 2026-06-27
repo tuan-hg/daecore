@@ -411,8 +411,18 @@ class ComprehensionClassifier:
         # ingest batches like the embedder, constructed+run on the same build
         # thread (no cross-thread DML hazard). LockedSession serializes run()
         # for non-concurrency-safe EPs.
+        # DeBERTa-v3's disentangled-attention query/key_proj nodes have no CPU
+        # kernel the constant-folder can use, so ORT logs a benign WARNING per
+        # node per layer (~70 lines) at every session build — the model is
+        # correct; the optimizer just skips folding those nodes. Raise THIS
+        # session's log floor to ERROR so that noise stays out of refresh/serve
+        # output. Scoped to the classifier session (the only noisy one); the
+        # global default logger is left untouched.
+        so = ort.SessionOptions()
+        so.log_severity_level = 3  # ERROR — drop the benign constant-folding spam
         self._session = LockedSession(ort.InferenceSession(
             str(self.model_dir / 'model.onnx'),
+            sess_options=so,
             providers=self._providers or _embedder_providers(),
         ))
 

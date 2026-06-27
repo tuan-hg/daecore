@@ -25,8 +25,23 @@ class MemorySearchHit:
     reasons: list[str]
 
 
+# Separators the token regex keeps INSIDE a token so identifiers survive whole
+# (`file.py`, `a/b/c`, `some-flag`) but which are meaningless at a token EDGE:
+# prose attaches them as punctuation (`Report.` -> `report.`, `end-` -> `end`),
+# so a clean query token (`report`) would miss the punctuated record token.
+# Stripping both ends normalizes the prose case while leaving internal
+# separators intact. `_tokens` runs on query AND record alike, so the
+# normalization is symmetric and exact-overlap matching is preserved.
+_EDGE_PUNCT = './-'
+
+
 def _tokens(text: str) -> set[str]:
-    return {t.lower() for t in _TOKEN_RE.findall(text or '') if len(t) > 1}
+    out: set[str] = set()
+    for raw in _TOKEN_RE.findall(text or ''):
+        t = raw.strip(_EDGE_PUNCT).lower()
+        if len(t) > 1:
+            out.add(t)
+    return out
 
 
 def _record_text(record: MemoryRecord) -> str:
@@ -38,9 +53,16 @@ def _record_text(record: MemoryRecord) -> str:
     ])
 
 
-def score_memory(record: MemoryRecord, query: str, *, now: datetime | None = None) -> MemorySearchHit | None:
+def score_memory(
+    record: MemoryRecord, query: str, *, now: datetime | None = None,
+    include_terminal: bool = False,
+) -> MemorySearchHit | None:
     now = now or utc_now()
-    if record.state in TERMINAL_STATES:
+    # Terminal records (superseded/expired/archived/quarantined) are excluded from
+    # normal recall. ``include_terminal`` is the opt-in for the as_of "deliberate
+    # recall" fallback: a query whose term lives ONLY in a retired version must be
+    # able to find that version, then resolve it via the supersession chain.
+    if not include_terminal and record.state in TERMINAL_STATES:
         return None
     q_terms = _tokens(query)
     r_terms = _tokens(_record_text(record))
@@ -92,20 +114,28 @@ def search_memory(
     query: str,
     *,
     now: datetime | None = None,
-    limit: int = 10,
+    limit: int | None = 10,
     tier: MemoryTier | str | None = None,
     scope: str | None = None,
+    include_terminal: bool = False,
 ) -> list[MemorySearchHit]:
+    """Ranked lexical hits. ``limit=None`` returns the FULL ranked list (the
+    caller then applies its own filter+cap) — needed when a post-fetch filter
+    must not be starved by a window pre-capped before the filter runs."""
     now = now or utc_now()
     tier_filter = MemoryTier(tier) if tier else None
     hits: list[MemorySearchHit] = []
-    for record in store.list_records():
+    # ``list_records`` excludes inactive (superseded/expired/...) records by default;
+    # the terminal-inclusive fallback needs them, so lift the filter in lockstep —
+    # score_memory then admits them. Without this, include_terminal is dead code
+    # (the record is filtered one level up before scoring).
+    for record in store.list_records(include_inactive=include_terminal):
         if tier_filter and record.tier != tier_filter:
             continue
         if scope is not None and not _scope_matches(record, scope):
             continue
-        hit = score_memory(record, query, now=now)
+        hit = score_memory(record, query, now=now, include_terminal=include_terminal)
         if hit:
             hits.append(hit)
     hits.sort(key=lambda h: (h.score, h.record.updated_at), reverse=True)
-    return hits[:limit]
+    return hits if limit is None else hits[:limit]

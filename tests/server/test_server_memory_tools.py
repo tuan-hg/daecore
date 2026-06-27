@@ -154,6 +154,41 @@ class RecallMemoryTests(unittest.TestCase):
         self.assertIn('memory:mem-pending', body)
         self.assertIn('pending memtable content about topic10', body)
 
+    def test_recall_memory_as_of_skips_pending_memtable_overlay(self):
+        # The memtable holds CURRENT, unflushed writes; a time-travel read must
+        # not consult it, or a pending row would surface as the belief at a past
+        # T (apply_as_of can't time-bound an overlay row it cannot load).
+        from unittest.mock import patch
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        empty_context = {'items': [], 'filtered_total': 0,
+                         'filtered_reasons': {}}
+
+        scan_calls = []
+
+        class FakeWriteQueue:
+            def scan(self, query, limit=20):
+                scan_calls.append(query)
+                return [
+                    {
+                        'chunk_id': 'mem-pending',
+                        'content': 'pending memtable content about topic10',
+                        'scope': 'scope-a',
+                        'score': 0.5,
+                    },
+                ]
+
+        with patch('daecore.retrieval.context_composer.retrieve_memory_context',
+                   return_value=empty_context), \
+             patch('daecore.memory.MemoryStore', autospec=True), \
+             patch('daecore.memory.search.search_memory', return_value=[]), \
+             patch.object(server, '_get_write_queue', return_value=FakeWriteQueue()):
+            body = server.recall_memory(
+                'topic10', scope='scope-a', as_of='2020-01-01')
+
+        self.assertEqual(scan_calls, [])  # overlay gated off on a time-travel read
+        self.assertNotIn('mem-pending', body)
+        self.assertNotIn('pending memtable content about topic10', body)
+
     def test_recall_memory_applies_strict_scope_by_default(self):
         from unittest.mock import patch
 

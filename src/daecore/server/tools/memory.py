@@ -67,6 +67,7 @@ def recall_memory(
     scope: str | None = None,
     include_candidates: bool = True,
     include_superseded: bool = False,
+    as_of: str | None = None,
     ctx: Context | None = None,
 ) -> str:
     """Hybrid search over generated adaptive memory (peer source to canonical recalls).
@@ -123,6 +124,9 @@ def recall_memory(
             is reaped from the index, so it never surfaces as its own result.
             Default False; the cheap winner-side provenance (`correction`:
             corrected id + reason) is always present.
+        as_of: ISO-8601 timestamp for bi-temporal recall — return each memory
+            at the version current at that time (supersession-aware). Omit for
+            current state.
     """
     import daecore.server as _s
     from daecore.memory import MemoryStore
@@ -136,6 +140,14 @@ def recall_memory(
     except ValueError as e:
         return f"ERROR: {e}"
     max_results = _s._clamp_max_results(max_results)
+
+    as_of_dt = None
+    if as_of is not None:
+        from daecore.memory.as_of import parse_as_of
+        try:
+            as_of_dt = parse_as_of(as_of)
+        except ValueError as e:
+            return f"ERROR: {e}"
 
     config = _s._get_config()
     scope_config = getattr(config, 'scope', None)
@@ -170,41 +182,70 @@ def recall_memory(
         searcher=_searcher, query_embedding=_q_emb,
         local_workspace_ids=_local_workspace_ids,
         foreign_floor=_foreign_floor,
+        # An as_of query is a read-only historical view ("what was believed at
+        # T?"); it must NOT reinforce or promote today's active head. Suppress
+        # activation on the time-travel path; normal recall still activates.
+        record_activation=(as_of_dt is None),
     )
     items = memory_context.get('items', [])
 
-    try:
-        wq = _s._get_write_queue()
-        raw_memtable = wq.scan(query, limit=max_results)
-        if read_scope is not None:
-            filtered = [e for e in raw_memtable if e.get('scope') == read_scope]
-        else:
-            filtered = _s._scope_filter_memtable_entries(
-                raw_memtable,
-                scope_mode,
-                _s._detect_scope(Path(config.repo_root)),
+    # The WriteQueue memtable holds CURRENT, unflushed writes: they have no
+    # historical interval and cannot be the belief at a past T. Skip the overlay
+    # on a time-travel read so a pending write can't contaminate the historical
+    # view — apply_as_of can't time-bound a row it cannot load from the durable
+    # store, so an appended pending row would otherwise pass through unchanged.
+    if as_of_dt is None:
+        try:
+            wq = _s._get_write_queue()
+            raw_memtable = wq.scan(query, limit=max_results)
+            if read_scope is not None:
+                filtered = [e for e in raw_memtable if e.get('scope') == read_scope]
+            else:
+                filtered = _s._scope_filter_memtable_entries(
+                    raw_memtable,
+                    scope_mode,
+                    _s._detect_scope(Path(config.repo_root)),
+                )
+            seen_ids = {it.get('memory_id') for it in items}
+            for row in filtered:
+                rid = row.get('chunk_id')
+                if not rid or rid in seen_ids:
+                    continue
+                seen_ids.add(rid)
+                items.append({
+                    'authority': 'generated_memory',
+                    'memory_id': rid,
+                    'text': row.get('text') or row.get('content', ''),
+                    'content': row.get('content', ''),
+                    'tier': None,
+                    'state': 'pending',
+                    'linked_memory_ids': [],
+                    'composite_score': float(row.get('score', 0.5)),
+                })
+            items = items[:max_results]
+        except Exception as _wal_exc:  # noqa: BLE001
+            logger.debug(
+                'recall_memory: WAL scan failed — memtable results unavailable',
+                exc_info=_wal_exc,
             )
-        seen_ids = {it.get('memory_id') for it in items}
-        for row in filtered:
-            rid = row.get('chunk_id')
-            if not rid or rid in seen_ids:
-                continue
-            seen_ids.add(rid)
-            items.append({
-                'authority': 'generated_memory',
-                'memory_id': rid,
-                'text': row.get('text') or row.get('content', ''),
-                'content': row.get('content', ''),
-                'tier': None,
-                'state': 'pending',
-                'linked_memory_ids': [],
-                'composite_score': float(row.get('score', 0.5)),
-            })
-        items = items[:max_results]
-    except Exception as _wal_exc:  # noqa: BLE001
-        logger.debug(
-            'recall_memory: WAL scan failed — memtable results unavailable',
-            exc_info=_wal_exc,
+
+    as_of_note = ''
+    if as_of_dt is not None:
+        # Time-travel read. Resolve the candidate set to the versions current at
+        # T AND augment it with the query's supersession-chain predecessors, so a
+        # term that lives ONLY in a retired version surfaces even when unrelated
+        # active hits are present (resolving just the current set would silently
+        # drop it — the prior `not items` gate had exactly that hole). The
+        # historical scan is restricted to SUPERSEDED records so lifecycle-hidden
+        # archived/quarantined memories never resurface; scoped to read_scope.
+        from daecore.memory.as_of import resolve_history
+        items, _sub, _drop, _exp = resolve_history(
+            items, query, as_of_dt, store, scope=read_scope, limit=max_results,
+        )
+        as_of_note = (
+            f"\n\n_as_of {as_of}: substituted {_sub}, dropped {_drop}, "
+            f"expanded {_exp} (versions current at that time; supersession "
+            f"predecessors included)._"
         )
 
     from daecore.server.formatting import format_memory_results as _format_memory_results
@@ -236,6 +277,8 @@ def recall_memory(
                 'For canonical evidence on this topic, try `brief(task)` '
                 'or a per-source `recall_<source>` tool.'
             )
+    if as_of_note:
+        body = body + as_of_note
     elapsed_ms = (time.perf_counter() - t0) * 1000
     log_results = [
         {

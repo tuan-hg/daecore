@@ -23,10 +23,11 @@ applies. Deprecated entries are kept until a future release and emit a
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `DAECORE_AUTO_UPDATE` | bool | `False` | Opt in to auto-update polling |
+| `DAECORE_CLI` | Path | _(unset)_ | Absolute path to the venv `daecore` console script. Rendered into the MCP host env so the native-free relay (which imports no daecore and cannot resolve the venv interpreter) can cold-start the daemon via `daecore serve` without importing the package |
 | `DAECORE_DAEMON_MODE` | str | `auto` | Daemon mode: auto \| off \| force |
 | `DAECORE_DAEMON_PORT` | int | `7424` | Daemon HTTP port |
 | `DAECORE_DAEMON_URL` | str | _(unset)_ | Override daemon URL for client connections |
-| `DAECORE_IDLE_TIMEOUT_SEC` | int | `1800` | Idle-timeout before auto-shutdown |
+| `DAECORE_IDLE_TIMEOUT_SEC` | int | `28800` | Idle seconds before daemon auto-shutdown (default 28800 = 8h, matching the CLI/hook default); 0 disables |
 | `DAECORE_LAUNCHER_SPAWN_BUDGET_SEC` | float | `30.0` | Overall daemon auto-spawn budget before the launcher gives up |
 | `DAECORE_SPAWN_TIMEOUT` | int | `60` | Daemon spawn /health probe timeout (sec); ONNX cold start can take 30-60s on first daemon spawn, so 15s was insufficient |
 
@@ -54,6 +55,8 @@ applies. Deprecated entries are kept until a future release and emit a
 | `DAECORE_QUERY_LOG` | bool | `True` | Enable query log writes |
 | `DAECORE_QUERY_LOG_PATH` | Path | _(unset)_ | Override queries.jsonl path |
 | `DAECORE_REINDEX_LOG_PATH` | Path | _(unset)_ | Override reindex.jsonl path |
+| `DAECORE_SALIENCE_LOG` | bool | `True` | Enable Salience fire/nudge/skip decision-audit log writes |
+| `DAECORE_SALIENCE_LOG_PATH` | Path | _(unset)_ | Override salience_decisions.jsonl path |
 
 ## paths
 
@@ -66,7 +69,8 @@ applies. Deprecated entries are kept until a future release and emit a
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `DAECORE_ADVISORY_TOKEN_BUDGET` | int | `1500` | Per-session advisory token budget for pre-attentive Salience reminders |
+| `DAECORE_ADVISORY_TOKEN_BUDGET` | int | `5000` | Per-session advisory token budget for pre-attentive Salience reminders |
+| `DAECORE_NUDGE_COOLDOWN_SECONDS` | int | `0` | Frequency cap (seconds) on the generic "utilize Daecore" adoption nudge; 0 disables nudging |
 | `DAECORE_SALIENCE_ENABLED` | bool | `True` | Enable the Salience efferent firing engine + /salience/evaluate route |
 
 ## search
@@ -82,13 +86,17 @@ applies. Deprecated entries are kept until a future release and emit a
 | `DAECORE_BUNDLE_REGISTRY_REPO` | str | `daecore` | GitHub repo name for bundle distribution |
 | `DAECORE_COMPREHENSION_CLASSIFIER_DIR` | Path | _(unset)_ | Comprehension-classifier model directory (opt-in). When unset or missing, facet stamping is deterministic-only (frontmatter/override seeds) and free-form remember() stamps observation |
 | `DAECORE_DISABLE_RERANKER` | bool | `False` | Hard-disable reranker entirely |
+| `DAECORE_DML_EMBED_BATCH` | int | `0` | Max embed batch on DirectML, where the gte-modernbert seq-512 attention (batch x seq x seq) OOMs a small GPU with no recovery — a DML OOM kills the session, so this caps to AVOID the OOM, never retries it. 0 (default) = auto: derive the cap from detected VRAM (8GB-class -> 16, the measured-safe max where batch 24 already spills ~7x slower; larger GPUs scale up conservatively). >0 = pin the cap explicitly (per-machine tuning). <0 = disable the cap (advanced/non-OOM hardware). CPU/CUDA ignore it. |
 | `DAECORE_EAGER_LOAD` | bool | `False` | Pre-load models at startup instead of lazy |
 | `DAECORE_EMBED_BATCH_SIZE` | int | `64` | Embedder batch size |
 | `DAECORE_EMBED_MODEL` | str | _(unset)_ | Embedder model ID (env overrides daecore.toml when set) |
+| `DAECORE_INGEST_MAX_RAM_PCT` | int | `95` | System-RAM percent at/above which ingest slows down — a last-resort guard against a 100%-RAM freeze, NOT a comfort margin. Below it the build runs at full batch (GPU fully utilized); at/above it the embed batch shrinks to claw back headroom. 0 or 100+ disables (also a no-op without psutil). |
 | `DAECORE_LORA_ONNX_DIR` | Path | _(unset)_ | Local LoRA embedder bundle directory (opt-in) |
 | `DAECORE_LORA_RERANKER_DIR` | Path | _(unset)_ | Local LoRA reranker bundle directory (opt-in) |
 | `DAECORE_OCI_RANK_MODE` | str | `''` | Coordinate-conditioned ranking over the fused pool: "" (unset / on) \| off \| shadow \| on; shadow computes per-row feature layers for telemetry without reordering |
 | `DAECORE_PARAPHRASE_ROUTE` | bool | `True` | Enable paraphrase router (default ON) |
+| `DAECORE_RECALL_FOREIGN_FLOOR` | float | `-1.0` | Dense-cosine floor a FOREIGN-workspace row must clear to be admitted under the "global" posture; local rows are floor-exempt. -1.0 (default) means "use the embedder-calibrated early-exit floor" (_dense_thresholds_for). Any value in [0,1] overrides with an explicit floor. Eval-tuned. |
+| `DAECORE_RECALL_LOCAL_BOOST` | float | `0.5` | Additive rank-pseudo-score boost applied to active-workspace (local) rows under the "global" cross-workspace posture, in normalized rank space (each row scores (len-index)/len in (0,1]); 0.5 lifts a local row by half the full rank span. Conservative entry value; eval-tuned. 0 disables the boost (pure relevance). |
 | `DAECORE_RERANKER` | str | _(unset)_ | Reranker model ID (env overrides daecore.toml when set) |
 | `DAECORE_RERANK_CAP` | int | `0` | Fixed cross-encoder score-depth override (eval / escape hatch). 0 (default) selects the K-relative depth max(2*top_k, 50), which always exceeds the cut so rerank can promote into the visible window |
 | `DAECORE_RERANK_DECISION_CACHE_SEC` | int | `60` | GPU/CPU decision cache TTL |
@@ -117,7 +125,7 @@ applies. Deprecated entries are kept until a future release and emit a
 | `DAECORE_AUTO_REFRESH_ON_STALE` | bool | `False` | Auto-trigger refresh when index is stale on capture-context |
 | `DAECORE_MCP_ALLOW_REFRESH` | bool | `False` | Allow the MCP refresh_archive tool to mutate |
 | `DAECORE_MCP_RATE_LIMIT_PER_MIN` | int | `60` | Per-client per-tool MCP call cap over a rolling minute |
-| `DAECORE_MCP_TOOL_TIMEOUT_SEC` | float | `25.0` | Native per-tool MCP execution timeout in seconds; 0 disables |
+| `DAECORE_MCP_TOOL_TIMEOUT_SEC` | float | `30.0` | Native per-tool MCP execution timeout in seconds; 0 disables |
 
 ## setup
 

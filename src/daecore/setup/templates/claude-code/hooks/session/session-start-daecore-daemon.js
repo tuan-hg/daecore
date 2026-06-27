@@ -14,7 +14,9 @@ const RENDERED_DAECORE = '{{daecore_command}}';
 const RENDERED_CONFIG = '{{config_path}}';
 const RENDERED_HOST = '{{daemon_bind_host}}';
 const RENDERED_PORT = '{{daemon_port}}';
-const IDLE_TIMEOUT_SEC = '3600';
+// 28800s = 8h, matching the CLI argparse + env defaults so the idle window is
+// the same no matter how the daemon is spawned.
+const IDLE_TIMEOUT_SEC = '28800';
 const MCP_RATE_LIMIT_PER_MIN = '180';
 const TRUTHY = new Set(['1', 'true', 'yes', 'on']);
 

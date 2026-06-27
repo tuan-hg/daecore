@@ -57,7 +57,7 @@ class StableIdTests:
         server_computed = memory_id(constrained_2, scope)
 
         assert server_computed == expected, (
-            'server-side id must equal MemoryStore-side id so daecore_supersede + '
+            'server-side id must equal MemoryStore-side id so supersede_memory + '
             'get() succeed after the drainer runs'
         )
 
@@ -66,7 +66,7 @@ class StableIdTests:
 
         Guards against drift in MemoryStore's id-computation: if the
         helper-to-helper comparison drifts apart from production behavior,
-        daecore_supersede/get against the returned id would silently break.
+        supersede_memory/get against the returned id would silently break.
         """
         from daecore.memory.schema import (
             memory_id,
@@ -108,7 +108,7 @@ class StableIdTests:
         record = store.get(server_id)
         assert record is not None, (
             'durable get(returned_id) must succeed after drain; otherwise '
-            'daecore_supersede/get against the returned id would fail in prod'
+            'supersede_memory/get against the returned id would fail in prod'
         )
         assert record.content == content
 

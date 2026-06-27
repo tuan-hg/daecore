@@ -258,7 +258,7 @@ AUTHORITY LAYERS:
                                than canon, but may be fresher than stale docs
   - timeline/history           date-ordered and recent corpus + memory context;
                                orientation, not proof by itself
-  - lifecycle/correction tools remember / daecore_supersede / daecore_annotate,
+  - lifecycle/correction tools remember / supersede_memory / annotate_memory,
                                authority labels, promotion, and decay gates
 
 INTENT-TO-TOOL TABLE:
@@ -284,11 +284,15 @@ INTENT-TO-TOOL TABLE:
                                 knowing belongs here, not just failures. Tool
                                 discovery keywords: remember, write, store,
                                 save, durable memory, note.
-  - daecore_supersede(target_memory_id, correction_reason, new_content?, evidence_refs?)
+  - supersede_memory(target_memory_id, correction_reason, new_content?, evidence_refs?)
                                 correct a wrong or stale generated memory — retire
                                 it or replace it with corrected content (reversible
-                                at any time via daecore_revert_correction)
-  - daecore_annotate(target_memory_id, annotation_class, content, evidence_refs?)
+                                at any time via revert_correction)
+  - merge_memories(target_memory_ids, new_content, correction_reason, evidence_refs?)
+                                consolidate ≥2 duplicate/fragment memories into ONE
+                                corrected record — the N→1 sibling of supersede; one
+                                atomic correction, one revert restores them all
+  - annotate_memory(target_memory_id, annotation_class, content, evidence_refs?)
                                 non-mutating signal on a generated memory (stale /
                                 confirmed / conflicts_with / corrected / …)
   - brief(task)                 retrieval-only packet: canonical corpus +
@@ -353,9 +357,11 @@ search server or a bag of old notes:
        from knowing this", not "the user explicitly asked me to remember".
        Avoid secrets, raw PII, transient scratch notes, and vague praise.
     4. If a generated memory is wrong or stale, correct it with
-       `daecore_supersede(...)` (retire or replace, reversible at any time); to record a
-       non-mutating signal — e.g. it conflicts with a canonical chunk — call
-       `daecore_annotate(...)` with class `conflicts_with`.
+       `supersede_memory(...)` (retire or replace, reversible at any time); to fold
+       several duplicate or fragment memories into one, call `merge_memories(...)`
+       (one atomic, reversible N→1 consolidation); to record a non-mutating signal —
+       e.g. it conflicts with a canonical chunk — call `annotate_memory(...)` with
+       class `conflicts_with`.
 
 Generated memories start as lower-trust candidates. Relevance is earned through
 future recalls and lifecycle gates, so useful writes are safe to make early while
@@ -602,9 +608,10 @@ from daecore.server.tools.admin import (  # noqa: F401
     set_active_workspace,
 )
 from daecore.server.tools.correction import (  # noqa: F401
-    daecore_annotate,
-    daecore_revert_correction,
-    daecore_supersede,
+    annotate_memory,
+    merge_memories,
+    revert_correction,
+    supersede_memory,
 )
 from daecore.server.tools.memory import (  # noqa: F401
     brief,

@@ -253,7 +253,7 @@ def _tcp_alive(host: str, port: int, timeout: float = 2.0) -> bool:
 
 # Mirror of daecore.server.tool_runtime._DEFAULT_TIMEOUT_SEC / config.McpConfig
 # .tool_timeout_sec default. Used only as the last-resort fallback below.
-_DEFAULT_TOOL_TIMEOUT_SEC = 25.0
+_DEFAULT_TOOL_TIMEOUT_SEC = 30.0
 # Headroom added to the daemon's effective per-tool timeout to get the relay's
 # HTTP read timeout (see run_relay's docstring for the race this prevents).
 _READ_TIMEOUT_BUFFER_SEC = 15.0
@@ -333,7 +333,30 @@ class _SessionTerminated(Exception):
 
 
 class _DaemonUnreachable(Exception):
-    """The POST could not reach the daemon (connection refused / reset)."""
+    """The POST could not reach the daemon (connection refused / reset / timeout).
+
+    ``never_sent`` is True ONLY for a REFUSED connection: the OS rejected the SYN,
+    so the HTTP request body was never delivered to the daemon and the tool
+    provably never ran -- safe to replay exactly once. A connect/read TIMEOUT or a
+    mid-flight reset leaves ``never_sent=False``: the POST may have been received
+    and applied, so a non-idempotent tools/call must NOT be auto-replayed.
+    """
+
+    def __init__(self, *args, never_sent: bool = False):
+        super().__init__(*args)
+        self.never_sent = never_sent
+
+
+def _is_connection_refused(exc: BaseException) -> bool:
+    """True only for a REFUSED connection -- the peer rejected the SYN, so the
+    request body was never transmitted and a tool on the other side never ran.
+    urllib wraps it as ``URLError(reason=ConnectionRefusedError)``; a bare
+    ``ConnectionRefusedError`` can also surface. A timeout (connect OR read) and a
+    reset are NOT refused (the POST may already have landed), so they return
+    False -- the conservative side for an at-most-once write."""
+    if isinstance(exc, ConnectionRefusedError):
+        return True
+    return isinstance(getattr(exc, 'reason', None), ConnectionRefusedError)
 
 
 def _parse_sse_frames(body: str) -> list[dict]:
@@ -435,7 +458,9 @@ def _post_jsonrpc(
             body = ""
         return _parse_response_body(body, exc.headers.get("Content-Type", "")), session_id
     except (URLError, TimeoutError, OSError) as exc:
-        raise _DaemonUnreachable(str(exc)) from exc
+        raise _DaemonUnreachable(
+            str(exc), never_sent=_is_connection_refused(exc),
+        ) from exc
 
     if status == 202:
         # Accepted notification / response with no body.
@@ -527,8 +552,8 @@ def _retry_me_error(request_id) -> dict:
         "id": request_id,
         "error": {
             "code": -32000,
-            "message": "daecore daemon restarted mid-call; the call was not "
-                       "confirmed -- retry it",
+            "message": "daecore daemon was slow or unreachable; the call is "
+                       "unconfirmed -- retry it",
         },
     }
 
@@ -741,6 +766,8 @@ def _recover_unreachable_daemon(
     session: dict,
     out,
     spawn_timeout: float,
+    *,
+    never_sent: bool = False,
 ) -> None:
     """Recover from a DOWN (not merely replaced) daemon, then settle ``frame``.
 
@@ -787,7 +814,7 @@ def _recover_unreachable_daemon(
     # NEVER replayed here: _post_jsonrpc maps every (URLError, TimeoutError,
     # OSError) to _DaemonUnreachable, so connection-refused (POST never sent) and
     # accepted-then-died (POST already APPLIED) are indistinguishable. Replaying a
-    # non-idempotent tool (recall ACTIVATE, daecore_supersede / daecore_annotate, forget) could
+    # non-idempotent tool (recall ACTIVATE, supersede_memory / annotate_memory, forget) could
     # double-apply. So reinitialize the session (so SUBSEQUENT frames work) and
     # fail THIS call back with retry-me; the host re-sends it against the now-live
     # daemon, where it executes exactly once. Only replay-SAFE protocol frames
@@ -808,8 +835,31 @@ def _recover_unreachable_daemon(
             _write_frame(out, _retry_me_error(request_id))
         return
     if not _RelayState.is_replay_safe(frame):
-        # tools/call: reconcile the swap (fails this call back with retry-me via
-        # split_pending's fail-back + nudges a tool re-list). NOT replayed.
+        if never_sent:
+            # The connection was REFUSED, so this tools/call never reached the
+            # daemon and never executed. The daemon is reachable again (respawned
+            # or recovered), so replay it exactly once instead of bothering the
+            # host with retry-me -- this is the cold-start / idle-shutdown case
+            # where the first call would otherwise ALWAYS fail back. A timeout or
+            # reset leaves never_sent=False, so a maybe-applied call still fails
+            # back below.
+            try:
+                frames, new_session = _post_jsonrpc(
+                    url, frame, session_id=session["id"], timeout=session["timeout"],
+                )
+                session["id"] = new_session
+                for response in frames:
+                    _write_frame(out, response)
+                    state.settle(_frame_id(response))
+                return
+            except (_SessionTerminated, _DaemonUnreachable):
+                if request_id is not None:
+                    state.settle(request_id)
+                    _write_frame(out, _retry_me_error(request_id))
+                return
+        # maybe-applied tools/call: reconcile the swap (fails this call back with
+        # retry-me via split_pending's fail-back + nudges a tool re-list). NOT
+        # replayed -- the POST may already have applied.
         _resume_after_reconnect(out, state, init_response)
         return
     if _frame_method(frame) == "initialize":
@@ -907,11 +957,11 @@ def run_relay(
             continue
         try:
             _forward_request(url, frame, state, session, out_stream, session["timeout"])
-        except _DaemonUnreachable:
+        except _DaemonUnreachable as exc:
             try:
                 _recover_unreachable_daemon(
                     url, host, port, frame, state, session,
-                    out_stream, spawn_timeout,
+                    out_stream, spawn_timeout, never_sent=exc.never_sent,
                 )
             except Exception:  # noqa: BLE001 — recovery must never kill the pump
                 _settle_retry(out_stream, state, frame)

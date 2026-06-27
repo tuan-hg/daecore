@@ -138,3 +138,67 @@ class MemorySearchAndSynthesisTests(unittest.TestCase):
             self.assertEqual(plan["applied"], False)
             self.assertGreaterEqual(len(plan["synthesis_candidates"]), 1)
             self.assertEqual(len(plan["archive_candidates"]), 1)
+
+
+class TokenizerEdgePunctuationTests(unittest.TestCase):
+    """The lexical scorer's tokenizer must not let prose punctuation hide a term.
+
+    `_TOKEN_RE` keeps `.` `/` `-` inside tokens so identifiers survive whole;
+    the regression is that it ALSO captured them at a token edge, so a clean
+    query token (`stripe`) missed a punctuated record token (`stripe.`).
+    """
+
+    def test_edge_punctuation_stripped_but_internal_separators_kept(self):
+        from daecore.memory.search import _tokens
+
+        # Trailing prose punctuation is stripped — the bug that hid the term.
+        self.assertEqual(_tokens("Report."), {"report"})
+        self.assertEqual(_tokens("end- foo)"), {"end", "foo"})
+        # Internal separators are PRESERVED so identifiers stay one token.
+        self.assertEqual(
+            _tokens("file.py a/b/c some-flag"),
+            {"file.py", "a/b/c", "some-flag"},
+        )
+
+    def test_resolve_history_admits_only_on_facet_predecessors(self):
+        # resolve_history augments an as_of read with SUPERSEDED predecessors,
+        # filtered to the requested routing facet — a facet recall must not pull in
+        # a superseded predecessor of a different facet.
+        from daecore.memory.as_of import resolve_history
+        from daecore.memory.correction import supersede_record
+        now = datetime(2026, 1, 1, tzinfo=UTC)
+        at = datetime(2026, 2, 1, tzinfo=UTC)
+        with tempfile.TemporaryDirectory() as td:
+            store = MemoryStore(_config(Path(td)))
+            old = store.remember('Adopt the alphaproto protocol.',
+                                 tier=MemoryTier.LONG, now=now)
+            old.types = ['decision']
+            store.save_record(old)
+            winner = store.remember('Adopt the betaproto protocol.', tier=MemoryTier.LONG)
+            supersede_record(store, old.id, reason='changed', winner=winner,
+                             winner_created=True)
+
+            on_facet, sub, _, _ = resolve_history(
+                [], 'alphaproto', at, store, facet='decision')
+            self.assertIn('alphaproto', ' '.join(i['text'] for i in on_facet))
+
+            off_facet, _, _, _ = resolve_history(
+                [], 'alphaproto', at, store, facet='rule')
+            self.assertEqual(off_facet, [])
+
+    def test_search_matches_term_with_trailing_sentence_period(self):
+        now = datetime(2026, 5, 7, tzinfo=UTC)
+        with tempfile.TemporaryDirectory() as td:
+            store = MemoryStore(_config(Path(td)))
+            hit = store.remember(
+                "The scheduler uses cron.", tier=MemoryTier.LONG, now=now,
+            )
+            store.remember(
+                "The scheduler uses systemd.", tier=MemoryTier.LONG, now=now,
+            )
+
+            # Query token `cron` (no period) must surface the `cron.` record;
+            # before the edge-strip fix the record token was `cron.` and missed.
+            hits = search_memory(store, "cron", now=now, limit=5)
+
+            self.assertIn(hit.id, [h.record.id for h in hits])

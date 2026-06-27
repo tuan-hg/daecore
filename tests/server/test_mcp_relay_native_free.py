@@ -570,7 +570,8 @@ def _run_pump_with_recovery(
 
 
 class _UnreachableTransport(_FakeTransport):
-    """Raises _DaemonUnreachable for non-protocol calls until ``heal`` is set."""
+    """Raises a never_sent=False _DaemonUnreachable (timeout/reset -- the POST may
+    already have applied) for non-protocol calls until ``heal`` is set."""
 
     def __init__(self):
         super().__init__()
@@ -580,8 +581,18 @@ class _UnreachableTransport(_FakeTransport):
     def __call__(self, url, payload, *, session_id, timeout):
         method = payload.get("method")
         if not self.healed and method == self.unreachable_for:
-            raise self._DaemonUnreachable("connection refused")
+            raise self._DaemonUnreachable("daemon unreachable (timeout/reset)")
         return super().__call__(url, payload, session_id=session_id, timeout=timeout)
+
+
+class _RefusedTransport(_UnreachableTransport):
+    """A REFUSED connection (never_sent=True): the daemon never received the POST,
+    so the relay may safely REPLAY the triggering tools/call after recovery."""
+
+    def __call__(self, url, payload, *, session_id, timeout):
+        if not self.healed and payload.get("method") == self.unreachable_for:
+            raise self._DaemonUnreachable("connection refused", never_sent=True)
+        return _FakeTransport.__call__(self, url, payload, session_id=session_id, timeout=timeout)
 
 
 def test_pump_unreachable_during_update_fails_back_without_spawning():
@@ -607,10 +618,11 @@ def test_pump_unreachable_during_update_fails_back_without_spawning():
 def test_pump_unreachable_respawns_but_fails_back_tools_call_at_most_once():
     """A daemon absent from idle self-shutdown / crash (NOT an update) is
     respawned, but the triggering tools/call is NOT replayed into the fresh
-    daemon -- it fails back with -32000 (Codex HIGH#2: at-most-once). The
-    transport cannot prove the original POST was never applied (connection-
-    refused and accepted-then-died both surface as _DaemonUnreachable), so
-    replaying a non-idempotent tool could double-apply. The host re-sends the
+    daemon -- it fails back with -32000 (at-most-once). This transport raises a
+    never_sent=False unreachable (a timeout/reset, where the POST MAY have already
+    applied), so replaying a non-idempotent tool could double-apply. (A
+    connection-REFUSED unreachable is never_sent=True and IS replayed -- see
+    test_pump_refused_tools_call_replays_exactly_once.) The host re-sends the
     call, which then succeeds against the now-live daemon -- proven here by the
     SECOND tools/call (id 3), which returns the real result."""
     relay = _load_relay()
@@ -684,6 +696,65 @@ def test_pump_unreachable_tool_call_but_daemon_alive_fails_back_no_replay():
     assert spawn_n == 0, "alive-but-slow daemon must not be respawned"
     reply = next(f for f in out if f.get("id") == 2)
     assert reply["error"]["code"] == -32000, "slow-case tools/call must fail back"
+
+
+def test_is_connection_refused_only_for_refused():
+    """Fix #1's safety hinge: ONLY a refused connection is 'never sent'. A timeout
+    or reset must NOT be classified never_sent, or a maybe-applied write would be
+    wrongly replayed."""
+    import urllib.error
+    relay = _load_relay()
+    f = relay._is_connection_refused
+    assert f(ConnectionRefusedError("refused")) is True
+    assert f(urllib.error.URLError(ConnectionRefusedError("refused"))) is True
+    assert f(TimeoutError("timed out")) is False
+    assert f(ConnectionResetError("reset")) is False
+    assert f(OSError("generic")) is False
+
+
+def test_pump_refused_tools_call_replays_exactly_once():
+    """Fix #1: a tools/call whose connection was REFUSED (never_sent=True -> the
+    daemon never received the POST, the tool never ran) is REPLAYED exactly once
+    against the respawned daemon and returns the real result, instead of failing
+    back with retry-me. This is the cold-start / idle-shutdown case the host used
+    to have to manually re-send."""
+    relay = _load_relay()
+    transport = _RefusedTransport()
+    transport._DaemonUnreachable = relay._DaemonUnreachable
+    transport._terminated = relay._SessionTerminated
+    spawn_calls = {"n": 0}
+
+    def _heal_on_spawn(host, port, timeout):
+        spawn_calls["n"] += 1
+        transport.healed = True  # the freshly spawned daemon now answers
+        return True
+
+    frames = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {}},
+    ]
+    in_stream = io.StringIO("".join(json.dumps(f) + "\n" for f in frames))
+    out_stream = io.StringIO()
+    saved = (relay._post_jsonrpc, relay._maybe_spawn_daemon,
+             relay._update_in_progress, relay._tcp_alive)
+    relay._post_jsonrpc = transport
+    relay._maybe_spawn_daemon = _heal_on_spawn
+    relay._update_in_progress = lambda: False
+    relay._tcp_alive = lambda *a, **kw: False  # down -> spawn
+    try:
+        relay.run_relay(
+            in_stream, out_stream, url="http://x/mcp", host="127.0.0.1",
+            port=7424, timeout=5.0, spawn_timeout=1.0,
+        )
+    finally:
+        (relay._post_jsonrpc, relay._maybe_spawn_daemon,
+         relay._update_in_progress, relay._tcp_alive) = saved
+    out = [json.loads(line) for line in out_stream.getvalue().splitlines() if line.strip()]
+    assert spawn_calls["n"] == 1, "a down (refused) daemon must be respawned"
+    reply2 = next(f for f in out if f.get("id") == 2)
+    assert "error" not in reply2, f"refused tools/call must replay, not fail back: {reply2}"
+    assert reply2.get("result", {}).get("echo") == "tools/call"
 
 
 def test_pump_unreachable_protocol_read_recovers_after_spawn():
