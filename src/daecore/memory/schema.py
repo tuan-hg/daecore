@@ -25,7 +25,6 @@ MEMORY_SCHEMA_VERSION = 3
 
 
 class MemoryTier(str, Enum):
-    WORKING = 'working'
     SHORT = 'short'
     LONG = 'long'
 
@@ -106,7 +105,6 @@ class MemoryEdgeType(str, Enum):
 
 
 TIER_DEFAULT_STRENGTH = {
-    MemoryTier.WORKING: 0.50,
     MemoryTier.SHORT: 0.55,
     MemoryTier.LONG: 0.82,
 }
@@ -114,9 +112,8 @@ TIER_DEFAULT_STRENGTH = {
 TIER_DEFAULT_HALF_LIFE_HOURS = {
     # Gentle rank-decay favoring recency; decay never auto-deletes (records
     # demote to DECAYED, still retrievable, and only `forget` removes them).
-    # WORKING covers a long debug arc, SHORT a multi-week follow-up, LONG
-    # stays high-ranked across release cycles. APT tunes within the ceiling.
-    MemoryTier.WORKING: 240.0,
+    # SHORT covers a multi-week follow-up, LONG stays high-ranked across
+    # release cycles. APT tunes within the ceiling.
     MemoryTier.SHORT: 1080.0,
     MemoryTier.LONG: 8760.0,
 }
@@ -130,41 +127,34 @@ TIER_DEFAULT_HALF_LIFE_HOURS = {
 # `2026-05-08-daecore-memory-write-policy.md` Decision 2 + amendment log.
 TYPE_TO_TIER_DEFAULT: dict[str, MemoryTier] = {
     'trap':        MemoryTier.LONG,     # failure modes are evergreen
-    'pattern':     MemoryTier.LONG,     # reusable approaches stay relevant
     'decision':    MemoryTier.LONG,     # ADR-style rationale
     'rule':        MemoryTier.LONG,     # invariants and conventions are evergreen
     'design':      MemoryTier.LONG,     # architectural shape, evergreen
     'constraint':  MemoryTier.LONG,     # discovered invariants
-    'synthesis':   MemoryTier.LONG,     # coactivation-derived synthesis
     'observation': MemoryTier.SHORT,    # generic notes
-    'state':       MemoryTier.WORKING,  # work-in-flight, ephemeral
 }
 
 # Tier ordering for max-tier resolution on multi-type records. Higher index
-# = more durable. WORKING < SHORT < LONG.
-_TIER_RANK = {MemoryTier.WORKING: 0, MemoryTier.SHORT: 1, MemoryTier.LONG: 2}
+# = more durable. SHORT < LONG.
+_TIER_RANK = {MemoryTier.SHORT: 0, MemoryTier.LONG: 1}
 
 
 def tier_for_types(types: list[str]) -> MemoryTier:
     """Resolve the auto-routed tier for a (possibly multi-valued) types list.
 
-    Unknown types fall back to SHORT. Across multiple types, take the
-    highest-rank tier so durability is union-like. Do NOT floor the
-    starting tier at SHORT — `['state']` correctly resolves to WORKING
-    (rank 0, lower than SHORT) when no other type votes higher.
+    Unknown / unmapped types fall back to SHORT — the floor of the 2-tier
+    decay spine. Across multiple types, take the highest-rank tier so
+    durability is union-like (any LONG-warranting type lifts the record).
     """
-    if not types:
-        return MemoryTier.SHORT
-    best: MemoryTier | None = None
+    best = MemoryTier.SHORT
     for t in types:
         candidate = TYPE_TO_TIER_DEFAULT.get(t, MemoryTier.SHORT)
-        if best is None or _TIER_RANK[candidate] > _TIER_RANK[best]:
+        if _TIER_RANK[candidate] > _TIER_RANK[best]:
             best = candidate
-    return best  # type: ignore[return-value]
+    return best
 
 
 TIER_CONTENT_BYTE_LIMITS = {
-    MemoryTier.WORKING: 2048,
     MemoryTier.SHORT: 4096,
     MemoryTier.LONG: 8192,
 }
@@ -304,11 +294,11 @@ class MemoryRecord:
     # 'unknown'  — clientInfo absent and no override (default)
     # See ADR `2026-05-08-daecore-memory-write-policy.md` Decision 5.
     source_origin: str = 'unknown'
-    # `types` is multi-valued because TRAP / PATTERN / DECISION / CONSTRAINT
-    # are not mutually exclusive — a single record can be both a trap and a
-    # pattern. `record.type` (single-value read alias) returns `types[0]`
-    # for backward-compat with single-value readers (resolver, training
-    # exporter). See ADR Decision 2 amendment log entry dated 2026-05-09.
+    # `types` is multi-valued because TRAP / DECISION / RULE / DESIGN are not
+    # mutually exclusive — a single record can be both a trap and a decision.
+    # `record.type` (single-value read alias) returns `types[0]` for
+    # backward-compat with single-value readers (resolver, training exporter).
+    # See ADR Decision 2 amendment log entry dated 2026-05-09.
     types: list[str] = field(default_factory=lambda: ['observation'])
     scope: str | None = None
     confidence: float = 0.70

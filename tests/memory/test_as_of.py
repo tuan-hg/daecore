@@ -207,29 +207,30 @@ def test_parse_as_of_fail_closed(bad):
         parse_as_of(bad)
 
 
-def test_resolve_history_recovers_on_facet_predecessor_behind_off_facet_noise():
-    # Adversarial: an on-facet (decision) superseded predecessor with WEAK query
-    # overlap, buried behind 60 off-facet (observation) superseded records with
-    # STRONG overlap that outrank it. The SUPERSEDED-state + facet filters run
-    # AFTER scoring, so a fetch pre-capped by `limit` (or any fixed widened
-    # window < 60) never sees the predecessor — it ranks ~61st. resolve_history
-    # must scan the FULL ranked set and bound the FILTERED set, not the raw fetch.
+def test_resolve_history_recovers_superseded_predecessor_behind_active_noise():
+    # Adversarial: a SUPERSEDED predecessor with WEAK query overlap, buried behind
+    # 60 ACTIVE records with STRONG overlap that outrank it. The SUPERSEDED-state
+    # filter runs AFTER scoring, so a fetch pre-capped by `limit` (or any fixed
+    # widened window < 60) never sees the predecessor — it ranks ~61st while the
+    # active records (never admitted) fill the window. resolve_history must scan
+    # the FULL ranked set and bound the ADMITTED set, not the raw fetch.
+    # Relevance-only — no facet gate (D22 reversed).
     from daecore.memory.as_of import resolve_history
 
     q = 'widget alpha beta gamma delta'
     pdec = _rec('pdec', 'widget note', created_at=T0, types=['decision'],
-                superseded_by='head_dec', superseded_at=T2)            # weak overlap
+                superseded_by='head_dec', superseded_at=T2)            # weak overlap, SUPERSEDED
     head_dec = _rec('head_dec', 'unrelated current text', created_at=T2,
                     types=['decision'], state=MemoryState.ACTIVE, lifecycle='active')
     noise = [
         _rec(f'n{i}', 'widget alpha beta gamma delta extra', created_at=T0,
-             types=['observation'], superseded_at=T1)                  # strong overlap
+             types=['observation'], state=MemoryState.ACTIVE, lifecycle='active')  # strong, ACTIVE
         for i in range(60)
     ]
     store = _FakeStore([pdec, head_dec, *noise])
 
     # At T1 the predecessor is current ([T0, T2)); its head is not yet born.
     out, _sub, _drop, _exp = resolve_history(
-        [], q, datetime(2026, 4, 1, tzinfo=UTC), store, facet='decision', limit=10,
+        [], q, datetime(2026, 4, 1, tzinfo=UTC), store, limit=10,
     )
     assert 'pdec' in {r.get('memory_id') for r in out}

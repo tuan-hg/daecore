@@ -84,14 +84,16 @@ def _make_facet_recall_tool(
     *,
     reconstitute: bool = False,
 ):
-    """Build a facet-routed recall tool scoped by content_types set-membership.
+    """Build a facet-routed recall operation over the full corpus pool.
 
     Routes through _search_corpus_by_facets — one meaning-routed surface over
-    every memory
-    class (corpus chunks plus indexed memory records), ladder-ranked, with the
-    class visible on every result. lifecycle / authority / memory_class /
-    include_derived pass through so callers can narrow within a facet. as_of
-    is accepted for forward-compatibility but currently unused.
+    every memory class (corpus chunks plus indexed memory records). The default
+    ranks the WHOLE pool with the facet as a soft OCI weight (membership-
+    monotone, no stamp pre-filter), the class visible on every result.
+    lifecycle / authority / memory_class / include_derived narrow within the
+    pool; content_type is the sanctioned hard facet filter. as_of returns the
+    supersession-aware snapshot current at a past time; include_superseded
+    attaches a corrected memory's retired predecessor's content.
     """
     label = tool_name.replace('recall_', '').replace('_', ' ').title()
     # The facet this tool declares (single content_type): the production-faithful
@@ -106,8 +108,10 @@ def _make_facet_recall_tool(
         lifecycle: str | None = None,
         authority: str | None = None,
         memory_class: str | None = None,
+        content_type: str | None = None,
         include_derived: bool = False,
         include_memory: bool = True,
+        include_superseded: bool = False,
         as_of: str | None = None,
         workspaces: str | None = None,
         ctx=None,
@@ -155,7 +159,7 @@ def _make_facet_recall_tool(
         )
         cache_key = (
             tool_name, query, threshold, max_results, lifecycle, authority,
-            memory_class, include_derived, workspace_ids,
+            memory_class, content_type, include_derived, workspace_ids,
             local_workspace_ids, foreign_floor,
         )
         # Query-time memory federation reads the mutable store and activates
@@ -177,12 +181,14 @@ def _make_facet_recall_tool(
             q = _s._embed(query)
             _s._profile_recall('query_embed', (time.perf_counter() - t) * 1000)
             t = time.perf_counter()
-            # The facet filter is a stamped pre-filter (the rowid set is
-            # narrowed before retrieval), so top_k = max_results directly —
-            # no over-fetch for a post-retrieval discriminator.
+            # Operation default ranks the full corpus pool with the facet as a
+            # soft OCI weight (membership-monotone, no stamp pre-filter); an
+            # explicit content_type= is the sanctioned hard filter.
             results = _s._search_corpus_by_facets(
                 query, q,
-                content_types=content_types,
+                content_types=[content_type] if content_type else None,
+                profile_facet=query_facet,
+                tool_name=tool_name,
                 lifecycle=lifecycle,
                 authority=authority,
                 memory_classes=[memory_class] if memory_class else None,
@@ -221,14 +227,17 @@ def _make_facet_recall_tool(
                         query_embedding=q,
                         local_workspace_ids=local_workspace_ids,
                         foreign_floor=foreign_floor,
+                        include_superseded=include_superseded,
                         # as_of is a read-only historical view — do not activate /
                         # promote the current heads on a time-travel query.
                         record_activation=(as_of_dt is None),
                     )
-                    memory_items = [
-                        item for item in memory_context.get('items', [])
-                        if query_facet in (item.get('content_types') or [])
-                    ]
+                    # Relevance-only memory federation (membership-monotone, I2):
+                    # the memory channel ranks by relevance like brief, NOT by the
+                    # content_types stamp — an off-facet but relevant note still
+                    # surfaces (labeled with its type). The prior facet gate here
+                    # reproduced, on the memory channel, the corpus stamp's recall loss.
+                    memory_items = list(memory_context.get('items', []))
                 except Exception:  # noqa: BLE001 — memory channel must never break corpus recall
                     memory_items = []
 
@@ -238,16 +247,17 @@ def _make_facet_recall_tool(
                 from daecore.memory.as_of import apply_as_of, resolve_history
                 _as_of_store = MemoryStore(_s._get_config())
                 # Corpus rows pass through apply_as_of (no memory_id). The memory
-                # axis additionally pulls in this facet's supersession-chain
-                # predecessors, so a term that lives only in a retired version
-                # still surfaces — and SUPERSEDED-only keeps archived/quarantined
-                # records hidden. Only when memory is actually being federated.
+                # axis additionally pulls in the query's supersession-chain
+                # predecessors (relevance-only, no facet gate), so a term that
+                # lives only in a retired version still surfaces — and
+                # SUPERSEDED-only keeps archived/quarantined records hidden. Only
+                # when memory is actually being federated.
                 results, _sub_c, _drop_c, _exp_c = apply_as_of(results, as_of_dt, _as_of_store)
                 _sub_m = _drop_m = _exp_m = 0
                 if federate_memory:
                     memory_items, _sub_m, _drop_m, _exp_m = resolve_history(
                         memory_items, query, as_of_dt, _as_of_store,
-                        scope=memory_scope, limit=max_results, facet=query_facet,
+                        scope=memory_scope, limit=max_results,
                     )
                 as_of_note = (
                     f"\n\n_as_of {as_of}: substituted {_sub_c + _sub_m}, "
@@ -348,9 +358,11 @@ def _make_facet_recall_tool(
 
     _tool.__name__ = tool_name
     _tool.__doc__ = (
-        f"Facet-routed hybrid search (content_types={content_types}) over "
-        f"every memory class — corpus docs plus written/imported memory "
-        f"records — with the class attributed on each result.\n\n"
+        f"Recall operation for the '{query_facet}' facet: ranks the full "
+        f"hybrid-search pool over every memory class — corpus docs plus "
+        f"written/imported memory records — leaning toward the facet by a soft "
+        f"posterior weight (no hard stamp pre-filter), the class attributed on "
+        f"each result.\n\n"
         f"Args:\n"
         f"    query: a natural-language question.\n"
         f"    threshold: dense-cosine floor in [0,1] (default 0.20).\n"
@@ -359,11 +371,16 @@ def _make_facet_recall_tool(
         f"    authority: optional authority filter (AND-combined).\n"
         f"    memory_class: optional class filter "
         f"(corpus | written | imported | derived).\n"
+        f"    content_type: optional sanctioned HARD facet filter — narrows "
+        f"membership to chunks stamped with this content_type. Default None "
+        f"ranks the full pool (the facet stays a soft weight).\n"
         f"    include_derived: admit derived (shelf-class) memories "
         f"(default False).\n"
         f"    include_memory: also surface facet-matching generated memory "
         f"from store.enc at query time (default True). Corpus-only when "
         f"False; memory is lower-authority evidence.\n"
+        f"    include_superseded: attach a corrected memory winner's retired "
+        f"predecessor content (default False; heavier store read).\n"
         f"    as_of: ISO-8601 timestamp for bi-temporal recall — returns the "
         f"version of each memory current at that time (supersession-aware). "
         f"Omit for current state."

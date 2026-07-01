@@ -213,6 +213,26 @@ def cmd_refresh(args):
         ),
         stream=sys.stdout,
     )
+    # Posterior-less memory records are NOT fixed by refresh: it re-projects
+    # memory records but never re-classifies them (only corpus is classified
+    # here). Surface the count so the operator runs the classify-only backfill.
+    # Advisory — a failure here must never fail the refresh.
+    try:
+        from daecore.memory import MemoryStore
+        from daecore.memory.content_migration import needs_migration
+
+        stale_memory = sum(
+            1 for r in MemoryStore(config).list_records(include_inactive=True)
+            if needs_migration(r)
+        )
+        if stale_memory:
+            print(
+                f"\n  [!] {stale_memory} memory record(s) need reclassify "
+                "(posterior-less; refresh does not re-classify memory).\n"
+                "      run: daecore reclassify"
+            )
+    except Exception:  # noqa: BLE001 — the reclassify hint is advisory
+        pass
     # Indexed zero chunks usually means a stale path or wrong glob.
     # Surfacing the per-source paths the indexer actually expanded helps
     # the user spot a typo without hunting through daecore.toml.

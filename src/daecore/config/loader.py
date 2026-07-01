@@ -206,17 +206,25 @@ def _parse_override(d: dict, idx: int) -> OverrideConfig:
     where = f"overrides[{idx}]"
     # Local import: keep `daecore.config` importable without pulling the
     # memory package (and its config back-reference) at module load.
-    from daecore.memory.coordinates import ContentType, LifecycleState
+    from daecore.memory.coordinates import (
+        ROUTING_FACETS,
+        ROUTING_FOLD_ALIASES,
+        LifecycleState,
+    )
 
     path_glob = _require(d, "path_glob", where)
     if not isinstance(path_glob, str) or not path_glob.strip():
         raise ConfigError(f"{where}.path_glob must be a non-empty string")
 
+    # An override pins the routing column directly, so it is held to the closed
+    # set (INV-1): routing facets plus the foldable `constraint`. A non-routing
+    # pin fails the load here rather than being silently clamped at ingest.
     content_type = d.get("content_type")
-    if content_type is not None and content_type not in {c.value for c in ContentType}:
+    acceptable_cts = ROUTING_FACETS | set(ROUTING_FOLD_ALIASES)
+    if content_type is not None and content_type not in acceptable_cts:
         raise ConfigError(
-            f"{where}.content_type {content_type!r} must be one of "
-            f"{sorted(c.value for c in ContentType)}"
+            f"{where}.content_type {content_type!r} must be a routing facet, one of "
+            f"{sorted(acceptable_cts)}"
         )
     authority = d.get("authority")
     if authority is not None and authority not in _VALID_AUTHORITIES:

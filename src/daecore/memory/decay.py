@@ -9,7 +9,6 @@ from daecore.memory.schema import MemoryEventType, MemoryRecord, MemoryState, Me
 # Strength floor at which a record demotes to DECAYED (dormant but still
 # retrievable + reactivatable). Decay never deletes — only `forget` does.
 DEMOTE_THRESHOLDS = {
-    MemoryTier.WORKING: 0.15,
     MemoryTier.SHORT: 0.18,
     MemoryTier.LONG: 0.05,
 }

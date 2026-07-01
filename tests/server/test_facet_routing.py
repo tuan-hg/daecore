@@ -633,6 +633,27 @@ class SearchCorpusByFacetsNamespaceTests(unittest.TestCase):
             # attach_evidence ran with the facet pipeline tag.
             self.assertEqual(r["evidence"]["retrieval_pipeline"], "facet_rerank")
 
+    def test_full_pool_profile_facet_includes_non_facet_chunks(self) -> None:
+        # RFC recall-operations I2/I3: the operation default path ranks the
+        # FULL pool weighted by a soft profile facet — it does NOT hard-filter
+        # to the facet's stamp. A query that matches the rule chunk, run under
+        # profile_facet='decision', still surfaces the (non-decision) rule
+        # chunk: membership is monotone, the facet only re-orders.
+        results = self._server._search_corpus_by_facets(
+            "rule must follow",
+            _vec_for("rule must follow"),
+            profile_facet="decision",
+            top_k=10,
+            top_n=20,
+            dense_threshold=-1.0,
+        )
+        self.assertGreater(len(results), 0)
+        content_types = {r.get("content_type") for r in results}
+        self.assertIn(
+            "rule", content_types,
+            "full-pool profile facet must not hard-filter non-facet chunks",
+        )
+
     def test_search_corpus_by_facets_empty_facet_returns_empty(self) -> None:
         # No chunk has content_type 'nonexistent' → empty facet set → [].
         results = self._server._search_corpus_by_facets(
@@ -659,11 +680,13 @@ class SearchCorpusByFacetsNamespaceTests(unittest.TestCase):
         )
         self.assertEqual(results, [])
 
-    def test_recall_learnings_tool_routes_by_trap_content_type_end_to_end(self) -> None:
+    def test_recall_learnings_tool_full_pool_and_explicit_filter_end_to_end(self) -> None:
         """Drive the REAL generated recall_learnings tool (the closure in
-        _make_facet_recall_tool with content_types=['trap']). A two-chunk corpus
-        (one trap, one decision, same embedding) must surface only the trap chunk —
-        the content_types set-membership pre-filter, not relevance, selects.
+        _make_facet_recall_tool with profile facet 'trap'). Under the
+        recall-operations full-pool contract the default ranks the WHOLE pool
+        with 'trap' as a soft weight (no content_types hard gate), so a two-chunk
+        corpus (one trap, one decision, same embedding) surfaces BOTH chunks; an
+        explicit content_type= is the sanctioned hard filter that narrows to one.
         """
         from types import SimpleNamespace as _NS
 
@@ -728,11 +751,21 @@ class SearchCorpusByFacetsNamespaceTests(unittest.TestCase):
         )
         out = tool("incident error root cause", threshold=-1.0, ctx=None)
 
-        # The trap chunk survives the content_types pre-filter; the decision
-        # chunk is filtered out before retrieval.
+        # Full pool (default): trap (the profile facet) AND decision both
+        # surface — the facet is a soft re-rank weight, not a membership gate.
         self.assertIsInstance(out, str)
         self.assertIn("docs/trap.md", out)
-        self.assertNotIn("docs/decision.md", out)
+        self.assertIn("docs/decision.md", out)
+
+        # Explicit content_type= is the sanctioned hard filter: only trap.
+        out_filtered = tool(
+            "incident error root cause",
+            threshold=-1.0,
+            content_type="trap",
+            ctx=None,
+        )
+        self.assertIn("docs/trap.md", out_filtered)
+        self.assertNotIn("docs/decision.md", out_filtered)
 
     def test_recall_learnings_covers_retired_lessons_source_content(self) -> None:
         """A trap from the legacy `lessons` source remains reachable through
@@ -801,8 +834,11 @@ class SearchCorpusByFacetsNamespaceTests(unittest.TestCase):
         )
         out = tool("retry storm duplicate ledger writes", threshold=-1.0, ctx=None)
 
+        # The legacy lessons-source trap stays reachable through the sole public
+        # trap recall surface; full pool also admits the decision chunk (the
+        # facet is a soft re-rank weight, not a membership gate).
         self.assertIn("docs/agents/logs/lessons.md", out)
-        self.assertNotIn("docs/decisions/0001.md", out)
+        self.assertIn("docs/decisions/0001.md", out)
 
 
 def _build_timeline_db(db_path: Path) -> None:

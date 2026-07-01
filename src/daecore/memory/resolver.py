@@ -361,7 +361,7 @@ def apply_agent_resolution(
                 merged_content,
                 tier=winner.tier,
                 source='agent-resolution',
-                types=list(winner.types),
+                declared_types=list(winner.types),
                 scope=merged_scope,
                 confidence=confidence,
                 now=now,

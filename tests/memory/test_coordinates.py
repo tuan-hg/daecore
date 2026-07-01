@@ -18,9 +18,7 @@ from daecore.memory.coordinates import (
 
 def test_content_type_has_all_schema_values() -> None:
     expected = {
-        'trap', 'pattern', 'decision', 'rule', 'design', 'constraint',
-        'observation', 'state', 'opportunity', 'heuristic', 'debunked',
-        'synthesis',
+        'trap', 'decision', 'rule', 'design', 'observation', 'constraint',
     }
     assert {m.value for m in ContentType} == expected
 
@@ -77,16 +75,17 @@ def test_default_action_vector_per_content_type() -> None:
     # Default retrieval actions per content type.
     assert DEFAULT_ACTION_VECTOR[ContentType.RULE] == ActionVector.REQUIRE
     assert DEFAULT_ACTION_VECTOR[ContentType.TRAP] == ActionVector.GUARD
-    assert DEFAULT_ACTION_VECTOR[ContentType.DEBUNKED] == ActionVector.GUARD
-    assert DEFAULT_ACTION_VECTOR[ContentType.PATTERN] == ActionVector.RECOMMEND
+    assert DEFAULT_ACTION_VECTOR[ContentType.DESIGN] == ActionVector.INFORM
+    assert DEFAULT_ACTION_VECTOR[ContentType.DECISION] == ActionVector.INFORM
+    assert DEFAULT_ACTION_VECTOR[ContentType.CONSTRAINT] == ActionVector.INFORM
     assert DEFAULT_ACTION_VECTOR[ContentType.OBSERVATION] == ActionVector.INFORM
 
 
 def test_default_memory_kind_per_content_type() -> None:
     # Procedural memory is explicit, never inferred from content type.
     assert DEFAULT_MEMORY_KIND[ContentType.DECISION] == MemoryKind.SEMANTIC
+    assert DEFAULT_MEMORY_KIND[ContentType.CONSTRAINT] == MemoryKind.SEMANTIC
     assert DEFAULT_MEMORY_KIND[ContentType.OBSERVATION] == MemoryKind.EPISODIC
-    assert DEFAULT_MEMORY_KIND[ContentType.STATE] == MemoryKind.EPISODIC
     # PROCEDURAL is never a default value (must be explicit)
     assert MemoryKind.PROCEDURAL not in DEFAULT_MEMORY_KIND.values()
 

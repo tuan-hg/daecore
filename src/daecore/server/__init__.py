@@ -277,9 +277,10 @@ INTENT-TO-TOOL TABLE:
                                 — chronological context for "what changed around
                                 <when>?", ordered by time, not best-match
                                 relevance.
-  - remember(content, scope?, tags?, confidence?)
+  - remember(content, scope?)
                                 write/store/save durable agent memory — free-form prose, no
-                                type labels (the classifier stamps the facets).
+                                type labels (the classifier stamps the facets);
+                                confidence + tags are system-derived, not agent-set.
                                 Anything a future session would benefit from
                                 knowing belongs here, not just failures. Tool
                                 discovery keywords: remember, write, store,

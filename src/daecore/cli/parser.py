@@ -55,9 +55,9 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'search': VisibilityClass.OPERATOR,
     'hosts': VisibilityClass.OPERATOR,
     'relocate-home': VisibilityClass.OPERATOR,
-    'demo': VisibilityClass.OPERATOR,
     'explain': VisibilityClass.OPERATOR,
     'remember': VisibilityClass.OPERATOR,
+    'reclassify': VisibilityClass.OPERATOR,
     'brief': VisibilityClass.OPERATOR,
     'memory': VisibilityClass.OPERATOR,
     'maintain': VisibilityClass.DEV_ONLY,
@@ -1030,16 +1030,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     relocate_p.add_argument('--format', choices=['text', 'json'], default='text')
 
-    demo_p = sub.add_parser('demo', help='Run a sandboxed Daecore scripted demo')
-    demo_p.add_argument('--name', default='local')
-    demo_p.add_argument('--duration-minutes', type=int, default=10)
-    demo_p.add_argument('--keep', action='store_true')
-    demo_p.add_argument(
-        '--ts',
-        default=None,
-        help='Override the timestamp suffix on the sandbox path (test reproducibility).',
-    )
-
     explain_p = sub.add_parser(
         'explain',
         help='Show retrieval provenance and evidence contract for a query',
@@ -1053,15 +1043,30 @@ def build_parser() -> argparse.ArgumentParser:
 
     remember_p = sub.add_parser(
         'remember',
-        help='Write or reinforce generated working/short/long memory',
+        help='Write or reinforce generated short/long memory',
     )
     remember_p.add_argument('content')
-    remember_p.add_argument('--tier', choices=['working', 'short', 'long'], default='short')
+    remember_p.add_argument('--tier', choices=['short', 'long'], default='short')
     remember_p.add_argument('--source', default='agent')
     remember_p.add_argument('--scope')
-    remember_p.add_argument('--tag', action='append', default=[])
-    remember_p.add_argument('--confidence', type=float, default=0.70)
     remember_p.add_argument('--format', choices=['markdown', 'json'], default='markdown')
+
+    reclassify_p = sub.add_parser(
+        'reclassify',
+        help='Re-stamp memory records through the comprehension classifier '
+             '(scoped to the current workspace by default; --all for every workspace)',
+    )
+    reclassify_p.add_argument(
+        '--dry-run', action='store_true',
+        help='Report the records that would be re-stamped without mutating the store',
+    )
+    reclassify_p.add_argument(
+        '--all', '--global',
+        dest='all_workspaces',
+        action='store_true',
+        help='re-stamp records in EVERY workspace (incl. unattributed); '
+             'default scopes to the current workspace, like `refresh`',
+    )
 
     brief_p = sub.add_parser(
         'brief',
@@ -1079,7 +1084,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     memory_search_p = memory_sub.add_parser('search', help='Search generated memory')
     memory_search_p.add_argument('query')
-    memory_search_p.add_argument('--tier', choices=['working', 'short', 'long'])
+    memory_search_p.add_argument('--tier', choices=['short', 'long'])
     memory_search_p.add_argument('--limit', type=int, default=10)
     memory_search_p.add_argument('--format', choices=['markdown', 'json'], default='markdown')
     memory_search_p.set_defaults(memory_func=_cli.cmd_memory_search)
@@ -1404,7 +1409,6 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'search': _cli.cmd_search,
         'hosts': _cli.cmd_hosts,
         'relocate-home': _cli.cmd_relocate_home,
-        'demo': _cli.cmd_demo,
         'stats': _cli.cmd_stats,
         'oci-report': _cli.cmd_oci_report,
         'routing-report': _cli.cmd_routing_report,
@@ -1440,6 +1444,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'ui': _cli.cmd_ui,
         'explain': _cli.cmd_explain,
         'remember': _cli.cmd_remember,
+        'reclassify': _cli.cmd_reclassify,
         'brief': _cli.cmd_brief,
         'memory': _cli.cmd_memory,
         'correction': _cli.cmd_correction,

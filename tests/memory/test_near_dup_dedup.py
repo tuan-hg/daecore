@@ -32,6 +32,16 @@ if str(SRC) not in sys.path:
 from daecore.memory import MemoryStore  # noqa: E402
 from daecore.memory.schema import MemoryState  # noqa: E402
 
+_TEST_FACETS = ('trap', 'decision', 'rule', 'design')
+
+def _remember_typed(store, content, types, **kw):
+    """Write a record with EXACTLY `types` as its facet set, deterministically."""
+    posteriors = {f: (0.95 if f in types else 0.02) for f in _TEST_FACETS}
+    return store.remember(
+        content, types=list(types), facet_posteriors=posteriors,
+        classifier_version='test-clf', tau_version='test-tau', **kw,
+    )
+
 # Two genuinely-different wordings of the SAME insight. Distinct content ->
 # distinct content-only memory_id -> exact-dup path does NOT collapse them;
 # only the semantic near-dup probe can catch the second.
@@ -83,7 +93,7 @@ class DefaultOffTests(_NearDupTestBase):
         # so a regressed guard (`and`->`or`, or a dropped enabled-check) would
         # SUPPRESS -> 1 record -> the count assertion fails; and (b) flips a
         # sentinel when called, so non-consultation is pinned directly.
-        first = self.store.remember(INSIGHT_A, types=['trap'])
+        first = _remember_typed(self.store, INSIGHT_A, ['trap'])
         # ..._near_dup_enabled stays False (the default).
         self.assertFalse(self.store._engine._near_dup_enabled)
         sentinel = {'called': False}
@@ -93,7 +103,7 @@ class DefaultOffTests(_NearDupTestBase):
             return (first.id, 0.99)
 
         self.store._engine._near_dup_probe = _probe
-        self.store.remember(INSIGHT_B, types=['trap'])
+        _remember_typed(self.store, INSIGHT_B, ['trap'])
         # Probe never ran -> the disabled gate is genuinely inert.
         self.assertFalse(
             sentinel['called'],
@@ -107,7 +117,7 @@ class DefaultOffTests(_NearDupTestBase):
 
 class EnabledSuppressTests(_NearDupTestBase):
     def test_near_dup_suppressed_and_reinforced(self):
-        first = self.store.remember(INSIGHT_A, types=['trap'], confidence=0.80)
+        first = _remember_typed(self.store, INSIGHT_A, ['trap'], confidence=0.80)
         self.assertEqual(first.corroboration_count, 1)
         base_conf = first.confidence
         base_strength = first.strength if first.strength is not None else 0.0
@@ -117,7 +127,7 @@ class EnabledSuppressTests(_NearDupTestBase):
         # threshold, and write the reworded insight from a NEW origin.
         self._arm(threshold=0.93, probe=self._stub_probe(first.id, 0.95))
         self._set_origin('ws-bbbb')
-        returned = self.store.remember(INSIGHT_B, types=['trap'], confidence=0.99)
+        returned = _remember_typed(self.store, INSIGHT_B, ['trap'], confidence=0.99)
 
         # Suppressed: no new record; the matched record is returned.
         self.assertEqual(len(self._active_records()), before)
@@ -140,11 +150,11 @@ class EnabledSuppressTests(_NearDupTestBase):
         self.assertEqual(returned.content, first.content)
 
     def test_repeated_near_dup_does_not_duplicate_phrasing_or_bump_same_origin(self):
-        first = self.store.remember(INSIGHT_A, types=['trap'])
+        first = _remember_typed(self.store, INSIGHT_A, ['trap'])
         self._arm(threshold=0.93, probe=self._stub_probe(first.id, 0.97))
         # Same origin both times -> corroboration must NOT climb past the seed.
-        self.store.remember(INSIGHT_B, types=['trap'])
-        again = self.store.remember(INSIGHT_B, types=['trap'])
+        _remember_typed(self.store, INSIGHT_B, ['trap'])
+        again = _remember_typed(self.store, INSIGHT_B, ['trap'])
         self.assertEqual(again.id, first.id)
         self.assertEqual(again.corroboration_count, 1)
         # The identical phrasing is recorded once, not twice.
@@ -155,26 +165,26 @@ class EnabledSuppressTests(_NearDupTestBase):
 
 class EnabledBelowThresholdTests(_NearDupTestBase):
     def test_below_threshold_inserts_as_new(self):
-        first = self.store.remember(INSIGHT_A, types=['trap'])
+        first = _remember_typed(self.store, INSIGHT_A, ['trap'])
         # Probe returns a cosine BELOW the bar -> not a near-dup -> insert.
         self._arm(threshold=0.93, probe=self._stub_probe(first.id, 0.80))
-        self.store.remember(INSIGHT_B, types=['trap'])
+        _remember_typed(self.store, INSIGHT_B, ['trap'])
         self.assertEqual(len(self._active_records()), 2)
 
 
 class EnabledNoProbeTests(_NearDupTestBase):
     def test_enabled_but_no_probe_fails_soft_to_insert(self):
-        self.store.remember(INSIGHT_A, types=['trap'])
+        _remember_typed(self.store, INSIGHT_A, ['trap'])
         # Enabled, but no probe wired (cold CLI path / no daemon searcher).
         self.store._engine._near_dup_enabled = True
         self.store._engine._near_dup_probe = None
-        self.store.remember(INSIGHT_B, types=['trap'])
+        _remember_typed(self.store, INSIGHT_B, ['trap'])
         self.assertEqual(len(self._active_records()), 2)
 
 
 class ExactDupStillReinforcesTests(_NearDupTestBase):
     def test_exact_dup_uses_id_path_not_r9(self):
-        first = self.store.remember(INSIGHT_A, types=['trap'])
+        first = _remember_typed(self.store, INSIGHT_A, ['trap'])
         # A probe that, if consulted, would point ELSEWHERE. The exact-id path
         # must win first so this probe is never reached.
         sentinel = {'called': False}
@@ -185,7 +195,7 @@ class ExactDupStillReinforcesTests(_NearDupTestBase):
 
         self._arm(threshold=0.93, probe=_probe)
         self._set_origin('ws-bbbb')
-        again = self.store.remember(INSIGHT_A, types=['trap'])  # EXACT same content
+        again = _remember_typed(self.store, INSIGHT_A, ['trap'])  # EXACT same content
         self.assertEqual(again.id, first.id)
         self.assertEqual(len(self._active_records()), 1)
         self.assertFalse(sentinel['called'], 'R9 probe must not run on an exact-id hit')
@@ -195,44 +205,44 @@ class ExactDupStillReinforcesTests(_NearDupTestBase):
 
 class UncertaintyInsertsTests(_NearDupTestBase):
     def test_probe_error_inserts_as_new(self):
-        self.store.remember(INSIGHT_A, types=['trap'])
+        _remember_typed(self.store, INSIGHT_A, ['trap'])
 
         def _boom(_content):
             raise RuntimeError('probe blew up')
 
         self._arm(threshold=0.93, probe=_boom)
-        self.store.remember(INSIGHT_B, types=['trap'])
+        _remember_typed(self.store, INSIGHT_B, ['trap'])
         self.assertEqual(len(self._active_records()), 2)
 
     def test_probe_no_hit_inserts_as_new(self):
-        self.store.remember(INSIGHT_A, types=['trap'])
+        _remember_typed(self.store, INSIGHT_A, ['trap'])
         self._arm(threshold=0.93, probe=lambda _c: None)
-        self.store.remember(INSIGHT_B, types=['trap'])
+        _remember_typed(self.store, INSIGHT_B, ['trap'])
         self.assertEqual(len(self._active_records()), 2)
 
     def test_malformed_probe_return_inserts_as_new(self):
         # A buggy probe returning a non-2-tuple must fail soft to INSERT, never
         # raise out of the write path.
-        self.store.remember(INSIGHT_A, types=['trap'])
+        _remember_typed(self.store, INSIGHT_A, ['trap'])
         self._arm(threshold=0.93, probe=lambda _c: ('only-one-element',))
-        self.store.remember(INSIGHT_B, types=['trap'])
+        _remember_typed(self.store, INSIGHT_B, ['trap'])
         self.assertEqual(len(self._active_records()), 2)
 
     def test_non_numeric_cosine_inserts_as_new(self):
-        first = self.store.remember(INSIGHT_A, types=['trap'])
+        first = _remember_typed(self.store, INSIGHT_A, ['trap'])
         self._arm(threshold=0.93, probe=self._stub_probe(first.id, 'not-a-number'))
-        self.store.remember(INSIGHT_B, types=['trap'])
+        _remember_typed(self.store, INSIGHT_B, ['trap'])
         self.assertEqual(len(self._active_records()), 2)
 
     def test_probe_points_at_missing_record_inserts(self):
-        self.store.remember(INSIGHT_A, types=['trap'])
+        _remember_typed(self.store, INSIGHT_A, ['trap'])
         # Probe returns a high cosine but an id that is not in the store.
         self._arm(threshold=0.93, probe=self._stub_probe('mem_does_not_exist', 0.99))
-        self.store.remember(INSIGHT_B, types=['trap'])
+        _remember_typed(self.store, INSIGHT_B, ['trap'])
         self.assertEqual(len(self._active_records()), 2)
 
     def test_probe_points_at_terminal_record_inserts(self):
-        first = self.store.remember(INSIGHT_A, types=['trap'])
+        first = _remember_typed(self.store, INSIGHT_A, ['trap'])
         # Drive the matched record into a terminal (non-activatable) state, then
         # point the probe at it. Suppressing against a tombstone would silently
         # drop the write -> the gate must INSERT instead.
@@ -241,7 +251,7 @@ class UncertaintyInsertsTests(_NearDupTestBase):
             records[first.id].state = MemoryState.ARCHIVED
             self.store._engine._b._write_records(records)
         self._arm(threshold=0.93, probe=self._stub_probe(first.id, 0.99))
-        self.store.remember(INSIGHT_B, types=['trap'])
+        _remember_typed(self.store, INSIGHT_B, ['trap'])
         # The archived record is excluded from the active list; the new write
         # is the only active record.
         active = self._active_records()
@@ -259,7 +269,7 @@ class ThreadedWorkspaceProvenanceTests(_NearDupTestBase):
 
     def test_exact_dup_corroboration_uses_threaded_workspace_not_pointer(self):
         # Seed origin 'ws-aaaa' (the pointer set in setUp).
-        first = self.store.remember(INSIGHT_A, types=['trap'])
+        first = _remember_typed(self.store, INSIGHT_A, ['trap'])
         self.assertEqual(first.corroboration_count, 1)
 
         # DISCRIMINATOR: leave the GLOBAL pointer on the SAME origin as the seed.
@@ -267,8 +277,8 @@ class ThreadedWorkspaceProvenanceTests(_NearDupTestBase):
         # origin -> NO bump. It must instead use the THREADED workspace_id of a
         # different repo, so the count climbs and the new origin is recorded.
         self._set_origin('ws-aaaa')
-        returned = self.store.remember(
-            INSIGHT_A, types=['trap'], workspace_id='ws-bbbb',
+        returned = _remember_typed(
+            self.store, INSIGHT_A, ['trap'], workspace_id='ws-bbbb',
         )
 
         self.assertEqual(returned.id, first.id)
@@ -282,10 +292,10 @@ class ThreadedWorkspaceProvenanceTests(_NearDupTestBase):
         # Re-remember threading the SAME origin as the seed must not bump, even
         # while the global pointer has drifted to a decoy repo. (If the path read
         # the pointer it would see 'ws-zzzz' -> a spurious new origin.)
-        first = self.store.remember(INSIGHT_A, types=['trap'])
+        first = _remember_typed(self.store, INSIGHT_A, ['trap'])
         self._set_origin('ws-zzzz')
-        returned = self.store.remember(
-            INSIGHT_A, types=['trap'], workspace_id='ws-aaaa',
+        returned = _remember_typed(
+            self.store, INSIGHT_A, ['trap'], workspace_id='ws-aaaa',
         )
         self.assertEqual(returned.id, first.id)
         self.assertEqual(returned.corroboration_count, 1)

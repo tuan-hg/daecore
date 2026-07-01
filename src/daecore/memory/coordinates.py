@@ -10,23 +10,17 @@ class ContentType(str, Enum):
     """Content category for a memory item (corpus chunk or memory record).
 
     Routing authority lives in the classifier facet set (CLASSIFIER_FACETS)
-    plus `observation` as the residual default. The remaining values carry no
-    routing authority: they survive as declared-type provenance on legacy
-    records and as stamps owned by non-classifier pipelines (`synthesis` —
-    coactivation engine; `state` — tier routing; `debunked` — lifecycle).
+    plus `observation` as the residual default. `constraint` carries no routing
+    authority of its own: it is a declared-input alias that folds to `rule` at
+    the projection boundary (ROUTING_FOLD_ALIASES) and survives here only so
+    callers and legacy records may assert it as declared-type provenance.
     """
     TRAP = 'trap'
     DECISION = 'decision'
     RULE = 'rule'
     DESIGN = 'design'
     OBSERVATION = 'observation'
-    PATTERN = 'pattern'
     CONSTRAINT = 'constraint'
-    STATE = 'state'
-    OPPORTUNITY = 'opportunity'
-    HEURISTIC = 'heuristic'
-    DEBUNKED = 'debunked'
-    SYNTHESIS = 'synthesis'
 
 
 # The comprehension classifier's asserted facets — the only content types with
@@ -34,14 +28,29 @@ class ContentType(str, Enum):
 # its threshold; it is general-pool, never routed.
 CLASSIFIER_FACETS: tuple[str, ...] = ('trap', 'decision', 'rule', 'design')
 
+# The closed set of values permitted in a chunk's `content_types` routing column
+# (INV-1: every stored content_types member is one of these). It is the
+# classifier facets plus the `observation` residual — nothing else routes.
+# Derived from CLASSIFIER_FACETS so a classifier-lane taxonomy change flows here
+# automatically. `constraint` is intentionally absent: it folds to `rule` at the
+# projection boundary (ROUTING_FOLD_ALIASES) and is never stored as itself.
+# Every other ContentType member is declared-type provenance only — diverted to
+# the store record's `declared_types`, never admitted to the routing column.
+ROUTING_FACETS: frozenset[str] = frozenset(CLASSIFIER_FACETS) | {'observation'}
+
+# Declared input labels that FOLD to a routing facet at the projection boundary.
+# A folded label is a valid write-time input (callers and legacy records may use
+# it) but is rewritten to its target before reaching `content_types`, keeping
+# the routing column closed. The single source the validator and the index
+# projection share, so they never disagree on the acceptable input set.
+ROUTING_FOLD_ALIASES: dict[str, str] = {'constraint': 'rule'}
+
 # Fixed precedence for resolving a singular primary type from a multi-label
 # set (drives the per-single-type action_vector / memory_kind defaults).
-# Require/guard semantics win: rule > trap > decision > design > observation,
-# then the non-routing legacy values in stable order.
+# Require/guard semantics win: rule > trap > decision > design > observation >
+# constraint (the declared-input fold alias).
 PRIMARY_TYPE_PRECEDENCE: tuple[str, ...] = (
-    'rule', 'trap', 'decision', 'design', 'observation',
-    'constraint', 'pattern', 'state', 'heuristic', 'opportunity',
-    'debunked', 'synthesis',
+    'rule', 'trap', 'decision', 'design', 'observation', 'constraint',
 )
 
 
@@ -123,15 +132,9 @@ DEFAULT_ACTION_VECTOR: dict[ContentType, ActionVector] = {
     ContentType.RULE: ActionVector.REQUIRE,
     ContentType.TRAP: ActionVector.GUARD,
     ContentType.DESIGN: ActionVector.INFORM,
-    ContentType.PATTERN: ActionVector.RECOMMEND,
-    ContentType.OPPORTUNITY: ActionVector.RECOMMEND,
-    ContentType.HEURISTIC: ActionVector.RECOMMEND,
-    ContentType.DEBUNKED: ActionVector.GUARD,
     ContentType.OBSERVATION: ActionVector.INFORM,
-    ContentType.STATE: ActionVector.INFORM,
     ContentType.CONSTRAINT: ActionVector.INFORM,
     ContentType.DECISION: ActionVector.INFORM,
-    ContentType.SYNTHESIS: ActionVector.INFORM,
 }
 
 
@@ -139,15 +142,9 @@ DEFAULT_MEMORY_KIND: dict[ContentType, MemoryKind] = {
     ContentType.DECISION: MemoryKind.SEMANTIC,
     ContentType.RULE: MemoryKind.SEMANTIC,
     ContentType.DESIGN: MemoryKind.SEMANTIC,
-    ContentType.PATTERN: MemoryKind.SEMANTIC,
     ContentType.TRAP: MemoryKind.SEMANTIC,
-    ContentType.DEBUNKED: MemoryKind.SEMANTIC,
-    ContentType.HEURISTIC: MemoryKind.SEMANTIC,
-    ContentType.OPPORTUNITY: MemoryKind.SEMANTIC,
     ContentType.CONSTRAINT: MemoryKind.SEMANTIC,
     ContentType.OBSERVATION: MemoryKind.EPISODIC,
-    ContentType.STATE: MemoryKind.EPISODIC,
-    ContentType.SYNTHESIS: MemoryKind.SEMANTIC,
 }
 
 assert set(DEFAULT_ACTION_VECTOR) == set(ContentType), (
@@ -241,7 +238,7 @@ __all__ = [
     'ActionVector', 'CLASSIFIER_FACETS', 'CodeAnchor', 'ContentType',
     'DEFAULT_ACTION_VECTOR', 'DEFAULT_MEMORY_KIND', 'MemoryClass',
     'EpistemicClass', 'LifecycleState', 'MemoryKind',
-    'PRIMARY_TYPE_PRECEDENCE', 'ValidationStatus',
-    'epistemic_class_for_authority', 'memory_class_for_epistemic',
-    'primary_content_type',
+    'PRIMARY_TYPE_PRECEDENCE', 'ROUTING_FACETS', 'ROUTING_FOLD_ALIASES',
+    'ValidationStatus', 'epistemic_class_for_authority',
+    'memory_class_for_epistemic', 'primary_content_type',
 ]

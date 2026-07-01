@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from daecore import envconf
 from daecore.memory.coordinates import (
@@ -33,6 +33,7 @@ from daecore.memory.coordinates import (
     EpistemicClass,
     LifecycleState,
     ValidationStatus,
+    primary_content_type,
 )
 from daecore.memory.schema import (
     TIER_CONTENT_BYTE_LIMITS,
@@ -47,6 +48,9 @@ from daecore.observability.rotate import append_with_rotation as _rotate_append
 from daecore.observability.semconv import validate_event_record
 from daecore.paths import home
 
+if TYPE_CHECKING:
+    from daecore.inference.comprehension_classifier import ComprehensionClassifier
+
 SOURCE_CLAUDE = 'claude-code'
 SOURCE_CODEX = 'codex'
 CONSENT_FILENAME = 'external_imports.json'
@@ -57,6 +61,11 @@ NATIVE_ARCHIVE_REASON = 'native source file or parser chunk no longer present'
 
 _SKIP_DIR_NAMES = {'.git', 'rollout_summaries', 'skills', 'extensions', '__pycache__'}
 _TEXT_SUFFIXES = {'.md', '.txt', '.json', '.jsonl'}
+
+# Default for `import_native_memory_sources(classifier=...)`: resolve via
+# `load_default()`. An explicit instance (seam tests inject a deterministic one)
+# or `None` (force the observation-residual degraded path) is used verbatim.
+_AUTO_CLASSIFIER: Any = object()
 
 
 @dataclass(frozen=True)
@@ -199,13 +208,30 @@ def sync_native_memory_sources(
 def import_native_memory_sources(
     config_or_root: Any,
     sources: list[NativeMemorySource] | tuple[NativeMemorySource, ...],
+    *,
+    classifier: Any = _AUTO_CLASSIFIER,
 ) -> NativeImportReport:
     """Import selected native-memory sources into the generated-memory store.
 
     This path is fail-open per file: unreadable files or scanner
     failures are recorded in the report and do not abort the install flow.
+
+    Classify-only (D3): `classifier` defaults to the resolved comprehension
+    classifier (``load_default()``), threaded down so every imported record's
+    routing facets come from the classifier, not the declared `memory_type`.
+    Pass an explicit instance (seam tests inject a deterministic one) or ``None``
+    to force the observation-residual degraded path.
     """
     store = MemoryStore(_memory_store_config(config_or_root))
+    if classifier is _AUTO_CLASSIFIER:
+        # Resolve ONCE per run. None (no staged bundle / missing inference deps)
+        # degrades imports to the observation residual — the same posture as a
+        # free-form write with no model. Resolution is offline (never downloads).
+        from daecore.inference import comprehension_classifier as _cc
+        try:
+            classifier = _cc.load_default()
+        except Exception:  # noqa: BLE001 — classifier load must never block import
+            classifier = None
     report = NativeImportReport(
         sources_detected=len(sources),
         sources_selected=len(sources),
@@ -216,7 +242,7 @@ def import_native_memory_sources(
         archive_safe = True
         for item in source.files:
             try:
-                imported = _import_file(store, source, item, report)
+                imported = _import_file(store, source, item, report, classifier)
                 if imported is None:
                     archive_safe = False
                 else:
@@ -460,6 +486,7 @@ def _import_file(
     source: NativeMemorySource,
     item: NativeMemoryFile,
     report: NativeImportReport,
+    classifier: "ComprehensionClassifier | None",
 ) -> set[str] | None:
     raw = item.path.read_bytes()
     if len(raw) > MAX_NATIVE_MEMORY_BYTES:
@@ -492,6 +519,7 @@ def _import_file(
             content_hash,
             source_path,
             report,
+            classifier,
         )
     return seen
 
@@ -556,6 +584,30 @@ def _native_chunk_from_content(content: str, *, index: int, count: int) -> Nativ
     )
 
 
+def _classify_import(
+    content: str,
+    classifier: "ComprehensionClassifier | None",
+) -> tuple[list[str], dict[str, float] | None, str | None, str | None]:
+    """Classify imported content into routing facets (classify-only, D3).
+
+    Returns ``(types, facet_posteriors, classifier_version, tau_version)``. With
+    no staged classifier — or on a classify error — degrades to the observation
+    residual with no posteriors: INV-2-exempt, identical to a no-model write.
+    Never raises; an import must not be blocked by classifier availability."""
+    if classifier is None:
+        return (['observation'], None, None, None)
+    try:
+        stamps = classifier.classify(content)
+    except Exception:  # noqa: BLE001 — classify must never block an import
+        return (['observation'], None, None, None)
+    return (
+        list(stamps.content_types),
+        dict(stamps.posteriors),
+        stamps.classifier_version,
+        stamps.tau_version,
+    )
+
+
 def _import_chunk(
     store: MemoryStore,
     source: NativeMemorySource,
@@ -564,8 +616,19 @@ def _import_chunk(
     content_hash: str,
     source_path: str,
     report: NativeImportReport,
+    classifier: "ComprehensionClassifier | None",
 ) -> None:
-    memory_tier = tier_for_types([item.memory_type])
+    # Classify-only (D3): the comprehension classifier is the sole source of an
+    # imported record's routing facets — and therefore of its tier and byte
+    # budget, so retention and truncation track the classified facets, not the
+    # legacy declared `memory_type`. Classify the raw chunk first, derive the
+    # tier from the result, then constrain to that tier's budget. The declared
+    # type survives as provenance (declared_types + metadata['type']); fail-soft
+    # to the observation residual when no classifier is staged.
+    routing_types, facet_posteriors, classifier_version, tau_version = _classify_import(
+        chunk.content, classifier,
+    )
+    memory_tier = tier_for_types(routing_types)
     stored_content, content_budget = _constrain_content(
         chunk.content,
         TIER_CONTENT_BYTE_LIMITS[memory_tier],
@@ -627,8 +690,9 @@ def _import_chunk(
         report.skipped_unchanged += 1
         return
 
+    primary = primary_content_type(routing_types) or ContentType.OBSERVATION.value
+    primary_enum = ContentType(primary)
     now = datetime.now(tz=UTC)
-    content_type = ContentType(item.memory_type)
     observed_at = prior.observed_at if prior and prior.observed_at else now
     record = MemoryRecord(
         id=record_id,
@@ -637,7 +701,7 @@ def _import_chunk(
         state=MemoryState.ACTIVE,
         source=source.provenance,
         source_origin='imported',
-        types=[item.memory_type],
+        types=routing_types,
         scope=source.scope,
         confidence=0.55,
         recall_count=prior.recall_count if prior else 0,
@@ -657,12 +721,16 @@ def _import_chunk(
         created_at=prior.created_at if prior else now,
         updated_at=now,
         last_activated_at=prior.last_activated_at if prior else None,
-        content_type=content_type.value,
+        content_type=primary,
         epistemic_class=EpistemicClass.IMPORTED.value,
         lifecycle_state=LifecycleState.ACTIVE.value,
         validation_status=ValidationStatus.UNVERIFIED.value,
-        action_vector=DEFAULT_ACTION_VECTOR[content_type].value,
-        memory_kind=DEFAULT_MEMORY_KIND[content_type].value,
+        action_vector=DEFAULT_ACTION_VECTOR[primary_enum].value,
+        memory_kind=DEFAULT_MEMORY_KIND[primary_enum].value,
+        facet_posteriors=facet_posteriors,
+        classifier_version=classifier_version,
+        tau_version=tau_version,
+        declared_types=[item.memory_type],
         observed_at=observed_at,
     )
     _save_native_record(

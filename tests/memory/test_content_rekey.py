@@ -26,6 +26,16 @@ from daecore.memory.schema import (  # noqa: E402
     memory_id,
 )
 
+_TEST_FACETS = ('trap', 'decision', 'rule', 'design')
+
+def _remember_typed(store, content, types, **kw):
+    """Write a record with EXACTLY `types` as its facet set, deterministically."""
+    posteriors = {f: (0.95 if f in types else 0.02) for f in _TEST_FACETS}
+    return store.remember(
+        content, types=list(types), facet_posteriors=posteriors,
+        classifier_version='test-clf', tau_version='test-tau', **kw,
+    )
+
 
 def _record(content, *, scope=None, workspace_id=None, idx=0, **kw):
     created = datetime(2026, 5, 1, 12, 0, 0, tzinfo=UTC) + timedelta(minutes=idx)
@@ -80,29 +90,29 @@ class CrossScopeReinforceTests(unittest.TestCase):
     def test_cross_scope_writes_collapse_to_one_record(self):
         self._patch_origin(None)
         c = 'same content from two scopes reinforces one record'
-        self.store.remember(c, types=['trap'], scope='repo-a')
-        self.store.remember(c, types=['trap'], scope='repo-b')
+        _remember_typed(self.store, c, ['trap'], scope='repo-a')
+        _remember_typed(self.store, c, ['trap'], scope='repo-b')
         recs = self.store.list_records(include_inactive=True)
         self.assertEqual(len(recs), 1)
 
     def test_cross_origin_remember_bumps_corroboration_confidence_flat(self):
         c = 'cross-origin corroboration body'
         self._patch_origin('ws-aaaa')
-        first = self.store.remember(c, types=['trap'], confidence=0.8)
+        first = _remember_typed(self.store, c, ['trap'], confidence=0.8)
         self.assertEqual(first.corroboration_count, 1)
         base_conf = first.confidence
         # New origin -> corroboration_count climbs to 2, confidence stays flat.
         import daecore.workspace.registry as reg
         reg.resolve_active_workspace = lambda: 'ws-bbbb'
-        again = self.store.remember(c, types=['trap'], confidence=0.99)
+        again = _remember_typed(self.store, c, ['trap'], confidence=0.99)
         self.assertEqual(again.corroboration_count, 2)
         self.assertAlmostEqual(again.confidence, base_conf, places=6)
 
     def test_same_origin_re_remember_does_not_bump_corroboration(self):
         c = 'same-origin re-remember body'
         self._patch_origin('ws-aaaa')
-        self.store.remember(c, types=['trap'])
-        again = self.store.remember(c, types=['trap'])  # identical origin
+        _remember_typed(self.store, c, ['trap'])
+        again = _remember_typed(self.store, c, ['trap'])  # identical origin
         self.assertEqual(again.corroboration_count, 1)
 
     def test_exact_dup_cross_scope_records_alternate_scope(self):
@@ -113,8 +123,8 @@ class CrossScopeReinforceTests(unittest.TestCase):
         from daecore.memory.search import search_memory
         self._patch_origin(None)
         c = 'exact-dup cross-scope insight body'
-        self.store.remember(c, types=['trap'], scope='repo-a')
-        survivor = self.store.remember(c, types=['trap'], scope='repo-b')
+        _remember_typed(self.store, c, ['trap'], scope='repo-a')
+        survivor = _remember_typed(self.store, c, ['trap'], scope='repo-b')
         recs = self.store.list_records(include_inactive=True)
         self.assertEqual(len(recs), 1)
         self.assertEqual(survivor.scope, 'repo-a')  # first write owns primary scope
@@ -287,7 +297,7 @@ class ContentRekeyMigrationTests(unittest.TestCase):
         _orig = reg.resolve_active_workspace
         reg.resolve_active_workspace = lambda: None
         try:
-            self.store.remember('stranded singleton body', types=['trap'], scope='repo-a')
+            _remember_typed(self.store, 'stranded singleton body', ['trap'], scope='repo-a')
         finally:
             reg.resolve_active_workspace = _orig
         self.assertEqual(len(self.store.list_records(include_inactive=True)), 1)

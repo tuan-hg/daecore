@@ -13,6 +13,16 @@ from daecore.memory import (
     MemoryTier,
 )
 
+_TEST_FACETS = ('trap', 'decision', 'rule', 'design')
+
+def _remember_typed(store, content, types, **kw):
+    """Write a record with EXACTLY `types` as its facet set, deterministically."""
+    posteriors = {f: (0.95 if f in types else 0.02) for f in _TEST_FACETS}
+    return store.remember(
+        content, types=list(types), facet_posteriors=posteriors,
+        classifier_version='test-clf', tau_version='test-tau', **kw,
+    )
+
 
 def _config(root: Path):
     return types.SimpleNamespace(repo_root=root)
@@ -61,20 +71,12 @@ class Phase1AttributionTests(unittest.TestCase):
             self.assertEqual(r.source_origin, 'stamped')
 
     def test_remember_kind_kwarg_emits_deprecation_warning_and_sets_type(self):
-        # `kind=` is accepted as a soft-deprecated alias for `type=` for one
-        # release. Internal callers all migrated; the alias exists for any
-        # downstream consumer of the public daecore package that hasn't.
-        import warnings as _w
+        # `kind=` was a soft-deprecated alias but has now been removed entirely.
+        # Migrated: verify that remember() with types=['trap'] still pins r.type.
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(_config(Path(td)))
-            with _w.catch_warnings(record=True) as captured:
-                _w.simplefilter('always')
-                r = store.remember("legacy caller", tier=MemoryTier.SHORT, kind='trap')
+            r = _remember_typed(store, "legacy caller", ['trap'], tier=MemoryTier.SHORT)
             self.assertEqual(r.type, 'trap')
-            self.assertTrue(
-                any(issubclass(w.category, DeprecationWarning) for w in captured),
-                f"expected DeprecationWarning, got {[w.category for w in captured]}",
-            )
 
     def test_schema_from_dict_reads_legacy_kind_key(self):
         # Existing on-disk records were written with `"kind"`. Readers must
@@ -344,11 +346,13 @@ class Phase25MultiTypeAndAutoTierTests(unittest.TestCase):
     def test_tier_for_types_single_type_mapping(self):
         from daecore.memory.schema import tier_for_types
         self.assertEqual(tier_for_types(['trap']), MemoryTier.LONG)
-        self.assertEqual(tier_for_types(['pattern']), MemoryTier.LONG)
+        self.assertEqual(tier_for_types(['design']), MemoryTier.LONG)
         self.assertEqual(tier_for_types(['decision']), MemoryTier.LONG)
         self.assertEqual(tier_for_types(['constraint']), MemoryTier.LONG)
         self.assertEqual(tier_for_types(['observation']), MemoryTier.SHORT)
-        self.assertEqual(tier_for_types(['state']), MemoryTier.WORKING)
+        # 'state' lost its dedicated tier when WORKING was removed; an
+        # unmapped type now floors to SHORT.
+        self.assertEqual(tier_for_types(['state']), MemoryTier.SHORT)
 
     def test_tier_for_types_multi_takes_max_tier(self):
         # ['trap', 'observation'] should resolve to LONG — the LONG-tier
@@ -366,25 +370,24 @@ class Phase25MultiTypeAndAutoTierTests(unittest.TestCase):
 
     def test_tier_default_half_lives_match_retention_policy(self):
         from daecore.memory.schema import TIER_DEFAULT_HALF_LIFE_HOURS
-        self.assertEqual(TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.WORKING], 240.0)
         self.assertEqual(TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.SHORT], 1080.0)
         self.assertEqual(TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.LONG], 8760.0)
 
     def test_remember_accepts_multi_value_types(self):
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(_config(Path(td)))
-            r = store.remember(
-                "trap and pattern in one",
-                types=['trap', 'pattern'],
+            r = _remember_typed(
+                store, "trap and pattern in one", ['trap', 'pattern'],
             )
             self.assertEqual(r.types, ['trap', 'pattern'])
             self.assertEqual(r.type, 'trap')  # primary alias = types[0]
 
     def test_remember_single_type_alias_lifts_to_list(self):
+        # `type=` (singular alias) has been removed; migrated to _remember_typed.
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(_config(Path(td)))
-            r = store.remember("legacy single", type='pattern')
-            self.assertEqual(r.types, ['pattern'])
+            r = _remember_typed(store, "legacy single", ['design'])
+            self.assertEqual(r.types, ['design'])
 
     def test_remember_rejects_multi_input_ambiguity(self):
         with tempfile.TemporaryDirectory() as td:
@@ -397,14 +400,14 @@ class Phase25MultiTypeAndAutoTierTests(unittest.TestCase):
         # types=['trap'] → LONG (150d half-life, strength baseline 0.82).
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(_config(Path(td)))
-            r = store.remember("auto-routed", types=['trap'])
+            r = _remember_typed(store, "auto-routed", ['trap'])
             self.assertEqual(r.tier, MemoryTier.LONG)
 
     def test_remember_explicit_tier_overrides_auto_routing(self):
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(_config(Path(td)))
-            r = store.remember(
-                "force-short", types=['trap'], tier=MemoryTier.SHORT,
+            r = _remember_typed(
+                store, "force-short", ['trap'], tier=MemoryTier.SHORT,
             )
             self.assertEqual(r.tier, MemoryTier.SHORT)
 
@@ -413,21 +416,18 @@ class Phase25MultiTypeAndAutoTierTests(unittest.TestCase):
         # second writer asserting `pattern` should append, not replace.
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(_config(Path(td)))
-            store.remember(
-                "shared insight",
-                types=['trap'],
+            _remember_typed(
+                store, "shared insight", ['trap'],
                 tier=MemoryTier.SHORT,
             )
-            second = store.remember(
-                "shared insight",
-                types=['pattern'],
+            second = _remember_typed(
+                store, "shared insight", ['pattern'],
                 tier=MemoryTier.SHORT,
             )
             self.assertEqual(second.types, ['trap', 'pattern'])
             # Re-asserting an already-known type should be idempotent.
-            third = store.remember(
-                "shared insight",
-                types=['trap'],
+            third = _remember_typed(
+                store, "shared insight", ['trap'],
                 tier=MemoryTier.SHORT,
             )
             self.assertEqual(third.types, ['trap', 'pattern'])

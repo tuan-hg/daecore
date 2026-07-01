@@ -26,6 +26,16 @@ from daecore.doctor.checks import (  # noqa: E402
 )
 from daecore.doctor.three_state import partition_findings  # noqa: E402
 
+_TEST_FACETS = ('trap', 'decision', 'rule', 'design')
+
+def _remember_typed(store, content, types, **kw):
+    """Write a record with EXACTLY `types` as its facet set, deterministically."""
+    posteriors = {f: (0.95 if f in types else 0.02) for f in _TEST_FACETS}
+    return store.remember(
+        content, types=list(types), facet_posteriors=posteriors,
+        classifier_version='test-clf', tau_version='test-tau', **kw,
+    )
+
 
 def _salience_cfg(enabled: bool = True) -> SimpleNamespace:
     return SimpleNamespace(salience=SimpleNamespace(enabled=enabled))
@@ -384,9 +394,9 @@ class TestContentRekeyIntegrity:
         _orig = reg.resolve_active_workspace
         reg.resolve_active_workspace = lambda: None
         try:
-            keep = store.remember('keeper insight body', types=['trap'], now=now)
-            drop = store.remember(
-                'to-be-forgotten insight body', types=['trap'], scope='repo', now=now,
+            keep = _remember_typed(store, 'keeper insight body', ['trap'], now=now)
+            drop = _remember_typed(
+                store, 'to-be-forgotten insight body', ['trap'], scope='repo', now=now,
             )
         finally:
             reg.resolve_active_workspace = _orig

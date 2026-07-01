@@ -31,6 +31,16 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+_TEST_FACETS = ('trap', 'decision', 'rule', 'design')
+
+def _remember_typed(store, content, types, **kw):
+    """Write a record with EXACTLY `types` as its facet set, deterministically."""
+    posteriors = {f: (0.95 if f in types else 0.02) for f in _TEST_FACETS}
+    return store.remember(
+        content, types=list(types), facet_posteriors=posteriors,
+        classifier_version='test-clf', tau_version='test-tau', **kw,
+    )
+
 _PROFILE = settings(max_examples=40, deadline=2000)
 
 
@@ -143,9 +153,8 @@ class MemoryTierContractTests(unittest.TestCase):
         for tier, hours in TIER_DEFAULT_HALF_LIFE_HOURS.items():
             self.assertGreater(hours, 0.0, f'{tier}: half-life not positive')
 
-    def test_tier_ranks_are_strictly_ordered_working_short_long(self) -> None:
+    def test_tier_ranks_are_strictly_ordered_short_long(self) -> None:
         from daecore.memory.schema import _TIER_RANK, MemoryTier
-        self.assertLess(_TIER_RANK[MemoryTier.WORKING], _TIER_RANK[MemoryTier.SHORT])
         self.assertLess(_TIER_RANK[MemoryTier.SHORT], _TIER_RANK[MemoryTier.LONG])
 
     def test_tier_round_trips_through_record_to_dict_from_dict(self) -> None:
@@ -280,7 +289,7 @@ class ForgetCancelAfterExecutedTests(unittest.TestCase):
             config = _config(root)
             store = MemoryStore(config)
             now = datetime(2026, 5, 1, tzinfo=UTC)
-            store.remember('some content', types=['observation'], scope='test', now=now)
+            _remember_typed(store, 'some content', ['observation'], scope='test', now=now)
 
             plan_confirmation = required_confirmation_phrase(1)
             result = schedule_forget(

@@ -243,7 +243,16 @@ def restamp_record(store, record, *, classifier=None) -> None:
     # substituting this pass's stale copy.
     with store._locked():
         fresh = store.get(record.id) or record
-        fresh.declared_types = list(fresh.declared_types or fresh.types)
+        # Seed declared-type provenance only on the FIRST stamp of a
+        # pre-classification record: its current `types` ARE the caller/legacy
+        # declared tags. An already-classified record re-stamped by a full
+        # `reclassify` keeps its existing declared_types verbatim — a
+        # classify-on-write record legitimately has none, and copying the
+        # inferred types into declared_types would fabricate provenance.
+        if fresh.classifier_version is None and not fresh.declared_types:
+            fresh.declared_types = list(fresh.types)
+        else:
+            fresh.declared_types = list(fresh.declared_types or [])
         fresh.types = list(stamps.content_types)
         fresh.facet_posteriors = dict(stamps.posteriors)
         fresh.classifier_version = stamps.classifier_version

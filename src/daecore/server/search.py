@@ -467,6 +467,8 @@ def _search_corpus_by_facets(
     query_embedding,
     *,
     content_types=None,
+    profile_facet=None,
+    tool_name=None,
     lifecycle=None,
     authority=None,
     memory_classes=None,
@@ -479,14 +481,24 @@ def _search_corpus_by_facets(
     local_workspace_ids=None,
     foreign_floor=None,
 ) -> list[dict]:
-    """Search the index filtered to chunks matching the given facets.
+    """Rank a candidate pool with a content-type facet as a SOFT weight.
 
-    Routes by content_types SET-MEMBERSHIP — the single routing axis. The
-    filtered surface spans every memory class (corpus chunks plus indexed
-    memory records) unless `memory_classes` narrows it. Computes the allowed
-    rowid set via _rowids_for_facets; returns [] when the facet set is empty
-    (no matching chunks). Otherwise delegates to hybrid_search with
-    facet_rowids and attaches evidence on the trimmed result.
+    Two modes, per the recall-operations contract (membership-monotone, and
+    posterior-not-stamp):
+
+    - **Operation default** (`content_types` is None): rank the FULL corpus
+      pool — the same corpus-class membership `_search_corpus` (brief) uses —
+      with `profile_facet` applied only as a soft OCI re-rank weight. No
+      content_types membership gate, so a relevant chunk that is not stamped
+      with the facet still surfaces.
+    - **Explicit filter** (`content_types` given): the agent-sanctioned hard
+      content_type filter narrows membership via set-membership over the
+      stored multi-label column; returns [] when that set is empty.
+
+    `profile_facet` is the operation's own facet — the soft OCI weight — and
+    falls back to a single requested `content_types` so direct callers keep the
+    legacy facet coordinate. `lifecycle`/`authority`/`memory_classes`/
+    `include_derived` narrow within the pool in either mode.
 
     reconstitute (resolved-error entries): merge a multi-chunk error entry
     back into ONE result — an entry split across chunks otherwise returns as
@@ -496,17 +508,28 @@ def _search_corpus_by_facets(
     import daecore.server as _s
 
     config = _s._get_config()
-    facet_rowids = _s._get_searcher()._rowids_for_facets(
-        content_types, lifecycle=lifecycle, authority=authority,
-        memory_classes=memory_classes, include_derived=include_derived,
-    )
+    if content_types:
+        # Explicit, agent-sanctioned hard filter: membership narrows to the
+        # requested content_type(s).
+        facet_rowids = _s._get_searcher()._rowids_for_facets(
+            content_types, lifecycle=lifecycle, authority=authority,
+            memory_classes=memory_classes, include_derived=include_derived,
+        )
+    else:
+        # Operation default: the full corpus-class pool (identical to brief's
+        # corpus channel); the facet only re-orders, never gates membership.
+        facet_rowids = _s._get_searcher()._rowids_for_facets(
+            None, lifecycle=lifecycle, authority=authority,
+            memory_classes=memory_classes or ['corpus'],
+            include_derived=include_derived,
+        )
     if not facet_rowids:
         return []
     from daecore.retrieval.oci_ranker import QueryContext
 
-    # A single requested content_type IS the query's facet coordinate; a
-    # multi-facet request has no single affinity, so the axis stays null.
-    facet = (
+    # The operation's facet is a soft coordinate (the OCI re-rank weight), not a
+    # membership gate; a single explicit content_type is the legacy fallback.
+    facet = profile_facet or (
         content_types[0]
         if content_types and len(content_types) == 1
         else None
@@ -525,7 +548,7 @@ def _search_corpus_by_facets(
         workspace_rowids=_workspace_rowids_for(workspace_ids, config),
         local_workspace_ids=local_workspace_ids,
         foreign_floor=foreign_floor,
-        oci_context=QueryContext(facet=facet),
+        oci_context=QueryContext(facet=facet, tool=tool_name),
     )
     if reconstitute:
         from daecore.retrieval.reconstitution import reconstitute_errors_entries

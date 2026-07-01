@@ -125,7 +125,7 @@ control what gets indexed, not what tools exist. The agent sees:
   canonical recalls. In strict scope mode, omitted `scope` means the current
   workspace; pass explicit `scope=` to query another workspace's generated
   memory.
-- `remember(content, scope?, tags?, confidence?)` —
+- `remember(content, scope?)` —
   write reusable generated memory under the Daecore home. Content is
   free-form; a comprehension classifier stamps the facet set
   (trap / decision / rule / design; observation residual) from the

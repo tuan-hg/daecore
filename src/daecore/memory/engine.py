@@ -569,10 +569,8 @@ class Engine:
         tier: MemoryTier | str | None = None,
         source: str = 'agent',
         types: list[str] | None = None,
-        type: str | None = None,
-        kind: str | None = None,
         scope: str | None = None,
-        confidence: float = 0.70,
+        confidence: float | None = None,
         tags: list[str] | None = None,
         evidence: dict[str, Any] | None = None,
         now=None,
@@ -614,54 +612,50 @@ class Engine:
         # tool). Unset for direct callers -> resolve from the pointer below.
         workspace_id=_WORKSPACE_UNSET,
     ) -> MemoryRecord:
-        # Type-taxonomy resolution. Canonical kwarg is `types=` (list); the
-        # single-value `type=` and the legacy `kind=` aliases lift to a
-        # one-element list. Multi-input ambiguity is rejected loudly so a
-        # caller passing both can't silently drop one. See ADR
-        # `2026-05-08-daecore-memory-write-policy.md` Decision 2 amendment +
-        # Decision 7 (renamed kind → type, then type → types).
-        if kind is not None:
-            import warnings as _warnings
-            _warnings.warn(
-                "Daecore.remember(kind=...) is deprecated; use types= instead.",
-                DeprecationWarning, stacklevel=2,
-            )
-        provided = sum(1 for x in (types, type, kind) if x is not None)
-        if provided > 1:
-            raise TypeError(
-                'Daecore.remember accepts only one of types= / type= / kind=, '
-                f'got {provided}.'
-            )
-        if types is not None:
-            resolved_types = list(types) or ['observation']
-        elif type is not None:
-            resolved_types = [type]
-        elif kind is not None:
-            resolved_types = [kind]
+        # Classify-only write policy (D3, plan-memory-model-foundation.md): the
+        # comprehension classifier is the SOLE source of a written record's
+        # content_types. A precomputed stamp (facet_posteriors passed in — the
+        # internal re-stamp / index-projector round-trip) is honored verbatim
+        # with its paired `types`; every other write is classified from the
+        # content. A bare `types=` WITHOUT precomputed posteriors is ignored:
+        # an agent cannot declare a facet, and the classifier owns the routing.
+        # An empty posterior map is treated as absent (→ classify), never a
+        # posterior-less routed record (INV-2).
+        if facet_posteriors:
+            resolved_types = list(types) if types else ['observation']
         else:
-            # Free-form write: the comprehension classifier infers the facet
-            # set from the content. Fail-soft — an unconfigured or failing
+            # Free-form write: classify. Fail-soft — an unconfigured or failing
             # classifier degrades to the observation residual, never blocks
-            # the write. Precomputed stamps (facet_posteriors passed in) skip
-            # re-classification.
+            # the write.
             resolved_types = ['observation']
-            if facet_posteriors is None:
-                clf = _get_write_classifier()
-                if clf is not None:
-                    try:
-                        stamps = clf.classify(content)
-                        resolved_types = list(stamps.content_types)
-                        facet_posteriors = stamps.posteriors
-                        classifier_version = stamps.classifier_version
-                        tau_version = stamps.tau_version
-                    except Exception:  # noqa: BLE001 — classify must never block a write
-                        resolved_types = ['observation']
+            clf = _get_write_classifier()
+            if clf is not None:
+                try:
+                    stamps = clf.classify(content)
+                    resolved_types = list(stamps.content_types)
+                    facet_posteriors = stamps.posteriors
+                    classifier_version = stamps.classifier_version
+                    tau_version = stamps.tau_version
+                except Exception:  # noqa: BLE001 — classify must never block a write
+                    resolved_types = ['observation']
         # Auto-tier from types when caller didn't pin one. Explicit `tier=`
         # always wins. Single source of truth for the mapping is
         # schema.tier_for_types — recall-side composers may need the same
         # rule to surface tier-aware bundles.
         if tier is None:
             tier = tier_for_types(resolved_types)
+        # Confidence is system-driven (D3): an explicitly pinned value (internal
+        # callers carrying a prior record's confidence) wins; otherwise it tracks
+        # the classifier — the primary asserted facet's posterior — so confidence
+        # reflects how strongly the content classified, not a fixed default.
+        # Neutral default when no facet is asserted (observation residual) or the
+        # classifier was unavailable.
+        if confidence is None:
+            primary = _primary_content_type(resolved_types)
+            if facet_posteriors and primary in facet_posteriors:
+                confidence = round(float(facet_posteriors[primary]), 4)
+            else:
+                confidence = 0.70
 
         # Resolve `source` + `source_origin`. Three branches per ADR Decision 5:
         # `_stamped_source` set → server stamped from MCP clientInfo (trustworthy)

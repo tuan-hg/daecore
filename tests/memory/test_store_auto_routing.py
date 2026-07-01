@@ -30,6 +30,16 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+_TEST_FACETS = ('trap', 'decision', 'rule', 'design')
+
+def _remember_typed(store, content, types, **kw):
+    """Write a record with EXACTLY `types` as its facet set, deterministically."""
+    posteriors = {f: (0.95 if f in types else 0.02) for f in _TEST_FACETS}
+    return store.remember(
+        content, types=list(types), facet_posteriors=posteriors,
+        classifier_version='test-clf', tau_version='test-tau', **kw,
+    )
+
 
 class StoreAutoRoutingTests(unittest.TestCase):
     """Auto-routing invariants for the encrypted-store marker pattern."""
@@ -99,7 +109,7 @@ class StoreAutoRoutingTests(unittest.TestCase):
         _keystore.resolve_key = fake_resolve
         try:
             store = MemoryStore(self._config)
-            store.remember('fresh encrypted default probe', types=['observation'])
+            _remember_typed(store, 'fresh encrypted default probe', ['observation'])
         finally:
             _keystore.resolve_key = original
 

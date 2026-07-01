@@ -872,9 +872,13 @@ class SemanticSearcher:
     def _oci_rank_config():
         """Coordinate-ranking mode comes from the environment ('' inherits
         the on default; 'shadow' logs features without reordering; 'off'
-        disables). Coefficients are the module's hand-set conservative
-        entry values; per-tool overrides arrive with the
-        learned-calibration artifact."""
+        disables). Coefficients are the module's hand-set conservative entry
+        values. Per-tool facet-weight overrides (the recall-operations per-op
+        lambda) are deferred to convergence: they are re-derived on the final
+        facet set + sealed eval, and must be scoped to the full-pool operation
+        path — wiring them globally here collides with the narrow-pool
+        _search_source tool names (recall_<source>) and silently re-ranks the
+        reflex source-profile regime they were never calibrated for."""
         mode = (envconf.get('DAECORE_OCI_RANK_MODE') or 'on').lower()
         if mode not in oci_ranker.MODES:
             mode = 'on'

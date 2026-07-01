@@ -54,7 +54,6 @@ def _memory_filter_reason(hit: MemorySearchHit, *, include_candidates: bool) -> 
 def _memory_lifecycle_score(hit: MemorySearchHit) -> float:
     record = hit.record
     tier_boost = {
-        'working': 0.08,
         'short': 0.16,
         'long': 0.28,
     }.get(record.tier.value, 0.0)

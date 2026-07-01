@@ -125,6 +125,29 @@ def test_claude_discovery_with_project_root_uses_exact_project_scope(
     assert sources[0].path == matching_memory.resolve()
 
 
+class _FakeClassifier:
+    """Deterministic comprehension-classifier double for the import seam.
+
+    Scores ``facet`` above threshold so a test pins the classify-only contract
+    (routing from the classifier, declared type → declared_types provenance)
+    without depending on the real model's score for the content."""
+
+    def __init__(self, facet: str) -> None:
+        self._facet = facet
+
+    def classify(self, content: str):
+        from daecore.inference.comprehension_classifier import FacetStamps
+
+        posteriors = {f: 0.02 for f in ('trap', 'decision', 'rule', 'design')}
+        posteriors[self._facet] = 0.93
+        return FacetStamps(
+            content_types=(self._facet,),
+            posteriors=posteriors,
+            classifier_version='test-clf',
+            tau_version='test-tau',
+        )
+
+
 def test_import_persists_provenance_scope_and_type_mapping(tmp_path, monkeypatch):
     fake_home = _wire_home(monkeypatch, tmp_path)
     claude_memory = fake_home / '.claude' / 'projects' / '-tmp-project' / 'memory'
@@ -133,7 +156,11 @@ def test_import_persists_provenance_scope_and_type_mapping(tmp_path, monkeypatch
     source = discover_native_memory_sources(fake_home)[0]
     cfg = _config(tmp_path)
 
-    report = import_native_memory_sources(cfg, [source])
+    # Classify-only (D3): the classifier — not the declared `memory_type` — is the
+    # source of routing facets; the declared `feedback`->`constraint` mapping is
+    # preserved as declared-type provenance. Inject a deterministic classifier so
+    # the test pins the contract without depending on the real model's score.
+    report = import_native_memory_sources(cfg, [source], classifier=_FakeClassifier('rule'))
 
     records = MemoryStore(cfg).list_records(include_inactive=True)
     assert report.records_imported == 1
@@ -142,18 +169,67 @@ def test_import_persists_provenance_scope_and_type_mapping(tmp_path, monkeypatch
     assert record.source == 'imported:claude-code'
     assert record.source_origin == 'imported'
     assert record.scope == '/tmp/project'
-    assert record.types == ['constraint']
+    # Routing facets come from the classifier; the declared type is provenance only.
+    assert record.types == ['rule']
+    assert record.content_type == 'rule'
+    assert record.declared_types == ['constraint']
+    assert record.facet_posteriors is not None
+    assert record.facet_posteriors['rule'] == 0.93
+    assert record.classifier_version == 'test-clf'
     assert record.schema_version == 3
-    assert record.content_type == 'constraint'
     assert record.epistemic_class == 'imported'
     assert record.lifecycle_state == 'active'
     assert record.validation_status == 'unverified'
-    assert record.action_vector == 'inform'
+    assert record.action_vector == 'require'  # rule's default action_vector
     assert record.memory_kind == 'semantic'
     assert record.observed_at is not None
     assert record.metadata['_daecore_provenance'] == 'imported:claude-code'
     assert record.metadata['_daecore_imported_prefix'] == 'feedback'
     assert record.metadata['_daecore_source_path'].endswith('feedback_rules.md')
+
+
+def test_import_degrades_to_observation_without_classifier(tmp_path, monkeypatch):
+    # No staged classifier -> imports land as the observation residual (no
+    # posteriors, SHORT tier), with the declared type preserved as provenance.
+    from daecore.memory import MemoryTier
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    claude_memory = fake_home / '.claude' / 'projects' / '-tmp-project' / 'memory'
+    claude_memory.mkdir(parents=True)
+    (claude_memory / 'feedback_rules.md').write_text('Always use exact decimals.', encoding='utf-8')
+    source = discover_native_memory_sources(fake_home)[0]
+    cfg = _config(tmp_path)
+
+    import_native_memory_sources(cfg, [source], classifier=None)
+
+    record = MemoryStore(cfg).list_records(include_inactive=True)[0]
+    assert record.types == ['observation']
+    assert record.content_type == 'observation'
+    assert record.facet_posteriors is None
+    assert record.tier == MemoryTier.SHORT
+    assert record.declared_types == ['constraint']  # declared 'feedback'->'constraint' preserved
+
+
+def test_import_tier_follows_classified_facet_not_declared(tmp_path, monkeypatch):
+    # A 'feedback' file declares -> 'constraint' (LONG tier). When the classifier
+    # scores it 'observation' (SHORT), the record's tier + byte budget MUST follow
+    # the classification, not the declared type — otherwise retention/truncation
+    # drift (regression guard for the classify-before-tier ordering).
+    from daecore.memory import MemoryTier
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    claude_memory = fake_home / '.claude' / 'projects' / '-tmp-project' / 'memory'
+    claude_memory.mkdir(parents=True)
+    (claude_memory / 'feedback_rules.md').write_text('A passing remark.', encoding='utf-8')
+    source = discover_native_memory_sources(fake_home)[0]
+    cfg = _config(tmp_path)
+
+    import_native_memory_sources(cfg, [source], classifier=_FakeClassifier('observation'))
+
+    record = MemoryStore(cfg).list_records(include_inactive=True)[0]
+    assert record.types == ['observation']
+    assert record.tier == MemoryTier.SHORT  # classified observation -> SHORT, not declared constraint -> LONG
+    assert record.declared_types == ['constraint']
 
 
 def test_import_repairs_prior_claude_records_with_lossy_decoded_scope(

@@ -103,18 +103,18 @@ class MemorySearchAndSynthesisTests(unittest.TestCase):
     def test_memory_budget_report_flags_active_caps_and_bytes(self):
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(_config(Path(td)))
-            store.remember("First working memory.", tier=MemoryTier.WORKING)
-            store.remember("Second working memory.", tier=MemoryTier.WORKING)
-            store.remember("Third working memory.", tier=MemoryTier.WORKING)
+            store.remember("First working memory.", tier=MemoryTier.SHORT)
+            store.remember("Second working memory.", tier=MemoryTier.SHORT)
+            store.remember("Third working memory.", tier=MemoryTier.SHORT)
 
             report = memory_budget_report(
                 store,
-                active_caps={MemoryTier.WORKING: 2, MemoryTier.SHORT: 10, MemoryTier.LONG: 10},
+                active_caps={MemoryTier.SHORT: 2, MemoryTier.LONG: 10},
             )
 
-            self.assertEqual(report["tiers"]["working"]["active_count"], 3)
-            self.assertEqual(report["tiers"]["working"]["active_cap"], 2)
-            self.assertEqual(report["tiers"]["working"]["over_active_cap"], 1)
+            self.assertEqual(report["tiers"]["short"]["active_count"], 3)
+            self.assertEqual(report["tiers"]["short"]["active_cap"], 2)
+            self.assertEqual(report["tiers"]["short"]["over_active_cap"], 1)
             self.assertGreater(report["total_bytes"], 0)
             self.assertIn("archive_candidates", report)
 
@@ -122,17 +122,17 @@ class MemorySearchAndSynthesisTests(unittest.TestCase):
         now = datetime(2026, 5, 7, tzinfo=UTC)
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(_config(Path(td)))
-            a = store.remember("Mirror Daecore implementation changes to OSS repo.", tier=MemoryTier.SHORT, now=now)
-            b = store.remember("Canonical Daecore git status can be misleading.", tier=MemoryTier.SHORT, now=now)
+            a = store.remember("Mirror Daecore implementation changes to OSS repo.", tier=MemoryTier.LONG, now=now)
+            b = store.remember("Canonical Daecore git status can be misleading.", tier=MemoryTier.LONG, now=now)
             for idx in range(3):
-                store.remember(f"Temporary working memory {idx}.", tier=MemoryTier.WORKING, now=now)
+                store.remember(f"Temporary working memory {idx}.", tier=MemoryTier.SHORT, now=now)
             for _ in range(2):
                 store.activate(a.id, MemoryEventType.USED, now=now, coactivated_ids=[b.id])
 
             plan = memory_compaction_plan(
                 store,
                 now=now,
-                active_caps={MemoryTier.WORKING: 2, MemoryTier.SHORT: 10, MemoryTier.LONG: 10},
+                active_caps={MemoryTier.SHORT: 2, MemoryTier.LONG: 10},
             )
 
             self.assertEqual(plan["applied"], False)
@@ -160,10 +160,10 @@ class TokenizerEdgePunctuationTests(unittest.TestCase):
             {"file.py", "a/b/c", "some-flag"},
         )
 
-    def test_resolve_history_admits_only_on_facet_predecessors(self):
-        # resolve_history augments an as_of read with SUPERSEDED predecessors,
-        # filtered to the requested routing facet — a facet recall must not pull in
-        # a superseded predecessor of a different facet.
+    def test_resolve_history_admits_relevance_matched_predecessors(self):
+        # resolve_history augments an as_of read with SUPERSEDED predecessors by
+        # RELEVANCE only (membership-monotone, I2) — no content_types stamp gate.
+        # A query-relevant superseded predecessor surfaces regardless of its facet.
         from daecore.memory.as_of import resolve_history
         from daecore.memory.correction import supersede_record
         now = datetime(2026, 1, 1, tzinfo=UTC)
@@ -178,13 +178,9 @@ class TokenizerEdgePunctuationTests(unittest.TestCase):
             supersede_record(store, old.id, reason='changed', winner=winner,
                              winner_created=True)
 
-            on_facet, sub, _, _ = resolve_history(
-                [], 'alphaproto', at, store, facet='decision')
-            self.assertIn('alphaproto', ' '.join(i['text'] for i in on_facet))
-
-            off_facet, _, _, _ = resolve_history(
-                [], 'alphaproto', at, store, facet='rule')
-            self.assertEqual(off_facet, [])
+            # The relevant 'decision' predecessor surfaces with no facet argument.
+            out, sub, _, _ = resolve_history([], 'alphaproto', at, store)
+            self.assertIn('alphaproto', ' '.join(i['text'] for i in out))
 
     def test_search_matches_term_with_trailing_sentence_period(self):
         now = datetime(2026, 5, 7, tzinfo=UTC)

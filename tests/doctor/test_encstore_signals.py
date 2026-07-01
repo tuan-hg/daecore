@@ -47,6 +47,16 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+_TEST_FACETS = ('trap', 'decision', 'rule', 'design')
+
+def _remember_typed(store, content, types, **kw):
+    """Write a record with EXACTLY `types` as its facet set, deterministically."""
+    posteriors = {f: (0.95 if f in types else 0.02) for f in _TEST_FACETS}
+    return store.remember(
+        content, types=list(types), facet_posteriors=posteriors,
+        classifier_version='test-clf', tau_version='test-tau', **kw,
+    )
+
 
 def _make_record_dict(idx: int) -> dict:
     """Build a serialized MemoryRecord dict for SqlcipherBackend write_records."""
@@ -680,7 +690,7 @@ class MemoryStoreStatsEncryptedBackendTests(_EncstoreSignalsBase):
 
         store = MemoryStore(config)
         try:
-            store.remember('doctor encrypted stats fixture', types=['trap'])
+            _remember_typed(store, 'doctor encrypted stats fixture', ['trap'])
         finally:
             store.backend.close()
 

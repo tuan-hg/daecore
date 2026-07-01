@@ -80,6 +80,17 @@ class RecallMemoryTests(unittest.TestCase):
         self.assertIn('generated memory may be correct', brief_doc)
         self.assertIn('never persists generated memory', brief_doc)
 
+    def test_instructions_do_not_advertise_removed_remember_params(self):
+        # Contract guard: the remember tool dropped agent-set tags/confidence
+        # (system-derived now). The server guidance must match the registered
+        # signature, or MCP clients submit now-invalid args and see tool-call
+        # validation failures instead of durable writes.
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        text = server._INSTRUCTIONS
+        self.assertIn('remember(content, scope?)', text)
+        self.assertNotIn('tags?', text)
+        self.assertNotIn('confidence?', text)
+
     def test_recall_memory_renders_memory_items(self):
         from unittest.mock import patch
         server, _ = _load_server_with_config(_BASIC_TOML)
@@ -267,6 +278,86 @@ class BriefBudgetTests(unittest.TestCase):
         sig = inspect.signature(server.brief)
         self.assertEqual(sig.parameters['max_corpus'].default, 10)
         self.assertEqual(sig.parameters['max_memory'].default, 10)
+
+    def test_brief_accepts_as_of_param(self):
+        import inspect
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        sig = inspect.signature(server.brief)
+        self.assertIn('as_of', sig.parameters)
+        self.assertIsNone(sig.parameters['as_of'].default)
+
+    def test_brief_as_of_suppresses_activation_and_notes(self):
+        from unittest.mock import patch
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        server._cache_clear()
+        empty_memory = {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
+        with patch.object(server, '_search_corpus', return_value=[]), \
+             patch.object(server, '_embed', return_value=[0.0] * 8), \
+             patch('daecore.retrieval.context_composer.retrieve_memory_context',
+                   return_value=empty_memory) as fake_retrieve, \
+             patch('daecore.memory.MemoryStore', autospec=True), \
+             patch('daecore.memory.as_of.apply_as_of',
+                   return_value=([], 0, 0, 0)) as fake_apply, \
+             patch('daecore.memory.as_of.resolve_history',
+                   return_value=([], 0, 0, 0)) as fake_resolve:
+            body = server.brief('q', as_of='2020-01-01')
+        # A bi-temporal read must NOT promote today's heads.
+        self.assertFalse(fake_retrieve.call_args.kwargs['record_activation'])
+        # Both temporal resolvers ran (corpus apply_as_of + memory resolve_history).
+        fake_apply.assert_called_once()
+        fake_resolve.assert_called_once()
+        self.assertIn('_as_of 2020-01-01', body)
+
+    def test_brief_without_as_of_activates_and_omits_note(self):
+        from unittest.mock import patch
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        server._cache_clear()
+        empty_memory = {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
+        with patch.object(server, '_search_corpus', return_value=[]), \
+             patch.object(server, '_embed', return_value=[0.0] * 8), \
+             patch('daecore.retrieval.context_composer.retrieve_memory_context',
+                   return_value=empty_memory) as fake_retrieve, \
+             patch('daecore.memory.MemoryStore', autospec=True):
+            body = server.brief('q')
+        self.assertTrue(fake_retrieve.call_args.kwargs['record_activation'])
+        self.assertNotIn('_as_of', body)
+
+    def test_brief_as_of_degrades_non_silently_on_store_error(self):
+        from unittest.mock import MagicMock, patch
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        server._cache_clear()
+        empty_memory = {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
+        # 1st MemoryStore(config) is the retrieve-block arg (succeeds); 2nd is the
+        # as_of block (raises) — the bi-temporal read must degrade with a VISIBLE
+        # note, not silently pass the current-state bundle off as historical.
+        with patch.object(server, '_search_corpus', return_value=[]), \
+             patch.object(server, '_embed', return_value=[0.0] * 8), \
+             patch('daecore.retrieval.context_composer.retrieve_memory_context',
+                   return_value=empty_memory), \
+             patch('daecore.memory.MemoryStore',
+                   side_effect=[MagicMock(), OSError('store locked')]):
+            body = server.brief('q', as_of='2020-01-01')
+        self.assertIn('could not be applied', body)
+        self.assertIn('showing current state', body)
+
+    def test_brief_as_of_json_carries_status(self):
+        from unittest.mock import patch
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        server._cache_clear()
+        empty_memory = {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
+        with patch.object(server, '_search_corpus', return_value=[]), \
+             patch.object(server, '_embed', return_value=[0.0] * 8), \
+             patch('daecore.retrieval.context_composer.retrieve_memory_context',
+                   return_value=empty_memory), \
+             patch('daecore.memory.MemoryStore', autospec=True), \
+             patch('daecore.memory.as_of.apply_as_of', return_value=([], 1, 0, 0)), \
+             patch('daecore.memory.as_of.resolve_history', return_value=([], 0, 2, 0)):
+            body = server.brief('q', as_of='2020-01-01', format='json')
+        payload = json.loads(body)
+        self.assertIn('as_of', payload)
+        self.assertTrue(payload['as_of']['applied'])
+        self.assertEqual(payload['as_of']['substituted'], 1)
+        self.assertEqual(payload['as_of']['dropped'], 2)
 
     def test_json_format_returns_parseable_json_without_banner(self):
         from unittest.mock import patch
@@ -643,8 +734,6 @@ class Phase25McpRememberTests(unittest.TestCase):
             ctx = self._ctx_with_client('Codex CLI')
             body = server.remember(
                 content="pattern: compact MCP output keeps the useful fields",
-                tags=['ui'],
-                confidence=0.84,
                 ctx=ctx,
             )
 

@@ -52,7 +52,6 @@ from daecore.cli.daemon_commands import (
     cmd_status,
     cmd_version,
 )
-from daecore.cli.demo_commands import cmd_demo
 from daecore.cli.event_commands import cmd_verify_events
 from daecore.cli.forget_commands import cmd_forget, cmd_recover
 from daecore.cli.info_commands import cmd_info
@@ -82,6 +81,7 @@ from daecore.cli.memory_commands import (
     cmd_memory_search,
     cmd_memory_sync_native,
     cmd_memory_synthesize,
+    cmd_reclassify,
     cmd_remember,
 )
 from daecore.cli.parser import main

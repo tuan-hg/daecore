@@ -334,8 +334,6 @@ def recall_memory(
 def remember(
     content: str,
     scope: str | None = None,
-    tags: list[str] | None = None,
-    confidence: float = 0.70,
     ctx: Context | None = None,
 ) -> str:
     """Write, store, save, or remember durable agent memory in the store.
@@ -372,12 +370,15 @@ def remember(
     different repo (e.g., when working on a related codebase the user is
     actively navigating between).
 
+    **System-driven fields:** `confidence` and `tags` are not agent-settable —
+    confidence derives from the classifier's facet posterior, and tags carry
+    system provenance (coactivation, import). State the insight; the routing,
+    durability, and confidence follow from the classification.
+
     Args:
         content: the memory body — coherent free-form prose. State the
             insight directly; one distinct insight per call.
         scope: optional override of the server-detected scope.
-        tags: free-form labels.
-        confidence: 0.0-1.0; defaults to 0.70.
 
     Returns: the new (or dedup-reinforced) memory record's id and a
     compact lifecycle summary.
@@ -434,8 +435,6 @@ def remember(
         "tier": None,
         "scope": resolved_scope,
         "workspace_id": resolved_workspace_id,
-        "tags": list(tags) if tags is not None else None,
-        "confidence": float(confidence),
         "_stamped_source": agent_runtime,
         "epistemic_class": EpistemicClass.AGENT_AUTHORED.value,
     }
@@ -488,6 +487,7 @@ def brief(
     max_corpus: int = 10,
     max_memory: int = 10,
     source_profile: str | None = None,
+    as_of: str | None = None,
     format: str = 'markdown',
 ) -> str:
     """Retrieval-only composed, budget-aware orientation bundle for a task.
@@ -520,6 +520,9 @@ def brief(
             injectors. `reflex_actionable` searches learnings only;
             `reflex_planning` searches decisions/rules/docs plus a small
             trap budget. Leave unset for the normal global corpus search.
+        as_of: optional ISO-8601 timestamp for a bi-temporal snapshot — returns
+            the corpus + memory versions current at that time (supersession-
+            aware). Omit for current state.
         format: 'markdown' (default) or 'json' for the rendered bundle.
     """
     import daecore.server as _s
@@ -549,6 +552,14 @@ def brief(
             expected = ', '.join(sorted(_s._PREPARE_AGENT_SOURCE_PROFILES))
             return f"ERROR: unknown source_profile {source_profile!r}; expected one of: {expected}."
 
+    as_of_dt = None
+    if as_of is not None:
+        from daecore.memory.as_of import parse_as_of
+        try:
+            as_of_dt = parse_as_of(as_of)
+        except ValueError as e:
+            return f"ERROR: {e}"
+
     q = _s._embed(query)
     _request_cwd = _s._extract_request_cwd(ctx)
     if source_profile is None:
@@ -569,6 +580,7 @@ def brief(
             dense_threshold=0.20,
             cwd=_request_cwd,
         )
+    memory_scope = None
     try:
         scope_config = getattr(config, 'scope', None)
         scope_mode = getattr(scope_config, 'mode', 'all')
@@ -584,6 +596,9 @@ def brief(
             scope=memory_scope,
             searcher=_s._get_searcher(),
             query_embedding=q,
+            # as_of is a read-only historical view — do not activate / promote
+            # the current heads on a time-travel query.
+            record_activation=(as_of_dt is None),
         )
     except (OSError, MemoryStoreWriteError) as exc:
         memory_context = {
@@ -593,6 +608,46 @@ def brief(
                 'memory_store_unavailable': f'{exc.__class__.__name__}: {exc}',
             },
         }
+    as_of_note = ''
+    as_of_status = None
+    if as_of_dt is not None:
+        try:
+            from daecore.memory.as_of import apply_as_of, resolve_history
+            _as_of_store = MemoryStore(config)
+            corpus_results, _sub_c, _drop_c, _exp_c = apply_as_of(
+                corpus_results, as_of_dt, _as_of_store
+            )
+            _hist_items, _sub_m, _drop_m, _exp_m = resolve_history(
+                memory_context.get('items', []), query, as_of_dt, _as_of_store,
+                scope=memory_scope, limit=max_memory,
+            )
+            memory_context['items'] = _hist_items
+            as_of_status = {
+                'requested': as_of,
+                'applied': True,
+                'substituted': _sub_c + _sub_m,
+                'dropped': _drop_c + _drop_m,
+                'expanded': _exp_c + _exp_m,
+            }
+            as_of_note = (
+                f"\n\n_as_of {as_of}: substituted {as_of_status['substituted']}, "
+                f"dropped {as_of_status['dropped']}, expanded "
+                f"{as_of_status['expanded']} (versions current at that time)._"
+            )
+        except (OSError, MemoryStoreWriteError):
+            # Store unavailable: a bi-temporal view needs the store, so degrade
+            # to the current-state bundle rather than failing the brief — but SAY
+            # SO (markdown note + bundle status), never silently: the caller asked
+            # for a historical view and must not mistake current state for it.
+            as_of_status = {
+                'requested': as_of,
+                'applied': False,
+                'reason': 'memory_store_unavailable',
+            }
+            as_of_note = (
+                f"\n\n_as_of {as_of}: could not be applied (memory store "
+                f"unavailable); showing current state._"
+            )
     bundle = compose_context_bundle(
         query,
         corpus_results,
@@ -600,11 +655,18 @@ def brief(
         max_corpus=max_corpus,
         max_memory=max_memory,
     )
+    if as_of_status is not None:
+        # Surface as_of status in the bundle so format='json' is honest: an
+        # applied snapshot must be distinguishable from a degraded one, and the
+        # markdown-only note is invisible to a programmatic caller.
+        bundle['as_of'] = as_of_status
     if output_format == 'json':
         import json as _json
         body = _json.dumps(bundle, indent=2, sort_keys=True)
     else:
         body = render_context_bundle(bundle)
+        if as_of_note:
+            body = body + as_of_note
     all_results = [*corpus_results, *memory_context['items']]
     total_hits = len(bundle['items'])
     corpus_count = len(bundle['sections'][0]['items'])

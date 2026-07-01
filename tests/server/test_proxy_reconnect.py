@@ -140,7 +140,7 @@ class TestResumeAfterReconnect:
         roots = [m.message.root for m in downstream]
         failed_ids = {getattr(r, "id", None) for r in roots[:2]}
         assert failed_ids == {2, 3}
-        assert all("restarted mid-call" in r.error.message for r in roots[:2])
+        assert all("unconfirmed -- retry it" in r.error.message for r in roots[:2])
         assert getattr(roots[2], "method", None) == "notifications/tools/list_changed"
         assert 2 not in state.pending and 3 not in state.pending
 

@@ -96,7 +96,7 @@ class ContextComposerTests(unittest.TestCase):
             store.activate(trusted.id, MemoryEventType.VALIDATED, now=now)
             noisy = store.remember(
                 "Noisy overload candidate memory retrieval baseline should stay out of context.",
-                tier=MemoryTier.WORKING,
+                tier=MemoryTier.SHORT,
                 now=now,
                 overload_threshold=0,
                 overload_window_hours=24,
@@ -336,7 +336,7 @@ class ContextComposerTests(unittest.TestCase):
                 "items": [{
                     "memory_id": "mem_noisy",
                     "text": "Noisy overload candidate should not enter composed context.",
-                    "tier": "working",
+                    "tier": "short",
                     "state": "candidate",
                     "source": "generated_memory",
                     "score": 1.0,

@@ -12,7 +12,6 @@ from daecore.memory.schema import MemoryRecord, MemoryTier, utc_now
 _TOKEN_RE = re.compile(r'[A-Za-z0-9_./-]+')
 
 TIER_AUTHORITY = {
-    MemoryTier.WORKING: 0.20,
     MemoryTier.SHORT: 0.35,
     MemoryTier.LONG: 0.60,
 }

@@ -18,13 +18,19 @@ import time
 from typing import Any, Callable
 
 from daecore import storage
-from daecore.memory.coordinates import memory_class_for_epistemic, primary_content_type
+from daecore.memory.coordinates import (
+    ROUTING_FACETS,
+    ROUTING_FOLD_ALIASES,
+    memory_class_for_epistemic,
+    primary_content_type,
+)
 from daecore.memory.policy import TERMINAL_STATES
 from daecore.memory.schema import MemoryRecord, format_time
 
 # `constraint` is a sub-slice of rule, not a distinct routing facet — folded
-# at projection so recall_rules covers legacy constraint-typed records.
-_TYPE_FOLD = {'constraint': 'rule'}
+# at projection so recall_rules covers legacy constraint-typed records. Shared
+# with the validator (single source) so both agree on the acceptable inputs.
+_TYPE_FOLD = ROUTING_FOLD_ALIASES
 
 def memory_class_for_record(record: MemoryRecord) -> str:
     """Governance class of a record: imported / derived / written.
@@ -37,12 +43,17 @@ def memory_class_for_record(record: MemoryRecord) -> str:
 
 
 def index_content_types(record: MemoryRecord) -> list[str]:
-    """The record's types normalized for index routing (folded, deduped,
-    order-preserving). Never empty — typeless collapses to observation."""
+    """The record's types normalized for the index routing column: folded,
+    deduped, order-preserving, and CLOSED to ROUTING_FACETS (INV-1).
+
+    A non-routing declared label (legacy `pattern`/`state`, an agent-coined
+    value) is diverted here — it stays on the store record (and its
+    `declared_types` provenance) but never enters the index routing column.
+    Never empty: a record that routes to nothing collapses to observation."""
     out: list[str] = []
     for t in record.types or []:
         t = _TYPE_FOLD.get(t, t)
-        if t and t not in out:
+        if t in ROUTING_FACETS and t not in out:
             out.append(t)
     return out or ['observation']
 

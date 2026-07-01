@@ -9,7 +9,6 @@ from daecore.memory.schema import MemoryEventType, MemoryState, MemoryTier, utc_
 from daecore.memory.synthesis import synthesize_coactivations
 
 DEFAULT_ACTIVE_CAPS = {
-    MemoryTier.WORKING: 200,
     MemoryTier.SHORT: 2000,
     MemoryTier.LONG: 10000,
 }

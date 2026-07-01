@@ -237,7 +237,7 @@ def apply_as_of(
 
 def resolve_history(
     items: list[dict], query: str, at: datetime, store: Any, *,
-    scope: str | None = None, limit: int = 20, facet: str | None = None,
+    scope: str | None = None, limit: int = 20,
 ) -> tuple[list[dict], int, int, int]:
     """``apply_as_of`` with the candidate set a time-travel read actually needs.
 
@@ -252,20 +252,19 @@ def resolve_history(
     (a superseded predecessor, or a retire-without-replacement). ``EXPIRED`` /
     ``ARCHIVED`` / ``QUARANTINED`` are lifecycle-hidden, NOT corrections, so they
     stay hidden in a historical read too — re-admitting a quarantined or archived
-    record would bypass the lifecycle gate. With ``facet`` set, a predecessor is
-    admitted only if it carries that routing facet, so a facet recall stays
-    on-facet. ``apply_as_of`` dedupes by thread, so a predecessor whose head is
-    already present collapses into it; one whose head is absent is what this
-    recovers. Returns ``apply_as_of``'s ``(items, substituted, dropped,
+    record would bypass the lifecycle gate. Admission is relevance-only (no
+    content_types stamp gate): the memory channel is membership-monotone like
+    the live recall path. ``apply_as_of`` dedupes by thread, so a predecessor
+    whose head is already present collapses into it; one whose head is absent is
+    what this recovers. Returns ``apply_as_of``'s ``(items, substituted, dropped,
     expanded)``, sliced to ``limit``.
 
     The candidate scan is UNBOUNDED (``search_memory(limit=None)``): the
-    SUPERSEDED-state + facet filters run AFTER scoring, so a fetch pre-capped by
-    ``limit`` would let higher-ranked off-facet / active records crowd out a
-    weakly-matching but on-facet predecessor before it is ever filtered. We bound
-    the *admitted* (filtered) predecessor count by ``limit`` instead — the cap
-    that actually matters — so a deep field of off-facet noise can never starve a
-    correct on-facet predecessor.
+    SUPERSEDED-state filter runs AFTER scoring, so a fetch pre-capped by ``limit``
+    would let higher-ranked active records crowd out a weakly-matching superseded
+    predecessor before it is ever filtered. We bound the *admitted* predecessor
+    count by ``limit`` instead — the cap that actually matters — so a deep field
+    of active noise can never starve a relevant superseded predecessor.
     """
     from daecore.memory.index_projection import index_content_types
     from daecore.memory.schema import MemoryState
@@ -281,8 +280,6 @@ def resolve_history(
         if rec.state != MemoryState.SUPERSEDED or rec.id in seen:
             continue
         kinds = index_content_types(rec)
-        if facet is not None and facet not in kinds:
-            continue
         seen.add(rec.id)
         admitted += 1
         merged.append({

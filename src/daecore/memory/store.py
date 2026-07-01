@@ -604,10 +604,8 @@ class MemoryStore:
         tier: MemoryTier | str | None = None,
         source: str = 'agent',
         types: list[str] | None = None,
-        type: str | None = None,
-        kind: str | None = None,
         scope: str | None = None,
-        confidence: float = 0.70,
+        confidence: float | None = None,
         tags: list[str] | None = None,
         evidence: dict[str, Any] | None = None,
         now=None,
@@ -641,7 +639,7 @@ class MemoryStore:
     ) -> MemoryRecord:
         return self._engine.remember(
             content,
-            tier=tier, source=source, types=types, type=type, kind=kind,
+            tier=tier, source=source, types=types,
             scope=scope, confidence=confidence, tags=tags, evidence=evidence,
             now=now, state=state, linked_memory_ids=linked_memory_ids,
             metadata=metadata, content_byte_limit=content_byte_limit,

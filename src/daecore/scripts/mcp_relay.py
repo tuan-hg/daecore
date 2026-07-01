@@ -43,12 +43,13 @@ affinity is the ``Mcp-Session-Id`` response header, propagated on every
 subsequent POST.
 
 After a daemon swap (``daecore update``), the old session id is rejected with a
-raw HTTP 404 (the SDK server's terminated-session status). The relay maps that
-404 to a fresh ``initialize`` handshake (a new session id) + handshake replay,
-mirroring the ``daecore-mcp`` reconnect contract: protocol-level requests are
-replayed; ``tools/call`` requests fail back to the host with a retry-me error
-(daecore recalls ACTIVATE returned records, so a blind replay would
-double-count lifecycle events).
+raw HTTP 404 (the SDK server's terminated-session status). If the pidfile proves
+the daemon generation changed BEFORE a frame is posted, the relay re-handshakes
+first and sends the frame only once under the fresh session. If the stale signal
+arrives after a POST was attempted, the relay mirrors the ``daecore-mcp``
+reconnect contract: protocol-level requests are replayed; ``tools/call``
+requests fail back to the host with a retry-me error (daecore recalls ACTIVATE
+returned records, so a blind replay would double-count lifecycle events).
 
 HALF-DUPLEX (DELIBERATE)
 ------------------------
@@ -85,9 +86,7 @@ import json
 import os
 import socket
 import sys
-import threading
 import time
-import uuid
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -178,6 +177,39 @@ def _read_pidfile() -> dict | None:
         return json.loads(_pidfile_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+
+
+def _daemon_generation_from_pidfile(url: str) -> tuple[str, int, str, str, str] | None:
+    """Return the daemon generation serving ``url``, if the pidfile proves it.
+
+    The relay cannot import daemon identity helpers. The pidfile is the daemon's
+    stdlib-readable generation marker; when a long-lived relay sees it change for
+    the same host/port, its cached MCP session id is stale before the next POST.
+    """
+    pidfile = _read_pidfile()
+    if not pidfile:
+        return None
+    try:
+        url_host, url_port = _parse_host_port(url)
+        pid_host = str(pidfile["host"])
+        pid_port = int(pidfile["port"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if pid_host != url_host or pid_port != url_port:
+        return None
+
+    pid = pidfile.get("pid")
+    started_at = pidfile.get("started_at")
+    runtime_fingerprint = pidfile.get("runtime_fingerprint")
+    if pid is None and started_at is None and runtime_fingerprint is None:
+        return None
+    return (
+        pid_host,
+        pid_port,
+        "" if pid is None else str(pid),
+        "" if started_at is None else str(started_at),
+        "" if runtime_fingerprint is None else str(runtime_fingerprint),
+    )
 
 
 def _env_int(name: str, default: int) -> int:
@@ -668,6 +700,51 @@ def _refresh_session_timeout(session: dict) -> None:
     session["timeout"] = _read_timeout_from_pidfile()
 
 
+def _set_session_id(session: dict, url: str, session_id: str | None) -> None:
+    """Update session affinity and remember the daemon generation behind it."""
+    old_session_id = session.get("id")
+    session["id"] = session_id
+    if session_id is None:
+        session["daemon_generation"] = None
+        return
+    if session_id != old_session_id or session.get("daemon_generation") is None:
+        session["daemon_generation"] = _daemon_generation_from_pidfile(url)
+
+
+def _session_generation_changed(url: str, session: dict) -> bool:
+    """True when the active session id belongs to an older pidfile generation."""
+    if not session.get("id"):
+        return False
+    recorded = session.get("daemon_generation")
+    if recorded is None:
+        return False
+    current = _daemon_generation_from_pidfile(url)
+    return current is not None and current != recorded
+
+
+def _preflight_reinitialize_if_generation_changed(
+    url: str,
+    frame: dict,
+    state: _RelayState,
+    session: dict,
+    out,
+) -> None:
+    """Refresh a stale session before posting ``frame`` to the daemon.
+
+    This is the safe case: the pidfile changed before this frame left the relay,
+    so no tool has run yet and there is no at-most-once replay risk.
+    """
+    method = _frame_method(frame)
+    if method is None or method == "initialize" or state.initialize_request is None:
+        return
+    if not _session_generation_changed(url, session):
+        return
+    session_id, _init_response = _reinitialize(url, state, session["timeout"])
+    _set_session_id(session, url, session_id)
+    _refresh_session_timeout(session)
+    _write_frame(out, _list_changed_notification())
+
+
 def _resume_after_reconnect(
     out, state: _RelayState, init_response: dict | None,
 ) -> None:
@@ -713,6 +790,9 @@ def _forward_request(
     reconnect path can rotate the session id in place. On a stale-session 404 the
     relay re-initializes once and retries the original frame under the new
     session; a ``tools/call`` is NOT auto-retried (it fails back to the host).
+    If the pidfile already proves a generation change before this frame is
+    posted, the relay re-handshakes first so this frame is sent only once under
+    a fresh session.
     """
     # Stamp the launch cwd BEFORE observe_downstream records the frame, so the
     # cwd rides along on the reconnect replay too (observe_downstream stores the
@@ -720,13 +800,14 @@ def _forward_request(
     _stamp_launch_cwd(frame)
     state.observe_downstream(frame)
     is_notification = _is_notification(frame)
+    _preflight_reinitialize_if_generation_changed(url, frame, state, session, out)
     try:
         frames, new_session = _post_jsonrpc(
-            url, frame, session_id=session["id"], timeout=timeout,
+            url, frame, session_id=session["id"], timeout=session["timeout"],
         )
     except _SessionTerminated:
         session_id, init_response = _reinitialize(url, state, timeout)
-        session["id"] = session_id
+        _set_session_id(session, url, session_id)
         # The daemon may have been swapped (its terminated-session 404 is the
         # update signal); re-read its possibly-changed effective tool timeout.
         _refresh_session_timeout(session)
@@ -742,7 +823,7 @@ def _forward_request(
             frames, new_session = _post_jsonrpc(
                 url, frame, session_id=session["id"], timeout=session["timeout"],
             )
-            session["id"] = new_session
+            _set_session_id(session, url, new_session)
         except (_SessionTerminated, _DaemonUnreachable):
             request_id = _frame_id(frame)
             if request_id is not None:
@@ -750,7 +831,7 @@ def _forward_request(
                 _write_frame(out, _retry_me_error(request_id))
             return
     else:
-        session["id"] = new_session
+        _set_session_id(session, url, new_session)
 
     for response in frames:
         _write_frame(out, response)
@@ -801,30 +882,24 @@ def _recover_unreachable_daemon(
             _write_frame(out, _retry_me_error(request_id))
         return
 
-    # Daemon is reachable again (respawned, or alive-but-was-slow). A protocol
-    # read retries in-band; a tools/call ALWAYS fails back (at-most-once — see
-    # below), never replayed, regardless of whether we respawned the daemon.
+    # Daemon is reachable again (respawned, or alive-but-was-slow). Protocol
+    # reads retry in-band. A tools/call is replayed only when the transport proves
+    # the POST was never sent; maybe-applied calls still fail back.
     if _is_notification(frame):
         return
     # A respawn / swap may have changed the daemon's effective tool timeout;
     # re-read it so the in-band retry below uses the current value, not the
     # startup-cached one.
     _refresh_session_timeout(session)
-    # Recovery is STRICTLY at-most-once for state-changing calls. A tools/call is
-    # NEVER replayed here: _post_jsonrpc maps every (URLError, TimeoutError,
-    # OSError) to _DaemonUnreachable, so connection-refused (POST never sent) and
-    # accepted-then-died (POST already APPLIED) are indistinguishable. Replaying a
-    # non-idempotent tool (recall ACTIVATE, supersede_memory / annotate_memory, forget) could
-    # double-apply. So reinitialize the session (so SUBSEQUENT frames work) and
-    # fail THIS call back with retry-me; the host re-sends it against the now-live
-    # daemon, where it executes exactly once. Only replay-SAFE protocol frames
-    # (idempotent reads / the handshake) are re-driven in-band. The cost: the
-    # first tools/call after a cold start / idle shutdown gets one retry-me then
-    # succeeds on the host's resend, rather than transparently replaying. This
-    # mirrors _forward_request's own stale-session (404) recovery contract.
+    # Recovery is STRICTLY at-most-once for state-changing calls. A timeout/reset
+    # may have reached and applied inside the daemon, so a non-idempotent tool
+    # (recall ACTIVATE, supersede_memory / annotate_memory, forget) cannot be
+    # blindly replayed. Reinitialize the session so subsequent frames work; replay
+    # only protocol reads and tools/call frames whose connection was refused before
+    # any POST left the relay.
     try:
         session_id, init_response = _reinitialize(url, state, session["timeout"])
-        session["id"] = session_id
+        _set_session_id(session, url, session_id)
     except (_SessionTerminated, _DaemonUnreachable):
         # Daemon died in the probe->reinit window. Fail the frame back with
         # retry-me rather than letting the raise escape run_relay's
@@ -847,7 +922,7 @@ def _recover_unreachable_daemon(
                 frames, new_session = _post_jsonrpc(
                     url, frame, session_id=session["id"], timeout=session["timeout"],
                 )
-                session["id"] = new_session
+                _set_session_id(session, url, new_session)
                 for response in frames:
                     _write_frame(out, response)
                     state.settle(_frame_id(response))
@@ -878,7 +953,7 @@ def _recover_unreachable_daemon(
         frames, new_session = _post_jsonrpc(
             url, frame, session_id=session["id"], timeout=session["timeout"],
         )
-        session["id"] = new_session
+        _set_session_id(session, url, new_session)
         for response in frames:
             _write_frame(out, response)
             state.settle(_frame_id(response))
@@ -944,7 +1019,12 @@ def run_relay(
     # refresh it after a daemon swap (the relay outlives ``daecore update``, and
     # a swap can change the daemon's effective tool timeout). An explicit caller
     # ``timeout`` (tests) pins it: _explicit_timeout suppresses the swap re-read.
-    session: dict = {"id": None, "timeout": timeout, "explicit_timeout": _explicit_timeout}
+    session: dict = {
+        "id": None,
+        "timeout": timeout,
+        "explicit_timeout": _explicit_timeout,
+        "daemon_generation": None,
+    }
     for raw_line in in_stream:
         line = raw_line.strip()
         if not line:

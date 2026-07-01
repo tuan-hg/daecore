@@ -23,6 +23,16 @@ from daecore.workspace.registry import (
 )
 from daecore.retrieval import indexer
 
+_TEST_FACETS = ('trap', 'decision', 'rule', 'design')
+
+def _remember_typed(store, content, types, **kw):
+    """Write a record with EXACTLY `types` as its facet set, deterministically."""
+    posteriors = {f: (0.95 if f in types else 0.02) for f in _TEST_FACETS}
+    return store.remember(
+        content, types=list(types), facet_posteriors=posteriors,
+        classifier_version='test-clf', tau_version='test-tau', **kw,
+    )
+
 _DIM = 768
 
 
@@ -190,7 +200,7 @@ def test_warm_global_rebuild_reuses_facet_and_memory_caches(tmp_path):
     store = MemoryStore(cfg)
     mem_text = ("Durable note: webhook retries need idempotency keys to avoid "
                 "duplicate ledger writes.")
-    store.remember(mem_text, types=["observation"])
+    _remember_typed(store, mem_text, ["observation"])
 
     calls = {"n": 0}
     seen: list[str] = []

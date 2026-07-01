@@ -175,11 +175,18 @@ def resolve_deterministic_facets(
         # content_type stays None and falls through to the comprehension
         # classifier downstream — file-path shape is intentionally not a
         # content_type signal.
-    # The fold applies to EVERY tier (override included): a constraint-pinned
-    # chunk must stay reachable through the rule facet filter, which no longer
-    # carries a separate constraint value.
-    if content_type == "constraint":
-        content_type = "rule"
+    # Fold + close to the routing column (INV-1). The fold applies to EVERY tier
+    # (override + frontmatter): a constraint-pinned chunk stays reachable through
+    # the rule facet, which carries no separate constraint value. A deterministic
+    # label outside ROUTING_FACETS (e.g. a frontmatter `type: pattern`) is dropped
+    # so it defers to the comprehension classifier downstream rather than stamping
+    # a non-routing value with NULL posteriors into the routing column.
+    if content_type is not None:
+        from daecore.memory.coordinates import ROUTING_FACETS, ROUTING_FOLD_ALIASES
+        content_type = ROUTING_FOLD_ALIASES.get(content_type, content_type)
+        if content_type not in ROUTING_FACETS:
+            content_type = None
+            source = None
 
     authority: str | None = None
     if ov is not None and ov.authority:

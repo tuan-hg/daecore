@@ -38,6 +38,16 @@ from daecore.workspace.registry import (
     register_workspace,
 )
 
+_TEST_FACETS = ('trap', 'decision', 'rule', 'design')
+
+def _remember_typed(store, content, types, **kw):
+    """Write a record with EXACTLY `types` as its facet set, deterministically."""
+    posteriors = {f: (0.95 if f in types else 0.02) for f in _TEST_FACETS}
+    return store.remember(
+        content, types=list(types), facet_posteriors=posteriors,
+        classifier_version='test-clf', tau_version='test-tau', **kw,
+    )
+
 
 def _seed_via_global_core(cfg, *, workspace_id="ws-a"):
     """Build `cfg` through the SOLE build core.
@@ -467,7 +477,7 @@ class FacetIngestCompositionTests(unittest.TestCase):
 
         store = MemoryStore(self.cfg)  # isolated store (conftest sandboxes home)
         mem_text = "Durable note: webhook retries need idempotency keys to avoid dup ledger writes."
-        store.remember(mem_text, types=["observation"])
+        _remember_typed(store, mem_text, ["observation"])
         self.assertTrue(any(r.content == mem_text for r in store.list_records()))
 
         seen: list[str] = []

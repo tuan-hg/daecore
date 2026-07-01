@@ -1,4 +1,8 @@
-"""Query-time memory federation for facet-routed recall tools (D22)."""
+"""Query-time memory federation for the recall tools — relevance-only.
+
+The D22 facet gate is reversed: the memory channel is membership-monotone like
+brief, ranked by relevance, with content_types kept only as a per-item label.
+"""
 from __future__ import annotations
 
 import os
@@ -52,7 +56,7 @@ def _decision_memory_item(*, memory_id: str = 'mem-trap', text: str = 'trap memo
 def _observation_memory_item() -> dict:
     return {
         'memory_id': 'mem-obs',
-        'tier': 'working',
+        'tier': 'short',
         'state': 'active',
         'text': 'observation-only note',
         'composite_score': 0.99,
@@ -133,7 +137,11 @@ class FacetMemoryFederationTests(unittest.TestCase):
         self.assertIn('<corpus-excerpt', body)
         self.assertIn('source="generated_memory"', body)
 
-    def test_facet_filter_excludes_non_matching_memory(self) -> None:
+    def test_memory_channel_is_relevance_only_not_facet_filtered(self) -> None:
+        # Membership-monotone (RFC I2): the memory channel ranks by relevance,
+        # NOT by the content_types stamp. An off-facet but relevant memory item
+        # surfaces (labeled with its type), the same as brief — reverses the
+        # prior D22 facet gate that hid it.
         fake_context = {
             'items': [_observation_memory_item(), _decision_memory_item()],
             'filtered_total': 0,
@@ -145,7 +153,7 @@ class FacetMemoryFederationTests(unittest.TestCase):
             body = self._call('incident error root cause')
 
         self.assertIn('memory:mem-trap', body)
-        self.assertNotIn('memory:mem-obs', body)
+        self.assertIn('memory:mem-obs', body)
 
     def test_include_memory_false_matches_corpus_only_output(self) -> None:
         fake_context = {
@@ -247,9 +255,35 @@ class FacetMemoryFederationTests(unittest.TestCase):
         # generated-memory channel.
         self._federation_enabled(include_derived=True)
 
+    def test_include_superseded_threads_to_retrieve(self) -> None:
+        # include_superseded is the opt-in heavy read that attaches a corrected
+        # memory winner's retired predecessor; it must reach retrieve_memory_context.
+        fake_context = {
+            'items': [_decision_memory_item()],
+            'filtered_total': 0,
+            'filtered_reasons': {},
+        }
+        with patch('daecore.retrieval.context_composer.retrieve_memory_context',
+                   return_value=fake_context) as retrieve, \
+             patch('daecore.memory.MemoryStore', autospec=True):
+            self._call('incident error root cause', include_superseded=True)
+        self.assertTrue(retrieve.call_args.kwargs['include_superseded'])
+
+    def test_include_superseded_defaults_false(self) -> None:
+        fake_context = {
+            'items': [_decision_memory_item()],
+            'filtered_total': 0,
+            'filtered_reasons': {},
+        }
+        with patch('daecore.retrieval.context_composer.retrieve_memory_context',
+                   return_value=fake_context) as retrieve, \
+             patch('daecore.memory.MemoryStore', autospec=True):
+            self._call('incident error root cause')
+        self.assertFalse(retrieve.call_args.kwargs['include_superseded'])
+
 
 class FacetMemoryFederationComposerTests(unittest.TestCase):
-    def test_memory_item_carries_content_types_for_facet_filter(self) -> None:
+    def test_memory_item_carries_content_types_for_labeling(self) -> None:
         from datetime import UTC, datetime
 
         from daecore.memory import MemoryEventType, MemoryStore, MemoryTier
@@ -258,11 +292,16 @@ class FacetMemoryFederationComposerTests(unittest.TestCase):
         now = datetime(2026, 6, 18, tzinfo=UTC)
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(SimpleNamespace(repo_root=Path(td)))
+            # Classify-only (D3): pin the facet set via the precomputed-posteriors
+            # round-trip so the test is deterministic without the real model.
             record = store.remember(
                 'Always validate trap handling before deploy.',
                 tier=MemoryTier.LONG,
                 now=now,
                 types=['trap'],
+                facet_posteriors={'trap': 0.95, 'decision': 0.02, 'rule': 0.02, 'design': 0.01},
+                classifier_version='test-clf',
+                tau_version='test-tau',
             )
             store.activate(record.id, MemoryEventType.VALIDATED, now=now)
             context = retrieve_memory_context(

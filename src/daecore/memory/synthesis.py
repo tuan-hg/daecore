@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from daecore.memory.coordinates import EpistemicClass
 from daecore.memory.schema import MemoryEdgeType, MemoryEventType, MemoryState, MemoryTier, utc_now
 
 SYNTHESIS_ALLOWED_STATES = {MemoryState.ACTIVE, MemoryState.CANDIDATE}
@@ -45,7 +46,7 @@ def synthesize_coactivations(
                 tier=MemoryTier.LONG,
                 state=MemoryState.CANDIDATE,
                 source='coactivation',
-                type='synthesis',
+                epistemic_class=EpistemicClass.DERIVED_SYNTHESIS.value,
                 confidence=min(0.95, 0.55 + (0.10 * count)),
                 linked_memory_ids=list(group),
                 tags=['coactivation', 'synthesis'],

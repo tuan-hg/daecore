@@ -460,14 +460,14 @@ class _FakeTransport:
     _terminated = None
 
 
-def _run_pump(relay, frames, transport):
+def _run_pump(relay, frames, transport, *, url="http://x/mcp"):
     transport._terminated = relay._SessionTerminated
     in_stream = io.StringIO("".join(json.dumps(f) + "\n" for f in frames))
     out_stream = io.StringIO()
     monkey = relay._post_jsonrpc
     relay._post_jsonrpc = transport
     try:
-        relay.run_relay(in_stream, out_stream, url="http://x/mcp", timeout=5.0)
+        relay.run_relay(in_stream, out_stream, url=url, timeout=5.0)
     finally:
         relay._post_jsonrpc = monkey
     out_lines = [json.loads(line) for line in out_stream.getvalue().splitlines() if line.strip()]
@@ -511,6 +511,51 @@ def test_pump_tool_call_404_fails_back_with_retry_me():
     # A SECOND initialize happened (re-handshake under a fresh session).
     init_calls = [c for c in transport.calls if c[0].get("method") == "initialize"]
     assert len(init_calls) == 2
+
+
+def test_pump_preflights_daemon_generation_change_before_tool_call(monkeypatch, tmp_path):
+    """If the pidfile proves the daemon changed before a tools/call is sent,
+    re-handshake first so the call reaches the fresh session exactly once."""
+    relay = _load_relay()
+    home = tmp_path / "home"
+    home.mkdir()
+    pid = home / "daemon.pid"
+    pid.write_text(
+        json.dumps({"pid": 1, "host": "127.0.0.1", "port": 7424,
+                    "started_at": 100.0, "runtime_fingerprint": "old",
+                    "tool_timeout_sec": 25.0}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DAECORE_HOME", str(home))
+    monkeypatch.delenv("DAECORE_MCP_TOOL_TIMEOUT_SEC", raising=False)
+
+    transport = _FakeTransport()
+
+    def _transport(url, payload, *, session_id, timeout):
+        method = payload.get("method")
+        if method == "notifications/initialized" and session_id == "sess-1":
+            pid.write_text(
+                json.dumps({"pid": 2, "host": "127.0.0.1", "port": 7424,
+                            "started_at": 200.0, "runtime_fingerprint": "new",
+                            "tool_timeout_sec": 25.0}),
+                encoding="utf-8",
+            )
+        if method == "tools/call" and session_id == "sess-1":
+            raise relay._SessionTerminated()
+        return transport(url, payload, session_id=session_id, timeout=timeout)
+
+    frames = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "brief"}},
+    ]
+    out = _run_pump(relay, frames, _transport, url="http://127.0.0.1:7424/mcp")
+
+    call_reply = next(f for f in out if f.get("id") == 2)
+    assert call_reply.get("result", {}).get("echo") == "tools/call"
+    tool_calls = [c for c in transport.calls if c[0].get("method") == "tools/call"]
+    assert [session_id for _payload, session_id in tool_calls] == ["sess-2"]
+    assert any(f.get("method") == "notifications/tools/list_changed" for f in out)
 
 
 def test_pump_protocol_read_404_replays_under_fresh_session():

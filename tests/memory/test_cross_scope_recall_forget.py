@@ -41,6 +41,16 @@ from daecore.memory.schema import (  # noqa: E402
 )
 from daecore.memory.search import search_memory  # noqa: E402
 
+_TEST_FACETS = ('trap', 'decision', 'rule', 'design')
+
+def _remember_typed(store, content, types, **kw):
+    """Write a record with EXACTLY `types` as its facet set, deterministically."""
+    posteriors = {f: (0.95 if f in types else 0.02) for f in _TEST_FACETS}
+    return store.remember(
+        content, types=list(types), facet_posteriors=posteriors,
+        classifier_version='test-clf', tau_version='test-tau', **kw,
+    )
+
 
 def _scope_selector(scope: str) -> dict:
     return {'type': 'scope', 'scope': scope}
@@ -66,7 +76,7 @@ class NearDupCrossScopeTests(unittest.TestCase):
 
     def test_near_dup_cross_scope_records_alternate_scope(self):
         base = 'the retry budget must be bounded per provider call'
-        survivor = self.store.remember(base, types=['trap'], scope='repo-a')
+        survivor = _remember_typed(self.store, base, ['trap'], scope='repo-a')
 
         # Wire a FAKE probe: any incoming content maps to the seeded survivor at
         # a cosine above threshold. No embedder / no index / no ONNX.
@@ -78,7 +88,7 @@ class NearDupCrossScopeTests(unittest.TestCase):
         # A near-variant (different wording -> exact-id MISS -> near-dup gate)
         # written under repo-b. The write is suppressed and folded onto survivor.
         variant = 'retry budgets should be bounded for each provider call'
-        result = self.store.remember(variant, types=['trap'], scope='repo-b')
+        result = _remember_typed(self.store, variant, ['trap'], scope='repo-b')
 
         recs = self.store.list_records(include_inactive=True)
         self.assertEqual(len(recs), 1, 'near-dup must suppress the second write')

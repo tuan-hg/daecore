@@ -68,13 +68,136 @@ def cmd_remember(args):
         tier=MemoryTier(args.tier),
         source=args.source,
         scope=args.scope,
-        confidence=args.confidence,
-        tags=args.tag or [],
     )
     if args.format == 'json':
         print(json.dumps(_record_json(record), indent=2, sort_keys=True))
     else:
         print(f"remembered {record.id} [{record.tier.value}] strength={record.strength:.3f}")
+    return 0
+
+
+def cmd_reclassify(args) -> int:
+    """Re-stamp memory records in scope through the comprehension classifier.
+
+    Classify-only backfill, now a full re-stamp: every in-scope record is
+    re-classified, not just the posterior-less ones, so a classifier or
+    embedder upgrade can be rolled onto memory the same way an embedder swap
+    rolls onto the indexed corpus. The classifier is the sole source of
+    routing facets; a record's declared types are preserved as
+    ``declared_types`` provenance, and tier/decay are recomputed from the new
+    posteriors. ``refresh`` re-projects memory but never re-classifies it, so
+    this is the dedicated path for that population.
+
+    Scope mirrors ``refresh``: a bare run re-stamps only the records
+    attributed to the current (cwd-resolved) workspace; ``--all`` /
+    ``--global`` re-stamps every workspace, including unattributed
+    (``workspace_id=None``) records. Single-writer, backup-first, and
+    idempotent in effect -- re-stamping the same content with the same
+    classifier reproduces the same stamps. ``--dry-run`` reports the
+    in-scope population and exits without mutating the store.
+    """
+    import time
+    from datetime import datetime, timezone
+
+    from daecore import term
+    from daecore.inference import comprehension_classifier as cc
+    from daecore.memory.content_migration import backup_store, needs_migration, restamp_record
+    from daecore.paths import home
+
+    all_ws = getattr(args, 'all_workspaces', False)
+    store = _memory_store(args)
+    records = store.list_records(include_inactive=True)
+
+    # Scope by the record's origin workspace_id (mirrors `refresh`'s cwd
+    # workspace resolution). reclassify is store maintenance — re-stamping
+    # rows that already exist — NOT corpus intake, so it carries no `absorb`
+    # registry gate: an unattributed (workspace_id=None) row is reachable only
+    # via --all, never by a scoped run (no cwd resolves to None).
+    if all_ws:
+        scope_label = 'all workspaces'
+        in_scope = list(records)
+        out_of_scope = 0
+    else:
+        from daecore.cli.retrieval import _refresh_workspace_root
+        from daecore.workspace.identity import identify_workspace
+        ident = identify_workspace(_refresh_workspace_root(args))
+        scope_label = ident.display_name
+        in_scope = [r for r in records if r.workspace_id == ident.workspace_id]
+        out_of_scope = len(records) - len(in_scope)
+
+    term.header('daecore reclassify', scope_label, stream=sys.stdout)
+    term.step('info', 'store', detail=str(store.memory_dir), stream=sys.stdout)
+    stale = sum(1 for r in in_scope if needs_migration(r))
+    term.step(
+        'info', 'scope',
+        detail=f'{len(in_scope)} record(s) in scope, {stale} posterior-less',
+        stream=sys.stdout,
+    )
+    # A scoped "0 in scope" must NEVER read as a global all-clear: point the
+    # operator at --all when records exist in other/unattributed workspaces.
+    if out_of_scope:
+        term.step(
+            'info', 'out of scope',
+            detail=f'{out_of_scope} record(s) in other/unattributed workspaces '
+                   '-- use --all to reclassify the whole store',
+            stream=sys.stdout,
+        )
+
+    if not in_scope:
+        term.summary('nothing to reclassify', ok=True, stream=sys.stdout)
+        return 0
+
+    if getattr(args, 'dry_run', False):
+        # Compact preview: a single per-type breakdown line, not a
+        # record-by-record dump -- the same step/summary primitives the other
+        # verbs use.
+        from collections import Counter
+        by_type = Counter(r.content_type or '(unstamped)' for r in in_scope)
+        term.step(
+            'info', 'by type',
+            detail=', '.join(f'{k}={v}' for k, v in by_type.most_common()),
+            stream=sys.stdout,
+        )
+        term.summary(
+            f'{len(in_scope)} record(s) would be re-stamped '
+            f'({stale} posterior-less) -- dry-run, nothing mutated',
+            ok=True, stream=sys.stdout,
+        )
+        return 0
+
+    with term.task('load classifier', stream=sys.stdout) as t:
+        classifier = cc.load_default()
+        if classifier is None:
+            t.stop('fail', detail='unavailable')
+            term.summary(
+                'comprehension classifier unavailable -- stage it first '
+                '(`daecore warm`) or set DAECORE_COMPREHENSION_CLASSIFIER_DIR',
+                ok=False, stream=sys.stdout,
+            )
+            return 1
+        t.stop(detail=getattr(classifier, 'version', None) or 'ready')
+
+    stamp = datetime.now(tz=timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+    backup_dir = home() / 'backups' / f'reclassify-{stamp}'
+    with term.task('backup store', stream=sys.stdout) as t:
+        backup_store(store, backup_dir)
+        t.stop(detail=str(backup_dir))
+
+    t0 = time.perf_counter()
+    # The ONLY writes to this stream between open and close are
+    # bar.update()/bar.set_note() -- a raw print here would inject a newline
+    # mid-bar, freezing the in-place redraw and leaving a duplicate bar-shaped
+    # line behind once the animation thread resumes.
+    with term.Progress('reclassify', len(in_scope)) as bar:
+        for i, record in enumerate(in_scope, 1):
+            restamp_record(store, record, classifier=classifier)
+            bar.update(i)
+    elapsed = time.perf_counter() - t0
+
+    term.summary(
+        f'reclassified {len(in_scope)} record(s)  (backup: {backup_dir})',
+        elapsed=term._fmt_secs(elapsed), ok=True, stream=sys.stdout,
+    )
     return 0
 
 

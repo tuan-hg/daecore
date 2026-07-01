@@ -19,6 +19,33 @@ def _stub_deps() -> None:
 
 _stub_deps()
 from daecore import cli  # noqa: E402
+from daecore.cli.parser import build_parser  # noqa: E402
+from daecore.memory.schema import MemoryTier  # noqa: E402
+
+
+@pytest.mark.parametrize('argv', [
+    ['remember', 'a note', '--tier', 'working'],
+    ['memory', 'search', 'needle', '--tier', 'working'],
+])
+def test_tier_flag_rejects_removed_working_tier(argv: list[str]) -> None:
+    # WORKING was removed from MemoryTier; the CLI --tier vocabulary must not
+    # advertise it. argparse must reject 'working' at parse time, before
+    # cmd_remember / cmd_memory_search reach MemoryTier(args.tier) (which would
+    # otherwise raise ValueError on a stale literal).
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(argv)
+
+
+@pytest.mark.parametrize(('argv', 'expected_tier'), [
+    (['remember', 'a note', '--tier', 'short'], 'short'),
+    (['remember', 'a note', '--tier', 'long'], 'long'),
+    (['remember', 'a note'], 'short'),
+    (['memory', 'search', 'needle', '--tier', 'long'], 'long'),
+])
+def test_tier_flag_accepts_surviving_tiers(argv: list[str], expected_tier: str) -> None:
+    ns = build_parser().parse_args(argv)
+    assert ns.tier == expected_tier
+    assert ns.tier in {t.value for t in MemoryTier}
 
 
 @pytest.mark.parametrize('subcommand', ['setup', 'install'])
