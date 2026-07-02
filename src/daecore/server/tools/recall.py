@@ -261,7 +261,7 @@ def _make_facet_recall_tool(
                         # promote the current heads on a time-travel query.
                         record_activation=(as_of_dt is None),
                     )
-                    # Relevance-only memory federation (membership-monotone, I2):
+                    # Relevance-only memory federation (membership-monotone):
                     # the memory channel ranks by relevance like brief, NOT by the
                     # content_types stamp — an off-facet but relevant note still
                     # surfaces (labeled with its type). The prior facet gate here

@@ -62,7 +62,7 @@ class EvidenceKeyParityContractTests(unittest.TestCase):
         # when a renderer starts consuming a new evidence key, add it here.
         consumer_keys = {
             'rank', 'source', 'source_path', 'chunk_id',
-            'content_hash', 'retrieval_pipeline', 'scores',
+            'content_hash', 'retrieval_pipeline', 'scores', 'coordinates',
         }
         missing = consumer_keys - produced
         self.assertEqual(

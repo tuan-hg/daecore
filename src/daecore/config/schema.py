@@ -48,8 +48,8 @@ class SourceConfig:
     exclude_globs: tuple[str, ...] = ()
     # Agent-facing description of what intent this source answers.
     # Surfaces in the per-tool docstring, MCP `instructions`, and the
-    # zero-result routing nudge so an agent picks the right
-    # `recall_<source>` for the question it actually has. Excluded from
+    # zero-result routing nudge so an agent picks the right recall tool
+    # for the question it actually has. Excluded from
     # `index_signature` — purely query-time metadata.
     purpose: str = ""
     examples: tuple[str, ...] = ()

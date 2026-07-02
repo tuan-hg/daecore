@@ -357,9 +357,11 @@ search server or a bag of old notes:
 
     1. Before non-trivial planning, review, debugging, or implementation, call
        `brief("<natural-language task question>")` unless the
-       intent clearly maps to one targeted `recall_<source>` tool.
-    2. During work, call targeted `recall_<source>` tools when a specific
-       question arises. Do not replace a clear intent with broad fan-out.
+       intent clearly maps to one targeted recall tool.
+    2. During work, call the targeted recall tools (`recall_risks`,
+       `recall_decisions`, `recall_constraints`, `recall_mechanism`,
+       `recall_procedure`) when a specific question arises. Do not replace a
+       clear intent with broad fan-out.
     3. After EVERY durable, reusable fact surfaces — not at session end —
        call `remember(...)`. The bar is "future sessions would benefit
        from knowing this", not "the user explicitly asked me to remember".

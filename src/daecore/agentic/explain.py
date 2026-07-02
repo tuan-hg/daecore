@@ -29,6 +29,9 @@ def explain_query(
         raise ValueError("pipeline must be 'dense' or 'hybrid'")
 
     report: dict[str, Any] = {
+        # Shares the evidence schema version deliberately: the report's per-result
+        # provenance is emitted at this version, so a bump here signals the
+        # result payload shape changed even when the envelope keys did not.
         'schema_version': EVIDENCE_SCHEMA_VERSION,
         'query': query,
         'source': source,

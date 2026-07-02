@@ -260,22 +260,23 @@ def recall_memory(
                     f"`{read_scope}` above lifecycle gates. Strict scope is "
                     "enabled; pass an explicit `scope=` for another workspace, "
                     "set `[scope].mode = \"all\"` to span all generated "
-                    "memory, or use `brief(task)` / "
-                    "`recall_<source>(query)` for canonical evidence."
+                    "memory, or use `brief(task)` / a targeted recall tool "
+                    "for canonical evidence."
                 )
             else:
                 body = (
                     f"No matching generated memory in scope `{read_scope}` "
                     "above lifecycle gates. Try `recall_memory(query)` for "
                     "the default workspace scope, pass a different `scope=`, "
-                    "or use `brief(task)` / `recall_<source>(query)` "
+                    "or use `brief(task)` / a targeted recall tool "
                     "for canonical evidence."
                 )
         else:
             body = (
                 'No matching generated memory found above lifecycle gates. '
-                'For canonical evidence on this topic, try `brief(task)` '
-                'or a per-source `recall_<source>` tool.'
+                'For canonical evidence on this topic, try `brief(task)` or a '
+                'targeted recall tool (`recall_risks`, `recall_decisions`, '
+                '`recall_constraints`, `recall_mechanism`, `recall_procedure`).'
             )
     if as_of_note:
         body = body + as_of_note

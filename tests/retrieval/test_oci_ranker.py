@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 import pytest
 
 from daecore.retrieval.oci_ranker import (
+    OPERATION_COEFFICIENTS,
     Coefficients,
     OciRankConfig,
     QueryContext,
@@ -313,3 +314,70 @@ class TestStabilityAndOverrides:
         assert config.coefficients_for('recall_constraints').authority == 0.9
         assert config.coefficients_for('recall_mechanism').authority == Coefficients().authority
         assert config.coefficients_for(None).authority == Coefficients().authority
+
+
+class TestOperationCoefficients:
+    """Per-operation facet-weight (lambda) overrides for the recall-op tools.
+
+    The scoping guarantee: OPERATION_COEFFICIENTS reaches the
+    ranker ONLY through the path-local config the operation path builds, never
+    the global default the reflex source-profile path uses. `recall_decisions`
+    is the collision witness — it names both an operation tool AND a reflex
+    source (recall_<source>), so it must resolve to the op weight under the op
+    config and to the default under the empty (global/reflex) config."""
+
+    def test_all_weights_are_small_soft_nudges(self):
+        # Every op weight is a small soft nudge (<= 0.10), never large enough to
+        # dominate the fused anchor — the interim-classifier safety bound.
+        for tool, coeffs in OPERATION_COEFFICIENTS.items():
+            assert 0.0 < coeffs.facet_match <= 0.10, tool
+
+    def test_hand_authored_starting_weights(self):
+        got = {t: c.facet_match for t, c in OPERATION_COEFFICIENTS.items()}
+        assert got == {
+            'recall_mechanism': 0.05,
+            'recall_procedure': 0.05,
+            'recall_constraints': 0.10,
+            'recall_decisions': 0.05,
+            'recall_risks': 0.10,
+        }
+
+    def test_procedure_shares_mechanism_weight(self):
+        # procedure split off the old `design` facet alongside mechanism; it
+        # inherits mechanism's weight until separately measured.
+        assert (
+            OPERATION_COEFFICIENTS['recall_procedure'].facet_match
+            == OPERATION_COEFFICIENTS['recall_mechanism'].facet_match
+        )
+
+    def test_shared_tool_name_is_scoped_by_config_not_name(self):
+        # The name collision: `recall_decisions` is both an operation tool and a
+        # reflex source name. Under the op config it gets the op weight; under
+        # the empty global config (the reflex path) it falls to the default —
+        # so the two regimes cannot cross-contaminate through a shared name.
+        op = OciRankConfig(mode='on', per_tool=OPERATION_COEFFICIENTS)
+        reflex = OciRankConfig(mode='on')  # empty per_tool == global/reflex path
+        assert op.coefficients_for('recall_decisions').facet_match == 0.05
+        assert (
+            reflex.coefficients_for('recall_decisions').facet_match
+            == Coefficients().facet_match
+        )
+        assert Coefficients().facet_match == 0.15  # the default the reflex path keeps
+
+    def test_operation_weights_preserve_head_stability(self):
+        # The head-stability guarantee (coordinate sum < the rank 1-2 anchor gap
+        # of 0.5) must hold for EVERY operation profile, not just the module
+        # default — a per-op facet_match must not let a coordinate-strong tail
+        # row flip the visible head.
+        anchors = [
+            extract_features(_row(i), position=i, pool_size=20,
+                             context=QueryContext(), now=NOW)['fused']
+            for i in range(2)
+        ]
+        head_gap = anchors[0] - anchors[1]  # 0.5
+        for tool, coeffs in OPERATION_COEFFICIENTS.items():
+            coordinate_sum = (
+                coeffs.facet_match + coeffs.authority + coeffs.validation
+                + coeffs.lifecycle + coeffs.recency + coeffs.zone_overlap
+            )
+            assert coordinate_sum < head_gap, tool

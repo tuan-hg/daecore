@@ -143,6 +143,31 @@ class Coefficients:
         return {name: getattr(self, name) for name in FEATURE_NAMES}
 
 
+# Per-operation facet-weight (lambda) overrides for the recall-operation tools.
+# Keyed by operation tool name; each sets only `facet_match` — the posterior
+# weight on the tool's affine facet — off the conservative default. All are
+# <= 0.10: a small soft nudge over the full pool, never a membership filter.
+#
+# Consumed ONLY on the full-pool operation path, passed as a path-local
+# OciRankConfig.per_tool. Deliberately NOT wired into the global config: the
+# reflex source-profile path mints QueryContext(tool='recall_<source>') names
+# that collide with these operation names, and a global per_tool would silently
+# re-rank that regime with weights calibrated for a different pool.
+#
+# These are hand-authored starting weights, not yet re-derived on the current
+# classifier's posteriors; the paired sealed-eval re-derivation is the gate for
+# promoting tuned values. `recall_procedure` shares `recall_mechanism`'s weight
+# until separately measured. Lowering the operation weight below the 0.15
+# default is the conservative choice while the classifier's precision is low.
+OPERATION_COEFFICIENTS: dict[str, Coefficients] = {
+    'recall_mechanism': Coefficients(facet_match=0.05),
+    'recall_procedure': Coefficients(facet_match=0.05),
+    'recall_constraints': Coefficients(facet_match=0.10),
+    'recall_decisions': Coefficients(facet_match=0.05),
+    'recall_risks': Coefficients(facet_match=0.10),
+}
+
+
 @dataclass
 class OciRankConfig:
     mode: str = 'on'

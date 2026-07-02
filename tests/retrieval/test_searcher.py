@@ -243,7 +243,7 @@ class RerankerEarlyExitTests(unittest.TestCase):
         s._early_exit_threshold = 0.64
         reranked = []
         s._rerank = lambda q, fused, top_k=None: (reranked.append(1), list(fused))[1]
-        s._build_results = lambda rowids, scores, *, top_k, dense_threshold, oci_context=None, oci_limit=None, local_workspace_ids=None, foreign_floor=None: [
+        s._build_results = lambda rowids, scores, *, top_k, dense_threshold, oci_context=None, oci_config=None, oci_limit=None, local_workspace_ids=None, foreign_floor=None: [
             {"rowid": r} for r in rowids[:top_k]
         ]
         prev = os.environ.get('DAECORE_RERANK_MODE')
@@ -385,7 +385,7 @@ class MultiQueryHybridSearchTests(unittest.TestCase):
             return list(rowids)
 
         s._rerank = _rerank
-        s._build_results = lambda rowids, scores, *, top_k, dense_threshold, oci_context=None, oci_limit=None, local_workspace_ids=None, foreign_floor=None: [
+        s._build_results = lambda rowids, scores, *, top_k, dense_threshold, oci_context=None, oci_config=None, oci_limit=None, local_workspace_ids=None, foreign_floor=None: [
             {"rowid": rid, "score": round(scores[rid], 4)}
             for rid in rowids[:top_k]
         ]
@@ -432,7 +432,7 @@ class HybridSearchRerankTests(unittest.TestCase):
             self.rerank_calls.append((q, list(rowids)))
             return list(reversed(list(rowids)))
         s._rerank = _rerank
-        s._build_results = lambda rowids, scores, *, top_k, dense_threshold, oci_context=None, oci_limit=None, local_workspace_ids=None, foreign_floor=None: [
+        s._build_results = lambda rowids, scores, *, top_k, dense_threshold, oci_context=None, oci_config=None, oci_limit=None, local_workspace_ids=None, foreign_floor=None: [
             {"rowid": rid} for rid in rowids[:top_k]
         ]
         return s
@@ -517,7 +517,7 @@ class ParaphraseRouterTests(unittest.TestCase):
         ]
         s._filter_pairs_by_allowed = lambda pairs, _allowed: pairs
         s._filter_rowids = lambda rowids, _allowed: rowids
-        s._build_results = lambda rowids, _scores, *, top_k, dense_threshold, oci_context=None, oci_limit=None, local_workspace_ids=None, foreign_floor=None: [
+        s._build_results = lambda rowids, _scores, *, top_k, dense_threshold, oci_context=None, oci_config=None, oci_limit=None, local_workspace_ids=None, foreign_floor=None: [
             {"rowid": rid} for rid in rowids[:top_k]
         ]
         # Sentinel: rerank should NOT fire when router catches the query.
@@ -650,7 +650,7 @@ class VocabPreflightLaneTests(unittest.TestCase):
             s._dense_retrieve = lambda emb, top_n: [(7, 0.93)]
             s._bm25_retrieve_scored = _bm25_must_not_run
             s._rerank = lambda q, rowids, top_k=None: list(rowids)
-            s._build_results = lambda rowids, scores, *, top_k, dense_threshold, oci_context=None, oci_limit=None, local_workspace_ids=None, foreign_floor=None: [
+            s._build_results = lambda rowids, scores, *, top_k, dense_threshold, oci_context=None, oci_config=None, oci_limit=None, local_workspace_ids=None, foreign_floor=None: [
                 {"rowid": rid, "score": round(scores[rid], 4)}
                 for rid in rowids[:top_k]
             ]
@@ -667,6 +667,51 @@ class VocabPreflightLaneTests(unittest.TestCase):
                 _os.environ.pop('DAECORE_PARAPHRASE_ROUTE', None)
             else:
                 _os.environ['DAECORE_PARAPHRASE_ROUTE'] = _prev_route
+
+
+class EpistemicClassResolutionTests(unittest.TestCase):
+    """_to_result resolves the provenance epistemic tier onto every row: memory
+    rows from the fine-grained class stored in the metadata JSON at projection,
+    corpus rows from the authority bridge. Consumed by the evidence contract."""
+
+    def _searcher(self):
+        return searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
+
+    def _row(self, **kw):
+        base = {
+            'id': 'c', 'content': 'x', 'source': 's', 'source_path': 'p',
+            'section_path': None, 'date': None, 'type': None, 'title': None,
+            'metadata': None, 'content_type': None, 'content_types': None,
+            'lifecycle_state': None, 'authority': None, 'facet_confidence': None,
+            'action_vector': None, 'facet_posteriors': None, 'memory_class': 'corpus',
+            'memory_id': None, 'workspace_id': None, 'zone': None, 'valid_at': None,
+            'invalid_at': None, 'corpus_date': None,
+        }
+        base.update(kw)
+        return base
+
+    def test_memory_row_uses_stored_metadata_class(self):
+        s = self._searcher()
+        row = self._row(memory_class='written', authority='generated',
+                        metadata='{"epistemic_class": "confirmed"}')
+        self.assertEqual(s._to_result(row)['epistemic_class'], 'confirmed')
+
+    def test_corpus_row_derives_from_authority_bridge(self):
+        s = self._searcher()
+        # None authority + corpus -> canonical via the bridge; else -> imported.
+        self.assertEqual(s._to_result(self._row())['epistemic_class'], 'canonical')
+        self.assertEqual(
+            s._to_result(self._row(authority='local'))['epistemic_class'], 'imported')
+
+    def test_unstamped_memory_row_stays_null(self):
+        s = self._searcher()
+        row = self._row(memory_class='written', authority=None, metadata=None)
+        self.assertIsNone(s._to_result(row)['epistemic_class'])
+
+    def test_malformed_metadata_falls_back_to_bridge(self):
+        s = self._searcher()
+        row = self._row(authority='canonical', metadata='not json')
+        self.assertEqual(s._to_result(row)['epistemic_class'], 'canonical')
 
 
 if __name__ == '__main__':

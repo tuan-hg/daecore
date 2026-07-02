@@ -806,7 +806,7 @@ class SemanticSearcher:
         ws_col = ', workspace_id' if self._chunks_has_workspace_id() else ''
         rows = self.conn.execute(
             f'SELECT rowid, id, source, source_path, section_path, content, '
-            f'date, type, title, content_type, content_types, lifecycle_state, '
+            f'date, type, title, metadata, content_type, content_types, lifecycle_state, '
             f'authority, facet_confidence, action_vector, facet_posteriors, '
             f'memory_class, memory_id, zone, valid_at, invalid_at, corpus_date'
             f'{ws_col} '
@@ -843,6 +843,7 @@ class SemanticSearcher:
             'content_types': decode_content_types(self._row_get(row, 'content_types')),
             'lifecycle_state': self._row_get(row, 'lifecycle_state'),
             'authority': self._row_get(row, 'authority'),
+            'epistemic_class': self._resolve_epistemic_class(row),
             'facet_confidence': self._row_get(row, 'facet_confidence'),
             'action_vector': self._row_get(row, 'action_vector'),
             'facet_posteriors': decode_posteriors(self._row_get(row, 'facet_posteriors')),
@@ -855,6 +856,31 @@ class SemanticSearcher:
             'corpus_date': self._row_get(row, 'corpus_date'),
             'score': round(float(score), 4) if score is not None else None,
         }
+
+    def _resolve_epistemic_class(self, row):
+        """The provenance epistemic tier for one row. Memory-class rows persist
+        the fine-grained class inside the `metadata` JSON at projection; corpus
+        rows carry none and derive it from `authority` via the single bridge
+        (None/canonical -> canonical, else -> imported). Unstamped memory (no
+        stored class, no authority) stays null."""
+        import json
+        from daecore.memory.coordinates import epistemic_class_for_authority
+        meta = self._row_get(row, 'metadata')
+        if meta:
+            if isinstance(meta, str):
+                try:
+                    meta = json.loads(meta)
+                except (ValueError, TypeError):
+                    meta = None
+            if isinstance(meta, dict):
+                stored = meta.get('epistemic_class')
+                if stored:
+                    return stored
+        authority = self._row_get(row, 'authority')
+        if authority:
+            return epistemic_class_for_authority(authority)
+        memory_class = self._row_get(row, 'memory_class') or 'corpus'
+        return epistemic_class_for_authority(None) if memory_class == 'corpus' else None
 
     @staticmethod
     def _filter_pairs_by_allowed(pairs, allowed_rowids):
@@ -869,20 +895,25 @@ class SemanticSearcher:
         return [rowid for rowid in rowids if rowid in allowed_rowids]
 
     @staticmethod
-    def _oci_rank_config():
+    def _oci_rank_config(per_tool=None):
         """Coordinate-ranking mode comes from the environment ('' inherits
         the on default; 'shadow' logs features without reordering; 'off'
-        disables). Coefficients are the module's hand-set conservative entry
-        values. Per-tool facet-weight overrides (the recall-operations per-op
-        lambda) are deferred to convergence: they are re-derived on the final
-        facet set + sealed eval, and must be scoped to the full-pool operation
-        path — wiring them globally here collides with the narrow-pool
-        _search_source tool names (recall_<source>) and silently re-ranks the
-        reflex source-profile regime they were never calibrated for."""
+        disables). The default coefficients are the module's hand-set
+        conservative entry values.
+
+        ``per_tool`` carries per-operation facet-weight (lambda) overrides and
+        is EMPTY on the global/reflex path. Wiring per-op weights globally here
+        would collide with the narrow-pool ``_search_source`` tool names
+        (``recall_<source>``) and silently re-rank the reflex source-profile
+        regime with weights it was never calibrated for. The full-pool
+        operation path passes ``oci_ranker.OPERATION_COEFFICIENTS`` as a
+        path-local ``per_tool`` instead, so only the operation tools carry it.
+        Invalid env modes coerce to 'on' here — the single mode-resolution
+        point — so a path-local config can never diverge on a mode typo."""
         mode = (envconf.get('DAECORE_OCI_RANK_MODE') or 'on').lower()
         if mode not in oci_ranker.MODES:
             mode = 'on'
-        return oci_ranker.OciRankConfig(mode=mode)
+        return oci_ranker.OciRankConfig(mode=mode, per_tool=per_tool or {})
 
     @staticmethod
     def _oci_window(top_k):
@@ -986,7 +1017,8 @@ class SemanticSearcher:
         return [rid for _neg, _idx, rid in scored]
 
     def _build_results(self, rowids, dense_score_by_rowid, *, top_k,
-                       dense_threshold, oci_context=None, oci_limit=None,
+                       dense_threshold, oci_context=None, oci_config=None,
+                       oci_limit=None,
                        local_workspace_ids=None, foreign_floor=None):
         """Filter by `dense_threshold` first, then slice to top_k.
 
@@ -1032,7 +1064,7 @@ class SemanticSearcher:
         if rows:
             rows, oci_layers = oci_ranker.rank(
                 rows,
-                config=self._oci_rank_config(),
+                config=oci_config or self._oci_rank_config(),
                 context=oci_context or oci_ranker.QueryContext(),
             )
         # Local rows (active workspace) are dense-threshold-EXEMPT under the
@@ -1184,7 +1216,8 @@ class SemanticSearcher:
                       workspace_rowids: set[int] | None = None,
                       local_workspace_ids: tuple[str, ...] | None = None,
                       foreign_floor: float | None = None,
-                      oci_context: 'oci_ranker.QueryContext | None' = None):
+                      oci_context: 'oci_ranker.QueryContext | None' = None,
+                      oci_config: 'oci_ranker.OciRankConfig | None' = None):
         """BM25 + dense + (RRF or TM2C2) fusion + optional cross-encoder rerank.
 
         `fusion`: 'rrf' (rank-based, k=rrf_k) or 'tm2c2' (min-max normalized
@@ -1332,6 +1365,7 @@ class SemanticSearcher:
                     'graph_expand_max': graph_expand_max,
                     'query_variants': query_variants,
                     'oci_context': oci_context,
+                    'oci_config': oci_config,
                 },
             )
 
@@ -1363,6 +1397,7 @@ class SemanticSearcher:
                     'graph_expand_max': graph_expand_max,
                     'query_variants': query_variants,
                     'oci_context': oci_context,
+                    'oci_config': oci_config,
                 },
             )
 
@@ -1380,6 +1415,7 @@ class SemanticSearcher:
             local_workspace_ids=local_workspace_ids,
             foreign_floor=foreign_floor,
             oci_context=oci_context,
+            oci_config=oci_config,
         )
         if routed is not None:
             return self._maybe_adaptive_expand(
@@ -1404,6 +1440,7 @@ class SemanticSearcher:
                     'graph_expand_max': graph_expand_max,
                     'query_variants': query_variants,
                     'oci_context': oci_context,
+                    'oci_config': oci_config,
                 },
             )
 
@@ -1416,6 +1453,7 @@ class SemanticSearcher:
             local_workspace_ids=local_workspace_ids,
             foreign_floor=foreign_floor,
             oci_context=oci_context,
+            oci_config=oci_config,
         )
         if reranked is not None:
             return self._maybe_adaptive_expand(
@@ -1440,6 +1478,7 @@ class SemanticSearcher:
                     'graph_expand_max': graph_expand_max,
                     'query_variants': query_variants,
                     'oci_context': oci_context,
+                    'oci_config': oci_config,
                 },
             )
 
@@ -1450,6 +1489,7 @@ class SemanticSearcher:
             top_k=top_k,
             dense_threshold=dense_threshold,
             oci_context=oci_context,
+            oci_config=oci_config,
             oci_limit=self._oci_window(top_k),
             local_workspace_ids=local_workspace_ids,
             foreign_floor=foreign_floor,
@@ -1477,6 +1517,7 @@ class SemanticSearcher:
                 'graph_expand_max': graph_expand_max,
                 'query_variants': query_variants,
                 'oci_context': oci_context,
+                'oci_config': oci_config,
             },
         )
 
@@ -1492,6 +1533,7 @@ class SemanticSearcher:
         local_workspace_ids=None,
         foreign_floor=None,
         oci_context=None,
+        oci_config=None,
     ):
         """Return dense-only paraphrase results when the router fires."""
         # Adaptive paraphrase router. When BM25 finds nothing strong (top-1
@@ -1524,6 +1566,7 @@ class SemanticSearcher:
             top_k=top_k,
             dense_threshold=dense_threshold,
             oci_context=oci_context,
+            oci_config=oci_config,
             oci_limit=self._oci_window(top_k),
             local_workspace_ids=local_workspace_ids,
             foreign_floor=foreign_floor,
@@ -1542,6 +1585,7 @@ class SemanticSearcher:
         local_workspace_ids=None,
         foreign_floor=None,
         oci_context=None,
+        oci_config=None,
     ):
         """Return reranked results unless DAECORE_RERANK_MODE is disabled."""
         # Rerank is default-on (mode 'replace'); set DAECORE_RERANK_MODE=off
@@ -1590,6 +1634,7 @@ class SemanticSearcher:
             top_k=top_k,
             dense_threshold=dense_threshold,
             oci_context=oci_context,
+            oci_config=oci_config,
             oci_limit=self._oci_window(top_k),
             local_workspace_ids=local_workspace_ids,
             foreign_floor=foreign_floor,

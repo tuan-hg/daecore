@@ -483,7 +483,7 @@ def _search_corpus_by_facets(
 ) -> list[dict]:
     """Rank a candidate pool with a content-type facet as a SOFT weight.
 
-    Two modes, per the recall-operations contract (membership-monotone, and
+    Two modes (membership-monotone, and
     posterior-not-stamp):
 
     - **Operation default** (`content_types` is None): rank the FULL corpus
@@ -525,7 +525,7 @@ def _search_corpus_by_facets(
         )
     if not facet_rowids:
         return []
-    from daecore.retrieval.oci_ranker import QueryContext
+    from daecore.retrieval.oci_ranker import QueryContext, OPERATION_COEFFICIENTS
 
     # The operation's facet is a soft coordinate (the OCI re-rank weight), not a
     # membership gate; a single explicit content_type is the legacy fallback.
@@ -535,7 +535,8 @@ def _search_corpus_by_facets(
         else None
     )
     inner_top_k = max(top_k * 3, top_k + 10) if reconstitute else top_k
-    raw = _s._get_searcher().hybrid_search(
+    searcher = _s._get_searcher()
+    raw = searcher.hybrid_search(
         query_text,
         query_embedding,
         top_k=inner_top_k,
@@ -549,6 +550,11 @@ def _search_corpus_by_facets(
         local_workspace_ids=local_workspace_ids,
         foreign_floor=foreign_floor,
         oci_context=QueryContext(facet=facet, tool=tool_name),
+        # Per-op facet weight (lambda) scoped to THIS full-pool operation path
+        # only. The reflex source-profile path keeps the global default, so the
+        # shared `recall_decisions` name cannot cross-contaminate; a null or
+        # non-operation tool_name degrades to the default weight.
+        oci_config=searcher._oci_rank_config(per_tool=OPERATION_COEFFICIENTS),
     )
     if reconstitute:
         from daecore.retrieval.reconstitution import reconstitute_errors_entries

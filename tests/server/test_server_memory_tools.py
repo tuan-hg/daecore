@@ -91,6 +91,16 @@ class RecallMemoryTests(unittest.TestCase):
         self.assertNotIn('tags?', text)
         self.assertNotIn('confidence?', text)
 
+    def test_instructions_do_not_advertise_per_source_recall_scheme(self):
+        # The recall surface is fixed (facet tools + memory/timeline/history);
+        # `recall_<source>` names a tool-minting scheme that does not exist.
+        # Guidance advertising it sends MCP clients to nonexistent tools.
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        self.assertNotIn('recall_<source>', server._INSTRUCTIONS)
+        from daecore.server import prompts as server_prompts
+        import inspect
+        self.assertNotIn('recall_<source>', inspect.getsource(server_prompts))
+
     def test_recall_memory_renders_memory_items(self):
         from unittest.mock import patch
         server, _ = _load_server_with_config(_BASIC_TOML)
@@ -134,10 +144,12 @@ class RecallMemoryTests(unittest.TestCase):
              patch('daecore.memory.MemoryStore', autospec=True):
             body = server.recall_memory('topic with no memory')
         # Zero-result body must point the agent at canonical fallbacks
-        # instead of leaving them stranded.
+        # instead of leaving them stranded — and only at tools that exist
+        # (never the retired per-source `recall_<source>` scheme).
         self.assertIn('No matching generated memory', body)
         self.assertIn('brief', body)
-        self.assertIn('recall_<source>', body)
+        self.assertIn('recall_risks', body)
+        self.assertNotIn('recall_<source>', body)
 
     def test_recall_memory_renders_pending_memtable_content(self):
         from unittest.mock import patch

@@ -624,6 +624,12 @@ class Engine:
         if facet_posteriors:
             resolved_types = list(types) if types else ['observation']
         else:
+            # A bare `types=` (legacy WAL records, pre-classify-on-write
+            # callers) never routes, but it IS caller provenance — preserve it
+            # in declared_types instead of dropping it, unless the caller
+            # supplied declared_types explicitly.
+            if types and not declared_types:
+                declared_types = list(types)
             # Free-form write: classify. Fail-soft — an unconfigured or failing
             # classifier degrades to the observation residual, never blocks
             # the write.

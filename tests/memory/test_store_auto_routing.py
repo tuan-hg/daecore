@@ -284,3 +284,47 @@ class ResolveProjectDirAutoRoutingTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class BareDeclaredTypesProvenanceTests(unittest.TestCase):
+    """A bare ``types=`` without posteriors never routes but IS provenance.
+
+    Classify-only writes ignore caller-declared facets for routing; the
+    label must survive in ``declared_types`` (provenance) instead of being
+    silently dropped -- the legacy-WAL drain path forwards exactly this
+    shape.
+    """
+
+    def setUp(self) -> None:
+        self._home = Path(tempfile.mkdtemp(prefix='daecore-ecs-test-'))
+        self._memory_dir = self._home / 'memory'
+        self._memory_dir.mkdir(parents=True, exist_ok=True)
+        self._config = types.SimpleNamespace(
+            memory_root=self._memory_dir, repo_root=self._home,
+        )
+        self.addCleanup(
+            lambda: shutil.rmtree(self._home, ignore_errors=True))
+
+    def test_bare_types_land_in_declared_types_not_routing(self) -> None:
+        from daecore.memory.store import MemoryStore
+
+        store = MemoryStore(self._config)
+        with patch(
+            'daecore.memory.engine._get_write_classifier', return_value=None,
+        ):
+            rec = store.remember('a free-form body', types=['trap'])
+        self.assertEqual(rec.types, ['observation'])
+        self.assertEqual(rec.declared_types, ['trap'])
+
+    def test_explicit_declared_types_win_over_bare_types(self) -> None:
+        from daecore.memory.store import MemoryStore
+
+        store = MemoryStore(self._config)
+        with patch(
+            'daecore.memory.engine._get_write_classifier', return_value=None,
+        ):
+            rec = store.remember(
+                'a free-form body', types=['trap'],
+                declared_types=['legacy-label'],
+            )
+        self.assertEqual(rec.declared_types, ['legacy-label'])

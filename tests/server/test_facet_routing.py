@@ -85,7 +85,7 @@ def _make_config(repo: Path) -> Config:
         graph=GraphConfig(),
         live_reindex=LiveReindexConfig(),
         overrides=(),
-        # The composition test seeds via the SOLE global core (§25), which tags
+        # The composition test seeds via the SOLE global core, which tags
         # chunks with this id; the facet/source readers are workspace-agnostic.
         workspace_id="ws-a",
     )
@@ -636,7 +636,7 @@ class SearchCorpusByFacetsNamespaceTests(unittest.TestCase):
             self.assertEqual(r["evidence"]["retrieval_pipeline"], "facet_rerank")
 
     def test_full_pool_profile_facet_includes_non_facet_chunks(self) -> None:
-        # RFC recall-operations I2/I3: the operation default path ranks the
+        # Full-pool membership-monotonicity: the operation default path ranks the
         # FULL pool weighted by a soft profile facet — it does NOT hard-filter
         # to the facet's stamp. A query that matches the constraint chunk, run
         # under profile_facet='decision', still surfaces the (non-decision)
@@ -655,6 +655,72 @@ class SearchCorpusByFacetsNamespaceTests(unittest.TestCase):
             "constraint", content_types,
             "full-pool profile facet must not hard-filter non-facet chunks",
         )
+
+    def test_per_op_lambda_reaches_ranker_on_rerank_path(self) -> None:
+        # End-to-end: the per-op facet weight must reach the OCI ranker on
+        # the PRODUCTION rerank path (DAECORE_RERANK_MODE defaults to 'replace'),
+        # not only the cheap fused path — else the feature ships inert while unit
+        # tests that run rerank-off pass. And the reflex source path must carry
+        # an EMPTY per_tool so the shared `recall_decisions` name can't cross-wire
+        # the reflex regime to operation weights.
+        from daecore.retrieval import oci_ranker
+
+        captured: list = []
+        real_rank = oci_ranker.rank
+
+        def _spy_rank(rows, *, config, context, now=None):
+            captured.append((config, context))
+            return real_rank(rows, config=config, context=context, now=now)
+
+        prev_mode = os.environ.get("DAECORE_RERANK_MODE")
+        os.environ["DAECORE_RERANK_MODE"] = "replace"  # the production default
+        try:
+            # Passthrough reranker so _apply_rerank_path actually builds results
+            # (proving the rerank branch forwards oci_config), independent of a
+            # real cross-encoder being loaded in the test harness.
+            with mock.patch.object(oci_ranker, "rank", _spy_rank), \
+                    mock.patch.object(
+                        self._searcher, "_rerank",
+                        side_effect=lambda q, fused, top_k=None: list(fused),
+                    ):
+                self._server._search_corpus_by_facets(
+                    "decision choice", _vec_for("decision choice"),
+                    profile_facet="decision", tool_name="recall_decisions",
+                    top_k=5, top_n=20, dense_threshold=-1.0,
+                )
+                self.assertTrue(
+                    captured, "oci_ranker.rank never ran on the operation path"
+                )
+                op_config, op_ctx = captured[-1]
+                self.assertEqual(op_ctx.tool, "recall_decisions")
+                self.assertEqual(
+                    op_config.coefficients_for("recall_decisions").facet_match, 0.05,
+                    "per-op lambda did not reach the ranker on the rerank path "
+                    "(inert feature)",
+                )
+
+                # Reflex source path: same colliding tool name, but it must NOT
+                # inherit operation weights — its config carries an empty per_tool.
+                captured.clear()
+                self._server._search_source(
+                    "decision choice", _vec_for("decision choice"),
+                    source_filter="docs", top_k=5, top_n=20,
+                    dense_threshold=-1.0, reconstitute=False,
+                )
+                self.assertTrue(
+                    captured, "oci_ranker.rank never ran on the reflex path"
+                )
+                reflex_config, _ = captured[-1]
+                self.assertEqual(
+                    reflex_config.per_tool, {},
+                    "reflex source path carried operation per-op weights — the "
+                    "name-collision guard regressed",
+                )
+        finally:
+            if prev_mode is None:
+                os.environ.pop("DAECORE_RERANK_MODE", None)
+            else:
+                os.environ["DAECORE_RERANK_MODE"] = prev_mode
 
     def test_search_corpus_by_facets_empty_facet_returns_empty(self) -> None:
         # No chunk has content_type 'nonexistent' → empty facet set → [].
@@ -685,7 +751,7 @@ class SearchCorpusByFacetsNamespaceTests(unittest.TestCase):
     def test_recall_risks_tool_full_pool_and_explicit_filter_end_to_end(self) -> None:
         """Drive the REAL generated recall_risks tool (the closure in
         _make_facet_recall_tool with profile facet 'trap'). Under the
-        recall-operations full-pool contract the default ranks the WHOLE pool
+        full-pool contract the default ranks the WHOLE pool
         with 'trap' as a soft weight (no content_types hard gate), so a two-chunk
         corpus (one trap, one decision, same embedding) surfaces BOTH chunks; an
         explicit content_type= is the sanctioned hard filter that narrows to one.
@@ -870,11 +936,11 @@ def _build_timeline_db(db_path: Path) -> None:
                     "source": "docs",
                     "source_path": path,
                     "section_path": "## Note",
-                    "content": "A pattern note for timeline ordering.",
+                    "content": "A mechanism note for timeline ordering.",
                     "date": None,
                     "type": None,
                     "title": path,
-                    "content_type": "pattern",
+                    "content_type": "mechanism",
                     "corpus_date": corpus_date,
                 },
                 embedding=_vec_for("pattern"),

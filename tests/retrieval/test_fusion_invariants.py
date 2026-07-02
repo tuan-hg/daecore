@@ -333,6 +333,9 @@ class ToResultContractTests(unittest.TestCase):
             # Facet columns — nullable, surfaced for facet routing.
             'content_type', 'content_types', 'lifecycle_state', 'authority',
             'facet_confidence', 'action_vector', 'facet_posteriors',
+            # Provenance epistemic tier — resolved onto the row (memory: stored
+            # class; corpus: authority bridge); read by the evidence contract.
+            'epistemic_class',
             # Memory provenance — nullable v12 additions.
             'memory_class', 'memory_id', 'zone', 'valid_at', 'invalid_at',
             # Origin workspace for relevance-first scoped recall (nullable).
