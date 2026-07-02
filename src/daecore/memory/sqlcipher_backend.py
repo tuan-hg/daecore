@@ -655,6 +655,46 @@ class SqlcipherBackend:
         signature, which DOES replay a staged journal."""
         return False
 
+    # ------------------------------------------------------------------
+    # Store-wide meta k/v (inside store.enc)
+    # ------------------------------------------------------------------
+
+    def get_meta(self, key: str) -> str | None:
+        """Read one row from the encrypted ``daecore_meta`` k/v table, or
+        ``None`` when absent. The table is created by ``init_encrypted_schema``
+        on every connection open, so this is safe on a fresh store. Backend
+        peer to the JSONL backend's plaintext ``meta.json`` sidecar — here the
+        value lives inside ``store.enc`` (no plaintext residue)."""
+        conn = self._connection()
+        row = conn.execute(
+            'SELECT value FROM daecore_meta WHERE key = ?', (key,)
+        ).fetchone()
+        return row['value'] if row is not None else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        """Upsert one row into the encrypted ``daecore_meta`` table.
+
+        Plain last-writer-wins string UPSERT — deliberately NOT the
+        monotonic-integer guard ``init_encrypted_schema`` uses for
+        ``encrypted_schema_version`` (a classifier-bundle tag is a string, so
+        ``CAST(... AS INTEGER)`` would collapse it to 0 and the guard would
+        drop every write). ``daecore_meta`` is a table apart from the rekey set
+        (records/events/edges/bindings), so this write neither participates in
+        nor is clobbered by :meth:`commit_rekey`; BEGIN IMMEDIATE serializes it
+        against any concurrent writer exactly as the record writers do."""
+        conn = self._connection()
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            conn.execute(
+                'INSERT INTO daecore_meta(key, value) VALUES (?, ?) '
+                'ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+                (key, value),
+            )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
 
 # ----------------------------------------------------------------------
 # Row-builders — explicit-column projection from dataclass.to_dict()

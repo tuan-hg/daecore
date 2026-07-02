@@ -76,25 +76,199 @@ def cmd_remember(args):
     return 0
 
 
-def cmd_reclassify(args) -> int:
-    """Re-stamp memory records in scope through the comprehension classifier.
+def _corpus_reclassify_scope(
+    config, *, all_ws: bool, workspace_id: str | None,
+) -> tuple[list[dict], int]:
+    """Corpus chunk rows in scope for `reclassify`, reconstructed into the
+    ingest-time chunk-dict shape `_classify_and_stamp_facets` expects (id +
+    source + source_path + section_path + content + metadata + workspace_id).
+    Mirrors the memory scope: a bare run is the cwd-resolved workspace;
+    `--all` is every workspace, including legacy NULL-`workspace_id` rows --
+    unreachable any other way, same rationale as the memory side's
+    unattributed rows.
 
-    Classify-only backfill, now a full re-stamp: every in-scope record is
-    re-classified, not just the posterior-less ones, so a classifier or
+    Fail-soft: no index yet, an uninitialized index file, or any read error
+    reads as zero rows -- reclassify must stay usable for a memory-only
+    workspace that has never run `daecore refresh`.
+    """
+    from daecore import storage
+
+    if not config.index_path.exists():
+        return [], 0
+    conn = storage.open_db(config.index_path)
+    try:
+        try:
+            if all_ws:
+                rows = conn.execute(
+                    "SELECT id, source, source_path, section_path, content, "
+                    "metadata, workspace_id FROM chunks WHERE memory_class = 'corpus'"
+                ).fetchall()
+                out_of_scope = 0
+            else:
+                rows = conn.execute(
+                    "SELECT id, source, source_path, section_path, content, "
+                    "metadata, workspace_id FROM chunks "
+                    "WHERE memory_class = 'corpus' AND workspace_id = ?",
+                    (workspace_id,),
+                ).fetchall()
+                total = conn.execute(
+                    "SELECT COUNT(*) AS n FROM chunks WHERE memory_class = 'corpus'"
+                ).fetchone()
+                out_of_scope = (total['n'] if total else 0) - len(rows)
+        except Exception:
+            return [], 0
+    finally:
+        conn.close()
+
+    chunks: list[dict] = []
+    for r in rows:
+        meta = None
+        if r['metadata']:
+            try:
+                meta = json.loads(r['metadata'])
+            except ValueError:
+                meta = None
+        chunks.append({
+            'id': r['id'],
+            'source': r['source'],
+            'source_path': r['source_path'],
+            'section_path': r['section_path'],
+            'content': r['content'],
+            'metadata': meta,
+            'workspace_id': r['workspace_id'],
+        })
+    return chunks, max(0, out_of_scope)
+
+
+def _restamp_corpus_chunks(config, corpus_rows: list[dict], *, classifier, on_progress=None) -> int:
+    """Re-run the classifier over `corpus_rows` (see `_corpus_reclassify_scope`)
+    and write the resolved facets back via `storage.update_chunk_facets` --
+    NO re-embed (`vec_chunks`/`chunks_fts` are untouched). Reuses the SAME
+    ingest-time planner (`_classify_and_stamp_facets`) so a deterministically
+    stamped row (frontmatter/override/source-name) is left alone exactly as
+    ingest would leave it; only classifier-eligible sections move, and an
+    unchanged section under the SAME classifier is a warm-cache hit (no GPU
+    work) via `_read_existing_facets` -- the same version-keyed invalidation
+    ingest relies on, so a genuine classifier upgrade still forces a
+    re-classify. Grouped by `workspace_id` because the facet-cache key
+    (`storage.chunk_id`) folds it in -- an `--all` batch spanning several
+    absorbed workspaces must classify each group under its OWN id space or
+    the warm-cache lookup silently misses for every row.
+
+    Returns the number of rows re-stamped (progress-reportable, not
+    necessarily the number whose stamps actually changed).
+
+    # TODO(reconcile): `--all` classifies every workspace's rows under ONE
+    # cwd-loaded `config` (its `[[sources]]` / `[[overrides]]` /
+    # embedding_eligible gate), not each absorbed workspace's own
+    # daecore.toml the way `_build_global_index_core` resolves a per-workspace
+    # Config at ingest. A multi-workspace absorb setup where workspaces
+    # disagree on classifier eligibility or overrides will judge every
+    # workspace's rows by the CURRENT (cwd) workspace's config here. Closing
+    # this needs the same per-workspace `_resolve_workspace_config`
+    # resolution `_build_global_index_core` does; left as a scoped, flagged
+    # gap rather than a guess on the update-reconcile critical path.
+    """
+    import time
+
+    from daecore import storage
+    from daecore.retrieval.indexer import _classify_and_stamp_facets, _read_existing_facets
+
+    conn = storage.open_db(config.index_path)
+    try:
+        facet_cache = _read_existing_facets(conn)
+        by_workspace: dict[str | None, list[dict]] = {}
+        for row in corpus_rows:
+            by_workspace.setdefault(row.get('workspace_id'), []).append(row)
+
+        now_epoch = int(time.time())
+        done = 0
+        for ws_id, group in by_workspace.items():
+            _classify_and_stamp_facets(
+                config, group, classifier=classifier,
+                facet_cache=facet_cache, workspace_id=ws_id,
+            )
+            for row in group:
+                storage.update_chunk_facets(
+                    conn, row['id'],
+                    content_type=row.get('content_type'),
+                    content_types=row.get('content_types'),
+                    lifecycle_state=row.get('lifecycle_state'),
+                    authority=row.get('authority'),
+                    facet_confidence=row.get('facet_confidence'),
+                    action_vector=row.get('action_vector'),
+                    corpus_date=row.get('corpus_date'),
+                    facet_posteriors=row.get('facet_posteriors'),
+                    classifier_version=row.get('classifier_version'),
+                    tau_version=row.get('tau_version'),
+                    zone=row.get('zone'),
+                    now_epoch=now_epoch,
+                )
+                done += 1
+                if on_progress is not None:
+                    on_progress(done)
+        conn.commit()
+    finally:
+        conn.close()
+    return done
+
+
+def _anchor_classifier_version(config, store) -> None:
+    """Write the classifier_version anchor on SUCCESS only (I2 of the
+    self-reconciling reconcile registry): a
+    failed reclassify (a mid-loop exception propagates out of `cmd_reclassify`
+    uncaught, same as the pre-existing memory restamp loop) never reaches this
+    call, so the OLD anchor survives and the next `daecore update` /
+    `reclassify --all` re-attempts. Index-side write is skipped when no index
+    exists yet (nothing to anchor); store-side always runs (a MemoryStore
+    always has a memory_dir once constructed).
+
+    Only called for an `--all` run (see call sites): the anchor is a single
+    GLOBAL key, and this reconcile registry's classifier rule always runs
+    `reclassify --all` (a scoped reconcile would leave other workspaces
+    stale -- see the spec's Non-goals). Anchoring off a bare/scoped run would
+    let the registry believe the WHOLE shared index is current while other
+    workspaces' rows still carry the old classifier's stamps.
+    """
+    from daecore import storage
+    from daecore.inference import comprehension_classifier as cc
+    from daecore.memory.content_migration import write_store_meta
+
+    version = cc.CLASSIFIER_BUNDLE.classifier_version
+    if config.index_path.exists():
+        conn = storage.open_db(config.index_path)
+        try:
+            storage.set_meta(conn, 'classifier_version', version)
+            conn.commit()
+        finally:
+            conn.close()
+    write_store_meta(store, 'classifier_version', version)
+
+
+def cmd_reclassify(args) -> int:
+    """Re-stamp memory records AND corpus chunks in scope through the
+    comprehension classifier, then (on an `--all` run) anchor the classifier
+    version so `daecore update`'s reconcile registry can detect a future
+    classifier swap (the self-reconciling reconcile registry).
+
+    Classify-only backfill, now a full re-stamp: every in-scope record/chunk
+    is re-classified, not just the posterior-less ones, so a classifier or
     embedder upgrade can be rolled onto memory the same way an embedder swap
     rolls onto the indexed corpus. The classifier is the sole source of
     routing facets; a record's declared types are preserved as
     ``declared_types`` provenance, and tier/decay are recomputed from the new
-    posteriors. ``refresh`` re-projects memory but never re-classifies it, so
-    this is the dedicated path for that population.
+    posteriors. ``refresh`` re-projects memory AND corpus but never
+    re-classifies either, so this is the dedicated path for both populations
+    -- and, unlike ``refresh``, it never re-embeds (facet columns only).
 
-    Scope mirrors ``refresh``: a bare run re-stamps only the records
+    Scope mirrors ``refresh``: a bare run re-stamps only the records/chunks
     attributed to the current (cwd-resolved) workspace; ``--all`` /
     ``--global`` re-stamps every workspace, including unattributed
-    (``workspace_id=None``) records. Single-writer, backup-first, and
-    idempotent in effect -- re-stamping the same content with the same
-    classifier reproduces the same stamps. ``--dry-run`` reports the
-    in-scope population and exits without mutating the store.
+    (``workspace_id=None``) records/chunks. Single-writer, backup-first (the
+    memory store; corpus facet columns are a plain idempotent UPDATE with no
+    separate backup), and idempotent in effect -- re-stamping the same
+    content with the same classifier reproduces the same stamps. ``--dry-run``
+    reports the in-scope population and exits without mutating anything.
     """
     import time
     from datetime import datetime, timezone
@@ -106,6 +280,7 @@ def cmd_reclassify(args) -> int:
 
     all_ws = getattr(args, 'all_workspaces', False)
     store = _memory_store(args)
+    config = _load_config(args)
     records = store.list_records(include_inactive=True)
 
     # Scope by the record's origin workspace_id (mirrors `refresh`'s cwd
@@ -117,6 +292,7 @@ def cmd_reclassify(args) -> int:
         scope_label = 'all workspaces'
         in_scope = list(records)
         out_of_scope = 0
+        scope_workspace_id = None
     else:
         from daecore.cli.retrieval import _refresh_workspace_root
         from daecore.workspace.identity import identify_workspace
@@ -124,6 +300,11 @@ def cmd_reclassify(args) -> int:
         scope_label = ident.display_name
         in_scope = [r for r in records if r.workspace_id == ident.workspace_id]
         out_of_scope = len(records) - len(in_scope)
+        scope_workspace_id = ident.workspace_id
+
+    corpus_rows, corpus_out_of_scope = _corpus_reclassify_scope(
+        config, all_ws=all_ws, workspace_id=scope_workspace_id,
+    )
 
     term.header('daecore reclassify', scope_label, stream=sys.stdout)
     term.step('info', 'store', detail=str(store.memory_dir), stream=sys.stdout)
@@ -142,9 +323,29 @@ def cmd_reclassify(args) -> int:
                    '-- use --all to reclassify the whole store',
             stream=sys.stdout,
         )
+    term.step(
+        'info', 'corpus scope',
+        detail=(
+            f'{len(corpus_rows)} chunk(s) in scope' if config.index_path.exists()
+            else 'no index yet -- corpus skipped, run `daecore refresh` first'
+        ),
+        stream=sys.stdout,
+    )
+    if corpus_out_of_scope:
+        term.step(
+            'info', 'corpus out of scope',
+            detail=f'{corpus_out_of_scope} chunk(s) in other workspaces '
+                   '-- use --all to reclassify the whole corpus',
+            stream=sys.stdout,
+        )
 
-    if not in_scope:
+    if not in_scope and not corpus_rows:
         term.summary('nothing to reclassify', ok=True, stream=sys.stdout)
+        if all_ws:
+            # Vacuously current: an empty store+corpus trivially matches any
+            # classifier version. Anchor now so the reconcile registry does
+            # not re-plan `reclassify --all` forever on an empty/new project.
+            _anchor_classifier_version(config, store)
         return 0
 
     if getattr(args, 'dry_run', False):
@@ -153,14 +354,15 @@ def cmd_reclassify(args) -> int:
         # verbs use.
         from collections import Counter
         by_type = Counter(r.content_type or '(unstamped)' for r in in_scope)
-        term.step(
-            'info', 'by type',
-            detail=', '.join(f'{k}={v}' for k, v in by_type.most_common()),
-            stream=sys.stdout,
-        )
+        if by_type:
+            term.step(
+                'info', 'by type',
+                detail=', '.join(f'{k}={v}' for k, v in by_type.most_common()),
+                stream=sys.stdout,
+            )
         term.summary(
-            f'{len(in_scope)} record(s) would be re-stamped '
-            f'({stale} posterior-less) -- dry-run, nothing mutated',
+            f'{len(in_scope)} record(s) and {len(corpus_rows)} corpus chunk(s) would be '
+            f're-stamped ({stale} posterior-less) -- dry-run, nothing mutated',
             ok=True, stream=sys.stdout,
         )
         return 0
@@ -179,23 +381,41 @@ def cmd_reclassify(args) -> int:
 
     stamp = datetime.now(tz=timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     backup_dir = home() / 'backups' / f'reclassify-{stamp}'
-    with term.task('backup store', stream=sys.stdout) as t:
-        backup_store(store, backup_dir)
-        t.stop(detail=str(backup_dir))
+    if in_scope:
+        with term.task('backup store', stream=sys.stdout) as t:
+            backup_store(store, backup_dir)
+            t.stop(detail=str(backup_dir))
+    else:
+        # Nothing in the memory store is about to move this run (corpus-only
+        # scope) -- `backup_store` refuses to "succeed" over zero data files
+        # (a migration must never believe it has a backup it does not), so
+        # skip it rather than let a corpus-only reclassify fail on a store
+        # that legitimately has no records yet.
+        term.step('skip', 'backup store', detail='no memory records in scope', stream=sys.stdout)
 
     t0 = time.perf_counter()
     # The ONLY writes to this stream between open and close are
     # bar.update()/bar.set_note() -- a raw print here would inject a newline
     # mid-bar, freezing the in-place redraw and leaving a duplicate bar-shaped
     # line behind once the animation thread resumes.
-    with term.Progress('reclassify', len(in_scope)) as bar:
-        for i, record in enumerate(in_scope, 1):
-            restamp_record(store, record, classifier=classifier)
-            bar.update(i)
+    if in_scope:
+        with term.Progress('reclassify', len(in_scope)) as bar:
+            for i, record in enumerate(in_scope, 1):
+                restamp_record(store, record, classifier=classifier)
+                bar.update(i)
+    if corpus_rows:
+        with term.Progress('reclassify (corpus)', len(corpus_rows)) as bar:
+            _restamp_corpus_chunks(
+                config, corpus_rows, classifier=classifier, on_progress=bar.update,
+            )
     elapsed = time.perf_counter() - t0
 
+    if all_ws:
+        _anchor_classifier_version(config, store)
+
     term.summary(
-        f'reclassified {len(in_scope)} record(s)  (backup: {backup_dir})',
+        f'reclassified {len(in_scope)} record(s), {len(corpus_rows)} corpus chunk(s) '
+        f'(backup: {backup_dir})',
         elapsed=term._fmt_secs(elapsed), ok=True, stream=sys.stdout,
     )
     return 0

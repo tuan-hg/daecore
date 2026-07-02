@@ -122,7 +122,8 @@ class StopDaemonPidfileTests(unittest.TestCase):
 
 class CmdUpdateFlowTests(unittest.TestCase):
     def _args(self, **kw):
-        base = {'source': None, 'check': False, 'no_refresh': False, 'full': False}
+        base = {'source': None, 'check': False, 'no_refresh': False,
+                'no_reconcile': False, 'full': False}
         base.update(kw)
         return Namespace(**base)
 
@@ -151,13 +152,16 @@ class CmdUpdateFlowTests(unittest.TestCase):
             run.assert_not_called()
             stop.assert_not_called()
 
-    def _run_full(self, *, stored='13', migrate_code=3, no_refresh=False,
-                  workspace=True, gpu_probes=(None, None), full=False, uv=None,
-                  no_restart=False):
-        """Drive the in-process update flow. ``migrate_code`` is the exit code of
-        the migrate-schema seam: 0 = migrated/current, 3 = needs rebuild,
-        anything else = error. update never rebuilds the index — a non-current
-        schema HINTS `daecore refresh` (it does not run or reject a rebuild)."""
+    def _run_full(self, *, stored='13', reconcile_rc=0, no_refresh=False,
+                  no_reconcile=False, workspace=True, gpu_probes=(None, None),
+                  full=False, uv=None, no_restart=False):
+        """Drive the in-process update flow. ``reconcile_rc`` is the exit code
+        of the streamed `daecore reconcile` subprocess `cmd_update` invokes
+        post-install: 0 = every planned reconcile (if any) succeeded,
+        nonzero = at least one failed. `daecore reconcile` itself owns the
+        schema/embedder/classifier fingerprint diff and the cheap-migrate-
+        then-refresh-if-needed decision (see cli/reconcile_commands.py) --
+        `cmd_update` only sees this exit code."""
         calls = []
         lock_present_during_install = []
         with tempfile.TemporaryDirectory() as tmp:
@@ -170,6 +174,8 @@ class CmdUpdateFlowTests(unittest.TestCase):
                 calls.append(cmd)
                 if 'runpip' in cmd or ('install' in cmd and '--force' in cmd):
                     lock_present_during_install.append(lock.exists())
+                if cmd and cmd[-1] == 'reconcile':
+                    return reconcile_rc
                 return 0
 
             with mock.patch.object(up, '_venv_root', return_value=Path('C:/u/pipx/venvs/daecore')), \
@@ -179,12 +185,11 @@ class CmdUpdateFlowTests(unittest.TestCase):
                  mock.patch.object(up, '_update_lock_path', return_value=lock), \
                  mock.patch.object(up, '_accelerated_gpu_package', side_effect=list(gpu_probes)), \
                  mock.patch.object(up, '_uv_exe', return_value=uv), \
-                 mock.patch.object(up, '_run_migrate_schema', return_value=(migrate_code, 'schema note')), \
                  mock.patch('shutil.which', return_value='pipx'), \
                  mock.patch.object(up.Path, 'cwd', return_value=ws), \
                  mock.patch.object(up, '_run', side_effect=_record):
                 rc = up.cmd_update(self._args(no_refresh=no_refresh, full=full,
-                                              no_restart=no_restart))
+                                              no_restart=no_restart, no_reconcile=no_reconcile))
             lock_gone_after = not lock.exists()
         return rc, calls, lock_present_during_install, lock_gone_after
 
@@ -192,13 +197,13 @@ class CmdUpdateFlowTests(unittest.TestCase):
         # Default: after a successful install+reconcile the daemon is restarted
         # on the new code (a `<daecore> restart` subprocess), so the new surface
         # is live without a manual `daecore restart`.
-        rc, calls, _, _ = self._run_full(migrate_code=0)
+        rc, calls, _, _ = self._run_full(reconcile_rc=0)
         self.assertEqual(rc, 0)
         self.assertTrue(any(c[-1] == 'restart' for c in calls), calls)
 
     def test_no_restart_flag_skips_restart(self):
         # `--no-restart` opts out — no daemon is spawned (CI/headless).
-        rc, calls, _, _ = self._run_full(migrate_code=0, no_restart=True)
+        rc, calls, _, _ = self._run_full(reconcile_rc=0, no_restart=True)
         self.assertEqual(rc, 0)
         self.assertFalse(any(c[-1] == 'restart' for c in calls), calls)
 
@@ -206,7 +211,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         # The restart must follow the lock release — the launcher refuses to
         # spawn a daemon while the update lock is held. Assert the restart call
         # appears AFTER the install calls (the lock is unlinked between them).
-        rc, calls, _, _ = self._run_full(migrate_code=0)
+        rc, calls, _, _ = self._run_full(reconcile_rc=0)
         self.assertEqual(rc, 0)
         restart_idx = next(i for i, c in enumerate(calls) if c[-1] == 'restart')
         install_idx = max(i for i, c in enumerate(calls)
@@ -216,7 +221,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
     def test_incremental_install_reinstalls_code_then_syncs_deps(self):
         # Default path: force-reinstall daecore only (no deps), then a dep sync
         # that lets the resolver skip everything already satisfied.
-        rc, calls, _, _ = self._run_full(migrate_code=0)
+        rc, calls, _, _ = self._run_full(reconcile_rc=0)
         self.assertEqual(rc, 0)
         self.assertTrue(any(
             c[:4] == ['pipx', 'runpip', 'daecore', 'install'] and '--no-deps' in c
@@ -226,68 +231,67 @@ class CmdUpdateFlowTests(unittest.TestCase):
         self.assertFalse(any('--force' in c for c in calls))  # never the sledgehammer
 
     def test_full_flag_uses_force_reinstall_sledgehammer(self):
-        rc, calls, _, _ = self._run_full(migrate_code=0, full=True)
+        rc, calls, _, _ = self._run_full(reconcile_rc=0, full=True)
         self.assertEqual(rc, 0)
         self.assertTrue(any(c[1:] == ['install', '--force', 'daecore'] for c in calls), calls)
         self.assertFalse(any('runpip' in c for c in calls))
 
     def test_uv_present_uses_uv_installer(self):
-        rc, calls, _, _ = self._run_full(migrate_code=0, uv='uv')
+        rc, calls, _, _ = self._run_full(reconcile_rc=0, uv='uv')
         self.assertEqual(rc, 0)
         self.assertTrue(any(
             c[:3] == ['uv', 'pip', 'install'] and '--reinstall' in c for c in calls), calls)
         self.assertFalse(any('runpip' in c for c in calls))
 
-    def test_in_place_migration_skips_refresh(self):
-        rc, calls, _, _ = self._run_full(migrate_code=0)
+    def test_update_invokes_reconcile_via_the_new_executable(self):
+        # `update` no longer talks to migrate-schema/refresh directly (I5):
+        # it invokes the ONE shared `daecore reconcile` verb, streamed
+        # (stdout inherited, not captured -- see cmd_update's `quiet=False`).
+        rc, calls, _, _ = self._run_full(reconcile_rc=0)
         self.assertEqual(rc, 0)
+        self.assertTrue(any(c[-1] == 'reconcile' for c in calls), calls)
         self.assertFalse(any('refresh' in c for c in calls))
+        self.assertFalse(any('migrate-schema' in c for c in calls))
 
-    def test_schema_needs_rebuild_hints_refresh_not_run(self):
-        # update pulls CODE; a schema that needs a rebuild HINTS `daecore refresh`
-        # — update never runs (or rejects) a rebuild.
-        import contextlib
-        import io
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            rc, calls, _, _ = self._run_full(migrate_code=3)
-        self.assertEqual(rc, 0)
-        self.assertFalse(any('refresh' in c for c in calls))  # never auto-rebuilds
-        self.assertIn('daecore refresh', buf.getvalue())       # hints it instead
+    def test_reconcile_failure_surfaces_and_blocks_success_marker(self):
+        # A failing reconcile is not swallowed: update reports failure and
+        # does not write the "up to date" marker over it (mirrors the old
+        # migrate-error contract, generalized past schema-only).
+        rc, calls, _, _ = self._run_full(reconcile_rc=1)
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any(c[-1] == 'reconcile' for c in calls), calls)
+        self.assertFalse(any(c[-1] == 'restart' for c in calls), calls)  # no restart over a failure
+
+    def test_no_reconcile_flag_skips_reconcile_call(self):
+        # --no-reconcile defers every reconciliation to a later manual
+        # `daecore reconcile`; install + host templates still run.
+        rc, calls, _, _ = self._run_full(reconcile_rc=1, no_reconcile=True)
+        self.assertEqual(rc, 0)   # host_rc alone gates success; reconcile never ran to fail it
+        self.assertFalse(any(c[-1] == 'reconcile' for c in calls), calls)
+        self.assertTrue(any(c[-4:] == ['setup', '--host', 'all', '--yes'] for c in calls), calls)
 
     def test_no_refresh_flag_is_a_noop(self):
-        # --no-refresh is vestigial now (update never rebuilds); behaviour is the
-        # same with or without it — no refresh call, rc 0.
-        rc, calls, _, _ = self._run_full(migrate_code=3, no_refresh=True)
+        # --no-refresh is vestigial now (update never rebuilds directly;
+        # `daecore reconcile` owns that decision); behaviour is the same with
+        # or without it.
+        rc, calls, _, _ = self._run_full(reconcile_rc=0, no_refresh=True)
         self.assertEqual(rc, 0)
-        self.assertFalse(any('refresh' in c for c in calls))
-
-    def test_migrate_error_surfaces_and_hints_refresh(self):
-        # A migrate ERROR (exit 1) is surfaced, but update still succeeds (the
-        # code pull is its job) and HINTS refresh — never rebuilds, never rejects.
-        import contextlib
-        import io
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            rc, calls, _, _ = self._run_full(migrate_code=1)
-        self.assertEqual(rc, 0)
-        self.assertFalse(any('refresh' in c for c in calls))
-        self.assertIn('schema note', err.getvalue())     # the error IS surfaced
-        self.assertIn('daecore refresh', out.getvalue())  # and refresh hinted
+        self.assertTrue(any(c[-1] == 'reconcile' for c in calls), calls)
 
     def test_no_workspace_skips_workspace_steps(self):
         # Without a daecore.toml: host-config setup still runs (global), but
-        # schema reconcile (index-scoped) is skipped.
-        rc, calls, _, _ = self._run_full(migrate_code=0, workspace=False)
+        # the reconcile step (index-scoped) is skipped.
+        rc, calls, _, _ = self._run_full(reconcile_rc=0, workspace=False)
         self.assertEqual(rc, 0)
         self.assertTrue(any(c[-4:] == ['setup', '--host', 'all', '--yes'] for c in calls), calls)
+        self.assertFalse(any(c[-1] == 'reconcile' for c in calls), calls)
         self.assertFalse(any('migrate-schema' in c for c in calls))
         self.assertFalse(any('refresh' in c for c in calls))
 
     def test_update_lock_held_during_install_and_released_after(self):
         # The launcher refuses relay spawns while the lock exists — it must
         # cover the install window and never outlive the update.
-        rc, _calls, lock_during, lock_gone = self._run_full(migrate_code=0)
+        rc, _calls, lock_during, lock_gone = self._run_full(reconcile_rc=0)
         self.assertEqual(rc, 0)
         self.assertTrue(lock_during and all(lock_during))
         self.assertTrue(lock_gone)
@@ -296,7 +300,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         # A dependency reinstall that pulls a plain onnxruntime over a GPU wheel
         # is detected and restored (matters on --full / a dep bump).
         rc, calls, _, _ = self._run_full(
-            migrate_code=0, gpu_probes=('onnxruntime-directml', None),
+            reconcile_rc=0, gpu_probes=('onnxruntime-directml', None),
         )
         self.assertEqual(rc, 0)
         self.assertTrue(any(
@@ -305,7 +309,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
 
     def test_surviving_gpu_flavor_is_not_reinstalled(self):
         rc, calls, _, _ = self._run_full(
-            migrate_code=0, gpu_probes=('onnxruntime-directml', 'onnxruntime-directml'),
+            reconcile_rc=0, gpu_probes=('onnxruntime-directml', 'onnxruntime-directml'),
         )
         self.assertEqual(rc, 0)
         self.assertFalse(any('onnxruntime-directml' in c for c in calls))
@@ -314,7 +318,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         # The host-config step must call `setup --host all --yes` (templates
         # only) — NOT the 5-verb `install` bootstrap that warms models + runs a
         # full re-embed. The latter was the 7m45s "host templates" regression.
-        rc, calls, _, _ = self._run_full(migrate_code=0)
+        rc, calls, _, _ = self._run_full(reconcile_rc=0)
         self.assertEqual(rc, 0)
         self.assertTrue(any(c[-4:] == ['setup', '--host', 'all', '--yes'] for c in calls), calls)
         self.assertFalse(any(len(c) == 2 and c[1] == 'install' for c in calls), calls)
@@ -361,7 +365,6 @@ class CmdUpdateFlowTests(unittest.TestCase):
                  mock.patch.object(up, '_uv_exe', return_value=None), \
                  mock.patch.object(up, '_source_tree_hash', return_value='H'), \
                  mock.patch.object(up, '_is_up_to_date', return_value=False), \
-                 mock.patch.object(up, '_reconcile_schema', return_value=(0, 'current')), \
                  mock.patch.object(up, '_installed_version', return_value='0.2.0'), \
                  mock.patch.object(up, '_write_update_marker') as wm, \
                  mock.patch('shutil.which', return_value='pipx'), \
@@ -412,11 +415,18 @@ class DetachedHandoffTests(unittest.TestCase):
         self.assertIn('accelerated_gpu_package', src)
         self.assertIn("'wheel', '--no-deps'", src)
         # Guard against a one-path edit: the handoff (a string, no typecheck)
-        # must carry the incremental install + in-place schema migration too,
-        # not just the old force-reinstall + rebuild.
+        # must carry the incremental install too, not just the old
+        # force-reinstall path.
         self.assertIn("'runpip', 'daecore', 'install', '--force-reinstall', '--no-deps'", src)
         self.assertIn("'--reinstall', '--no-deps'", src)  # uv code-only path
-        self.assertIn("'migrate-schema'", src)
+        # Post-install reconcile invokes the ONE shared `daecore reconcile`
+        # verb (I5) -- migrate-schema is now internal to that verb, not
+        # called directly by the handoff. The argv is built incrementally so
+        # the operator's --config forwards (parity with the in-process path),
+        # so assert the verb + the config-forward branch, not a frozen literal.
+        self.assertIn("cmd = [CFG['daecore']]", src)
+        self.assertIn("cmd.append('reconcile')", src)
+        self.assertIn("if CFG.get('config'):", src)
 
     def test_rendered_script_restarts_daemon_by_default(self):
         # The Windows handoff (a string, no typecheck) must restart the daemon on
@@ -575,42 +585,41 @@ class HandoffBehaviorTests(unittest.TestCase):
         self.assertTrue(any(c[1:3] == ['install', '--force'] for c in calls), calls)
         self.assertFalse(any('runpip' in c for c in calls))
 
-    def test_reconcile_migrated_skips_refresh(self):
+    def test_reconcile_schema_invokes_the_reconcile_verb_in_workspace_cwd(self):
+        # I5: the detached (Windows) path derives from the SAME `daecore
+        # reconcile` verb the in-process (POSIX) path invokes -- no divergent
+        # migrate-schema-then-hint copy in the handoff anymore.
         ns = self._ns()
         calls = []
-        run = self._fake_run(calls, lambda cmd: 0)
+        cwds = []
+
+        def run(cmd, **kw):
+            calls.append(list(cmd))
+            cwds.append(kw.get('cwd'))
+
+            class _R:
+                returncode = 0
+            return _R()
+
         with mock.patch('subprocess.run', side_effect=run):
-            ns['reconcile_schema'](r'C:\ws')
-        self.assertFalse(any('refresh' in c for c in calls))
+            rc = ns['reconcile_schema'](r'C:\ws')
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls, [[ns['CFG']['daecore'], 'reconcile']])
+        self.assertEqual(cwds, [r'C:\ws'])
 
-    def test_reconcile_needs_rebuild_hints_refresh(self):
-        # update pulls CODE; a needs-rebuild schema HINTS refresh, never rebuilds.
-        import contextlib
-        import io
+    def test_reconcile_schema_propagates_nonzero_exit(self):
+        # A failing `daecore reconcile` subprocess is not swallowed -- its
+        # exit code propagates so `main()` folds it into `overall`.
         ns = self._ns()
-        calls = []
-        run = self._fake_run(calls, lambda cmd: 3 if 'migrate-schema' in cmd else 0)
-        buf = io.StringIO()
-        with mock.patch('subprocess.run', side_effect=run), contextlib.redirect_stdout(buf):
-            rc, action = ns['reconcile_schema'](r'C:\ws')
-        self.assertEqual((rc, action), (0, 'refresh-needed'))
-        self.assertFalse(any('refresh' in c for c in calls))  # never auto-rebuilds
-        self.assertIn('daecore refresh', buf.getvalue())       # hints it instead
 
-    def test_reconcile_error_surfaces_and_hints_refresh(self):
-        # A migrate ERROR does not rebuild or reject: update succeeds (code
-        # pulled) and hints refresh (which rebuilds from scratch, fixing it).
-        import contextlib
-        import io
-        ns = self._ns()
-        calls = []
-        run = self._fake_run(calls, lambda cmd: 1 if 'migrate-schema' in cmd else 0)
-        buf = io.StringIO()
-        with mock.patch('subprocess.run', side_effect=run), contextlib.redirect_stdout(buf):
-            rc, action = ns['reconcile_schema'](r'C:\ws')
-        self.assertEqual(rc, 0)                               # code pull succeeded
-        self.assertFalse(any('refresh' in c for c in calls))  # never rebuilds
-        self.assertIn('daecore refresh', buf.getvalue())       # hints refresh
+        def run(cmd, **kw):
+            class _R:
+                returncode = 1
+            return _R()
+
+        with mock.patch('subprocess.run', side_effect=run):
+            rc = ns['reconcile_schema'](r'C:\ws')
+        self.assertEqual(rc, 1)
 
     def test_changed_panel_renders_version_transition(self):
         import contextlib
@@ -828,7 +837,7 @@ class GlobalOnlyTemplateStalenessTests(unittest.TestCase):
         # toml, so stale host files are refreshed in global-only installs.
         # Reuse CmdUpdateFlowTests._run_full with workspace=False.
         helper = CmdUpdateFlowTests()
-        rc, calls, _, _ = helper._run_full(migrate_code=0, workspace=False)
+        rc, calls, _, _ = helper._run_full(reconcile_rc=0, workspace=False)
         self.assertEqual(rc, 0)
         self.assertTrue(
             any(c[-4:] == ['setup', '--host', 'all', '--yes'] for c in calls),
@@ -870,7 +879,6 @@ class PipxHomeTargetingTests(unittest.TestCase):
                  mock.patch.object(up, '_is_up_to_date', return_value=False), \
                  mock.patch.object(up, '_installed_version', return_value='0.2.0'), \
                  mock.patch.object(up, '_write_update_marker'), \
-                 mock.patch.object(up, '_reconcile_schema', return_value=(0, 'current')), \
                  mock.patch('shutil.which', return_value='pipx'), \
                  mock.patch.object(up.Path, 'cwd', return_value=ws), \
                  mock.patch.object(up.subprocess, 'run', side_effect=capture_run):

@@ -434,7 +434,7 @@ def _stop_daemon() -> bool:
 
 
 def _run(cmd: list[str], *, check: bool = True, quiet: bool = False,
-         env: dict | None = None) -> int:
+         env: dict | None = None, cwd: Path | str | None = None) -> int:
     """Run a subprocess as one update step.
 
     ``quiet=True`` captures output and surfaces it only on failure — keeps the
@@ -445,14 +445,14 @@ def _run(cmd: list[str], *, check: bool = True, quiet: bool = False,
     """
     merged_env = ({**os.environ, **env} if env else None)
     if quiet:
-        proc = subprocess.run(cmd, capture_output=True, text=True, env=merged_env)
+        proc = subprocess.run(cmd, capture_output=True, text=True, env=merged_env, cwd=cwd)
         if proc.returncode != 0:
             tail = (proc.stdout or '') + (proc.stderr or '')
             if tail.strip():
                 sys.stderr.write(tail if tail.endswith('\n') else tail + '\n')
                 sys.stderr.flush()
     else:
-        proc = subprocess.run(cmd, env=merged_env)
+        proc = subprocess.run(cmd, env=merged_env, cwd=cwd)
     if check and proc.returncode != 0:
         raise RuntimeError(f'command failed (exit {proc.returncode}): {" ".join(cmd)}')
     return proc.returncode
@@ -527,47 +527,6 @@ def _install_steps(
          [pipx_exe, 'runpip', 'daecore', 'install', install_artifact]),
     ]
 
-
-def _run_migrate_schema(daecore_exe: str) -> tuple[int, str]:
-    """Run the freshly-installed `daecore migrate-schema` and return (exit, output).
-
-    Factored out so the in-process flow can mock it. Exit-code contract:
-    0 = schema now current (migrated in place or already), 3 = needs a rebuild,
-    other = error (treated as needs-rebuild, the fail-safe direction)."""
-    proc = subprocess.run([daecore_exe, 'migrate-schema'], capture_output=True, text=True)
-    return proc.returncode, (proc.stdout or '') + (proc.stderr or '')
-
-
-def _reconcile_schema(daecore_exe: str, args) -> tuple[int, str]:
-    """Reconcile the index schema after a code pull — WITHOUT rebuilding.
-
-    `update` pulls CODE; it never rebuilds the index. The cheap in-place
-    migration keeps an existing index loadable across an additive schema bump,
-    but a full rebuild is `refresh`'s deliberate, registry-driven job (the
-    unified core rebuilds from absorbed workspaces, so a rebuild here would have
-    nothing to build — and would reject — before any `absorb`). When the index
-    needs a rebuild (the in-place migration can't bring it current, or the
-    migrate seam errors), HINT `daecore refresh` rather than running it. update
-    still succeeds — pulling the code, its actual job, is done.
-
-    Returns ``(rc, action)``; ``action`` is ``current`` | ``refresh-needed``.
-    `args` (incl. the now-vestigial ``--no-refresh``) is accepted for signature
-    stability; update no longer auto-rebuilds, so there is nothing to defer."""
-    code, output = _run_migrate_schema(daecore_exe)
-    tail = output.strip().splitlines()[-1] if output.strip() else ''
-    if code == 0:
-        term.step('ok', f'schema {tail or "current"}', stream=sys.stdout)
-        return 0, 'current'
-    # In-place migration couldn't bring the index current (3 == NEEDS_REBUILD;
-    # any other non-zero is a migrate error). Surface a genuine error, then HINT
-    # refresh — update does not rebuild and must not reject.
-    if code != 3 and output.strip():
-        sys.stderr.write(output if output.endswith('\n') else output + '\n')
-        sys.stderr.flush()
-    term.step('skip', 'rebuild index',
-              detail='schema changed -- run `daecore refresh` to rebuild the index',
-              stream=sys.stdout)
-    return 0, 'refresh-needed'
 
 
 def _needs_detached_handoff() -> bool:
@@ -776,26 +735,20 @@ def install(spec):
 
 
 def reconcile_schema(workspace):
-    """Detached-handoff twin of `_reconcile_schema`: migrate in place if cheap,
-    else HINT `daecore refresh` — update never rebuilds the index (that is
-    `refresh`'s registry-driven job). migrate-schema exit: 0 current/migrated,
-    3 needs rebuild, other = error. Returns (rc, action)."""
-    proc = subprocess.run([CFG['daecore'], 'migrate-schema'], cwd=workspace,
-                          capture_output=True, text=True)
-    out = (proc.stdout or '') + (proc.stderr or '')
-    code = proc.returncode
-    if code == 0:
-        last = out.strip().splitlines()[-1] if out.strip() else 'schema current'
-        print('  ' + _c('32', '✓') + ' ' + last, flush=True)
-        return 0, 'current'
-    # Needs a rebuild (3) or the migrate errored: surface a genuine error, then
-    # hint refresh. update pulls code; it does not rebuild and must not reject.
-    if code != 3 and out.strip():
-        sys.stdout.write(out if out.endswith(chr(10)) else out + chr(10))
-        sys.stdout.flush()
-    print('  ' + _c('33', '‒')
-          + ' schema changed -- run `daecore refresh` to rebuild the index', flush=True)
-    return 0, 'refresh-needed'
+    """Detached-handoff twin of the POSIX in-process reconcile call: invoke
+    `daecore reconcile` (schema/embedder/classifier fingerprint diff ->
+    refresh / reclassify, as needed) through the freshly-installed executable,
+    so BOTH update paths derive from the ONE shared planner + executor (I5).
+    Streamed (cwd=workspace, stdout inherited -- this process only observes the
+    exit code) so the reconcile verb's own TUI renders directly in this
+    console. Forwards the operator's --config (parity with the in-process
+    call) so it resolves the same workspace the update targeted. Returns the
+    subprocess exit code."""
+    cmd = [CFG['daecore']]
+    if CFG.get('config'):
+        cmd += ['--config', CFG['config']]
+    cmd.append('reconcile')
+    return subprocess.run(cmd, cwd=workspace).returncode
 
 
 def installed_version():
@@ -857,7 +810,6 @@ def main():
         json.dump({'pid': os.getpid()}, handle)
     reconcile_rc = 0
     host_rc = 0
-    schema_action = 'current'
     try:
         wait_for_parent_exit(CFG['parent_pid'])
         version_before = CFG.get('version_before')
@@ -878,14 +830,17 @@ def main():
         # host files while `update --check` reports "up to date".
         host_rc = step('host configs', [CFG['daecore'], 'setup', '--host', 'all', '--yes'],
                        cwd=workspace or '.')
-        # Index schema reconcile requires a workspace (no index = nothing to migrate).
-        if workspace:
-            reconcile_rc, schema_action = reconcile_schema(workspace)
+        # Fingerprint-driven reconcile (schema/embedder/classifier) requires a
+        # workspace (no index = nothing to reconcile against). `no_reconcile`
+        # defers everything to a later manual `daecore reconcile`.
+        if workspace and not CFG.get('no_reconcile'):
+            reconcile_rc = reconcile_schema(workspace)
         overall = reconcile_rc or host_rc
         version_after = installed_version()
         if overall == 0:
             write_marker(version_after)
-            changed_panel(version_before, version_after, mode, bool(workspace), schema_action)
+            changed_panel(version_before, version_after, mode, bool(workspace),
+                          'ok' if reconcile_rc == 0 else 'see reconcile output above')
             if CFG.get('no_restart'):
                 print(_c('32;1', '✔ update complete')
                       + _c('2', ' — reconnect the daecore MCP server to load the new code'),
@@ -899,8 +854,8 @@ def main():
                   + _c('2', ' — host config refresh failed; re-run `daecore setup`'),
                   flush=True)
         else:
-            print(_c('31;1', '✖ update finished with an unresolved schema error')
-                  + _c('2', ' — run `daecore refresh` to rebuild the index'),
+            print(_c('31;1', '✖ update finished with an unresolved reconcile error')
+                  + _c('2', ' — re-run `daecore reconcile` to retry (see output above)'),
                   flush=True)
     finally:
         try:
@@ -990,6 +945,8 @@ def _handoff_install(plan: UpdatePlan, args, *, source_hash: str | None = None) 
         'workspace': str(plan.workspace) if plan.workspace else None,
         'stored_schema_version': plan.stored_schema_version,
         'no_refresh': bool(getattr(args, 'no_refresh', False)),
+        'no_reconcile': bool(getattr(args, 'no_reconcile', False)),
+        'config': str(args.config) if getattr(args, 'config', None) else None,
         'full': bool(getattr(args, 'full', False)),
         'no_restart': bool(getattr(args, 'no_restart', False)),
         # Resolve uv against the explicit TARGET venv (where the new daecore is
@@ -1158,7 +1115,6 @@ def cmd_update(args) -> int:
         # Post-install reconciliation runs through the NEW executable only.
         reconcile_rc = 0
         host_rc = 0
-        schema_action = 'current'
         # Host configs are global — refresh them regardless of whether cwd
         # holds a daecore.toml.  Without this, global-only installs silently
         # leave stale host files while `update --check` reports "up to date".
@@ -1167,10 +1123,25 @@ def cmd_update(args) -> int:
                            check=False, quiet=True)
             step.done() if host_rc == 0 else step.fail(
                 f'setup exit {host_rc} — host configs may be stale')
-        # Index schema reconcile requires a workspace (no index = nothing to
-        # migrate).
-        if plan.workspace is not None:
-            reconcile_rc, schema_action = _reconcile_schema(daecore_exe, args)
+        # Fingerprint-driven reconcile (schema/embedder/classifier -> refresh
+        # / reclassify, as needed) requires a workspace (no index = nothing to
+        # reconcile against). `--no-reconcile` defers everything to a later
+        # manual `daecore reconcile`. Runs through the NEW executable as a
+        # STREAMED subprocess (stdout inherited, not captured) so its own TUI
+        # -- one step per planned reconcile, cost-tagged (I4) -- renders live
+        # instead of being captured and re-narrated here; this is the ONE
+        # shared planner + executor both update paths invoke (I5) — the
+        # detached Windows updater calls the identical verb (see
+        # `reconcile_schema` in `_HANDOFF_BODY`). cwd=workspace + forwarded
+        # --config so the subprocess resolves the SAME workspace the update
+        # targeted (parity with the detached twin).
+        if plan.workspace is not None and not getattr(args, 'no_reconcile', False):
+            print()
+            reconcile_cmd = [daecore_exe]
+            if getattr(args, 'config', None):
+                reconcile_cmd += ['--config', str(args.config)]
+            reconcile_cmd.append('reconcile')
+            reconcile_rc = _run(reconcile_cmd, check=False, quiet=False, cwd=plan.workspace)
     finally:
         try:
             update_lock.unlink()
@@ -1183,7 +1154,8 @@ def cmd_update(args) -> int:
         version_after = _installed_version(plan.venv_root)
         _write_update_marker(source_hash, version_after, str(plan.venv_root), source=plan.install_spec)
         _changed_panel(plan.current_version, version_after, mode,
-                       had_workspace=plan.workspace is not None, schema_action=schema_action)
+                       had_workspace=plan.workspace is not None,
+                       schema_action='ok' if reconcile_rc == 0 else 'see reconcile output above')
         # Bring the daemon back up on the freshly installed code so the new
         # surface is live immediately — no separate `daecore restart`. Runs the
         # NEW executable, AFTER the update lock is released above (the launcher
@@ -1217,7 +1189,7 @@ def cmd_update(args) -> int:
             print(term.style('  host config refresh failed — re-run `daecore setup` '
                              '(see output above)', 'dim', stream=sys.stdout))
         if reconcile_rc:
-            print(term.style('  run `daecore refresh` to rebuild the index',
+            print(term.style('  re-run `daecore reconcile` to retry (see output above)',
                              'dim', stream=sys.stdout))
     return final_rc
 

@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from daecore import agentic
+from daecore.agentic.evidence import EVIDENCE_SCHEMA_VERSION
 from daecore.config import load_config
 
 
@@ -29,7 +30,7 @@ class EvidenceContractTests(unittest.TestCase):
 
         self.assertNotIn('evidence', result)
         evidence = out[0]['evidence']
-        self.assertEqual(evidence['schema_version'], 1)
+        self.assertEqual(evidence['schema_version'], EVIDENCE_SCHEMA_VERSION)
         self.assertEqual(evidence['chunk_id'], 'c1')
         self.assertEqual(evidence['index_signature'], 'sig-1')
         self.assertEqual(evidence['retrieval_pipeline'], 'hybrid_rerank')

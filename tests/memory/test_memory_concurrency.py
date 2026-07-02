@@ -35,7 +35,12 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
 
     def test_two_threads_no_lost_writes(self):
         """200 unique contents written by 2 threads all persist."""
-        with tempfile.TemporaryDirectory() as td:
+        # ignore_cleanup_errors: on Windows a still-open `.store.lock` handle
+        # (the store releases its OS lock per-block but keeps the file handle
+        # until GC, not an explicit close) can block the tempdir unlink AFTER
+        # the assertions have already passed — a teardown race, not a
+        # correctness failure. Applied to every tempdir in this file.
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             root = Path(td)
             store = self._make_store(root)
 
@@ -103,7 +108,7 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
 
     def test_activate_many_lock_depth_bounded(self):
         """_lock_depth never exceeds 2 during activate_many (re-entrancy safe)."""
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             root = Path(td)
             store = self._make_store(root)
 
@@ -164,7 +169,7 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
 
     def test_activate_many_does_not_deadlock(self):
         """activate_many with coactivate_all=True completes without deadlock."""
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
             root = Path(td)
             store = self._make_store(root)
 
@@ -215,9 +220,9 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
         synthetic sentinel, not a real record) and is excluded from the bijection
         check — only real-record events are validated.
         """
-        with tempfile.TemporaryDirectory() as main_dir, \
-             tempfile.TemporaryDirectory() as src_a_dir, \
-             tempfile.TemporaryDirectory() as src_b_dir:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as main_dir, \
+             tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as src_a_dir, \
+             tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as src_b_dir:
             main = self._make_store(Path(main_dir))
             src_a = self._make_store(Path(src_a_dir))
             src_b = self._make_store(Path(src_b_dir))

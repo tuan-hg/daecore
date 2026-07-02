@@ -57,6 +57,77 @@ def needs_migration(record) -> bool:
     return record.facet_posteriors is None and record.classifier_version is None
 
 
+_STORE_META_FILENAME = 'meta.json'
+"""Store-wide key/value sidecar for the JSONL backend, sibling to
+records.jsonl/events.jsonl.
+
+Currently carries exactly one key (`classifier_version`) — the reconcile
+registry's anchor for `daecore update`'s fingerprint diff (the
+self-reconciling reconcile registry). Values are release fingerprints (a
+classifier bundle tag), never record content or PII, so plaintext-on-disk is
+acceptable for the JSONL backend.
+
+The SqlcipherBackend keeps the SAME anchor INSIDE `store.enc` rather than a
+plaintext sidecar: `read_store_meta`/`write_store_meta` route through
+`store.backend.get_meta`/`.set_meta` (the encrypted `daecore_meta` k/v table
+`init_encrypted_schema` creates on every open). So the reconcile registry's
+idempotency (I2) holds on the encrypted backend too — which, since
+`load_config()` defaults `[security].encrypt_at_rest` to True, is the DEFAULT
+install — with no plaintext residue, honoring the no-plaintext-canonical
+invariant `EcsRequiredButUnavailableError` (memory/store.py) enforces.
+"""
+
+
+def read_store_meta(store) -> dict[str, Any]:
+    """Store-wide meta k/v: the encrypted `daecore_meta` anchor for a
+    sqlcipher store, the plaintext `meta.json` sidecar for a JSONL store, or
+    ``{}`` when absent/unreadable (see the `_STORE_META_FILENAME` docstring)."""
+    kind = getattr(store, 'backend_kind', 'jsonl')
+    if kind == 'sqlcipher':
+        get_meta = getattr(getattr(store, 'backend', None), 'get_meta', None)
+        if get_meta is None:  # pragma: no cover - backend always exposes it
+            return {}
+        value = get_meta('classifier_version')
+        return {'classifier_version': value} if value is not None else {}
+    if kind != 'jsonl':
+        return {}
+    path = Path(store.memory_dir) / _STORE_META_FILENAME
+    try:
+        return json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+
+
+def write_store_meta(store, key: str, value: str) -> None:
+    """Persist one store-wide meta key. Best-effort: a write failure must
+    never fail an otherwise-successful reclassify -- it only forfeits the
+    next run's idempotent skip (I2). Encrypted `daecore_meta` for a sqlcipher
+    store, plaintext `meta.json` for a JSONL store."""
+    kind = getattr(store, 'backend_kind', 'jsonl')
+    if kind == 'sqlcipher':
+        set_meta = getattr(getattr(store, 'backend', None), 'set_meta', None)
+        if set_meta is None:  # pragma: no cover - backend always exposes it
+            return
+        try:
+            set_meta(key, value)
+        except Exception:
+            # Fail-safe (I2): a forfeited anchor costs only an extra
+            # reclassify on the next update, never correctness — mirrors the
+            # JSONL path's OSError swallow below.
+            pass
+        return
+    if kind != 'jsonl':
+        return
+    path = Path(store.memory_dir) / _STORE_META_FILENAME
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = read_store_meta(store)
+        data[key] = value
+        path.write_text(json.dumps(data, sort_keys=True), encoding='utf-8')
+    except OSError:
+        pass
+
+
 def export_rewrite_batches(store, out_dir: str | Path) -> dict[str, Any]:
     """Write the rewrite work-list as JSONL batches. Read-only on the store.
 

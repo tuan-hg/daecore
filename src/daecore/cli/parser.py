@@ -35,6 +35,7 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'disable': VisibilityClass.OPERATOR,
     'version': VisibilityClass.OPERATOR,
     'update': VisibilityClass.OPERATOR,
+    'reconcile': VisibilityClass.OPERATOR,
     'restart': VisibilityClass.OPERATOR,
     'enable': VisibilityClass.OPERATOR,
     'status': VisibilityClass.OPERATOR,
@@ -556,6 +557,13 @@ def build_parser() -> argparse.ArgumentParser:
              "is `daecore refresh`'s job). Accepted for compatibility; has no effect",
     )
     update_p.add_argument(
+        '--no-reconcile', action='store_true', dest='no_reconcile',
+        help='Skip the post-install `daecore reconcile` step (schema/embedder/'
+             'classifier fingerprint diff -> refresh/reclassify). Defers every '
+             'reconciliation to a later manual `daecore reconcile`; the code '
+             'install + host template refresh still run',
+    )
+    update_p.add_argument(
         '--full', action='store_true', dest='full',
         help='Force-reinstall every dependency (the old slow path). The default '
              'is an incremental install that reinstalls only daecore and lets '
@@ -583,6 +591,17 @@ def build_parser() -> argparse.ArgumentParser:
         '--project-root',
         help='Project root holding daecore.toml (defaults to CWD; '
              'used by --enable/--disable).',
+    )
+
+    reconcile_p = sub.add_parser(
+        'reconcile',
+        help='Derive which reconciliations a schema/embedder/classifier '
+             'fingerprint change requires and run them (refresh/reclassify, as '
+             'needed) -- what `daecore update` runs post-install',
+    )
+    reconcile_p.add_argument(
+        '--check', action='store_true',
+        help='Print the reconcile plan without running anything',
     )
 
     sub.add_parser(
@@ -1428,6 +1447,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'enable': _cli.cmd_enable,
         'version': _cli.cmd_version,
         'update': _cli.cmd_update,
+        'reconcile': _cli.cmd_reconcile,
         'restart': _cli.cmd_restart,
         'status': _cli.cmd_status,
         'doctor': _cli.cmd_doctor,

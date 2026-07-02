@@ -6,6 +6,20 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **`daecore update` self-reconciles; new `daecore reconcile` verb (2026-07-02).**
+  `update` now derives the follow-up reconciliations a code change requires from
+  stored-vs-package fingerprints (schema version, embedder model, classifier
+  version) and runs them in dependency order, instead of hinting. The new
+  `daecore reconcile` verb owns the plan (`--check` previews without running;
+  `--no-reconcile` on `update` defers); both the in-process and detached-updater
+  paths invoke this one executor. `reclassify` now re-stamps corpus chunks as
+  well as memory records (a facet re-stamp via the ingest-time planner — no
+  re-embed) and anchors the classifier version on `--all` runs, in index meta
+  and in store meta on both backends: the encrypted `daecore_meta` table inside
+  `store.enc` for the default encrypted store, `meta.json` for JSONL. A
+  memory-only workspace (no corpus index) trusts the store anchor alone, so a
+  no-change update always plans zero reconciliations.
+
 - **Per-source `recall_<source>` MCP tools and the `recall_tool` config
   field are removed (2026-06-22).** The recall surface is now fixed and
   hand-built. Adding a `[[sources]]` entry feeds ingestion only; its

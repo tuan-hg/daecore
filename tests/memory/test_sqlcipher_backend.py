@@ -285,6 +285,74 @@ class SqlcipherBackendTests(unittest.TestCase):
         store2.backend.close()
 
     # ------------------------------------------------------------------
+    # Store-wide meta k/v — the reclassify/update reconcile anchor
+    # ------------------------------------------------------------------
+
+    def test_meta_absent_key_reads_none(self) -> None:
+        backend = self._backend()
+        try:
+            self.assertIsNone(backend.get_meta('classifier_version'))
+        finally:
+            backend.close()
+
+    def test_meta_set_get_upsert_is_last_writer_wins(self) -> None:
+        # The anchor is a classifier-bundle STRING tag, so the upsert must be
+        # plain last-writer-wins -- NOT the monotonic-integer guard
+        # init_encrypted_schema uses for encrypted_schema_version, which would
+        # CAST a non-numeric tag to 0 and drop every write. A downgrade-shaped
+        # rewrite must still land.
+        backend = self._backend()
+        try:
+            backend.set_meta('classifier_version', 'clf-v1')
+            self.assertEqual(backend.get_meta('classifier_version'), 'clf-v1')
+            backend.set_meta('classifier_version', 'clf-v2')
+            self.assertEqual(backend.get_meta('classifier_version'), 'clf-v2')
+            backend.set_meta('classifier_version', 'clf-v0')
+            self.assertEqual(backend.get_meta('classifier_version'), 'clf-v0')
+            # The anchor write shares the table with the schema-version stamp
+            # init writes; it must not disturb that pre-existing key.
+            self.assertIsNotNone(backend.get_meta('encrypted_schema_version'))
+        finally:
+            backend.close()
+
+    def test_meta_persists_across_reopen(self) -> None:
+        # I2 hinges on this: a LATER `daecore update` constructs a fresh store
+        # and reads the anchor a prior `reclassify --all` wrote into store.enc.
+        backend = self._backend()
+        try:
+            backend.set_meta('classifier_version', 'clf-v1')
+        finally:
+            backend.close()
+        reopened = self._backend()
+        try:
+            self.assertEqual(reopened.get_meta('classifier_version'), 'clf-v1')
+        finally:
+            reopened.close()
+
+    def test_store_meta_helpers_route_through_encrypted_backend(self) -> None:
+        # content_migration.{read,write}_store_meta must persist the anchor
+        # INSIDE store.enc for a sqlcipher-backed MemoryStore (no plaintext
+        # meta.json sidecar) -- the wiring the reconcile registry's I2
+        # idempotency depends on on the DEFAULT (encrypted) install.
+        from daecore.memory import MemoryStore
+        from daecore.memory.content_migration import read_store_meta, write_store_meta
+        config = types.SimpleNamespace(memory_root=self._tmp / 'memory')
+        store = MemoryStore(config, backend='sqlcipher', encryption_key=b'k' * 32)
+        try:
+            self.assertEqual(store.backend_kind, 'sqlcipher')
+            self.assertEqual(read_store_meta(store), {})
+            write_store_meta(store, 'classifier_version', 'clf-v9')
+            self.assertEqual(read_store_meta(store), {'classifier_version': 'clf-v9'})
+            # Landed in the encrypted table, not a plaintext sidecar.
+            self.assertEqual(store.backend.get_meta('classifier_version'), 'clf-v9')
+            self.assertFalse(
+                (Path(store.memory_dir) / 'meta.json').exists(),
+                'an encrypted store must not drop a plaintext meta.json',
+            )
+        finally:
+            store.backend.close()
+
+    # ------------------------------------------------------------------
     # archon_per_project writer/reader
     # ------------------------------------------------------------------
 

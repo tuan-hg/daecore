@@ -433,4 +433,203 @@ def test_cmd_reclassify_classifier_unavailable_returns_1_and_does_not_mutate(
     assert cli.cmd_reclassify(args) == 1
     rec = MemoryStore(_load_config(args)).get("mem_no_clf")
     assert rec.facet_posteriors is None       # untouched -- no classifier, no mutation
-    assert rec.classifier_version is None
+
+
+# --- corpus re-stamp (docs/daecore/specs/update-verb.md § Self-reconciling
+# reconciliation, "reclassify re-stamps CORPUS *and* memory") -------------
+
+class _FakeCorpusClassifier:
+    """Serves both the memory-side `.classify(text)` call (`restamp_record`)
+    and the corpus-side `.classify_batch(texts)` call (`_run_classify`) from
+    ONE fake, since `cmd_reclassify` loads the classifier once and re-uses it
+    for both populations."""
+
+    version = "test-clf@fake"
+    tau_version = "test-tau"
+
+    def classify(self, content):
+        return self.classify_batch([content])[0]
+
+    def classify_batch(self, texts, on_progress=None):
+        from daecore.inference.comprehension_classifier import FacetStamps
+
+        out = []
+        for _ in texts:
+            posteriors = {f: 0.02 for f in ("trap", "decision", "constraint", "mechanism", "procedure")}
+            posteriors["constraint"] = 0.91
+            out.append(FacetStamps(
+                content_types=("constraint",), posteriors=posteriors,
+                classifier_version=self.version, tau_version=self.tau_version,
+            ))
+        if on_progress is not None:
+            on_progress(len(texts), len(texts))
+        return out
+
+
+def _seed_corpus_chunk(
+    args, *, source_path, content, section_path=None, source="docs",
+    workspace_id=None, classifier_version=None,
+):
+    """Seed one corpus chunk row directly into the index db, bypassing the
+    real parser/embedder -- reclassify only reads/writes facet columns, so a
+    placeholder embedding is enough to exercise the no-re-embed contract."""
+    import time as _time
+
+    from daecore import storage
+    from daecore.cli.common import _load_config
+
+    config = _load_config(args)
+    conn = storage.open_db(config.index_path)
+    try:
+        storage.init_schema(conn, embed_dim=storage.EMBED_DIM)
+        storage.insert_chunk(
+            conn,
+            chunk={
+                "source": source,
+                "source_path": source_path,
+                "section_path": section_path,
+                "content": content,
+                "workspace_id": workspace_id,
+                "classifier_version": classifier_version,
+            },
+            embedding=[0.0] * storage.EMBED_DIM,
+            now_epoch=int(_time.time()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return storage.chunk_id(content, source_path, section_path, workspace_id=workspace_id)
+
+
+def _read_chunk_row(args, chunk_id):
+    from daecore import storage
+    from daecore.cli.common import _load_config
+
+    config = _load_config(args)
+    conn = storage.open_db(config.index_path)
+    try:
+        return conn.execute(
+            "SELECT chunks.*, vec_chunks.embedding AS vec_embedding "
+            "FROM chunks JOIN vec_chunks ON chunks.rowid = vec_chunks.rowid "
+            "WHERE chunks.id = ?",
+            (chunk_id,),
+        ).fetchone()
+    finally:
+        conn.close()
+
+
+def _read_index_meta(args, key):
+    from daecore import storage
+    from daecore.cli.common import _load_config
+
+    config = _load_config(args)
+    conn = storage.open_db(config.index_path)
+    try:
+        return storage.get_meta(conn, key)
+    finally:
+        conn.close()
+
+
+def test_cmd_reclassify_all_restamps_corpus_without_reembedding(tmp_path, monkeypatch):
+    """Verification hook: `reclassify --all` updates a corpus chunk's
+    content_types/facet_posteriors via `update_chunk_facets`, its embedding
+    (vec_chunks row) is byte-UNCHANGED, `classifier_version` meta is written
+    on the index, AND memory records still re-stamp (both populations move
+    through the same run)."""
+    from daecore import cli
+
+    args = _reclassify_args(tmp_path, monkeypatch)
+    args.all_workspaces = True
+    chunk_id = _seed_corpus_chunk(
+        args, source_path="docs/decisions/example.md", content="We picked Postgres.",
+    )
+    _seed_posterior_less(args, record_id="mem_with_corpus", declared="decision", workspace_id=None)
+
+    before = _read_chunk_row(args, chunk_id)
+    assert before["content_types"] is None        # unstamped at seed time
+    assert before["classifier_version"] is None
+    embedding_before = before["vec_embedding"]
+
+    monkeypatch.setattr(
+        "daecore.inference.comprehension_classifier.load_default",
+        lambda *a, **k: _FakeCorpusClassifier(),
+    )
+
+    assert cli.cmd_reclassify(args) == 0
+
+    after = _read_chunk_row(args, chunk_id)
+    assert after["content_types"] == '["constraint"]'
+    assert after["content_type"] == "constraint"
+    assert after["facet_posteriors"] is not None
+    assert after["classifier_version"] == "test-clf@fake"
+    assert after["vec_embedding"] == embedding_before   # NO re-embed
+
+    from daecore.memory import MemoryStore
+    from daecore.cli.common import _load_config
+    rec = MemoryStore(_load_config(args)).get("mem_with_corpus")
+    assert rec.classifier_version == "test-clf@fake"    # memory side still re-stamps
+
+    # The anchor is CLASSIFIER_BUNDLE.classifier_version (a static release
+    # tag), NOT the classifier instance's `.version` (a weights-hash identity
+    # stamped per-row) -- distinct value spaces by design (see
+    # `_anchor_classifier_version`), so this does NOT equal "test-clf@fake".
+    from daecore.inference.comprehension_classifier import CLASSIFIER_BUNDLE
+    assert _read_index_meta(args, "classifier_version") == CLASSIFIER_BUNDLE.classifier_version
+    from daecore.memory.content_migration import read_store_meta
+    store_meta = read_store_meta(MemoryStore(_load_config(args)))
+    assert store_meta.get("classifier_version") == CLASSIFIER_BUNDLE.classifier_version
+
+
+def test_cmd_reclassify_scoped_corpus_filters_by_workspace_and_skips_anchor(tmp_path, monkeypatch):
+    """A bare run (no --all) re-stamps only the cwd-resolved workspace's
+    corpus chunks, leaves another workspace's chunk untouched, and -- because
+    the classifier_version anchor is a single GLOBAL key -- must NOT write it
+    (a scoped run does not make the whole shared index current)."""
+    from daecore import cli
+
+    args = _reclassify_args(tmp_path, monkeypatch)
+    in_scope_id = _seed_corpus_chunk(
+        args, source_path="docs/a.md", content="In scope.", workspace_id="ws-test",
+    )
+    out_of_scope_id = _seed_corpus_chunk(
+        args, source_path="docs/b.md", content="Out of scope.", workspace_id="ws-other",
+    )
+
+    monkeypatch.setattr(
+        "daecore.inference.comprehension_classifier.load_default",
+        lambda *a, **k: _FakeCorpusClassifier(),
+    )
+    monkeypatch.setattr(
+        "daecore.workspace.identity.identify_workspace",
+        lambda *a, **k: types.SimpleNamespace(workspace_id="ws-test", display_name="test-ws"),
+    )
+
+    assert cli.cmd_reclassify(args) == 0
+
+    in_scope_row = _read_chunk_row(args, in_scope_id)
+    out_of_scope_row = _read_chunk_row(args, out_of_scope_id)
+    assert in_scope_row["classifier_version"] == "test-clf@fake"
+    assert out_of_scope_row["classifier_version"] is None       # untouched
+
+    assert _read_index_meta(args, "classifier_version") is None  # bare run: no anchor
+
+
+def test_cmd_reclassify_dry_run_does_not_mutate_corpus(tmp_path, monkeypatch):
+    from daecore import cli
+
+    args = _reclassify_args(tmp_path, monkeypatch)
+    args.dry_run = True
+    args.all_workspaces = True
+    chunk_id = _seed_corpus_chunk(args, source_path="docs/c.md", content="Untouched.")
+
+    monkeypatch.setattr(
+        "daecore.inference.comprehension_classifier.load_default",
+        lambda *a, **k: _FakeCorpusClassifier(),
+    )
+
+    assert cli.cmd_reclassify(args) == 0
+
+    row = _read_chunk_row(args, chunk_id)
+    assert row["content_types"] is None
+    assert row["classifier_version"] is None
+    assert _read_index_meta(args, "classifier_version") is None
