@@ -89,18 +89,46 @@ def test_v2_nullable_fields_serialize_as_none() -> None:
     assert payload['superseded_at'] is None
 
 
-def test_v2_read_rejects_unknown_explicit_content_type() -> None:
+def test_v2_read_coerces_unknown_content_type_to_observation() -> None:
+    # A read boundary must not raise on a content_type retired by a later
+    # schema (e.g. the pre-5-facet 'design'): read_records() runs from_dict on
+    # every row, so one such record would make the entire store unreadable.
+    # Coerce to OBSERVATION; `reclassify --all` re-stamps it. Write-side
+    # enforcement stays strict — see tests/memory/test_validation.py.
     payload = _make_v2_record().to_dict()
     payload['content_type'] = 'unknown_type'
-    with pytest.raises(ValueError, match='content_type'):
-        MemoryRecord.from_dict(payload)
+    rec = MemoryRecord.from_dict(payload)
+    assert rec.content_type == 'observation'
 
 
-def test_v2_read_rejects_removed_refuted_epistemic_class() -> None:
+def test_v2_read_coerces_removed_epistemic_class_to_lowest_trust() -> None:
+    # A removed epistemic_class (the pre-migration 'refuted') on a current-schema
+    # row must coerce to the LOWEST-trust class on read, not raise: one legacy
+    # row would otherwise poison the whole store (read_records runs from_dict on
+    # every row), and a coerced record must never inherit unearned trust.
+    # `reclassify --all` re-stamps it.
+    from daecore.memory.coordinates import EpistemicClass
     payload = _make_v2_record().to_dict()
     payload['epistemic_class'] = 'refuted'
-    with pytest.raises(ValueError, match='epistemic_class'):
-        MemoryRecord.from_dict(payload)
+    rec = MemoryRecord.from_dict(payload)
+    assert rec.epistemic_class in {m.value for m in EpistemicClass}
+    assert rec.epistemic_class == EpistemicClass.DERIVED_SYNTHESIS.value
+
+
+def test_v2_read_repairs_malformed_temporal_interval() -> None:
+    # `validate_record` enforces invalid_at >= valid_at too; a persisted row
+    # with invalid_at < valid_at would raise in from_dict and poison every read
+    # exactly like a retired enum (read_records rebuilds every row). The read
+    # boundary repairs it by dropping the malformed interval END (an open
+    # bi-temporal interval, the conservative default), keeping the store
+    # readable; the write path still rejects it.
+    from datetime import UTC, datetime
+    payload = _make_v2_record().to_dict()
+    payload['valid_at'] = datetime(2026, 2, 2, tzinfo=UTC).isoformat()
+    payload['invalid_at'] = datetime(2026, 1, 1, tzinfo=UTC).isoformat()  # < valid_at
+    rec = MemoryRecord.from_dict(payload)
+    assert rec.invalid_at is None            # malformed end dropped, no raise
+    assert rec.valid_at is not None          # interval start preserved
 
 
 def test_workspace_id_round_trips() -> None:

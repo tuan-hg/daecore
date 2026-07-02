@@ -268,6 +268,11 @@ _REGISTRY: dict[str, EnvVar] = {
         'Provider override: "" (auto) | cuda | dml | directml | cpu | off',
         OwnerCategory.SEARCH,
     ),
+    'DAECORE_ORT_INTRA_OP_THREADS': EnvVar(
+        'DAECORE_ORT_INTRA_OP_THREADS', int, 0,
+        'Intra-op thread cap for resident ONNX sessions; 0 = auto (min(4, cpu_count))',
+        OwnerCategory.SEARCH,
+    ),
     'DAECORE_EMBED_BATCH_SIZE': EnvVar(
         'DAECORE_EMBED_BATCH_SIZE', int, 64,
         'Embedder batch size', OwnerCategory.SEARCH,

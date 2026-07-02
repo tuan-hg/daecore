@@ -322,7 +322,15 @@ def make_embedder(providers=None, model_id: str | None = None):
     specific_path = register_embed_model(effective)
     t = time.perf_counter()
     kwargs = {'specific_model_path': specific_path} if specific_path else {}
-    result = TextEmbedding(effective, providers=providers, **kwargs)
+    # threads caps fastembed's ORT intra-op pool. fastembed exposes no
+    # sess_options seam, so its sessions cannot get the allow_spinning=0
+    # treatment resident_session_options gives our own sessions — the cap
+    # bounds the worst-case spin burn instead (see providers module).
+    from daecore.inference.providers import resident_intra_op_threads
+    result = TextEmbedding(
+        effective, providers=providers,
+        threads=resident_intra_op_threads(), **kwargs,
+    )
     _emit_embed_init('factory_call', (time.perf_counter() - t) * 1000)
     _emit_embed_init('total', (time.perf_counter() - t_total) * 1000)
     return _maybe_cap_dml_batch(result, providers)

@@ -409,6 +409,30 @@ def _is_up_to_date(plan: UpdatePlan, daecore_exe: str, source_hash: str | None) 
     return True
 
 
+def _reconcile_pending(args) -> bool:
+    """True when a fingerprint reconcile (schema / embedder / classifier) is
+    pending for the current workspace — the drift `daecore reconcile` resolves.
+
+    Separate from `_is_up_to_date` on purpose: the install marker records CODE
+    currency, not reconcile currency, so a prior post-install reconcile that
+    failed (e.g. the classifier bundle could not stage) leaves a fingerprint
+    mismatch the code-currency check can't see. Detecting it lets `update` re-run
+    just the reconcile without reinstalling identical code. Best-effort: any
+    probe failure reads as 'not pending', so it never wedges or falsely triggers
+    an update."""
+    try:
+        from daecore.cli.reconcile_commands import (
+            _package_fingerprints,
+            _stored_fingerprints,
+        )
+        from daecore.cli.update_reconcile import RECONCILE_RULES, plan_reconciliations
+        return bool(plan_reconciliations(
+            _stored_fingerprints(args), _package_fingerprints(RECONCILE_RULES),
+        ))
+    except Exception:  # noqa: BLE001 — a currency probe must never wedge update
+        return False
+
+
 def _stop_daemon() -> bool:
     """Terminate the running daemon via its pidfile so the next MCP call
     relaunches from the upgraded install. Returns True when one was stopped.
@@ -835,10 +859,17 @@ def main():
         # defers everything to a later manual `daecore reconcile`.
         if workspace and not CFG.get('no_reconcile'):
             reconcile_rc = reconcile_schema(workspace)
-        overall = reconcile_rc or host_rc
         version_after = installed_version()
-        if overall == 0:
+        # Record source currency once install + host-config refresh succeed —
+        # DECOUPLED from reconcile_rc. A failed reconcile is retried via
+        # `daecore reconcile`, not by reinstalling identical code; coupling the
+        # marker to reconcile looped `update` forever. Host staleness keeps its
+        # own guard: a failed setup withholds the marker so stale host wiring
+        # still forces a re-run.
+        if host_rc == 0:
             write_marker(version_after)
+        overall = reconcile_rc or host_rc
+        if overall == 0:
             changed_panel(version_before, version_after, mode, bool(workspace),
                           'ok' if reconcile_rc == 0 else 'see reconcile output above')
             if CFG.get('no_restart'):
@@ -1041,16 +1072,43 @@ def cmd_update(args) -> int:
     daecore_exe_pre = str(_exe(plan.venv_root, 'daecore'))
     source_hash = _source_tree_hash(plan.install_spec)
     up_to_date = _is_up_to_date(plan, daecore_exe_pre, source_hash)
+    # A reconcile can be pending even when the CODE is current — a prior
+    # post-install reconcile may have failed (a classifier/embedder fingerprint
+    # still differs from the installed package), and the marker records INSTALL
+    # currency, not reconcile currency. Detect it separately so `update` runs the
+    # reconcile WITHOUT reinstalling — self-healing without the reinstall loop a
+    # persistently-failing reconcile would otherwise cause. (`--no-reconcile`
+    # suppresses the probe, so it collapses to a plain up-to-date result.)
+    reconcile_pending = (
+        _reconcile_pending(args)
+        if (plan.workspace is not None and not getattr(args, 'no_reconcile', False))
+        else False
+    )
 
     if getattr(args, 'check', False):
-        if up_to_date:
+        if up_to_date and not reconcile_pending:
             term.summary('already up to date', stream=sys.stdout)
+        elif up_to_date:
+            term.step('info', 'reconcile pending',
+                      detail='code is current — run `daecore reconcile`', stream=sys.stdout)
         else:
             term.step('info', 'update available',
                       detail='run `daecore update` to apply', stream=sys.stdout)
         return 0
 
     if up_to_date:
+        if reconcile_pending:
+            # Code current, only a reconcile is pending — run it directly through
+            # the installed exe. NO reinstall: reconcile touches data, not the
+            # executables, so it needs no handoff, and skipping the install keeps
+            # a persistently-failing reconcile from looping full reinstalls.
+            term.summary('code up to date — running the pending reconcile', stream=sys.stdout)
+            print()
+            reconcile_cmd = [daecore_exe_pre]
+            if getattr(args, 'config', None):
+                reconcile_cmd += ['--config', str(args.config)]
+            reconcile_cmd.append('reconcile')
+            return _run(reconcile_cmd, check=False, quiet=False, cwd=str(plan.workspace))
         term.summary('already up to date — nothing to install', stream=sys.stdout)
         return 0
 
@@ -1149,10 +1207,18 @@ def cmd_update(args) -> int:
             pass
 
     total = _fmt_secs(time.monotonic() - t_start)
+    version_after = _installed_version(plan.venv_root)
+    # Record source currency once install + host-config refresh succeed —
+    # DECOUPLED from reconcile_rc. A failed reconcile is retried via
+    # `daecore reconcile`, never by reinstalling identical code: coupling the
+    # marker to reconcile looped `update` forever (every run reinstalled to
+    # re-attempt a reconcile that kept failing). Host staleness keeps its own
+    # guard — a failed `setup` withholds the marker so stale host wiring still
+    # forces a re-run — and `_is_up_to_date` re-probes templates + index schema.
+    if host_rc == 0:
+        _write_update_marker(source_hash, version_after, str(plan.venv_root), source=plan.install_spec)
     final_rc = reconcile_rc or host_rc
     if final_rc == 0:
-        version_after = _installed_version(plan.venv_root)
-        _write_update_marker(source_hash, version_after, str(plan.venv_root), source=plan.install_spec)
         _changed_panel(plan.current_version, version_after, mode,
                        had_workspace=plan.workspace is not None,
                        schema_action='ok' if reconcile_rc == 0 else 'see reconcile output above')

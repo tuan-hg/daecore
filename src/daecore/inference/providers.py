@@ -103,9 +103,58 @@ def rerank_providers() -> list[str]:
     return _detect_best_providers()
 
 
+def resident_intra_op_threads() -> int:
+    """Intra-op thread cap for long-lived ONNX sessions.
+
+    ``DAECORE_ORT_INTRA_OP_THREADS`` overrides; 0/unset means auto —
+    ``min(4, cpu_count)``. Resident sessions serve small batches (single write
+    classifies, query embeds) where four workers cover the latency need; the
+    bulk paths run GPU-first (see the provider selectors above), where the CPU
+    pool only executes fallback nodes, so the cap does not gate ingest
+    throughput on GPU machines. CPU-only bulk work can raise the cap via the
+    env var.
+    """
+    import os
+
+    try:
+        override = int(envconf.get('DAECORE_ORT_INTRA_OP_THREADS') or 0)
+    except (TypeError, ValueError):
+        override = 0
+    if override > 0:
+        return override
+    return max(1, min(4, os.cpu_count() or 1))
+
+
+def resident_session_options(*, log_severity_level: int | None = None):
+    """``ort.SessionOptions`` for daemon-resident / long-lived sessions:
+    capped thread pools, worker spinning DISABLED.
+
+    Default ORT CPU sessions spawn roughly one intra-op worker per core with
+    spin-waiting enabled (``session.intra_op.allow_spinning`` defaults to
+    ``1``); on a long-lived daemon that native pool can keep burning CPU while
+    the process is idle — observed as an idle `daecore serve` holding ~12 of
+    20 logical cores until killed. Spin-waiting buys microseconds of dispatch
+    latency, irrelevant at our batch sizes; politeness wins for every session
+    this process keeps resident. Applies to GPU sessions too (their CPU pool
+    serves fallback nodes).
+    """
+    import onnxruntime as ort
+
+    so = ort.SessionOptions()
+    so.intra_op_num_threads = resident_intra_op_threads()
+    so.inter_op_num_threads = 1
+    so.add_session_config_entry('session.intra_op.allow_spinning', '0')
+    so.add_session_config_entry('session.inter_op.allow_spinning', '0')
+    if log_severity_level is not None:
+        so.log_severity_level = log_severity_level
+    return so
+
+
 __all__ = [
     '_detect_best_providers',
     '_embedder_providers',
     'query_path_providers',
     'rerank_providers',
+    'resident_intra_op_threads',
+    'resident_session_options',
 ]

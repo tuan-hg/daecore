@@ -6,6 +6,51 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: a memory record with a retired taxonomy value made the whole store
+  unreadable (2026-07-02).** `MemoryRecord.from_dict` runs on every stored row,
+  so one record carrying a value a schema migration removed — the pre-5-facet
+  content_type `'design'` or epistemic_class `'refuted'` — raised through the
+  strict validator and crashed recall, reclassify, forget, and every list.
+  The read boundary now repairs anything the validator would reject on a legacy
+  row — retired enum values (`content_type`→observation, `epistemic_class`→
+  lowest-trust) AND a malformed `invalid_at < valid_at` interval (dropped to an
+  open interval) — before validation, and logs a de-duplicated telemetry line so
+  the auto-migration is visible; `reclassify --all` re-stamps coerced facets. The
+  write path is unchanged — `validate_record` still enforces on writes.
+
+- **Fixed: `daecore update` re-ran the full install every time after a failed
+  reconcile (2026-07-02).** The install-currency marker was only written when
+  the post-install reconcile also succeeded, so a failing reconcile left the
+  marker stale and every subsequent `update` reinstalled identical code to
+  re-attempt it. The marker is now written once the install (+ host-config
+  refresh) succeeds, decoupled from reconcile. A failed reconcile no longer
+  reinstalls identical code to retry; instead, when the code is already current
+  but a reconcile is still pending, `update` runs just the reconcile directly —
+  self-healing without the reinstall loop. Applies to both the in-process and
+  detached-updater paths.
+
+- **5-facet comprehension classifier ships (2026-07-02).** The classifier bundle pin
+  moves to `mb5-v0-interim` — a ModernBERT-based model stamping the five-facet surface
+  {trap, decision, constraint, mechanism, procedure} with per-facet calibrated
+  write/read thresholds — replacing the 4-class `crossenc4_ship_v2` DeBERTa bundle.
+  Staging re-verifies the pinned revision and every file's sha256, so existing staged
+  copies re-stage automatically. Records and chunks stamped by the previous model
+  re-stamp via `daecore reclassify --all` (run once after updating; future classifier
+  changes reconcile automatically via `daecore update`).
+
+- **Fixed: idle daemon could hold multiple CPU cores (2026-07-02).** Long-lived
+  `daecore serve` processes were observed pinning ~12 of 20 logical cores while idle —
+  resident ONNX sessions were built with default `SessionOptions` (one intra-op worker
+  per core, spin-waiting enabled). All resident sessions (comprehension classifier,
+  LoRA embedder, LoRA reranker) now build through a shared factory that caps the
+  thread pools (`min(4, cpu_count)`; `DAECORE_ORT_INTRA_OP_THREADS` overrides) and
+  disables both ORT spinning flags; the fastembed path gets the same thread cap
+  (fastembed exposes no session-options seam, so the cap bounds its worst case).
+  Dispatch-latency cost is microseconds at these batch sizes. On a CPU-only box
+  with many cores this also caps bulk-ingest embed to 4 threads — raise
+  `DAECORE_ORT_INTRA_OP_THREADS` there; GPU/DML boxes are unaffected (their CPU
+  pool only runs fallback nodes).
+
 - **`daecore update` self-reconciles; new `daecore reconcile` verb (2026-07-02).**
   `update` now derives the follow-up reconciliations a code change requires from
   stored-vs-package fingerprints (schema version, embedder model, classifier

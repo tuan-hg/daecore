@@ -56,7 +56,7 @@ class EmbedderInt8PreferenceTests(unittest.TestCase):
 
             session_calls = []
 
-            def _fake_session(path, providers=None):
+            def _fake_session(path, sess_options=None, providers=None):
                 session_calls.append(path)
                 s = mock.MagicMock()
                 s.get_inputs.return_value = []
@@ -83,7 +83,7 @@ class EmbedderInt8PreferenceTests(unittest.TestCase):
 
             session_calls = []
 
-            def _fake_session(path, providers=None):
+            def _fake_session(path, sess_options=None, providers=None):
                 session_calls.append(path)
                 s = mock.MagicMock()
                 s.get_inputs.return_value = []

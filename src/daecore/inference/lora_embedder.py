@@ -145,8 +145,10 @@ class LoraOnnxEmbedder:
         fp32_path = Path(self.onnx_dir) / "model.onnx"
         weights_path = int8_path if int8_path.exists() else fp32_path
         self.weights_path = str(weights_path)
+        from daecore.inference.providers import resident_session_options
         self.session = LockedSession(ort.InferenceSession(
             self.weights_path,
+            sess_options=resident_session_options(),
             providers=providers or ["CPUExecutionProvider"],
         ))
         _emit_init('session_create', (_time.perf_counter() - t) * 1000)

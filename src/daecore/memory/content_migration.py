@@ -342,6 +342,88 @@ def restamp_record(store, record, *, classifier=None) -> None:
         )
 
 
+def restamp_records(store, records, *, classifier=None, on_progress=None) -> int:
+    """Batched re-stamp of many records: ONE batched classifier pass over all
+    contents + ONE store write, versus calling `restamp_record` in a loop —
+    which classifies a batch of ONE per record (5 sequential forward passes
+    each) AND rewrites the WHOLE store per record (`save_record` is a full
+    read-modify-write, so a loop is O(N^2) I/O). Returns the number re-stamped.
+
+    Same semantics as `restamp_record`: declared-type provenance seeded only on
+    the FIRST stamp of a pre-classification record, tier + continuous half-life
+    recomputed, a RESTAMPED event per record. Same under-lock safety — the patch
+    re-reads each record fresh inside the store lock (via
+    `patch_matching_under_lock`) so a concurrent writer's update to an unrelated
+    field is never clobbered. Crash-safe: classification happens BEFORE the
+    single write, so a mid-pass failure leaves every record's old stamp intact
+    (all-or-nothing), unlike the loop which could half-apply."""
+    from daecore.memory.coordinates import primary_content_type
+    from daecore.memory.schema import (
+        TIER_DEFAULT_HALF_LIFE_HOURS, MemoryTier, tier_for_types,
+    )
+
+    records = list(records)
+    if not records:
+        return 0
+    if classifier is None:
+        from daecore.inference import comprehension_classifier as cc
+        classifier = cc.load_default()
+    if classifier is None:
+        raise RuntimeError(
+            'comprehension classifier unavailable — set '
+            'DAECORE_COMPREHENSION_CLASSIFIER_DIR before re-stamping'
+        )
+
+    n = len(records)
+
+    # One batched pass over every content (the classifier batches internally to
+    # BATCH_SIZE); map its facet x batch progress units back to a record count
+    # for the caller's bar. Classified on the plan-read content, applied to the
+    # fresh under-lock copy — identical to `restamp_record`'s classify-outside-
+    # lock contract (a stored memory's content does not change under a re-stamp).
+    def _clf_progress(done_units: int, total_units: int) -> None:
+        if on_progress is not None and total_units:
+            on_progress(min(n, int(done_units / total_units * n)))
+
+    stamps_list = classifier.classify_batch(
+        [(r.content or '') for r in records], on_progress=_clf_progress,
+    )
+    stamps_by_id = {r.id: s for r, s in zip(records, stamps_list)}
+
+    def _apply(fresh) -> None:
+        stamps = stamps_by_id.get(fresh.id)
+        if stamps is None:  # pragma: no cover - match() gates this
+            return
+        soft = max(stamps.posteriors.values(), default=0.0)
+        if fresh.classifier_version is None and not fresh.declared_types:
+            fresh.declared_types = list(fresh.types)
+        else:
+            fresh.declared_types = list(fresh.declared_types or [])
+        fresh.types = list(stamps.content_types)
+        fresh.facet_posteriors = dict(stamps.posteriors)
+        fresh.classifier_version = stamps.classifier_version
+        fresh.tau_version = stamps.tau_version
+        fresh.content_type = primary_content_type(fresh.types)
+        fresh.tier = tier_for_types(fresh.types)
+        fresh.base_half_life_hours = max(
+            TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.SHORT],
+            soft * TIER_DEFAULT_HALF_LIFE_HOURS[MemoryTier.LONG],
+        )
+
+    # patch_matching_under_lock owns updated_at + the RESTAMPED event per match.
+    store.patch_matching_under_lock(
+        match=lambda rec: rec.id in stamps_by_id,
+        patch=_apply,
+        apply=True,
+        event_type=MemoryEventType.RESTAMPED,
+        reason='content migration: re-stamped in place (batched)',
+        now=utc_now(),
+    )
+    if on_progress is not None:
+        on_progress(n)
+    return n
+
+
 def _supersede_original(store, record, child_ids: list[str]) -> None:
     # Re-read + patch + save under one lock hold so a concurrent writer to the
     # original between the plan-read and the save is not clobbered by
@@ -402,4 +484,5 @@ def _records_hash(store) -> str | None:
 __all__ = [
     'apply_rewrite_plan', 'backup_store', 'export_rewrite_batches',
     'is_structured', 'migration_report', 'needs_migration', 'restamp_record',
+    'restamp_records',
 ]

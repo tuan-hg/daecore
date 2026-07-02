@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
@@ -137,6 +138,32 @@ TYPE_TO_TIER_DEFAULT: dict[str, MemoryTier] = {
 # Tier ordering for max-tier resolution on multi-type records. Higher index
 # = more durable. SHORT < LONG.
 _TIER_RANK = {MemoryTier.SHORT: 0, MemoryTier.LONG: 1}
+
+_LOG = logging.getLogger('daecore.memory.schema')
+_READ_COERCION_LOGGED: set[str] = set()
+
+
+def _emit_read_coercion(record_id: str, coerced: list[str]) -> None:
+    """Surface a read-time repair of a legacy record (a retired enum value or a
+    malformed ``invalid_at < valid_at`` interval that `validate_record` would
+    otherwise reject). De-duplicated per distinct coerced-field-set per process:
+    a full-store read of thousands of legacy rows logs ONCE per KIND of repair,
+    not per row — enough signal that stored fields were auto-migrated (and, on
+    the JSONL backend, will persist on the next write) without flooding output.
+    Telemetry only; never raises."""
+    try:
+        key = ','.join(sorted(coerced))
+        if key in _READ_COERCION_LOGGED:
+            return
+        _READ_COERCION_LOGGED.add(key)
+        _LOG.warning(
+            'read-coercion: repaired legacy field(s) [%s] on stored record %s '
+            '(and others like it); run `daecore reclassify --all` to re-stamp. '
+            'Same-kind repairs are not re-logged this process.',
+            key, record_id,
+        )
+    except Exception:  # noqa: BLE001 — telemetry must never break a read
+        pass
 
 
 def tier_for_types(types: list[str]) -> MemoryTier:
@@ -512,11 +539,17 @@ class MemoryRecord:
         try:
             ct_enum = ContentType(content_type_str)
         except ValueError:
-            if explicit_content_type is not None:
-                raise ValueError(
-                    f"Unsupported memory record content_type {content_type_str!r}; "
-                    f"expected one of {[m.value for m in ContentType]}"
-                ) from None
+            # A persisted record can carry a content_type retired by a later
+            # schema (the pre-5-facet 'design' is the known case). from_dict is
+            # a READ boundary — it already coerces legacy `type`/`kind` and a
+            # whole legacy epistemic-class cascade above — so a single retired
+            # value must never make the store unreadable: read_records()
+            # deserializes EVERY row, so one bad record would poison the entire
+            # store (recall, reclassify, list — all crash). Coerce to the
+            # OBSERVATION residual; `reclassify --all` re-stamps it to a live
+            # facet. Fresh writes never reach here (the classifier emits a valid
+            # ContentType, and validate_record still enforces the enum on the
+            # write path — see tests/memory/test_validation.py).
             ct_enum = ContentType.OBSERVATION
             content_type_str = ContentType.OBSERVATION.value
 
@@ -605,7 +638,20 @@ class MemoryRecord:
             workspace_id=data.get('workspace_id'),
             corroboration_count=max(1, int(data.get('corroboration_count', 1))),
         )
-        from daecore.memory.validation import validate_record
+        from daecore.memory.validation import (
+            coerce_record_for_read,
+            validate_record,
+        )
+        # Read boundary: repair anything the strict validator would reject on a
+        # row persisted under an older schema — a retired enum value (content_type
+        # 'design' / epistemic_class 'refuted') OR a malformed temporal interval
+        # (invalid_at < valid_at) — BEFORE validating, so one legacy row can't
+        # make the whole store unreadable. `reclassify --all` re-stamps coerced
+        # facets; the write path stays strict. `coerced` is surfaced for
+        # telemetry (a silent, durably-persisted rewrite of stored fields).
+        coerced = coerce_record_for_read(record)
+        if coerced:
+            _emit_read_coercion(record.id, coerced)
         validate_record(record)
         return record
 

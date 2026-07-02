@@ -142,8 +142,8 @@ def _detect_backend(model_dir: Path) -> str:
 @dataclass(frozen=True)
 class ClassifierBundleSpec:
     """What to download to stand up the comprehension-classifier bundle on
-    first use. The ONNX engine hardcodes `model.onnx`; the DebertaV2 SPM
-    tokenizer is self-contained (no `special_tokens_map.json`)."""
+    first use. The ONNX engine hardcodes `model.onnx`; the bundle's
+    `tokenizer.json` is self-contained (no `special_tokens_map.json`)."""
 
     bundle_id: str
     hf_repo: str
@@ -159,15 +159,15 @@ class ClassifierBundleSpec:
 CLASSIFIER_BUNDLE = ClassifierBundleSpec(
     bundle_id='daecore/comprehension-classifier',
     hf_repo='Daecore/comprehension-classifier',
-    revision='47d45d4837e51043cf7f020d0ccd0e6343f1a803',
+    revision='6c2719f35780924b365594b9a7055074359639c6',
     onnx_file='model.onnx',
     files=(
-        ('model.onnx', '57db5269b52db9f4efd2837d3d55c53db0b14f640868a644dc551a0889fe577c'),
-        ('tokenizer.json', 'a49ab6e58b3e9e395f773916d0231f07311ecf9b481696211fa66a4be553ebc3'),
-        ('config.json', '6fa2824e42d7e8be6ad6a867e7635975c526fdbdca2a6f635c1e3ffddb155e3c'),
-        ('tokenizer_config.json', 'db7ae64b149bac2f452c1edc605217aa52a251cc16296094465fd18d83b6df1d'),
+        ('model.onnx', '4ee59d0132cf9a361581c371e627759b7348fb36f1724f7315275f54938ff582'),
+        ('tokenizer.json', '6c8aaa9a542084f2457eab775d4eeb51f92a70c0fd9de28d5edb0ddec3c08d30'),
+        ('config.json', 'c11dd530208f9e9c0e6b69f128fc748271659aa052076c0829ee9044a967a4d6'),
+        ('tokenizer_config.json', '94945a9b4fd4889a497ddf7b56e16b3dd48ea6a176b60c0c39fbcdcaa693040f'),
     ),
-    classifier_version='crossenc4_ship_v2',
+    classifier_version='mb5-v0-interim',
 )
 
 _CLASSIFIER_STAGE_SENTINEL = '.staged-ok'
@@ -389,7 +389,10 @@ class ComprehensionClassifier:
         import onnxruntime as ort
         from tokenizers import Tokenizer
 
-        from daecore.inference.providers import _embedder_providers
+        from daecore.inference.providers import (
+            _embedder_providers,
+            resident_session_options,
+        )
 
         config = json.loads(
             (self.model_dir / 'config.json').read_text(encoding='utf-8'),
@@ -414,15 +417,15 @@ class ComprehensionClassifier:
         # ingest batches like the embedder, constructed+run on the same build
         # thread (no cross-thread DML hazard). LockedSession serializes run()
         # for non-concurrency-safe EPs.
-        # DeBERTa-v3's disentangled-attention query/key_proj nodes have no CPU
-        # kernel the constant-folder can use, so ORT logs a benign WARNING per
-        # node per layer (~70 lines) at every session build — the model is
-        # correct; the optimizer just skips folding those nodes. Raise THIS
-        # session's log floor to ERROR so that noise stays out of refresh/serve
-        # output. Scoped to the classifier session (the only noisy one); the
+        # The log floor stays at ERROR: the previous DeBERTa-v3 bundle emitted
+        # ~70 benign constant-folding WARNINGs per session build, and quieting
+        # remains harmless for any bundle. Scoped to this session only; the
         # global default logger is left untouched.
-        so = ort.SessionOptions()
-        so.log_severity_level = 3  # ERROR — drop the benign constant-folding spam
+        # resident_session_options: this session lives for the daemon's whole
+        # life (write-classifier singleton, ingest classifier) — capped thread
+        # pools + spinning disabled, or an idle daemon's native pool can hold
+        # whole cores (see providers.resident_session_options).
+        so = resident_session_options(log_severity_level=3)
         self._session = LockedSession(ort.InferenceSession(
             str(self.model_dir / 'model.onnx'),
             sess_options=so,

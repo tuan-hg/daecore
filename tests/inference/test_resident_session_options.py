@@ -1,0 +1,100 @@
+"""Resident ONNX session options — the idle-CPU-burn regression guard.
+
+Defect class: a long-lived `daecore serve` daemon's resident ONNX sessions
+were built with default SessionOptions — an intra-op worker per core with
+spin-waiting enabled — and an idle daemon was observed holding ~12 of 20
+logical cores in a stuck native-threadpool spin state. These tests pin the
+centralized options every resident session must be built with, and that the
+session-construction sites actually use them.
+"""
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[2]
+SRC = ROOT / 'src'
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from daecore.inference.providers import (  # noqa: E402
+    resident_intra_op_threads,
+    resident_session_options,
+)
+
+
+class ResidentIntraOpThreadsTests(unittest.TestCase):
+    def test_auto_cap_is_bounded_and_positive(self) -> None:
+        n = resident_intra_op_threads()
+        self.assertGreaterEqual(n, 1)
+        self.assertLessEqual(n, 4)
+
+    def test_env_override_wins(self) -> None:
+        with mock.patch('daecore.envconf.get', return_value=9):
+            self.assertEqual(resident_intra_op_threads(), 9)
+
+    def test_zero_and_garbage_fall_back_to_auto(self) -> None:
+        for raw in (0, None, 'not-a-number'):
+            with mock.patch('daecore.envconf.get', return_value=raw):
+                n = resident_intra_op_threads()
+            self.assertGreaterEqual(n, 1)
+            self.assertLessEqual(n, 4)
+
+
+class ResidentSessionOptionsTests(unittest.TestCase):
+    def test_caps_pools_and_disables_spinning(self) -> None:
+        so = resident_session_options()
+        self.assertEqual(so.intra_op_num_threads, resident_intra_op_threads())
+        self.assertEqual(so.inter_op_num_threads, 1)
+        # Both spinning flags OFF — the load-bearing part of the fix. ORT
+        # exposes read-back for session config entries.
+        self.assertEqual(
+            so.get_session_config_entry('session.intra_op.allow_spinning'), '0')
+        self.assertEqual(
+            so.get_session_config_entry('session.inter_op.allow_spinning'), '0')
+
+    def test_log_severity_passthrough(self) -> None:
+        self.assertEqual(resident_session_options(log_severity_level=3).log_severity_level, 3)
+        # Default untouched (ORT default is 2/WARNING) — only opt-in quieting.
+        self.assertNotEqual(resident_session_options().log_severity_level, 3)
+
+
+class SessionSitesUseResidentOptionsTests(unittest.TestCase):
+    """Every resident InferenceSession construction site passes the shared
+    options. Source-level pin: cheaper than booting real sessions, and it
+    fails loudly when a new call site forgets the seam."""
+
+    def _source(self, rel: str) -> str:
+        return (SRC / rel).read_text(encoding='utf-8')
+
+    def test_classifier_uses_helper(self) -> None:
+        src = self._source('daecore/inference/comprehension_classifier.py')
+        self.assertIn('resident_session_options(log_severity_level=3)', src)
+
+    def test_lora_embedder_and_reranker_pass_sess_options(self) -> None:
+        for rel in ('daecore/inference/lora_embedder.py',
+                    'daecore/inference/lora_reranker.py'):
+            src = self._source(rel)
+            self.assertIn('sess_options=resident_session_options()', src, rel)
+
+    def test_fastembed_gets_thread_cap(self) -> None:
+        src = self._source('daecore/retrieval/indexer.py')
+        self.assertIn('threads=resident_intra_op_threads()', src)
+
+    def test_no_bare_session_options_remain_in_inference(self) -> None:
+        # A new `ort.SessionOptions()` outside providers.py is a smell: it
+        # will ship default spinning. Allowed only in providers (the factory).
+        inference_dir = SRC / 'daecore' / 'inference'
+        offenders = []
+        for path in inference_dir.glob('*.py'):
+            if path.name == 'providers.py':
+                continue
+            if 'SessionOptions()' in path.read_text(encoding='utf-8'):
+                offenders.append(path.name)
+        self.assertEqual(offenders, [])
+
+
+if __name__ == '__main__':  # pragma: no cover
+    unittest.main()

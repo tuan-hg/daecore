@@ -185,11 +185,16 @@ class CmdUpdateFlowTests(unittest.TestCase):
                  mock.patch.object(up, '_update_lock_path', return_value=lock), \
                  mock.patch.object(up, '_accelerated_gpu_package', side_effect=list(gpu_probes)), \
                  mock.patch.object(up, '_uv_exe', return_value=uv), \
+                 mock.patch.object(up, '_installed_version', return_value='9.9.9'), \
+                 mock.patch.object(up, '_write_update_marker') as marker_mock, \
+                 mock.patch.object(up, '_reconcile_pending', return_value=False), \
                  mock.patch('shutil.which', return_value='pipx'), \
                  mock.patch.object(up.Path, 'cwd', return_value=ws), \
                  mock.patch.object(up, '_run', side_effect=_record):
                 rc = up.cmd_update(self._args(no_refresh=no_refresh, full=full,
                                               no_restart=no_restart, no_reconcile=no_reconcile))
+                # Whether the install-currency marker was persisted this run.
+                self._marker_writes = marker_mock.call_count
             lock_gone_after = not lock.exists()
         return rc, calls, lock_present_during_install, lock_gone_after
 
@@ -253,14 +258,18 @@ class CmdUpdateFlowTests(unittest.TestCase):
         self.assertFalse(any('refresh' in c for c in calls))
         self.assertFalse(any('migrate-schema' in c for c in calls))
 
-    def test_reconcile_failure_surfaces_and_blocks_success_marker(self):
-        # A failing reconcile is not swallowed: update reports failure and
-        # does not write the "up to date" marker over it (mirrors the old
-        # migrate-error contract, generalized past schema-only).
+    def test_reconcile_failure_surfaces_but_records_install_currency(self):
+        # A failing reconcile is surfaced (nonzero exit, no daemon restart) but
+        # must NOT block the install-currency marker. Coupling the marker to
+        # reconcile looped `update` forever: every run reinstalled identical
+        # code just to re-attempt a reconcile that kept failing. The install
+        # succeeded, so currency is recorded; reconcile is retried via
+        # `daecore reconcile`. (host_rc is 0 here — setup succeeds.)
         rc, calls, _, _ = self._run_full(reconcile_rc=1)
         self.assertNotEqual(rc, 0)
         self.assertTrue(any(c[-1] == 'reconcile' for c in calls), calls)
         self.assertFalse(any(c[-1] == 'restart' for c in calls), calls)  # no restart over a failure
+        self.assertEqual(self._marker_writes, 1)  # currency recorded despite the reconcile failure
 
     def test_no_reconcile_flag_skips_reconcile_call(self):
         # --no-reconcile defers every reconciliation to a later manual
@@ -327,6 +336,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         with mock.patch.object(up, '_venv_root', return_value=Path('C:/u/pipx/venvs/daecore')), \
              mock.patch.object(up, '_stored_index_schema_version', return_value='13'), \
              mock.patch.object(up, '_is_up_to_date', return_value=True), \
+             mock.patch.object(up, '_reconcile_pending', return_value=False), \
              mock.patch.object(up, '_stop_daemon') as stop, \
              mock.patch.object(up, '_run') as run:
             rc = up.cmd_update(self._args())
@@ -338,12 +348,60 @@ class CmdUpdateFlowTests(unittest.TestCase):
         with mock.patch.object(up, '_venv_root', return_value=Path('C:/u/pipx/venvs/daecore')), \
              mock.patch.object(up, '_stored_index_schema_version', return_value='13'), \
              mock.patch.object(up, '_is_up_to_date', return_value=True), \
+             mock.patch.object(up, '_reconcile_pending', return_value=False), \
              mock.patch.object(up, '_stop_daemon') as stop, \
              mock.patch.object(up, '_run') as run:
             rc = up.cmd_update(self._args(check=True))
         self.assertEqual(rc, 0)
         stop.assert_not_called()
         run.assert_not_called()
+
+    def test_reconcile_pending_with_current_code_runs_reconcile_without_reinstall(self):
+        # Review finding 4: code is current but a reconcile is pending (e.g. a
+        # prior classifier reconcile could not stage its bundle). `update` must
+        # run `daecore reconcile` DIRECTLY and NOT reinstall — reinstalling
+        # identical code to retry a persistently-failing reconcile is the loop
+        # the marker-decouple killed; not retrying at all strands the reconcile
+        # behind "up to date". So: run reconcile, skip the install/daemon-stop.
+        calls = []
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            ws = Path(tmp)
+            (ws / 'daecore.toml').write_text('', encoding='utf-8')
+
+            def _record(cmd, **_kw):
+                calls.append(cmd)
+                return 0
+
+            with mock.patch.object(up, '_venv_root', return_value=Path('C:/u/pipx/venvs/daecore')), \
+                 mock.patch.object(up, '_stored_index_schema_version', return_value='13'), \
+                 mock.patch.object(up, '_is_up_to_date', return_value=True), \
+                 mock.patch.object(up, '_reconcile_pending', return_value=True), \
+                 mock.patch.object(up, '_stop_daemon') as stop, \
+                 mock.patch.object(up.Path, 'cwd', return_value=ws), \
+                 mock.patch.object(up, '_run', side_effect=_record):
+                rc = up.cmd_update(self._args())
+        self.assertEqual(rc, 0)
+        stop.assert_not_called()                                     # no daemon stop / install
+        self.assertTrue(any(c[-1] == 'reconcile' for c in calls), calls)             # reconcile ran
+        self.assertFalse(any('install' in c or 'runpip' in c for c in calls), calls)  # no reinstall
+
+    def test_no_reconcile_flag_suppresses_pending_reconcile_autorun(self):
+        # --no-reconcile: an otherwise up-to-date install does NOT auto-run a
+        # pending reconcile; the probe is suppressed and it collapses to a plain
+        # "up to date" with nothing run.
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            ws = Path(tmp)
+            (ws / 'daecore.toml').write_text('', encoding='utf-8')
+            with mock.patch.object(up, '_venv_root', return_value=Path('C:/u/pipx/venvs/daecore')), \
+                 mock.patch.object(up, '_stored_index_schema_version', return_value='13'), \
+                 mock.patch.object(up, '_is_up_to_date', return_value=True), \
+                 mock.patch.object(up, '_reconcile_pending', return_value=True) as rp, \
+                 mock.patch.object(up.Path, 'cwd', return_value=ws), \
+                 mock.patch.object(up, '_run') as run:
+                rc = up.cmd_update(self._args(no_reconcile=True))
+        self.assertEqual(rc, 0)
+        run.assert_not_called()   # nothing run under --no-reconcile
+        rp.assert_not_called()    # probe suppressed when --no-reconcile
 
     def test_setup_failure_blocks_success_and_marker(self):
         # A failed `setup --host all --yes` must make the update exit nonzero and
@@ -365,6 +423,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
                  mock.patch.object(up, '_uv_exe', return_value=None), \
                  mock.patch.object(up, '_source_tree_hash', return_value='H'), \
                  mock.patch.object(up, '_is_up_to_date', return_value=False), \
+                 mock.patch.object(up, '_reconcile_pending', return_value=False), \
                  mock.patch.object(up, '_installed_version', return_value='0.2.0'), \
                  mock.patch.object(up, '_write_update_marker') as wm, \
                  mock.patch('shutil.which', return_value='pipx'), \

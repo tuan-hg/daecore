@@ -169,6 +169,16 @@ class MemoryCliTests(unittest.TestCase):
             self.assertEqual(cli.cmd_memory_compact(compact_args), 0)
 
 
+def _stub_classifier(classify_fn):
+    """A classifier stub exposing BOTH `classify` and `classify_batch` from one
+    per-text fn — the memory reclassify path classifies in a BATCH, so a
+    single-item `classify` stub is no longer enough."""
+    return types.SimpleNamespace(
+        classify=classify_fn,
+        classify_batch=lambda texts, on_progress=None: [classify_fn(t) for t in texts],
+    )
+
+
 def _reclassify_args(tmp_path, monkeypatch):
     """Minimal plaintext-store config + isolated memory home; returns CLI args."""
     cfg = tmp_path / "daecore.toml"
@@ -218,7 +228,7 @@ def test_cmd_reclassify_restamps_posterior_less_records(tmp_path, monkeypatch):
 
     monkeypatch.setattr(
         "daecore.inference.comprehension_classifier.load_default",
-        lambda *a, **k: types.SimpleNamespace(classify=_fake_classify),
+        lambda *a, **k: _stub_classifier(_fake_classify),
     )
 
     assert cli.cmd_reclassify(args) == 0
@@ -277,7 +287,7 @@ def test_cmd_reclassify_scoped_filters_by_workspace(tmp_path, monkeypatch):
 
     monkeypatch.setattr(
         "daecore.inference.comprehension_classifier.load_default",
-        lambda *a, **k: types.SimpleNamespace(classify=_fake_classify),
+        lambda *a, **k: _stub_classifier(_fake_classify),
     )
     # cmd_reclassify imports identify_workspace INSIDE the function body (a
     # fresh `from ... import` on every call), so patching the module
@@ -320,7 +330,7 @@ def test_cmd_reclassify_all_restamps_every_workspace(tmp_path, monkeypatch):
 
     monkeypatch.setattr(
         "daecore.inference.comprehension_classifier.load_default",
-        lambda *a, **k: types.SimpleNamespace(classify=_fake_classify),
+        lambda *a, **k: _stub_classifier(_fake_classify),
     )
 
     assert cli.cmd_reclassify(args) == 0
@@ -372,7 +382,7 @@ def test_cmd_reclassify_preserves_empty_declared_types_for_classify_on_write(
 
     monkeypatch.setattr(
         "daecore.inference.comprehension_classifier.load_default",
-        lambda *a, **k: types.SimpleNamespace(classify=_fake_classify),
+        lambda *a, **k: _stub_classifier(_fake_classify),
     )
 
     assert cli.cmd_reclassify(args) == 0
@@ -403,7 +413,7 @@ def test_cmd_reclassify_emits_tui_output(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr(
         "daecore.inference.comprehension_classifier.load_default",
-        lambda *a, **k: types.SimpleNamespace(classify=_fake_classify),
+        lambda *a, **k: _stub_classifier(_fake_classify),
     )
 
     assert cli.cmd_reclassify(args) == 0

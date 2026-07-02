@@ -275,7 +275,7 @@ def cmd_reclassify(args) -> int:
 
     from daecore import term
     from daecore.inference import comprehension_classifier as cc
-    from daecore.memory.content_migration import backup_store, needs_migration, restamp_record
+    from daecore.memory.content_migration import backup_store, needs_migration, restamp_records
     from daecore.paths import home
 
     all_ws = getattr(args, 'all_workspaces', False)
@@ -400,9 +400,9 @@ def cmd_reclassify(args) -> int:
     # line behind once the animation thread resumes.
     if in_scope:
         with term.Progress('reclassify', len(in_scope)) as bar:
-            for i, record in enumerate(in_scope, 1):
-                restamp_record(store, record, classifier=classifier)
-                bar.update(i)
+            # Batched: one classifier pass over all contents + one store write,
+            # not a per-record classify()+full-store-rewrite (the O(N^2) path).
+            restamp_records(store, in_scope, classifier=classifier, on_progress=bar.update)
     if corpus_rows:
         with term.Progress('reclassify (corpus)', len(corpus_rows)) as bar:
             _restamp_corpus_chunks(
