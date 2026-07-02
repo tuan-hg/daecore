@@ -18,7 +18,7 @@ from daecore.memory.coordinates import (
 
 def test_content_type_has_all_schema_values() -> None:
     expected = {
-        'trap', 'decision', 'rule', 'design', 'observation', 'constraint',
+        'trap', 'decision', 'constraint', 'mechanism', 'procedure', 'observation',
     }
     assert {m.value for m in ContentType} == expected
 
@@ -72,22 +72,24 @@ def test_memory_kind_has_all_schema_values() -> None:
 
 
 def test_default_action_vector_per_content_type() -> None:
-    # Default retrieval actions per content type.
-    assert DEFAULT_ACTION_VECTOR[ContentType.RULE] == ActionVector.REQUIRE
+    # Default retrieval actions per content type. Constraint carries the
+    # require semantics; procedure is directive-but-conditional (recommend).
+    assert DEFAULT_ACTION_VECTOR[ContentType.CONSTRAINT] == ActionVector.REQUIRE
     assert DEFAULT_ACTION_VECTOR[ContentType.TRAP] == ActionVector.GUARD
-    assert DEFAULT_ACTION_VECTOR[ContentType.DESIGN] == ActionVector.INFORM
+    assert DEFAULT_ACTION_VECTOR[ContentType.MECHANISM] == ActionVector.INFORM
+    assert DEFAULT_ACTION_VECTOR[ContentType.PROCEDURE] == ActionVector.RECOMMEND
     assert DEFAULT_ACTION_VECTOR[ContentType.DECISION] == ActionVector.INFORM
-    assert DEFAULT_ACTION_VECTOR[ContentType.CONSTRAINT] == ActionVector.INFORM
     assert DEFAULT_ACTION_VECTOR[ContentType.OBSERVATION] == ActionVector.INFORM
 
 
 def test_default_memory_kind_per_content_type() -> None:
-    # Procedural memory is explicit, never inferred from content type.
+    # The procedure facet is the one content type that defaults to
+    # procedural memory; every other routed facet defaults semantic.
     assert DEFAULT_MEMORY_KIND[ContentType.DECISION] == MemoryKind.SEMANTIC
     assert DEFAULT_MEMORY_KIND[ContentType.CONSTRAINT] == MemoryKind.SEMANTIC
+    assert DEFAULT_MEMORY_KIND[ContentType.MECHANISM] == MemoryKind.SEMANTIC
+    assert DEFAULT_MEMORY_KIND[ContentType.PROCEDURE] == MemoryKind.PROCEDURAL
     assert DEFAULT_MEMORY_KIND[ContentType.OBSERVATION] == MemoryKind.EPISODIC
-    # PROCEDURAL is never a default value (must be explicit)
-    assert MemoryKind.PROCEDURAL not in DEFAULT_MEMORY_KIND.values()
 
 
 def test_default_action_vector_covers_all_content_types() -> None:

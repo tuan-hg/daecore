@@ -1,6 +1,6 @@
 """Shared trap-source policy — one source of truth for the ingest trap-stamp.
 
-A source's content reaches agents through `recall_learnings` (the trap facet
+A source's content reaches agents through `recall_risks` (the trap facet
 tool) when it is a canonical trap log (`lessons`/`errors`) or carries a trap
 shape (the `auto` parser's detected `base_shape`). The recall surface is now
 entirely fixed (no per-source `recall_<name>` tools are minted); all sources
@@ -21,7 +21,7 @@ on tool registration (which is fixed regardless).
 from __future__ import annotations
 
 # The two canonical trap-log source names. Their content reaches agents through
-# recall_learnings (the trap facet tool). Trap content_type is NOT stamped from
+# recall_risks (the trap facet tool). Trap content_type is NOT stamped from
 # these names -- it is detected from the parsed base_shape (TRAP_BASE_SHAPES),
 # the general structural signal that recognises any trap log regardless of its
 # source name. This list is a coverage-diagnostic concern only.
@@ -34,16 +34,18 @@ TRAP_SOURCE_NAMES = frozenset({"lessons", "errors"})
 TRAP_BASE_SHAPES = frozenset({"dated_entries", "dated_incidents"})
 
 # Routing-facet content_type by source NAME, for the SHAPELESS facets only.
-# Unlike trap (recognised by base_shape), decision/rule/design carry no
+# Unlike trap (recognised by base_shape), decision/constraint/mechanism carry no
 # distinctive parsed shape, so the source name is their last-resort deterministic
 # ingest tier (after override > frontmatter `type:`) -- what keeps a zero-config
 # operator's facet sources reachable through the facet-routed recall tools with
-# no classifier model. FACET_SOURCE_NAMES (recall-surface suppression) derives
+# no classifier model. Source names stay the conventional directory/log names
+# (`rules`, `design`); their VALUES are the current routing facets those
+# sources stamp. FACET_SOURCE_NAMES (recall-surface suppression) derives
 # from it so suppression and ingest-stamping cannot drift.
 FACET_SOURCE_CONTENT_TYPE: dict[str, str] = {
     "decisions": "decision",
-    "rules": "rule",
-    "design": "design",
+    "rules": "constraint",
+    "design": "mechanism",
 }
 FACET_SOURCE_NAMES = frozenset(FACET_SOURCE_CONTENT_TYPE)
 
@@ -53,9 +55,9 @@ def source_has_facet_recall(source) -> bool:
 
     A diagnostic helper for operator-facing tools (e.g. the doctor): a source
     whose name is in FACET_SOURCE_NAMES or TRAP_SOURCE_NAMES has its content
-    reachable through recall_decisions / recall_rules / recall_design /
-    recall_learnings. This has no effect on tool registration (the recall
-    surface is fixed regardless of source config).
+    reachable through recall_decisions / recall_constraints / recall_mechanism /
+    recall_procedure / recall_risks. This has no effect on tool registration
+    (the recall surface is fixed regardless of source config).
     """
     name = getattr(source, "name", "")
     return name in FACET_SOURCE_NAMES or name in TRAP_SOURCE_NAMES

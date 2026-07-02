@@ -33,7 +33,7 @@ def test_verify_events_cli_passes_for_valid_home(tmp_path) -> None:
             'timestamp': '2026-05-26T00:00:00+00:00',
             'kind': 'read_audit',
             'level': 'info',
-            'tool': 'recall_learnings',
+            'tool': 'recall_risks',
             'records_read': 1,
             'duration_ms': 4.0,
         }) + '\n',

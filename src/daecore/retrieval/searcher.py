@@ -3,7 +3,7 @@ Daecore searcher — hybrid retrieval over SQLite (sqlite-vec + FTS5).
 
 Two search modes:
   * `search(query_embedding, ...)`  — dense cosine via sqlite-vec, threshold filter,
-    legacy compatibility for `recall_learnings` / `recall_decisions`.
+    legacy compatibility for `recall_risks` / `recall_decisions`.
   * `hybrid_search(query_text, query_embedding, ...)` — FTS5 BM25 + sqlite-vec
     dense + RRF fusion + optional cross-encoder rerank.
 

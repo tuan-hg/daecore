@@ -128,9 +128,9 @@ TIER_DEFAULT_HALF_LIFE_HOURS = {
 TYPE_TO_TIER_DEFAULT: dict[str, MemoryTier] = {
     'trap':        MemoryTier.LONG,     # failure modes are evergreen
     'decision':    MemoryTier.LONG,     # ADR-style rationale
-    'rule':        MemoryTier.LONG,     # invariants and conventions are evergreen
-    'design':      MemoryTier.LONG,     # architectural shape, evergreen
-    'constraint':  MemoryTier.LONG,     # discovered invariants
+    'constraint':  MemoryTier.LONG,     # invariants and conventions are evergreen
+    'mechanism':   MemoryTier.LONG,     # architectural shape, evergreen
+    'procedure':   MemoryTier.LONG,     # runbooks and operational steps, evergreen
     'observation': MemoryTier.SHORT,    # generic notes
 }
 
@@ -294,7 +294,8 @@ class MemoryRecord:
     # 'unknown'  — clientInfo absent and no override (default)
     # See ADR `2026-05-08-daecore-memory-write-policy.md` Decision 5.
     source_origin: str = 'unknown'
-    # `types` is multi-valued because TRAP / DECISION / RULE / DESIGN are not
+    # `types` is multi-valued because the routing facets (TRAP / DECISION /
+    # CONSTRAINT / MECHANISM / PROCEDURE) are not
     # mutually exclusive — a single record can be both a trap and a decision.
     # `record.type` (single-value read alias) returns `types[0]` for
     # backward-compat with single-value readers (resolver, training exporter).

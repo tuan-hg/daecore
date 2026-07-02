@@ -73,19 +73,19 @@ class TestAnalyzeEntries:
         assert stats['window_entries'] == 1
 
     def test_entries_without_layers_count_toward_coverage_only(self):
-        bare = {'tool': 'recall_rules', 'chunks': [{'chunk_id': 'x', 'score_layers': {'final': 0.4}}]}
+        bare = {'tool': 'recall_constraints', 'chunks': [{'chunk_id': 'x', 'score_layers': {'final': 0.4}}]}
         stats = analyze_entries([bare, _entry([_chunk(0, 1.0), _chunk(1, 0.5)])])
         assert stats['total_queries'] == 2
         assert stats['with_layers'] == 1
 
     def test_per_tool_breakdown(self):
         entries = [
-            _entry([_chunk(0, 1.0), _chunk(1, 0.5)], tool='recall_rules'),
-            _entry([_chunk(1, 0.9), _chunk(0, 0.2)], tool='recall_design'),
+            _entry([_chunk(0, 1.0), _chunk(1, 0.5)], tool='recall_constraints'),
+            _entry([_chunk(1, 0.9), _chunk(0, 0.2)], tool='recall_mechanism'),
         ]
         stats = analyze_entries(entries)
-        assert stats['per_tool']['recall_rules']['reordered'] == 0
-        assert stats['per_tool']['recall_design']['reordered'] == 1
+        assert stats['per_tool']['recall_constraints']['reordered'] == 0
+        assert stats['per_tool']['recall_mechanism']['reordered'] == 1
 
 
 class TestEngagementJoin:
@@ -98,7 +98,7 @@ class TestEngagementJoin:
     def _entries(self, followup_query, session='s1'):
         recall = {
             'ts': '2026-06-12T10:00:00+00:00',
-            'tool': 'recall_rules',
+            'tool': 'recall_constraints',
             'agent_session': session,
             'query': 'how do we verify webhooks?',
             'chunks': [_chunk(0, 1.0), _chunk(1, 0.6), _chunk(2, 0.58)],
@@ -108,7 +108,7 @@ class TestEngagementJoin:
             c['chunk_id'] = f'c-{i}'
         followup = {
             'ts': '2026-06-12T10:05:00+00:00',
-            'tool': 'recall_rules',
+            'tool': 'recall_constraints',
             'agent_session': session,
             'query': followup_query,
             'chunks': [],

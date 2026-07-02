@@ -10,9 +10,10 @@ several across a task as different questions arise:
 
 - `mcp__daecore__brief("<task>")` — default for planning / cross-cutting changes; retrieval-only packet with canonical corpus + generated memory. Canonical corpus has higher default authority, but conflict is an investigation trigger: canon may be stale and generated memory may be correct.
 - `mcp__daecore__recall_decisions("<topic>")` — ADR rationale; call before Tier-1 surface changes (money-movement, auth, schema).
-- `mcp__daecore__recall_rules("<topic>")` — active conventions and invariants.
-- `mcp__daecore__recall_design("<topic>")` — how a system, schema, or mechanism is built.
-- `mcp__daecore__recall_learnings("<topic>")` — past TRAPs, resolved errors with root cause + fix, reusable patterns.
+- `mcp__daecore__recall_constraints("<topic>")` — active rules, policies, conventions, and invariants that must be followed.
+- `mcp__daecore__recall_mechanism("<topic>")` — how a system works: how a system, component, schema, or API is structured, connected, or behaves.
+- `mcp__daecore__recall_procedure("<topic>")` — how to perform an operation: sequenced steps, commands, or checklists for a task, runbook, or migration.
+- `mcp__daecore__recall_risks("<topic>")` — past TRAPs, resolved errors with root cause + fix, known pitfalls.
 - `mcp__daecore__recall_memory("<topic>")` — generated adaptive memory (lower default authority than canon, but it may be fresher).
 - `mcp__daecore__recall_timeline("<topic>")` — date-ordered stream; "what changed around \<when\>?"
 - `mcp__daecore__recall_history()` — parameter-less recency; "what was I just working on?"

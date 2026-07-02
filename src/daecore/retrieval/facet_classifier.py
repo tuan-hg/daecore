@@ -146,12 +146,13 @@ def resolve_deterministic_facets(
 ) -> DeterministicFacets:
     """Resolve the deterministic (non-learned) facet tiers for one section.
 
-    content_type: override > frontmatter `type:` (valid enum only). authority:
-    override > frontmatter > `[[roots]]` longest-path match. lifecycle:
-    override > frontmatter `status:` > status-bearing heading. Any tier that
-    yields nothing falls through; a None content_type defers to the
-    comprehension classifier downstream. A frontmatter `constraint` folds into
-    `rule` — constraint is a sub-slice of rule, not a distinct routing facet.
+    content_type: override > frontmatter `type:` (valid enum member or fold
+    alias only). authority: override > frontmatter > `[[roots]]` longest-path
+    match. lifecycle: override > frontmatter `status:` > status-bearing
+    heading. Any tier that yields nothing falls through; a None content_type
+    defers to the comprehension classifier downstream. Legacy frontmatter
+    labels fold to their successor facets (`rule` → `constraint`,
+    `design` → `mechanism`).
 
     `content` is accepted but not consulted: the deterministic tiers read only
     the path, section heading, and frontmatter; the section text is the
@@ -168,19 +169,25 @@ def resolve_deterministic_facets(
         fm_type = fm.get("type")
         if fm_type is not None:
             # Local import avoids importing the memory package at module load.
-            from daecore.memory.coordinates import ContentType
-            if fm_type in {c.value for c in ContentType}:
+            # Fold-alias keys are acceptable inputs alongside enum members so a
+            # legacy frontmatter `type: rule` / `type: design` still resolves
+            # (and folds to its successor below) rather than silently deferring
+            # to the classifier.
+            from daecore.memory.coordinates import ContentType, ROUTING_FOLD_ALIASES
+            acceptable = {c.value for c in ContentType} | set(ROUTING_FOLD_ALIASES)
+            if fm_type in acceptable:
                 content_type, source = fm_type, "frontmatter"
         # When neither an override nor a frontmatter `type:` applies, the
         # content_type stays None and falls through to the comprehension
         # classifier downstream — file-path shape is intentionally not a
         # content_type signal.
     # Fold + close to the routing column (INV-1). The fold applies to EVERY tier
-    # (override + frontmatter): a constraint-pinned chunk stays reachable through
-    # the rule facet, which carries no separate constraint value. A deterministic
-    # label outside ROUTING_FACETS (e.g. a frontmatter `type: pattern`) is dropped
-    # so it defers to the comprehension classifier downstream rather than stamping
-    # a non-routing value with NULL posteriors into the routing column.
+    # (override + frontmatter): a legacy `rule`/`design`-pinned chunk stays
+    # reachable through its successor facet (`constraint`/`mechanism`). A
+    # deterministic label outside ROUTING_FACETS (e.g. a frontmatter
+    # `type: pattern`) is dropped so it defers to the comprehension classifier
+    # downstream rather than stamping a non-routing value with NULL posteriors
+    # into the routing column.
     if content_type is not None:
         from daecore.memory.coordinates import ROUTING_FACETS, ROUTING_FOLD_ALIASES
         content_type = ROUTING_FOLD_ALIASES.get(content_type, content_type)

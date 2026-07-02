@@ -89,10 +89,11 @@ Then restart their MCP host (Claude Code, Cursor, Codex, etc.). The recall surfa
 
 | Tool | Answer it gives |
 |------|-----------------|
-| `recall_decisions(query)` | ADRs and design rationale — *why* a decision was made |
-| `recall_rules(query)` | Active conventions and invariants |
-| `recall_design(query)` | How a system, schema, or mechanism is built — structure, not rationale |
-| `recall_learnings(query)` | Past failures (TRAPs), resolved errors with root cause + fix, reusable patterns |
+| `recall_decisions(query)` | ADRs and decision rationale — *why* a decision was made |
+| `recall_constraints(query)` | Active rules, policies, conventions, and invariants that must be followed |
+| `recall_mechanism(query)` | How a system works — how a system, component, schema, or API is structured, connected, or behaves |
+| `recall_procedure(query)` | How to perform an operation — sequenced steps, commands, or checklists for a task, runbook, or migration |
+| `recall_risks(query)` | Past failures (TRAPs), resolved errors with root cause + fix, known pitfalls |
 | `recall_memory(query)` | Generated adaptive memory — "is there an active note on X?" |
 | `recall_timeline(query)` | Date-ordered stream — "what changed around a given time?" |
 | `recall_history()` | Parameter-less recency — "what was I just working on?" (most-recently-modified corpus + written + imported memory; derived excluded) |

@@ -26,7 +26,7 @@ from daecore.doctor.checks import (  # noqa: E402
 )
 from daecore.doctor.three_state import partition_findings  # noqa: E402
 
-_TEST_FACETS = ('trap', 'decision', 'rule', 'design')
+_TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 
 def _remember_typed(store, content, types, **kw):
     """Write a record with EXACTLY `types` as its facet set, deterministically."""

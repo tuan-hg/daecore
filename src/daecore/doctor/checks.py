@@ -453,7 +453,7 @@ def _check_source_quality(config) -> DoctorFinding:
             low_abstain = {}
 
         # Facet-suppression coverage arm: a source whose source-routed recall
-        # tool is suppressed (decisions/rules/design facet names, or trap
+        # tool is suppressed (decisions/rules/design source names, or trap
         # names/parsers) relies ENTIRELY on its facet tool, which matches on
         # `content_types`. Chunks left with NULL content_types (no override /
         # frontmatter AND no classifier — e.g. a partial warm where the

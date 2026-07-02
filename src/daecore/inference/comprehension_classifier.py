@@ -1,9 +1,9 @@
 """Serving interface for the comprehension classifier.
 
 The classifier reads a span of prose and emits the content-type facet SET it
-asserts — {trap, decision, rule, design} — plus the full per-facet posterior
-map. It is the meaning-level replacement for path-based routing: stamps come
-from what the text SAYS, never from where it lives. Provenance (authority,
+asserts — {trap, decision, constraint, mechanism, procedure} — plus the full
+per-facet posterior map. It is the meaning-level replacement for path-based
+routing: stamps come from what the text SAYS, never from where it lives. Provenance (authority,
 epistemic class) stays deterministic-bridge-only; the classifier writes WHAT,
 never WHERE-FROM.
 
@@ -66,8 +66,9 @@ FACETS: tuple[str, ...] = CLASSIFIER_FACETS
 FACET_HYPOTHESES: dict[str, str] = {
     'trap': 'This text warns about a specific bug, mistake, or pitfall.',
     'decision': 'This text records a decision that chooses one option over alternatives, with a reason.',
-    'rule': 'This text states a rule, convention, or invariant that must be followed.',
-    'design': 'This text describes how an artifact, system, mechanism, schema, or procedure is structured or works.',
+    'constraint': 'This text states a rule, constraint, policy, convention, or invariant that must be followed.',
+    'mechanism': 'This text explains how a system, component, schema, API, or mechanism is structured, connected, or works.',
+    'procedure': 'This text gives sequenced actions, commands, or checklist steps for carrying out a task, runbook, operation, or migration.',
 }
 
 PREMISE_CHARS = 1100
@@ -77,15 +78,17 @@ BATCH_SIZE = 48
 # Pinned thresholds, frozen with the promoted artifact. Two operating points:
 # the recall-leaning table (write path — stamps lean toward recall; precision
 # is recovered read-side by ranking) and the contract table (the per-facet
-# precision-contract tiers).
+# precision-contract tiers). Calibrated against classifier mb5-v0-interim.
 TAU_RECALL_LEANING: dict[str, float] = {
-    'trap': 0.8161, 'decision': 0.4082, 'rule': 0.9730, 'design': 0.9868,
+    'trap': 0.6419, 'decision': 0.4152, 'constraint': 0.7226,
+    'mechanism': 0.7077, 'procedure': 0.0602,
 }
 TAU_CONTRACT: dict[str, float] = {
-    'trap': 0.8655, 'decision': 0.8986, 'rule': 0.9730, 'design': 0.9868,
+    'trap': 0.8315, 'decision': 0.5773, 'constraint': 0.8878,
+    'mechanism': 0.7077, 'procedure': 0.2870,
 }
-TAU_VERSION_RECALL_LEANING = 'ship_v2.1-recall'
-TAU_VERSION_CONTRACT = 'ship_v2.1-contract'
+TAU_VERSION_RECALL_LEANING = 'mb5-v0-interim-recall'
+TAU_VERSION_CONTRACT = 'mb5-v0-interim-contract'
 
 
 @dataclass(frozen=True)

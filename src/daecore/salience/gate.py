@@ -90,9 +90,10 @@ class GateConfig:
 
     relevance_threshold: float = 0.30
     # Observation-facet memory must clear a HIGHER bar to PUSH pre-attentively: it
-    # is the residual/general-pool facet (no asserted trap/decision/rule/design),
-    # the least-actionable, so it fires only when strongly on-topic. Every other
-    # facet keeps `relevance_threshold`. Calibrate from the fired_facets audit.
+    # is the residual/general-pool facet (no asserted trap/decision/constraint/
+    # mechanism/procedure), the least-actionable, so it fires only when strongly
+    # on-topic. Every other facet keeps `relevance_threshold`. Calibrate from the
+    # fired_facets audit.
     observation_relevance_threshold: float = 0.50
     context_pressure_ratio: float = 0.85
     advisory_token_budget: int = 5000

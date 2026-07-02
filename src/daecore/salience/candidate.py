@@ -30,8 +30,9 @@ class SalienceCandidate:
     validation_status: str | None
     action_vector: str | None
     content_type: str | None = None  # intake comprehension facet (trap/decision/
-    # rule/design/observation) — the non-imperative label the push surface renders
-    # so inferred memory presents as evidence, never as a MUST:/Caution: directive.
+    # constraint/mechanism/procedure/observation) — the non-imperative label the
+    # push surface renders so inferred memory presents as evidence, never as a
+    # MUST:/Caution: directive.
     zone: str = 'unanchored'
     code_anchors: tuple[dict[str, Any], ...] = ()
     valid_at: datetime | None = None

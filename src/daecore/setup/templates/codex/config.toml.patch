@@ -31,8 +31,8 @@ DAECORE_MCP_RATE_LIMIT_PER_MIN = '180'
 # lifecycle gating. Setup leaves these on "approve" so the adopter
 # opts in explicitly.
 
-# _daecore_owned: codex.mcp_servers.daecore.tools.recall_learnings@1
-[mcp_servers.daecore.tools.recall_learnings]
+# _daecore_owned: codex.mcp_servers.daecore.tools.recall_risks@1
+[mcp_servers.daecore.tools.recall_risks]
 approval_mode = "approve"
 
 # _daecore_owned: codex.mcp_servers.daecore.tools.recall_decisions@1

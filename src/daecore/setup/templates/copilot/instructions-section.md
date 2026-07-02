@@ -15,9 +15,10 @@ type and call several across a task:
   corpus has higher default authority, but conflict is an investigation
   trigger: canon may be stale and generated memory may be correct.
 - `mcp__daecore__recall_decisions(query)` — ADR rationale (chose A over B because Z).
-- `mcp__daecore__recall_rules(query)` — active invariants and conventions.
-- `mcp__daecore__recall_design(query)` — how a system, schema, or mechanism is built.
-- `mcp__daecore__recall_learnings(query)` — past failures (TRAPs/PATTERNs), resolved errors with root cause + fix, reusable patterns.
+- `mcp__daecore__recall_constraints(query)` — active rules, policies, conventions, and invariants that must be followed.
+- `mcp__daecore__recall_mechanism(query)` — how a system works: how a system, component, schema, or API is structured, connected, or behaves.
+- `mcp__daecore__recall_procedure(query)` — how to perform an operation: sequenced steps, commands, or checklists for a task, runbook, or migration.
+- `mcp__daecore__recall_risks(query)` — past failures (TRAPs/PATTERNs), resolved errors with root cause + fix, known pitfalls.
 - `mcp__daecore__recall_memory(query)` — generated adaptive memory (lower default authority than canon, but it may be fresher).
 - `mcp__daecore__recall_timeline(query)` — date-ordered stream; "what changed around \<when\>?"
 - `mcp__daecore__recall_history()` — parameter-less recency; "what was I just working on?"

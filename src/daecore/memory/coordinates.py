@@ -10,32 +10,36 @@ class ContentType(str, Enum):
     """Content category for a memory item (corpus chunk or memory record).
 
     Routing authority lives in the classifier facet set (CLASSIFIER_FACETS)
-    plus `observation` as the residual default. `constraint` carries no routing
-    authority of its own: it is a declared-input alias that folds to `rule` at
-    the projection boundary (ROUTING_FOLD_ALIASES) and survives here only so
-    callers and legacy records may assert it as declared-type provenance.
+    plus `observation` as the residual default. Legacy declared labels
+    (`rule`, `design`) are no longer enum members: they fold to their
+    successors (`constraint`, `mechanism`) at the projection boundary
+    (ROUTING_FOLD_ALIASES) and survive on records only as declared-type
+    provenance.
     """
     TRAP = 'trap'
     DECISION = 'decision'
-    RULE = 'rule'
-    DESIGN = 'design'
-    OBSERVATION = 'observation'
     CONSTRAINT = 'constraint'
+    MECHANISM = 'mechanism'
+    PROCEDURE = 'procedure'
+    OBSERVATION = 'observation'
 
 
 # The comprehension classifier's asserted facets — the only content types with
 # routing authority. `observation` is the residual stamp when no facet clears
 # its threshold; it is general-pool, never routed.
-CLASSIFIER_FACETS: tuple[str, ...] = ('trap', 'decision', 'rule', 'design')
+CLASSIFIER_FACETS: tuple[str, ...] = (
+    'trap', 'decision', 'constraint', 'mechanism', 'procedure',
+)
 
 # The closed set of values permitted in a chunk's `content_types` routing column
 # (INV-1: every stored content_types member is one of these). It is the
 # classifier facets plus the `observation` residual — nothing else routes.
 # Derived from CLASSIFIER_FACETS so a classifier-lane taxonomy change flows here
-# automatically. `constraint` is intentionally absent: it folds to `rule` at the
-# projection boundary (ROUTING_FOLD_ALIASES) and is never stored as itself.
-# Every other ContentType member is declared-type provenance only — diverted to
-# the store record's `declared_types`, never admitted to the routing column.
+# automatically. Legacy `rule`/`design` labels are intentionally absent: they
+# fold to `constraint`/`mechanism` at the projection boundary
+# (ROUTING_FOLD_ALIASES) and are never stored as themselves. Any other declared
+# label is provenance only — diverted to the store record's `declared_types`,
+# never admitted to the routing column.
 ROUTING_FACETS: frozenset[str] = frozenset(CLASSIFIER_FACETS) | {'observation'}
 
 # Declared input labels that FOLD to a routing facet at the projection boundary.
@@ -43,14 +47,17 @@ ROUTING_FACETS: frozenset[str] = frozenset(CLASSIFIER_FACETS) | {'observation'}
 # it) but is rewritten to its target before reaching `content_types`, keeping
 # the routing column closed. The single source the validator and the index
 # projection share, so they never disagree on the acceptable input set.
-ROUTING_FOLD_ALIASES: dict[str, str] = {'constraint': 'rule'}
+# `rule` folds to its reframed successor `constraint`; `design` folds to
+# `mechanism` (the structural half of the design split — the conservative
+# target for legacy declared design content).
+ROUTING_FOLD_ALIASES: dict[str, str] = {'rule': 'constraint', 'design': 'mechanism'}
 
 # Fixed precedence for resolving a singular primary type from a multi-label
 # set (drives the per-single-type action_vector / memory_kind defaults).
-# Require/guard semantics win: rule > trap > decision > design > observation >
-# constraint (the declared-input fold alias).
+# Directive force wins: constraint > trap > decision > procedure > mechanism >
+# observation (require/guard semantics first, descriptive structure last).
 PRIMARY_TYPE_PRECEDENCE: tuple[str, ...] = (
-    'rule', 'trap', 'decision', 'design', 'observation', 'constraint',
+    'constraint', 'trap', 'decision', 'procedure', 'mechanism', 'observation',
 )
 
 
@@ -129,21 +136,23 @@ class MemoryKind(str, Enum):
 
 
 DEFAULT_ACTION_VECTOR: dict[ContentType, ActionVector] = {
-    ContentType.RULE: ActionVector.REQUIRE,
+    ContentType.CONSTRAINT: ActionVector.REQUIRE,
     ContentType.TRAP: ActionVector.GUARD,
-    ContentType.DESIGN: ActionVector.INFORM,
+    ContentType.MECHANISM: ActionVector.INFORM,
+    # A procedure is directive (sequenced steps to follow) but conditional on
+    # undertaking the task — recommend, not require.
+    ContentType.PROCEDURE: ActionVector.RECOMMEND,
     ContentType.OBSERVATION: ActionVector.INFORM,
-    ContentType.CONSTRAINT: ActionVector.INFORM,
     ContentType.DECISION: ActionVector.INFORM,
 }
 
 
 DEFAULT_MEMORY_KIND: dict[ContentType, MemoryKind] = {
     ContentType.DECISION: MemoryKind.SEMANTIC,
-    ContentType.RULE: MemoryKind.SEMANTIC,
-    ContentType.DESIGN: MemoryKind.SEMANTIC,
-    ContentType.TRAP: MemoryKind.SEMANTIC,
     ContentType.CONSTRAINT: MemoryKind.SEMANTIC,
+    ContentType.MECHANISM: MemoryKind.SEMANTIC,
+    ContentType.TRAP: MemoryKind.SEMANTIC,
+    ContentType.PROCEDURE: MemoryKind.PROCEDURAL,
     ContentType.OBSERVATION: MemoryKind.EPISODIC,
 }
 

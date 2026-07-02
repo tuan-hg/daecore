@@ -217,7 +217,8 @@ def _parse_override(d: dict, idx: int) -> OverrideConfig:
         raise ConfigError(f"{where}.path_glob must be a non-empty string")
 
     # An override pins the routing column directly, so it is held to the closed
-    # set (INV-1): routing facets plus the foldable `constraint`. A non-routing
+    # set (INV-1): routing facets plus the foldable legacy aliases
+    # (`rule`/`design`, which fold to their successors at ingest). A non-routing
     # pin fails the load here rather than being silently clamped at ingest.
     content_type = d.get("content_type")
     acceptable_cts = ROUTING_FACETS | set(ROUTING_FOLD_ALIASES)

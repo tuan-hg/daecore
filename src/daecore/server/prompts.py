@@ -62,7 +62,7 @@ Guardrail: do not invent prior context. If Daecore has no hit, say that no index
 Steps:
 1. Capture the exact error text and failing command.
 2. Call `brief()` with the error signature and affected subsystem.
-3. Prefer targeted `recall_learnings` for previous fixes and traps when you need narrower evidence.
+3. Prefer targeted `recall_risks` for previous fixes and traps when you need narrower evidence.
 4. Use `recall_decisions` only for architecture intent; do not treat decisions as proof that current code still behaves that way.
 5. If a hit looks actionable, verify the current code path before patching.
 6. If the fix creates a durable lesson, call `remember(...)` for portable lower-trust recall and propose a canonical doc update for user approval rather than editing source docs automatically.
@@ -77,8 +77,8 @@ Steps:
 
 Steps:
 1. Call `brief()` with the feature goal and key subsystem names.
-2. Call `recall_decisions` for architecture constraints and `recall_rules` for non-negotiables.
-3. Call `recall_learnings` for traps and resolved errors that should shape the implementation.
+2. Call `recall_decisions` for architecture rationale and `recall_constraints` for non-negotiables.
+3. Call `recall_risks` for traps and resolved errors that should shape the implementation.
 4. Use retrieved evidence to identify risks, not to pad the plan.
 5. If the memory corpus lacks coverage for the feature area, include that as a planning risk.
 6. If planning produces a durable decision or constraint, call `remember(...)` and keep canonical ADR/doc updates separate.
@@ -96,7 +96,7 @@ Guardrail: memory context informs the plan; current repo inspection still decide
 Steps:
 1. Run `daecore maintain --json` and treat error-severity issues as release blockers.
 2. Run the project-specific parity gate when this repo has a mirror.
-3. Call `recall_decisions` and `recall_learnings` for release-process constraints.
+3. Call `recall_decisions` and `recall_risks` for release-process constraints.
 4. Call `brief()` with "release readiness docs packaging parity eval".
 5. Verify benchmark claims with current eval output and index metadata before repeating them.
 

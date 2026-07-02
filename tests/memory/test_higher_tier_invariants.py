@@ -31,7 +31,7 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-_TEST_FACETS = ('trap', 'decision', 'rule', 'design')
+_TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 
 def _remember_typed(store, content, types, **kw):
     """Write a record with EXACTLY `types` as its facet set, deterministically."""

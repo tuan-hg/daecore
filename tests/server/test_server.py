@@ -20,10 +20,11 @@ class AutoToolRegistrationTests(unittest.TestCase):
         server, _ = _load_server_with_config(_BASIC_TOML)
         tool_names = set(server.mcp._tools)
         # Fixed facet tools always present.
-        self.assertIn('recall_learnings', tool_names)
+        self.assertIn('recall_risks', tool_names)
         self.assertIn('recall_decisions', tool_names)
-        self.assertIn('recall_rules', tool_names)
-        self.assertIn('recall_design', tool_names)
+        self.assertIn('recall_constraints', tool_names)
+        self.assertIn('recall_mechanism', tool_names)
+        self.assertIn('recall_procedure', tool_names)
         self.assertIn('recall_timeline', tool_names)
         self.assertIn('recall_history', tool_names)
         # Generic helpers.
@@ -33,6 +34,9 @@ class AutoToolRegistrationTests(unittest.TestCase):
         # Retired tools absent.
         self.assertNotIn('recall_' + 'lessons', tool_names)
         self.assertNotIn('recall_' + 'errors', tool_names)
+        self.assertNotIn('recall_' + 'learnings', tool_names)
+        self.assertNotIn('recall_' + 'rules', tool_names)
+        self.assertNotIn('recall_' + 'design', tool_names)
         self.assertNotIn('prepare_context', tool_names)
         self.assertNotIn('prepare_agent_context', tool_names)
 
@@ -57,8 +61,9 @@ class AutoToolRegistrationTests(unittest.TestCase):
         tool_names = set(server.mcp._tools)
 
         # Fixed facet tools are present regardless of source config.
-        for facet_tool in ('recall_decisions', 'recall_rules', 'recall_design',
-                           'recall_learnings', 'recall_timeline', 'recall_history'):
+        for facet_tool in ('recall_decisions', 'recall_constraints', 'recall_mechanism',
+                           'recall_procedure', 'recall_risks', 'recall_timeline',
+                           'recall_history'):
             self.assertIn(facet_tool, tool_names, f'{facet_tool} must always register')
 
         # No per-source tools are minted, even for explicitly declared sources.

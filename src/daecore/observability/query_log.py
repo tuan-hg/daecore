@@ -24,7 +24,7 @@ Schema:
     {
       "id":             "q-<ISO>-<micro>",   // sortable string
       "ts":             "2026-04-30T14:32:18.443Z",
-      "tool":           "recall_learnings" | "brief" | ...,
+      "tool":           "recall_risks" | "brief" | ...,
       "query":          "<raw query text>",
       "chunk_count":    <int>,
       "duration_ms":    <int>,

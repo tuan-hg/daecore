@@ -344,8 +344,8 @@ def remember(
 
     **Free-form write:** no type tags. The comprehension classifier reads
     the content and stamps the facet set it asserts ({trap, decision,
-    rule, design}; `observation` when nothing clears its threshold), with
-    the full per-facet posteriors stored on the record. Durability derives
+    constraint, mechanism, procedure}; `observation` when nothing clears
+    its threshold), with the full per-facet posteriors stored on the record. Durability derives
     from the stamps — asserted facets are evergreen, observations decay on
     the short horizon — so write the insight clearly and the routing
     follows.
@@ -517,9 +517,10 @@ def brief(
         max_corpus: total canonical-corpus chunks across all sources (default 10).
         max_memory: lifecycle-gated memory items (default 10).
         source_profile: optional retrieval profile for automatic context
-            injectors. `reflex_actionable` searches learnings only;
-            `reflex_planning` searches decisions/rules/docs plus a small
-            trap budget. Leave unset for the normal global corpus search.
+            injectors. `reflex_actionable` searches trap-log sources
+            (lessons/errors) only; `reflex_planning` searches
+            decisions/rules/docs sources plus a small trap budget. Leave
+            unset for the normal global corpus search.
         as_of: optional ISO-8601 timestamp for a bi-temporal snapshot — returns
             the corpus + memory versions current at that time (supersession-
             aware). Omit for current state.

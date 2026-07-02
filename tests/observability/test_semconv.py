@@ -35,7 +35,7 @@ def test_append_event_drops_unknown_names_for_known_logs(tmp_path) -> None:
         path,
         'read_audit',
         'info',
-        tool='recall_learnings',
+        tool='recall_risks',
         records_read=2,
         duration_ms=12.5,
     ) is True

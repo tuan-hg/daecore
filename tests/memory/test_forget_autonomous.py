@@ -29,7 +29,7 @@ from daecore.memory.forget import (
     schedule_forget,
 )
 
-_TEST_FACETS = ('trap', 'decision', 'rule', 'design')
+_TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 
 def _remember_typed(store, content, types, **kw):
     """Write a record with EXACTLY `types` as its facet set, deterministically."""

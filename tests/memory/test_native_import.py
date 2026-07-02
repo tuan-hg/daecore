@@ -138,7 +138,7 @@ class _FakeClassifier:
     def classify(self, content: str):
         from daecore.inference.comprehension_classifier import FacetStamps
 
-        posteriors = {f: 0.02 for f in ('trap', 'decision', 'rule', 'design')}
+        posteriors = {f: 0.02 for f in ('trap', 'decision', 'constraint', 'mechanism', 'procedure')}
         posteriors[self._facet] = 0.93
         return FacetStamps(
             content_types=(self._facet,),
@@ -160,7 +160,7 @@ def test_import_persists_provenance_scope_and_type_mapping(tmp_path, monkeypatch
     # source of routing facets; the declared `feedback`->`constraint` mapping is
     # preserved as declared-type provenance. Inject a deterministic classifier so
     # the test pins the contract without depending on the real model's score.
-    report = import_native_memory_sources(cfg, [source], classifier=_FakeClassifier('rule'))
+    report = import_native_memory_sources(cfg, [source], classifier=_FakeClassifier('constraint'))
 
     records = MemoryStore(cfg).list_records(include_inactive=True)
     assert report.records_imported == 1
@@ -170,17 +170,17 @@ def test_import_persists_provenance_scope_and_type_mapping(tmp_path, monkeypatch
     assert record.source_origin == 'imported'
     assert record.scope == '/tmp/project'
     # Routing facets come from the classifier; the declared type is provenance only.
-    assert record.types == ['rule']
-    assert record.content_type == 'rule'
+    assert record.types == ['constraint']
+    assert record.content_type == 'constraint'
     assert record.declared_types == ['constraint']
     assert record.facet_posteriors is not None
-    assert record.facet_posteriors['rule'] == 0.93
+    assert record.facet_posteriors['constraint'] == 0.93
     assert record.classifier_version == 'test-clf'
     assert record.schema_version == 3
     assert record.epistemic_class == 'imported'
     assert record.lifecycle_state == 'active'
     assert record.validation_status == 'unverified'
-    assert record.action_vector == 'require'  # rule's default action_vector
+    assert record.action_vector == 'require'  # constraint's default action_vector
     assert record.memory_kind == 'semantic'
     assert record.observed_at is not None
     assert record.metadata['_daecore_provenance'] == 'imported:claude-code'

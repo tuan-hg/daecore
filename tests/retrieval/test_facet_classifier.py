@@ -37,11 +37,11 @@ class TestDeterministicResolution:
         assert (r.content_type, r.source) == ("decision", "override")
 
     def test_override_beats_frontmatter(self):
-        ov = OverrideConfig(path_glob="**", content_type="rule")
+        ov = OverrideConfig(path_glob="**", content_type="constraint")
         r = fc.resolve_deterministic_facets(
             "a/b.md", "## H", "b", {"type": "decision"}, [ov]
         )
-        assert (r.content_type, r.source) == ("rule", "override")
+        assert (r.content_type, r.source) == ("constraint", "override")
 
     def test_frontmatter_type_resolves(self):
         r = fc.resolve_deterministic_facets("x/RULES.md", "## H", "b", {"type": "decision"}, [])
@@ -71,10 +71,26 @@ class TestDeterministicResolution:
         r = fc.resolve_deterministic_facets("notes/x.md", "## H", "prose", {"type": "bogus"}, [])
         assert r.content_type is None
 
-    def test_frontmatter_constraint_folds_to_rule(self):
-        # 'constraint' is a sub-slice of 'rule'; it must fold at stamp time.
+    def test_frontmatter_legacy_labels_fold_to_successor_facets(self):
+        # Legacy declared labels fold to their successors at stamp time so
+        # old-vocabulary frontmatter stays routed: rule → constraint,
+        # design → mechanism.
+        r = fc.resolve_deterministic_facets("docs/x.md", "## H", "b", {"type": "rule"}, [])
+        assert (r.content_type, r.source) == ("constraint", "frontmatter")
+        r2 = fc.resolve_deterministic_facets("docs/y.md", "## H", "b", {"type": "design"}, [])
+        assert (r2.content_type, r2.source) == ("mechanism", "frontmatter")
+
+    def test_frontmatter_constraint_is_canonical_no_fold(self):
+        # `constraint` is the canonical facet now — it stamps as itself.
         r = fc.resolve_deterministic_facets("docs/x.md", "## H", "b", {"type": "constraint"}, [])
-        assert (r.content_type, r.source) == ("rule", "frontmatter")
+        assert (r.content_type, r.source) == ("constraint", "frontmatter")
+
+    def test_override_legacy_label_folds_to_successor(self):
+        # The fold applies on the override tier too — a legacy-pinned path
+        # stays reachable through the successor facet.
+        ov = OverrideConfig(path_glob="**", content_type="design")
+        r = fc.resolve_deterministic_facets("a/b.md", "## H", "b", {}, [ov])
+        assert (r.content_type, r.source) == ("mechanism", "override")
 
     def test_heading_locked_sets_active(self):
         r = fc.resolve_deterministic_facets("docs/decisions/1.md", "## Decisions LOCKED", "b", {}, [])
@@ -104,10 +120,10 @@ class TestDeterministicResolution:
         assert r.authority == "local"
 
     def test_first_matching_override_wins(self):
-        first = OverrideConfig(path_glob="docs/**", content_type="rule")
+        first = OverrideConfig(path_glob="docs/**", content_type="constraint")
         second = OverrideConfig(path_glob="docs/decisions/**", content_type="decision")
         r = fc.resolve_deterministic_facets("docs/decisions/1.md", "## H", "b", {}, [first, second])
-        assert r.content_type == "rule"
+        assert r.content_type == "constraint"
 
     def test_authority_from_root_longest_match(self):
         roots = [RootConfig(path="docs", authority="canonical"),

@@ -28,9 +28,10 @@ Before non-trivial planning, review, debugging, or implementation:
 - Call a targeted recall tool by intent (tools are not interchangeable —
   pick by what the question is about; a non-trivial task will use several):
   - `recall_decisions` — ADR rationale (chose A over B because Z)
-  - `recall_rules` — active invariants and conventions
-  - `recall_design` — how a system, schema, or mechanism is built
-  - `recall_learnings` — past failures (TRAPs/PATTERNs), resolved errors with root cause + fix, reusable patterns
+  - `recall_constraints` — active rules, policies, conventions, and invariants that must be followed
+  - `recall_mechanism` — how a system works: how a system, component, schema, or API is structured, connected, or behaves
+  - `recall_procedure` — how to perform an operation: sequenced steps, commands, or checklists for a task, runbook, or migration
+  - `recall_risks` — past failures (TRAPs/PATTERNs), resolved errors with root cause + fix, known pitfalls
   - `recall_memory` — generated adaptive memory (lower default authority than canon, but it may be fresher)
   - `recall_timeline` — date-ordered stream; "what changed around \<when\>?"
   - `recall_history()` — parameter-less recency; "what was I just working on?"

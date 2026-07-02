@@ -5,10 +5,10 @@ Coverage:
     AND-combined lifecycle/authority filters, relaxed no-filter guard.
   - hybrid_search(facet_rowids=...): result set restricted to allowed facet
     chunks.
-  - recall_learnings routes by content_types set-membership (∋ 'trap'), a
+  - recall_risks routes by content_types set-membership (∋ 'trap'), a
     stamped pre-filter — no query-time discriminator.
-  - the 4 facet tools (decisions/rules/design/learnings) register by default
-    (no flag).
+  - the 5 facet tools (decisions/constraints/mechanism/procedure/risks)
+    register by default (no flag).
 
 All DB tests use the real sqlite-vec extension and a patched deterministic
 embedder, mirroring the harness in tests/indexing/test_facet_ingest.py.
@@ -110,7 +110,7 @@ def _build_facet_db(db_path: Path) -> None:
         _chunks = [
             # (content_type, lifecycle_state, authority, content_keyword)
             ("decision", "active",   "team-a", "decision choice"),
-            ("rule",     "active",   "team-a", "rule must follow"),
+            ("constraint", "active", "team-a", "rule must follow"),
             ("trap",     "resolved", "team-b", "incident error root cause fix"),
             ("trap",     "active",   "team-b", "pattern reuse"),
         ]
@@ -169,14 +169,14 @@ class RowidsForFacetsTests(unittest.TestCase):
             self.assertEqual(row["content_type"], "decision")
 
     def test_multiple_content_types_returns_union(self) -> None:
-        rowids = self.s._rowids_for_facets(["decision", "rule"])
+        rowids = self.s._rowids_for_facets(["decision", "constraint"])
         self.assertEqual(len(rowids), 2)
 
     def test_lifecycle_filter_narrows_result(self) -> None:
         # One trap chunk is "resolved", the other is "active"; decision/rule are
         # also "active".  Filtering trap+rule+decision by lifecycle="resolved"
         # returns only the one resolved trap chunk — the lifecycle filter narrows.
-        rowids = self.s._rowids_for_facets(["trap", "rule", "decision"], lifecycle="resolved")
+        rowids = self.s._rowids_for_facets(["trap", "constraint", "decision"], lifecycle="resolved")
         self.assertEqual(len(rowids), 1)
 
     def test_lifecycle_filter_matches(self) -> None:
@@ -185,7 +185,7 @@ class RowidsForFacetsTests(unittest.TestCase):
 
     def test_authority_filter_narrows_result(self) -> None:
         # decision and rule are team-a; both trap chunks are team-b.
-        rowids = self.s._rowids_for_facets(["decision", "rule", "trap"], authority="team-a")
+        rowids = self.s._rowids_for_facets(["decision", "constraint", "trap"], authority="team-a")
         self.assertEqual(len(rowids), 2)
 
     def test_lifecycle_and_authority_and_combined(self) -> None:
@@ -209,8 +209,8 @@ class RowidsForFacetsTests(unittest.TestCase):
         self.assertEqual(self.s._rowids_for_facets([]), set())
 
     def test_result_is_cached(self) -> None:
-        rowids1 = self.s._rowids_for_facets(["rule"])
-        rowids2 = self.s._rowids_for_facets(["rule"])
+        rowids1 = self.s._rowids_for_facets(["constraint"])
+        rowids2 = self.s._rowids_for_facets(["constraint"])
         self.assertIs(rowids1, rowids2)
 
     def test_cache_key_includes_lifecycle_and_authority(self) -> None:
@@ -360,7 +360,7 @@ class HybridSearchFacetRowidsTests(unittest.TestCase):
 
     def test_facet_rowids_intersects_with_source_filter(self) -> None:
         # source_filter="docs" (all chunks) AND facet=rule → only rule chunk.
-        rule_rowids = self.s._rowids_for_facets(["rule"])
+        rule_rowids = self.s._rowids_for_facets(["constraint"])
         query_emb = _vec_for("rule must follow")
         results = self.s.hybrid_search(
             "rule must follow",
@@ -373,7 +373,7 @@ class HybridSearchFacetRowidsTests(unittest.TestCase):
         )
         self.assertGreater(len(results), 0)
         for r in results:
-            self.assertEqual(r.get("content_type"), "rule")
+            self.assertEqual(r.get("content_type"), "constraint")
 
     def test_empty_facet_rowids_returns_empty(self) -> None:
         query_emb = _vec_for("decision")
@@ -429,7 +429,7 @@ class HybridSearchFacetRowidsTests(unittest.TestCase):
         # (the build->expand path) rather than the paraphrase-routed branch.
         # Disabling the paraphrase router (rerank is off by default) bypasses
         # the routed early-returns so the flow reaches the final expand call —
-        # the most common production path and the one the live recall_rules
+        # the most common production path and the one the live facet-recall
         # leak traversed. Each hybrid_search expand call site threads
         # facet_rowids independently, so this path needs its own coverage.
         prev = os.environ.get("DAECORE_PARAPHRASE_ROUTE")
@@ -525,7 +525,8 @@ class FacetIngestAndSearchCompositionTests(unittest.TestCase):
         s = _open_searcher(self.cfg.index_path)
         try:
             decision_rowids = s._rowids_for_facets(["decision"])
-            rule_rowids = s._rowids_for_facets(["rule"])
+            # Legacy frontmatter `type: rule` folded to constraint at ingest.
+            rule_rowids = s._rowids_for_facets(["constraint"])
             self.assertEqual(len(decision_rowids), 1)
             self.assertEqual(len(rule_rowids), 1)
             self.assertTrue(decision_rowids.isdisjoint(rule_rowids))
@@ -536,7 +537,8 @@ class FacetIngestAndSearchCompositionTests(unittest.TestCase):
         self._build()
         s = _open_searcher(self.cfg.index_path)
         try:
-            rule_rowids = s._rowids_for_facets(["rule"])
+            # Legacy frontmatter `type: rule` folded to constraint at ingest.
+            rule_rowids = s._rowids_for_facets(["constraint"])
             query_emb = _vec_for("rule must follow")
             results = s.hybrid_search(
                 "rule must follow",
@@ -549,8 +551,8 @@ class FacetIngestAndSearchCompositionTests(unittest.TestCase):
             self.assertGreater(len(results), 0)
             for r in results:
                 self.assertEqual(
-                    r.get("content_type"), "rule",
-                    f"Expected only rule chunks; got: {r.get('content_type')}",
+                    r.get("content_type"), "constraint",
+                    f"Expected only constraint chunks; got: {r.get('content_type')}",
                 )
         finally:
             s.close()
@@ -636,9 +638,9 @@ class SearchCorpusByFacetsNamespaceTests(unittest.TestCase):
     def test_full_pool_profile_facet_includes_non_facet_chunks(self) -> None:
         # RFC recall-operations I2/I3: the operation default path ranks the
         # FULL pool weighted by a soft profile facet — it does NOT hard-filter
-        # to the facet's stamp. A query that matches the rule chunk, run under
-        # profile_facet='decision', still surfaces the (non-decision) rule
-        # chunk: membership is monotone, the facet only re-orders.
+        # to the facet's stamp. A query that matches the constraint chunk, run
+        # under profile_facet='decision', still surfaces the (non-decision)
+        # constraint chunk: membership is monotone, the facet only re-orders.
         results = self._server._search_corpus_by_facets(
             "rule must follow",
             _vec_for("rule must follow"),
@@ -650,7 +652,7 @@ class SearchCorpusByFacetsNamespaceTests(unittest.TestCase):
         self.assertGreater(len(results), 0)
         content_types = {r.get("content_type") for r in results}
         self.assertIn(
-            "rule", content_types,
+            "constraint", content_types,
             "full-pool profile facet must not hard-filter non-facet chunks",
         )
 
@@ -680,8 +682,8 @@ class SearchCorpusByFacetsNamespaceTests(unittest.TestCase):
         )
         self.assertEqual(results, [])
 
-    def test_recall_learnings_tool_full_pool_and_explicit_filter_end_to_end(self) -> None:
-        """Drive the REAL generated recall_learnings tool (the closure in
+    def test_recall_risks_tool_full_pool_and_explicit_filter_end_to_end(self) -> None:
+        """Drive the REAL generated recall_risks tool (the closure in
         _make_facet_recall_tool with profile facet 'trap'). Under the
         recall-operations full-pool contract the default ranks the WHOLE pool
         with 'trap' as a soft weight (no content_types hard gate), so a two-chunk
@@ -747,7 +749,7 @@ class SearchCorpusByFacetsNamespaceTests(unittest.TestCase):
         )
 
         tool = _recall._make_facet_recall_tool(
-            "recall_learnings", ["trap"], reconstitute=True,
+            "recall_risks", ["trap"], reconstitute=True,
         )
         out = tool("incident error root cause", threshold=-1.0, ctx=None)
 
@@ -767,9 +769,9 @@ class SearchCorpusByFacetsNamespaceTests(unittest.TestCase):
         self.assertIn("docs/trap.md", out_filtered)
         self.assertNotIn("docs/decision.md", out_filtered)
 
-    def test_recall_learnings_covers_retired_lessons_source_content(self) -> None:
+    def test_recall_risks_covers_retired_lessons_source_content(self) -> None:
         """A trap from the legacy `lessons` source remains reachable through
-        recall_learnings, which is now the sole public trap recall surface.
+        recall_risks, which is now the sole public trap recall surface.
         """
         from types import SimpleNamespace as _NS
 
@@ -830,7 +832,7 @@ class SearchCorpusByFacetsNamespaceTests(unittest.TestCase):
         )
 
         tool = _recall._make_facet_recall_tool(
-            "recall_learnings", ["trap"], reconstitute=True,
+            "recall_risks", ["trap"], reconstitute=True,
         )
         out = tool("retry storm duplicate ledger writes", threshold=-1.0, ctx=None)
 
@@ -1539,11 +1541,14 @@ class TimelineScopeFilteringTests(unittest.TestCase):
 
 
 # ===========================================================================
-# Tool registration: the 4 fixed facet tools + recall_timeline register by
+# Tool registration: the 5 fixed facet tools + recall_timeline register by
 # DEFAULT (facet routing is the built-in default, no flag).
 # ===========================================================================
 
-_FACET_TOOL_NAMES = {"recall_decisions", "recall_rules", "recall_design", "recall_learnings"}
+_FACET_TOOL_NAMES = {
+    "recall_decisions", "recall_constraints", "recall_mechanism",
+    "recall_procedure", "recall_risks",
+}
 
 
 class FacetToolRegistrationTests(unittest.TestCase):

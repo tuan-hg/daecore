@@ -27,10 +27,11 @@ tool at a single query.
 
 | If your question is about… | Tool |
 |---|---|
-| ADRs and design rationale (chose A over B because Z) | `mcp__daecore__recall_decisions` |
-| Active conventions and invariants | `mcp__daecore__recall_rules` |
-| How a system, schema, or mechanism is built | `mcp__daecore__recall_design` |
-| Past failures (TRAPs), resolved errors with root cause + fix, reusable patterns | `mcp__daecore__recall_learnings` |
+| ADRs and decision rationale (chose A over B because Z) | `mcp__daecore__recall_decisions` |
+| Active rules, policies, conventions, and invariants that must be followed | `mcp__daecore__recall_constraints` |
+| How a system works — how a system, component, schema, or API is structured, connected, or behaves | `mcp__daecore__recall_mechanism` |
+| How to perform an operation — sequenced steps, commands, or checklists for a task, runbook, or migration | `mcp__daecore__recall_procedure` |
+| Past failures (TRAPs), resolved errors with root cause + fix, known pitfalls | `mcp__daecore__recall_risks` |
 | Generated adaptive memory (lower authority than canonical) | `mcp__daecore__recall_memory` |
 | Date-ordered stream — "what changed around \<when\>?" | `mcp__daecore__recall_timeline` |
 | Recency / "what was I just working on?" (no parameter) | `mcp__daecore__recall_history()` |
@@ -51,7 +52,7 @@ different questions.
 2. **During work**, call additional targeted tools as new questions arise.
    Each tool answers a different intent; use whichever fits the question
    at hand. Calling `recall_decisions` before an ADR-touching change and
-   `recall_learnings` before touching a historically error-prone path in
+   `recall_risks` before touching a historically error-prone path in
    the same session is the expected pattern, not an exception.
 3. **After discovering anything worth keeping** — a trap, pattern,
    decision, preference, constraint, important observation, or session
@@ -121,7 +122,7 @@ excerpt fences.
 
 | Layer | Lifetime | Visibility | Recall path |
 |---|---|---|---|
-| Canonical corpus (your repo's `lessons.md`, ADRs, runbooks, rules, design canon, and other configured indexed sources) | Repo lifetime, version-controlled or configured source lifetime | Anyone reading the repo / Daecore recall corpus | `mcp__daecore__recall_learnings` / `recall_decisions` / etc. |
+| Canonical corpus (your repo's `lessons.md`, ADRs, runbooks, rules, design canon, and other configured indexed sources) | Repo lifetime, version-controlled or configured source lifetime | Anyone reading the repo / Daecore recall corpus | `mcp__daecore__recall_risks` / `recall_decisions` / etc. |
 | Daecore generated memory | Cross-session, cross-runtime, cross-IDE; stored under the Daecore home | Any MCP-aware client connected to Daecore | `mcp__daecore__recall_memory` |
 
 Route by content nature, not by reflex. Authority levels are not

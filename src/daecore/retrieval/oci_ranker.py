@@ -58,9 +58,10 @@ _LIFECYCLE_SCORE = {
 # an affinity (brief, general search) leave the facet axis null.
 _TOOL_FACET_AFFINITY = {
     'recall_decisions': 'decision',
-    'recall_rules': 'rule',
-    'recall_learnings': 'trap',
-    'recall_design': 'design',
+    'recall_constraints': 'constraint',
+    'recall_risks': 'trap',
+    'recall_mechanism': 'mechanism',
+    'recall_procedure': 'procedure',
 }
 
 _RECENCY_HALFLIFE_DAYS = 90.0

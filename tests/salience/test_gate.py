@@ -132,7 +132,7 @@ class ObservationFloorTests:
     def test_actionable_facet_keeps_base_bar(self) -> None:
         # A trap at the same 0.4 score clears the base bar — the higher
         # observation bar does NOT apply to actionable facets.
-        for facet in ('trap', 'decision', 'rule', 'design'):
+        for facet in ('trap', 'decision', 'constraint', 'mechanism', 'procedure'):
             r = apply_gate([_cand(content_type=facet, score=0.4)],
                            _anchored(), SessionState(), self.cfg)
             assert len(r.survivors) == 1, f'{facet} should fire at 0.4'

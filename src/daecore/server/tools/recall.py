@@ -1,5 +1,6 @@
-"""Recall tool factory: fixed facet tools (recall_decisions, recall_rules,
-recall_design, recall_learnings), recall_timeline, and recall_history.
+"""Recall tool factory: fixed facet tools (recall_decisions, recall_constraints,
+recall_mechanism, recall_procedure, recall_risks), recall_timeline, and
+recall_history.
 
 All recall tools are hand-built here — no source-name-based `recall_<name>`
 tools are ever minted. Ingestion is unchanged (sources are still parsed,
@@ -27,12 +28,12 @@ def empty_result_metadata(
     query_l = (query or '').lower()
     knowledge_terms = {'what', 'why', 'how', 'pattern', 'rule', 'decision', 'lesson', 'error'}
     # A knowledge-shaped query (lessons, rules, rationale) routes to the
-    # learnings facet recall; everything else falls back to `brief`. There is
-    # no `recall_expertise` tool — knowledge intent is served by the four facet
-    # recalls, of which recall_learnings absorbs the lesson/error/pattern axis.
+    # trap facet recall; everything else falls back to `brief`. There is
+    # no `recall_expertise` tool — knowledge intent is served by the fixed facet
+    # recalls, of which recall_risks absorbs the lesson/error/pitfall axis.
     suggested = 'brief'
     if any(term in query_l for term in knowledge_terms):
-        suggested = 'recall_learnings'
+        suggested = 'recall_risks'
     import daecore.server as _s
     try:
         building = _s.index_build_in_progress()
@@ -77,6 +78,34 @@ def empty_result_metadata(
 # ---------------------------------------------------------------------------
 # Facet-routed recall tools (the built-in default)
 # ---------------------------------------------------------------------------
+
+# One intent sentence per facet, prepended to each tool's description so an
+# agent picks by question shape: mechanism answers "how does this system
+# work?", procedure answers "what steps do I run?", and they are not
+# interchangeable.
+_FACET_TOOL_INTENT: dict[str, str] = {
+    'decision': (
+        'Recall recorded decisions: choices of one option over alternatives, '
+        'with their rationale (ADR-style "chose A over B because Z").'
+    ),
+    'constraint': (
+        'Recall active constraints: rules, policies, conventions, and '
+        'invariants that must be followed.'
+    ),
+    'mechanism': (
+        'Recall how a system works: how a system, component, schema, API, or '
+        'mechanism is structured, connected, or behaves.'
+    ),
+    'procedure': (
+        'Recall how to perform an operation: sequenced actions, commands, or '
+        'checklist steps for a task, runbook, operation, or migration.'
+    ),
+    'trap': (
+        'Recall known risks: past failures (traps), bugs, pitfalls, and '
+        'resolved errors with root cause and fix.'
+    ),
+}
+
 
 def _make_facet_recall_tool(
     tool_name: str,
@@ -356,8 +385,11 @@ def _make_facet_recall_tool(
             summary=summary,
         )
 
+    intent = _FACET_TOOL_INTENT.get(query_facet, '')
+    intent_line = f"{intent}\n\n" if intent else ''
     _tool.__name__ = tool_name
     _tool.__doc__ = (
+        f"{intent_line}"
         f"Recall operation for the '{query_facet}' facet: ranks the full "
         f"hybrid-search pool over every memory class — corpus docs plus "
         f"written/imported memory records — leaning toward the facet by a soft "
@@ -694,17 +726,18 @@ def _register_facet_recall_tools():
     these tools.
     """
     # (tool_name, content_types, reconstitute) — content_types is the single
-    # routing axis, matched by set-membership. recall_learnings (set ∋ trap) is
+    # routing axis, matched by set-membership. recall_risks (set ∋ trap) is
     # the unified trap recall: a resolved error and a generalized lesson are
-    # both learnings, and reconstitution of multi-chunk error entries is a
+    # both risk evidence, and reconstitution of multi-chunk error entries is a
     # property of how the source was parsed
     # (only bullet-errors entries split into sibling chunks), so it runs for
-    # recall_learnings and is a no-op on hits without siblings.
+    # recall_risks and is a no-op on hits without siblings.
     _tool_specs = [
-        ('recall_decisions', ['decision'], False),
-        ('recall_rules',     ['rule'], False),
-        ('recall_design',    ['design'], False),
-        ('recall_learnings', ['trap'], True),
+        ('recall_decisions',   ['decision'], False),
+        ('recall_constraints', ['constraint'], False),
+        ('recall_mechanism',   ['mechanism'], False),
+        ('recall_procedure',   ['procedure'], False),
+        ('recall_risks',       ['trap'], True),
     ]
     for name, types_, reconstitute in _tool_specs:
         tool_fn = _make_facet_recall_tool(

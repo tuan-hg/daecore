@@ -13,7 +13,7 @@ from daecore.memory.inspection import (
     write_inspection_audit,
 )
 
-_TEST_FACETS = ('trap', 'decision', 'rule', 'design')
+_TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 
 def _remember_typed(store, content, types, **kw):
     """Write a record with EXACTLY `types` as its facet set, deterministically."""
@@ -34,7 +34,7 @@ def _config(root):
 def test_inspect_memory_record_returns_record_events_edges_and_links(tmp_path):
     config = _config(tmp_path)
     store = MemoryStore(config)
-    linked = _remember_typed(store, 'linked memory', ['design'])
+    linked = _remember_typed(store, 'linked memory', ['mechanism'])
     record = _remember_typed(
         store, 'inspectable memory', ['decision'],
         tags=['ops'],

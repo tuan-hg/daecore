@@ -13,7 +13,7 @@ from daecore.memory import (
     MemoryTier,
 )
 
-_TEST_FACETS = ('trap', 'decision', 'rule', 'design')
+_TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 
 def _remember_typed(store, content, types, **kw):
     """Write a record with EXACTLY `types` as its facet set, deterministically."""
@@ -346,7 +346,8 @@ class Phase25MultiTypeAndAutoTierTests(unittest.TestCase):
     def test_tier_for_types_single_type_mapping(self):
         from daecore.memory.schema import tier_for_types
         self.assertEqual(tier_for_types(['trap']), MemoryTier.LONG)
-        self.assertEqual(tier_for_types(['design']), MemoryTier.LONG)
+        self.assertEqual(tier_for_types(['mechanism']), MemoryTier.LONG)
+        self.assertEqual(tier_for_types(['procedure']), MemoryTier.LONG)
         self.assertEqual(tier_for_types(['decision']), MemoryTier.LONG)
         self.assertEqual(tier_for_types(['constraint']), MemoryTier.LONG)
         self.assertEqual(tier_for_types(['observation']), MemoryTier.SHORT)
@@ -386,8 +387,8 @@ class Phase25MultiTypeAndAutoTierTests(unittest.TestCase):
         # `type=` (singular alias) has been removed; migrated to _remember_typed.
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(_config(Path(td)))
-            r = _remember_typed(store, "legacy single", ['design'])
-            self.assertEqual(r.types, ['design'])
+            r = _remember_typed(store, "legacy single", ['mechanism'])
+            self.assertEqual(r.types, ['mechanism'])
 
     def test_remember_rejects_multi_input_ambiguity(self):
         with tempfile.TemporaryDirectory() as td:

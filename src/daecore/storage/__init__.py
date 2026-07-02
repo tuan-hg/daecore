@@ -545,8 +545,9 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
         metadata        TEXT,
         -- Facet-routing columns (nullable; NULL on unclassified chunks).
         -- content_types is the routing authority: a JSON array of the core
-        -- facet stamps (sorted; subset of trap/decision/rule/design plus
-        -- observation). content_type stays as the derived singular primary
+        -- facet stamps (sorted; subset of trap/decision/constraint/mechanism/
+        -- procedure plus observation). content_type stays as the derived
+        -- singular primary
         -- (fixed precedence) for the per-single-type consumers
         -- (action_vector, salience). authority + lifecycle_state feed
         -- composite ranking; facet_confidence records the classifier margin.

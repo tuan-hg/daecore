@@ -10,7 +10,7 @@ adoption signal, not a ranking-quality one. Read-only over the existing
 Two shares are reported because they answer different questions:
   - composer_share   = brief + prepare_agent_context / total. "Reached for the
                        broad composer instead of a targeted source."
-  - facet_fire_share = the four facet recalls / total. "Actually exercised the
+  - facet_fire_share = the five facet recalls / total. "Actually exercised the
                        facet axis" (the subset that carries a query facet, so the
                        OCI facet_match coefficient can act).
 Everything else (recall_memory, recall_handoffs, recall_research, …) is a
@@ -27,7 +27,10 @@ COMPOSER_TOOLS = frozenset({'brief', 'prepare_agent_context'})
 # The facet-routed recalls (see retrieval.oci_ranker / recall._register_facet_recall_tools):
 # each carries a single query facet, so a call here is the only traffic where the
 # facet_match axis is non-null and the facet coefficient can reorder.
-FACET_TOOLS = frozenset({'recall_decisions', 'recall_rules', 'recall_design', 'recall_learnings'})
+FACET_TOOLS = frozenset({
+    'recall_decisions', 'recall_constraints', 'recall_mechanism',
+    'recall_procedure', 'recall_risks',
+})
 
 
 def _share(n: int, d: int) -> float:

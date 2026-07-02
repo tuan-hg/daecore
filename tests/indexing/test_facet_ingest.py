@@ -38,7 +38,7 @@ from daecore.workspace.registry import (
     register_workspace,
 )
 
-_TEST_FACETS = ('trap', 'decision', 'rule', 'design')
+_TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 
 def _remember_typed(store, content, types, **kw):
     """Write a record with EXACTLY `types` as its facet set, deterministically."""
@@ -218,8 +218,10 @@ class FacetIngestCompositionTests(unittest.TestCase):
         # is stamped canonical explicitly (the epistemic bridge contract,
         # None -> canonical, made durable at write time).
         self.assertEqual(dec["authority"], "canonical")
+        # Legacy frontmatter `type: rule` folds to its successor facet at the
+        # deterministic tier, so old-vocabulary docs stay reachable.
         rule = rows["docs/rules/coding.md"]
-        self.assertEqual((rule["content_type"], rule["action_vector"]), ("rule", "require"))
+        self.assertEqual((rule["content_type"], rule["action_vector"]), ("constraint", "require"))
         trap = rows["docs/errors-resolved.md"]
         self.assertEqual((trap["content_type"], trap["action_vector"]), ("trap", "guard"))
 
@@ -289,7 +291,9 @@ class FacetIngestCompositionTests(unittest.TestCase):
         # recall tools. The name tier is deterministic, so it fires with no
         # classifier staged (the isolated build clears the classifier env).
         import json
-        for name, ct in (("decisions", "decision"), ("rules", "rule"), ("design", "design")):
+        for name, ct in (
+            ("decisions", "decision"), ("rules", "constraint"), ("design", "mechanism"),
+        ):
             rel = f"{name}/doc.md"
             p = self.repo / "docs" / rel
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -320,7 +324,7 @@ class FacetIngestCompositionTests(unittest.TestCase):
         # A renamed/archived lesson log with parser='auto' (NOT named
         # lessons/errors, NOT a pinned bullet_* parser) must still trap-stamp by
         # its parsed base_shape, so its content stays reachable through
-        # recall_learnings when no classifier bundle is staged.
+        # recall_risks when no classifier bundle is staged.
         log = self.repo / "notes" / "q1-2026.md"
         log.parent.mkdir(parents=True, exist_ok=True)
         log.write_text(
@@ -363,7 +367,7 @@ class FacetIngestCompositionTests(unittest.TestCase):
     def test_bullet_shaped_source_stamps_trap_regardless_of_name(self) -> None:
         # An archived / arbitrarily-named log routes to trap by its bullet SHAPE
         # (the pinned parser), not by an enumerated source name — so a rotated
-        # `*_archive` or any renamed log reaches recall_learnings with no
+        # `*_archive` or any renamed log reaches recall_risks with no
         # name-specific special-casing.
         archive = self.repo / "archive" / "lessons-2026-q1.md"
         archive.parent.mkdir(parents=True, exist_ok=True)
@@ -404,17 +408,17 @@ class FacetIngestCompositionTests(unittest.TestCase):
             self.assertEqual(row["content_types"], '["trap"]')
 
     def test_override_pins_facet_over_classifier(self) -> None:
-        # Pin the orthogonal note (which otherwise abstains) to a constraint.
-        # constraint folds into rule on EVERY deterministic tier — override
-        # included — so the pinned chunk stays reachable through the rule
-        # facet filter.
+        # Pin the orthogonal note (which otherwise abstains) with the legacy
+        # `rule` label. Legacy aliases fold on EVERY deterministic tier —
+        # override included — so the pinned chunk stays reachable through the
+        # constraint facet filter.
         cfg = _make_config(
             self.repo,
-            overrides=[OverrideConfig(path_glob="docs/notes/orthogonal.md", content_type="constraint")],
+            overrides=[OverrideConfig(path_glob="docs/notes/orthogonal.md", content_type="rule")],
         )
         _build_isolated(cfg)
         row = _rows(cfg.index_path)["docs/notes/orthogonal.md"]
-        self.assertEqual(row["content_type"], "rule")
+        self.assertEqual(row["content_type"], "constraint")
         self.assertEqual(row["action_vector"], "require")
 
     def test_warm_rebuild_reuses_facet_cache_skips_classifier(self) -> None:
@@ -433,7 +437,7 @@ class FacetIngestCompositionTests(unittest.TestCase):
 
             def classify_batch(self, texts, *, on_progress=None):
                 calls["n"] += len(texts)
-                return [FacetStamps(content_types=("design",), posteriors={"design": 0.7},
+                return [FacetStamps(content_types=("mechanism",), posteriors={"mechanism": 0.7},
                                     classifier_version="stub@1", tau_version="stub-tau")
                         for _ in texts]
 
@@ -448,9 +452,9 @@ class FacetIngestCompositionTests(unittest.TestCase):
         _build_with_clf()
         first = calls["n"]
         self.assertGreater(first, 0, "cold build must invoke the classifier")
-        # The classifier stamp persisted (the two unlabeled notes → design).
+        # The classifier stamp persisted (the two unlabeled notes → mechanism).
         rows = _rows(self.cfg.index_path)
-        self.assertEqual(rows["docs/notes/freeform.md"]["content_type"], "design")
+        self.assertEqual(rows["docs/notes/freeform.md"]["content_type"], "mechanism")
         self.assertEqual(rows["docs/notes/freeform.md"]["classifier_version"], "stub@1")
 
         calls["n"] = 0
@@ -462,7 +466,7 @@ class FacetIngestCompositionTests(unittest.TestCase):
         )
         # Facets survive the cache round-trip unchanged.
         rows2 = _rows(self.cfg.index_path)
-        self.assertEqual(rows2["docs/notes/freeform.md"]["content_type"], "design")
+        self.assertEqual(rows2["docs/notes/freeform.md"]["content_type"], "mechanism")
         self.assertEqual(rows2["docs/notes/freeform.md"]["classifier_version"], "stub@1")
 
 
@@ -606,8 +610,11 @@ class ClassifyAndStampHelperTests(unittest.TestCase):
             def classify_batch(self, texts, *, on_progress=None):
                 return [
                     FacetStamps(
-                        content_types=("decision", "rule"),
-                        posteriors={"trap": 0.1, "decision": 0.9, "rule": 0.99, "design": 0.2},
+                        content_types=("decision", "constraint"),
+                        posteriors={
+                            "trap": 0.1, "decision": 0.9,
+                            "constraint": 0.99, "mechanism": 0.2,
+                        },
                         classifier_version="stub@test",
                         tau_version="stub-tau",
                     )
@@ -628,8 +635,8 @@ class ClassifyAndStampHelperTests(unittest.TestCase):
         self.assertEqual(by["docs/decisions/a.md"]["content_types"], ["decision"])
         self.assertIsNone(by["docs/decisions/a.md"]["facet_posteriors"])
         gen = by["general/x.md"]
-        self.assertEqual(gen["content_types"], ["decision", "rule"])
-        self.assertEqual(gen["content_type"], "rule")  # primary precedence: rule > decision
+        self.assertEqual(gen["content_types"], ["decision", "constraint"])
+        self.assertEqual(gen["content_type"], "constraint")  # primary precedence: constraint > decision
         self.assertEqual(gen["classifier_version"], "stub@test")
         self.assertEqual(gen["tau_version"], "stub-tau")
         self.assertAlmostEqual(gen["facet_confidence"], 0.99)  # primary's posterior
@@ -691,16 +698,16 @@ class ClassifyAndStampHelperTests(unittest.TestCase):
         chunk = {"source": "general", "source_path": "general/x.md",
                  "section_path": "## X", "content": _CLASSIFY_BODY}
         cid = storage.chunk_id(chunk["content"], chunk["source_path"], chunk["section_path"])
-        cached = FacetStamps(content_types=("rule",), posteriors={"rule": 0.8},
+        cached = FacetStamps(content_types=("constraint",), posteriors={"constraint": 0.8},
                              classifier_version="v9", tau_version="t9")
 
         indexer._classify_and_stamp_facets(
             cfg, [chunk], classifier=_CountingStub(), facet_cache={cid: cached},
         )
         self.assertEqual(calls["n"], 0, "cached chunk must not re-invoke the classifier")
-        # Reused the cached stamp ("rule"), not the stub's fresh ("decision").
-        self.assertEqual(chunk["content_types"], ["rule"])
-        self.assertEqual(chunk["content_type"], "rule")
+        # Reused the cached stamp ("constraint"), not the stub's fresh ("decision").
+        self.assertEqual(chunk["content_types"], ["constraint"])
+        self.assertEqual(chunk["content_type"], "constraint")
         self.assertEqual(chunk["classifier_version"], "v9")
 
     def test_classify_cache_invalidates_on_version_change(self) -> None:
@@ -726,7 +733,7 @@ class ClassifyAndStampHelperTests(unittest.TestCase):
         chunk = {"source": "general", "source_path": "general/x.md",
                  "section_path": "## X", "content": _CLASSIFY_BODY}
         cid = storage.chunk_id(chunk["content"], chunk["source_path"], chunk["section_path"])
-        stale = FacetStamps(content_types=("rule",), posteriors={"rule": 0.8},
+        stale = FacetStamps(content_types=("constraint",), posteriors={"constraint": 0.8},
                             classifier_version="v8", tau_version="t9")  # old classifier_version
 
         indexer._classify_and_stamp_facets(

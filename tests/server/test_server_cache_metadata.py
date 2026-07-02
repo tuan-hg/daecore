@@ -53,14 +53,14 @@ class BannerTests(unittest.TestCase):
 
     def test_bold_style(self):
         os.environ['DAECORE_BANNER_STYLE'] = 'bold'
-        b = self.server._format_banner('recall_learnings', 1, 12.4)
+        b = self.server._format_banner('recall_risks', 1, 12.4)
         self.assertTrue(b.startswith('**Daecore** · '))
         # No backtick token in bold variant.
         self.assertNotIn('`Daecore`', b)
 
     def test_code_style(self):
         os.environ['DAECORE_BANNER_STYLE'] = 'code'
-        b = self.server._format_banner('recall_learnings', 0, 8.0)
+        b = self.server._format_banner('recall_risks', 0, 8.0)
         self.assertTrue(b.startswith('`Daecore` · '))
         # No bold wrap in code variant.
         self.assertFalse(b.startswith('**'))
@@ -74,7 +74,7 @@ class BannerTests(unittest.TestCase):
         self.assertTrue(b.startswith('**`Daecore`**'))
 
     def test_singular_hit_pluralization(self):
-        b = self.server._format_banner('recall_learnings', 1, 5.0)
+        b = self.server._format_banner('recall_risks', 1, 5.0)
         self.assertIn(' · 1 hit · ', b)
         self.assertNotIn('1 hits', b)
 
@@ -116,7 +116,7 @@ class BannerTests(unittest.TestCase):
     def test_banner_disabled_returns_body_unchanged(self):
         os.environ['DAECORE_BANNER'] = '0'
         body = 'plain tool output'
-        out = self.server._wrap_with_banner('recall_learnings', body, 3, 50.0)
+        out = self.server._wrap_with_banner('recall_risks', body, 3, 50.0)
         self.assertEqual(out, body)
 
     def test_wrap_prepends_banner_with_blank_line(self):
@@ -163,7 +163,7 @@ class ResultCacheTests(unittest.TestCase):
         self.server._cache_clear()
 
     def test_miss_then_hit(self):
-        key = ('recall_learnings', 'a query', 0.35, 20)
+        key = ('recall_risks', 'a query', 0.35, 20)
         self.assertIsNone(self.server._cache_get(key))
         self.server._cache_put(key, 'BODY', 5)
         # Second get hits. _cache_put stores a (body, hits, results)

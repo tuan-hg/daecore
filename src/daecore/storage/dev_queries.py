@@ -108,11 +108,11 @@ def seed_demo_queries(
         'api/src/payments/stripe.ts',
     )
     samples: list[tuple[str, str]] = [
-        ('recall_learnings', 'stripe webhook signature verification'),
-        ('recall_learnings', 'idempotency key collision under retries'),
-        ('recall_learnings', 'jwt token rotation grace window'),
-        ('recall_learnings', 'payment failure recovery'),
-        ('recall_learnings', 'database deadlock under high contention'),
+        ('recall_risks', 'stripe webhook signature verification'),
+        ('recall_risks', 'idempotency key collision under retries'),
+        ('recall_risks', 'jwt token rotation grace window'),
+        ('recall_risks', 'payment failure recovery'),
+        ('recall_risks', 'database deadlock under high contention'),
         ('recall_decisions', 'rail switch deadline'),
         ('recall_decisions', 'sqlite vs postgres for embeddings'),
         ('recall_research', 'late chunking for retrieval quality'),

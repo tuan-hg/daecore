@@ -209,10 +209,10 @@ def test_cmd_reclassify_restamps_posterior_less_records(tmp_path, monkeypatch):
     _seed_posterior_less(args, record_id="mem_legacy_decision", declared="decision")
 
     def _fake_classify(_content):
-        posteriors = {f: 0.02 for f in ("trap", "decision", "rule", "design")}
-        posteriors["rule"] = 0.91
+        posteriors = {f: 0.02 for f in ("trap", "decision", "constraint", "mechanism", "procedure")}
+        posteriors["constraint"] = 0.91
         return FacetStamps(
-            content_types=("rule",), posteriors=posteriors,
+            content_types=("constraint",), posteriors=posteriors,
             classifier_version="tclf", tau_version="ttau",
         )
 
@@ -229,8 +229,8 @@ def test_cmd_reclassify_restamps_posterior_less_records(tmp_path, monkeypatch):
     assert cli.cmd_reclassify(args) == 0
 
     rec = MemoryStore(_load_config(args)).get("mem_legacy_decision")
-    assert rec.types == ["rule"]              # routing from the classifier
-    assert rec.content_type == "rule"
+    assert rec.types == ["constraint"]              # routing from the classifier
+    assert rec.content_type == "constraint"
     assert rec.declared_types == ["decision"]  # prior declared type → provenance
     assert rec.facet_posteriors is not None    # INV-2: posterior-backed
     assert rec.classifier_version == "tclf"
@@ -268,10 +268,10 @@ def test_cmd_reclassify_scoped_filters_by_workspace(tmp_path, monkeypatch):
     )
 
     def _fake_classify(_content):
-        posteriors = {f: 0.02 for f in ("trap", "decision", "rule", "design")}
-        posteriors["rule"] = 0.91
+        posteriors = {f: 0.02 for f in ("trap", "decision", "constraint", "mechanism", "procedure")}
+        posteriors["constraint"] = 0.91
         return FacetStamps(
-            content_types=("rule",), posteriors=posteriors,
+            content_types=("constraint",), posteriors=posteriors,
             classifier_version="tclf", tau_version="ttau",
         )
 
@@ -311,10 +311,10 @@ def test_cmd_reclassify_all_restamps_every_workspace(tmp_path, monkeypatch):
     _seed_posterior_less(args, record_id="mem_b", declared="decision", workspace_id="ws-b")
 
     def _fake_classify(_content):
-        posteriors = {f: 0.02 for f in ("trap", "decision", "rule", "design")}
-        posteriors["rule"] = 0.91
+        posteriors = {f: 0.02 for f in ("trap", "decision", "constraint", "mechanism", "procedure")}
+        posteriors["constraint"] = 0.91
         return FacetStamps(
-            content_types=("rule",), posteriors=posteriors,
+            content_types=("constraint",), posteriors=posteriors,
             classifier_version="tclf", tau_version="ttau",
         )
 
@@ -354,19 +354,19 @@ def test_cmd_reclassify_preserves_empty_declared_types_for_classify_on_write(
         id="mem_classify_on_write",
         content="The write path classifies before persisting.",
         tier=MemoryTier.LONG,
-        types=["rule"],
-        content_type="rule",
-        facet_posteriors={"trap": 0.05, "decision": 0.05, "rule": 0.85, "design": 0.05},
+        types=["constraint"],
+        content_type="constraint",
+        facet_posteriors={"trap": 0.05, "decision": 0.05, "constraint": 0.85, "mechanism": 0.05},
         classifier_version="old-clf",
         tau_version="old-tau",
         declared_types=None,
     ))
 
     def _fake_classify(_content):
-        posteriors = {f: 0.02 for f in ("trap", "decision", "rule", "design")}
-        posteriors["rule"] = 0.91
+        posteriors = {f: 0.02 for f in ("trap", "decision", "constraint", "mechanism", "procedure")}
+        posteriors["constraint"] = 0.91
         return FacetStamps(
-            content_types=("rule",), posteriors=posteriors,
+            content_types=("constraint",), posteriors=posteriors,
             classifier_version="tclf", tau_version="ttau",
         )
 
@@ -379,7 +379,7 @@ def test_cmd_reclassify_preserves_empty_declared_types_for_classify_on_write(
 
     rec = MemoryStore(_load_config(args)).get("mem_classify_on_write")
     assert rec.classifier_version == "tclf"   # re-stamped with the new classifier
-    assert not rec.declared_types             # NOT fabricated to ["rule"]
+    assert not rec.declared_types             # NOT fabricated to ["constraint"]
 
 
 def test_cmd_reclassify_emits_tui_output(tmp_path, monkeypatch, capsys):
@@ -394,10 +394,10 @@ def test_cmd_reclassify_emits_tui_output(tmp_path, monkeypatch, capsys):
     _seed_posterior_less(args, record_id="mem_visible", declared="decision", workspace_id=None)
 
     def _fake_classify(_content):
-        posteriors = {f: 0.02 for f in ("trap", "decision", "rule", "design")}
-        posteriors["rule"] = 0.91
+        posteriors = {f: 0.02 for f in ("trap", "decision", "constraint", "mechanism", "procedure")}
+        posteriors["constraint"] = 0.91
         return FacetStamps(
-            content_types=("rule",), posteriors=posteriors,
+            content_types=("constraint",), posteriors=posteriors,
             classifier_version="tclf", tau_version="ttau",
         )
 

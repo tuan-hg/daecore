@@ -111,7 +111,7 @@ class FacetMemoryFederationTests(unittest.TestCase):
         self.addCleanup(_restore)
 
         self.tool = _recall._make_facet_recall_tool(
-            'recall_learnings', ['trap'], reconstitute=True,
+            'recall_risks', ['trap'], reconstitute=True,
         )
 
     def _call(self, query: str, **kwargs) -> str:
@@ -299,7 +299,7 @@ class FacetMemoryFederationComposerTests(unittest.TestCase):
                 tier=MemoryTier.LONG,
                 now=now,
                 types=['trap'],
-                facet_posteriors={'trap': 0.95, 'decision': 0.02, 'rule': 0.02, 'design': 0.01},
+                facet_posteriors={'trap': 0.95, 'decision': 0.02, 'constraint': 0.02, 'mechanism': 0.01},
                 classifier_version='test-clf',
                 tau_version='test-tau',
             )

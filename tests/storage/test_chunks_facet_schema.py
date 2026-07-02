@@ -135,9 +135,9 @@ class ChunksFacetSchemaTests(unittest.TestCase):
             self.conn,
             chunk=_chunk(
                 content='classified multi-label',
-                content_type='rule',
-                content_types=['rule', 'design'],
-                facet_posteriors={'trap': 0.1, 'decision': 0.2, 'rule': 0.98, 'design': 0.99},
+                content_type='constraint',
+                content_types=['constraint', 'mechanism'],
+                facet_posteriors={'trap': 0.1, 'decision': 0.2, 'constraint': 0.98, 'mechanism': 0.99},
                 classifier_version='clf@abc12345',
                 tau_version='tau-test',
             ),
@@ -147,10 +147,10 @@ class ChunksFacetSchemaTests(unittest.TestCase):
         row = self.conn.execute(
             'SELECT content_types, facet_posteriors, classifier_version, tau_version FROM chunks'
         ).fetchone()
-        self.assertEqual(storage.decode_content_types(row['content_types']), ['design', 'rule'])
+        self.assertEqual(storage.decode_content_types(row['content_types']), ['constraint', 'mechanism'])
         self.assertEqual(
             storage.decode_posteriors(row['facet_posteriors']),
-            {'trap': 0.1, 'decision': 0.2, 'rule': 0.98, 'design': 0.99},
+            {'trap': 0.1, 'decision': 0.2, 'constraint': 0.98, 'mechanism': 0.99},
         )
         self.assertEqual(row['classifier_version'], 'clf@abc12345')
         self.assertEqual(row['tau_version'], 'tau-test')
@@ -182,7 +182,7 @@ class ChunksFacetSchemaTests(unittest.TestCase):
             content_type='trap', content_types=['trap'],
             lifecycle_state='active', authority=None,
             facet_confidence=0.9, action_vector='guard', corpus_date=None,
-            facet_posteriors={'trap': 0.9, 'decision': 0.1, 'rule': 0.0, 'design': 0.0},
+            facet_posteriors={'trap': 0.9, 'decision': 0.1, 'constraint': 0.0, 'mechanism': 0.0},
             classifier_version='clf@abc12345', tau_version='tau-test',
             zone='docs',
             now_epoch=2000,

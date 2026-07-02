@@ -50,8 +50,9 @@ _FENCE_RE = re.compile(r'<\s*/?\s*system-reminder\s*>?', re.IGNORECASE)
 
 def _facet_tag(candidate: SalienceCandidate) -> str:
     """A descriptive, non-imperative label so the agent calibrates trust. Prefer
-    the intake comprehension facet (content_type: trap/decision/rule/design/
-    observation); fall back to the epistemic-class pedigree, then 'unknown'."""
+    the intake comprehension facet (content_type: trap/decision/constraint/
+    mechanism/procedure/observation); fall back to the epistemic-class pedigree,
+    then 'unknown'."""
     return f"[{candidate.content_type or candidate.epistemic_class or 'unknown'}]"
 
 

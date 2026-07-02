@@ -245,9 +245,10 @@ canon, and other indexed sources; subject to index freshness), generated
 memory, timeline/history context, and lifecycle/conflict governance.
 
 Each recall tool answers a DIFFERENT QUESTION INTENT — they are not
-interchangeable. Pick by intent, not by reflex. `recall_learnings` is for past
-failures only; design rationale, current rules, recipes, session state, and
-adaptive memory each live in their own surface.
+interchangeable. Pick by intent, not by reflex. `recall_risks` is for past
+failures only; decision rationale, current constraints, system mechanics,
+operational procedures, session state, and adaptive memory each live in their
+own surface.
 
 AUTHORITY LAYERS:
   - canonical corpus           configured docs/rules/ADRs/runbooks/design canon;
@@ -262,12 +263,18 @@ AUTHORITY LAYERS:
                                authority labels, promotion, and decay gates
 
 INTENT-TO-TOOL TABLE:
-  - recall_decisions(query)     ADRs and design rationale.
-  - recall_rules(query)         active conventions and invariants.
-  - recall_design(query)        design rationale and structure — how a system,
-                                schema, or mechanism is built.
-  - recall_learnings(query)     past failures (TRAPs), resolved errors with root
-                                cause + fix, and reusable patterns.
+  - recall_decisions(query)     ADRs and decision rationale (chose A over B
+                                because Z).
+  - recall_constraints(query)   active rules, policies, conventions, and
+                                invariants that must be followed.
+  - recall_mechanism(query)     how a system works — how a system, component,
+                                schema, API, or mechanism is structured,
+                                connected, or behaves.
+  - recall_procedure(query)     how to perform an operation — sequenced steps,
+                                commands, or checklists for a task, runbook,
+                                operation, or migration.
+  - recall_risks(query)         past failures (TRAPs), resolved errors with root
+                                cause + fix, and known pitfalls.
   - recall_memory(query)        introspect generated adaptive memory (lower
                                 authority than canonical recalls); for "what
                                 has been remembered about X?" / "is there an
@@ -304,7 +311,7 @@ INTENT-TO-TOOL TABLE:
                                 write/store/save intent, call remember.
   - refresh_archive             only after sources are known to have changed
 
-ZERO-RESULT IS A SEMANTIC ANSWER. If `recall_learnings` finds nothing, that means
+ZERO-RESULT IS A SEMANTIC ANSWER. If `recall_risks` finds nothing, that means
 "no past failure or pattern has been logged on this topic" — that is the correct
 answer to "has this gotcha been seen?". Do NOT auto-fan-out to other sources
 expecting them to fill in; their chunks answer different questions and would be

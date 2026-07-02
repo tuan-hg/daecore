@@ -23,7 +23,7 @@ from daecore.workspace.registry import (
 )
 from daecore.retrieval import indexer
 
-_TEST_FACETS = ('trap', 'decision', 'rule', 'design')
+_TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 
 def _remember_typed(store, content, types, **kw):
     """Write a record with EXACTLY `types` as its facet set, deterministically."""
@@ -212,7 +212,7 @@ def test_warm_global_rebuild_reuses_facet_and_memory_caches(tmp_path):
         def classify_batch(self, texts, *, on_progress=None):
             calls["n"] += len(texts)
             return [
-                FacetStamps(content_types=("design",), posteriors={"design": 0.7},
+                FacetStamps(content_types=("mechanism",), posteriors={"mechanism": 0.7},
                             classifier_version="stub@1", tau_version="stub-tau")
                 for _ in texts
             ]
@@ -263,7 +263,7 @@ def test_warm_global_rebuild_reuses_facet_and_memory_caches(tmp_path):
         }
     finally:
         conn.close()
-    assert "design" in cts, (
+    assert "mechanism" in cts, (
         "warm rebuild must re-apply the cached classifier stamp, not leave NULL"
     )
 

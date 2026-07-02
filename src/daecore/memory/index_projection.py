@@ -27,9 +27,10 @@ from daecore.memory.coordinates import (
 from daecore.memory.policy import TERMINAL_STATES
 from daecore.memory.schema import MemoryRecord, format_time
 
-# `constraint` is a sub-slice of rule, not a distinct routing facet — folded
-# at projection so recall_rules covers legacy constraint-typed records. Shared
-# with the validator (single source) so both agree on the acceptable inputs.
+# Legacy declared labels (`rule`, `design`) fold to their successor facets
+# (`constraint`, `mechanism`) at projection so legacy-typed records stay
+# reachable through the current facet tools. Shared with the validator
+# (single source) so both agree on the acceptable inputs.
 _TYPE_FOLD = ROUTING_FOLD_ALIASES
 
 def memory_class_for_record(record: MemoryRecord) -> str:

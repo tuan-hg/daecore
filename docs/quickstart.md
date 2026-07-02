@@ -109,11 +109,15 @@ Restart Claude Code, Codex, Cursor, Continue, or any MCP host. The recall
 surface is fixed and hand-built — `[[sources]]` blocks in `daecore.toml`
 control what gets indexed, not what tools exist. The agent sees:
 
-- `recall_learnings(query, ...)` — past failures (TRAPs), resolved errors
-  with root cause, and reusable patterns.
-- `recall_decisions(query, ...)` — ADRs and design rationale.
-- `recall_rules(query, ...)` — active conventions and invariants.
-- `recall_design(query, ...)` — how a system, schema, or mechanism is built.
+- `recall_risks(query, ...)` — past failures (TRAPs), resolved errors
+  with root cause, and known pitfalls.
+- `recall_decisions(query, ...)` — ADRs and decision rationale.
+- `recall_constraints(query, ...)` — active rules, policies, conventions,
+  and invariants that must be followed.
+- `recall_mechanism(query, ...)` — how a system works: how a system,
+  component, schema, or API is structured, connected, or behaves.
+- `recall_procedure(query, ...)` — how to perform an operation: sequenced
+  steps, commands, or checklists for a task, runbook, or migration.
 - `recall_timeline(query, since?, until?, ...)` — a topic's date-ordered
   evolution: corpus hits merged with generated-memory's bi-temporal chain,
   sorted by date rather than relevance.
@@ -128,8 +132,8 @@ control what gets indexed, not what tools exist. The agent sees:
 - `remember(content, scope?)` —
   write reusable generated memory under the Daecore home. Content is
   free-form; a comprehension classifier stamps the facet set
-  (trap / decision / rule / design; observation residual) from the
-  content, and durability derives from the stamps. Legacy plaintext
+  (trap / decision / constraint / mechanism / procedure; observation
+  residual) from the content, and durability derives from the stamps. Legacy plaintext
   homes use `~/.daecore/memory/`; encrypted homes use per-project
   SQLCipher `store.enc` files. Records start as lower-trust candidates
   and are promoted only by lifecycle signals.
@@ -243,8 +247,8 @@ golden set and run `daecore memory eval` against it. See the
 
 **Recommended agent loop.** Before non-trivial planning, review,
 debugging, or implementation, call `brief` or a targeted recall tool
-(`recall_learnings`, `recall_decisions`, `recall_rules`, `recall_design`,
-or `recall_timeline`). During work, prefer targeted recalls over broad
+(`recall_risks`, `recall_decisions`, `recall_constraints`,
+`recall_mechanism`, `recall_procedure`, or `recall_timeline`). During work, prefer targeted recalls over broad
 fan-out when the intent is clear. After discovering a durable reusable
 trap, pattern, decision, constraint, observation, or handoff state, call
 `remember`; generated memories are lower-trust candidates until

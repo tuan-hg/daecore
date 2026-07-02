@@ -16,7 +16,7 @@ def test_empty_result_metadata_includes_suggested_next_tool():
     assert metadata["corpus_size_in_zone"] == 0
     # Knowledge-shaped query ("how ... failures") routes to the learnings facet
     # recall; the dangling `recall_expertise` suggestion was removed.
-    assert metadata["suggested_next_tool"] == "recall_learnings"
+    assert metadata["suggested_next_tool"] == "recall_risks"
 
 
 def test_empty_result_metadata_non_knowledge_query_suggests_brief():

@@ -18,7 +18,7 @@ if str(SRC) not in sys.path:
 
 def test_observability_reset_truncates_isolated_log(tmp_path, monkeypatch) -> None:
     log = tmp_path / 'queries.jsonl'
-    log.write_text('{"tool":"recall_rules"}\n{"tool":"brief"}\n', encoding='utf-8')
+    log.write_text('{"tool":"recall_constraints"}\n{"tool":"brief"}\n', encoding='utf-8')
     monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(log))
 
     from daecore.cli.retrieval import cmd_observability_reset

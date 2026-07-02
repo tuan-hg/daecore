@@ -35,7 +35,7 @@ def load_launcher(monkeypatch, tmp_path):
     return module
 
 
-def _request(request_id, method="tools/call", name="recall_design"):
+def _request(request_id, method="tools/call", name="recall_mechanism"):
     params = {"name": name, "arguments": {}} if method == "tools/call" else {}
     return SessionMessage(message=JSONRPCMessage(
         JSONRPCRequest(jsonrpc="2.0", id=request_id, method=method, params=params),
@@ -91,7 +91,7 @@ class TestRelayState:
         # requests replay.
         launcher = load_launcher(monkeypatch, tmp_path)
         assert not launcher._RelayState.is_replay_safe(_request(1, name="remember"))
-        assert not launcher._RelayState.is_replay_safe(_request(2, name="recall_learnings"))
+        assert not launcher._RelayState.is_replay_safe(_request(2, name="recall_risks"))
         assert not launcher._RelayState.is_replay_safe(_request(3, name="brief"))
         assert not launcher._RelayState.is_replay_safe(_request(4, name="recall_memory"))
         assert launcher._RelayState.is_replay_safe(_request(5, method="tools/list", name=""))
@@ -102,7 +102,7 @@ class TestRelayState:
         state = launcher._RelayState()
         state.observe_downstream(_request(0, method="initialize"))
         state.observe_downstream(_request(1, method="tools/list", name=""))
-        state.observe_downstream(_request(2, name="recall_design"))
+        state.observe_downstream(_request(2, name="recall_mechanism"))
         replayable, fail_back = state.split_pending()
         assert [m.message.root.id for m in replayable] == [1]
         assert [m.message.root.id for m in fail_back] == [2]
@@ -117,7 +117,7 @@ class TestResumeAfterReconnect:
         state.observe_downstream(_request(0, method="initialize"))
         state.mark_delivered(_response(0))  # handshake completed normally
         state.observe_downstream(_request(1, method="tools/list", name=""))
-        state.observe_downstream(_request(2, name="recall_design"))
+        state.observe_downstream(_request(2, name="recall_mechanism"))
         state.observe_downstream(_request(3, name="remember"))
 
         async def _drive():

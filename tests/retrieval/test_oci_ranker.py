@@ -175,8 +175,8 @@ class TestFeatures:
         # Facet-routed callers know the content-type axis directly; it wins
         # over (or substitutes for) the tool-name map.
         features = extract_features(
-            _row(0, facet_posteriors={'rule': 0.8}), position=0, pool_size=2,
-            context=QueryContext(tool=None, facet='rule'), now=NOW,
+            _row(0, facet_posteriors={'constraint': 0.8}), position=0, pool_size=2,
+            context=QueryContext(tool=None, facet='constraint'), now=NOW,
         )
         assert features['facet_match'] == 0.8
 
@@ -187,9 +187,9 @@ class TestFeatures:
         # ranking is inert on every live recall, which the dict-only fixtures
         # above silently hid.
         features = extract_features(
-            _row(0, facet_posteriors='{"rule": 0.8, "decision": 0.1}'),
+            _row(0, facet_posteriors='{"constraint": 0.8, "decision": 0.1}'),
             position=0, pool_size=2,
-            context=QueryContext(facet='rule'), now=NOW,
+            context=QueryContext(facet='constraint'), now=NOW,
         )
         assert features['facet_match'] == 0.8
 
@@ -201,7 +201,7 @@ class TestFeatures:
         features = extract_features(
             _row(0, facet_posteriors='not json'),
             position=0, pool_size=2,
-            context=QueryContext(facet='rule'), now=NOW,
+            context=QueryContext(facet='constraint'), now=NOW,
         )
         assert features['facet_match'] is None
 
@@ -209,10 +209,10 @@ class TestFeatures:
         # json.loads accepts Infinity/NaN; a non-finite stored posterior must NOT
         # become a clamped max boost — it nulls the axis. Mutation-resistant:
         # without the isfinite guard these clamp to 1.0 and this fails.
-        for raw in ('{"rule": Infinity}', '{"rule": NaN}'):
+        for raw in ('{"constraint": Infinity}', '{"constraint": NaN}'):
             features = extract_features(
                 _row(0, facet_posteriors=raw), position=0, pool_size=2,
-                context=QueryContext(facet='rule'), now=NOW,
+                context=QueryContext(facet='constraint'), now=NOW,
             )
             assert features['facet_match'] is None, raw
 
@@ -225,19 +225,19 @@ class TestFeatures:
         # fails if the str-decode is reverted (null axis → no climb) or if the
         # coefficient is zeroed.
         rows = [
-            _row(0, facet_posteriors='{"rule": 0.0}'),
-            _row(1, facet_posteriors='{"rule": 0.0}'),
-            _row(2, facet_posteriors='{"rule": 0.0}'),
-            _row(3, facet_posteriors='{"rule": 0.99}'),  # tail, strong match
+            _row(0, facet_posteriors='{"constraint": 0.0}'),
+            _row(1, facet_posteriors='{"constraint": 0.0}'),
+            _row(2, facet_posteriors='{"constraint": 0.0}'),
+            _row(3, facet_posteriors='{"constraint": 0.99}'),  # tail, strong match
         ]
         on, _ = rank(rows, config=OciRankConfig(mode='on'),
-                     context=QueryContext(facet='rule'), now=NOW)
+                     context=QueryContext(facet='constraint'), now=NOW)
         off, _ = rank(rows, config=OciRankConfig(mode='on'),
                       context=QueryContext(), now=NOW)
         assert on.index(rows[3]) < off.index(rows[3])
         zero = OciRankConfig(mode='on', default=Coefficients(facet_match=0.0))
         on_zero, _ = rank(rows, config=zero,
-                          context=QueryContext(facet='rule'), now=NOW)
+                          context=QueryContext(facet='constraint'), now=NOW)
         assert [id(r) for r in on_zero] == [id(r) for r in off]
 
     def test_layers_align_to_returned_order(self):
@@ -308,8 +308,8 @@ class TestStabilityAndOverrides:
     def test_per_tool_coefficients_override_default(self):
         config = OciRankConfig(
             mode='on',
-            per_tool={'recall_rules': Coefficients(authority=0.9)},
+            per_tool={'recall_constraints': Coefficients(authority=0.9)},
         )
-        assert config.coefficients_for('recall_rules').authority == 0.9
-        assert config.coefficients_for('recall_design').authority == Coefficients().authority
+        assert config.coefficients_for('recall_constraints').authority == 0.9
+        assert config.coefficients_for('recall_mechanism').authority == Coefficients().authority
         assert config.coefficients_for(None).authority == Coefficients().authority

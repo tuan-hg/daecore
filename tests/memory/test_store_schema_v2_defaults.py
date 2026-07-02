@@ -11,7 +11,7 @@ from daecore.memory.schema import MemoryRecord, MemoryTier
 from daecore.memory.store import MemoryStore
 from daecore.memory.validation import RecordValidationError
 
-_TEST_FACETS = ('trap', 'decision', 'rule', 'design')
+_TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 
 def _remember_typed(store, content, types, **kw):
     """Write a record with EXACTLY `types` as its facet set, deterministically."""
@@ -78,7 +78,7 @@ def test_add_populates_action_vector_from_content_type_default(tmp_path: Path) -
 
 def test_add_populates_memory_kind_from_content_type_default(tmp_path: Path) -> None:
     store = _store(tmp_path)
-    rec = _remember_typed(store, 'rule content', ['rule'], tier=MemoryTier.LONG)
+    rec = _remember_typed(store, 'constraint content', ['constraint'], tier=MemoryTier.LONG)
     assert rec.memory_kind == MemoryKind.SEMANTIC.value
 
 
@@ -110,10 +110,10 @@ def test_add_validates_before_commit_unknown_memory_kind(tmp_path: Path) -> None
 def test_add_explicit_content_type_overrides_types_inference(tmp_path: Path) -> None:
     store = _store(tmp_path)
     # If caller explicitly sets content_type, that wins over types[0] inference
-    rec = _remember_typed(store, 'x', ['trap'], tier=MemoryTier.LONG, content_type='rule')
-    assert rec.content_type == 'rule'
+    rec = _remember_typed(store, 'x', ['trap'], tier=MemoryTier.LONG, content_type='constraint')
+    assert rec.content_type == 'constraint'
     # action_vector + memory_kind re-derive from the EXPLICIT content_type
-    assert rec.action_vector == ActionVector.REQUIRE.value  # rule default
+    assert rec.action_vector == ActionVector.REQUIRE.value  # constraint default
 
 
 def test_add_explicit_action_vector_overrides_default(tmp_path: Path) -> None:
