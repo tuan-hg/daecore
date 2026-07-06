@@ -162,7 +162,7 @@ class TokenizerEdgePunctuationTests(unittest.TestCase):
 
     def test_resolve_history_admits_relevance_matched_predecessors(self):
         # resolve_history augments an as_of read with SUPERSEDED predecessors by
-        # RELEVANCE only (membership-monotone, I2) — no content_types stamp gate.
+        # RELEVANCE only (membership-monotone) — no content_types stamp gate.
         # A query-relevant superseded predecessor surfaces regardless of its facet.
         from daecore.memory.as_of import resolve_history
         from daecore.memory.correction import supersede_record

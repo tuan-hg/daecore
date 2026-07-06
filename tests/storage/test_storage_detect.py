@@ -93,7 +93,7 @@ def test_older_schema_flags_migration(fake_daecore_home):
 
 
 def test_newer_schema_refuses_install(fake_daecore_home):
-    """D10=A — newer-than-package schema is fatal, no downgrade."""
+    """A newer-than-package schema is fatal, no downgrade."""
     _seed_store(fake_daecore_home, schema_version=MEMORY_SCHEMA_VERSION + 5, records_count=2)
     detected = detect_existing_store()
     assert detected.verdict == 'newer'
@@ -237,7 +237,7 @@ def test_install_should_refuse_only_on_newer(fake_daecore_home):
 
 
 # ----------------------------------------------------------------------
-# Integration with run_install() — D10=A means a newer store kills
+# Integration with run_install() — a newer store kills
 # install BEFORE the orchestrator touches any step.
 # ----------------------------------------------------------------------
 

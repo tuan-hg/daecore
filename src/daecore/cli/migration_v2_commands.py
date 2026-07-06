@@ -77,7 +77,7 @@ def cmd_migrate_content_rekey(args: argparse.Namespace) -> int:
                 f"lifecycle={review['final_lifecycle_state']} "
                 f"members={[m['id'] for m in review['members']]}"
             )
-    # A pure-rekey changes ids too (singletons move off their stale pre-R2 id),
+    # A pure-rekey changes ids too (singletons move off their stale legacy id),
     # so reproject whenever ANY record was merged OR re-keyed.
     if result['applied'] and (result['merge_groups'] or result['records_rekeyed']):
         print('NOTE: record ids changed -- run `daecore refresh` to reproject the corpus index.')

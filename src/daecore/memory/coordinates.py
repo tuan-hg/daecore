@@ -32,7 +32,7 @@ CLASSIFIER_FACETS: tuple[str, ...] = (
 )
 
 # The closed set of values permitted in a chunk's `content_types` routing column
-# (INV-1: every stored content_types member is one of these). It is the
+# (every stored content_types member is one of these). It is the
 # classifier facets plus the `observation` residual — nothing else routes.
 # Derived from CLASSIFIER_FACETS so a classifier-lane taxonomy change flows here
 # automatically. Legacy `rule`/`design` labels are intentionally absent: they

@@ -1,12 +1,12 @@
 """`parser.main()` activation + honest `update` help — regression pins.
 
-F1: `setup` and `install` are daecore activities, so they must fire the
+`setup` and `install` are daecore activities, so they must fire the
 autonomous due-forget sweep like every other verb. They reach the dispatcher
 through a delegated early-return (their own argparse surface lives in
 `daecore.setup.*`), which previously skipped the sweep — a forget that came due
 while the daemon was down would then wait for the next non-bootstrap command.
 
-F7: `daecore update` help must not advertise an index rebuild it no longer
+`daecore update` help must not advertise an index rebuild it no longer
 performs (update pulls code + runs a cheap in-place schema migration; a full
 rebuild is `daecore refresh`'s job and is only HINTED).
 """

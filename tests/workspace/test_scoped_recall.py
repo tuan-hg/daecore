@@ -647,17 +647,17 @@ class TestBuildResultsScoping:
 
 class TestNoProjectIdAxis:
     def test_searcher_recall_path_reads_no_project_id(self):
-        # §24 boundary: the soft-scoping path must NEVER read the multi-CLIENT
+        # Boundary: the soft-scoping path must NEVER read the multi-CLIENT
         # project_id / store.enc encryption axis — it lives within ONE operator
         # trust domain (the corpus workspace_id axis only). Assert the source of
-        # the methods R1 added carries no such reference.
+        # the per-request cwd-boost methods carries no such reference.
         import inspect
 
         from daecore.retrieval import searcher as searcher_mod
         for name in ("_scope_reorder", "_row_is_local", "_resolved_foreign_floor",
                      "_build_results"):
             src = inspect.getsource(getattr(searcher_mod.SemanticSearcher, name))
-            # Strip comments + docstrings: the §24-boundary note legitimately
+            # Strip comments + docstrings: the boundary note above legitimately
             # NAMES project_id to declare the axis is untouched. The contract is
             # that no executable line READS it.
             code_lines = []

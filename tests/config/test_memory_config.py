@@ -1,6 +1,6 @@
 """[memory] config -- defaults, TOML parse, strict-bool + threshold validation.
 
-The R9 near-duplicate gate is DEFAULT-ON (threshold calibrated to 0.94); these
+The near-duplicate gate is DEFAULT-ON (threshold calibrated to 0.94); these
 tests pin the default and the fail-fast validation (non-boolean kill switch,
 out-of-range cosine threshold).
 """

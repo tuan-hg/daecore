@@ -112,7 +112,7 @@ _DEFAULT_PORT = 7424
 # file that the two sessions would otherwise clobber. Stamped onto each
 # forwarded request as ``params._meta.cwd`` (see _stamp_launch_cwd). Stdlib-only
 # (a plain string) -- importing daecore to resolve this would re-lock the native
-# .pyd and defeat R6.
+# .pyd, defeating the whole point of keeping this stdlib-only.
 try:
     _LAUNCH_CWD: str | None = str(Path.cwd().resolve())
 except OSError:
@@ -625,8 +625,8 @@ def _stamp_launch_cwd(frame: dict, cwd: str | None = _LAUNCH_CWD) -> dict:
 
     The daemon reads ``params._meta.cwd`` (surfaced as ``ctx.request_context
     .meta`` by the MCP server, ``RequestParams.Meta`` allows extra keys) to
-    resolve the active workspace per request -- the R1-CWD fix's transport-only
-    half. Mutates ``frame`` in place and returns it.
+    resolve the active workspace per request -- the per-request cwd propagation's
+    transport-only half. Mutates ``frame`` in place and returns it.
 
     Stamps REQUESTS only (a frame with both ``method`` and ``id``); notifications
     and responses carry no params the daemon scopes on. ``_meta`` is MERGED, never

@@ -376,13 +376,13 @@ class MaintenanceConfig:
 class MemoryConfig:
     """`[memory]` table — generated-memory write-path knobs.
 
-    ``near_dup_dedup`` is the kill switch for the R9 write-time near-duplicate
-    gate (shape A: suppress-and-reinforce). DEFAULT-ON: an exact-id MISS embeds
+    ``near_dup_dedup`` is the kill switch for the write-time near-duplicate
+    gate (suppress-and-reinforce). DEFAULT-ON: an exact-id MISS embeds
     the incoming content and (when the daemon wired a probe) reinforces the
     nearest PROJECTED memory whose cosine clears ``near_dup_threshold`` instead
     of accumulating a twin; the incoming wording is preserved as an alternate
     phrasing and confidence stays flat (a near-dup can never RAISE confidence).
-    Set False to restore the pre-R9 baseline (probe never consulted; every
+    Set False to restore the pre-gate baseline (probe never consulted; every
     reworded write inserts a brand-new record). The gate is doubly inert without
     a wired probe (bare engine / cold daemon), so it always fails safe to INSERT.
 
@@ -399,6 +399,72 @@ class MemoryConfig:
 
 
 @dataclass(frozen=True)
+class DiscoveryConfig:
+    """`[discovery]` table — the two-lane hybrid admission kill switch.
+
+    Two-lane hybrid discovery: a `daecore.toml` with `[[sources]]` keeps
+    those sources SOVEREIGN --
+    they bypass the admission cascade entirely (operator intent: purpose
+    lines, facet seeds, parser routing, authority). `cascade` controls
+    whether a SECOND discovery lane ALSO sweeps the remainder of the repo
+    (every path not already resolved by a declared source, minus
+    `.daecoreignore`) through the same admission cascade a toml-less
+    workspace uses, merging any newly-admitted files into the served source
+    list. Declared sources are never touched in identity -- the discovery
+    lane only ADDS paths the declared sources don't already resolve to.
+
+    Default True (install-everything): a daecore.toml author gets
+    full-repo coverage without hand-declaring every corpus dir.
+    Set False to fall back to declared-lane-only -- the pre-hybrid behavior,
+    and the operational kill switch if a real-world repo surfaces a
+    pathological admission pattern post-ship.
+
+    `cascade_explicit` is True iff the operator explicitly set `[discovery]
+    cascade = true|false` in daecore.toml (a `cascade` key present in the
+    parsed `[discovery]` table) -- False when the `[discovery]` table is
+    absent, or present without a `cascade` key, i.e. whenever `cascade` above
+    is standing on its class default rather than an operator choice. Pure
+    observability: it lets doctor's cascade-broadened notice
+    (`doctor.checks._check_discovery_cascade_notice`) self-silence once the
+    operator has made an explicit choice either way, for a workspace that
+    declared narrow `[[sources]]` before this two-lane feature existed and
+    would otherwise have its corpus silently broadened by the cascade
+    default with no operator signal. Deliberately EXCLUDED from
+    `index_signature` (unlike `cascade` itself, which IS hashed there) --
+    flipping this flag never changes what gets indexed, so it must never
+    force a re-embed.
+    """
+    cascade: bool = True
+    # Set by the loader from raw TOML key presence (`'cascade' in d`), never
+    # by the operator directly -- see the docstring above and
+    # `config.loader._parse_discovery`.
+    cascade_explicit: bool = False
+
+
+def _effective_embedder_max_seq(embedder_model: str) -> int:
+    """Resolved dense truncation window (``max_seq_len``) for ``embedder_model``.
+
+    Reads the per-embedder ``EmbedModelSpec.max_seq_len`` -- the effective
+    clamp the encoder is actually staged at -- NOT the global
+    ``inference.sequence_budget.DENSE_SEQUENCE_BUDGET`` constant. The budget is
+    per-embedder: a ModernBERT-family default is clamped at 1024 (rotary
+    positions generalize past the tuned length), while a BERT-family bundle
+    stays at its native 512. Reading the spec keeps the fingerprint correct and
+    forward-compatible regardless of which embedder is configured.
+
+    Falls back to ``DENSE_SEQUENCE_BUDGET`` when the model has no registered
+    spec (a fastembed-native id, or a bare test string), so the value is always
+    defined. Imported lazily so ``config`` carries no model-layer import at
+    module load, and so a ``max_seq_len`` change in the registry flows straight
+    into this fingerprint with no config-side edit.
+    """
+    from daecore.inference.model_registry import get_embed_spec
+    from daecore.inference.sequence_budget import DENSE_SEQUENCE_BUDGET
+    spec = get_embed_spec(embedder_model)
+    return spec.max_seq_len if spec is not None else DENSE_SEQUENCE_BUDGET
+
+
+@dataclass(frozen=True)
 class Config:
     repo_root: Path
     config_path: Path | None
@@ -408,6 +474,10 @@ class Config:
     fusion: FusionConfig
     sources: tuple[SourceConfig, ...]
     graph: GraphConfig
+    # `[discovery]` table -- two-lane hybrid admission kill switch. Defaulted
+    # so existing callers that construct `Config(...)` without it (tests,
+    # hand-built sub-configs) keep working unchanged.
+    discovery: DiscoveryConfig = field(default_factory=DiscoveryConfig)
     live_reindex: LiveReindexConfig = field(default_factory=LiveReindexConfig)
     induce: InduceConfig = field(default_factory=InduceConfig)
     daemon: DaemonConfig = field(default_factory=DaemonConfig)
@@ -466,7 +536,30 @@ class Config:
         primary defense; this is the secondary one.
 
         Excluded: reranker_model (query-time only), fusion (query-time),
-        index_path (location, not contents).
+        index_path (location, not contents), cross_workspace (query-time
+        recall scope).
+
+        Included (kill-switch promptness): `discovery.cascade` AND a content
+        hash of the workspace `.daecoreignore`. The earlier rationale that
+        `cascade` was a pure pass-through to `sources` (so it needed no direct
+        hashing) was WRONG on the real registry-fold path:
+        `loader._compute_registry_signature` resolves every workspace with
+        `skip_discovery_lane=True`, so the discovery-lane's merged sources
+        NEVER enter the fold. Flipping `cascade=false` (the operator kill
+        switch) or adding a `.daecoreignore` entry against a declared source
+        would otherwise leave the signature identical -- no auto-rebuild, and
+        discovery/ignored content persists until a manual refresh. Hashing both
+        directly closes that side channel so the toggle reads the index stale
+        promptly.
+
+        Included (embedding geometry): the resolved embedder's dense truncation
+        window (`_effective_embedder_max_seq`). Two indexes built at different
+        `max_seq_len` clamps are DIFFERENT dense geometries even when the
+        embedder model id AND dim are identical, so neither the `embedder_model`
+        field here nor `_read_existing_embeddings` (which keys on model-id/dim)
+        observes the change. Without this a clamp change (e.g.
+        `DENSE_SEQUENCE_BUDGET` 512->1024) would read the index as fresh and
+        permanently mix 512- and 1024-truncated vectors on the deep tail.
 
         Included: `[induce]` and `[induce.classifier]` knobs that drive
         what fields/spans get persisted into chunks. Toggling induction,
@@ -500,8 +593,37 @@ class Config:
                 sidecar_fp = f'{sidecar.name}:{st.st_mtime_ns}'
             except (OSError, FileNotFoundError):
                 sidecar_fp = None
+        # `.daecoreignore` fingerprint: CONTENT hash (not mtime like the
+        # sidecar above). The file is tiny (a handful of gitignore-style
+        # lines), so hashing it on the hot path is negligible, and a content
+        # hash means only a real edit -- not a bare touch -- flips the
+        # signature. An absent/unreadable file contributes None (a no-op), so
+        # workspaces without one are unaffected; adding the first entry moves
+        # None -> a hash and reads the index stale, exactly as intended.
+        ignore_fp: str | None = None
+        if self.repo_root is not None:
+            try:
+                ignore_bytes = (self.repo_root / '.daecoreignore').read_bytes()
+                ignore_fp = _hashlib.sha256(ignore_bytes).hexdigest()[:16]
+            except OSError:
+                ignore_fp = None
         payload = {
             'embedder_model': self.embedder_model,
+            # Resolved dense truncation window: two indexes at different
+            # `max_seq_len` clamps are different geometries even at the same
+            # model id + dim (see docstring "embedding geometry").
+            'embedder_max_seq': _effective_embedder_max_seq(self.embedder_model),
+            # `[discovery] cascade` kill switch + `.daecoreignore` edits are
+            # BOTH folded here so flipping either reads the index stale
+            # promptly (see docstring "kill-switch promptness"). NOTE:
+            # `discovery.cascade_explicit` is deliberately NOT hashed here --
+            # it is an observability-only flag (see `DiscoveryConfig`
+            # docstring) that never changes indexing behavior, so folding it
+            # in would force a spurious re-embed on every explicit-choice
+            # flip (e.g. an operator setting `cascade = true` to silence the
+            # doctor notice, with no actual change to `cascade`'s value).
+            'discovery_cascade': self.discovery.cascade,
+            'daecoreignore': ignore_fp,
             'repo_root': str(self.repo_root.resolve()) if self.repo_root else '',
             'sources': [
                 {

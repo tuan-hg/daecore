@@ -908,6 +908,14 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         description='Stage the comprehension-classifier bundle from its public '
                     'Hugging Face repo; touches HF cache on disk.',
     ),
+    'admission-prototypes': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Run `daecore refresh` (or `daecore discover`) on a workspace '
+                    'using the discovery cascade to warm the prototype-vector cache; '
+                    'if the in-wheel prototype set itself fails to load or reports '
+                    'an empty class, reinstall daecore.',
+    ),
     'gpu': RemediationEntry(
         tier=SafetyTier.PROMPT,
         fn=_remediate_gpu_runtime,
@@ -926,6 +934,14 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         fn=_remediate_unfixable,
         description='Run daecore refresh to rebuild the index with the current schema.',
     ),
+    'embed-geometry': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Run `daecore refresh --reembed-only` to re-embed every chunk at '
+                    'the current dense sequence budget; a plain refresh warm-reuses '
+                    'the old-geometry vectors. Run a plain `daecore refresh` if the '
+                    'drift was a source/config change rather than the budget.',
+    ),
     'source-quality': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
@@ -935,6 +951,14 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
         description='Review daecore.toml and split or narrow overlapping source globs.',
+    ),
+    'discovery-cascade-notice': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Operator choice, not an automatic fix: set [discovery] cascade = false '
+                    'in daecore.toml to index only declared [[sources]], add paths to '
+                    '.daecoreignore, or set [discovery] cascade = true to accept and silence '
+                    'this notice.',
     ),
     'sample-query': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
@@ -1088,7 +1112,7 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
     'tpm-unavailable-after-opt-in': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='Run the escrow recovery flow per `project-isolation.md § 5a`; the TPM-bound master key cannot be recovered after a hardware change without escrow.',
+        description='Run the escrow recovery flow; the TPM-bound master key cannot be recovered after a hardware change without escrow.',
     ),
     'machine-derived-tier-refused': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,

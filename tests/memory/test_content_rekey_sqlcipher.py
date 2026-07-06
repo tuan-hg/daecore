@@ -113,7 +113,7 @@ class ContentRekeyEncryptedBackendTests(unittest.TestCase):
 
     def test_apply_remaps_binding_record_id_off_deleted_old_id(self):
         # memory_source_bindings carry a record_id FK onto record ids. The rekey
-        # changes EVERY record id, so a binding written against a legacy pre-R2
+        # changes EVERY record id, so a binding written against a legacy
         # id would point at a now-deleted record (orphaned anchor) unless the
         # migration remaps it. No `daecore refresh` heals this -- refresh rebuilds
         # the corpus/retrieval index, never bindings. Assert the FK follows the

@@ -34,7 +34,7 @@ def test_renders_pedigree_tag_as_evidence_not_directive():
 
 
 def test_no_imperative_prefix_for_any_action_vector():
-    # The action_vector -> MUST:/Caution:/Consider: synthesis is removed: post-R4
+    # The action_vector -> MUST:/Caution:/Consider: synthesis is removed:
     # every fired candidate is inferred/poisonable memory, so it can never be
     # rendered as a directive the agent must obey, regardless of its action_vector.
     for av in ('require', 'guard', 'recommend', 'inform'):

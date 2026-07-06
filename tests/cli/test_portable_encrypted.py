@@ -405,7 +405,7 @@ class PortableEncryptedExportTests(unittest.TestCase):
         self.assertTrue(self._archive_path().exists())
         with tarfile.open(self._archive_path(), 'r:gz') as tar:
             names = set(tar.getnames())
-        # Required entries per RFC § 5.
+        # Required archive entries.
         self.assertIn('manifest.json', names)
         self.assertIn('archon.jsonl', names)
         self.assertIn('CHECKSUMS.sha256', names)

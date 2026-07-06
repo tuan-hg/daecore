@@ -75,13 +75,25 @@ EXPECTED_BUCKET: dict[str, str] = {
     'embedder':             'upstream_patch_required',
     'reranker':             'upstream_patch_required',
     'classifier':           'upstream_patch_required',
+    'admission-prototypes': 'upstream_patch_required',
     'gpu':                  'upstream_patch_required',
     # --- index / query ---
     'index':                'upstream_patch_required',
     'schema':               'upstream_patch_required',
+    'embed-geometry':       'upstream_patch_required',
     'source-quality':       'upstream_patch_required',
     'live-reindex':         'upstream_patch_required',
     'source-globs':         'upstream_patch_required',
+    # discovery-cascade-notice emits status='INFO' in production (never WARN/
+    # FAIL — see its docstring in daecore.doctor.checks), which is
+    # status-routed to internal_handling by partition_findings' own
+    # `if f.status == 'INFO'` branch BEFORE the name sets are consulted, same
+    # mechanism as cwd-workspace-absorbed above. The synthetic FAIL finding
+    # this contract constructs below exercises only the NAME route (this
+    # check is not in any of _BREACH_SIGNALS / _OPERATOR_HARDWARE_SIGNALS /
+    # _INTERNAL_HANDLING_SIGNALS), which correctly falls to the upstream
+    # catch-all — same shape as salience-relay / content-rekey-pending below.
+    'discovery-cascade-notice': 'upstream_patch_required',
     'sample-query':         'upstream_patch_required',
     'memory-store':         'upstream_patch_required',
     # --- setup checks ---

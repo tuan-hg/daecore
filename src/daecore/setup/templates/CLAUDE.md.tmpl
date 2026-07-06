@@ -22,6 +22,7 @@ several across a task as different questions arise:
 - `mcp__daecore__supersede_memory(target_memory_id, correction_reason, new_content?, evidence_refs?)` — when a generated memory is wrong or stale: retire it (omit `new_content`) or replace it with corrected content. Reversible at any time via `mcp__daecore__revert_correction(correction_id)`.
 - `mcp__daecore__merge_memories(target_memory_ids, new_content, correction_reason, evidence_refs?)` — fold ≥2 duplicate or fragment memories into ONE corrected record (the N→1 sibling of supersede). One atomic, reversible correction: a single `revert_correction` restores every merged memory. Prefer this over superseding the same set one at a time.
 - `mcp__daecore__annotate_memory(target_memory_id, annotation_class, content, evidence_refs?)` — attach a non-mutating signal to a generated memory without disposing it. Use class `conflicts_with` (with the canonical chunk id in `evidence_refs`) to record a memory↔canon disagreement when certainty is insufficient to supersede. Other classes: `stale`, `confirmed`, `rejected`, `corrected`, `grounded`, `custom`.
+- Before writing a decision or verdict, `brief` the topic first. If the same decision already exists, `supersede_memory` / `annotate_memory` / `merge_memories` it instead of writing a near-twin — exact-dedup catches identical restatements, but a reworded verdict still lands as a fresh record.
 
 A `recall_X` zero-result is a **semantic answer** ("nothing logged on this topic"), not a routing failure — the body itself routes to the right sibling source.
 

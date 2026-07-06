@@ -643,7 +643,7 @@ class Phase2MigrationHelperTests(unittest.TestCase):
 
     def test_migration_rekeys_record_id_on_scope_stamp(self):
         # `record_id = memory_id(content)` is now content-ONLY (scope dropped
-        # from identity, R2). The per-repo migration still STAMPS
+        # from identity). The per-repo migration still STAMPS
         # scope=source_scope on the record as provenance, but that no longer
         # changes the id — the id is content-stable across the scope-stamp. The
         # migration's real contract is unchanged: a subsequent home-store write
@@ -703,7 +703,7 @@ class Phase2MigrationHelperTests(unittest.TestCase):
 
             home_store = MemoryStore(types.SimpleNamespace(memory_root=home))
             new_ids = {record.id for record in home_store.list_records()}
-            # Content-only id (R2): the scope-stamp no longer rekeys, so the
+            # Content-only id: the scope-stamp no longer rekeys, so the
             # migrated records keep their original content-stable ids. Both
             # source records have distinct content, so both survive. Event/edge
             # FK integrity (below) is the part that still matters.

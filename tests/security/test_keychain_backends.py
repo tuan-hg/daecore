@@ -67,7 +67,7 @@ def fake_keyring(monkeypatch):
 
 
 class KeychainCommonResolveKeyTests:
-    """C2 tests 1-3 — round-trip + ImportError fallthrough + runtime-error fallthrough."""
+    """Round-trip + ImportError fallthrough + runtime-error fallthrough."""
 
     def test_round_trip_returns_same_bytes_on_second_call(self, fake_keyring):
         first = keychain_common.resolve_key()
@@ -102,7 +102,7 @@ class KeychainCommonResolveKeyTests:
 
 
 class SqlcipherKeystoreOsKeychainTierTests:
-    """C2 tests 4-5 — wires through to OS_KEYCHAIN tier end-to-end."""
+    """Wires through to OS_KEYCHAIN tier end-to-end."""
 
     def test_try_os_keychain_backend_returns_os_keychain_verdict(self, fake_keyring):
         verdict = sk._try_os_keychain_backend()
@@ -124,7 +124,7 @@ class SqlcipherKeystoreOsKeychainTierTests:
 
 @pytest.mark.skipif(sys.platform != "win32", reason="DPAPI is Windows-only")
 class SqlcipherKeystoreTpmWindowsTierTests:
-    """C2 test 7 — DPAPI sealed file round-trip via tmp_path."""
+    """DPAPI sealed file round-trip via tmp_path."""
 
     def test_resolve_key_lands_on_tpm_via_dpapi_sealed_file(self, tmp_path, monkeypatch):
         pytest.importorskip("win32crypt")

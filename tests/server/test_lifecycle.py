@@ -212,7 +212,7 @@ def test_is_disabled_any_short_circuits_on_user_scope(fake_daecore_home, tmp_pat
 
 
 def test_disable_preserves_memory_store(fake_daecore_home, tmp_path):
-    """The whole point of D8: lifecycle toggle does NOT touch memory."""
+    """The whole point: lifecycle toggle does NOT touch memory."""
     project = tmp_path / 'project'
     project.mkdir()
     (fake_daecore_home / 'memory').mkdir()

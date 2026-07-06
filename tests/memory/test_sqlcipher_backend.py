@@ -316,7 +316,7 @@ class SqlcipherBackendTests(unittest.TestCase):
             backend.close()
 
     def test_meta_persists_across_reopen(self) -> None:
-        # I2 hinges on this: a LATER `daecore update` constructs a fresh store
+        # The reconcile registry's idempotency hinges on this: a LATER `daecore update` constructs a fresh store
         # and reads the anchor a prior `reclassify --all` wrote into store.enc.
         backend = self._backend()
         try:
@@ -332,7 +332,7 @@ class SqlcipherBackendTests(unittest.TestCase):
     def test_store_meta_helpers_route_through_encrypted_backend(self) -> None:
         # content_migration.{read,write}_store_meta must persist the anchor
         # INSIDE store.enc for a sqlcipher-backed MemoryStore (no plaintext
-        # meta.json sidecar) -- the wiring the reconcile registry's I2
+        # meta.json sidecar) -- the wiring the reconcile registry's
         # idempotency depends on on the DEFAULT (encrypted) install.
         from daecore.memory import MemoryStore
         from daecore.memory.content_migration import read_store_meta, write_store_meta

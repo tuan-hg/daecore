@@ -13,17 +13,22 @@ Two stages, cheapest first:
       REJECT  -- excluded path/ext, or a structural data dump
       UNSURE  -- neither confidently prose nor confidently junk
 
-  Stage-2 (embedding gate, UNSURE files only): a one-class knowledge centroid
-    built from THIS workspace's own Stage-1-ADMIT documents (self-calibrating;
-    no shipped fixtures, no training). An UNSURE file is admitted iff its
-    sample embedding's cosine to the centroid clears a recall-biased threshold
-    -- the gate over-admits rather than drop a real doc (a silently-excluded
-    doc poisons all downstream recall, an over-admitted one is merely noise).
+  Stage-2 (embedding gate, UNSURE files only): a two-class, in-wheel prototype
+    scorer (`admission_prototypes.ProtoScorer`, nearest-exemplar). Every
+    workspace's UNSURE files are scored identically against a FIXED authored
+    knowledge-vs-junk exemplar set (shipped in the wheel), producing a signed
+    margin banded three ways: confident-knowledge -> admit, confident-junk ->
+    exclude (the only sanctioned drop), uncertain -> admit + FLAG (fail-open).
+    This is deterministic across repos (the same file resolves the same way
+    everywhere), unlike the retired one-class workspace-self-centroid.
 
-Design invariants (RFC document-admission.md S4):
-  - FAIL-OPEN: an uncertain file is admitted, never silently dropped.
-  - COLD-START SAFE: too few ADMIT docs for a stable centroid -> admit every
-    UNSURE file (skip Stage-2 entirely), never reject on an empty centroid.
+Design invariants:
+  - FAIL-OPEN: an uncertain file is admitted (and flagged), never silently
+    dropped. A confident-junk exclude IS sanctioned; fail-open governs
+    the uncertain band, not "admit everything."
+  - NO COLD-START: the prototype set ships in-wheel and is always present, so
+    there is no too-few-docs fallback. The only fail-open branches are
+    embedder-unavailable -> admit and embedder-exception -> admit.
   - OPERATOR-REVIEWABLE: every verdict carries a reason + the stage that
     decided it (see `AdmissionReport`).
 
@@ -32,21 +37,28 @@ in the walker's DEFAULT_SKIP_DIRS, BEFORE Stage-1 ever sees them -- that is the
 documented closure of the separation probe's only blind spot (a fixture that is
 byte-identical to a real lesson log would otherwise clear the centroid gate).
 
-The Stage-2 cosine threshold and the data-dump sniff cutoffs are PROVISIONAL
-flagged parameters -- tuned later against the discovery-quality eval, not a
-build gate. They live as module constants so a calibration pass moves one number.
+The three-band margin thresholds (`ADMIT_HI` / `EXCL_LO`, in `admission_prototypes`)
+are LOCKED after a full-cascade discovery-quality eval over the labeled corpus;
+the data-dump sniff cutoffs remain provisional, tuned later against the same eval,
+not a build gate.
 """
 from __future__ import annotations
 
 import fnmatch
 import hashlib
 import json
-import math
-from collections.abc import Callable
-from dataclasses import dataclass
+import tempfile
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
+from daecore.admission_prototypes import (
+    ADMISSION_SAMPLE_MAX_TOKENS,
+    ADMIT_HI,
+    EXCL_LO,
+    ProtoScorer,
+)
 from daecore.auto_init.walker import Candidate, ExcludedPath, discover_candidates
 from daecore.config.schema import CONFIG_SCHEMA_VERSION
 
@@ -81,24 +93,26 @@ SNIFF_MIN_LINES: int = 8
 # minor jitter a real dump still has (timestamps of varying ms precision).
 LINE_LENGTH_BUCKET: int = 4
 
-# --- Stage-2 centroid parameters (PROVISIONAL, flagged) --------------------
-
-# Bytes sampled from each file for its admission embedding. Admission is a
-# file-level decision on a HEAD sample (RFC S3) -- not the per-chunk vectors,
-# which are produced later over admitted files. One sample-embed per UNSURE
-# file is the only extra model cost the cascade adds.
-EMBED_SAMPLE_BYTES: int = 8_000
-
-# Recall-biased cosine floor. An UNSURE file whose sample embedding is at least
-# this similar to the knowledge centroid is admitted. Deliberately LOW: the gate
-# exists to catch the rare confident-junk file the sniff missed, not to be a
-# tight relevance filter. Over-admit borderline; never drop a real doc.
-CENTROID_COSINE_ADMIT_THRESHOLD: float = 0.35
-
-# Minimum count of Stage-1-ADMIT docs before a centroid is trusted. Below this
-# the centroid is unstable (one outlier dominates the mean) -> cold-start
-# fail-open: admit every UNSURE file, run no embedding gate at all.
-CENTROID_MIN_ADMIT_DOCS: int = 3
+# --- Stage-2 admission-sample parameters (PROVISIONAL, flagged) ------------
+#
+# Admission scores a bounded SAMPLE of each Stage-1-UNSURE file against the
+# in-wheel two-class prototype set. The sample is the document HEAD plus up to
+# two INTERIOR windows: head-only sampling misreads TOC-headed /
+# heterogeneous files (a README whose head is a link index; a source file whose
+# head is a license banner) where the knowledge-vs-junk signal sits in the body.
+# One sample-embed per UNSURE file is the only extra model cost the cascade adds.
+#
+# CRITICAL -- the sample is capped to ADMISSION_SAMPLE_MAX_TOKENS (512) tokens,
+# NOT the global inference.sequence_budget.DENSE_SEQUENCE_BUDGET (1024, the
+# RETRIEVAL clamp). Admission is a DECOUPLED file-classification path with no
+# reranker: the prototypes were authored + validated at 512 tokens (out-of-sample
+# AUC 0.928 at nearest/512 vs 0.901 at 1024), and embedding admission samples at
+# 1024 measurably degrades code-doc (`well_commented_source`) separation. Capping
+# the sample TEXT to ~512 tokens' worth of characters makes the embedder's own
+# clamp (512 or 1024) moot -- a sub-clamp input embeds identically either way.
+# The token budget lives in `admission_prototypes` (it also keys the vector
+# cache); the char budget below is its ~4-chars/token operationalization.
+ADMISSION_SAMPLE_MAX_CHARS: int = ADMISSION_SAMPLE_MAX_TOKENS * 4  # ~512 tok ~= 2048 chars
 
 
 # Path segments that are knowledge roots: a file under one of these is prose
@@ -122,21 +136,37 @@ KNOWLEDGE_ROOT_SEGMENTS: frozenset[str] = frozenset({
 
 @dataclass(frozen=True)
 class FileVerdict:
-    """One file's admission decision, carrying its reason for the report."""
+    """One file's admission decision, carrying its reason for the report.
+
+    `stage` names the mechanism that decided: `stage1` (pure-Python path/dump/
+    knowledge-root), `stage2` (the two-class prototype scorer -- admit, exclude,
+    or uncertain->admit+flag), or `fail-open` (admitted because Stage-2
+    could not run: no embedder available, or the embedder raised). The retired
+    `cold-start` value is gone -- the in-wheel prototype set is always
+    present, so there is no too-few-docs branch to fall back on.
+    """
     rel_path: str                 # POSIX, repo-root-relative
     verdict: Verdict
-    stage: Literal['stage1', 'stage2', 'cold-start']
+    stage: Literal['stage1', 'stage2', 'fail-open']
     reason: str
-    confidence: float | None = None   # Stage-2 cosine, when an embed decided
+    confidence: float | None = None   # Stage-2 prototype MARGIN, when an embed decided
+    # Authority resolved from non-embedding signals (override > frontmatter >
+    # [[roots]] longest-path) via `resolve_deterministic_facets`. 'unknown' is
+    # ranking-neutral -- stamped when no roots/overrides are supplied (the
+    # indexer wire that passes them is a follow-up; see `classify_workspace`).
+    authority: str = 'unknown'
+    # Provenance: 'cascade' marks a discovery-lane admit; None for the declared
+    # lane / non-discovery callers. Consumed by report/doctor/audit, not ranking.
+    discovered_by: str | None = None
 
 
 @dataclass(frozen=True)
 class AdmissionReport:
-    """Operator-reviewable outcome of an admission pass (RFC S4)."""
+    """Operator-reviewable outcome of an admission pass."""
     root: Path
     admitted: tuple[FileVerdict, ...]
     rejected: tuple[FileVerdict, ...]
-    unsure: tuple[FileVerdict, ...]   # admitted-via-fail-open, kept for visibility
+    unsure: tuple[FileVerdict, ...]   # flagged admits (uncertain-band + fail-open), for review
     walker_excluded: tuple[ExcludedPath, ...] = ()
 
     @property
@@ -144,23 +174,36 @@ class AdmissionReport:
         return tuple(v.rel_path for v in self.admitted)
 
     def format_report(self) -> str:
-        """Human-readable admit/reject/unsure summary with per-file reasons."""
+        """Human-readable admit/reject/unsure summary with per-file reasons.
+
+        Surfaces the flagged/unsure dimension: `unsure` is the
+        uncertain-band and fail-open admits that MOST need operator review
+        (they were admitted, but without a confident signal), so the header
+        count and a dedicated section call them out distinctly from the
+        plain ADMITTED listing they are also a subset of.
+        """
         lines: list[str] = []
         lines.append(f'daecore admission (root: {self.root})')
         lines.append(
             f'  admitted={len(self.admitted)} '
             f'rejected={len(self.rejected)} '
+            f'flagged={len(self.unsure)} '
             f'walker-excluded={len(self.walker_excluded)}'
         )
         if self.admitted:
             lines.append('  ADMITTED:')
             for v in self.admitted:
-                conf = f' (cos={v.confidence:.2f})' if v.confidence is not None else ''
+                conf = f' (margin={v.confidence:.2f})' if v.confidence is not None else ''
                 lines.append(f'    + {v.rel_path}  [{v.stage}] {v.reason}{conf}')
         if self.rejected:
             lines.append('  REJECTED:')
             for v in self.rejected:
                 lines.append(f'    - {v.rel_path}  [{v.stage}] {v.reason}')
+        if self.unsure:
+            lines.append('  FLAGGED (admitted, needs operator review):')
+            for v in self.unsure:
+                conf = f' (margin={v.confidence:.2f})' if v.confidence is not None else ''
+                lines.append(f'    ? {v.rel_path}  [{v.stage}] {v.reason}{conf}')
         return '\n'.join(lines)
 
 
@@ -236,10 +279,17 @@ def _compile_ignore(text: str) -> list[tuple[bool, str]]:
 
 
 def _is_ignored(rel_path: str, rules: list[tuple[bool, str]]) -> bool:
-    """Last-match-wins evaluation of compiled ignore rules against `rel_path`."""
+    """Last-match-wins evaluation of compiled ignore rules against `rel_path`.
+
+    Uses `fnmatch.fnmatchcase`, NOT `fnmatch.fnmatch`: the latter
+    normalizes case via `os.path.normcase`, which is a no-op on POSIX but
+    case-INSENSITIVE on Windows -- the same pattern set would silently ignore
+    a differently-cased match only on some operators' machines.
+    `fnmatchcase` is case-sensitive everywhere, matching gitignore semantics.
+    """
     ignored = False
     for negated, glob in rules:
-        if fnmatch.fnmatch(rel_path, glob):
+        if fnmatch.fnmatchcase(rel_path, glob):
             ignored = not negated
     return ignored
 
@@ -258,14 +308,36 @@ def load_ignore_rules(root: Path) -> list[tuple[bool, str]]:
 # Stage-1: pure-Python path / extension / data-dump sniff
 # ---------------------------------------------------------------------------
 
-def _read_sample(path: Path, n_bytes: int) -> str | None:
-    """Read up to `n_bytes` of `path` as UTF-8 (errors replaced). None on IO error."""
+def _read_sample(path: Path, n_bytes: int, *, offset: int = 0) -> str | None:
+    """Read up to `n_bytes` of `path` starting at byte `offset`, decoded UTF-8
+    (errors replaced). None on IO error.
+
+    `offset` defaults to 0 -- a plain head read, the Stage-1 dump-sniff's
+    contract. The admission sampler (`_read_admission_sample`) passes interior
+    byte offsets to append body windows past the head. Seeking mid-file can
+    split a multibyte char at the window boundary; `errors='replace'` turns that
+    into a lone replacement char rather than a decode failure -- harmless for an
+    embedding sample.
+    """
     try:
         with open(path, 'rb') as f:
+            if offset:
+                f.seek(offset)
             raw = f.read(n_bytes)
     except OSError:
         return None
     return raw.decode('utf-8', errors='replace')
+
+
+
+# Reason-string prefixes `_is_data_dump` returns for its two signals.
+# `stage1_classify` checks these to decide whether a dump verdict is
+# eligible for the knowledge-root demotion: a uniformity hit is
+# demotable, a json-density hit never is (it is an unambiguous machine dump
+# wherever it appears). A shared prefix constant keeps the construction site
+# below and the dispatch site in `stage1_classify` from drifting apart.
+_DUMP_REASON_JSON_DENSITY_PREFIX: str = 'json-per-line density'
+_DUMP_REASON_UNIFORMITY_PREFIX: str = 'line-length uniformity'
 
 
 def _is_data_dump(sample: str) -> tuple[bool, str]:
@@ -274,8 +346,15 @@ def _is_data_dump(sample: str) -> tuple[bool, str]:
     Two independent signals, either sufficient:
       - json-per-line density: most non-empty lines parse as a JSON object
         (a JSONL telemetry / event log).
-      - line-length uniformity: most non-empty lines share a near-identical
-        length (CSV, fixed-width, or repetitive log lines).
+      - line-length uniformity: most non-empty, NON-TABLE lines share a
+        near-identical length (CSV, fixed-width, or repetitive log lines).
+        Markdown-table rows (a stripped line starting with `|`) are EXEMPT
+        from this ratio's numerator AND denominator: an aligned
+        table (`| col | col |` with padded columns) reads as uniform-length
+        to a naive bucket count, but it is prose structure (a compat matrix,
+        a reference table), not a machine dump. A file that is mostly table
+        rows therefore abstains on this signal (too few non-table lines to
+        judge) rather than false-rejecting the table.
 
     Returns (is_dump, reason). Abstains (False) below SNIFF_MIN_LINES -- too
     little signal to distinguish a dump from a short prose note.
@@ -284,7 +363,8 @@ def _is_data_dump(sample: str) -> tuple[bool, str]:
     if len(lines) < SNIFF_MIN_LINES:
         return False, 'too few lines to sniff'
 
-    # json-per-line density.
+    # json-per-line density (over ALL lines -- table rows never parse as a
+    # JSON object, so this signal needs no table exemption).
     json_obj_lines = 0
     for ln in lines:
         s = ln.strip()
@@ -297,17 +377,26 @@ def _is_data_dump(sample: str) -> tuple[bool, str]:
             pass
     json_ratio = json_obj_lines / len(lines)
     if json_ratio >= JSONL_DENSITY_REJECT_RATIO:
-        return True, f'json-per-line density {json_ratio:.0%} >= {JSONL_DENSITY_REJECT_RATIO:.0%}'
+        return True, (
+            f'{_DUMP_REASON_JSON_DENSITY_PREFIX} {json_ratio:.0%} >= '
+            f'{JSONL_DENSITY_REJECT_RATIO:.0%}'
+        )
 
-    # line-length uniformity: bucket lengths and find the dominant bucket.
-    buckets: dict[int, int] = {}
-    for ln in lines:
-        b = len(ln) // LINE_LENGTH_BUCKET
-        buckets[b] = buckets.get(b, 0) + 1
-    dominant = max(buckets.values())
-    uniformity = dominant / len(lines)
-    if uniformity >= LINE_UNIFORMITY_REJECT_RATIO:
-        return True, f'line-length uniformity {uniformity:.0%} >= {LINE_UNIFORMITY_REJECT_RATIO:.0%}'
+    # line-length uniformity: bucket lengths and find the dominant bucket,
+    # over non-table lines only (see the table-exemption note above).
+    non_table_lines = [ln for ln in lines if not ln.strip().startswith('|')]
+    if len(non_table_lines) >= SNIFF_MIN_LINES:
+        buckets: dict[int, int] = {}
+        for ln in non_table_lines:
+            b = len(ln) // LINE_LENGTH_BUCKET
+            buckets[b] = buckets.get(b, 0) + 1
+        dominant = max(buckets.values())
+        uniformity = dominant / len(non_table_lines)
+        if uniformity >= LINE_UNIFORMITY_REJECT_RATIO:
+            return True, (
+                f'{_DUMP_REASON_UNIFORMITY_PREFIX} {uniformity:.0%} >= '
+                f'{LINE_UNIFORMITY_REJECT_RATIO:.0%}'
+            )
 
     return False, 'prose-shaped'
 
@@ -339,11 +428,24 @@ def stage1_classify(
     sample = _read_sample(candidate.path, SNIFF_SAMPLE_BYTES)
     if sample is None:
         # Unreadable now (race / permissions): fail-open to UNSURE, let the
-        # embed gate (or cold-start fail-open) decide rather than silently drop.
+        # prototype gate (or the fail-open path) decide rather than silently drop.
         return FileVerdict(rel, 'unsure', 'stage1', 'sample unreadable')
 
     is_dump, dump_reason = _is_data_dump(sample)
     if is_dump:
+        # A UNIFORMITY-only dump verdict under a knowledge root
+        # demotes to 'unsure' (fail-open, rides to Stage-2) instead of a
+        # confident reject -- a false-positive uniformity read (an unusual
+        # table/log shape the (a) exemption doesn't catch) must not silently
+        # drop a real knowledge doc that never gets a second look. The
+        # json-per-line-density signal is NOT demoted (still an unambiguous
+        # machine dump wherever it appears), and a uniformity hit OUTSIDE a
+        # knowledge root still confidently rejects, unchanged.
+        if dump_reason.startswith(_DUMP_REASON_UNIFORMITY_PREFIX) and _under_knowledge_root(rel):
+            return FileVerdict(
+                rel, 'unsure', 'stage1',
+                f'data dump signal under knowledge root, demoted to unsure: {dump_reason}',
+            )
         return FileVerdict(rel, 'reject', 'stage1', f'data dump: {dump_reason}')
 
     if _under_knowledge_root(rel):
@@ -355,120 +457,211 @@ def stage1_classify(
 
 
 # ---------------------------------------------------------------------------
-# Stage-2: one-class knowledge centroid (embedding gate)
+# Stage-2: two-class in-wheel prototype scorer (embedding gate)
 # ---------------------------------------------------------------------------
-
-def _normalize(vec: list[float]) -> list[float] | None:
-    """L2-normalize. None for a zero vector (degenerate; can't contribute)."""
-    norm = math.sqrt(sum(x * x for x in vec))
-    if norm == 0.0:
-        return None
-    return [x / norm for x in vec]
-
-
-def _centroid(vectors: list[list[float]]) -> list[float] | None:
-    """Normalized mean of L2-normalized vectors. None if none are usable."""
-    normed = [n for n in (_normalize(list(v)) for v in vectors) if n is not None]
-    if not normed:
-        return None
-    dim = len(normed[0])
-    acc = [0.0] * dim
-    for v in normed:
-        for i in range(dim):
-            acc[i] += v[i]
-    return _normalize(acc)
-
-
-def _cosine(a: list[float], b: list[float]) -> float:
-    """Cosine similarity of two equal-length vectors (assumes finite)."""
-    na = _normalize(a)
-    nb = _normalize(b)
-    if na is None or nb is None:
-        return 0.0
-    return sum(x * y for x, y in zip(na, nb, strict=True))
-
 
 EmbedFn = Callable[[list[str]], list]
 
+# Sentinel embedder fingerprint for when the caller supplies none. The indexer
+# wire that threads the real embedder model-id through `classify_workspace` is a
+# follow-up; until then the fingerprint is untrusted, so `stage2_admit_unsure`
+# pairs this sentinel with an EPHEMERAL vector cache -- a guessed-key prototype
+# vector must never persist to (or be read back from) the shared home cache,
+# where a stale/foreign entry would silently corrupt every workspace's Stage-2.
+_UNVERIFIED_EMBEDDER_FP = 'unverified-embedder'
 
-def stage2_admit_unsure(
-    admit_candidates: list[Candidate],
+
+def _read_admission_sample(path: Path) -> str | None:
+    """Assemble the Stage-2 admission embed sample: the document HEAD plus up to
+    two INTERIOR windows, concatenated and capped at ADMISSION_SAMPLE_MAX_CHARS
+    (the ~512-token admission budget; see the constant's WHY comment above).
+
+    None on an IO error -- the caller substitutes '' so a transiently unreadable
+    file rides the uncertain/admit path rather than being dropped (fail-open).
+
+    A small file (<= the char budget) is returned head-only (interior windows
+    would just re-read the head). A larger file is sampled at the head (half the
+    budget, the most signal-dense region) plus ~mid-file and ~three-quarters
+    through (a quarter each), so a TOC / license-banner head cannot dominate the
+    file-level vector -- the whole point of interior windows.
+    """
+    max_chars = ADMISSION_SAMPLE_MAX_CHARS
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return None
+    if size <= max_chars:
+        head = _read_sample(path, max_chars)
+        return None if head is None else head[:max_chars]
+
+    head_chars = max_chars // 2
+    win_chars = max_chars // 4
+    head = _read_sample(path, head_chars)
+    if head is None:
+        return None
+    windows = [head]
+    for win_offset in (size // 2, (size * 3) // 4):
+        w = _read_sample(path, win_chars, offset=win_offset)
+        if w:
+            windows.append(w)
+    return '\n[...]\n'.join(windows)[:max_chars]
+
+
+def _score_prototypes(
     unsure_candidates: list[Candidate],
     embed_fn: EmbedFn,
-) -> list[FileVerdict]:
-    """Decide each UNSURE file against a one-class centroid of the ADMIT docs.
+    embedder_fingerprint: str,
+    cache_dir: Path | None,
+) -> tuple[list[FileVerdict], list[FileVerdict]]:
+    """Score every UNSURE file's sample against the in-wheel prototypes and band
+    it. Returns (all_verdicts, flagged) where `flagged` is the uncertain-band
+    admits (admitted, but surfaced for operator review). Lets an `embed_fn`
+    exception propagate -- `classify_workspace` owns the fail-open catch.
 
-    `embed_fn(texts)` returns one vector per text (numpy arrays or lists --
-    coerced to list[float] here). The centroid is the normalized mean of the
-    Stage-1-ADMIT docs' sample embeddings.
+    A candidate whose admission sample is unreadable (`None`, an IO race)
+    or empty/whitespace-only never reaches the embedder at all -- it is
+    routed straight to admit+flag. A '' (or blank) embedding is not a real
+    signal; scoring it against the prototypes could land in ANY band by
+    geometric accident, INCLUDING confident-exclude, which would silently
+    drop a file for a transient read failure rather than failing open.
+    """
+    verdicts: list[FileVerdict] = []
+    flagged: list[FileVerdict] = []
 
-    Fail-open contract:
-      - cold-start (< CENTROID_MIN_ADMIT_DOCS confident ADMIT docs, or a
-        degenerate/empty centroid) -> admit EVERY unsure file, run no embed gate.
-      - an UNSURE file with cosine >= CENTROID_COSINE_ADMIT_THRESHOLD -> admit.
-      - below threshold -> reject (the only path that drops a Stage-1-UNSURE
-        file, and only when there IS a stable centroid to disagree with).
+    scoreable: list[Candidate] = []
+    samples: list[str] = []
+    for c in unsure_candidates:
+        sample = _read_admission_sample(c.path)
+        if sample is None or not sample.strip():
+            v = FileVerdict(
+                c.rel_path, 'admit', 'stage2',
+                'fail-open: Stage-2 admission sample unreadable/empty -- '
+                'admit+flag without embedding',
+            )
+            verdicts.append(v)
+            flagged.append(v)
+        else:
+            scoreable.append(c)
+            samples.append(sample)
+
+    if scoreable:
+        scorer = ProtoScorer(
+            embed_fn=embed_fn,
+            embedder_fingerprint=embedder_fingerprint,
+            mode='nearest',
+            cache_dir=cache_dir,
+        )
+        scores = scorer.score_batch(samples)   # one batched embed; may raise
+        for c, s in zip(scoreable, scores, strict=True):
+            if s.band == 'admit':
+                v = FileVerdict(
+                    c.rel_path, 'admit', 'stage2',
+                    f'prototype margin {s.margin:.3f} >= admit_hi {ADMIT_HI:.2f}',
+                    confidence=s.margin,
+                )
+            elif s.band == 'exclude':
+                v = FileVerdict(
+                    c.rel_path, 'reject', 'stage2',
+                    f'prototype margin {s.margin:.3f} <= excl_lo {EXCL_LO:.2f}',
+                    confidence=s.margin,
+                )
+            else:  # uncertain -> admit + FLAG (fail-open)
+                v = FileVerdict(
+                    c.rel_path, 'admit', 'stage2',
+                    f'uncertain: prototype margin {s.margin:.3f} in '
+                    f'(excl_lo {EXCL_LO:.2f}, admit_hi {ADMIT_HI:.2f}) -> fail-open admit+flag',
+                    confidence=s.margin,
+                )
+                flagged.append(v)
+            verdicts.append(v)
+
+    return verdicts, flagged
+
+
+def stage2_admit_unsure(
+    unsure_candidates: list[Candidate],
+    embed_fn: EmbedFn,
+    *,
+    embedder_fingerprint: str | None = None,
+) -> tuple[list[FileVerdict], list[FileVerdict]]:
+    """Score each Stage-1-UNSURE file against the two-class in-wheel prototype
+    set (`ProtoScorer`, nearest-exemplar) and band it three ways:
+
+      - margin >= ADMIT_HI  -> admit     (confident knowledge)
+      - margin <= EXCL_LO   -> reject     (confident junk -- the ONLY sanctioned
+                                           drop)
+      - between             -> uncertain -> admit + FLAG (fail-open --
+                                           an uncertain file is admitted, never
+                                           silently dropped)
+
+    Returns (all_verdicts, flagged). NO cold-start branch: the prototype set
+    ships in-wheel and is always present, so there is never a too-few-docs
+    fallback. An `embed_fn` exception propagates to `classify_workspace`'s
+    fail-open catch (mirroring `ProtoScorer`, which also does not swallow it).
+
+    `embedder_fingerprint` keys the prototype-vector cache. When None (the
+    current indexer reality -- threading the real embedder model-id is a
+    follow-up), the vectors are cached in an EPHEMERAL per-call dir instead of
+    the shared home cache: a guessed key must not persist, or a fake-embedder
+    test run (or one workspace's vectors) could poison another's Stage-2. The
+    in-memory embed-once-per-pass property is preserved either way.
     """
     if not unsure_candidates:
-        return []
-
-    # Cold-start: too few ADMIT docs to trust a centroid -> admit all unsure.
-    if len(admit_candidates) < CENTROID_MIN_ADMIT_DOCS:
-        return [
-            FileVerdict(
-                c.rel_path, 'admit', 'cold-start',
-                f'fail-open: only {len(admit_candidates)} admit-doc(s) '
-                f'(< {CENTROID_MIN_ADMIT_DOCS}); no centroid',
+        return [], []
+    if embedder_fingerprint is None:
+        with tempfile.TemporaryDirectory(prefix='daecore-protocache-') as tmp:
+            return _score_prototypes(
+                unsure_candidates, embed_fn, _UNVERIFIED_EMBEDDER_FP, Path(tmp),
             )
-            for c in unsure_candidates
-        ]
-
-    admit_samples = [
-        _read_sample(c.path, EMBED_SAMPLE_BYTES) or '' for c in admit_candidates
-    ]
-    centroid = _centroid([list(v) for v in embed_fn(admit_samples)])
-    if centroid is None:
-        # Degenerate centroid (all-zero embeddings) -> fail-open.
-        return [
-            FileVerdict(
-                c.rel_path, 'admit', 'cold-start',
-                'fail-open: degenerate centroid',
-            )
-            for c in unsure_candidates
-        ]
-
-    unsure_samples = [
-        _read_sample(c.path, EMBED_SAMPLE_BYTES) or '' for c in unsure_candidates
-    ]
-    unsure_vecs = [list(v) for v in embed_fn(unsure_samples)]
-
-    out: list[FileVerdict] = []
-    for c, vec in zip(unsure_candidates, unsure_vecs, strict=True):
-        cos = _cosine(vec, centroid)
-        if cos >= CENTROID_COSINE_ADMIT_THRESHOLD:
-            out.append(FileVerdict(
-                c.rel_path, 'admit', 'stage2',
-                f'centroid cosine {cos:.2f} >= {CENTROID_COSINE_ADMIT_THRESHOLD:.2f}',
-                confidence=cos,
-            ))
-        else:
-            out.append(FileVerdict(
-                c.rel_path, 'reject', 'stage2',
-                f'centroid cosine {cos:.2f} < {CENTROID_COSINE_ADMIT_THRESHOLD:.2f}',
-                confidence=cos,
-            ))
-    return out
+    return _score_prototypes(
+        unsure_candidates, embed_fn, embedder_fingerprint, None,
+    )
 
 
 # ---------------------------------------------------------------------------
 # Orchestration
 # ---------------------------------------------------------------------------
 
+def _stamp_discovery(
+    verdict: FileVerdict, roots: Sequence, overrides: Sequence,
+) -> FileVerdict:
+    """Stamp deterministic authority + discovery provenance on an admitted file.
+
+    Authority reuses the shared retrieval resolver `resolve_deterministic_facets`
+    (override > frontmatter > `[[roots]]` longest-path). Frontmatter is not read
+    here -- the wire passes only path + roots + overrides, so with no roots/
+    overrides the result is 'unknown' (ranking-neutral), exactly the documented
+    contract until the indexer threads `config.roots` / `config.overrides`
+    through (a follow-up). `discovered_by='cascade'` marks every admission-
+    cascade admit, distinguishing it from a declared-`[[sources]]` file (which
+    never reaches this cascade). Imported lazily so admission carries no
+    top-level `daecore.retrieval` package import (the indexer imports admission).
+    """
+    from daecore.retrieval.facet_classifier import resolve_deterministic_facets
+
+    facets = resolve_deterministic_facets(
+        source_path=verdict.rel_path,
+        section_path=None,
+        content='',
+        frontmatter=None,
+        overrides=overrides,
+        roots=roots,
+    )
+    return replace(
+        verdict,
+        authority=facets.authority or 'unknown',
+        discovered_by='cascade',
+    )
+
+
 def classify_workspace(
     root: Path,
     *,
     embed_fn: EmbedFn | None = None,
     extra_skip_dirs: tuple[str, ...] = (),
+    roots: Sequence = (),
+    overrides: Sequence = (),
+    embedder_fingerprint: str | None = None,
 ) -> AdmissionReport:
     """Run the full cascade over `root`, returning an operator-reviewable report.
 
@@ -477,6 +670,18 @@ def classify_workspace(
     UNSURE file is admitted via fail-open -- admission never depends on a model
     being available (a doc must never be dropped because the embedder failed to
     load).
+
+    `roots` / `overrides` (optional; the `[[roots]]` / `[[overrides]]` config
+    tables) drive authority stamping via `resolve_deterministic_facets`. They
+    default to empty so the existing indexer call sites keep working unchanged;
+    with nothing supplied every admit is stamped `authority='unknown'`
+    (ranking-neutral). Threading `config.roots` / `config.overrides` from the
+    indexer is a follow-up.
+
+    `embedder_fingerprint` (optional) identifies the embedder for the Stage-2
+    prototype-vector cache; when None (the current indexer reality) Stage-2
+    caches vectors ephemerally rather than under a guessed key in the shared
+    home cache (see `stage2_admit_unsure`).
     """
     root = root.resolve()
     candidates, walker_excluded = discover_candidates(
@@ -491,34 +696,51 @@ def classify_workspace(
     rejected: list[FileVerdict] = [v for v in stage1 if v.verdict == 'reject']
     unsure1 = [v for v in stage1 if v.verdict == 'unsure']
 
-    admit_cands = [by_path[v.rel_path] for v in admitted]
     unsure_cands = [by_path[v.rel_path] for v in unsure1]
+
+    # Fail-open admits (no embedder / embed exception) + uncertain-band admits
+    # are surfaced in the report's `unsure` tuple for operator review.
+    flagged_paths: set[str] = set()
 
     if not unsure_cands:
         stage2_verdicts: list[FileVerdict] = []
     elif embed_fn is None:
-        # No embedder available -> fail-open: admit every unsure file. A file is
-        # never dropped for lack of a model.
+        # FAIL-OPEN #1: no embedder -> admit every unsure file. A doc is never
+        # dropped for lack of a model.
         stage2_verdicts = [
             FileVerdict(
-                c.rel_path, 'admit', 'cold-start',
-                'fail-open: no embedder available for the centroid gate',
+                c.rel_path, 'admit', 'fail-open',
+                'fail-open: no embedder available for the prototype gate',
             )
             for c in unsure_cands
         ]
+        flagged_paths.update(c.rel_path for c in unsure_cands)
     else:
         try:
-            stage2_verdicts = stage2_admit_unsure(admit_cands, unsure_cands, embed_fn)
+            stage2_verdicts, flagged = stage2_admit_unsure(
+                unsure_cands, embed_fn, embedder_fingerprint=embedder_fingerprint,
+            )
         except Exception as exc:  # noqa: BLE001
-            # The embedder failed to load / embed. FAIL-OPEN: admit every unsure
-            # file rather than drop a real doc because a model was unavailable.
+            # FAIL-OPEN #2: the embedder failed to load / embed -> admit every
+            # unsure file rather than drop a real doc because a model was down.
             stage2_verdicts = [
                 FileVerdict(
-                    c.rel_path, 'admit', 'cold-start',
-                    f'fail-open: embedding gate unavailable ({type(exc).__name__})',
+                    c.rel_path, 'admit', 'fail-open',
+                    f'fail-open: prototype gate unavailable ({type(exc).__name__})',
                 )
                 for c in unsure_cands
             ]
+            flagged_paths.update(c.rel_path for c in unsure_cands)
+        else:
+            # The shipped cascade ends at Stage-2: an uncertain (flagged) file
+            # is admitted for review and that IS its final band. A Stage-3
+            # comprehension-classifier corroboration was evaluated here and
+            # removed -- its facets score content TYPE (mechanism, decision,
+            # procedure, ...), not the authored-prose-vs-generated-code
+            # PROVENANCE it needed: `mechanism` reads generated/vendored code as
+            # knowledge almost as readily as real docs, so it unflagged junk as
+            # often as knowledge. Revive only with a real provenance signal.
+            flagged_paths.update(v.rel_path for v in flagged)
 
     for v in stage2_verdicts:
         if v.verdict == 'admit':
@@ -526,15 +748,19 @@ def classify_workspace(
         else:
             rejected.append(v)
 
+    # Stamp authority + discovery provenance on every admitted file.
+    admitted = [_stamp_discovery(v, roots, overrides) for v in admitted]
+
     admitted.sort(key=lambda v: v.rel_path)
     rejected.sort(key=lambda v: v.rel_path)
-    unsure1.sort(key=lambda v: v.rel_path)
+
+    flagged_report = tuple(v for v in admitted if v.rel_path in flagged_paths)
 
     return AdmissionReport(
         root=root,
         admitted=tuple(admitted),
         rejected=tuple(rejected),
-        unsure=tuple(unsure1),
+        unsure=flagged_report,
         walker_excluded=tuple(walker_excluded),
     )
 

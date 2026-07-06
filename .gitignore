@@ -61,7 +61,7 @@ tmprev*/
 # generated config.
 /daecore.toml
 
-# Maintainer-private codebase audit artifacts (working notes, finding lists,
+# Operator-private codebase audit artifacts (working notes, finding lists,
 # remediation drafts). Never published; reproducible from src/ + tests/.
 .audit/
 
@@ -86,9 +86,9 @@ eval/phase7e_workspace/training_run/
 eval/hqe_v2_output/
 eval/phase7d_output/
 
-# Cleanup C1 removed eval/hqe_v2_input/ and eval/phase7d_input/ entirely.
+# eval/hqe_v2_input/ and eval/phase7d_input/ were removed entirely (superseded experiment inputs).
 
-# Maintainer's private golden sets. Each `matches_substring` is by
+# Private golden sets (local only, never committed). Each `matches_substring` is by
 # definition verbatim corpus text — committing leaks the source corpus.
 # Synthetic schema-demonstration sets ship under
 # `src/daecore/templates/golden_sets/*.example.jsonl` and are tracked.
@@ -140,13 +140,13 @@ eval/p5/artifacts/
 # notes. Generic schema, non-generic payload.
 eval/synthetic-traffic-*.jsonl
 
-# SUBAGENT-PROMPTS.md is the maintainer's bootstrap recipe for
+# SUBAGENT-PROMPTS.md is the bootstrap recipe for
 # synthetic-traffic-v1; example queries are corpus-specific and not
 # suitable for public distribution. Canonical-only.
 eval/SUBAGENT-PROMPTS.md
 eval/p5/SUBAGENT-PROMPTS.md
 
-# Maintainer-private eval data is grouped under private/ to keep eval/
+# Operator-private eval data is grouped under private/ to keep eval/
 # root readable without changing the public defaults that still write
 # eval/golden_set*.jsonl.
 eval/private/
@@ -165,8 +165,8 @@ eval/threshold_sweep*.py
 eval/zero_result*.py
 eval/experiments/
 
-# Rejected-experiment archive (phase8h hqe v6, phase8j late-chunking v3,
-# phase8k hyde v3, plus scratch). Reference-only; not source for any
+# Rejected-experiment archive (HQE v6, late-chunking v3,
+# HyDE v3, plus scratch). Reference-only; not source for any
 # shipping pipeline.
 eval/_archive/
 
@@ -199,3 +199,9 @@ eval/scripts/retrieval/gate_*.py
 eval/research/
 # Private model-finetune launch harness.
 scripts/kaggle/
+
+# Local agent-harness workspace (recipes/rules/profiles are session tooling, not part of the public package)
+.agent/recipes/
+.agent/rules/
+.agent/profiles/
+.claude/commands/

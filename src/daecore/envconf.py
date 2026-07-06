@@ -28,7 +28,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-# === Owner taxonomy (P-D2) ===
+# === Owner taxonomy ===
 
 class OwnerCategory(str, Enum):
     """Functional owner of a registry entry.
@@ -84,7 +84,7 @@ class EnvVar:
 
     ``default`` of ``None`` means "no default — caller's burden". For
     typed defaults (``int``, ``bool``, etc.) the default value is type-
-    checked at dataclass construction (P-D1) so a typo like
+    checked at dataclass construction so a typo like
     ``EnvVar('X', int, 'abc', ...)`` fails at module-load time instead
     of at the first :func:`get` call.
     """
@@ -532,7 +532,7 @@ _REGISTRY: dict[str, EnvVar] = {
 }
 
 
-# Read-only view (P-D3): tests and downstream code can't mutate the
+# Read-only view: tests and downstream code can't mutate the
 # registry without raising TypeError; mutation must go through
 # _REGISTRY (private) which signals "do not touch from outside the
 # module".
@@ -546,7 +546,7 @@ def get(name: str, default: Any = None) -> Any:
 
     Raises ``KeyError`` if ``name`` is not registered.
 
-    Emits a ``DeprecationWarning`` (P-D4) when a deprecated entry is
+    Emits a ``DeprecationWarning`` when a deprecated entry is
     actually set in the environment — keeps the signal visible without
     a separate doctor pass.
     """

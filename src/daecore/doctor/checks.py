@@ -286,6 +286,116 @@ def _model_cache_candidates(name: str) -> list[Path]:
     return model_cache_candidates(name)
 
 
+def _check_admission_prototypes(config) -> DoctorFinding:
+    """Surface the health of the corpus-admission Stage-2 prototype axis: the
+    in-wheel knowledge-vs-junk exemplar set (``data/admission_prototypes.jsonl``,
+    loaded via ``admission_prototypes.load_prototypes()``) and its fingerprint-
+    keyed embedded-vector cache under ``<home>/admission/prototype_cache/``.
+
+    This covers only the STATIC prototype artifact and its embedder-global
+    vector cache -- both available without a live index. The per-workspace
+    admission-decision cache and an uncertain-band-rate signal need real
+    per-workspace history to measure against and are a separate, later check.
+
+    Outcomes:
+      - FAIL -- the in-wheel prototype set fails to load, or loads with an
+        empty knowledge or junk class. ``ProtoScorer`` requires at least one
+        exemplar of each class and raises on first use in that state, so
+        Stage-2 would be broken for every workspace until the package data
+        is repaired.
+      - WARN -- a thin-but-nonzero class (fewer than the ``mean_top3`` mode's
+        own nearest-neighbor count, degrading that mode to mean-of-all), the
+        vector cache has not been created yet (normal on a fresh install, or
+        a workspace that has never run a real Stage-2 embed pass -- the
+        cache is built lazily on first use), or the cache file is present but
+        corrupt/unparseable (``ProtoScorer`` treats the same failure shapes
+        as a cache miss and silently re-embeds + overwrites on the next
+        Stage-2 pass, so this self-heals rather than staying broken).
+      - OK -- the prototype set loads with both classes populated, and the
+        vector cache (when present) parses with non-empty vectors.
+    """
+    from daecore.admission_prototypes import _MEAN_TOP_K, ProtoScorer, load_prototypes
+
+    try:
+        prototypes = load_prototypes()
+    except Exception as exc:  # noqa: BLE001 — doctor reports, never crashes
+        return DoctorFinding(
+            'admission-prototypes', 'FAIL',
+            f'in-wheel prototype set failed to load ({type(exc).__name__}: {exc}) — '
+            'Stage-2 admission fails open on every uncertain file (no confident '
+            'exclude) until the daecore package data is repaired (reinstall daecore).',
+        )
+
+    n_knowledge = sum(1 for p in prototypes if p.label == 'knowledge')
+    n_junk = sum(1 for p in prototypes if p.label == 'junk')
+    counts_detail = f'{n_knowledge} knowledge / {n_junk} junk exemplars'
+
+    if n_knowledge == 0 or n_junk == 0:
+        return DoctorFinding(
+            'admission-prototypes', 'FAIL',
+            f'prototype set has {counts_detail} — scoring requires at least one '
+            'exemplar of each class and raises on first use; Stage-2 is broken '
+            'until data/admission_prototypes.jsonl is repaired.',
+        )
+
+    warnings: list[str] = []
+    if n_knowledge < _MEAN_TOP_K or n_junk < _MEAN_TOP_K:
+        warnings.append(
+            f'prototype set is thin ({counts_detail}); fewer than the mean_top3 '
+            f"mode's own k={_MEAN_TOP_K} in a class degrades that mode to "
+            'mean-of-all (harmless for the default nearest mode) — verify '
+            'data/admission_prototypes.jsonl was not truncated'
+        )
+
+    # Pure path/fingerprint computation below -- constructing a ProtoScorer
+    # never embeds (that happens lazily inside .score_batch/._ensure_loaded,
+    # neither of which this check calls), so this cannot itself trigger the
+    # embed pass it exists to report on.
+    def _unused_embed_fn(_texts):
+        raise AssertionError('admission-prototypes doctor check must never embed')
+
+    scorer = ProtoScorer(
+        embed_fn=_unused_embed_fn,
+        embedder_fingerprint=config.embedder_model,
+        prototypes=prototypes,
+    )
+    cache_path = scorer._cache_path()
+    cache_detail = f'vector cache warm at {cache_path}'
+
+    if not cache_path.exists():
+        warnings.append(
+            f'vector cache not yet created at {cache_path} — built lazily on the '
+            'first Stage-2 embed pass for a workspace using the discovery cascade; '
+            'run `daecore refresh` (or `daecore discover`) there to warm it'
+        )
+    else:
+        try:
+            raw = json.loads(cache_path.read_text(encoding='utf-8'))
+            know_vecs, junk_vecs = raw['knowledge_vectors'], raw['junk_vectors']
+            if not know_vecs or not junk_vecs:
+                raise ValueError('empty knowledge_vectors or junk_vectors')
+        except Exception as exc:  # noqa: BLE001 — doctor reports, never crashes
+            # `ProtoScorer._read_cache` treats these same failure shapes as a
+            # cache miss and silently re-embeds + overwrites on the next
+            # Stage-2 pass -- self-healing, so this WARNs rather than FAILs
+            # (same tier as "not yet created").
+            warnings.append(
+                f'vector cache at {cache_path} is corrupt/unparseable '
+                f'({type(exc).__name__}: {exc}); self-heals on the next Stage-2 pass'
+            )
+        else:
+            cache_detail = (
+                f'vector cache warm at {cache_path} '
+                f'({len(know_vecs)} knowledge / {len(junk_vecs)} junk vectors)'
+            )
+
+    if warnings:
+        return DoctorFinding(
+            'admission-prototypes', 'WARN', f'{counts_detail}; ' + '; '.join(warnings),
+        )
+    return DoctorFinding('admission-prototypes', 'OK', f'{counts_detail}; {cache_detail}')
+
+
 def _check_index(config) -> DoctorFinding:
     p = Path(config.index_path)
     if not p.exists():
@@ -332,6 +442,94 @@ def _check_schema(config) -> DoctorFinding:
         return DoctorFinding('schema', 'OK', f'v{stored_version} ({chunks} chunks)')
     finally:
         conn.close()
+
+
+def _check_embed_geometry(config) -> DoctorFinding:
+    """Flag when the built index's dense embedding geometry no longer matches
+    the configured effective sequence budget (``max_seq_len``).
+
+    A change to the retrieval clamp (e.g. ``DENSE_SEQUENCE_BUDGET`` 512->1024)
+    re-geometries every dense vector, but the embedder model id AND dim are
+    unchanged -- so neither the index's ``embedder_model`` / ``embedder_dim``
+    meta nor the warm-rebuild cache (``_read_existing_embeddings``, which keys on
+    model-id/dim) observes it. ``Config.index_signature()`` folds the resolved
+    clamp into ``daecore_meta.config_hash``, so a clamp change flips the stored
+    config_hash; this check surfaces that drift and points at the efficient
+    remediation: ``daecore refresh --reembed-only`` re-embeds every chunk at
+    the new clamp WITHOUT re-walking the corpus. A plain ``daecore refresh``
+    also re-embeds the affected chunks once it detects the drift, but it
+    re-walks/re-parses/re-classifies first, so it is heavier.
+
+    The stored config_hash covers the whole index-affecting config, so this WARN
+    also lights up on a source / override / induce change -- the wording names
+    both actions (reembed for a geometry-only change, plain refresh otherwise).
+
+    Outcomes:
+      - SKIP -- no index yet, or the index predates the config_hash meta
+        (legacy; the ``schema`` / ``index`` checks cover that), or no comparable
+        signature could be computed.
+      - OK   -- the stored config signature matches the current config, so the
+        index geometry is current at the reported effective budget.
+      - WARN -- the stored config signature is stale; if the sequence budget
+        changed, unchanged chunks retain the old truncation geometry until a
+        reembed.
+    """
+    from daecore import storage
+    from daecore.config.schema import _effective_embedder_max_seq
+
+    budget = _effective_embedder_max_seq(config.embedder_model)
+    p = Path(config.index_path)
+    if not p.exists():
+        return DoctorFinding(
+            'embed-geometry', 'SKIP',
+            f'no index yet — configured dense budget is {budget} tokens',
+        )
+    try:
+        conn = storage.open_db(str(p))
+    except Exception as e:  # noqa: BLE001 — doctor reports, never crashes
+        return DoctorFinding('embed-geometry', 'SKIP', f'open_db failed: {e}')
+    try:
+        stored_hash = storage.get_meta(conn, 'config_hash')
+    except Exception as e:  # noqa: BLE001 — doctor reports, never crashes
+        return DoctorFinding('embed-geometry', 'SKIP', f'config_hash read failed: {e}')
+    finally:
+        conn.close()
+    # A falsy stored hash is a legacy/degenerate index (pre-config_hash, or a
+    # global build with no registered workspace). Not this check's job — the
+    # `schema`/`index` checks own that surface, so stay quiet here.
+    if not stored_hash:
+        return DoctorFinding(
+            'embed-geometry', 'SKIP',
+            f'index has no config_hash yet — reembed to stamp it (budget {budget} tokens)',
+        )
+    try:
+        expected = (
+            config.registry_signature
+            if config.is_global and config.registry_signature
+            else config.index_signature()
+        )
+    except Exception as e:  # noqa: BLE001 — doctor reports, never crashes
+        return DoctorFinding('embed-geometry', 'SKIP', f'signature compute failed: {e}')
+    if not expected:
+        return DoctorFinding(
+            'embed-geometry', 'SKIP',
+            f'no comparable config signature (dense budget {budget} tokens)',
+        )
+    if stored_hash == expected:
+        return DoctorFinding(
+            'embed-geometry', 'OK',
+            f'index geometry current (dense budget {budget} tokens)',
+        )
+    return DoctorFinding(
+        'embed-geometry', 'WARN',
+        f'index config signature is stale (built under {stored_hash}, current is '
+        f'{expected}); if the dense sequence budget changed, `daecore refresh '
+        f'--reembed-only` is the fastest fix — it re-embeds every chunk at '
+        f'{budget} tokens without re-walking the corpus. A plain `daecore refresh` '
+        f'also re-embeds on geometry drift, but re-walks/parses/classifies first, '
+        f'so it is heavier. For a non-geometry source/config change, a plain '
+        f'`daecore refresh` is sufficient.',
+    )
 
 
 def _check_config(config) -> DoctorFinding:
@@ -638,6 +836,122 @@ def _check_overlapping_sources(config) -> DoctorFinding:
         'WARN',
         'overlapping sources (first-match on live-reindex): ' + '; '.join(overlaps[:3]),
     )
+
+
+def _check_discovery_cascade_notice(config) -> DoctorFinding:
+    """One-time notice: discovery cascade is defaulting AND has broadened the
+    indexed corpus beyond a workspace's deliberately-declared ``[[sources]]``.
+
+    ``[discovery] cascade`` defaults True (install-everything, see
+    `DiscoveryConfig`): a ``daecore.toml`` written before the two-lane hybrid
+    feature existed declares a narrow ``[[sources]]`` list with no
+    ``[discovery]`` block at all, and the cascade silently sweeps the rest of
+    the repo into the served corpus -- a least-privilege / data-exposure
+    surprise for that operator. This check never changes the default or the
+    indexing behavior; it only surfaces the choice so the operator makes it
+    deliberately.
+
+    Fires (INFO, non-blocking) only when ALL hold:
+      1. ``config.sources`` is non-empty. ``config`` here is always the
+         DECLARED-lane config: ``config.loader.load_config`` /
+         ``_build_config`` never invoke the discovery-cascade merge (that
+         only happens inside the indexer's build path, via
+         ``retrieval.indexer._merge_discovery_lane``), so a non-empty
+         ``sources`` IS the "deliberately declared" set -- it can never
+         contain a cascade-synthesized entry. No re-parse of daecore.toml
+         needed.
+      2. ``not config.discovery.cascade_explicit`` -- the operator has not
+         yet made an explicit ``[discovery] cascade = true|false`` choice.
+         Setting either value counts as "operator decided" and self-silences
+         this notice (see `DiscoveryConfig.cascade_explicit`).
+      3. The last-built index actually contains chunks whose ``source`` is
+         NOT one of the declared names -- empirical proof the cascade
+         broadened the corpus, not just a config-shape guess.
+
+    Detection for (3) deliberately avoids two fragile alternatives:
+      - ``discovered_by`` (``admission.FileVerdict.discovered_by`` / the
+        in-memory-only chunk key stamped at
+        ``retrieval.indexer._stamp_chunks_from_plan``) is NEVER persisted:
+        ``storage.insert_chunk``'s explicit column list has no such column
+        and does not fold it into the ``metadata`` JSON blob either, so it
+        cannot be queried back out of ``chunks``.
+      - Re-running the admission cascade here (``_merge_discovery_lane`` /
+        ``admission.classify_workspace``) would cost a full repo walk (plus
+        a possible Stage-2 embed) on every ``daecore doctor`` invocation --
+        every other check in this module is a cheap, pure read of already-
+        persisted state, and this one stays consistent with that contract.
+
+    Instead this reuses the exact `_check_source_quality` idiom (``SELECT
+    source, COUNT(DISTINCT source_path) ... GROUP BY source``) against the
+    LAST BUILT index and diffs the source names against the declared set --
+    zero new persistence, zero full-repo re-walk. ``memory_class = 'corpus'``
+    is required in the WHERE clause: a generated-memory row's ``source``
+    defaults to the literal ``'memory'`` (``storage.upsert_memory_chunk``),
+    which is never a declared ``[[sources]]`` name and would otherwise
+    misfire this notice for any workspace with generated memory -- i.e.
+    nearly every one.
+
+    Known limitation (shared by every other config-vs-index doctor check,
+    e.g. ``source-quality``): the built index can be stale relative to the
+    CURRENT ``daecore.toml`` if ``daecore refresh`` hasn't re-run since a
+    ``[[sources]]`` rename -- a stale source name could misread as
+    cascade-discovered until the next refresh.
+
+    Skipped when there are no declared ``[[sources]]`` (nothing to broaden
+    beyond) or no index yet (nothing to inspect). Never FAILs: this is an
+    advisory-only notice, and any DB-read problem here is already reported
+    by the ``index`` / ``schema`` / ``source-quality`` checks, so this one
+    degrades to SKIP rather than duplicate that signal as a second FAIL.
+    """
+    if not config.sources:
+        return DoctorFinding('discovery-cascade-notice', 'SKIP', 'no [[sources]] declared')
+    if getattr(config.discovery, 'cascade_explicit', False):
+        return DoctorFinding(
+            'discovery-cascade-notice', 'OK',
+            'operator has explicitly set [discovery] cascade -- notice silenced',
+        )
+    p = Path(config.index_path)
+    if not p.exists():
+        return DoctorFinding('discovery-cascade-notice', 'SKIP', 'no index')
+
+    from daecore import storage
+    try:
+        conn = storage.open_db(str(p))
+    except Exception as e:  # noqa: BLE001 -- advisory-only; never FAIL (see docstring)
+        return DoctorFinding('discovery-cascade-notice', 'SKIP', f'open_db failed: {e}')
+
+    try:
+        try:
+            rows = conn.cursor().execute(
+                "SELECT source, COUNT(DISTINCT source_path) FROM chunks "
+                "WHERE memory_class = 'corpus' GROUP BY source"
+            ).fetchall()
+        except Exception as e:  # noqa: BLE001 -- advisory-only; never FAIL (see docstring)
+            return DoctorFinding('discovery-cascade-notice', 'SKIP', f'query failed: {e}')
+
+        declared_names = {s.name for s in config.sources}
+        cascade_sources = {
+            name: n_files for name, n_files in rows
+            if n_files and name not in declared_names
+        }
+        if not cascade_sources:
+            return DoctorFinding(
+                'discovery-cascade-notice', 'OK',
+                'cascade has not broadened the corpus beyond declared [[sources]]',
+            )
+        n_files = sum(cascade_sources.values())
+        names = ', '.join(sorted(cascade_sources))
+        return DoctorFinding(
+            'discovery-cascade-notice', 'INFO',
+            f'Discovery cascade is on by default and has indexed {n_files} '
+            f'file{"" if n_files == 1 else "s"} beyond your declared [[sources]] '
+            f'(non-declared source(s): {names}). If you scoped [[sources]] '
+            f'deliberately: set `[discovery] cascade = false` to index only '
+            f'declared sources, add paths to `.daecoreignore`, or set '
+            f'`[discovery] cascade = true` to accept and silence this notice.',
+        )
+    finally:
+        conn.close()
 
 
 def _check_sample_query(config) -> DoctorFinding:
@@ -2707,8 +3021,8 @@ def _check_tpm_unavailable_after_opt_in() -> DoctorFinding:
         return DoctorFinding(
             'tpm-unavailable-after-opt-in', 'WARN',
             f'TPM opt-in marker present but keystore probe raised '
-            f'{type(exc).__name__}: {exc}. Recover via escrow per '
-            f'project-isolation.md § 5a.',
+            f'{type(exc).__name__}: {exc}. Recover via the key-escrow '
+            f'recovery flow.',
             payload=EncStoreFailure(
                 failure_mode='tpm_unavailable_after_opt_in',
                 detail=f'keystore probe raised {type(exc).__name__}: {exc}',
@@ -2723,7 +3037,7 @@ def _check_tpm_unavailable_after_opt_in() -> DoctorFinding:
         'tpm-unavailable-after-opt-in', 'WARN',
         f'TPM opt-in marker present but current backend is '
         f'{verdict.backend.value}. Hardware change or TPM clear likely. '
-        f'Recover via escrow per project-isolation.md § 5a.',
+        f'Recover via the key-escrow recovery flow.',
         payload=EncStoreFailure(
             failure_mode='tpm_unavailable_after_opt_in',
             detail=f'current backend tier: {verdict.backend.value}',
@@ -3372,7 +3686,7 @@ def _check_setup_template_drift(project_root: Path) -> DoctorFinding:
         # host that has a positive detection signal or existing artifacts so
         # doctor and setup --check agree on what is in scope.
         enabled: dict[str, bool] = {h: signals[h].detected for h in HOST_NAMES}
-        # Mirror the F8 bake rule: only a real, existing daecore.toml is baked
+        # Mirror the bake rule: only a real, existing daecore.toml is baked
         # into the rendered config; a convention-only workspace has none, and an
         # empty value is tolerated by templates + loader. This keeps the drift
         # render consistent with what `setup` actually writes.
@@ -3466,12 +3780,15 @@ CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
     ('embedder', _check_embedder_cache, ARG_CONFIG),
     ('reranker', _check_reranker_cache, ARG_CONFIG),
     ('classifier', _check_classifier_cache, ARG_CONFIG),
+    ('admission-prototypes', _check_admission_prototypes, ARG_CONFIG),
     ('gpu', _check_gpu, ARG_NONE),
     ('index', _check_index, ARG_CONFIG),
     ('schema', _check_schema, ARG_CONFIG),
+    ('embed-geometry', _check_embed_geometry, ARG_CONFIG),
     ('source-quality', _check_source_quality, ARG_CONFIG),
     ('live-reindex', _check_live_reindex, ARG_CONFIG),
     ('source-globs', _check_overlapping_sources, ARG_CONFIG),
+    ('discovery-cascade-notice', _check_discovery_cascade_notice, ARG_CONFIG),
     ('sample-query', _check_sample_query, ARG_CONFIG),
     ('memory-store', _check_memory_store_from_stats, ARG_MEMORY_STATS),
     ('setup-split-scope', _check_setup_split_scope, ARG_PROJECT_ROOT),

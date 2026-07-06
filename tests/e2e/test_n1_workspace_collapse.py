@@ -1,4 +1,4 @@
-"""Adversarial end-to-end verification of the §25 single-core collapse.
+"""Adversarial end-to-end verification of the single-core collapse.
 
 Proves (against the live cmd_ functions, not mocks) the three operator-named
 contracts of the N=1 workspace model:
@@ -15,7 +15,7 @@ Isolation: `DAECORE_HOME` is pointed at a per-test temp dir so the operator's
 real `~/.daecore/{config.toml,index.db}` is never read or written. Sources are
 `embedding_eligible = false` so the build never invokes the comprehension
 classifier (whose ONNX kernel crashes natively on this Windows box — orthogonal
-to §25).
+to the N=1 workspace model itself).
 """
 from __future__ import annotations
 
@@ -136,7 +136,7 @@ def test_absorb_no_docs_no_toml_rejects_without_register(tmp_path, capsys):
 def test_absorb_toml_source_but_empty_dir(tmp_path):
     """A daecore.toml declaring a [[source]] over an existing-but-empty dir must
     REJECT (n_sources>0 but the sources resolve to zero files). Regression for
-    the §25 gate that keyed on declared-source count instead of resolved files,
+    the gate that keyed on declared-source count instead of resolved files,
     which would register a dead workspace and build a 0-chunk index.
     """
     from daecore.cli.absorb_commands import cmd_absorb

@@ -156,7 +156,7 @@ _DISTINCT_QUERIES_CAP = 32
 # the origin list is a bounded sample).
 _CORROBORATION_ORIGINS_CAP = 64
 
-# Distinct incoming phrasings preserved on a near-dup suppress (R9). The
+# Distinct incoming phrasings preserved on a near-dup suppress. The
 # incoming content is NEVER destroyed on a suppress-and-reinforce: it is kept
 # verbatim as an alternate phrasing of the matched record, capped FIFO so a
 # hot record reinforced from many reworded writes can't bloat its metadata.
@@ -230,14 +230,14 @@ class Engine:
 
     def __init__(self, store: MemoryStore) -> None:
         self._store = store
-        # Write-time near-duplicate dedup gate (R9, shape A: suppress-and-
+        # Write-time near-duplicate dedup gate (shape A: suppress-and-
         # reinforce). The engine attributes default OFF/None here (fail-safe):
         # the engine never reads config itself (MemoryStore does not retain the
         # Config), so the daemon arms these when it builds the store/engine with
         # a hot searcher — driven by `[memory] near_dup_dedup` (now DEFAULT-ON)
         # and `near_dup_threshold`. Tests set them directly. Three independent
         # states so "disabled" and "enabled but no probe wired" stay distinct:
-        #   _near_dup_enabled  — kill switch (False == pre-R9 insert-always)
+        #   _near_dup_enabled  — kill switch (False == insert-always, pre-dedup)
         #   _near_dup_threshold — cosine bar (calibrated 0.94; daemon overrides)
         #   _near_dup_probe    — Callable[[str], tuple[str, float] | None] that
         #                        embeds the incoming content + returns the
@@ -412,9 +412,9 @@ class Engine:
         """Reinforce an already-stored record instead of inserting a twin.
 
         The single reinforcement path shared by the exact-id-dup branch (the
-        content-only memory_id collapse) and the R9 near-duplicate suppress.
+        content-only memory_id collapse) and the near-duplicate suppress.
         Both must apply IDENTICAL corroboration / producer-history / confidence
-        semantics so the two paths cannot drift — in particular the R2 lock that
+        semantics so the two paths cannot drift — in particular the rule that
         a duplicate (exact OR near) can never RAISE confidence (held flat; only
         an `attempted`/`accepted` audit line is recorded).
 
@@ -612,7 +612,7 @@ class Engine:
         # tool). Unset for direct callers -> resolve from the pointer below.
         workspace_id=_WORKSPACE_UNSET,
     ) -> MemoryRecord:
-        # Classify-only write policy (D3, plan-memory-model-foundation.md): the
+        # Classify-only write policy: the
         # comprehension classifier is the SOLE source of a written record's
         # content_types. A precomputed stamp (facet_posteriors passed in — the
         # internal re-stamp / index-projector round-trip) is honored verbatim
@@ -620,7 +620,7 @@ class Engine:
         # content. A bare `types=` WITHOUT precomputed posteriors is ignored:
         # an agent cannot declare a facet, and the classifier owns the routing.
         # An empty posterior map is treated as absent (→ classify), never a
-        # posterior-less routed record (INV-2).
+        # posterior-less routed record.
         if facet_posteriors:
             resolved_types = list(types) if types else ['observation']
         else:
@@ -650,7 +650,7 @@ class Engine:
         # rule to surface tier-aware bundles.
         if tier is None:
             tier = tier_for_types(resolved_types)
-        # Confidence is system-driven (D3): an explicitly pinned value (internal
+        # Confidence is system-driven: an explicitly pinned value (internal
         # callers carrying a prior record's confidence) wins; otherwise it tracks
         # the classifier — the primary asserted facet's posterior — so confidence
         # reflects how strongly the content classified, not a fixed default.
@@ -720,7 +720,7 @@ class Engine:
                     reason='duplicate remember reinforced existing memory',
                     workspace_id=workspace_id,
                 )
-            # R9 near-duplicate gate. Reached ONLY on an exact-id MISS (the
+            # Near-duplicate gate. Reached ONLY on an exact-id MISS (the
             # exact-dup path above already returned). DEFAULT-OFF and fail-soft:
             # inert unless an operator enabled it AND the daemon wired a probe.
             # On uncertainty / probe error / no hit / a dead matched record, fall

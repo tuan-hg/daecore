@@ -49,8 +49,7 @@ tpm_unavailable_after_opt_in:
     Daecore reports the TPM-bound master key is unreachable. This usually
     means hardware changed (motherboard / TPM reset / disk move) since the
     operator opted in via `daecore install --enable-tpm`. Help me run the
-    escrow-recovery flow per the Daecore docs § "Project isolation — § 5a
-    escrow recovery".
+    escrow-recovery flow to restore access after this hardware change.
   fields_required: []
 
 disk_full_after_archival:

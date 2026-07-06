@@ -4,7 +4,7 @@ Two layers:
   - Composition: a real `build_index` over a fixture corpus (real sqlite-vec, a
     patched deterministic 768-d embedder) proves facets are stamped on the way
     in and persisted to the chunks table — the write→read seam, not a hand-built
-    fixture (integrity-gate "composition vs unit").
+    fixture (this is a composition test, not a unit test).
   - Helper: `_classify_and_stamp_facets` with controlled vectors pins the
     classify / abstain / action_vector branches and the delta (build=False)
     path deterministically, which real embeddings can't.
@@ -741,6 +741,102 @@ class ClassifyAndStampHelperTests(unittest.TestCase):
         )
         self.assertEqual(calls["n"], 1, "stale-version cache entry must re-classify")
         self.assertEqual(chunk["content_types"], ["decision"])  # fresh stamp wins
+
+
+class DiscoveryLaneAuthorityTests(unittest.TestCase):
+    """`discovered_source_names` (M3): a two-lane-cascade-admitted file must
+    not inherit the declared lane's implicit 'canonical' trust.
+
+    `_classify_and_stamp_facets` / `_plan_facets` resolve `discovered_source_names`
+    purely by chunk `source` NAME (see `_stamp_chunks_from_plan`) — these tests
+    call the helper directly with synthetic chunks, exactly like
+    `ClassifyAndStampHelperTests` above, so no filesystem/DB is needed.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self._tmp.name).resolve()
+        self.cfg = _make_config(self.repo)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _chunk(self, source, source_path, content):
+        return {
+            "source": source,
+            "source_path": source_path,
+            "section_path": "## X",
+            "content": content,
+        }
+
+    def test_discovered_file_with_no_signal_floors_to_unknown_not_canonical(self) -> None:
+        # A cascade-admitted file with no override/frontmatter/[[roots]] signal
+        # must NOT fall back to 'canonical' (that fallback is the declared
+        # lane's epistemic-bridge contract: an operator vouched for the file by
+        # declaring it). Nobody vouched for a discovery-admitted remainder file,
+        # so it floors at the ranking-neutral 'unknown' instead
+        # (oci_ranker._AUTHORITY_LADDER has no 'unknown' entry, so it is a null
+        # axis — conservative but not punitive).
+        cfg = replace(self.cfg, sources=(
+            SourceConfig(name="remainder", path_glob="remainder/**/*.md"),
+        ))
+        chunk = self._chunk("remainder", "remainder/x.md", _ABSTAIN_BODY)
+        indexer._classify_and_stamp_facets(
+            cfg, [chunk], discovered_source_names=frozenset({"remainder"}),
+        )
+        self.assertEqual(chunk["authority"], "unknown")
+        self.assertNotEqual(chunk["authority"], "canonical")
+        self.assertEqual(chunk["discovered_by"], "cascade")
+
+    def test_discovered_file_under_knowledge_root_keeps_inferred_authority(self) -> None:
+        # A discovery-admitted file that DOES earn a real signal ([[roots]]
+        # longest-path match, same resolver the declared lane uses) keeps that
+        # inferred authority unchanged — only the NO-signal case floors to
+        # 'unknown'.
+        from daecore.config.schema import RootConfig
+
+        cfg = replace(
+            self.cfg,
+            sources=(SourceConfig(name="remainder", path_glob="remainder/**/*.md"),),
+            roots=(RootConfig(path="remainder", authority="local"),),
+        )
+        chunk = self._chunk("remainder", "remainder/x.md", _ABSTAIN_BODY)
+        indexer._classify_and_stamp_facets(
+            cfg, [chunk], discovered_source_names=frozenset({"remainder"}),
+        )
+        self.assertEqual(chunk["authority"], "local")
+        self.assertEqual(chunk["discovered_by"], "cascade")
+
+    def test_declared_source_authority_and_provenance_unchanged(self) -> None:
+        # Regression: a DECLARED [[sources]] file's authority fallback is
+        # untouched by this fix — still 'canonical' by the epistemic bridge,
+        # and `discovered_by` stays unset. `discovered_source_names` is empty
+        # here (the default), exactly like every pre-existing caller of
+        # `_classify_and_stamp_facets` before this parameter existed.
+        chunk = self._chunk("docs", "docs/x.md", _ABSTAIN_BODY)
+        indexer._classify_and_stamp_facets(self.cfg, [chunk])
+        self.assertEqual(chunk["authority"], "canonical")
+        self.assertIsNone(chunk["discovered_by"])
+
+    def test_mixed_plan_scopes_discovery_by_source_name(self) -> None:
+        # The real two-lane shape: one plan carries BOTH a declared-source
+        # chunk and a discovery-admitted chunk. `discovered_source_names`
+        # discriminates by source NAME, so only the cascade-admitted one
+        # floors to 'unknown' — the declared sibling is untouched.
+        cfg = replace(self.cfg, sources=(
+            SourceConfig(name="docs", path_glob="docs/**/*.md"),
+            SourceConfig(name="remainder", path_glob="remainder/**/*.md"),
+        ))
+        declared_chunk = self._chunk("docs", "docs/x.md", _ABSTAIN_BODY)
+        discovered_chunk = self._chunk("remainder", "remainder/y.md", _ABSTAIN_BODY)
+        indexer._classify_and_stamp_facets(
+            cfg, [declared_chunk, discovered_chunk],
+            discovered_source_names=frozenset({"remainder"}),
+        )
+        self.assertEqual(declared_chunk["authority"], "canonical")
+        self.assertIsNone(declared_chunk["discovered_by"])
+        self.assertEqual(discovered_chunk["authority"], "unknown")
+        self.assertEqual(discovered_chunk["discovered_by"], "cascade")
 
 
 if __name__ == "__main__":  # pragma: no cover

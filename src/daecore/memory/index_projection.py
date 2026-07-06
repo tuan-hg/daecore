@@ -45,7 +45,7 @@ def memory_class_for_record(record: MemoryRecord) -> str:
 
 def index_content_types(record: MemoryRecord) -> list[str]:
     """The record's types normalized for the index routing column: folded,
-    deduped, order-preserving, and CLOSED to ROUTING_FACETS (INV-1).
+    deduped, order-preserving, and CLOSED to ROUTING_FACETS.
 
     A non-routing declared label (legacy `pattern`/`state`, an agent-coined
     value) is diverted here — it stays on the store record (and its

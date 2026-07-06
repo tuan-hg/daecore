@@ -1,7 +1,7 @@
 """SQLCipher vs unencrypted storage overhead baseline.
 
 Measures SELECT p95, INSERT p95, and first-query amortization overhead so
-the RFC § 14 Q6 bounds (≤15% SELECT, ≤25% INSERT) are verified on the
+the shipped bounds (≤15% SELECT, ≤25% INSERT) are verified on the
 real hardware. Fails loud when a bound is exceeded; never widens bounds
 silently.
 

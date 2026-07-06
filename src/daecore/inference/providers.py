@@ -85,9 +85,11 @@ def rerank_providers() -> list[str]:
     Distinct from ``query_path_providers()``: the embedder runs single-query
     where dispatch overhead dominates compute, but the reranker batches
     20+ candidates of long real-corpus passages (~600+ tokens each padded
-    to max_length=512). At that scale ONNX session.run takes ~1200ms p50
-    on CPU (measured on n=270 expanded eval), so DML compute speedup
-    easily dominates the ~50ms per-call dispatch overhead.
+    to ``sequence_budget.DENSE_SEQUENCE_BUDGET`` tokens). Measured at the
+    prior 512-token budget: ONNX session.run took ~1200ms p50 on CPU
+    (n=270 expanded eval), so DML compute speedup easily dominated the
+    ~50ms per-call dispatch overhead. Not re-measured at the current
+    budget.
 
     Auto-detects DML > CUDA > CPU. Honors ``DAECORE_USE_GPU`` for explicit
     overrides (same env-var semantics as ``_embedder_providers()``).

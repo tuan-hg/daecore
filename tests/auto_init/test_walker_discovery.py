@@ -73,8 +73,13 @@ def test_skips_eval_and_tests_dirs(tmp_path):
     paths = {c.rel_path for c in cands}
     assert "docs/real.md" in paths
     assert not any(p.startswith(("eval/", "tests/", "test/")) for p in paths)
-    for d in ("eval", "tests", "test", "fixtures", "templates", "archive"):
+    for d in ("eval", "tests", "test", "fixtures", "templates"):
         assert d in DEFAULT_SKIP_DIRS
+    # `archive` is intentionally NOT skipped: archived knowledge (compacted-out
+    # logs, historical docs) is recallable temporal memory, gated per-content by
+    # the admission cascade rather than dropped by a blunt dir-name skip.
+    assert "archive" not in DEFAULT_SKIP_DIRS
+    assert "_archive" not in DEFAULT_SKIP_DIRS
 
 
 def test_excludes_oversize_changelog(tmp_path):

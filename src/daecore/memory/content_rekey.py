@@ -194,7 +194,7 @@ def content_rekey(
     touching the store. ``apply=True`` folds each multi-record group onto a
     deterministic survivor under the store lock and remaps all foreign-key ids.
 
-    Singletons that merely predate the id change (a stale pre-R2 id, no
+    Singletons that merely predate the id change (a stale legacy id, no
     content-colliding sibling) are ALSO re-keyed to their content-only id so the
     whole store is uniform afterward -- otherwise a later ``remember`` of the
     same content cannot find the stranded record and creates a duplicate.
@@ -227,11 +227,12 @@ def content_rekey(
         merge_groups = {cid: ids for cid, ids in groups.items() if len(ids) > 1}
         records_removed = sum(len(ids) - 1 for ids in merge_groups.values())
         # A singleton written before the id change still carries its stale
-        # pre-R2 id on disk (the pre-R2 key was `f'{scope or ""}\n{content}'`, so
+        # legacy id on disk (the legacy key was `f'{scope or ""}\n{content}'`, so
         # EVERY legacy id -- even scope=None -- differs from the content-only id).
         # Such a record must be re-keyed too, else a later `remember` of the same
         # content cannot find it (engine.py:435 is an exact content-only-id get,
-        # no fallback) and CREATES A DUPLICATE -- the exact fragmentation R2 kills.
+        # no fallback) and CREATES A DUPLICATE -- exactly the fragmentation this
+        # rekey exists to prevent.
         records_rekeyed = sum(
             1 for rid, rec in records.items() if rid != memory_id(rec.content)
         )

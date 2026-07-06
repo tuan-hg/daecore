@@ -281,7 +281,7 @@ def _resolve_workspace_ids(config, workspaces, *, cwd=None):
     ``cwd`` (the per-request launch directory stamped by the native-free relay)
     is threaded into the active-workspace resolution so ``scope=active`` and the
     omitted-``active``-posture path resolve the active workspace REQUEST-SCOPED
-    from the cwd rather than the shared global pointer (the R1-CWD fix). When
+    from the cwd rather than the shared global pointer. When
     cwd is None (cold CLI / old relay / direct call) the pointer is used,
     exactly today's behavior. ``scope=active`` stays FAIL-CLOSED: it still
     raises when neither cwd nor pointer resolves to a registered workspace.
@@ -371,7 +371,7 @@ def _resolve_scoping(config, workspaces, *, cwd=None):
     onto the request (``params._meta.cwd``). It is threaded into the active-
     workspace resolution so BOTH the hard ``scope=active`` channel and the soft
     ``global``-posture local boost track the request's actual workspace rather
-    than the shared global pointer (the R1-CWD fix; eliminates the concurrent
+    than the shared global pointer (this eliminates the concurrent
     two-repo clobber). cwd=None preserves today's pointer behavior.
 
     Exactly ONE of the workspace channels is ever populated — the two mechanisms

@@ -29,10 +29,21 @@ from daecore.parsers import ChunkDict, expand_paths, relpath
 # Helpers shared by parsers
 # ----------------------------------------------------------------------------
 
-# Cap each section chunk so embedders with a 512-token window don't silently
-# truncate. ~6000 chars ≈ 1500 tokens; the rest is content the embedder
-# would have dropped anyway.
+# Cap each section chunk. At ~6000 chars (~1500 tokens) a max-size chunk's
+# tail still exceeds the embed<->rerank sequence budget (see
+# daecore.inference.sequence_budget.DENSE_SEQUENCE_BUDGET) — a deliberate
+# width tradeoff: raising that budget 512->1024 shrank the blind spot (the
+# unembedded/unreranked tail of a max-size chunk is now the last ~500
+# tokens / ~2000 chars, down from ~1000 tokens / ~4000 chars) but did not
+# close it. Shrinking every chunk to ~2000 chars would close it, but that
+# was tried and measurably regressed broad-query retrieval, so chunks stay
+# at the context-preserving width; full tail coverage is left to the
+# retrieval layer (or a future chunk-cap change), not solved by shrinking.
 MAX_SECTION_CHARS = 6000
+
+# Also reused (unchanged, no separate constant) as the runaway-span cap in
+# `_atomic_spans`: an unterminated fence / EOF-open table can extend at most
+# this far past its own start before it degrades to a soft boundary.
 
 # When a single section exceeds MAX_SECTION_CHARS, split with a small
 # overlap so context isn't broken at the cut. Splitting (rather than
@@ -50,54 +61,222 @@ def _to_chunk(*, source: str, source_path: str, content: str, **extra) -> ChunkD
     return out
 
 
-def _split_h2_sections(content: str):
-    """Yield (heading, body) tuples for each `## H2` section.
+# ATX heading matchers per level (## = 2 … ###### = 6). The trailing space makes
+# each level exact: `^## ` never matches `### ` (whose third char is `#`, not a
+# space). Recurse the section split no deeper than H4 — below that, fragmentation
+# outweighs the breadcrumb gain and H5/H6 stay inline in their parent chunk.
+_HEADING_RES = {lvl: re.compile(rf'^{"#" * lvl} (.+)$', re.M) for lvl in range(2, 7)}
+_MAX_HEADING_SPLIT_LEVEL = 4
 
-    Pre-H2 preamble (frontmatter, intro paragraphs) yielded as
-    ('', preamble) so it isn't dropped. If no H2 heading exists, yields a
-    single ('', content) pair.
+
+def _headings_at_level(content: str, level: int, spans):
+    """Real ATX headings at `level`, skipping any inside an atomic span (a fake
+    heading in a fenced example or a table cell is not a section boundary)."""
+    return [m for m in _HEADING_RES[level].finditer(content)
+            if _atomic_at(m.start(), spans) is None]
+
+
+def _split_heading_level(content: str, level: int):
+    """Yield (heading, body) for each ATX section at `level`. Text before the
+    first heading is yielded as (None, preamble) so it isn't dropped; a level
+    with no heading yields a single (None, content).
     """
-    matches = list(re.finditer(r'^## (.+)$', content, re.M))
+    matches = _headings_at_level(content, level, _atomic_spans(content))
     if not matches:
-        yield '', content
+        yield None, content
         return
     if matches[0].start() > 0:
         preamble = content[:matches[0].start()].strip()
         if preamble:
-            yield '', preamble
+            yield None, preamble
     for i, m in enumerate(matches):
-        heading = m.group(1).strip()
         body_start = m.end()
         body_end = matches[i + 1].start() if i + 1 < len(matches) else len(content)
-        body = content[body_start:body_end].strip()
-        yield heading, body
+        yield m.group(1).strip(), content[body_start:body_end].strip()
+
+
+def _iter_section_leaves(content: str, *, level: int = 2, prefix: tuple = ()):
+    """Yield (heading_path, body) leaves for hierarchical chunking. Split at
+    `level`; recurse one level deeper ONLY for a section that BOTH exceeds the
+    size cap AND contains deeper headings — so short sections stay whole and long
+    ones break on real H3/H4 boundaries instead of arbitrary char cuts. Each
+    deep leaf lands near the start of its own chunk (inside the embed window)
+    rather than in a dense-invisible tail. `heading_path` is the tuple of ATX
+    headings (`## H2`, `### H3`, …) from root to leaf; the empty tuple is
+    pre-heading preamble.
+    """
+    for heading, body in _split_heading_level(content, level):
+        if not body:
+            continue
+        path = prefix if heading is None else prefix + (f'{"#" * level} {heading}',)
+        if (heading is not None and level < _MAX_HEADING_SPLIT_LEVEL
+                and len(body) > MAX_SECTION_CHARS
+                and _headings_at_level(body, level + 1, _atomic_spans(body))):
+            yield from _iter_section_leaves(body, level=level + 1, prefix=path)
+        else:
+            yield path, body
+
+
+# A fenced code block (``` or ~~~, run length ≥ 3) or a contiguous run of
+# markdown table rows is ATOMIC: chunking must never cut inside one, or a chunk
+# ends mid-code / mid-table and embeds as a corrupt fragment while its partner
+# chunk carries a dangling fence or an orphan row with no header.
+_FENCE_LINE_RE = re.compile(r'^[ \t]*(`{3,}|~{3,})(.*)$')
+_TABLE_LINE_RE = re.compile(r'^[ \t]*\|')
+
+
+def _atomic_spans(body: str) -> list[tuple[int, int]]:
+    """Char spans `[start, end)` of blocks that must not be split across chunks:
+    fenced code blocks and contiguous (≥2-row) markdown tables. Non-overlapping,
+    ascending by start. A span left open through end-of-body — an unterminated
+    fence, or a table with no trailing content — is capped at MAX_SECTION_CHARS
+    from its start rather than running to end-of-body: uncapped, a single
+    stray/unterminated fence would swallow the rest of the document into one
+    oversized atomic span, collapsing every chunk after it into one giant
+    tail chunk (and hiding any real headings in that tail from
+    `_headings_at_level`). A span that closes normally — a real fence closer,
+    or a table followed by a non-table line — is unaffected here, however
+    large: reaching a real close is what proves it's bounded, not runaway.
+    """
+    spans: list[tuple[int, int]] = []
+    fence_start: int | None = None
+    fence_marker = ''
+    table_start: int | None = None
+    table_rows = 0
+    pos = 0
+
+    def close_table(upto: int) -> None:
+        nonlocal table_start, table_rows
+        if table_start is not None and table_rows >= 2:
+            spans.append((table_start, upto))
+        table_start = None
+        table_rows = 0
+
+    for line in body.splitlines(keepends=True):
+        line_end = pos + len(line)
+        if fence_start is not None:
+            m = _FENCE_LINE_RE.match(line)
+            if (m and m.group(1)[0] == fence_marker[0]
+                    and len(m.group(1)) >= len(fence_marker)
+                    and not m.group(2).strip()):
+                spans.append((fence_start, line_end))
+                fence_start = None
+            pos = line_end
+            continue
+        m = _FENCE_LINE_RE.match(line)
+        if m:
+            close_table(pos)
+            fence_start, fence_marker = pos, m.group(1)
+        elif _TABLE_LINE_RE.match(line):
+            if table_start is None:
+                table_start = pos
+                table_rows = 0
+            table_rows += 1
+        else:
+            close_table(pos)
+        pos = line_end
+
+    if fence_start is not None:
+        # Unterminated fence: no closing marker was ever found, so cap the
+        # reach at MAX_SECTION_CHARS from the opening fence instead of
+        # letting it run to end-of-body. Past the cap this degrades to a
+        # SOFT boundary — normal heading/body splitting resumes for
+        # whatever follows (see module docstring above `_atomic_spans`).
+        spans.append((fence_start, min(len(body), fence_start + MAX_SECTION_CHARS)))
+    elif table_start is not None and table_rows >= 2:
+        # Same runaway guard for a table left open through end-of-body.
+        spans.append((table_start, min(len(body), table_start + MAX_SECTION_CHARS)))
+    return spans
+
+
+def _atomic_at(idx: int, spans: list[tuple[int, int]]) -> tuple[int, int] | None:
+    """The atomic span containing `idx` (start ≤ idx < end), or None."""
+    for start, end in spans:
+        if start <= idx < end:
+            return (start, end)
+        if start > idx:
+            break
+    return None
 
 
 def _split_long_body(body: str) -> list[str]:
-    """Split body into ≤MAX_SECTION_CHARS windows with overlap.
+    """Split body into ≤MAX_SECTION_CHARS windows with overlap, never cutting
+    inside a fenced code block or a markdown table.
 
-    Prefers a sentence boundary near the cut so the split text stays
-    readable; returns a single-element list when the body fits.
+    Prefers a sentence boundary near the cut so the split text stays readable;
+    returns a single-element list when the body fits. An atomic block larger
+    than the cap ships whole — one oversized-but-intact chunk — rather than as
+    corrupt fragments; the embedder truncates it, but it never leaves a dangling
+    fence or orphan table row in a neighbour chunk. A block that never properly
+    closes is pre-capped by `_atomic_spans` before it reaches here, so a
+    stray/unterminated fence still splits normally past the cap instead of
+    shipping as one document-swallowing chunk.
     """
     if len(body) <= MAX_SECTION_CHARS:
         return [body]
+    spans = _atomic_spans(body)
     parts: list[str] = []
     pos = 0
-    while pos < len(body):
-        end = min(pos + MAX_SECTION_CHARS, len(body))
-        if end < len(body):
-            # Look back up to 500 chars for a sentence boundary; fall back
-            # to a paragraph boundary; then the hard cut.
-            for needle in ('. ', '\n\n', '\n'):
-                cut = body.rfind(needle, max(pos, end - 500), end)
-                if cut > pos:
-                    end = cut + len(needle)
-                    break
+    n = len(body)
+    while pos < n:
+        end = min(pos + MAX_SECTION_CHARS, n)
+        if end < n:
+            in_atomic = _atomic_at(end, spans)
+            if in_atomic is not None:
+                a_start, a_end = in_atomic
+                # Keep the block whole: cut before it when this chunk already
+                # holds content, else extend past it (may exceed the cap).
+                end = a_start if a_start > pos else a_end
+            else:
+                # Look back for a sentence → paragraph → line boundary, but never
+                # one that lands inside an atomic block.
+                for needle in ('. ', '\n\n', '\n'):
+                    cut = body.rfind(needle, max(pos, end - 500), end)
+                    if cut > pos and _atomic_at(cut + len(needle), spans) is None:
+                        end = cut + len(needle)
+                        break
         parts.append(body[pos:end].strip())
-        if end >= len(body):
+        if end >= n:
             break
-        pos = max(end - SECTION_SPLIT_OVERLAP_CHARS, pos + 1)
+        # Advance. If we cut exactly at an atomic's start, begin the next chunk
+        # there with no overlap — overlapping back would re-cut before the block
+        # on every iteration. Otherwise apply the normal overlap, clearing it
+        # out of any atomic it lands in.
+        if any(a_start == end for a_start, _ in spans):
+            pos = end
+        else:
+            nxt = max(end - SECTION_SPLIT_OVERLAP_CHARS, pos + 1)
+            landed = _atomic_at(nxt, spans)
+            pos = landed[1] if (landed is not None and landed[1] <= end) else nxt
     return [p for p in parts if p]
+
+
+def _append_sized_chunks(
+    chunks: list[ChunkDict], *, source: str, source_path: str, content: str,
+    section_path: str | None = None, **extra,
+) -> None:
+    """Append `content` as one chunk, or several cap-sized parts (with a
+    `(part N/M)` suffix on section_path) when it exceeds MAX_SECTION_CHARS.
+
+    Bullet- and record-shaped extractors emit one chunk per entry; without this,
+    an oversized bullet or record becomes a single chunk that silently truncates
+    at the embedder's window. Mirrors the section chunker's `(part N/M)` scheme.
+    """
+    if len(content) <= MAX_SECTION_CHARS:
+        chunks.append(_to_chunk(
+            source=source, source_path=source_path, content=content,
+            section_path=section_path, **extra))
+        return
+    parts = _split_long_body(content)
+    for idx, part in enumerate(parts):
+        if len(parts) > 1:
+            sp = (f'{section_path} (part {idx + 1}/{len(parts)})'
+                  if section_path else f'part {idx + 1}/{len(parts)}')
+        else:
+            sp = section_path
+        chunks.append(_to_chunk(
+            source=source, source_path=source_path, content=part,
+            section_path=sp, **extra))
 
 
 def _build_section_chunks(
@@ -109,7 +288,7 @@ def _build_section_chunks(
     date: str | None = None,
 ) -> list[ChunkDict]:
     chunks: list[ChunkDict] = []
-    for heading, body in _split_h2_sections(content):
+    for path, body in _iter_section_leaves(content):
         if not body or len(body) < 30:
             continue
         bodies = _split_long_body(body)
@@ -117,19 +296,17 @@ def _build_section_chunks(
             text_parts: list[str] = []
             if title:
                 text_parts.append(title)
-            if heading:
-                text_parts.append(f"## {heading}")
+            text_parts.extend(path)  # full heading path: ## H2, ### H3, …
             text_parts.append(body_part)
             text = '\n\n'.join(text_parts)
-            if heading:
+            base = ' > '.join(path) if path else None
+            if len(bodies) > 1:
                 section_path = (
-                    f"## {heading} (part {part_idx + 1}/{len(bodies)})"
-                    if len(bodies) > 1 else f"## {heading}"
+                    f"{base} (part {part_idx + 1}/{len(bodies)})"
+                    if base else f"part {part_idx + 1}/{len(bodies)}"
                 )
             else:
-                section_path = (
-                    f"part {part_idx + 1}/{len(bodies)}" if len(bodies) > 1 else None
-                )
+                section_path = base
             chunks.append(_to_chunk(
                 source=source,
                 source_path=source_path,
@@ -217,13 +394,14 @@ def parse_dated_entries(
                 entry_type = type_match.group(1) if type_match else 'UNKNOWN'
                 embedded = bullet_date_re.match(line)
                 bullet_date = embedded.group(1) if embedded else current_date
-                chunks.append(_to_chunk(
+                _append_sized_chunks(
+                    chunks,
                     source=source_name,
                     source_path=rel,
                     content=line[2:],
                     date=bullet_date,
                     type=entry_type,
-                ))
+                )
     return chunks
 
 
@@ -321,14 +499,15 @@ def parse_dated_incidents(
             else:
                 content = f"**{label}:** {body}"
                 section_path = f'## {date_label} :: {label}'
-            chunks.append(_to_chunk(
+            _append_sized_chunks(
+                chunks,
                 source=source_name,
                 source_path=rel,
                 content=content,
+                section_path=section_path,
                 date=current_date,
                 title=current_title,
-                section_path=section_path,
-            ))
+            )
     return chunks
 
 
@@ -524,15 +703,16 @@ def parse_jsonl_records(
         title = _jsonl_extract(record, _JSONL_TITLE_KEYS)
         entry_type = _jsonl_extract(record, _JSONL_TYPE_KEYS)
 
-        chunks.append(_to_chunk(
+        _append_sized_chunks(
+            chunks,
             source=source_name,
             source_path=rel,
             content=rendered,
+            section_path=f'record_{i + 1}',
             date=date,
             title=title,
             type=entry_type,
-            section_path=f'record_{i + 1}',
-        ))
+        )
     return chunks
 
 

@@ -101,7 +101,7 @@ class RegistryShapeTests(unittest.TestCase):
             self.assertIsInstance(spec.owner, OwnerCategory, f'{name} has non-enum owner')
 
 
-# === P-D1: default-vs-type validation at construction ===
+# === Default-vs-type validation at construction ===
 
 
 class EnvVarTypeValidationTests(unittest.TestCase):
@@ -119,7 +119,7 @@ class EnvVarTypeValidationTests(unittest.TestCase):
         EnvVar('DAECORE_X', Path, None, 'fine', OwnerCategory.SEARCH)
 
 
-# === P-D2: OwnerCategory enum coverage ===
+# === OwnerCategory enum coverage ===
 
 
 class OwnerCategoryTests(unittest.TestCase):
@@ -129,7 +129,7 @@ class OwnerCategoryTests(unittest.TestCase):
         self.assertLessEqual(actual, expected, f'unknown owners in registry: {actual - expected}')
 
 
-# === P-D3: REGISTRY is read-only via MappingProxyType ===
+# === REGISTRY is read-only via MappingProxyType ===
 
 
 class RegistryReadOnlyTests(unittest.TestCase):
@@ -142,7 +142,7 @@ class RegistryReadOnlyTests(unittest.TestCase):
             del envconf.REGISTRY['DAECORE_HOME']  # type: ignore[attr-defined]
 
 
-# === P-D4: DeprecationWarning on deprecated-in-use ===
+# === DeprecationWarning on deprecated-in-use ===
 
 
 class DeprecationWarningTests(unittest.TestCase):
@@ -167,7 +167,7 @@ class DeprecationWarningTests(unittest.TestCase):
             self.assertFalse(depr, f'unexpected DeprecationWarning: {[str(w.message) for w in depr]}')
 
 
-# === P-D5: list coercion (comma-split) ===
+# === List coercion (comma-split) ===
 
 
 class ListCoercionTests(unittest.TestCase):

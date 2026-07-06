@@ -28,6 +28,7 @@ import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore.inference.sequence_budget import DENSE_SEQUENCE_BUDGET
 from daecore.paths import home
 
 
@@ -42,6 +43,13 @@ class EmbedModelSpec:
     onnx_file: str
     pooling: str = "CLS"  # 'CLS' | 'MEAN' | 'DISABLED'
     normalize: bool = True
+    # Conservative floor, NOT the shared ModernBERT budget: BERT-family
+    # encoders (absolute position embeddings) cap natively at 512. A new
+    # spec that omits this field must land on the safe value, never on
+    # DENSE_SEQUENCE_BUDGET (1024) by silent inheritance -- only a
+    # ModernBERT-family spec (rotary position embeddings) should opt into
+    # 1024, and it must do so EXPLICITLY (see the gte-modernbert-base entry
+    # below).
     max_seq_len: int = 512
     query_prefix: str = ""
     license: str = ""
@@ -63,7 +71,13 @@ EMBED_MODEL_SPECS: dict[str, EmbedModelSpec] = {
         onnx_file="onnx/model_int8.onnx",
         pooling="CLS",
         normalize=True,
-        max_seq_len=512,
+        # EXPLICIT opt-in (never the dataclass default -- see
+        # EmbedModelSpec.max_seq_len): ModernBERT's rotary position
+        # embeddings generalize past 512, so this is the one spec allowed
+        # to use the larger shared budget. Shared with the reranker's
+        # truncation window -- see
+        # daecore.inference.sequence_budget.DENSE_SEQUENCE_BUDGET.
+        max_seq_len=DENSE_SEQUENCE_BUDGET,
         query_prefix="",
         license="Apache-2.0",
     ),

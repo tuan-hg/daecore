@@ -328,7 +328,7 @@ class CliTests:
         mcp_command = mcp_doc['mcpServers']['daecore']['command']
         assert mcp_command == 'C:/bin/daecore-mcp.exe'
         assert mcp_doc['mcpServers']['daecore']['args'] == []
-        # F8: no daecore.toml in scaffolded fixture, so DAECORE_CONFIG renders as ''.
+        # No daecore.toml in scaffolded fixture, so DAECORE_CONFIG renders as ''.
         assert mcp_doc['mcpServers']['daecore']['env']['DAECORE_CONFIG'] == ''
         assert mcp_doc['mcpServers']['daecore']['env']['DAECORE_DAEMON_PORT'] == '7424'
         assert 'DAECORE_EMBED_MODEL' not in mcp_doc['mcpServers']['daecore']['env']

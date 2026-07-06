@@ -11,7 +11,7 @@ remediations. The supported F-perf-* remediations are:
  - F-perf-cfgt-potential-deficit → tighten next-N-query fences by 5%
 
 Plus :class:`CfgtPotentialAccount` — the per-project balance accounting
-the RFC describes (tight-fence success = +1, fall-back-broader = -2,
+(tight-fence success = +1, fall-back-broader = -2,
 RFDP-positive-recall = +1, RFDP-negative-correction = -1).
 
 Hard invariants enforced:

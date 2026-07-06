@@ -1,5 +1,5 @@
-"""Pure planner tests for the reconcile registry (I1/I3 verification hooks
-in docs/daecore/specs/update-verb.md § Self-reconciling reconciliation)."""
+"""Pure planner tests for the reconcile registry (verification hooks for
+the self-reconciling reconciliation behavior)."""
 from __future__ import annotations
 
 from daecore.cli.update_reconcile import RECONCILE_RULES, plan_reconciliations
@@ -24,7 +24,7 @@ def test_schema_and_classifier_diff_orders_refresh_before_reclassify():
     package = {'schema_version': '13.1', 'embedder_model': 'gte', 'classifier_version': 'v2'}
     plan = plan_reconciliations(stored, package)
     assert [r.name for r in plan] == ['schema', 'classifier']
-    assert [r.order for r in plan] == sorted(r.order for r in plan)  # I3: refresh (0) before reclassify (1)
+    assert [r.order for r in plan] == sorted(r.order for r in plan)  # refresh (0) before reclassify (1)
 
 
 def test_schema_and_embedder_diff_dedupes_to_one_refresh():

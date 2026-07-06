@@ -1,6 +1,6 @@
 """Query-time memory federation for the recall tools — relevance-only.
 
-The D22 facet gate is reversed: the memory channel is membership-monotone like
+The facet gate is reversed: the memory channel is membership-monotone like
 brief, ranked by relevance, with content_types kept only as a per-item label.
 """
 from __future__ import annotations
@@ -138,10 +138,10 @@ class FacetMemoryFederationTests(unittest.TestCase):
         self.assertIn('source="generated_memory"', body)
 
     def test_memory_channel_is_relevance_only_not_facet_filtered(self) -> None:
-        # Membership-monotone (RFC I2): the memory channel ranks by relevance,
+        # Membership-monotone: the memory channel ranks by relevance,
         # NOT by the content_types stamp. An off-facet but relevant memory item
         # surfaces (labeled with its type), the same as brief — reverses the
-        # prior D22 facet gate that hid it.
+        # prior facet gate that hid it.
         fake_context = {
             'items': [_observation_memory_item(), _decision_memory_item()],
             'filtered_total': 0,
@@ -292,7 +292,7 @@ class FacetMemoryFederationComposerTests(unittest.TestCase):
         now = datetime(2026, 6, 18, tzinfo=UTC)
         with tempfile.TemporaryDirectory() as td:
             store = MemoryStore(SimpleNamespace(repo_root=Path(td)))
-            # Classify-only (D3): pin the facet set via the precomputed-posteriors
+            # Classify-only: pin the facet set via the precomputed-posteriors
             # round-trip so the test is deterministic without the real model.
             record = store.remember(
                 'Always validate trap handling before deploy.',

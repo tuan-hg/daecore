@@ -229,7 +229,7 @@ MCP_KEY_PATCH = json.dumps({
 class JsonPatchKeyOpsTests:
     """Object-key upsert/remove for paths like `/mcpServers/daecore`.
 
-    Companion to the array-upsert tests above; closes the D6 packaging
+    Companion to the array-upsert tests above; closes a packaging
     gap (Claude MCP server registration) that lived outside the existing
     array-only patch surface.
     """

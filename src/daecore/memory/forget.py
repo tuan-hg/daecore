@@ -384,7 +384,7 @@ def schedule_forget(
         execute_after=format_time(execute_after),
         recovery_expires_at=format_time(recovery_expires_at),
     )
-    # Append to the journal UNDER the store lock. R7's autonomous sweep mutates
+    # Append to the journal UNDER the store lock. The autonomous sweep mutates
     # the same whole-list journal under this lock; an unsynchronized append here
     # could revert a just-executed op back to 'pending' (last-writer-wins),
     # re-arming it for a duplicate sweep + duplicate forget_executed audit row.
@@ -429,7 +429,7 @@ def cancel_forget(
 ) -> ForgetOperation:
     at = now or _utc_now()
     # Serialize the journal read-modify-write on the SAME store lock that
-    # execute_due_forgets now holds. R7's autonomous sweep (daemon startup,
+    # execute_due_forgets now holds. The autonomous sweep (daemon startup,
     # per-MCP-call background sweep, per-CLI-invocation sweep) can fire in a
     # racing thread/process; without this lock an at-/just-past-due op could be
     # swept to 'executed' while this whole-list write clobbers it back to

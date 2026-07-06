@@ -249,7 +249,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         self.assertFalse(any('runpip' in c for c in calls))
 
     def test_update_invokes_reconcile_via_the_new_executable(self):
-        # `update` no longer talks to migrate-schema/refresh directly (I5):
+        # `update` no longer talks to migrate-schema/refresh directly:
         # it invokes the ONE shared `daecore reconcile` verb, streamed
         # (stdout inherited, not captured -- see cmd_update's `quiet=False`).
         rc, calls, _, _ = self._run_full(reconcile_rc=0)
@@ -479,7 +479,7 @@ class DetachedHandoffTests(unittest.TestCase):
         self.assertIn("'runpip', 'daecore', 'install', '--force-reinstall', '--no-deps'", src)
         self.assertIn("'--reinstall', '--no-deps'", src)  # uv code-only path
         # Post-install reconcile invokes the ONE shared `daecore reconcile`
-        # verb (I5) -- migrate-schema is now internal to that verb, not
+        # verb -- migrate-schema is now internal to that verb, not
         # called directly by the handoff. The argv is built incrementally so
         # the operator's --config forwards (parity with the in-process path),
         # so assert the verb + the config-forward branch, not a frozen literal.
@@ -645,7 +645,7 @@ class HandoffBehaviorTests(unittest.TestCase):
         self.assertFalse(any('runpip' in c for c in calls))
 
     def test_reconcile_schema_invokes_the_reconcile_verb_in_workspace_cwd(self):
-        # I5: the detached (Windows) path derives from the SAME `daecore
+        # The detached (Windows) path derives from the SAME `daecore
         # reconcile` verb the in-process (POSIX) path invokes -- no divergent
         # migrate-schema-then-hint copy in the handoff anymore.
         ns = self._ns()

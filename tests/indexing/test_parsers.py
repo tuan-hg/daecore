@@ -518,5 +518,264 @@ class LongSectionSplitTests(unittest.TestCase):
             self.assertNotIn('(part', c.get('section_path') or '')
 
 
+class ChunkFenceIntegrityTests(unittest.TestCase):
+    """A fenced code block must never be split across chunks: every emitted
+    chunk carries a balanced (even) count of ``` fence markers, so no chunk
+    begins or ends inside code. Guards against `_split_long_body`'s prose-only
+    boundary walk slicing through a fence that straddles the size cap.
+    """
+
+    def test_fence_straddling_the_cut_stays_balanced(self):
+        # Prose padding puts the fence open ~500 chars before the size cap so a
+        # naive boundary walk cuts inside the code block. Prose with no
+        # sentence/paragraph boundary in the lookback window forces the splitter
+        # onto a newline INSIDE the following code fence. Cap-relative so the
+        # straddle survives a change to MAX_SECTION_CHARS.
+        pre = 'word ' * ((builtin.MAX_SECTION_CHARS - 500) // 5)  # no '. '/blank line to escape to
+        code = '\n'.join(f'call_{i}(arg_{i})' for i in range(60))  # small fence, fits cap
+        body = f'{pre}\n```python\n{code}\n```\n\ntrailing prose sentence here.'
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = Path(tmp) / 'doc.md'
+            doc.write_text(f'# Doc\n\n## Section\n\n{body}\n', encoding='utf-8')
+            chunks = builtin.parse_sections(doc, 'docs', {}, Path(tmp))
+        self.assertGreater(len(chunks), 1, 'body should exceed the cap and split')
+        for c in chunks:
+            self.assertEqual(
+                c['content'].count('```') % 2, 0,
+                f"chunk has an unbalanced code fence: {c.get('section_path')!r}",
+            )
+
+    def test_fake_h2_inside_fence_does_not_split_the_section(self):
+        # A `## heading` line inside a fenced example block must not be treated
+        # as a real section boundary — doing so tears the fence in half.
+        body = (
+            'Intro prose before the example block.\n\n'
+            '```markdown\n'
+            '# Example Doc\n'
+            '## Fake Heading Inside Fence\n'
+            'some example content line\n'
+            '## Another Fake One\n'
+            'more example text here\n'
+            '```\n\n'
+            'Closing prose after the block.'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = Path(tmp) / 'tmpl.md'
+            doc.write_text(f'# Real Title\n\n## Real Section\n\n{body}\n', encoding='utf-8')
+            chunks = builtin.parse_sections(doc, 'docs', {}, Path(tmp))
+        section_paths = [c.get('section_path') or '' for c in chunks]
+        self.assertFalse(
+            any('Fake' in sp for sp in section_paths),
+            f'a fake H2 inside a code fence leaked into section_path: {section_paths}',
+        )
+        for c in chunks:
+            self.assertEqual(
+                c['content'].count('```') % 2, 0,
+                f'unbalanced fence from a fake-H2 split: {c.get("section_path")!r}',
+            )
+
+    def test_oversized_fence_ships_whole_and_balanced(self):
+        # A fence larger than the cap cannot be kept under-size, but it must
+        # still never split into unbalanced halves — it ships whole.
+        code = '\n'.join(f'const item_{i} = build(record_{i});' for i in range(300))
+        body = f'Intro line before the block.\n\n```javascript\n{code}\n```\n\nOutro line.'
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = Path(tmp) / 'big.md'
+            doc.write_text(f'# Doc\n\n## S\n\n{body}\n', encoding='utf-8')
+            chunks = builtin.parse_sections(doc, 'docs', {}, Path(tmp))
+        for c in chunks:
+            self.assertEqual(
+                c['content'].count('```') % 2, 0,
+                f"unbalanced fence in oversized-block chunk: {c.get('section_path')!r}",
+            )
+
+
+class UnterminatedFenceCapTests(unittest.TestCase):
+    """A stray fence with no closing marker has no natural end, so
+    `_atomic_spans` used to treat "opening fence to end-of-body" as one
+    atomic span — collapsing the entire remainder of a document into a
+    single oversized chunk (and hiding any real headings past the fence).
+    The span is now capped at MAX_SECTION_CHARS from the opening fence;
+    past the cap it degrades to a soft boundary and normal body splitting
+    resumes.
+    """
+
+    def test_unterminated_fence_does_not_collapse_document(self):
+        # No closing ``` anywhere in the document: pre-fix, `_atomic_spans`
+        # treated the opening fence through end-of-body as ONE span, and
+        # `_split_long_body` shipped the entire remainder as a single
+        # oversized chunk regardless of how far past the cap it ran.
+        filler = 'trailing filler line after the stray fence marker. ' * 400
+        body = f'```python\n{filler}'
+        self.assertGreater(
+            len(body), builtin.MAX_SECTION_CHARS * 3,
+            'fixture must run several multiples past the cap to prove the fix',
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = Path(tmp) / 'stray.md'
+            doc.write_text(f'# Doc\n\n## Section\n\n{body}\n', encoding='utf-8')
+            chunks = builtin.parse_sections(doc, 'docs', {}, Path(tmp))
+        self.assertGreater(
+            len(chunks), 1,
+            'an unterminated fence must not collapse the rest of the document '
+            'into a single chunk',
+        )
+        max_len = max(len(c['content']) for c in chunks)
+        self.assertLess(
+            max_len, len(body) / 2,
+            f'no single chunk should swallow most of the runaway fence (got {max_len} chars)',
+        )
+
+    def test_short_terminated_fence_still_stays_single_chunk(self):
+        # Regression guard: a normal, well-formed SHORT fence (comfortably
+        # under the cap) must remain atomic and the section must not split —
+        # the new cap only engages past MAX_SECTION_CHARS.
+        body = (
+            'Intro prose before the example.\n\n'
+            '```python\n'
+            'def add(a, b):\n'
+            '    return a + b\n'
+            '```\n\n'
+            'Outro prose after the example.'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = Path(tmp) / 'short.md'
+            doc.write_text(f'# Doc\n\n## Section\n\n{body}\n', encoding='utf-8')
+            chunks = builtin.parse_sections(doc, 'docs', {}, Path(tmp))
+        self.assertEqual(
+            len(chunks), 1,
+            'a short, well-formed fence must not split the section',
+        )
+        self.assertEqual(
+            chunks[0]['content'].count('```'), 2,
+            'fence markers must stay paired',
+        )
+        self.assertNotIn('(part', chunks[0].get('section_path') or '')
+
+
+class ChunkTableIntegrityTests(unittest.TestCase):
+    """A markdown table must never be cut across chunks — a chunk boundary
+    inside a table strands orphan rows without their header.
+    """
+
+    def test_table_straddling_the_cut_stays_intact(self):
+        # Cap-relative: table opens ~500 chars before the first cut so the cut
+        # lands inside it (survives a change to MAX_SECTION_CHARS).
+        pre = 'word ' * ((builtin.MAX_SECTION_CHARS - 500) // 5)
+        rows = '\n'.join(f'| row {i} | value {i} | note {i} |' for i in range(60))
+        table = '| A | B | C |\n| --- | --- | --- |\n' + rows
+        body = f'{pre}\n{table}\n\ntrailing sentence here.'
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = Path(tmp) / 'tbl.md'
+            doc.write_text(f'# Doc\n\n## S\n\n{body}\n', encoding='utf-8')
+            chunks = builtin.parse_sections(doc, 'docs', {}, Path(tmp))
+        self.assertGreater(len(chunks), 1, 'body should exceed the cap and split')
+        owners = [c for c in chunks if '| A | B | C |' in c['content']]
+        self.assertEqual(len(owners), 1, 'the table header appears in exactly one chunk')
+        owner = owners[0]['content']
+        for i in range(60):
+            self.assertIn(
+                f'| row {i} | value {i} | note {i} |', owner,
+                f'table row {i} was stranded outside the table-owning chunk',
+            )
+
+
+class OversizedEntrySplitTests(unittest.TestCase):
+    """Bullet- and record-shaped extractors must size-split an oversized entry
+    so no single chunk exceeds the cap and silently truncates at the embed
+    window (the extractors emit one chunk per bullet/record and historically
+    never routed through `_split_long_body`).
+    """
+
+    def test_oversized_lesson_bullet_is_split(self):
+        big = 'x' * 9000  # a single bullet body far over the cap
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / 'lessons.md'
+            f.write_text(f'## 2026-01-01\n\n- TRAP (2026-01-01): {big}\n', encoding='utf-8')
+            chunks = builtin.parse_dated_entries(f, 'lessons', {}, Path(tmp))
+        self.assertGreater(len(chunks), 1, 'oversized bullet should split into parts')
+        for c in chunks:
+            self.assertLessEqual(len(c['content']), builtin.MAX_SECTION_CHARS)
+
+    def test_oversized_jsonl_record_is_split(self):
+        big = 'y' * 9000
+        rec = '{"issue": "' + big + '", "date": "2026-01-01"}'
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / 'records.jsonl'
+            f.write_text(rec + '\n', encoding='utf-8')
+            chunks = builtin.parse_jsonl_records(f, 'errors', {}, Path(tmp))
+        self.assertGreater(len(chunks), 1, 'oversized record should split into parts')
+        for c in chunks:
+            self.assertLessEqual(len(c['content']), builtin.MAX_SECTION_CHARS)
+
+
+class HierarchicalBreadcrumbTests(unittest.TestCase):
+    """Long H2 sections split at H3/H4 boundaries (not arbitrary char cuts), and
+    every chunk carries its full heading path (Title -> ## H2 -> ### H3 ...) both
+    prepended to the embedded text and in section_path. Short sections are left
+    whole — deeper splitting fires only where a section exceeds the size cap.
+    """
+
+    def test_long_h2_splits_at_h3_with_full_breadcrumb(self):
+        pre = 'This section introduces the big topic in general terms. ' * 12
+        alpha = 'Apples are grown in cool climates and stored cold. ' * 90
+        beta = 'Bananas ripen fastest at warm tropical temperatures. ' * 90
+        body = (f'{pre}\n\n### Alpha Heading\n\n{alpha}\n\n'
+                f'### Beta Heading\n\n{beta}')
+        self.assertGreater(len(body), builtin.MAX_SECTION_CHARS,
+                           'geometry must exceed the cap to trigger deep split')
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = Path(tmp) / 'guide.md'
+            doc.write_text(f'# Guide\n\n## Big Section\n\n{body}\n', encoding='utf-8')
+            chunks = builtin.parse_sections(doc, 'docs', {}, Path(tmp))
+        alpha_c = [c for c in chunks if 'Apples are grown' in c['content']]
+        beta_c = [c for c in chunks if 'Bananas ripen' in c['content']]
+        self.assertEqual(len(alpha_c), 1, 'Alpha H3 should be its own chunk')
+        ac = alpha_c[0]['content']
+        self.assertIn('## Big Section', ac, 'H2 breadcrumb prepended')
+        self.assertIn('### Alpha Heading', ac, 'H3 breadcrumb prepended')
+        self.assertNotIn('Bananas ripen', ac, 'Alpha chunk must not carry Beta body')
+        self.assertIn('Alpha', alpha_c[0].get('section_path') or '')
+        self.assertGreaterEqual(len(beta_c), 1)
+        self.assertIn('### Beta Heading', beta_c[0]['content'])
+        self.assertIn('## Big Section', beta_c[0]['content'])
+
+    def test_short_h2_with_h3_stays_single_chunk(self):
+        doc_text = (
+            '# G\n\n## Small Section\n\n'
+            'A short intro over the thirty character floor for sure.\n\n'
+            '### Subheading\n\n'
+            'A little more text under the subheading, also over thirty chars.\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = Path(tmp) / 'small.md'
+            doc.write_text(doc_text, encoding='utf-8')
+            chunks = builtin.parse_sections(doc, 'docs', {}, Path(tmp))
+        sec = [c for c in chunks if 'Subheading' in c['content']]
+        self.assertEqual(len(sec), 1, 'short section must not split at H3')
+        self.assertEqual(sec[0]['section_path'], '## Small Section')
+        self.assertIn('### Subheading', sec[0]['content'], 'inline H3 preserved')
+
+    def test_deep_h4_gets_full_heading_path(self):
+        big_pad = 'Top section overview spanning several sentences here. ' * 20
+        mid_pad = 'Mid level discussion of the subtopic in depth here. ' * 20
+        leaf_body = 'The specific detail lives in the deep leaf section here. ' * 90
+        h3_body = f'{mid_pad}\n\n#### Deep Leaf\n\n{leaf_body}'
+        body = f'{big_pad}\n\n### Mid Section\n\n{h3_body}'
+        self.assertGreater(len(h3_body), builtin.MAX_SECTION_CHARS)
+        self.assertGreater(len(body), builtin.MAX_SECTION_CHARS)
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = Path(tmp) / 'deep.md'
+            doc.write_text(f'# G\n\n## Top Section\n\n{body}\n', encoding='utf-8')
+            chunks = builtin.parse_sections(doc, 'docs', {}, Path(tmp))
+        leaf_c = [c for c in chunks if 'specific detail lives' in c['content']]
+        self.assertGreaterEqual(len(leaf_c), 1)
+        lc = leaf_c[0]['content']
+        self.assertIn('## Top Section', lc)
+        self.assertIn('### Mid Section', lc)
+        self.assertIn('#### Deep Leaf', lc)
+        self.assertIn('Deep Leaf', leaf_c[0].get('section_path') or '')
+
+
 if __name__ == '__main__':
     unittest.main()

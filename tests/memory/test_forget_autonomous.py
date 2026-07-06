@@ -1,6 +1,6 @@
 """Autonomous scheduled-forget: watermark gate, entry-path sweep, concurrency.
 
-Covers the wiring added in R7 on top of the existing durable executor:
+Covers the wiring added for the autonomous sweep on top of the existing durable executor:
 ``forget_watermark``, ``maybe_sweep_due`` (the throttled entry-path helper),
 the autonomous ``trigger`` audit discriminator, and the under-store-lock
 concurrency-safety of ``execute_due_forgets`` when multiple entry points race.
@@ -226,7 +226,7 @@ def test_double_invocation_idempotent(tmp_path):
 def test_concurrent_sweeps_single_effect(tmp_path):
     """Two threads sweep the same due op -> exactly one snapshot + one audit row.
 
-    The under-lock re-read added in R7 is the unit under test. Before it, both
+    The under-lock re-read added for the autonomous sweep is the unit under test. Before it, both
     threads read the journal pre-lock, both filtered the same op as due, and
     both could snapshot/delete -> double effect or a clobbered journal.
     """

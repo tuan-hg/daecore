@@ -1,4 +1,4 @@
-"""R9 production near-duplicate probe -- rowid -> memory_id + raw-cosine + fail-soft.
+"""Production near-duplicate probe -- rowid -> memory_id + raw-cosine + fail-soft.
 
 The probe factory (``lifecycle._make_near_dup_probe``) is what the daemon wires
 into the engine when ``[memory] near_dup_dedup`` is on. These tests drive it with

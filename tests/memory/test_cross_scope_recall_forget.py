@@ -4,7 +4,7 @@ The content-only memory_id collapses the same insight written under different
 scopes onto ONE record. Three writers fold such collisions:
 
   * the live exact-id-dup reinforce path (engine._reinforce_existing_locked),
-  * the R9 near-duplicate suppress-and-reinforce path (same method), and
+  * the near-duplicate suppress-and-reinforce path (same method), and
   * the one-time content-rekey migration (content_rekey.content_rekey).
 
 All three must record every contributing scope on the SINGLE key both scope
@@ -57,7 +57,7 @@ def _scope_selector(scope: str) -> dict:
 
 
 class NearDupCrossScopeTests(unittest.TestCase):
-    """R9 near-dup suppress-reinforce funnels through the same reinforce method,
+    """Near-dup suppress-reinforce funnels through the same reinforce method,
     so a near-variant written under a different scope must also tag the survivor
     with the incoming scope on migration_alternate_scopes."""
 

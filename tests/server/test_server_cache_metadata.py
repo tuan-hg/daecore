@@ -223,10 +223,10 @@ class ResultCacheTests(unittest.TestCase):
 
 
 class MetadataPropagationTests(unittest.TestCase):
-    """The MCP server advertises `instructions` to the client and each
-    auto-generated `recall_<source>` carries a sharpened "Call when:"
-    docstring. These are the levers Claude reads to decide whether to
-    invoke a tool — losing them silently regresses proactive use.
+    """The MCP server advertises `instructions` to the client, and the
+    fixed recall surface is enumerated by intent in the INTENT-TO-TOOL
+    TABLE. These are the levers Claude reads to decide whether to invoke a
+    tool — losing them silently regresses proactive use.
     """
 
     def test_fastmcp_instructions_present(self):
@@ -240,7 +240,10 @@ class MetadataPropagationTests(unittest.TestCase):
         # the proactive-call guidance.
         lower = text.lower()
         self.assertIn('call proactively', lower)
-        self.assertIn('recall_<source>', text)
+        # Fixed recall surface: no per-source recall_<name> tools; the
+        # instructions enumerate the intent tools by name.
+        self.assertIn('recall_decisions', text)
+        self.assertIn('recall_risks', text)
         self.assertIn('brief', text)
         # Post-2026-05-06 routing redesign: instructions must enumerate
         # source intents so agents pick by intent rather than reflex.

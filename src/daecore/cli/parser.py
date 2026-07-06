@@ -16,6 +16,7 @@ class VisibilityClass(str, Enum):
 _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'refresh': VisibilityClass.OPERATOR,
     'absorb': VisibilityClass.OPERATOR,
+    'discover': VisibilityClass.OPERATOR,
     'use': VisibilityClass.OPERATOR,
     'stats': VisibilityClass.OPERATOR,
     'oci-report': VisibilityClass.OPERATOR,
@@ -258,6 +259,25 @@ def build_parser() -> argparse.ArgumentParser:
         '--yes',
         action='store_true',
         help='Skip the confirmation prompt (non-interactive).',
+    )
+    discover_p = sub.add_parser(
+        'discover',
+        help='Preview the admission cascade\'s decisions for a workspace '
+             '(read-only -- never registers or indexes)',
+    )
+    discover_p.add_argument(
+        'path',
+        nargs='?',
+        help='Workspace root to preview (default: the current directory)',
+    )
+    discover_p.add_argument(
+        '--json',
+        action='store_true',
+        help='Emit a machine-readable admission report',
+    )
+    discover_p.add_argument(
+        '--config',
+        help='Path to daecore.toml (defaults to ./daecore.toml).',
     )
     use_p = sub.add_parser(
         'use',
@@ -1424,6 +1444,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
     return {
         'refresh': _cli.cmd_refresh,
         'absorb': _cli.cmd_absorb,
+        'discover': _cli.cmd_discover,
         'use': _cli.cmd_use,
         'search': _cli.cmd_search,
         'hosts': _cli.cmd_hosts,

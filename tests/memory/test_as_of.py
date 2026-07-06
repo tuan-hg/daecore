@@ -214,7 +214,7 @@ def test_resolve_history_recovers_superseded_predecessor_behind_active_noise():
     # widened window < 60) never sees the predecessor — it ranks ~61st while the
     # active records (never admitted) fill the window. resolve_history must scan
     # the FULL ranked set and bound the ADMITTED set, not the raw fetch.
-    # Relevance-only — no facet gate (D22 reversed).
+    # Relevance-only — no facet gate.
     from daecore.memory.as_of import resolve_history
 
     q = 'widget alpha beta gamma delta'

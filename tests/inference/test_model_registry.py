@@ -16,6 +16,7 @@ if str(SRC) not in sys.path:
 from daecore import storage  # noqa: E402
 from daecore.config import schema as config_schema  # noqa: E402
 from daecore.inference import model_registry as mr  # noqa: E402
+from daecore.inference.sequence_budget import DENSE_SEQUENCE_BUDGET  # noqa: E402
 
 GTE = "Alibaba-NLP/gte-modernbert-base"
 
@@ -47,7 +48,13 @@ class SpecConsistencyTests(unittest.TestCase):
     def test_gte_ships_int8_artifact(self):
         # The operator-chosen int8 default keeps the per-user download small.
         self.assertEqual(mr.EMBED_MODEL_SPECS[GTE].onnx_file, "onnx/model_int8.onnx")
-        self.assertEqual(mr.EMBED_MODEL_SPECS[GTE].max_seq_len, 512)
+
+    def test_gte_max_seq_len_reads_the_shared_sequence_budget(self):
+        # Drift guard: the embedder's clamp and the reranker's truncation
+        # window (tests/inference/test_rerank_staging.py) must both resolve
+        # to the same DENSE_SEQUENCE_BUDGET constant, or "chunk -> embed ->
+        # rerank" silently stops flowing the same window again.
+        self.assertEqual(mr.EMBED_MODEL_SPECS[GTE].max_seq_len, DENSE_SEQUENCE_BUDGET)
 
 
 class ClampTokenizerTests(unittest.TestCase):

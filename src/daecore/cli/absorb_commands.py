@@ -213,7 +213,7 @@ def cmd_absorb(args) -> int:
     except Exception as e:  # noqa: BLE001 — registry intent persists; index is retryable
         # The workspace is registered (the operator's deliberate intake intent),
         # but the index build failed — typically transient (embedder OOM, model
-        # download stall, Ctrl-C) on a valid root. Per §25 the registry is the
+        # download stall, Ctrl-C) on a valid root. The registry is the
         # durable record of intent and indexing is retryable, so DON'T roll back
         # the entry; a plain `daecore refresh` rebuilds it. Surface the failure
         # honestly so the earlier "registered workspace" step doesn't read as a

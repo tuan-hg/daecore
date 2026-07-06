@@ -40,7 +40,7 @@ def test_empty_result_metadata_never_suggests_recall_expertise():
 
 def test_empty_result_metadata_flags_index_building():
     # During the cold first build the index is an empty placeholder; a zero
-    # result must read as "still indexing", not "no corpus" (F1).
+    # result must read as "still indexing", not "no corpus".
     from daecore.server.tools.recall import empty_result_metadata
 
     with mock.patch("daecore.server.index_build_in_progress", return_value=True):

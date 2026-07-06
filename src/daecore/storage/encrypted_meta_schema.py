@@ -59,8 +59,8 @@ CREATE TABLE IF NOT EXISTS chain_anchors (
 )
 """
 
-# Signed checkpoint records per observability.md research scrap §
-# "Local transparency-log mechanics".  Each checkpoint commits a set of
+# Signed checkpoint records for local transparency-log mechanics. Each
+# checkpoint commits a set of
 # per-segment Merkle roots so the chain becomes cryptographically
 # verifiable to an operator-controlled offline anchor.
 CHECKPOINTS_DDL = """

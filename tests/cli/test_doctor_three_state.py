@@ -251,6 +251,84 @@ class DoctorReconcilerReadbackExitTests(unittest.TestCase):
         self.assertEqual((flat, js), (0, 0))
 
 
+class DoctorDiscoveryCascadeNoticeExitTests(unittest.TestCase):
+    """discovery-cascade-notice's INFO status must not fail the doctor run in
+    ANY render path (flat, json, three-state) -- it is an advisory,
+    self-silencing config notice, never a blocking condition.
+
+    Same regression SHAPE this file already guards for reconciler-readback's
+    WARN (see DoctorReconcilerReadbackExitTests): an unclassified WARN falls
+    into upstream_patch_required in three-state mode, which DOES exit 1 even
+    though the flat/json paths exit 0 for the same finding. This check
+    deliberately emits status='INFO' rather than 'WARN' so it routes to
+    internal_handling via partition_findings' own `if f.status == 'INFO'`
+    branch (doctor/three_state.py) -- no name-registration in
+    _INTERNAL_HANDLING_SIGNALS is needed, unlike reconciler-readback's WARN
+    case, which required exactly that special-case to close the same gap.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = Path(tempfile.mkdtemp(prefix='daecore-cascade-notice-test-'))
+        self.addCleanup(shutil.rmtree, self._tmp, True)
+        (self._tmp / 'memory').mkdir(parents=True, exist_ok=True)
+
+    def _args(self, *, json_mode: bool = False, three_state: bool = False) -> argparse.Namespace:
+        return argparse.Namespace(
+            json=json_mode, fix=False, yes=False, dry_run=False,
+            project_root=str(self._tmp), three_state=three_state,
+        )
+
+    def _notice_finding(self):
+        from daecore.doctor.signals import DoctorFinding
+        return DoctorFinding(
+            name='discovery-cascade-notice', status='INFO',
+            message='Discovery cascade is on by default and has indexed 3 '
+                     'files beyond your declared [[sources]] (non-declared '
+                     "source(s): scratch). If you scoped [[sources]] "
+                     'deliberately: set `[discovery] cascade = false` to '
+                     'index only declared sources, add paths to '
+                     '`.daecoreignore`, or set `[discovery] cascade = true` '
+                     'to accept and silence this notice.',
+        )
+
+    def _run(self, finding, *, json_mode=False, three_state=False, meta_enc=False):
+        from daecore.cli import daemon_commands as dc
+        from daecore.doctor.signals import DoctorFinding
+        if meta_enc:
+            (self._tmp / 'meta.enc').write_bytes(b'placeholder')
+        checks = ([
+            DoctorFinding(name='setup', status='OK', message=''),
+            finding,
+        ], {})
+        buf = io.StringIO()
+        with patch.object(sys, 'stdout', buf), \
+             patch.object(dc, '_load_config', return_value=_StubConfig(self._tmp)), \
+             patch('daecore.doctor.checks.run_all_checks', return_value=checks):
+            rc = dc.cmd_doctor(self._args(json_mode=json_mode, three_state=three_state))
+        return rc, buf.getvalue()
+
+    def test_three_state_notice_exits_0(self) -> None:
+        # meta.enc present -> three-state path (doctor's primary live surface,
+        # and the ONLY path where an unclassified WARN would have exited 1).
+        rc, out = self._run(self._notice_finding(), meta_enc=True)
+        self.assertEqual(rc, 0)
+        self.assertIn('discovery-cascade-notice', out)
+
+    def test_json_notice_exits_0(self) -> None:
+        rc, _out = self._run(self._notice_finding(), json_mode=True)
+        self.assertEqual(rc, 0)
+
+    def test_flat_notice_exits_0(self) -> None:
+        rc, _out = self._run(self._notice_finding())
+        self.assertEqual(rc, 0)
+
+    def test_all_three_paths_agree_on_exit_0(self) -> None:
+        three_state, _ = self._run(self._notice_finding(), meta_enc=True)
+        flat, _ = self._run(self._notice_finding())
+        js, _ = self._run(self._notice_finding(), json_mode=True)
+        self.assertEqual((three_state, flat, js), (0, 0, 0))
+
+
 class LiveStatusBuildSnapshotTests(unittest.TestCase):
     """build_snapshot surfaces models_warm / accelerator / idle_countdown_sec."""
 

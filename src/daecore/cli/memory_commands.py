@@ -214,7 +214,7 @@ def _restamp_corpus_chunks(config, corpus_rows: list[dict], *, classifier, on_pr
 
 
 def _anchor_classifier_version(config, store) -> None:
-    """Write the classifier_version anchor on SUCCESS only (I2 of the
+    """Write the classifier_version anchor on SUCCESS only (part of the
     self-reconciling reconcile registry): a
     failed reclassify (a mid-loop exception propagates out of `cmd_reclassify`
     uncaught, same as the pre-existing memory restamp loop) never reaches this

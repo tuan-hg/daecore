@@ -550,7 +550,7 @@ class AbsorbStepTests:
         assert load_registry().workspaces == ()
 
     def test_absorb_step_autodetects_convention_only_workspace(self, tmp_path, capsys, monkeypatch):
-        # Core F1 regression guard: a workspace with docs/*.md but NO daecore.toml
+        # Core regression guard: a workspace with docs/*.md but NO daecore.toml
         # must be admitted via convention discovery and registered with
         # sources_origin='autodetect'. Before the fix, _run_absorb skipped these
         # on the "no daecore.toml" early-return, so nothing got indexed.
@@ -736,7 +736,7 @@ class AbsorbStepTests:
     def test_refresh_step_convention_only_passes_config_none(
         self, tmp_path, capsys, monkeypatch
     ):
-        # F1 regression guard for _run_refresh: when no daecore.toml exists the
+        # Regression guard for _run_refresh: when no daecore.toml exists the
         # refresh args must carry config=None so that load_config resolves to
         # global/registry mode. Passing str(config_path) on a missing file raises
         # ConfigError, breaking every convention-only install.

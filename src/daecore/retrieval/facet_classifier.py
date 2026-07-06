@@ -181,7 +181,7 @@ def resolve_deterministic_facets(
         # content_type stays None and falls through to the comprehension
         # classifier downstream — file-path shape is intentionally not a
         # content_type signal.
-    # Fold + close to the routing column (INV-1). The fold applies to EVERY tier
+    # Fold + close to the routing column. The fold applies to EVERY tier
     # (override + frontmatter): a legacy `rule`/`design`-pinned chunk stays
     # reachable through its successor facet (`constraint`/`mechanism`). A
     # deterministic label outside ROUTING_FACETS (e.g. a frontmatter

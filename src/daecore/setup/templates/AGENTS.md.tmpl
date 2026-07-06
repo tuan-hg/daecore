@@ -134,6 +134,13 @@ stamps the facets so the entry is the not-yet-vetted sibling of
 a canonical TRAP lesson — recallable by any agent immediately;
 promotion to canonical happens via human review.
 
+**Before writing a decision or verdict, `brief` the topic first.** If the
+same decision already exists (in generated memory or canon), `supersede_memory`
+/ `annotate_memory` / `merge_memories` it instead of writing a near-twin. The
+write path collapses byte-identical restatements onto one record (confidence
+never rises), but a *reworded* verdict still lands as a fresh record — a quick
+`brief` catches the ones exact-dedup can't.
+
 **Default for ambiguous "remember X":** prefer `remember` over
 ad-hoc files. Daecore's lifecycle gates absorb low-signal writes
 (candidates that don't surface in distinct queries decay); ad-hoc

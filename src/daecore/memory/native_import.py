@@ -216,7 +216,7 @@ def import_native_memory_sources(
     This path is fail-open per file: unreadable files or scanner
     failures are recorded in the report and do not abort the install flow.
 
-    Classify-only (D3): `classifier` defaults to the resolved comprehension
+    Classify-only: `classifier` defaults to the resolved comprehension
     classifier (``load_default()``), threaded down so every imported record's
     routing facets come from the classifier, not the declared `memory_type`.
     Pass an explicit instance (seam tests inject a deterministic one) or ``None``
@@ -588,11 +588,11 @@ def _classify_import(
     content: str,
     classifier: "ComprehensionClassifier | None",
 ) -> tuple[list[str], dict[str, float] | None, str | None, str | None]:
-    """Classify imported content into routing facets (classify-only, D3).
+    """Classify imported content into routing facets (classify-only).
 
     Returns ``(types, facet_posteriors, classifier_version, tau_version)``. With
     no staged classifier — or on a classify error — degrades to the observation
-    residual with no posteriors: INV-2-exempt, identical to a no-model write.
+    residual with no posteriors, identical to a no-model write.
     Never raises; an import must not be blocked by classifier availability."""
     if classifier is None:
         return (['observation'], None, None, None)
@@ -618,7 +618,7 @@ def _import_chunk(
     report: NativeImportReport,
     classifier: "ComprehensionClassifier | None",
 ) -> None:
-    # Classify-only (D3): the comprehension classifier is the sole source of an
+    # Classify-only: the comprehension classifier is the sole source of an
     # imported record's routing facets — and therefore of its tier and byte
     # budget, so retention and truncation track the classified facets, not the
     # legacy declared `memory_type`. Classify the raw chunk first, derive the

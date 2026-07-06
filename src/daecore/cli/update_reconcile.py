@@ -1,13 +1,11 @@
 """Pure fingerprint-diff planner for `daecore update`'s reconcile step.
 
-The self-reconciling reconcile registry design (invariants I1-I6, the
-registry table, verification hooks) is what this implements.
-This module owns ONLY the pure comparison (I1): given what is STORED (index
+This module owns ONLY the pure comparison: given what is STORED (index
 + store meta anchors) and what the installed PACKAGE expects, which
 reconcile commands are required. It has no side effects and touches no
 database -- callers (`daecore.cli.reconcile_commands.cmd_reconcile`) resolve
 the fingerprints and execute the plan; both `daecore update` paths (in-process
-POSIX, detached Windows) drive that ONE executor (I5), so this planner is
+POSIX, detached Windows) drive that SAME ONE executor, so this planner is
 the single place a future fingerprint gets registered.
 """
 from __future__ import annotations
@@ -42,8 +40,21 @@ def _schema_package_fp() -> str:
 
 
 def _embedder_package_fp() -> str:
+    # Composite fingerprint: the resolved model id AND its dense clamp
+    # (`max_seq_len`). Two indexes built at the SAME model id but different
+    # clamps are different dense geometries (the composite-fingerprint pattern --
+    # the `|maxseq=` component busts a stale-geometry reuse), so the embedder reconcile
+    # fingerprint pairs geometry with embedder identity rather than the bare id.
+    # The stored side (`reconcile_commands._stored_fingerprints`) mirrors this
+    # format from the index's `embedder_model` meta, so a steady-state index
+    # matches and no reconcile is planned. The PRIMARY clamp-drift detector is
+    # `config.Config.index_signature()` (folded into `daecore_meta.config_hash`
+    # -> `_index_is_stale`), because the index's stored embedder anchor is
+    # written per-build by the indexer as the bare model id.
     from daecore.config import load_config
-    return load_config().embedder_model
+    from daecore.config.schema import _effective_embedder_max_seq
+    model = load_config().embedder_model
+    return f'{model}|maxseq={_effective_embedder_max_seq(model)}'
 
 
 def _classifier_package_fp() -> str:
@@ -52,8 +63,9 @@ def _classifier_package_fp() -> str:
 
 
 # The registry. Extensible: a future fingerprint is picked up by adding a
-# row here, never by editing `update`'s control flow (I1). Order is the
-# dependency rank the spec's I3 pins: refresh (0) before reclassify (1).
+# row here, never by editing `update`'s control flow. Order is the
+# fixed dependency rank: refresh-class rules (0) always precede
+# reclassify-class rules (1).
 RECONCILE_RULES: tuple[ReconcileRule, ...] = (
     ReconcileRule(
         name='schema',
@@ -89,8 +101,8 @@ def plan_reconciliations(
     rules: tuple[ReconcileRule, ...] = RECONCILE_RULES,
 ) -> list[ReconcileRule]:
     """Pure diff: which rules are required, given what is stored vs. what the
-    installed package expects. No I/O, no side effects -- this is what I1 and
-    the parity between the POSIX and Windows update paths (I5) hinge on.
+    installed package expects. No I/O, no side effects -- this pure-comparison
+    design is what keeps the POSIX and Windows update paths in parity.
 
     A rule fires when ``stored_fingerprints.get(rule.meta_key) !=
     package_fingerprints.get(rule.meta_key)`` (a missing/None stored
@@ -100,7 +112,7 @@ def plan_reconciliations(
     so if both changed only ONE rule survives (first-declared wins: schema,
     since it is declared first in `RECONCILE_RULES`). The result is sorted by
     ``(order, name)`` so refresh-class rules (order 0) always precede
-    reclassify-class rules (order 1) -- I3.
+    reclassify-class rules (order 1).
     """
     needed = [
         rule for rule in rules

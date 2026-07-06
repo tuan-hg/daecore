@@ -41,6 +41,7 @@ from pathlib import Path
 
 from daecore import envconf
 from daecore.inference._locked_session import LockedSession
+from daecore.inference.sequence_budget import DENSE_SEQUENCE_BUDGET
 from daecore.observability import profile_io as _profile_io
 from daecore.paths import home
 
@@ -71,29 +72,41 @@ def _source_tree_models_dir() -> Path:
 
 
 def _resolve_default_onnx_dir() -> Path:
-    """Reranker bundle dir resolution. Mirrors `lora_embedder._resolve_default_onnx_dir`:
-    env var → `~/.daecore/models/bge-reranker-lora/` runtime dir → source-tree default.
+    """Fallback bundle dir for a bare `LoraOnnxReranker()` call with no
+    explicit `onnx_dir`. `make_reranker()` never consults this: it always
+    resolves an explicit `onnx_dir` itself first (a BYO dir, or
+    `_bundle_dir_for_model_id()` for a staged bundle) before constructing
+    `LoraOnnxReranker`. Mirrors `lora_embedder._resolve_default_onnx_dir`:
+    env var → `~/.daecore/models/gte-reranker-modernbert/` runtime dir →
+    source-tree default -- named after the current default reranker bundle
+    (`storage.DEFAULT_RERANKER_MODEL`) so a bare construction resolves real,
+    currently-staged bytes rather than a stale bundle name.
     """
     explicit = envconf.get('DAECORE_LORA_RERANKER_DIR')
     if explicit:
         return Path(explicit)
-    runtime = home() / "models" / "bge-reranker-lora"
+    runtime = home() / "models" / "gte-reranker-modernbert"
     if runtime.is_dir():
         return runtime
-    return _source_tree_models_dir() / "bge-reranker-lora"
+    return _source_tree_models_dir() / "gte-reranker-modernbert"
 
 
 DEFAULT_ONNX_DIR = _resolve_default_onnx_dir()
-
-# Logical model id used as the `storage.RERANKER_MODEL` cache key. Any id
-# starting with `daecore/` routes through this module; everything else
-# falls back to `fastembed.TextCrossEncoder`.
-LORA_RERANKER_ID = "daecore/bge-reranker-lora"
 
 
 class LoraOnnxReranker:
     """fastembed-shaped wrapper around a local ONNX cross-encoder."""
 
+    # `max_length` defaults to the conservative BERT/RoBERTa-family floor
+    # (absolute position embeddings cap natively at 512 -- e.g. a
+    # bring-your-own bge-reranker-base LoRA export via
+    # DAECORE_LORA_RERANKER_DIR, or any `daecore/<name>` id this module
+    # doesn't recognize). Only a verified ModernBERT-LoRA bundle should get
+    # the larger shared embed<->rerank alignment budget, and it must opt in
+    # EXPLICITLY: `make_reranker()` passes `max_length=DENSE_SEQUENCE_BUDGET`
+    # for a RERANK_BUNDLE_SPECS-registered id with no BYO directory
+    # override -- see daecore.inference.sequence_budget.DENSE_SEQUENCE_BUDGET
+    # and that function's `bundle_spec` gating. Never widen this default.
     def __init__(self, onnx_dir: str | Path | None = None,
                  providers=None, max_length: int = 512):
         # Trust-boundary note: same as `lora_embedder`. `onnx_dir` must
@@ -311,6 +324,22 @@ class RerankBundleSpec:
         "tokenizer.json", "config.json", "tokenizer_config.json",
         "special_tokens_map.json",
     )
+    # Conservative floor, NOT the shared ModernBERT budget: BERT-family
+    # cross-encoders (absolute position embeddings) cap natively at 512. A
+    # new bundle spec that omits this field must land on the safe value,
+    # never on DENSE_SEQUENCE_BUDGET (1024) by silent inheritance -- only a
+    # ModernBERT-family bundle (rotary position embeddings) should opt into
+    # 1024, and it must do so EXPLICITLY (see the gte-reranker-modernbert
+    # entry in RERANK_BUNDLE_SPECS below), mirroring
+    # EmbedModelSpec.max_seq_len.
+    #
+    # This value both sizes the staging sentinel (forces a re-stage when the
+    # budget changes) AND is the real inference-time truncation length:
+    # `make_reranker()` passes it explicitly as `LoraOnnxReranker.__init__`'s
+    # `max_length` for any id registered in RERANK_BUNDLE_SPECS (unless a
+    # DAECORE_LORA_RERANKER_DIR override substitutes different bytes at that
+    # id -- see `make_reranker`). See
+    # daecore.inference.sequence_budget.DENSE_SEQUENCE_BUDGET.
     max_seq_len: int = 512
 
 
@@ -319,12 +348,24 @@ class RerankBundleSpec:
 # (e.g. a private LoRA bundle via DAECORE_LORA_RERANKER_DIR). The default
 # off-the-shelf cross-encoder is served int8 + torch-free through the same
 # LoraOnnxReranker path the LoRA bundles use.
+#
+# `make_reranker()` trusts every entry's `max_seq_len` as real, verified
+# truncation length (not just a staging-sentinel size) and passes it
+# straight to LoraOnnxReranker. RerankBundleSpec's default is the safe
+# BERT-family floor (512), so a BERT-family bundle can rely on it; only a
+# ModernBERT-family bundle (rotary position embeddings) sets
+# `max_seq_len=DENSE_SEQUENCE_BUDGET` EXPLICITLY to opt into 1024.
 RERANK_BUNDLE_SPECS: dict[str, RerankBundleSpec] = {
     "daecore/gte-reranker-modernbert": RerankBundleSpec(
         bundle_id="daecore/gte-reranker-modernbert",
         hf_repo="Alibaba-NLP/gte-reranker-modernbert-base",
         onnx_file="onnx/model_int8.onnx",
         revision="f7481e6055501a30fb19d090657df9ec1f79ab2c",
+        # EXPLICIT opt-in (never the RerankBundleSpec default): ModernBERT
+        # generalizes past 512, so this bundle -- and only a ModernBERT one
+        # -- takes the larger shared embed<->rerank budget. Keeps 1024 the
+        # live default reranker's real truncation window.
+        max_seq_len=DENSE_SEQUENCE_BUDGET,
     ),
 }
 
@@ -455,13 +496,35 @@ def make_reranker(providers=None, model_id: str | None = None):
         env_dir = envconf.get('DAECORE_LORA_RERANKER_DIR')
         if env_dir:
             # User-provided bundle path — trust it, don't stage over it.
+            # `effective`'s id string does NOT describe the bytes at this
+            # path (a BYO directory can hold any architecture regardless of
+            # the id it's served under), so `bundle_spec` stays None below
+            # -- LoraOnnxReranker's own architecture-safe default applies;
+            # the id alone must never imply ModernBERT.
             onnx_dir: Path | str = env_dir
+            bundle_spec = None
         else:
             # Auto-resolved bundle: stage a known off-the-shelf bundle on first
             # use (download-on-demand) so a fresh install can serve it without a
-            # pre-placed 140 MB binary. Unknown ids pass through untouched.
+            # pre-placed 140 MB binary. Unknown ids pass through untouched, and
+            # `bundle_spec` is None for them too -- only a bundle daecore
+            # vetted itself (RERANK_BUNDLE_SPECS) is trusted to want the
+            # shared ModernBERT dense budget instead of LoraOnnxReranker's
+            # own conservative default.
             onnx_dir = _ensure_bundle_staged(effective, _bundle_dir_for_model_id(effective))
+            bundle_spec = RERANK_BUNDLE_SPECS.get(effective)
+
         def factory(p):
+            # Architecture-aware gate: only a verified
+            # ModernBERT-LoRA bundle opts into the shared dense budget
+            # explicitly. Anything else -- an unrecognized `daecore/<name>`
+            # id or a BYO directory override -- must fall through to
+            # LoraOnnxReranker's own default instead of silently inheriting
+            # 1024. See sequence_budget.DENSE_SEQUENCE_BUDGET.
+            if bundle_spec is not None:
+                return LoraOnnxReranker(
+                    onnx_dir=onnx_dir, providers=p, max_length=bundle_spec.max_seq_len,
+                )
             return LoraOnnxReranker(onnx_dir=onnx_dir, providers=p)
     else:
         t = _time.perf_counter()

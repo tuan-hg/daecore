@@ -65,6 +65,7 @@ from daecore.config.schema import (
     ConfigError,
     CrossWorkspaceConfig,
     DaemonConfig,
+    DiscoveryConfig,
     FusionConfig,
     GraphConfig,
     GraphPattern,
@@ -217,7 +218,7 @@ def _parse_override(d: dict, idx: int) -> OverrideConfig:
         raise ConfigError(f"{where}.path_glob must be a non-empty string")
 
     # An override pins the routing column directly, so it is held to the closed
-    # set (INV-1): routing facets plus the foldable legacy aliases
+    # set: routing facets plus the foldable legacy aliases
     # (`rule`/`design`, which fold to their successors at ingest). A non-routing
     # pin fails the load here rather than being silently clamped at ingest.
     content_type = d.get("content_type")
@@ -434,9 +435,9 @@ def _parse_maintenance(d: dict) -> MaintenanceConfig:
 
 
 def _parse_memory(d: dict) -> MemoryConfig:
-    """Parse `[memory]` -- generated-memory write-path knobs (R9 near-dup gate).
+    """Parse `[memory]` -- generated-memory write-path knobs (near-dup gate).
 
-    ``near_dup_dedup`` is DEFAULT-OFF. A quoted-string TOML value (e.g.
+    ``near_dup_dedup`` is DEFAULT-ON (the ``MemoryConfig`` field default). A quoted-string TOML value (e.g.
     ``near_dup_dedup = "true"``) coerces truthy under ``bool(...)`` and would
     silently arm a gate the operator did not intend -- reject any non-boolean
     rather than guess, mirroring the strict ``[salience]`` bool handling. The
@@ -457,6 +458,43 @@ def _parse_memory(d: dict) -> MemoryConfig:
             f"memory.near_dup_threshold must be in [0,1] (got {threshold})"
         )
     return MemoryConfig(near_dup_dedup=dedup, near_dup_threshold=threshold)
+
+
+def _parse_discovery(d: dict) -> DiscoveryConfig:
+    """Parse `[discovery]` -- the two-lane hybrid admission kill switch.
+
+    ``cascade`` is DEFAULT-ON (install-everything: a daecore.toml author
+    still gets full-repo admission-cascade coverage over paths their
+    declared ``[[sources]]`` don't reach; see `DiscoveryConfig`). A
+    quoted-string TOML value (e.g. ``cascade = "false"``) coerces truthy
+    under ``bool(...)`` and would silently leave the cascade running when
+    the operator meant to kill it -- reject any non-boolean rather than
+    guess, mirroring the strict ``[salience]`` / ``[maintenance]`` /
+    ``[memory]`` bool handling.
+
+    ``cascade_explicit`` records WHETHER the operator made that choice at
+    all, independent of what the resolved value is: True only when the raw
+    ``[discovery]`` table actually carried a ``cascade`` key (an explicit
+    ``cascade = true`` counts the same as ``cascade = false`` -- either is
+    "the operator decided"). False when ``[discovery]`` is absent entirely,
+    or present without a ``cascade`` key (e.g. a future-only ``[discovery]``
+    knob with no ``cascade`` line), in which case ``cascade`` above is
+    resolving to its class default, not an operator choice. The early
+    ``if not d: return default`` branch below already yields the correct
+    ``cascade_explicit=False`` for the absent-table case via
+    ``DiscoveryConfig()``'s own field default, so it does not need a
+    separate branch here.
+    """
+    default = DiscoveryConfig()
+    if not d:
+        return default
+    cascade = d.get("cascade", default.cascade)
+    if not isinstance(cascade, bool):
+        raise ConfigError(
+            f"discovery.cascade must be a boolean (got {cascade!r})"
+        )
+    cascade_explicit = isinstance(d, dict) and "cascade" in d
+    return DiscoveryConfig(cascade=cascade, cascade_explicit=cascade_explicit)
 
 
 def _resolve_repo_root(config_path: Path | None, explicit_root: Path | None) -> Path:
@@ -712,6 +750,20 @@ def _compute_registry_signature(registry, embedder_model: str) -> str:
     The `_computing_registry_signature` ContextVar guards the nested
     `_resolve_workspace_config` -> `load_config` -> `_build_config` calls so they
     do not recurse back into this fold.
+
+    Two-lane hybrid discovery: a toml-PRESENT workspace may declare
+    `[discovery] cascade = true` (the
+    default), which normally sweeps the repo remainder through the SAME
+    admission cascade a toml-less workspace uses. That is exactly as
+    expensive here as the toml-less autodetect walk this fold already
+    avoids via the "NOTOML" sentinel below, so the per-workspace resolve call
+    passes `skip_discovery_lane=True` -- the fold's signature reflects ONLY
+    the declared `[[sources]]` contribution for a toml-present workspace.
+    Per-doc freshness for the discovery-lane REMAINDER is therefore the file
+    watcher's and an explicit `refresh`'s job, same as it already is for a
+    toml-less workspace's convention-discovered docs (KNOWN GAP, not a bug:
+    a new file the discovery lane would admit does not, by itself,
+    invalidate this signature).
     """
     import hashlib as _hashlib
 
@@ -743,7 +795,13 @@ def _compute_registry_signature(registry, embedder_model: str) -> str:
                 if not root.is_dir():
                     sig = "MISSING"
                 elif (root / 'daecore.toml').exists():
-                    pcfg = _resolve_workspace_config(entry, embedder_model=embedder_model)
+                    # skip_discovery_lane=True: see the docstring above --
+                    # this fold must not pay a full-repo discovery walk per
+                    # toml-present workspace on every CLI call / daemon boot.
+                    pcfg = _resolve_workspace_config(
+                        entry, embedder_model=embedder_model,
+                        skip_discovery_lane=True,
+                    )
                     sig = pcfg.index_signature() if pcfg is not None else "MISSING"
                 else:
                     sig = "NOTOML"
@@ -1014,6 +1072,7 @@ def _build_config(
     )
     memory_cfg = _parse_memory(data.get("memory") or {})
     maintenance_cfg = _parse_maintenance(data.get("maintenance") or {})
+    discovery_cfg = _parse_discovery(data.get("discovery") or {})
 
     return Config(
         repo_root=repo_root,
@@ -1026,6 +1085,7 @@ def _build_config(
         overrides=overrides,
         roots=roots,
         graph=graph,
+        discovery=discovery_cfg,
         live_reindex=live_reindex,
         induce=induce_cfg,
         daemon=daemon_cfg,

@@ -1,5 +1,5 @@
-"""`daecore reconcile` executor tests (I4/I6 verification hooks in
-docs/daecore/specs/update-verb.md § Self-reconciling reconciliation)."""
+"""`daecore reconcile` executor tests (cost-tag visibility and per-rule
+failure-isolation verification hooks)."""
 from __future__ import annotations
 
 from argparse import Namespace
@@ -49,7 +49,7 @@ def test_planned_rules_run_in_order_and_return_0_on_success():
 
 
 def test_a_failing_rule_does_not_abort_remaining_rules_and_returns_nonzero():
-    """I6: a reconcile failure surfaces loudly but never aborts the run --
+    """A reconcile failure surfaces loudly but never aborts the run --
     the remaining planned rules still get a chance to reconcile."""
     plan = [_rule('schema', ['refresh', '--all'], order=0), _rule('classifier', ['reclassify', '--all'], order=1)]
     calls = []
@@ -163,14 +163,25 @@ def test_stored_fingerprints_reads_agreeing_classifier_version(tmp_path, monkeyp
         conn.close()
     write_store_meta(MemoryStore(config), 'classifier_version', 'clf-v1')
 
+    # The embedder anchor is a composite `<model>|maxseq=<clamp>` (mirrors
+    # `_embedder_package_fp`): the stored bare model id plus its resolved dense
+    # clamp, so the reconcile fingerprint is geometry-aware. Derive the expected
+    # clamp through the same helper so this stays correct if the registry's
+    # default `max_seq_len` changes.
+    from daecore.config.schema import _effective_embedder_max_seq
+    expected_embedder = f'gte|maxseq={_effective_embedder_max_seq("gte")}'
     fp = rc._stored_fingerprints(args)
-    assert fp == {'schema_version': '13.1', 'embedder_model': 'gte', 'classifier_version': 'clf-v1'}
+    assert fp == {
+        'schema_version': '13.1',
+        'embedder_model': expected_embedder,
+        'classifier_version': 'clf-v1',
+    }
 
 
 def test_stored_fingerprints_split_brain_forces_mismatch(tmp_path, monkeypatch):
     """Index says clf-v1, store still says clf-v0 (a prior reclassify crashed
     between the two anchor writes) -- must read as a mismatch, never as
-    "current", so the classifier rule re-fires and both sides converge (I2)."""
+    "current", so the classifier rule re-fires and both sides converge."""
     from daecore import storage
     from daecore.cli.common import _load_config
     from daecore.memory import MemoryStore
@@ -199,7 +210,7 @@ def test_stored_fingerprints_no_index_trusts_store_classifier_anchor(tmp_path, m
     -- re-firing `reclassify --all` on every update and growing its backup set.
     Once a reclassify has written the store anchor, the fingerprint must read
     THAT value (not None), so a no-change update plans zero classifier
-    reconciles (I2)."""
+    reconciles."""
     from daecore.cli.common import _load_config
     from daecore.memory import MemoryStore
     from daecore.memory.content_migration import write_store_meta

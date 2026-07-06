@@ -231,8 +231,8 @@ def _get_write_queue():
             from daecore.store.write_queue import WriteQueue
             cfg = _get_config()
             ms = MemoryStore(cfg)
-            # R9 write-time near-duplicate gate. DEFAULT-OFF: only arm the
-            # engine's probe when the operator enabled `[memory] near_dup_dedup`.
+            # Write-time near-duplicate gate. DEFAULT-ON: arm the engine's
+            # probe unless the operator disabled `[memory] near_dup_dedup`.
             # When disabled the engine never consults the probe (zero behavior
             # change); when enabled, the probe shares the daemon's hot searcher +
             # embedder so the suppress/reinforce decision is in-process.
@@ -250,7 +250,7 @@ def _get_write_queue():
 
 
 def _make_near_dup_probe():
-    """Build the R9 near-duplicate probe closure for the engine.
+    """Build the near-duplicate probe closure for the engine.
 
     Returns ``Callable[[str], tuple[str, float] | None]``: embed the incoming
     content, dense-retrieve the nearest PROJECTED memory row (written/imported
@@ -280,7 +280,7 @@ def _make_near_dup_probe():
             # store lock. Cold daemon, model not yet loaded, or the searcher
             # transiently None during a background index swap -> skip (return
             # None -> INSERT as new), the same fail-soft posture as every other
-            # R9 guard. The read side gates identically via _recall_path_is_warm.
+            # near-duplicate gate. The read side gates identically via _recall_path_is_warm.
             with _state._singleton_lock:
                 searcher = _state._searcher
                 model = _state._model
@@ -494,7 +494,12 @@ def _get_searcher() -> SemanticSearcher:
                     print(
                         "daecore: WARNING — index is stale; serving as-is per "
                         "DAECORE_WARMUP_SKIP_REBUILD=1. Call `refresh_archive` "
-                        "(MCP) or `daecore refresh` (CLI) when ready.",
+                        "(MCP) or `daecore refresh` (CLI) when ready — but if "
+                        "the drift is a dense sequence-budget/clamp change "
+                        "(embedder model id unchanged), use `daecore refresh "
+                        "--reembed-only` instead: a plain refresh warm-reuses "
+                        "the old-geometry vectors for every unchanged chunk "
+                        "(see `daecore doctor`'s embed-geometry check).",
                         file=sys.stderr,
                     )
                 else:
@@ -502,7 +507,12 @@ def _get_searcher() -> SemanticSearcher:
                         "daecore: WARNING — index is stale; serving the "
                         "existing snapshot. Live reindex handles edits while "
                         "the daemon is running; otherwise run `refresh_archive` "
-                        "(MCP) or `daecore refresh` (CLI).",
+                        "(MCP) or `daecore refresh` (CLI) — but if the drift is "
+                        "a dense sequence-budget/clamp change (embedder model id "
+                        "unchanged), use `daecore refresh --reembed-only` "
+                        "instead: a plain refresh warm-reuses the old-geometry "
+                        "vectors for every unchanged chunk (see `daecore "
+                        "doctor`'s embed-geometry check).",
                         file=sys.stderr,
                     )
             with _state._singleton_lock:
@@ -731,7 +741,7 @@ def _detect_scope(cwd: Path | None = None) -> str:
 def _resolve_active_workspace(cwd: str | None = None) -> str | None:
     """The active workspace id for ``scope='active'`` corpus recall, or None.
 
-    PER-REQUEST cwd precedence (the R1-CWD fix). The daemon is a shared
+    PER-REQUEST cwd precedence. The daemon is a shared
     singleton serving concurrent sessions from different repos; the persisted
     ``~/.daecore/last_active.json`` pointer is a SINGLE global slot that two
     concurrent two-repo sessions clobber. When the native-free relay stamps its

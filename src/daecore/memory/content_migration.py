@@ -71,7 +71,7 @@ The SqlcipherBackend keeps the SAME anchor INSIDE `store.enc` rather than a
 plaintext sidecar: `read_store_meta`/`write_store_meta` route through
 `store.backend.get_meta`/`.set_meta` (the encrypted `daecore_meta` k/v table
 `init_encrypted_schema` creates on every open). So the reconcile registry's
-idempotency (I2) holds on the encrypted backend too — which, since
+idempotency holds on the encrypted backend too — which, since
 `load_config()` defaults `[security].encrypt_at_rest` to True, is the DEFAULT
 install — with no plaintext residue, honoring the no-plaintext-canonical
 invariant `EcsRequiredButUnavailableError` (memory/store.py) enforces.
@@ -101,7 +101,7 @@ def read_store_meta(store) -> dict[str, Any]:
 def write_store_meta(store, key: str, value: str) -> None:
     """Persist one store-wide meta key. Best-effort: a write failure must
     never fail an otherwise-successful reclassify -- it only forfeits the
-    next run's idempotent skip (I2). Encrypted `daecore_meta` for a sqlcipher
+    next run's idempotent skip. Encrypted `daecore_meta` for a sqlcipher
     store, plaintext `meta.json` for a JSONL store."""
     kind = getattr(store, 'backend_kind', 'jsonl')
     if kind == 'sqlcipher':
@@ -111,7 +111,7 @@ def write_store_meta(store, key: str, value: str) -> None:
         try:
             set_meta(key, value)
         except Exception:
-            # Fail-safe (I2): a forfeited anchor costs only an extra
+            # Fail-safe: a forfeited anchor costs only an extra
             # reclassify on the next update, never correctness — mirrors the
             # JSONL path's OSError swallow below.
             pass

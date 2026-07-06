@@ -348,7 +348,7 @@ class MigrateExportImportRoundtripTests(unittest.TestCase):
         """Records written under K_A migrate → export → import → read under K_B.
 
         Source records must not decrypt under K_A's project key on the
-        destination (re-encryption invariant per RFC § 5). Destination
+        destination (this is the re-encryption invariant). Destination
         records must decrypt under K_B's project key with content
         equal to the source.
         """
@@ -491,7 +491,7 @@ class AutoRouteFailsClosedTests(unittest.TestCase):
     returned ``None``, which routed the construction to JsonlBackend.
     On a marker-present home that means new writes land in plaintext
     ``records.jsonl`` while the encrypted ``store.enc`` still exists —
-    a split-state that violates RFC § 13 plaintext_canonical_residue=0.
+    a split-state that violates the plaintext_canonical_residue=0 invariant.
     The fix is to raise :class:`EcsRequiredButUnavailableError` in
     this branch. The marker-absent branch keeps the soft return for
     the 2226 pre-ECS baseline.

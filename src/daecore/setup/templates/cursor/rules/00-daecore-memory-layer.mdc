@@ -47,6 +47,13 @@ conflict is an investigation trigger, not a verdict. Canon may be stale and
 generated memory may be correct; verify both sides and use the conflict tools
 instead of silently trusting either side.
 
+Before writing a decision or verdict, `brief` the topic first. If the same
+decision already exists (in generated memory or canon), call
+`supersede_memory` / `annotate_memory` / `merge_memories` instead of writing
+a near-twin. The write path collapses byte-identical restatements onto one
+record (confidence never rises), but a reworded verdict still lands as a
+fresh record — a quick `brief` catches the ones exact-dedup can't.
+
 If `remember` is not visible in a lazy-loaded MCP runtime, use that host's
 tool discovery/search surface to load Daecore's memory-write tool (query
 terms: "Daecore remember write durable memory"), then call

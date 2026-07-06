@@ -1,7 +1,7 @@
 """Stage 4 — Compose: render gated candidates as fenced evidence, not directives.
 
-Template-only (no mini-model). Every fired candidate is INFERRED memory (R4
-removed the explicit-operator-rule firing source), so it is untrusted/poisonable
+Template-only (no mini-model). Every fired candidate is INFERRED memory (the
+explicit-operator-rule firing source was removed), so it is untrusted/poisonable
 content. Trust posture must be monotone in authority: the push surface (a
 higher-authority ``<system-reminder>``) must not frame inferred content more
 imperatively than the pull surface does — the recall path fences chunks as

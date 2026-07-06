@@ -156,7 +156,7 @@ def test_import_persists_provenance_scope_and_type_mapping(tmp_path, monkeypatch
     source = discover_native_memory_sources(fake_home)[0]
     cfg = _config(tmp_path)
 
-    # Classify-only (D3): the classifier — not the declared `memory_type` — is the
+    # Classify-only: the classifier — not the declared `memory_type` — is the
     # source of routing facets; the declared `feedback`->`constraint` mapping is
     # preserved as declared-type provenance. Inject a deterministic classifier so
     # the test pins the contract without depending on the real model's score.

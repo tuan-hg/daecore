@@ -23,7 +23,15 @@ GENERATED_MEMORY_RAW_MAX = 0.92 + 1.0 + 0.3
 
 def _corpus_authority_score(authority: str | None) -> float:
     """Authority weight for corpus ranking. An unstamped chunk (None) stays
-    canonical — the prior behavior where every corpus hit was canonical."""
+    canonical — the prior behavior where every corpus hit was canonical. A
+    discovery-admitted chunk with no authority signal ('unknown', the discovery
+    floor) is NOT canonical: it was never vouched at that level and must not
+    outrank operator-declared content, so it scores at the low corpus tier.
+    (Interim fix; the coordinate-system redesign replaces this whole function
+    with standing(), where origin=discovered.cascade -> provisional — see
+    specs/coordinate-system.md.)"""
+    if authority == "unknown":
+        return GENERATED_MEMORY_AUTHORITY
     if authority in ("local", "imported"):
         return LOCAL_AUTHORITY
     return CANONICAL_AUTHORITY

@@ -1,4 +1,4 @@
-"""R1-CWD — per-request cwd propagation for request-scoped active workspace.
+"""Per-request cwd propagation for request-scoped active workspace.
 
 The daemon is a shared singleton serving concurrent sessions from different
 repos. Before this fix the active workspace (for the recall local-boost and the
@@ -189,7 +189,7 @@ class TestCwdEndToEndOrdering:
     the active workspace -> _resolve_scoping yields its local-boost set ->
     _scope_reorder lifts that workspace's row. This is the literal task spec
     (cwd=A boosts A's rows; cwd=B boosts B's rows) proven in one chain rather
-    than decomposed across the already-landed R1-recall boost tests."""
+    than decomposed across the already-landed cwd-recall boost tests."""
 
     def _searcher(self):
         # Row 1 belongs to ws-a, row 2 to ws-b. Equal incoming pseudo-scores;

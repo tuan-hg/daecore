@@ -242,7 +242,7 @@ def test_cmd_reclassify_restamps_posterior_less_records(tmp_path, monkeypatch):
     assert rec.types == ["constraint"]              # routing from the classifier
     assert rec.content_type == "constraint"
     assert rec.declared_types == ["decision"]  # prior declared type → provenance
-    assert rec.facet_posteriors is not None    # INV-2: posterior-backed
+    assert rec.facet_posteriors is not None    # posterior-backed
     assert rec.classifier_version == "tclf"
 
 
@@ -445,8 +445,8 @@ def test_cmd_reclassify_classifier_unavailable_returns_1_and_does_not_mutate(
     assert rec.facet_posteriors is None       # untouched -- no classifier, no mutation
 
 
-# --- corpus re-stamp (docs/daecore/specs/update-verb.md § Self-reconciling
-# reconciliation, "reclassify re-stamps CORPUS *and* memory") -------------
+# --- corpus re-stamp (self-reconciling reconciliation: "reclassify
+# re-stamps CORPUS *and* memory") -------------
 
 class _FakeCorpusClassifier:
     """Serves both the memory-side `.classify(text)` call (`restamp_record`)

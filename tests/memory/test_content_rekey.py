@@ -273,7 +273,7 @@ class ContentRekeyMigrationTests(unittest.TestCase):
 
     def test_apply_rekeys_stranded_singleton_no_merge_group(self):
         # The modal operator case: a normal single-repo store with legacy records
-        # but NO two-scope dups. Every pre-R2 id differs from the content-only id,
+        # but NO two-scope dups. Every legacy id differs from the content-only id,
         # so a stranded singleton must still be re-keyed -- else a re-remember of
         # the same content creates a DUPLICATE instead of reinforcing.
         rec = _record('stranded singleton body', scope='repo-a', idx=0)
@@ -304,7 +304,7 @@ class ContentRekeyMigrationTests(unittest.TestCase):
 
     def test_apply_rekeys_stranded_singleton_remaps_events(self):
         # A re-keyed singleton's events must be repointed onto the new id, not
-        # left dangling on the stale pre-R2 id.
+        # left dangling on the stale legacy id.
         rec = _record('event remap singleton', scope='repo-a', idx=0)
         rec.id = 'mem_stale_with_event'
         self._seed([rec])

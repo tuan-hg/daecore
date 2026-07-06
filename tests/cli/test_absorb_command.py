@@ -73,7 +73,7 @@ def test_absorb_registers_and_builds(tmp_path, capsys):
 
 
 def test_absorb_build_failure_keeps_registry_and_returns_1(tmp_path, capsys):
-    # An index-build failure must NOT roll back the registry entry: per §25 the
+    # An index-build failure must NOT roll back the registry entry: the
     # registry is the durable record of the operator's deliberate intake intent
     # and indexing is retryable via `daecore refresh`. The command surfaces the
     # failure honestly (rc 1 + an `indexing failed` step) instead of letting the

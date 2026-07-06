@@ -46,12 +46,16 @@ DEFAULT_SKIP_DIRS: frozenset[str] = frozenset({
     '.cache',
     '.idea',
     '.vscode',
-    # Conventional non-indexable content. `_archive` / `archive` are the
-    # near-universal "old content kept but not queried" pattern.
+    # NOTE: `archive` / `_archive` are deliberately NOT skipped. Archived
+    # knowledge (compacted-out log entries, superseded-but-historical docs) is
+    # valuable temporal corpus memory, and the admission cascade already gates
+    # it per-content (Stage-1 data-dump sniff + Stage-2 knowledge centroid) —
+    # real prose is admitted, junk is rejected — so a blunt dir-name skip here
+    # would pre-empt admission and silently drop recallable history. Archive
+    # dirs under a build root (`build/archive/`, `dist/…`) are still skipped
+    # via their parent's entry above.
     # `templates` and `fixtures` hold scaffolding/test inputs that look
     # docs-like but aren't load-bearing for retrieval.
-    '_archive',
-    'archive',
     'templates',
     'fixtures',
     # Knowledge-SHAPED test inputs live under these. A fixture markdown that

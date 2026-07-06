@@ -268,6 +268,88 @@ def test_warm_global_rebuild_reuses_facet_and_memory_caches(tmp_path):
     )
 
 
+def test_clamp_change_invalidates_warm_cache_but_same_geometry_still_reuses(
+    tmp_path, monkeypatch,
+):
+    # Regression for the self-defeating staleness detector (Tier-1 finding): a
+    # dense sequence-budget/clamp change (embedder model id + dim UNCHANGED)
+    # flips `index_signature()` (it folds `embedder_max_seq` -- see
+    # test_index_signature_geometry.py), so the index correctly reads STALE.
+    # But `_read_existing_embeddings` used to key ONLY on model-id/dim, so a
+    # PLAIN rebuild (`build_global_index`, the `daecore refresh` entry point --
+    # NOT `--reembed-only`) warm-reused the old-clamp vectors for every
+    # unchanged chunk, then unconditionally overwrote `config_hash` to the new
+    # signature -- silently re-hiding the drift and permanently mixing
+    # truncation geometries on the deep tail. This pins:
+    #   1. a clamp-only change forces every existing chunk back through the
+    #      embedder on the very next PLAIN rebuild (no more silent reuse);
+    #   2. a rebuild at the SAME clamp still warm-reuses -- the shipped
+    #      warm-rebuild perf optimization must not regress.
+    from daecore.config import schema as _schema
+
+    a = tmp_path / "repo-a"
+    _make_workspace(
+        a, doc_name="a.md",
+        body="# Alpha\n\nThe alpha workspace documentation, with enough body "
+             "content for the section parser to index it as a real chunk.\n",
+    )
+    register_workspace(_entry("ws-a", a, "repo-a"))
+    cfg = load_config(a / "daecore.toml", repo_root=a)
+
+    seen: list[str] = []
+
+    class _RecordingEmbedder:
+        def embed(self, texts, batch_size=None, parallel=None):
+            seen.extend(texts)
+            return [np.ones(_DIM, dtype=np.float32) for _ in texts]
+
+    def _build():
+        with mock.patch.dict(os.environ), mock.patch.object(
+            indexer, "make_embedder", return_value=_RecordingEmbedder()
+        ):
+            os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+            return indexer.build_global_index(cfg, load_registry())
+
+    # Cold build at clamp=512 (no live index yet -- nothing to warm-reuse from).
+    monkeypatch.setattr(_schema, "_effective_embedder_max_seq", lambda _m: 512)
+    result_cold = _build()
+    assert result_cold["cached"] == 0
+    assert result_cold["embedded"] >= 1
+    cold_embedded = result_cold["embedded"]
+    assert any("Alpha" in t for t in seen), "cold build must embed the real content"
+
+    # --- Control: a SAME-geometry rebuild must still warm-reuse (no regression
+    # of the shipped warm-rebuild optimization). ---
+    seen.clear()
+    result_same = _build()
+    assert result_same["embedded"] == 0, (
+        "a same-geometry rebuild must not re-embed any unchanged chunk"
+    )
+    assert result_same["cached"] >= 1, (
+        "a same-geometry rebuild must warm-reuse the existing vectors"
+    )
+    assert seen == [], "a same-geometry rebuild must never invoke the embedder"
+
+    # --- The fix under test: a clamp-ONLY change (embedder model id + dim
+    # unchanged) must fully invalidate the warm cache on the next PLAIN
+    # rebuild, not silently reuse the old-clamp vectors. ---
+    monkeypatch.setattr(_schema, "_effective_embedder_max_seq", lambda _m: 1024)
+    seen.clear()
+    result_clamped = _build()
+    assert result_clamped["cached"] == 0, (
+        "a dense sequence-budget/clamp change must fully invalidate the warm "
+        "embedding cache -- reusing old-clamp vectors here is exactly the "
+        "self-defeating staleness-detector bug this test pins"
+    )
+    assert result_clamped["embedded"] == cold_embedded, (
+        "every previously-embedded chunk must be RE-EMBEDDED at the new clamp"
+    )
+    assert any("Alpha" in t for t in seen), (
+        "the embedder must actually run over the pre-existing content again, "
+        "not just report a re-embed count"
+    )
+
+
 # ---------------------------------------------------------------------------
 # Build-core contracts re-homed from the deleted single-repo `_build_index_core`.
 # These pinned snapshot/restore + empty-guard on

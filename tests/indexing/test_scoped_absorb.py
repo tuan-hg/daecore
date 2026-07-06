@@ -502,7 +502,7 @@ class TestScopedAbsorbPreservesMemoryRows:
 
 
 # ---------------------------------------------------------------------------
-# Test 5 (F1): empty-result guard before the destructive per-workspace delete
+# Test 5: empty-result guard before the destructive per-workspace delete
 # ---------------------------------------------------------------------------
 
 def _corpus_row_ids(index_path: Path, workspace_id: str) -> set[str]:
@@ -524,17 +524,31 @@ def _repoint_to_zero_match(root: Path) -> None:
     """Rewrite a workspace's daecore.toml so its glob matches zero files.
 
     expand_paths then returns empty WITHOUT raising — the exact reachable path
-    F1 guards (a registered workspace whose source now resolves to no files).
+    the empty-result guard guards (a registered workspace whose source now
+    resolves to no files).
+
+    `[discovery] cascade = false`: under the two-lane hybrid discovery model,
+    a declared source matching zero files no longer means the WHOLE workspace
+    yields zero
+    chunks by default — the discovery lane would otherwise sweep the repo
+    remainder and re-admit the workspace's real doc(s) via convention
+    discovery, defeating this fixture's "populated workspace re-scans to
+    truly zero" premise. Disabling cascade here isolates the scenario the
+    empty-result guard is
+    actually about — a declared-source config mistake — from "the operator
+    also deleted every real document in the repo" (a different, and much
+    rarer, scenario the discovery lane is not meant to paper over).
     """
     (root / "daecore.toml").write_text(
-        'schema_version = 1\n\n[[sources]]\nname = "docs"\npath = "docs"\n'
+        'schema_version = 1\n\n[discovery]\ncascade = false\n\n'
+        '[[sources]]\nname = "docs"\npath = "docs"\n'
         'recursive = true\nglob = "*.no-such-extension"\n',
         encoding="utf-8",
     )
 
 
 class TestEmptyResultGuard:
-    """F1 — a populated workspace re-scanning to zero chunks must NOT be wiped
+    """A populated workspace re-scanning to zero chunks must NOT be wiped
     unless the operator opts in via DAECORE_ALLOW_EMPTY_REBUILD."""
 
     def _seed_two_ws(self, tmp_path, monkeypatch):
@@ -664,7 +678,7 @@ class TestEmptyResultGuard:
 
 
 # ---------------------------------------------------------------------------
-# Test 6 (F3): scoped graph refresh atomic with the corpus replacement
+# Test 6: scoped graph refresh atomic with the corpus replacement
 # ---------------------------------------------------------------------------
 
 def _make_graph_ws_root(tmp_path: Path, name: str, body: str) -> Path:
@@ -686,7 +700,7 @@ def _make_graph_ws_root(tmp_path: Path, name: str, body: str) -> Path:
 
 
 class TestScopedGraphRefreshAtomic:
-    """F3 — if reference population raises, the corpus replacement must roll
+    """If reference population raises, the corpus replacement must roll
     back wholesale: target chunks AND chunk_references unchanged, B untouched."""
 
     def test_ref_population_failure_rolls_back_corpus(self, tmp_path, monkeypatch):
@@ -780,3 +794,173 @@ class TestScopedGraphRefreshAtomic:
         assert b_chunks_after == b_chunks_before, (
             "ws-b must be untouched by a failed scoped absorb of ws-a"
         )
+
+
+# ---------------------------------------------------------------------------
+# Test 7: per-declared-source data-loss guard under cascade discovery
+# ---------------------------------------------------------------------------
+
+_RST_BODY = (
+    "Declared reStructuredText source\n"
+    "================================\n\n"
+    "A genuine knowledge document authored as reStructuredText — a NON-walker\n"
+    "suffix the discovery lane (auto_init.walker sweeps only .md/.txt/.jsonl)\n"
+    "can never re-admit once its declared glob stops matching.\n\n"
+    "Second paragraph with enough prose that the auto parser emits a chunk so\n"
+    "the declared source genuinely contributes an indexed row to compare.\n"
+)
+_MD_KNOWLEDGE_BODY = (
+    "# Guide\n\nA docs/ knowledge-root markdown the DISCOVERY lane admits at\n"
+    "Stage-1 (no embedder needed), so after the declared .rst source collapses\n"
+    "the workspace stays non-empty and the whole-index empty guard never fires.\n"
+)
+
+
+def _make_collapsing_ws_root(tmp_path: Path, name: str) -> Path:
+    """Cascade workspace: a declared NON-markdown source (`notes/**/*.rst`) plus
+    a `docs/` knowledge-root markdown the discovery lane admits.
+
+    The .rst source is the per-source-guard failure carrier — a suffix the
+    discovery lane cannot re-admit. Cascade defaults ON (no `[discovery]` table). The markdown
+    supplies the masking: after the .rst collapses, the workspace is still
+    non-empty via discovery, so only the per-source guard can catch the loss.
+    """
+    root = tmp_path / name
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "daecore.toml").write_text(
+        'schema_version = 1\n\n'
+        '[[sources]]\nname = "notes"\npath = "notes"\n'
+        'recursive = true\nglob = "**/*.rst"\n',
+        encoding="utf-8",
+    )
+    notes = root / "notes"
+    notes.mkdir(exist_ok=True)
+    (notes / "a.rst").write_text(_RST_BODY, encoding="utf-8")
+    docs = root / "docs"
+    docs.mkdir(exist_ok=True)
+    (docs / "guide.md").write_text(_MD_KNOWLEDGE_BODY, encoding="utf-8")
+    return root
+
+
+def _source_names_in_index(index_path: Path, workspace_id: str) -> dict:
+    """`{source_name: corpus_row_count}` for a workspace's indexed corpus rows."""
+    conn = storage.open_db(str(index_path))
+    try:
+        rows = conn.execute(
+            "SELECT source, COUNT(*) AS n FROM chunks "
+            "WHERE workspace_id = ? AND memory_id IS NULL GROUP BY source",
+            (workspace_id,),
+        ).fetchall()
+        return {r["source"]: r["n"] for r in rows}
+    finally:
+        conn.close()
+
+
+class TestPerSourceDataLossGuard:
+    """A declared source that collapses to zero files while the discovery
+    lane keeps the workspace non-empty must NOT be silently dropped. Fail-closed
+    (refuse) unless DAECORE_ALLOW_EMPTY_REBUILD; always warn."""
+
+    def _seed(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
+        monkeypatch.setenv("DAECORE_COMPREHENSION_CLASSIFIER_DIR", "")
+        root_a = _make_collapsing_ws_root(tmp_path, "ws-a")
+        root_b = _make_ws_root(tmp_path, "ws-b", "# Beta\n\nBeta workspace content.\n")
+        index_path = tmp_path / "home" / "index.db"
+        index_path.parent.mkdir(parents=True, exist_ok=True)
+
+        entry_a = _make_entry("ws-a", root_a)
+        entry_b = _make_entry("ws-b", root_b)
+        registry = Registry(workspaces=(entry_a, entry_b))
+        cfg = _load_config(root_a, index_path)
+        with _patch_embedder(seed=1), _patch_classifier():
+            with mock.patch.dict(os.environ):
+                os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+                build_global_index(cfg, registry)
+        # The declared .rst source must genuinely contribute a row, else the
+        # scenario is not reproduced (nothing to lose).
+        seeded = _source_names_in_index(index_path, "ws-a")
+        assert seeded.get("notes", 0) >= 1, (
+            f"declared .rst source must index >=1 row to seed the scenario; "
+            f"got {seeded!r}"
+        )
+        assert any(s != "notes" for s in seeded), (
+            f"the discovery lane must also contribute a masking source; got {seeded!r}"
+        )
+        return root_a, root_b, index_path, registry, cfg
+
+    def test_scoped_collapse_refuses_and_preserves(self, tmp_path, monkeypatch, capsys):
+        root_a, root_b, index_path, registry, cfg = self._seed(tmp_path, monkeypatch)
+        a_before = _corpus_row_ids(index_path, "ws-a")
+        b_before = _corpus_row_ids(index_path, "ws-b")
+
+        # Break the declared source: remove its .rst content (dir-rename / move
+        # analogue). Its glob now matches zero files; docs/guide.md remains.
+        (root_a / "notes" / "a.rst").unlink()
+
+        monkeypatch.delenv("DAECORE_ALLOW_EMPTY_REBUILD", raising=False)
+        with _patch_embedder(seed=2), _patch_classifier():
+            with mock.patch.dict(os.environ):
+                os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+                os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
+                with pytest.raises(EmptyRebuildError, match="notes"):
+                    build_workspace_index(cfg, registry, "ws-a")
+
+        assert _corpus_row_ids(index_path, "ws-a") == a_before, (
+            "ws-a corpus (including the collapsed .rst source's rows) must be "
+            "preserved when the guard refuses (rollback)"
+        )
+        assert _corpus_row_ids(index_path, "ws-b") == b_before, "ws-b untouched"
+        err = capsys.readouterr().err
+        assert "matched 0 files" in err, "the zero-match warning must be emitted"
+
+    def test_scoped_collapse_override_proceeds_with_warning(
+        self, tmp_path, monkeypatch, capsys,
+    ):
+        root_a, root_b, index_path, registry, cfg = self._seed(tmp_path, monkeypatch)
+        b_before = _corpus_row_ids(index_path, "ws-b")
+        (root_a / "notes" / "a.rst").unlink()
+
+        with _patch_embedder(seed=2), _patch_classifier():
+            with mock.patch.dict(os.environ):
+                os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+                os.environ["DAECORE_ALLOW_EMPTY_REBUILD"] = "1"
+                result = build_workspace_index(cfg, registry, "ws-a")
+
+        assert result.get("scoped") is True
+        after = _source_names_in_index(index_path, "ws-a")
+        assert "notes" not in after, (
+            "override must drop the collapsed declared source's rows"
+        )
+        assert any(s != "notes" for s in after), (
+            "the discovery-lane markdown must survive the override rebuild"
+        )
+        assert _corpus_row_ids(index_path, "ws-b") == b_before, "ws-b untouched"
+        err = capsys.readouterr().err
+        assert "DAECORE_ALLOW_EMPTY_REBUILD" in err and "notes" in err, (
+            "the override path must still warn which source was dropped"
+        )
+
+    def test_global_collapse_refuses_and_preserves_live_index(
+        self, tmp_path, monkeypatch,
+    ):
+        """The full-rebuild path (build_global_index) must guard too: temp+swap
+        means the live index is untouched when the guard refuses."""
+        root_a, root_b, index_path, registry, cfg = self._seed(tmp_path, monkeypatch)
+        a_before = _corpus_row_ids(index_path, "ws-a")
+        b_before = _corpus_row_ids(index_path, "ws-b")
+        (root_a / "notes" / "a.rst").unlink()
+
+        monkeypatch.delenv("DAECORE_ALLOW_EMPTY_REBUILD", raising=False)
+        with _patch_embedder(seed=2), _patch_classifier():
+            with mock.patch.dict(os.environ):
+                os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
+                os.environ.pop("DAECORE_ALLOW_EMPTY_REBUILD", None)
+                with pytest.raises(EmptyRebuildError, match="notes"):
+                    build_global_index(cfg, registry)
+
+        assert _corpus_row_ids(index_path, "ws-a") == a_before, (
+            "the live index must be byte-unchanged when the global guard refuses "
+            "(temp+swap; the rebuilt temp is discarded)"
+        )
+        assert _corpus_row_ids(index_path, "ws-b") == b_before, "ws-b untouched"

@@ -25,7 +25,7 @@ def test_lora_reranker_source_tree_fallback_points_at_repo_models(monkeypatch, t
 
     mod = importlib.reload(lora_reranker)
 
-    assert mod.DEFAULT_ONNX_DIR == ROOT / "models" / "bge-reranker-lora"
+    assert mod.DEFAULT_ONNX_DIR == ROOT / "models" / "gte-reranker-modernbert"
     assert mod._bundle_dir_for_model_id("daecore/custom-reranker") == (
         ROOT / "models" / "custom-reranker"
     )

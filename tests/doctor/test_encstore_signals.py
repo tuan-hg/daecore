@@ -600,10 +600,10 @@ class MigrationVerifyFailTests(_EncstoreSignalsBase):
         events_log = project_events_dir / 'events.jsonl'
         ts = datetime.now(UTC) - timedelta(hours=2)
         # Legacy shape: event_type is the old 'used' sentinel; migration_kind
-        # lives in metadata (pre-R3 format).
+        # lives in metadata (legacy format).
         legacy_record = {
             'record_id': '__migration_to_encrypted__',
-            'event_type': 'used',  # old pre-R3 sentinel value
+            'event_type': 'used',  # old legacy sentinel value
             'created_at': ts.isoformat().replace('+00:00', 'Z'),
             'reason': 'daecore migrate-to-encrypted',
             'metadata': {

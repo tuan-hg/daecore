@@ -762,7 +762,7 @@ def reconcile_schema(workspace):
     """Detached-handoff twin of the POSIX in-process reconcile call: invoke
     `daecore reconcile` (schema/embedder/classifier fingerprint diff ->
     refresh / reclassify, as needed) through the freshly-installed executable,
-    so BOTH update paths derive from the ONE shared planner + executor (I5).
+    so BOTH update paths derive from the ONE shared planner + executor.
     Streamed (cwd=workspace, stdout inherited -- this process only observes the
     exit code) so the reconcile verb's own TUI renders directly in this
     console. Forwards the operator's --config (parity with the in-process
@@ -1186,9 +1186,9 @@ def cmd_update(args) -> int:
         # reconcile against). `--no-reconcile` defers everything to a later
         # manual `daecore reconcile`. Runs through the NEW executable as a
         # STREAMED subprocess (stdout inherited, not captured) so its own TUI
-        # -- one step per planned reconcile, cost-tagged (I4) -- renders live
+        # -- one step per planned reconcile, cost-tagged -- renders live
         # instead of being captured and re-narrated here; this is the ONE
-        # shared planner + executor both update paths invoke (I5) — the
+        # shared planner + executor both update paths invoke — the
         # detached Windows updater calls the identical verb (see
         # `reconcile_schema` in `_HANDOFF_BODY`). cwd=workspace + forwarded
         # --config so the subprocess resolves the SAME workspace the update

@@ -52,6 +52,7 @@ from daecore.cli.daemon_commands import (
     cmd_status,
     cmd_version,
 )
+from daecore.cli.discover_commands import cmd_discover
 from daecore.cli.event_commands import cmd_verify_events
 from daecore.cli.forget_commands import cmd_forget, cmd_recover
 from daecore.cli.info_commands import cmd_info

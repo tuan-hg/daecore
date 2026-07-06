@@ -1,4 +1,4 @@
-"""R9 -- write-time near-duplicate memory gate (shape A: suppress-and-reinforce).
+"""Write-time near-duplicate memory gate (shape A: suppress-and-reinforce).
 
 Fixture stores only; never the live store. The near-dup probe is injected as a
 deterministic STUB callable on ``store._engine`` so no embedder / searcher /
@@ -7,14 +7,15 @@ and these tests exercise it directly.
 
 Coverage:
   * DEFAULT-OFF: a would-be near-dup inserts as a NEW record (zero behavior
-    change vs the pre-R9 baseline).
+    change vs the dedup-disabled baseline).
   * ENABLED + probe-hit >= threshold: SUPPRESSED (no new record), the matched
     record is reinforced (strength up), corroboration_count bumped for a new
     origin, the incoming wording preserved in alternate_phrasings, confidence
-    FLAT (the R2 lock -- a near-dup cannot raise confidence).
+    FLAT (a near-dup can never raise confidence).
   * ENABLED + below threshold: inserts as new.
   * ENABLED + no probe wired: fail-soft insert as new.
-  * EXACT-dup still reinforces via the content-id path (R9 not consulted).
+  * EXACT-dup still reinforces via the content-id path (the near-dup probe is
+    not consulted).
   * Probe error / no hit -> insert as new (never suppress on uncertainty).
 """
 from __future__ import annotations
@@ -107,7 +108,7 @@ class DefaultOffTests(_NearDupTestBase):
         # Probe never ran -> the disabled gate is genuinely inert.
         self.assertFalse(
             sentinel['called'],
-            'R9 probe must not be consulted when near_dup_dedup is disabled',
+            'the near-dup probe must not be consulted when near_dup_dedup is disabled',
         )
         records = self._active_records()
         self.assertEqual(len(records), 2)
@@ -143,7 +144,7 @@ class EnabledSuppressTests(_NearDupTestBase):
         self.assertIn(
             INSIGHT_B, returned.metadata.get('alternate_phrasings', []),
         )
-        # Confidence FLAT -- a near-dup can never raise confidence (R2 lock).
+        # Confidence FLAT -- a near-dup can never raise confidence.
         self.assertAlmostEqual(returned.confidence, base_conf, places=6)
         # The suppressed write is preserved, not destroyed: the matched record's
         # own content is unchanged (the incoming text lives in alternate_phrasings).
@@ -198,7 +199,7 @@ class ExactDupStillReinforcesTests(_NearDupTestBase):
         again = _remember_typed(self.store, INSIGHT_A, ['trap'])  # EXACT same content
         self.assertEqual(again.id, first.id)
         self.assertEqual(len(self._active_records()), 1)
-        self.assertFalse(sentinel['called'], 'R9 probe must not run on an exact-id hit')
+        self.assertFalse(sentinel['called'], 'near-dup probe must not run on an exact-id hit')
         # New origin still corroborated via the id path.
         self.assertEqual(again.corroboration_count, 2)
 

@@ -89,7 +89,7 @@ def test_refresh_refuses_when_registry_exists_but_workspace_absent(
 def test_refresh_refuses_when_no_registry_at_all(monkeypatch, tmp_path, capsys):
     # No registry file (empty registry) = nothing has been absorbed: a bare
     # `daecore refresh` must REFUSE and point at the deliberate intake verb,
-    # NOT silently build a throwaway per-repo index (§25 operator decision —
+    # NOT silently build a throwaway per-repo index (a deliberate operator decision —
     # absorb/install are the only intake paths). Regression-inverts the prior
     # single-repo passthrough.
     repo = tmp_path / "solo-repo"
@@ -247,7 +247,7 @@ def test_cmd_refresh_always_full_rebuilds_no_incremental_mode(
     tmp_path,
     capsys,
 ) -> None:
-    # The --incremental command-mode is RETIRED (§25 operator decision): refresh
+    # The --incremental command-mode is RETIRED (a deliberate operator decision): refresh
     # is always a full deliberate rebuild through the SOLE global core
     # (build_global_index). A stray `incremental=True` on args is ignored, never
     # routed to a now-deleted incremental builder. The live per-chunk delta is

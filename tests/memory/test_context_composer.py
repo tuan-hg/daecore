@@ -62,6 +62,7 @@ class ContextComposerTests(unittest.TestCase):
     def test_local_authority_corpus_ranks_below_canonical_at_equal_score(self):
         from daecore.retrieval.context_composer import (
             CANONICAL_AUTHORITY,
+            GENERATED_MEMORY_AUTHORITY,
             LOCAL_AUTHORITY,
             _corpus_item,
         )
@@ -69,11 +70,17 @@ class ContextComposerTests(unittest.TestCase):
         local = _corpus_item({"chunk_id": "l", "text": "y", "score": 0.8, "authority": "local"})
         imported = _corpus_item({"chunk_id": "i", "text": "z", "score": 0.8, "authority": "imported"})
         unstamped = _corpus_item({"chunk_id": "u", "text": "w", "score": 0.8})  # no facet
+        # 'unknown' = discovery-admitted, no authority signal (the discovery floor).
+        # Must NOT score canonical, and must rank BELOW operator-declared content.
+        discovered = _corpus_item({"chunk_id": "d", "text": "v", "score": 0.8, "authority": "unknown"})
         self.assertEqual(canon["authority_score"], CANONICAL_AUTHORITY)
         self.assertEqual(local["authority_score"], LOCAL_AUTHORITY)
         self.assertEqual(imported["authority_score"], LOCAL_AUTHORITY)
         self.assertEqual(unstamped["authority_score"], CANONICAL_AUTHORITY)  # None → canonical
+        self.assertEqual(discovered["authority_score"], GENERATED_MEMORY_AUTHORITY)
+        self.assertLess(discovered["authority_score"], LOCAL_AUTHORITY)  # not over-trusted
         self.assertGreater(canon["composite_score"], local["composite_score"])
+        self.assertGreater(local["composite_score"], discovered["composite_score"])  # discovery floor honored
         self.assertEqual(local["authority"], "local")
 
     def test_local_corpus_still_outranks_generated_memory_ceiling(self):

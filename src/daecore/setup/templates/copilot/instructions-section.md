@@ -28,8 +28,12 @@ often — not just at the end, not just for failures. Whenever something
 durable surfaces — a decision, a preference, an important observation, a
 constraint, a reusable insight — write it, the way a person keeps notes.
 Content is free-form; the classifier stamps the facets. Over-write rather
-than under-write — noisy writes decay, useful ones earn visibility. When a
-generated memory contradicts canonical evidence, investigate evidence,
+than under-write — noisy writes decay, useful ones earn visibility. Before
+writing a decision or verdict, `brief` the topic first — if it already
+exists, `supersede_memory` / `annotate_memory` / `merge_memories` it instead
+of writing a near-twin; exact-dedup catches identical restatements, but a
+reworded verdict still lands as a fresh record. When a generated
+memory contradicts canonical evidence, investigate evidence,
 recency, and provenance — don't silently trust either side. If the memory
 is wrong or stale, call `mcp__daecore__supersede_memory(...)` to retire
 or replace it; to fold several duplicate or fragment memories into one,

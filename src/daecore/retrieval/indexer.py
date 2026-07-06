@@ -13,6 +13,7 @@ import os
 import re
 import sys
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 from daecore import envconf, storage
@@ -661,15 +662,17 @@ def _plan_facets(
     classifier=None,
     facet_cache: dict | None = None,
     workspace_id: str | None = None,
+    discovered_source_names: frozenset[str] = frozenset(),
 ) -> dict | None:
     """Plan the ingest classify pass over `chunks` WITHOUT touching the GPU.
 
     Resolves the deterministic facets and the warm-cache hits, returning a plan
-    dict (`groups` / `det` / `corpus_dates` / `clf_idx` / `clf_stamps`) the
-    caller feeds to `_run_classify` (the one batched model pass) and then to
-    `_stamp_chunks_from_plan`. The split lets the global core size ONE progress
-    bar up front: `len(plan['clf_idx'])` is the GPU work this workspace adds.
-    Returns None for an empty chunk list (nothing to stamp).
+    dict (`groups` / `det` / `corpus_dates` / `clf_idx` / `clf_stamps` /
+    `discovered_source_names`) the caller feeds to `_run_classify` (the one
+    batched model pass) and then to `_stamp_chunks_from_plan`. The split lets
+    the global core size ONE progress bar up front: `len(plan['clf_idx'])` is
+    the GPU work this workspace adds. Returns None for an empty chunk list
+    (nothing to stamp).
 
     Deterministic facets (override > frontmatter `type:` > retired trap source
     shapes) always apply and yield a single-element content_types set with NULL
@@ -680,6 +683,17 @@ def _plan_facets(
     verbatim (keyed by the workspace-scoped chunk id, invalidated on a
     classifier/tau version change). Sections with neither a deterministic signal
     nor an eligible classifier stay unstamped (NULL).
+
+    `discovered_source_names`: the subset of `config.sources` names that the
+    two-lane discovery cascade admitted (`_merge_discovery_lane`), as opposed
+    to an operator-declared `[[sources]]` entry. Threaded through to
+    `_stamp_chunks_from_plan` (via the returned plan) so a discovery-admitted
+    chunk with no deterministic authority signal falls back to the
+    ranking-neutral `'unknown'` floor instead of `'canonical'` — an
+    auto-discovered file earns only the authority a real signal (override /
+    frontmatter / `[[roots]]`) gives it. Empty by default: a caller that
+    cannot cheaply determine discovery provenance (e.g. the single-file delta
+    path) gets today's declared-lane behavior unchanged, never a crash.
     """
     if not chunks:
         return None
@@ -787,6 +801,7 @@ def _plan_facets(
         'corpus_dates': corpus_dates,
         'clf_idx': clf_idx,
         'clf_stamps': clf_stamps,
+        'discovered_source_names': discovered_source_names,
     }
 
 
@@ -879,6 +894,10 @@ def _stamp_chunks_from_plan(plan: dict) -> None:
     det = plan['det']
     corpus_dates = plan['corpus_dates']
     clf_stamps = plan['clf_stamps']
+    # Names of `[[sources]]` entries the two-lane discovery cascade admitted
+    # (not operator-declared). `.get` + `or` tolerates a plan built before this
+    # key existed (defensive; every live caller now populates it).
+    discovered_source_names = plan.get('discovered_source_names') or frozenset()
     for i, (group, d, corpus_date) in enumerate(zip(groups, det, corpus_dates)):
         content_type = d.content_type
         content_types: list[str] | None = [content_type] if content_type else None
@@ -906,15 +925,42 @@ def _stamp_chunks_from_plan(plan: dict) -> None:
             except (ValueError, KeyError):
                 action_vector = None
         zone = _zone_for_source_path(group[0].get('source_path'))
+        # Discovery-lane provenance is a per-SOURCE fact (the cascade admits
+        # whole files, not sections), so it is resolved once per group rather
+        # than per chunk. `first.get('source')` names the `[[sources]]` entry
+        # (declared or cascade-synthesized) this group's file was collected
+        # under — see `_collect_chunks` / `collect_for_source`.
+        is_discovered = group[0].get('source') in discovered_source_names
         for c in group:
             c['content_type'] = content_type
             c['content_types'] = list(content_types) if content_types else None
             c['lifecycle_state'] = d.lifecycle
-            # Unstamped corpus is canonical by the epistemic bridge
-            # (None -> canonical). Stamp it explicitly so every row carries
-            # its provenance; read-side normalization then only matters for
-            # indexes built before this pass.
-            c['authority'] = d.authority or 'canonical'
+            if d.authority:
+                # A real signal (override > frontmatter > `[[roots]]`) always
+                # wins, for both a declared and a discovery-admitted file — an
+                # auto-discovered file that earns a signal keeps it unchanged.
+                c['authority'] = d.authority
+            elif is_discovered:
+                # No operator declared this file in `[[sources]]`; nobody
+                # vetted it. Falling back to 'canonical' here would let an
+                # auto-admitted file outrank operator-declared content it was
+                # never trusted at that level (oci_ranker._AUTHORITY_LADDER
+                # treats an unrecognized label as a null/neutral axis, NOT the
+                # ladder floor — the conservative-but-not-punitive contract).
+                c['authority'] = 'unknown'
+            else:
+                # Unstamped DECLARED (or convention-autodetected) corpus is
+                # canonical by the epistemic bridge (None -> canonical): the
+                # operator vouched for this source by declaring/absorbing it,
+                # even without an explicit authority stamp. Unchanged from
+                # pre-two-lane behavior.
+                c['authority'] = 'canonical'
+            # Provenance (HOW a file entered the corpus) is orthogonal to its
+            # authority (WHAT trust level it carries) — stamp it regardless of
+            # which branch above fired. Not yet a `chunks` table column
+            # (storage schema follow-up); carried on the in-memory chunk so a
+            # future persistence pass has nothing left to wire on this side.
+            c['discovered_by'] = 'cascade' if is_discovered else None
             c['facet_confidence'] = facet_confidence
             c['action_vector'] = action_vector
             c['facet_posteriors'] = dict(facet_posteriors) if facet_posteriors else None
@@ -931,16 +977,26 @@ def _classify_and_stamp_facets(
     classifier=None,
     facet_cache: dict | None = None,
     workspace_id: str | None = None,
+    discovered_source_names: frozenset[str] = frozenset(),
 ) -> None:
     """Plan, classify, and stamp `chunks` in place — the single-doc delta path's
     self-contained classify pass (own `ingesting (classify)` bar). The global
     rebuild drives the three steps directly so it can share one `ingesting` bar
     across embed + classify + memory; this wrapper keeps the delta caller's
     contract unchanged.
+
+    `discovered_source_names` defaults to empty: the single-file delta path
+    (`delta_update_for_file`, this wrapper's only caller today) resolves its
+    `config` once, up front, from a caller that does not cheaply know which of
+    `config.sources` the discovery cascade admitted — see `_stamp_chunks_from_plan`.
+    Threading a real set through here (once the delta path's caller can supply
+    one) is a follow-up; today it reproduces the pre-existing declared-lane
+    fallback for every chunk, same as before this parameter existed.
     """
     plan = _plan_facets(
         config, chunks, classifier=classifier,
         facet_cache=facet_cache, workspace_id=workspace_id,
+        discovered_source_names=discovered_source_names,
     )
     if plan is None:
         return
@@ -1616,26 +1672,40 @@ def _read_existing_embeddings(
 ) -> dict[str, list[float]]:
     """Read {chunk_id: embedding} from the existing index for cache reuse.
 
-    Cache is invalidated (returned empty) if the stored embedder model or
-    dim doesn't match the current one — old vectors aren't comparable.
+    Cache is invalidated (returned empty) if the stored embedder model,
+    dim, or dense sequence-budget geometry (`embedder_max_seq`) doesn't
+    match the current one — old vectors aren't comparable. A clamp change
+    (e.g. `DENSE_SEQUENCE_BUDGET` 512->1024) alters neither model id nor
+    dim, so the geometry check is what catches it; a missing
+    `embedder_max_seq` (an index built before this field existed) is
+    treated as a mismatch so a pre-fix index self-heals its geometry on
+    the very next warm rebuild instead of silently reusing 512-truncated
+    vectors forever.
 
     Explicit `embedder_model` / `embed_dim` parameters honor
     `Config.embedder_model`. Defaults to env-time constants when no
     Config is threaded through (rare).
     """
     import numpy as np
+    from daecore.config.schema import _effective_embedder_max_seq
     eff_model = embedder_model or storage.EMBED_MODEL
     eff_dim = embed_dim if embed_dim is not None else storage.EMBED_DIM
+    eff_max_seq = _effective_embedder_max_seq(eff_model)
     try:
         old_model = storage.get_meta(conn, 'embedder_model')
         old_dim = storage.get_meta(conn, 'embedder_dim')
+        old_max_seq = storage.get_meta(conn, 'embedder_max_seq')
     except Exception:
         return {}
-    if old_model != eff_model or old_dim != str(eff_dim):
+    if (
+        old_model != eff_model
+        or old_dim != str(eff_dim)
+        or old_max_seq != str(eff_max_seq)
+    ):
         if old_model is not None:
             print(
-                f"  cache invalidated: {old_model}/{old_dim} -> "
-                f"{eff_model}/{eff_dim}",
+                f"  cache invalidated: {old_model}/{old_dim}/{old_max_seq} -> "
+                f"{eff_model}/{eff_dim}/{eff_max_seq}",
                 file=sys.stderr,
             )
         return {}
@@ -1696,18 +1766,27 @@ def _read_existing_memory_embeddings(
     Keyed by RAW content (not the `mem:<id>` row id): identical text always
     embeds identically, and a content edit is a cache miss by construction —
     no stale vector can survive an edit. Invalidated (empty) on an embedder
-    model/dim change, exactly like `_read_existing_embeddings`. Fail-soft: any
-    read error returns an empty cache, so the memory pass just re-embeds.
+    model/dim/geometry change, exactly like `_read_existing_embeddings`
+    (including the same invalidate-on-absent-`embedder_max_seq` policy for a
+    pre-fix index). Fail-soft: any read error returns an empty cache, so the
+    memory pass just re-embeds.
     """
     import numpy as np
+    from daecore.config.schema import _effective_embedder_max_seq
     eff_model = embedder_model or storage.EMBED_MODEL
     eff_dim = embed_dim if embed_dim is not None else storage.EMBED_DIM
+    eff_max_seq = _effective_embedder_max_seq(eff_model)
     try:
         old_model = storage.get_meta(conn, 'embedder_model')
         old_dim = storage.get_meta(conn, 'embedder_dim')
+        old_max_seq = storage.get_meta(conn, 'embedder_max_seq')
     except Exception:
         return {}
-    if old_model != eff_model or old_dim != str(eff_dim):
+    if (
+        old_model != eff_model
+        or old_dim != str(eff_dim)
+        or old_max_seq != str(eff_max_seq)
+    ):
         return {}
     try:
         rows = conn.execute(
@@ -1756,6 +1835,142 @@ def _collect_chunks_no_auto(config: Config) -> list[dict]:
             continue
         raw.extend(collect_for_source(source, config.repo_root))
     return raw
+
+
+def _read_source_counts(conn) -> dict[str, dict[str, int]]:
+    """Per-workspace, per-source CORPUS chunk counts from an open index conn.
+
+    `{workspace_id: {source_name: count}}`, restricted to corpus rows
+    (`memory_id IS NULL`) so a memory projection carrying an origin
+    `workspace_id` never inflates a source's count. Read BEFORE a rebuild's
+    reset/delete so the per-source data-loss guard can compare "rows this
+    source previously contributed" against "files it resolves to now".
+    Returns {} on any read failure — the guard then simply cannot fire
+    (a missing prior signal must never itself block a build).
+    """
+    try:
+        rows = conn.execute(
+            'SELECT workspace_id, source, COUNT(*) AS n FROM chunks '
+            'WHERE memory_id IS NULL GROUP BY workspace_id, source'
+        ).fetchall()
+    except Exception:  # noqa: BLE001 — a prior-count read failure disables the
+        # guard, never blocks the build.
+        return {}
+    out: dict[str, dict[str, int]] = {}
+    for row in rows:
+        wsid = (row['workspace_id'] if hasattr(row, 'keys') else row[0]) or ''
+        name = (row['source'] if hasattr(row, 'keys') else row[1]) or ''
+        count = int(row['n'] if hasattr(row, 'keys') else row[2])
+        out.setdefault(wsid, {})[name] = count
+    return out
+
+
+def _sources_matching_zero_files(cfg: Config) -> set[str]:
+    """Names of `cfg.sources` whose path/glob currently resolves to NO files.
+
+    A moved directory, a typo'd glob, or a renamed file extension makes
+    `expand_paths` return empty WITHOUT raising — the exact silent collapse a
+    declared `[[sources]]` entry suffers when its content is a NON-walker
+    suffix (`.rst`, code, yaml, adoc) that the discovery lane cannot re-admit
+    (`auto_init.walker` only sweeps `{.md,.txt,.jsonl}`). Surfaced so the
+    per-source data-loss guard can refuse to delete a previously-indexed
+    source's rows when its glob has silently gone empty.
+
+    A resolution ERROR (not an empty match) is treated as NON-zero: the real
+    chunk-collection pass surfaces it, and the guard must not false-trip on a
+    transiently unreadable path.
+    """
+    zero: set[str] = set()
+    for source in cfg.sources:
+        try:
+            has_file = any(
+                p.is_file() for p in expand_paths(
+                    source.path, source.path_glob, source.glob,
+                    source.recursive, cfg.repo_root,
+                    exclude_globs=source.exclude_globs,
+                )
+            )
+        except Exception:  # noqa: BLE001 — a resolution error is not a zero-match.
+            has_file = True
+        if not has_file:
+            zero.add(source.name)
+    return zero
+
+
+def _guard_declared_source_data_loss(
+    cfg: Config,
+    prev_counts_by_source: dict[str, int],
+    *,
+    workspace_id: str,
+    allow_empty: bool,
+    other_chunk_count: int,
+) -> None:
+    """Fail-CLOSED per-source data-loss guard (finer-grained sibling of the
+    whole-index empty-rebuild guard).
+
+    THE GAP THIS CLOSES: under two-lane hybrid discovery, a declared source
+    over non-markdown content (`docs/**/*.rst`, code, yaml) can silently
+    collapse to zero matches (dir rename / glob typo) while a stray README
+    keeps the discovery lane — and therefore the WHOLE workspace — non-empty.
+    The whole-index empty guard keys off total-zero, so it never fires; the
+    rebuild's delete-before-reinsert then wipes every row that source
+    contributed, and the discovery lane cannot re-admit those suffixes
+    (`auto_init.walker` = `{.md,.txt,.jsonl}`). Result: indexed knowledge gone,
+    no error, no warning.
+
+    Polarity note: the admission cascade fails OPEN (uncertain → admit + flag)
+    to avoid MISSING new knowledge; this rebuild guard fails CLOSED to avoid
+    DESTROYING already-indexed knowledge. Both protect knowledge — keep them
+    distinct. The operator override is the SAME `DAECORE_ALLOW_EMPTY_REBUILD`
+    the whole-index guard already uses.
+
+    ALWAYS warns (stderr) for every zero-matching source — even on a first
+    build with nothing yet to lose — so the operator SEES a source that
+    silently matched nothing (the Lane-B declared-source-zero review control).
+    REFUSES (raises `EmptyRebuildError`) only when a zero-matching source
+    PREVIOUSLY contributed indexed rows, unless `allow_empty` is set (then it
+    warns that the drop is proceeding). `other_chunk_count` is how many chunks
+    the workspace still resolves from OTHER sources — surfaced so the operator
+    sees exactly how the collapse stayed masked.
+    """
+    zero_names = _sources_matching_zero_files(cfg)
+    if not zero_names:
+        return
+    collapsed = sorted(
+        (name, prev_counts_by_source.get(name, 0))
+        for name in zero_names
+        if prev_counts_by_source.get(name, 0) > 0
+    )
+    for name in sorted(zero_names):
+        prev = prev_counts_by_source.get(name, 0)
+        prev_note = (
+            f' (previously contributed {prev} indexed row(s))' if prev else ''
+        )
+        print(
+            f"  daecore: declared source {name!r} in workspace "
+            f"{workspace_id!r} matched 0 files{prev_note}; {other_chunk_count} "
+            f"chunk(s) still resolve from other sources",
+            file=sys.stderr,
+        )
+    if not collapsed:
+        return
+    names = ", ".join(f"{n!r} ({c} row(s))" for n, c in collapsed)
+    if allow_empty:
+        print(
+            f"  daecore: DAECORE_ALLOW_EMPTY_REBUILD set — dropping "
+            f"previously-indexed content for zero-matching declared "
+            f"source(s): {names}",
+            file=sys.stderr,
+        )
+        return
+    raise EmptyRebuildError(
+        f"declared source(s) in workspace {workspace_id!r} now match 0 files "
+        f"but previously contributed indexed rows: {names}. Refusing to "
+        f"silently drop that content — the discovery lane cannot re-admit "
+        f"non-markdown suffixes, so the whole-index empty guard does not catch "
+        f"this. Check the source path/glob for a moved directory or a typo. "
+        f"Set DAECORE_ALLOW_EMPTY_REBUILD=1 to force the drop."
+    )
 
 
 def build_index(config: Config) -> dict:
@@ -1913,8 +2128,13 @@ def _reembed_core(
             storage.recreate_vec_chunks(conn, effective_dim)
             for rowid, vec in zip(rowids, vectors, strict=True):
                 storage.insert_chunk_vector(conn, rowid, vec)
+            from daecore.config.schema import _effective_embedder_max_seq
             storage.set_meta(conn, 'embedder_model', effective_embedder)
             storage.set_meta(conn, 'embedder_dim', str(effective_dim))
+            storage.set_meta(
+                conn, 'embedder_max_seq',
+                str(_effective_embedder_max_seq(effective_embedder)),
+            )
             storage.set_meta(conn, 'indexed_at', str(now_epoch))
             storage.set_meta(conn, 'indexed_at_micro', repr(time.time()))
             storage.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
@@ -2026,9 +2246,24 @@ def _autodetect_workspace_config(
                 f'detecting relevant files ({scope_label or root.name})',
                 stream=sys.stderr,
             ):
-                report = _admission.classify_workspace(root, embed_fn=_embed_fn)
+                # `roots`/`overrides` stay unpassed (admission default `()`):
+                # this is the TOML-LESS convention-discovery path -- there is
+                # no `daecore.toml` for this workspace, so no `[[roots]]` /
+                # `[[overrides]]` were ever declared to thread through here.
+                # Authority legitimately stays 'unknown' for a toml-less
+                # workspace; that is a real absence of signal, not a lane gap.
+                # `embedder_fingerprint` mirrors the model_id `_embed_fn`
+                # actually loads below, activating Stage-2's persistent
+                # prototype-vector cache instead of the ephemeral fallback.
+                report = _admission.classify_workspace(
+                    root, embed_fn=_embed_fn,
+                    embedder_fingerprint=embedder_model or storage.EMBED_MODEL,
+                )
         else:
-            report = _admission.classify_workspace(root, embed_fn=None)
+            report = _admission.classify_workspace(
+                root, embed_fn=None,
+                embedder_fingerprint=embedder_model or storage.EMBED_MODEL,
+            )
         data = _admission.build_config_data(report)
         return _loader._build_config(data, None, root)
     except Exception as e:  # noqa: BLE001 — one bad workspace must not kill the build
@@ -2110,31 +2345,374 @@ def _workspace_config_from_manifest(workspace_id: str, root: Path, index_path):
         return None
 
 
+def _declared_lane_suppressed_by_ignore(cfg: Config) -> Config:
+    """`.daecoreignore` WINS over a declared `[[sources]]` entry (LOCKED).
+
+    A declared source's "sovereign" status scopes only to bypassing the
+    admission CASCADE (stages 1-3), not to `.daecoreignore` -- that specific
+    interaction is not addressed elsewhere for a declared source. Ignore-first
+    is the plain reading: `.daecoreignore` is the operator's emergency-brake
+    / post-hoc correction primitive (operator-reviewable), and if it
+    couldn't override a declared source, an operator who accidentally globs a
+    huge dir into `[[sources]]` would have NO correction path short of
+    editing the toml itself.
+
+    THE SINGLE TESTED PRECEDENCE POINT: the `if _admission._is_ignored(...)`
+    branch below is the only place this decision is made. To flip the
+    precedence (declared wins over `.daecoreignore`), make this function a
+    no-op (`return cfg` unconditionally) -- nothing else in the two-lane
+    plumbing encodes this choice.
+
+    A declared source's OWN `daecore.toml` never consults `.daecoreignore`
+    today (only the toml-less/convention path does, via
+    `admission.stage1_classify`) -- this function is what extends the
+    ignore-file's reach to a declared source, by adding the suppressed paths
+    to THAT source's own `exclude_globs` (so the rest of the source's glob
+    keeps resolving normally). Every suppression prints a warning -- a
+    *silent* exclude is never acceptable; a conflict between an operator's declared
+    intent and their own `.daecoreignore` is exactly the kind of thing they
+    must see, not lose track of.
+    """
+    import dataclasses
+    import glob as _glob
+
+    from daecore import admission as _admission
+
+    root = cfg.repo_root
+    rules = _admission.load_ignore_rules(root)
+    if not rules:
+        return cfg
+
+    new_sources = []
+    changed = False
+    for source in cfg.sources:
+        try:
+            files = list(expand_paths(
+                source.path, source.path_glob, source.glob, source.recursive,
+                cfg.repo_root, exclude_globs=source.exclude_globs,
+            ))
+        except Exception:  # noqa: BLE001 -- resolution failures surface at
+            # real chunk-collection time; this bookkeeping pass must not
+            # crash the whole config resolve over an already-broken source.
+            new_sources.append(source)
+            continue
+
+        suppressed_rel: list[str] = []
+        for f in files:
+            if not f.is_file():
+                continue
+            try:
+                rel = f.resolve().relative_to(root).as_posix()
+            except ValueError:
+                continue
+            # THE precedence check (see docstring): ignore wins.
+            if _admission._is_ignored(rel, rules):
+                suppressed_rel.append(rel)
+
+        if suppressed_rel:
+            changed = True
+            for rel in suppressed_rel:
+                print(
+                    f"  daecore: .daecoreignore suppresses {rel!r} from "
+                    f"declared source {source.name!r} (conflict: declared in "
+                    "[[sources]] but matched by .daecoreignore -- ignore "
+                    "wins)",
+                    file=sys.stderr,
+                )
+            source = dataclasses.replace(
+                source,
+                exclude_globs=tuple(source.exclude_globs)
+                + tuple(_glob.escape(rel) for rel in suppressed_rel),
+            )
+        new_sources.append(source)
+
+    if not changed:
+        return cfg
+    return dataclasses.replace(cfg, sources=tuple(new_sources))
+
+
+def _discovery_lane_report(
+    root: Path, *, embedder_model: str, embed_for_admission: bool,
+    scope_label: str | None,
+    roots: Sequence = (),
+    overrides: Sequence = (),
+):
+    """Run the admission cascade over `root` for the two-lane HYBRID lane.
+
+    Returns an `admission.AdmissionReport`, or None on any failure -- a
+    discovery-lane error must never take down the declared (sovereign) lane;
+    the caller (`_merge_discovery_lane`) falls back to declared-only sources.
+
+    Mirrors `_autodetect_workspace_config`'s lazy, memoized Stage-2 embed_fn
+    (embed only on the real index-BUILD path; hot-path callers -- recall
+    tool, watcher -- fail-open with no model load, same contract). Kept as
+    its OWN small closure rather than shared with `_autodetect_workspace_config`
+    so the toml-less convention path stays byte-for-byte unchanged: this
+    hybrid lane is new, additive behavior gated behind `[discovery]
+    cascade = true`, not a refactor of already-tested code.
+
+    `roots` / `overrides`: the caller (`_merge_discovery_lane`) passes the
+    SAME workspace's already-loaded `cfg.roots` / `cfg.overrides` -- the
+    discovery lane sweeps the REMAINDER of that same repo, so a file it newly
+    admits is stamped authority under the SAME declared `[[roots]]` /
+    `[[overrides]]` zones the declared lane uses, instead of 'unknown'.
+    `embedder_model` doubles as the Stage-2 prototype-cache fingerprint (see
+    `admission.classify_workspace`), activating the persistent home cache
+    instead of the ephemeral per-pass one.
+    """
+    from daecore import admission as _admission
+
+    _model_holder: list = []
+
+    def _embed_fn(texts: list[str]):
+        if not _model_holder:
+            _model_holder.append(make_embedder(
+                providers=_embedder_providers(),
+                model_id=embedder_model or storage.EMBED_MODEL,
+            ))
+        model = _model_holder[0]
+        return list(model.embed(texts, batch_size=EMBED_BATCH_SIZE, parallel=None))
+
+    fingerprint = embedder_model or storage.EMBED_MODEL
+    try:
+        if embed_for_admission:
+            with _term_task(
+                f'discovery lane: sweeping repo remainder ({scope_label or root.name})',
+                stream=sys.stderr,
+            ):
+                return _admission.classify_workspace(
+                    root, embed_fn=_embed_fn, roots=roots, overrides=overrides,
+                    embedder_fingerprint=fingerprint,
+                )
+        return _admission.classify_workspace(
+            root, embed_fn=None, roots=roots, overrides=overrides,
+            embedder_fingerprint=fingerprint,
+        )
+    except Exception as e:  # noqa: BLE001 -- discovery lane is additive; a
+        # bug or a walk failure here must never break the declared lane.
+        print(
+            f"  daecore: discovery lane failed for {root} ({e}); "
+            "serving declared [[sources]] only",
+            file=sys.stderr,
+        )
+        return None
+
+
+def _merge_discovery_lane(
+    cfg: Config, *, embedder_model: str, embed_for_admission: bool,
+    scope_label: str | None, skip_discovery_lane: bool,
+) -> Config:
+    """Two-lane hybrid discovery.
+
+    `cfg` is the declared (sovereign) Config just loaded from a present
+    `daecore.toml`. When `cfg.discovery.cascade` is True, this ALSO sweeps
+    the remainder of the repo (every path the declared `[[sources]]` don't
+    already resolve to, minus `.daecoreignore`) through the SAME admission
+    cascade a toml-less workspace uses (`admission.classify_workspace`), and
+    merges any newly-admitted files into `cfg.sources` as additional
+    synthetic sources. Declared sources are never touched in identity:
+    discovery only ADDS paths the declared sources don't already cover.
+
+    `skip_discovery_lane` is a SEPARATE kill switch from `cfg.discovery.
+    cascade` -- it exists for ONE caller: `config.loader._compute_registry_
+    signature`'s per-workspace fold, which runs on the `load_config` hot path
+    (every CLI call, daemon startup) and, pre-existing, already special-cases
+    a toml-LESS workspace with a cheap sentinel to avoid an expensive
+    autodetect walk there (see that function's docstring). A toml-PRESENT
+    workspace with `cascade = true` has the exact same cost problem (a full
+    repo walk + Stage-1 sniff per workspace, per call) if this merge ran
+    inside that fold, so the fold passes `skip_discovery_lane=True` and gets
+    declared-only sources for its signature contribution -- the SAME
+    per-doc-freshness deferral to the watcher / an explicit refresh the
+    toml-less sentinel already relies on (KNOWN GAP, not a bug: a file the
+    discovery lane would newly admit does not, by itself, invalidate the
+    registry signature).
+
+    `.daecoreignore` precedence (LOCKED): checked FIRST for BOTH
+    lanes. The discovery lane already applies it internally (Stage-1,
+    `admission.stage1_classify`). The declared lane normally never consults
+    `.daecoreignore` at all; `_declared_lane_suppressed_by_ignore` (the
+    single tested precedence point) applies it here.
+
+    Passes this workspace's own `cfg.roots` / `cfg.overrides` through to the
+    discovery lane so a remainder file it newly admits is authority-stamped
+    under the same declared `[[roots]]` / `[[overrides]]` zones as the
+    declared lane (previously always 'unknown' -- `classify_workspace` had
+    no way to receive them here).
+
+    Fails open to `cfg` unchanged on any internal error -- this whole lane is
+    additive, layered onto an already-successfully-loaded declared config,
+    and must never regress currently-working declared-only behavior.
+    """
+    if skip_discovery_lane or not cfg.discovery.cascade:
+        return cfg
+
+    import dataclasses
+
+    from daecore import admission as _admission
+    from daecore.config import loader as _loader
+
+    try:
+        cfg = _declared_lane_suppressed_by_ignore(cfg)
+
+        report = _discovery_lane_report(
+            cfg.repo_root, embedder_model=embedder_model,
+            embed_for_admission=embed_for_admission, scope_label=scope_label,
+            roots=cfg.roots, overrides=cfg.overrides,
+        )
+        if report is None or not report.admitted:
+            return cfg
+
+        declared_paths = set(_collect_source_files(cfg))
+
+        # Declared wins identity: re-bucket any discovery-admitted file the
+        # declared lane already resolves to as 'rejected' (reason: already
+        # covered) BEFORE handing the report to the existing (read-only)
+        # `build_config_data` -- re-bucketing (rather than a bare drop from
+        # `.admitted`) makes ITS OWN exclude_globs computation correctly pin
+        # a sibling discovery-admitted file's glob away from the
+        # declared-covered one when they share a (dir, ext) group.
+        remainder_admitted = []
+        already_declared = []
+        for v in report.admitted:
+            abs_path = (cfg.repo_root / v.rel_path).resolve()
+            if abs_path in declared_paths:
+                already_declared.append(dataclasses.replace(
+                    v, verdict='reject',
+                    reason=f'{v.reason} (already covered by declared [[sources]])',
+                ))
+            else:
+                remainder_admitted.append(v)
+
+        if not remainder_admitted:
+            return cfg
+
+        filtered_report = dataclasses.replace(
+            report,
+            admitted=tuple(remainder_admitted),
+            rejected=report.rejected + tuple(already_declared),
+        )
+        data = _admission.build_config_data(filtered_report)
+        discovery_cfg = _loader._build_config(data, None, cfg.repo_root)
+
+        # Cross-lane source-name collision guard: `build_config_data` only
+        # de-dups names WITHIN the discovery set it just built, and
+        # `_build_config` only validates uniqueness within that SAME call --
+        # neither knows about the declared lane's names. A declared source
+        # named "docs" (path="docs", glob="*.md") plus a discovery-admitted
+        # `docs/notes.txt` (a different ext, so NOT declared-covered)
+        # independently synthesizes ANOTHER source also named "docs"
+        # (`_source_name_for_dir` returns the bare dir name) -- two
+        # `[[sources]]` entries named "docs" collide on the minted
+        # `recall_docs` MCP tool. Re-run the SAME collision-break convention
+        # `build_config_data` uses internally (`_cap_source_name` with a
+        # numeric salt), seeded with the declared names, so a discovery
+        # source that collides gets suffixed instead of silently shadowing
+        # (or being shadowed by) a declared one.
+        used_names = {s.name for s in cfg.sources}
+        deduped_sources = []
+        for src in discovery_cfg.sources:
+            name = src.name
+            if name in used_names:
+                base, n = name, 2
+                while name in used_names:
+                    name = _admission._cap_source_name(f'{base}_{n}', salt=str(n))
+                    n += 1
+                src = dataclasses.replace(src, name=name)
+            used_names.add(name)
+            deduped_sources.append(src)
+
+        return dataclasses.replace(cfg, sources=cfg.sources + tuple(deduped_sources))
+    except Exception as e:  # noqa: BLE001 -- this whole lane is additive; any
+        # bug here must fail open to the declared (sovereign) config, never
+        # take it down.
+        print(
+            f"  daecore: discovery-lane merge errored for {cfg.repo_root} "
+            f"({e}); serving declared [[sources]] only",
+            file=sys.stderr,
+        )
+        return cfg
+
+
+def _discovered_source_names(entry, pcfg: Config) -> frozenset[str]:
+    """Names in `pcfg.sources` the two-lane discovery cascade added for this
+    workspace, as opposed to an operator-declared `[[sources]]` entry.
+
+    Re-parses `entry`'s `daecore.toml` (a cheap, side-effect-free TOML read --
+    no filesystem walk, no embedding; `daecore.config.load_config` does
+    nothing beyond parsing + dataclass construction) rather than threading an
+    out-parameter through `_resolve_workspace_config`: that function's plain
+    single-`Config` return is relied on by test doubles that stub it with a
+    narrower signature (e.g. `tests/indexing/test_scoped_absorb.py`'s
+    `_fake_resolve`), so widening its parameter list is a wider, less-reviewable
+    blast radius than this redundant, additive re-read. `_merge_discovery_lane`
+    never renames or drops a declared source's identity ("Declared sources are
+    never touched in identity"), and any name collision is already broken on
+    the discovery side (`_cap_source_name` salt loop), so a plain set
+    difference against the freshly re-parsed declared names recovers exactly
+    the names `_merge_discovery_lane` would have added -- byte-identical to
+    resolving it from inside `_resolve_workspace_config` itself.
+
+    Returns an empty set for a toml-less workspace (no `[[sources]]` were ever
+    declared there, so "discovered vs declared" is not the two-lane-cascade
+    distinction this exists for -- see `_stamp_chunks_from_plan`) and on any
+    re-parse failure (mirrors `_resolve_workspace_config`'s own bad-toml
+    fallback to the toml-less/autodetect path, where nothing is "declared"
+    either).
+    """
+    toml_path = Path(entry.root_path) / 'daecore.toml'
+    if not toml_path.exists():
+        return frozenset()
+    try:
+        from daecore.config import load_config as _load_config
+        declared_cfg = _load_config(toml_path, repo_root=Path(entry.root_path))
+    except Exception:  # noqa: BLE001 -- mirrors _resolve_workspace_config's own
+        # bad-toml fallback (autodetect): nothing is "declared" in that case.
+        return frozenset()
+    declared_names = {s.name for s in declared_cfg.sources}
+    return frozenset(s.name for s in pcfg.sources if s.name not in declared_names)
+
+
 def _resolve_workspace_config(
     entry, *, embedder_model: str, embed_for_admission: bool = False,
     manifest_index_path=None, scope_label: str | None = None,
+    skip_discovery_lane: bool = False,
 ):
     """Resolve one registered workspace's indexing Config.
 
-    Loads the repo's `daecore.toml` when present, else autodetects sources.
-    Stamps `workspace_id`, pins `repo_root` to the registered root, and aligns
-    `embedder_model` with the global model so cached embeddings + the shared
-    index agree. Returns None when the root is gone or no config could build.
+    Loads the repo's `daecore.toml` when present (merging in a second
+    discovery-lane sweep per `cfg.discovery.cascade` -- see
+    `_merge_discovery_lane`), else autodetects sources. Stamps `workspace_id`,
+    pins `repo_root` to the registered root, and aligns `embedder_model` with
+    the global model so cached embeddings + the shared index agree. Returns
+    None when the root is gone or no config could build.
 
     `embed_for_admission` forwards to the autodetect path: default False (no
     Stage-2 model cost -- the signature-fold, recall-tool, and watcher callers);
     the index build passes True for the real knowledge-vs-junk centroid gate.
 
-    `manifest_index_path`, when set, lets a toml-LESS workspace reconstruct its
-    source set from the manifest persisted at the last build (skipping the os.walk
-    autodetect) -- the daemon-boot recall/watcher callers pass the live index here.
-    The build path leaves it None (it is the manifest's WRITER, and re-reading a
-    stale/absent manifest would defeat the embed-gated resolve). A manifest miss
-    falls back to autodetect, so this is purely an optimization.
+    `manifest_index_path`, when set, lets a workspace reconstruct its source set
+    from the manifest persisted at the last build -- the daemon-boot recall/watcher
+    callers pass the live index here. A toml-LESS workspace skips the os.walk
+    autodetect; a toml-PRESENT CASCADE workspace skips the fail-open discovery
+    re-resolution and reuses the build-pinned declared+discovered set, keeping
+    only the toml's Config-level fields. The build path leaves it None (it is the
+    manifest's WRITER, and re-reading a stale/absent manifest would defeat the
+    embed-gated resolve). A manifest miss falls back (autodetect / live merge), so
+    this is purely an optimization.
 
     `scope_label` overrides the autodetect spinner's name: the --all/global build
     passes "all workspaces" so it reads as one scope; the single-workspace build
     leaves it None and the spinner names the workspace dir.
+
+    `skip_discovery_lane`, when True, disables the two-lane hybrid discovery
+    merge (`_merge_discovery_lane`) for a toml-PRESENT workspace regardless of
+    `cfg.discovery.cascade` -- ONLY `config.loader._compute_registry_signature`'s
+    per-workspace fold passes this (True), for the same cost reason that fold
+    already gives a toml-less workspace a cheap sentinel instead of a live
+    autodetect: a full repo walk per registered workspace on every CLI call /
+    daemon startup would be a real regression. Every other caller leaves this
+    False (the default) and gets the full hybrid merge when `cascade` is on.
     """
     import dataclasses
 
@@ -2167,6 +2745,48 @@ def _resolve_workspace_config(
                 file=sys.stderr,
             )
             cfg = _toml_less_config()
+        else:
+            # Watcher/hot-path oscillation guard. A hot-path caller
+            # (the watcher) passes `manifest_index_path` and resolves with
+            # embed_for_admission=False. Re-running `_merge_discovery_lane`
+            # under that flag fails OPEN (Stage-2 skipped → every Stage-1-unsure
+            # file admitted), producing a SUPERSET of the build's source set, so
+            # a live edit to a file the build confidently EXCLUDED gets
+            # delta-indexed until the next full rebuild re-excludes it. When the
+            # build wrote a pinned manifest for this cascade workspace, reuse
+            # that build-time source set (declared + discovered, exact
+            # exclude_globs) instead — the SAME build-pinned contract the
+            # toml-LESS path already gets via `_toml_less_config`. The toml's
+            # own Config-level fields (graph / roots / overrides / discovery)
+            # are preserved; only `sources` is swapped. `skip_discovery_lane`
+            # (the registry-signature fold) keeps declared-only, never pinned.
+            pinned_sources = None
+            if (
+                manifest_index_path is not None
+                and not skip_discovery_lane
+                and cfg.discovery.cascade
+            ):
+                mcfg = _workspace_config_from_manifest(
+                    entry.workspace_id, root, manifest_index_path,
+                )
+                if mcfg is not None:
+                    pinned_sources = mcfg.sources
+            if pinned_sources is not None:
+                cfg = dataclasses.replace(cfg, sources=pinned_sources)
+            else:
+                # Two-lane hybrid discovery: a present daecore.toml's
+                # [[sources]] stay sovereign, but
+                # `_merge_discovery_lane` ALSO sweeps the repo remainder when
+                # `cfg.discovery.cascade` is True (default). The build path
+                # (manifest_index_path=None) is the manifest's WRITER and always
+                # takes this branch. A manifest MISS (cold index / pre-upgrade)
+                # falls here too — today's behavior exactly, no regression.
+                cfg = _merge_discovery_lane(
+                    cfg, embedder_model=embedder_model,
+                    embed_for_admission=embed_for_admission,
+                    scope_label=scope_label,
+                    skip_discovery_lane=skip_discovery_lane,
+                )
     else:
         cfg = _toml_less_config()
     if cfg is None:
@@ -2374,6 +2994,12 @@ def _build_global_index_core(
     cache: dict[str, list[float]] = {}
     facet_cache: dict[str, object] = {}
     mem_cache: dict[str, list[float]] = {}
+    # Prior per-(workspace, source) corpus counts, read from the SAME pre-reset
+    # index the warm caches come from, so the per-source data-loss guard
+    # can tell "this declared source previously contributed N rows" from "it was
+    # always empty". {} when there is no prior index (first build) — the guard
+    # then never fires.
+    prev_source_counts: dict[str, dict[str, int]] = {}
     if out_of_place and Path(cache_source_path).exists():
         cache_conn = storage.open_db(cache_source_path)
         try:
@@ -2386,12 +3012,15 @@ def _build_global_index_core(
                 cache_conn, embedder_model=effective_embedder,
                 embed_dim=effective_dim,
             )
+            prev_source_counts = _read_source_counts(cache_conn)
         finally:
             try:
                 cache_conn.close()
             except Exception:
                 pass
 
+    # The per-source data-loss guard shares the whole-index guard's operator override.
+    allow_empty = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
     conn = storage.open_db(db_path)
     try:
         storage.init_schema(conn, embed_dim=effective_dim)
@@ -2404,6 +3033,7 @@ def _build_global_index_core(
             mem_cache = _read_existing_memory_embeddings(
                 conn, embedder_model=effective_embedder, embed_dim=effective_dim,
             )
+            prev_source_counts = _read_source_counts(conn)
             storage.reset_corpus(conn)
             storage.init_schema(conn, embed_dim=effective_dim)
 
@@ -2431,6 +3061,7 @@ def _build_global_index_core(
             if pcfg is None:
                 skipped.append(entry.workspace_id)
                 continue
+            discovered_names = _discovered_source_names(entry, pcfg)
             try:
                 raw = _collect_chunks(pcfg)
             except ScannerUnavailableError:
@@ -2444,6 +3075,18 @@ def _build_global_index_core(
             raw = _enrich_chunks_after_parse(pcfg, raw, full_corpus=True)
             for c in raw:
                 c['workspace_id'] = entry.workspace_id
+            # Fail-closed PER-SOURCE data-loss guard. A full rebuild also
+            # replaces every workspace's rows, so a declared source that silently
+            # collapsed to zero matches (while the discovery lane keeps the
+            # workspace non-empty) would be dropped here just as in the scoped
+            # path. Refuse (unless DAECORE_ALLOW_EMPTY_REBUILD) before the swap.
+            # Raising aborts the temp build with the live index untouched (the
+            # out-of-place temp+swap the production flows use).
+            _guard_declared_source_data_loss(
+                pcfg, prev_source_counts.get(entry.workspace_id, {}),
+                workspace_id=entry.workspace_id, allow_empty=allow_empty,
+                other_chunk_count=len(raw),
+            )
             # Plan the facet pass now (no GPU): resolve deterministic facets and
             # warm-cache hits so the bar knows this workspace's classify work
             # (len(plan['clf_idx'])) up front; the GPU pass runs once, later,
@@ -2454,6 +3097,7 @@ def _build_global_index_core(
             plan = _plan_facets(
                 pcfg, raw, classifier=ws_classifier,
                 facet_cache=facet_cache, workspace_id=entry.workspace_id,
+                discovered_source_names=discovered_names,
             )
             if plan is not None:
                 facet_plans.append(plan)
@@ -2461,13 +3105,19 @@ def _build_global_index_core(
                 classifier = ws_classifier
             per_workspace.append((entry.workspace_id, len(raw)))
             cfg_by_wsid[entry.workspace_id] = pcfg
-            # Collect the synthesized source manifest for toml-LESS workspaces;
-            # the write happens in the insert transaction below (atomic with the
-            # corpus). toml-PRESENT workspaces re-parse their toml cheaply, so they
-            # need no manifest. Best-effort: a serialize failure must never fail
-            # the build (readers fall back to autodetect on any miss).
+            # Collect the synthesized source manifest; the write happens in the
+            # insert transaction below (atomic with the corpus). Written for a
+            # toml-LESS workspace AND for a toml-PRESENT workspace whose discovery
+            # cascade is ON: the watcher resolves a cascade workspace with
+            # embed_for_admission=False, which fails OPEN and admits a SUPERSET of
+            # the build's source set; pinning the build-time set here lets the
+            # watcher reuse it instead of re-resolving that oscillating superset.
+            # A plain toml-PRESENT (cascade OFF) workspace re-parses its toml
+            # deterministically, so it needs none. Best-effort: a serialize
+            # failure must never fail the build (readers fall back on any miss).
             try:
-                if not (Path(entry.root_path) / 'daecore.toml').exists():
+                _toml_present = (Path(entry.root_path) / 'daecore.toml').exists()
+                if not _toml_present or pcfg.discovery.cascade:
                     manifest_by_wsid[entry.workspace_id] = json.dumps(
                         _sources_to_manifest_data(pcfg.sources),
                     )
@@ -2583,6 +3233,7 @@ def _build_global_index_core(
 
             now_epoch = int(time.time())
             from uuid import uuid4 as _uuid4
+            from daecore.config.schema import _effective_embedder_max_seq
             cur = conn.cursor()
             cur.execute('BEGIN')
             try:
@@ -2593,6 +3244,10 @@ def _build_global_index_core(
                     )
                 storage.set_meta(conn, 'embedder_model', effective_embedder)
                 storage.set_meta(conn, 'embedder_dim', str(effective_dim))
+                storage.set_meta(
+                    conn, 'embedder_max_seq',
+                    str(_effective_embedder_max_seq(effective_embedder)),
+                )
                 storage.set_meta(conn, 'indexed_at', str(now_epoch))
                 storage.set_meta(conn, 'indexed_at_micro', repr(time.time()))
                 storage.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
@@ -2819,8 +3474,9 @@ def build_workspace_index(config: Config, registry, workspace_id: str) -> dict:
     )
     if pcfg is None:
         return build_global_index(config, registry)
+    discovered_names = _discovered_source_names(entry, pcfg)
     # Same opt-out the global core reads (~2582): lets an operator force a
-    # populated→empty scoped wipe past the F1 fail-closed guard below.
+    # populated→empty scoped wipe past the fail-closed empty-result guard below.
     allow_empty = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
     raw = _collect_chunks(pcfg)  # ScannerUnavailableError propagates (fail-closed), as in the full build
     raw = _enrich_chunks_after_parse(pcfg, raw, full_corpus=True)
@@ -2838,6 +3494,7 @@ def build_workspace_index(config: Config, registry, workspace_id: str) -> dict:
         plan = _plan_facets(
             pcfg, raw, classifier=ws_classifier,
             facet_cache=facet_cache, workspace_id=workspace_id,
+            discovered_source_names=discovered_names,
         )
         plans = [plan] if plan is not None else []
 
@@ -2905,6 +3562,7 @@ def build_workspace_index(config: Config, registry, workspace_id: str) -> dict:
 
             now_epoch = int(time.time())
             from uuid import uuid4 as _uuid4
+            from daecore.config.schema import _effective_embedder_max_seq
             cur = conn.cursor()
             cur.execute('BEGIN')
             try:
@@ -2916,11 +3574,29 @@ def build_workspace_index(config: Config, registry, workspace_id: str) -> dict:
                 # which would silently drop them from the index. `memory_id IS NULL`
                 # is the corpus/memory discriminator (storage chunks schema).
                 old = cur.execute(
-                    'SELECT id, rowid FROM chunks '
+                    'SELECT id, rowid, source FROM chunks '
                     'WHERE workspace_id = ? AND memory_id IS NULL',
                     (workspace_id,),
                 ).fetchall()
-                # F1 — fail-closed empty-result guard. A registered workspace
+                # Per-source prior counts (corpus rows we are about to replace),
+                # keyed by the stored source NAME — the granularity the
+                # data-loss guard below compares against current file matches.
+                prev_counts: dict[str, int] = {}
+                for r in old:
+                    prev_counts[r['source']] = prev_counts.get(r['source'], 0) + 1
+                # Fail-closed PER-SOURCE data-loss guard (finer-grained than the
+                # empty-result guard below). A declared source over non-markdown
+                # content can silently collapse to zero matches while the
+                # discovery lane keeps the WORKSPACE non-empty, so the
+                # empty-result guard's total-zero check never fires and
+                # this source's rows would be deleted below with no trace. Refuse
+                # (unless DAECORE_ALLOW_EMPTY_REBUILD) BEFORE any delete; raising
+                # here is caught by the enclosing except → conn.rollback().
+                _guard_declared_source_data_loss(
+                    pcfg, prev_counts, workspace_id=workspace_id,
+                    allow_empty=allow_empty, other_chunk_count=len(ded_chunks),
+                )
+                # Fail-closed empty-result guard. A registered workspace
                 # whose source path/glob now resolves to zero files yields
                 # ded_chunks=[] WITHOUT an exception (expand_paths returns empty).
                 # Committing the delete below would silently wipe this
@@ -2928,7 +3604,7 @@ def build_workspace_index(config: Config, registry, workspace_id: str) -> dict:
                 # refuse only populated→empty; a legitimately-new empty
                 # workspace (old empty) still indexes to 0. Mirrors the global
                 # core's whole-index guard (~2606). Roll the (empty) tx back and
-                # raise BEFORE any delete — the F3 ref population later in this
+                # raise BEFORE any delete — the graph-ref population later in this
                 # same tx is then simply never reached.
                 if not ded_chunks and old and not allow_empty:
                     conn.rollback()
@@ -2955,12 +3631,25 @@ def build_workspace_index(config: Config, registry, workspace_id: str) -> dict:
                     )
                 storage.set_meta(conn, 'embedder_model', effective_embedder)
                 storage.set_meta(conn, 'embedder_dim', str(effective_dim))
+                storage.set_meta(
+                    conn, 'embedder_max_seq',
+                    str(_effective_embedder_max_seq(effective_embedder)),
+                )
                 storage.set_meta(conn, 'indexed_at', str(now_epoch))
                 storage.set_meta(conn, 'indexed_at_micro', repr(time.time()))
                 storage.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
                 storage.set_meta(conn, 'config_hash', config.registry_signature or '')
                 try:
-                    if not (Path(entry.root_path) / 'daecore.toml').exists():
+                    # Source manifest: written for a toml-LESS workspace (so the
+                    # daemon/watcher reconstruct its convention-resolved sources
+                    # without re-walking) AND for a toml-PRESENT workspace whose
+                    # discovery cascade is ON. The watcher resolves a
+                    # cascade workspace with embed_for_admission=False, which
+                    # fails OPEN and admits a SUPERSET of the build's source set;
+                    # pinning the build-time set here lets the watcher use it
+                    # instead of re-resolving that oscillating superset.
+                    _toml_present = (Path(entry.root_path) / 'daecore.toml').exists()
+                    if not _toml_present or pcfg.discovery.cascade:
                         storage.set_meta(
                             conn, _ws_source_manifest_key(workspace_id),
                             json.dumps(_sources_to_manifest_data(pcfg.sources)),
@@ -2968,7 +3657,7 @@ def build_workspace_index(config: Config, registry, workspace_id: str) -> dict:
                 except Exception:  # noqa: BLE001 — manifest is an optimization
                     pass
 
-                # F3 — graph refs populated INSIDE the corpus tx so the refresh
+                # Graph refs populated INSIDE the corpus tx so the refresh
                 # is atomic with the replacement. The shared live index has no
                 # temp+swap (unlike the global core), so a ref-extraction failure
                 # AFTER a separate corpus commit would leave new chunks committed
