@@ -62,6 +62,17 @@ class SessionStateTests:
         assert s.tokens_by_zone == {}
         assert s.seconds_since_nudge() == float('inf')
 
+    def test_reset_restarts_budget_accrual(self) -> None:
+        # The drip-release ceiling (see gate._available_budget) reads evals_seen
+        # and last_fire_eval off the session; a PreCompact reset must restart
+        # the accrual, not just the dedup/token/nudge state.
+        s = SessionState()
+        s.evals_seen = 50
+        s.last_fire_eval = 40
+        s.reset()
+        assert s.evals_seen == 0
+        assert s.last_fire_eval == -1_000_000_000
+
 
 class SessionStateRegistryTests:
     def test_get_or_create_returns_stable_instance(self) -> None:

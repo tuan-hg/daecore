@@ -323,6 +323,81 @@ class BudgetTests:
         assert r.drops[0].reason == 'budget_exhausted'
 
 
+class DripBudgetTests:
+    """The available ceiling drips in — min(advisory_token_budget,
+    budget_drip_floor_tokens + budget_drip_rate_tokens_per_eval * evals_seen) —
+    rather than opening at the full total up front."""
+
+    def test_floor_allows_early_fire_before_any_evals(self) -> None:
+        # A fresh session (evals_seen=0) still gets the floor's worth of budget,
+        # so a small early fire is not starved waiting for accrual.
+        s = SessionState()
+        r = apply_gate([_cand(content='a' * 40)], _anchored(), s,  # ~10 tokens
+                       GateConfig(advisory_token_budget=5000,
+                                  budget_drip_floor_tokens=20,
+                                  budget_drip_rate_tokens_per_eval=0))
+        assert len(r.survivors) == 1
+
+    def test_accrual_grows_with_evals_seen(self) -> None:
+        # floor=100, rate=50: at evals_seen=5 the ceiling is 100+250=350, enough
+        # for a ~300-token candidate the floor alone (100) could not afford.
+        s = SessionState()
+        s.evals_seen = 5
+        r = apply_gate([_cand(content='c' * 1200)], _anchored(), s,  # ~300 tokens
+                       GateConfig(advisory_token_budget=5000,
+                                  budget_drip_floor_tokens=100,
+                                  budget_drip_rate_tokens_per_eval=50))
+        assert len(r.survivors) == 1
+
+    def test_below_accrued_ceiling_still_exhausted(self) -> None:
+        # Same candidate as above, but at evals_seen=0 the ceiling is just the
+        # floor (100) -- too small for the ~300-token candidate.
+        s = SessionState()
+        r = apply_gate([_cand(content='c' * 1200)], _anchored(), s,  # ~300 tokens
+                       GateConfig(advisory_token_budget=5000,
+                                  budget_drip_floor_tokens=100,
+                                  budget_drip_rate_tokens_per_eval=50))
+        assert r.survivors == ()
+        assert any(d.reason == 'budget_exhausted' for d in r.drops)
+
+    def test_ceiling_never_exceeds_total_budget(self) -> None:
+        # Regardless of accrual, the ceiling is capped at advisory_token_budget.
+        s = SessionState()
+        s.evals_seen = 1000
+        r = apply_gate([_cand(content='c' * 4000)], _anchored(), s,  # ~1000 tokens
+                       GateConfig(advisory_token_budget=200,
+                                  budget_drip_floor_tokens=100,
+                                  budget_drip_rate_tokens_per_eval=100))
+        assert r.survivors == ()
+        assert any(d.reason == 'budget_exhausted' for d in r.drops)
+
+    def test_flat_budget_degradation_ignores_evals_seen(self) -> None:
+        # rate=0 with floor >= total collapses to the old flat-budget behavior,
+        # independent of evals_seen.
+        cfg = GateConfig(advisory_token_budget=150, budget_drip_floor_tokens=150,
+                          budget_drip_rate_tokens_per_eval=0)
+        for evals_seen in (0, 1, 999):
+            s = SessionState()
+            s.evals_seen = evals_seen
+            r = apply_gate([_cand(content='c' * 400)], _anchored(), s, cfg)  # ~100 tokens
+            assert len(r.survivors) == 1, f'evals_seen={evals_seen} should still fire under flat budget'
+
+    def test_reset_restarts_accrual(self) -> None:
+        # Before reset, an accrued ceiling (evals_seen=100) admits a large
+        # candidate; after reset, evals_seen restarts at 0 and the ceiling
+        # collapses back to the floor -- the same candidate now exhausts it.
+        cfg = GateConfig(advisory_token_budget=5000, budget_drip_floor_tokens=100,
+                          budget_drip_rate_tokens_per_eval=50)
+        big = _cand(content='c' * 8000)  # ~2000 tokens
+        s = SessionState()
+        s.evals_seen = 100  # ceiling = 100 + 50*100 = 5100, capped at 5000
+        assert len(apply_gate([big], _anchored(), s, cfg).survivors) == 1
+        s.reset()
+        r = apply_gate([big], _anchored(), s, cfg)  # ceiling back to the floor (100)
+        assert r.survivors == ()
+        assert any(d.reason == 'budget_exhausted' for d in r.drops)
+
+
 class CorroborationTests:
     @staticmethod
     def _research():

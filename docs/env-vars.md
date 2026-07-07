@@ -69,7 +69,7 @@ applies. Deprecated entries are kept until a future release and emit a
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `DAECORE_ADVISORY_TOKEN_BUDGET` | int | `5000` | Per-session advisory token budget for pre-attentive Salience reminders |
+| `DAECORE_ADVISORY_TOKEN_BUDGET` | int | `15000` | Per-session advisory token budget for pre-attentive Salience reminders |
 | `DAECORE_NUDGE_COOLDOWN_SECONDS` | int | `0` | Frequency cap (seconds) on the generic "utilize Daecore" adoption nudge; 0 disables nudging |
 | `DAECORE_SALIENCE_ENABLED` | bool | `True` | Enable the Salience efferent firing engine + /salience/evaluate route |
 
@@ -94,6 +94,7 @@ applies. Deprecated entries are kept until a future release and emit a
 | `DAECORE_LORA_ONNX_DIR` | Path | _(unset)_ | Local LoRA embedder bundle directory (opt-in) |
 | `DAECORE_LORA_RERANKER_DIR` | Path | _(unset)_ | Local LoRA reranker bundle directory (opt-in) |
 | `DAECORE_OCI_RANK_MODE` | str | `''` | Coordinate-conditioned ranking over the fused pool: "" (unset / on) \| off \| shadow \| on; shadow computes per-row feature layers for telemetry without reordering |
+| `DAECORE_ORT_INTRA_OP_THREADS` | int | `0` | Intra-op thread cap for resident ONNX sessions; 0 = auto (min(4, cpu_count)) |
 | `DAECORE_PARAPHRASE_ROUTE` | bool | `True` | Enable paraphrase router (default ON) |
 | `DAECORE_RECALL_FOREIGN_FLOOR` | float | `-1.0` | Dense-cosine floor a FOREIGN-workspace row must clear to be admitted under the "global" posture; local rows are floor-exempt. -1.0 (default) means "use the embedder-calibrated early-exit floor" (_dense_thresholds_for). Any value in [0,1] overrides with an explicit floor. Eval-tuned. |
 | `DAECORE_RECALL_LOCAL_BOOST` | float | `0.5` | Additive rank-pseudo-score boost applied to active-workspace (local) rows under the "global" cross-workspace posture, in normalized rank space (each row scores (len-index)/len in (0,1]); 0.5 lifts a local row by half the full rank span. Conservative entry value; eval-tuned. 0 disables the boost (pure relevance). |

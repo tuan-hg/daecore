@@ -62,7 +62,7 @@
       "sentinel": "claude.hooks.posttooluse-salience@1",
       "value": {
         "_daecore_owned": "claude.hooks.posttooluse-salience@1",
-        "matcher": "Edit|Write|MultiEdit|Bash|TodoWrite",
+        "matcher": "Edit|Write|MultiEdit|Bash|PowerShell|TodoWrite",
         "hooks": [
           {
             "type": "command",

@@ -507,7 +507,7 @@ _REGISTRY: dict[str, EnvVar] = {
         OwnerCategory.SALIENCE,
     ),
     'DAECORE_ADVISORY_TOKEN_BUDGET': EnvVar(
-        'DAECORE_ADVISORY_TOKEN_BUDGET', int, 5000,
+        'DAECORE_ADVISORY_TOKEN_BUDGET', int, 15000,
         'Per-session advisory token budget for pre-attentive Salience reminders',
         OwnerCategory.SALIENCE,
     ),

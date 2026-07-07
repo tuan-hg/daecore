@@ -18,8 +18,9 @@ def test_defaults_match_dataclass():
     d = SalienceConfig()
     assert (d.enabled, d.fire_unverified, d.relevance_threshold, d.advisory_token_budget,
             d.nudge_cooldown_seconds) == (
-        True, False, 0.30, 5000, 0,
+        True, False, 0.30, 15000, 0,
     )
+    assert (d.budget_drip_floor_tokens, d.budget_drip_rate_tokens_per_eval) == (2000, 100)
 
 
 def test_toml_values_parsed():
@@ -32,6 +33,24 @@ def test_toml_values_parsed():
             c.nudge_cooldown_seconds) == (
         False, True, 0.5, 800, 7200,
     )
+
+
+def test_drip_fields_parsed_from_toml():
+    c = _parse_salience({
+        'budget_drip_floor_tokens': 500, 'budget_drip_rate_tokens_per_eval': 25,
+    })
+    assert c.budget_drip_floor_tokens == 500
+    assert c.budget_drip_rate_tokens_per_eval == 25
+
+
+def test_negative_drip_floor_rejected():
+    with pytest.raises(Exception, match='budget_drip_floor_tokens'):
+        _parse_salience({'budget_drip_floor_tokens': -1})
+
+
+def test_negative_drip_rate_rejected():
+    with pytest.raises(Exception, match='budget_drip_rate_tokens_per_eval'):
+        _parse_salience({'budget_drip_rate_tokens_per_eval': -1})
 
 
 def test_env_overrides_toml(monkeypatch):

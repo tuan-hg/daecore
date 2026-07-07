@@ -6,9 +6,10 @@ floor (fail-closed — provenance-bound trust, not content judgment, because the
 pre-attentive surface is the highest-authority output and the prime indirect-
 injection target), a relevance bar, content-hash novelty (dedup), a
 context-pressure skip, a corroboration check that suppresses speculative nags on
-anchorless turns, and the global per-session token budget. Corroboration runs
-before the budget gate so a suppressed nag never consumes budget and starves a
-higher-priority candidate.
+anchorless turns, and the global per-session token budget (drip-released across
+the session, not opened in full up front — see ``_available_budget``).
+Corroboration runs before the budget gate so a suppressed nag never consumes
+budget and starves a higher-priority candidate.
 
 When no candidate survives to FIRE, the gate may instead emit a NUDGE: a
 generic, frequency-capped "utilize Daecore" adoption reminder (recall/remember
@@ -96,7 +97,13 @@ class GateConfig:
     # fired_facets audit.
     observation_relevance_threshold: float = 0.50
     context_pressure_ratio: float = 0.85
-    advisory_token_budget: int = 5000
+    advisory_token_budget: int = 15000
+    # The per-eval ceiling drips in rather than opening at `advisory_token_budget`
+    # immediately — see `_available_budget`. `budget_drip_rate_tokens_per_eval=0`
+    # with `budget_drip_floor_tokens >= advisory_token_budget` collapses to the
+    # old flat-budget behavior.
+    budget_drip_floor_tokens: int = 2000
+    budget_drip_rate_tokens_per_eval: int = 100
     corroboration_min_signals: int = 2
     fire_unverified: bool = False
     chars_per_token: int = 4
@@ -219,6 +226,22 @@ def _nudge_ready(session: SessionState, cfg: GateConfig, now: datetime) -> bool:
     )
 
 
+def _available_budget(session: SessionState, cfg: GateConfig) -> int:
+    """Remaining spend under the drip-released ceiling for this evaluation.
+
+    The ceiling is ``min(advisory_token_budget, budget_drip_floor_tokens +
+    budget_drip_rate_tokens_per_eval * evals_seen)`` — the flat total, approached
+    gradually so a short session cannot spend the whole per-session budget on its
+    first eligible fire. ``evals_seen`` already counts the current evaluation (the
+    engine's ``record_eval`` runs before the gate reads it). Spend already made
+    this window (``tokens_used``) is subtracted, floored at zero."""
+    ceiling = min(
+        cfg.advisory_token_budget,
+        cfg.budget_drip_floor_tokens + cfg.budget_drip_rate_tokens_per_eval * session.evals_seen,
+    )
+    return max(0, ceiling - session.tokens_used)
+
+
 def apply_gate(
     candidates: Sequence[SalienceCandidate],
     situation: SituationVector,
@@ -267,7 +290,7 @@ def apply_gate(
     shown: list[str] = []
     local_seen: set[str] = set()
     call_cost = 0
-    remaining = session.remaining_budget(cfg.advisory_token_budget)
+    remaining = _available_budget(session, cfg)
 
     for candidate in candidates:
         # Pedigree floor (fail-closed). fire_unverified is the sole loosening.

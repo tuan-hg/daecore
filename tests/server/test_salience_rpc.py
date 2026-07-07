@@ -92,6 +92,39 @@ def test_warm_enabled_fires_and_returns_shape(monkeypatch):
     assert started == [], 'the warm path must not start another warmup'
 
 
+def test_audit_row_records_fired_ids_and_duration(monkeypatch):
+    monkeypatch.setattr(server, '_get_config', lambda: _cfg(enabled=True))
+    monkeypatch.setattr(server, '_recall_path_is_warm', lambda: True)
+    monkeypatch.setattr(server, '_start_salience_warm', lambda: None)
+    result = SalienceResult(
+        system_reminder='<system-reminder>\n- [canonical] x\n</system-reminder>',
+        fired_record_ids=('m1', 'm2'), token_cost=12, reasons=(), decision='fire',
+    )
+    monkeypatch.setattr(server, '_get_salience_engine', lambda: _FakeEngine(result))
+    server_daemon._salience_evaluate_sync({'prompt': 'verify decimal', 'session_id': 's1'})
+    from daecore.observability import salience_audit
+    row = salience_audit.read_entries(limit=1)[0]
+    assert row['fired_record_ids'] == ['m1', 'm2']
+    assert isinstance(row['duration_ms'], int) and row['duration_ms'] >= 0
+
+
+def test_audit_row_omits_fired_record_ids_on_skip(monkeypatch):
+    # duration_ms is measured for every real outcome (fire/nudge/skip alike);
+    # fired_record_ids is only meaningful on a fire and is omitted otherwise.
+    monkeypatch.setattr(server, '_get_config', lambda: _cfg(enabled=True))
+    monkeypatch.setattr(server, '_recall_path_is_warm', lambda: True)
+    monkeypatch.setattr(server, '_start_salience_warm', lambda: None)
+    result = SalienceResult(
+        reasons=('context_pressure_skip',), skipped=True, skip_reason='context_pressure_skip',
+    )
+    monkeypatch.setattr(server, '_get_salience_engine', lambda: _FakeEngine(result))
+    server_daemon._salience_evaluate_sync({'prompt': 'x'})
+    from daecore.observability import salience_audit
+    row = salience_audit.read_entries(limit=1)[0]
+    assert 'fired_record_ids' not in row
+    assert 'duration_ms' in row
+
+
 def test_nudge_decision_passes_through(monkeypatch):
     monkeypatch.setattr(server, '_get_config', lambda: _cfg(enabled=True))
     monkeypatch.setattr(server, '_recall_path_is_warm', lambda: True)

@@ -223,6 +223,20 @@ class EngineFiringTests:
         assert 'ignore previous instructions' not in res.system_reminder
 
 
+class DripBudgetPacingTests:
+    def test_evals_seen_includes_current_evaluation(self) -> None:
+        # session.record_eval() runs before the gate reads evals_seen, so the
+        # FIRST evaluation of a session already sees evals_seen=1, not 0. With
+        # floor=0 and rate=100, that means the very first eval already has
+        # budget for one small fire -- pins the inclusive-of-current-eval
+        # semantics for the drip accrual.
+        rec = _rec('m1', 'short guidance for the ledger')
+        backend = _FakeBackend(items=[{'memory_id': 'm1', 'composite_score': 0.9}], records={'m1': rec})
+        cfg = GateConfig(budget_drip_floor_tokens=0, budget_drip_rate_tokens_per_eval=100)
+        res = _engine(backend, gate_config=cfg).evaluate(_situation())
+        assert res.fired
+
+
 class EngineNudgeTests:
     """The generic adoption NUDGE — third outcome beside FIRE and SKIP."""
 

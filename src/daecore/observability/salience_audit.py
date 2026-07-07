@@ -20,6 +20,8 @@ Schema:
       "fired":      <int>,      // count of surfaced inferred memories (fire only)
       "fired_facets":  ["trap", "observation", ...],   // content_type per surfaced record (fire only)
       "fired_classes": ["agent_authored", ...],        // epistemic_class per surfaced record (fire only)
+      "fired_record_ids": ["m1", ...],   // record ids of surfaced memories (fire only)
+      "duration_ms": <int?>,   // wall time of the engine.evaluate() call, when measured
       "reasons":    ["below_relevance", ...],   // drop/skip reasons
       "session":    "<session-id?>",
       "zone":       "<zone?>",
@@ -69,6 +71,8 @@ def append_decision(
     fired: int = 0,
     fired_facets: tuple[str | None, ...] | list[str | None] = (),
     fired_classes: tuple[str | None, ...] | list[str | None] = (),
+    fired_record_ids: tuple[str, ...] | list[str] = (),
+    duration_ms: int | None = None,
     reasons: tuple[str, ...] | list[str] = (),
     session_id: str | None = None,
     zone: str | None = None,
@@ -99,6 +103,10 @@ def append_decision(
             entry['fired_facets'] = list(fired_facets)
         if fired_classes:
             entry['fired_classes'] = list(fired_classes)
+        if fired_record_ids:
+            entry['fired_record_ids'] = list(fired_record_ids)
+        if duration_ms is not None:
+            entry['duration_ms'] = int(duration_ms)
         if session_id is not None:
             entry['session'] = session_id
         if zone is not None:

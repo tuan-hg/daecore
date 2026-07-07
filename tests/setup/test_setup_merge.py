@@ -164,7 +164,12 @@ class JsonPatchTests:
         assert len(entries) == 1
         assert entries[0]['_daecore_owned'] == 's@1'
 
-    def test_ambiguous_legacy_entries_are_preserved(self):
+    def test_multiple_legacy_equivalent_entries_all_collapse_to_owned_entry(self):
+        """Canonical-identity matching is unambiguous by construction — the
+        script path in the incoming value is Daecore's own, so any number
+        of pre-existing entries that resolve to it are stale re-encodings
+        of the same hook, not coincidental look-alikes. All of them adopt
+        into the single owned entry rather than being left alongside it."""
         plain = {
             'matcher': '*',
             'hooks': [{'type': 'command', 'command': 'node x.js'}],
@@ -177,8 +182,8 @@ class JsonPatchTests:
 
         doc = json.loads(plan.payload)
         entries = doc['hooks']['SessionStart']
-        assert len(entries) == 3
-        assert sum(1 for entry in entries if entry.get('_daecore_owned') == 's@1') == 1
+        assert len(entries) == 1
+        assert entries[0]['_daecore_owned'] == 's@1'
 
     def test_noop_round_trip(self, tmp_path):
         eng = JsonPatchEngine()
@@ -208,6 +213,371 @@ class JsonPatchTests:
         plan2 = eng.plan(target.read_text(encoding='utf-8'),
                          JSON_PATCH, '1.0.1', template_hash='NEWHASH1')
         assert plan2.action == MergeAction.STALE_REFRESH
+
+
+def _hook_upsert_patch(sentinel, command, *, path='/hooks/SessionStart', matcher=None, timeout=5):
+    """Build an `upsert-by-sentinel` patch template for a single hook command.
+
+    Module-level (not a class helper) so the legacy-encoding tests and the
+    metadata-tightening tests below can share one fixture builder without
+    one test class inheriting the other's test methods — a subclass here
+    would make pytest collect the parent's tests a second time under the
+    child's name, executing identical cases twice for zero extra signal.
+    """
+    value = {
+        '_daecore_owned': sentinel,
+        'hooks': [{'type': 'command', 'command': command, 'timeout': timeout}],
+    }
+    if matcher is not None:
+        value['matcher'] = matcher
+    return json.dumps({
+        'patches': [{
+            'op': 'upsert-by-sentinel',
+            'path': path,
+            'sentinel': sentinel,
+            'value': value,
+        }],
+    })
+
+
+class JsonPatchLegacyEncodingTests:
+    """Legacy Claude-hook entries survive across setup generations under
+    several different JSON encodings for the exact same invocation — an
+    args-form split vs a single quoted `command` string, forward vs
+    backslash path separators, and drive-letter case. The merge engine
+    must recognise all of them as the same hook so an upgrade converges
+    to one owned entry instead of stacking duplicates."""
+
+    _patch = staticmethod(_hook_upsert_patch)
+
+    def test_command_string_vs_args_form_equivalence_removed(self):
+        legacy = {
+            'hooks': [{
+                'type': 'command',
+                'command': 'node',
+                'args': ['C:/Users/dev/.claude/hooks/session/daemon.js'],
+                'timeout': 5,
+            }],
+        }
+        existing = json.dumps({'hooks': {'SessionStart': [legacy]}}, indent=2)
+        patch = self._patch(
+            'claude.hooks.daemon@1',
+            'node "C:/Users/dev/.claude/hooks/session/daemon.js"',
+        )
+
+        plan = JsonPatchEngine().plan(existing, patch, '1.0.0', template_hash='h1')
+
+        doc = json.loads(plan.payload)
+        entries = doc['hooks']['SessionStart']
+        assert len(entries) == 1
+        assert entries[0]['_daecore_owned'] == 'claude.hooks.daemon@1'
+
+    def test_forward_backslash_and_case_variants_removed(self):
+        # timeout matches _patch()'s hardcoded 5 — this test is about path
+        # encoding (forward/backslash/case), not metadata, so timeout is
+        # held equal on both sides to isolate that dimension.
+        legacy_forward = {
+            'matcher': 'Agent',
+            'hooks': [{
+                'type': 'command',
+                'command': 'node',
+                'args': ['C:/Users/Dev/.claude/hooks/pre/reminder.js'],
+                'timeout': 5,
+            }],
+        }
+        legacy_backslash_mixed_case = {
+            'matcher': 'Agent',
+            'hooks': [{
+                'type': 'command',
+                'command': 'node',
+                'args': ['c:\\USERS\\dev\\.claude\\hooks/pre/REMINDER.js'],
+                'timeout': 5,
+            }],
+        }
+        existing = json.dumps({
+            'hooks': {'PreToolUse': [legacy_forward, legacy_backslash_mixed_case]},
+        }, indent=2)
+        patch = self._patch(
+            'claude.hooks.reminder@1',
+            'node "C:\\Users\\Dev\\.claude\\hooks/pre/reminder.js"',
+            path='/hooks/PreToolUse',
+            matcher='Agent',
+        )
+
+        plan = JsonPatchEngine().plan(existing, patch, '1.0.0', template_hash='h1')
+
+        doc = json.loads(plan.payload)
+        entries = doc['hooks']['PreToolUse']
+        assert len(entries) == 1
+        assert entries[0]['_daecore_owned'] == 'claude.hooks.reminder@1'
+
+    def test_quoted_path_with_space_handled(self):
+        path = 'C:\\Users\\Jane Doe\\.claude\\hooks\\prompt\\relay.js'
+        legacy = {
+            'hooks': [{
+                'type': 'command',
+                'command': 'node',
+                'args': [path],
+                'timeout': 5,
+            }],
+        }
+        existing = json.dumps({'hooks': {'UserPromptSubmit': [legacy]}}, indent=2)
+        patch = self._patch(
+            'claude.hooks.relay@1',
+            f'node "{path}"',
+            path='/hooks/UserPromptSubmit',
+        )
+
+        plan = JsonPatchEngine().plan(existing, patch, '1.0.0', template_hash='h1')
+
+        doc = json.loads(plan.payload)
+        entries = doc['hooks']['UserPromptSubmit']
+        assert len(entries) == 1
+        assert entries[0]['_daecore_owned'] == 'claude.hooks.relay@1'
+
+    def test_three_pre_existing_variants_collapse_to_single_sentinel_entry(self):
+        path_forward = 'C:/Users/dev/.claude/hooks/session/daemon.js'
+        path_backslash = 'C:\\Users\\dev\\.claude\\hooks\\session\\daemon.js'
+        legacy_args_forward = {
+            'matcher': '*',
+            'hooks': [{
+                'type': 'command', 'command': 'node', 'args': [path_forward], 'timeout': 5,
+            }],
+        }
+        legacy_args_backslash = {
+            'matcher': '*',
+            'hooks': [{
+                'type': 'command', 'command': 'node', 'args': [path_backslash], 'timeout': 5,
+            }],
+        }
+        legacy_command_string = {
+            'matcher': '*',
+            'hooks': [{'type': 'command', 'command': f'node "{path_backslash}"', 'timeout': 5}],
+        }
+        existing = json.dumps({
+            'hooks': {'SessionStart': [
+                legacy_args_forward, legacy_args_backslash, legacy_command_string,
+            ]},
+        }, indent=2)
+        patch = self._patch(
+            'claude.hooks.daemon@1',
+            f'node "{path_backslash}"',
+            matcher='*',
+        )
+
+        plan = JsonPatchEngine().plan(existing, patch, '1.0.0', template_hash='h1')
+
+        doc = json.loads(plan.payload)
+        entries = doc['hooks']['SessionStart']
+        assert len(entries) == 1
+        assert entries[0]['_daecore_owned'] == 'claude.hooks.daemon@1'
+
+    def test_foreign_entry_with_similar_shape_is_not_removed(self):
+        foreign = {
+            'hooks': [{
+                'type': 'command',
+                'command': 'node',
+                'args': ['C:/Users/dev/.claude/hooks/session/user-authored-hook.js'],
+                'timeout': 5,
+            }],
+        }
+        existing = json.dumps({'hooks': {'SessionStart': [foreign]}}, indent=2)
+        patch = self._patch(
+            'claude.hooks.daemon@1',
+            'node "C:/Users/dev/.claude/hooks/session/daemon.js"',
+        )
+
+        plan = JsonPatchEngine().plan(existing, patch, '1.0.0', template_hash='h1')
+
+        doc = json.loads(plan.payload)
+        entries = doc['hooks']['SessionStart']
+        assert len(entries) == 2
+        assert any(e.get('_daecore_owned') == 'claude.hooks.daemon@1' for e in entries)
+        assert any('_daecore_owned' not in e for e in entries)
+
+    def test_merging_legacy_encoded_base_twice_is_idempotent(self, tmp_path):
+        legacy = {
+            'matcher': '*',
+            'hooks': [{
+                'type': 'command',
+                'command': 'node',
+                'args': ['C:/Users/dev/.claude/hooks/session/daemon.js'],
+                'timeout': 5,
+            }],
+        }
+        existing = json.dumps({'hooks': {'SessionStart': [legacy]}}, indent=2)
+        patch = self._patch(
+            'claude.hooks.daemon@1',
+            'node "C:\\Users\\dev\\.claude\\hooks/session/daemon.js"',
+            matcher='*',
+        )
+        eng = JsonPatchEngine()
+        target = tmp_path / 'settings.json'
+        target.write_text(existing, encoding='utf-8')
+
+        plan1 = eng.plan(target.read_text(encoding='utf-8'), patch, '1.0.0', template_hash='h1')
+        eng.apply(target, plan1)
+        first_pass = target.read_text(encoding='utf-8')
+
+        plan2 = eng.plan(first_pass, patch, '1.0.0', template_hash='h1')
+        assert plan2.action == MergeAction.NOOP
+        assert plan2.payload is None
+
+
+class JsonPatchOwnedMatcherTests:
+    """`matcher`/`timeout` are intentionally excluded from identity.
+
+    A sentinel-less peer at a Daecore-owned script path is Daecore's own
+    stale registration, not user content — so the template's current
+    `matcher`/`timeout` win on adoption, and same-script entries collapse
+    to the single owned entry however their `matcher`/`timeout` differ.
+    Only a DIFFERENT script survives. This is what lets Daecore update its
+    own hooks (e.g. widen a matcher to add a tool) instead of stranding the
+    old entry as a permanent double-fire.
+    """
+
+    def test_encoding_only_difference_with_shared_matcher_still_collapses(self):
+        """Non-regression guard: holding `matcher` and `timeout` equal on
+        both sides, an args-form vs quoted-command-string re-encoding must
+        still collapse to the single owned entry — the metadata gate must
+        not over-tighten the identity-based collapse this whole engine
+        exists for."""
+        path = 'C:/Users/dev/.claude/hooks/session/daemon.js'
+        legacy_args_form = {
+            'matcher': '*',
+            'hooks': [{
+                'type': 'command', 'command': 'node', 'args': [path], 'timeout': 5,
+            }],
+        }
+        existing = json.dumps({'hooks': {'SessionStart': [legacy_args_form]}}, indent=2)
+        patch = _hook_upsert_patch(
+            'claude.hooks.daemon@1',
+            f'node "{path}"',
+            matcher='*',
+        )
+
+        plan = JsonPatchEngine().plan(existing, patch, '1.0.0', template_hash='h1')
+
+        doc = json.loads(plan.payload)
+        entries = doc['hooks']['SessionStart']
+        assert len(entries) == 1
+        assert entries[0]['_daecore_owned'] == 'claude.hooks.daemon@1'
+
+    def test_widened_matcher_collapses_stale_entry_template_wins(self):
+        """The live PostToolUse case: a stale entry carries the old, narrower
+        matcher and the template widens it (adds a tool). The stale entry is
+        Daecore's own, so it collapses into the single owned entry with the
+        template's wider matcher — never left behind as a double-fire."""
+        path = 'C:/Users/dev/.claude/hooks/post/relay.js'
+        stale_narrow = {
+            'matcher': 'Edit|Write|MultiEdit|Bash|TodoWrite',
+            'hooks': [{
+                'type': 'command', 'command': 'node', 'args': [path], 'timeout': 5,
+            }],
+        }
+        existing = json.dumps({'hooks': {'PostToolUse': [stale_narrow]}}, indent=2)
+        patch = _hook_upsert_patch(
+            'claude.hooks.posttool@1',
+            f'node "{path}"',
+            path='/hooks/PostToolUse',
+            matcher='Edit|Write|MultiEdit|Bash|PowerShell|TodoWrite',
+        )
+
+        plan = JsonPatchEngine().plan(existing, patch, '1.0.0', template_hash='h1')
+
+        doc = json.loads(plan.payload)
+        entries = doc['hooks']['PostToolUse']
+        assert len(entries) == 1
+        assert entries[0]['_daecore_owned'] == 'claude.hooks.posttool@1'
+        assert entries[0]['matcher'] == 'Edit|Write|MultiEdit|Bash|PowerShell|TodoWrite'
+
+    def test_different_timeout_collapses_template_wins(self):
+        """Same script, hand-tuned `timeout` on the stale entry: still
+        Daecore's own hook, so it collapses to the single owned entry
+        carrying the template's timeout."""
+        path = 'C:/Users/dev/.claude/hooks/session/daemon.js'
+        stale = {
+            'matcher': '*',
+            'hooks': [{
+                'type': 'command', 'command': 'node', 'args': [path], 'timeout': 30,
+            }],
+        }
+        existing = json.dumps({'hooks': {'SessionStart': [stale]}}, indent=2)
+        patch = _hook_upsert_patch(
+            'claude.hooks.daemon@1',
+            f'node "{path}"',
+            matcher='*',
+            timeout=5,
+        )
+
+        plan = JsonPatchEngine().plan(existing, patch, '1.0.0', template_hash='h1')
+
+        doc = json.loads(plan.payload)
+        entries = doc['hooks']['SessionStart']
+        assert len(entries) == 1
+        assert entries[0]['_daecore_owned'] == 'claude.hooks.daemon@1'
+        assert entries[0]['hooks'][0]['timeout'] == 5
+
+    def test_foreign_script_with_different_path_is_left_untouched(self):
+        """Ownership boundary: a peer entry that invokes a DIFFERENT script
+        (not the template's) never collapses — only same-script stale
+        registrations are Daecore's to reassert."""
+        owned_path = 'C:/Users/dev/.claude/hooks/session/daemon.js'
+        foreign_path = 'C:/Users/dev/.claude/hooks/session/my-own.js'
+        foreign_entry = {
+            'matcher': '*',
+            'hooks': [{
+                'type': 'command', 'command': 'node', 'args': [foreign_path], 'timeout': 5,
+            }],
+        }
+        existing = json.dumps({'hooks': {'SessionStart': [foreign_entry]}}, indent=2)
+        patch = _hook_upsert_patch(
+            'claude.hooks.daemon@1',
+            f'node "{owned_path}"',
+            matcher='*',
+        )
+
+        plan = JsonPatchEngine().plan(existing, patch, '1.0.0', template_hash='h1')
+
+        doc = json.loads(plan.payload)
+        entries = doc['hooks']['SessionStart']
+        assert len(entries) == 2
+        assert any(
+            e['hooks'][0].get('args') == [foreign_path] and '_daecore_owned' not in e
+            for e in entries
+        )
+        assert any(e.get('_daecore_owned') == 'claude.hooks.daemon@1' for e in entries)
+
+    def test_widened_matcher_merge_is_idempotent(self, tmp_path):
+        """After the stale entry collapses, re-running setup is a NOOP — the
+        owned entry is already in place and no stale peer remains."""
+        path = 'C:/Users/dev/.claude/hooks/post/relay.js'
+        stale_narrow = {
+            'matcher': 'Edit|Write|MultiEdit|Bash|TodoWrite',
+            'hooks': [{
+                'type': 'command', 'command': 'node', 'args': [path], 'timeout': 5,
+            }],
+        }
+        existing = json.dumps({'hooks': {'PostToolUse': [stale_narrow]}}, indent=2)
+        patch = _hook_upsert_patch(
+            'claude.hooks.posttool@1',
+            f'node "{path}"',
+            path='/hooks/PostToolUse',
+            matcher='Edit|Write|MultiEdit|Bash|PowerShell|TodoWrite',
+        )
+        eng = JsonPatchEngine()
+        target = tmp_path / 'settings.json'
+        target.write_text(existing, encoding='utf-8')
+
+        plan1 = eng.plan(target.read_text(encoding='utf-8'), patch, '1.0.0', template_hash='h1')
+        eng.apply(target, plan1)
+        first_pass = target.read_text(encoding='utf-8')
+        doc1 = json.loads(first_pass)
+        assert len(doc1['hooks']['PostToolUse']) == 1
+
+        plan2 = eng.plan(first_pass, patch, '1.0.0', template_hash='h1')
+        assert plan2.action == MergeAction.NOOP
+        assert plan2.payload is None
 
 
 MCP_KEY_PATCH = json.dumps({

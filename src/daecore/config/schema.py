@@ -288,7 +288,9 @@ class SalienceConfig:
     map onto the pure ``GateConfig`` the attention gate consumes; ``enabled`` is
     the kill switch read at the daemon ``/salience/evaluate`` route and the host
     relay. Inference is the sole firing model (no explicit-rule cooldown / fire
-    cap); the budget is a single per-session global (no per-zone cap in v1).
+    cap); the budget is a single per-session global (no per-zone cap in v1),
+    released gradually via ``budget_drip_floor_tokens`` /
+    ``budget_drip_rate_tokens_per_eval`` rather than opened in full up front.
 
     ``nudge_cooldown_seconds`` frequency-caps the generic "utilize Daecore"
     adoption reminder that surfaces when nothing FIREs. 0 (the default) disables
@@ -303,7 +305,14 @@ class SalienceConfig:
     # Higher relevance bar for the observation facet to PUSH pre-attentively (the
     # least-actionable residual facet); other facets use `relevance_threshold`.
     observation_relevance_threshold: float = 0.50
-    advisory_token_budget: int = 5000
+    advisory_token_budget: int = 15000
+    # The per-eval ceiling drips in rather than opening at `advisory_token_budget`
+    # immediately: available budget = min(advisory_token_budget, budget_drip_floor_tokens
+    # + budget_drip_rate_tokens_per_eval * evals_seen). A short session cannot spend
+    # the whole per-session budget on its first eligible fire. Setting the rate to 0
+    # with the floor at or above the total collapses to the old flat-budget behavior.
+    budget_drip_floor_tokens: int = 2000
+    budget_drip_rate_tokens_per_eval: int = 100
     # Items per fire (top-K) and the minimum evaluations (≈ tool calls) between
     # fires. Together they keep each fire small and pace fires across the session,
     # so a window's budget is well-distributed instead of spent in an early burst.

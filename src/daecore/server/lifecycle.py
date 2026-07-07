@@ -622,6 +622,8 @@ def _get_salience_engine():
                     relevance_threshold=sal.relevance_threshold,
                     observation_relevance_threshold=sal.observation_relevance_threshold,
                     advisory_token_budget=sal.advisory_token_budget,
+                    budget_drip_floor_tokens=sal.budget_drip_floor_tokens,
+                    budget_drip_rate_tokens_per_eval=sal.budget_drip_rate_tokens_per_eval,
                     fire_unverified=sal.fire_unverified,
                     max_fire_items=sal.max_fire_items,
                     fire_min_gap_evals=sal.fire_min_gap_evals,

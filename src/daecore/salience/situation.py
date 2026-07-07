@@ -85,8 +85,8 @@ def channel_of(situation: SituationVector) -> str:
       - ``prompt`` — a user-prompt turn (no tool).
       - ``code``   — a file-anchored tool turn (Edit/Write/MultiEdit); the lane
                      the Memory Anchor code intake routes through.
-      - ``tool``   — an NL-anchored tool turn (Bash / TodoWrite: a command or
-                     plan digest, no file anchor).
+      - ``tool``   — an NL-anchored tool turn (Bash / PowerShell / TodoWrite: a
+                     command or plan digest, no file anchor).
 
     One function, one taxonomy: when Memory Anchors splits the code lane further,
     extend HERE — the budget/telemetry machinery never changes.

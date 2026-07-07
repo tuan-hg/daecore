@@ -608,7 +608,9 @@ def _salience_evaluate_sync(payload: dict) -> dict:
         payload = {}
     from daecore.salience.situation import build_situation, channel_of
     situation = build_situation(payload)
+    eval_start = time.perf_counter()
     result = mod._get_salience_engine().evaluate(situation)
+    duration_ms = int((time.perf_counter() - eval_start) * 1000)
     # Audit every real gate outcome (fire/nudge/skip) so firing behavior is
     # observable and the nudge cooldown is tunable. The disabled/daemon_cold
     # early returns above are NOT decisions and are intentionally not logged.
@@ -622,6 +624,8 @@ def _salience_evaluate_sync(payload: dict) -> dict:
             fired=len(result.fired_record_ids),
             fired_facets=result.fired_content_types,
             fired_classes=result.fired_epistemic_classes,
+            fired_record_ids=result.fired_record_ids,
+            duration_ms=duration_ms,
             reasons=result.reasons,
             session_id=situation.session_id,
             zone=situation.zone,

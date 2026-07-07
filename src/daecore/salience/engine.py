@@ -36,7 +36,7 @@ from daecore.salience.compose import (
     render,
     render_nudge,
 )
-from daecore.salience.gate import GateConfig, _content_hash, apply_gate
+from daecore.salience.gate import GateConfig, _available_budget, _content_hash, apply_gate
 from daecore.salience.infer import RetrievalBackend, infer_candidates
 from daecore.salience.situation import SituationVector
 from daecore.salience.stats import SessionStateRegistry
@@ -165,7 +165,7 @@ class SalienceEngine:
                 #    A budget too small for the wrapper renders nothing; a bounded
                 #    one-line-prefix residual can remain on what renders (advisory).
                 cpt = self._cfg.chars_per_token  # one ratio for the compose cap + charge
-                remaining = session.remaining_budget(self._cfg.advisory_token_budget)
+                remaining = _available_budget(session, self._cfg)
                 per_cap = _DEFAULT_MAX_TOKENS if self._per_reminder_tokens is None else self._per_reminder_tokens
                 composed = render(gate.survivors, max_tokens=min(per_cap, remaining), chars_per_token=cpt)
                 if not composed.text:

@@ -27,20 +27,22 @@
  * tool-triggered fires cannot exceed the session advisory budget — once the
  * budget is spent (or a memory was already shown), this stays quiet.
  *
- * Fires for Edit / Write / MultiEdit (file-anchored), Bash (command-anchored),
- * and TodoWrite (plan/intent — NL-anchored: the agent's plan text, which embeds
- * well for dense memory recall). The presence of `file_path` is the lane signal —
- * an NL-anchored event routes to dense semantic memory recall; a file-anchored
- * event will route to the symbol/zone code lane once Memory Anchors lands (today
- * every event uses the shared dense recall, with the file anchor + derived zone
- * captured for that future firing-path consumer). Read / Glob / Grep are skipped.
+ * Fires for Edit / Write / MultiEdit (file-anchored), Bash / PowerShell
+ * (command-anchored), and TodoWrite (plan/intent — NL-anchored: the agent's
+ * plan text, which embeds well for dense memory recall). The presence of
+ * `file_path` is the lane signal — an NL-anchored event routes to dense
+ * semantic memory recall; a file-anchored event will route to the symbol/zone
+ * code lane once Memory Anchors lands (today every event uses the shared
+ * dense recall, with the file anchor + derived zone captured for that future
+ * firing-path consumer). Read / Glob / Grep are skipped.
  *
  * Secret hygiene: every digest is redacted (PEM private keys, bearer tokens,
  * secret/token/password/api-key assignments, AWS keys, basic-auth URLs) before it
- * leaves this process — the embed/recall path is a trusted-context surface. Bash
- * stdout/stderr is the highest-risk source (env dumps, auth probes, API responses
- * carry tokens), so it is NOT forwarded by default; only the command is. Opt in to
- * output with DAECORE_SALIENCE_POSTTOOL_BASH_OUTPUT=1 (still redacted).
+ * leaves this process — the embed/recall path is a trusted-context surface.
+ * Bash/PowerShell stdout/stderr is the highest-risk source (env dumps, auth
+ * probes, API responses carry tokens), so it is NOT forwarded by default;
+ * only the command is. Opt in to output with
+ * DAECORE_SALIENCE_POSTTOOL_BASH_OUTPUT=1 (still redacted, covers both shells).
  */
 
 const crypto = require('crypto');
@@ -81,10 +83,11 @@ function postToolFiringEnabled() {
   return envEnabled('DAECORE_SALIENCE_POSTTOOL', true);
 }
 
-// Bash stdout/stderr capture is opt-in and SEPARATE from post-tool firing, so an
-// operator can keep tool-anchored salience while never forwarding command output
-// (which commonly carries secrets) into the embed path. Default OFF — fail-closed
-// on secret exposure; the command itself is always sent (and redacted).
+// Bash/PowerShell stdout/stderr capture is opt-in and SEPARATE from post-tool
+// firing, so an operator can keep tool-anchored salience while never
+// forwarding command output (which commonly carries secrets) into the embed
+// path. Default OFF — fail-closed on secret exposure; the command itself is
+// always sent (and redacted).
 function bashOutputEnabled() {
   return envEnabled('DAECORE_SALIENCE_POSTTOOL_BASH_OUTPUT', false);
 }
@@ -150,13 +153,14 @@ function digestToolEvent(toolName, toolInput, toolResponse) {
     if (!query) return null;
     return { query, file_path: filePath || null, tool };
   }
-  if (tool === 'Bash') {
+  if (tool === 'Bash' || tool === 'PowerShell') {
     const command = firstString(input.command);
     if (!command) return null;
-    // Bash stdout/stderr is the highest-risk leak source (env dumps, auth
-    // probes, API responses carry tokens), so it is NOT forwarded by default —
-    // only the command (the agent's action, the relevance signal) is. Opt in to
-    // output with DAECORE_SALIENCE_POSTTOOL_BASH_OUTPUT=1. Both are redacted.
+    // Bash/PowerShell stdout/stderr is the highest-risk leak source (env
+    // dumps, auth probes, API responses carry tokens), so it is NOT forwarded
+    // by default — only the command (the agent's action, the relevance
+    // signal) is. Opt in to output with DAECORE_SALIENCE_POSTTOOL_BASH_OUTPUT=1
+    // (the same knob covers both shells). Both are redacted.
     let body = `$ ${command}`;
     if (bashOutputEnabled()) {
       const output = typeof toolResponse === 'string'
@@ -249,7 +253,14 @@ async function main() {
     process.exit(0);
   }
   const output = await run(input);
-  if (output) console.log(output);
+  if (output) {
+    console.log(JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: 'PostToolUse',
+        additionalContext: output,
+      },
+    }));
+  }
 }
 
 module.exports = {

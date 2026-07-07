@@ -341,6 +341,21 @@ def _parse_salience(d: dict) -> SalienceConfig:
         budget = int(envconf.get('DAECORE_ADVISORY_TOKEN_BUDGET'))
     if budget < 0:
         raise ConfigError(f"salience.advisory_token_budget must be >= 0 (got {budget})")
+    budget_drip_floor_tokens = int(
+        d.get("budget_drip_floor_tokens", default.budget_drip_floor_tokens)
+    )
+    if budget_drip_floor_tokens < 0:
+        raise ConfigError(
+            f"salience.budget_drip_floor_tokens must be >= 0 (got {budget_drip_floor_tokens})"
+        )
+    budget_drip_rate_tokens_per_eval = int(
+        d.get("budget_drip_rate_tokens_per_eval", default.budget_drip_rate_tokens_per_eval)
+    )
+    if budget_drip_rate_tokens_per_eval < 0:
+        raise ConfigError(
+            "salience.budget_drip_rate_tokens_per_eval must be >= 0 "
+            f"(got {budget_drip_rate_tokens_per_eval})"
+        )
     threshold = float(d.get("relevance_threshold", default.relevance_threshold))
     if not (0.0 <= threshold <= 1.0):
         raise ConfigError(
@@ -376,6 +391,8 @@ def _parse_salience(d: dict) -> SalienceConfig:
         relevance_threshold=threshold,
         observation_relevance_threshold=obs_threshold,
         advisory_token_budget=budget,
+        budget_drip_floor_tokens=budget_drip_floor_tokens,
+        budget_drip_rate_tokens_per_eval=budget_drip_rate_tokens_per_eval,
         max_fire_items=max_fire_items,
         fire_min_gap_evals=fire_min_gap_evals,
         nudge_cooldown_seconds=nudge_cooldown,

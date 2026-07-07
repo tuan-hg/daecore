@@ -27,6 +27,7 @@ from __future__ import annotations
 import copy
 import difflib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -212,8 +213,12 @@ class JsonPatchEngine:
                 )
             existing_idx = _find_by_sentinel(array, sentinel)
             if existing_idx is None:
-                legacy_matches = _find_legacy_equivalent_entries(array, value)
-                if len(legacy_matches) == 1:
+                legacy_matches, canonical = _find_legacy_equivalent_entries(array, value)
+                if canonical and legacy_matches:
+                    array[legacy_matches[0]] = value
+                    for idx in reversed(legacy_matches[1:]):
+                        del array[idx]
+                elif len(legacy_matches) == 1:
                     array[legacy_matches[0]] = value
                 else:
                     array.append(value)
@@ -321,24 +326,48 @@ def _find_by_sentinel(array: list[Any], sentinel: str) -> int | None:
     return None
 
 
-def _find_legacy_equivalent_entries(array: list[Any], value: dict[str, Any]) -> list[int]:
-    """Find pre-sentinel entries that are otherwise identical to `value`.
+def _find_legacy_equivalent_entries(
+    array: list[Any],
+    value: dict[str, Any],
+) -> tuple[list[int], bool]:
+    """Find pre-sentinel entries whose hook invocation matches `value`.
 
-    Early setup builds wrote the same hook groups without `_daecore_owned`.
-    A later sentinel-aware install should adopt exactly one such group
-    instead of appending a duplicate. Multiple matching peers are left
-    untouched because there is no safe way to infer which one is managed.
+    Earlier setup generations wrote the same hook group under a different
+    JSON encoding — a `command`+`args` split instead of one quoted
+    `command` string, forward slashes instead of backslashes, a different
+    drive-letter case, or an older `matcher`/`timeout`. `_hook_group_identity`
+    normalises past those so a re-encoded (or re-configured) registration of
+    the same script is still recognised as the same hook.
+
+    `matcher` and per-command metadata are deliberately NOT part of the
+    match. `value` is always a Daecore-owned template entry, so a
+    sentinel-less peer that invokes the SAME script path is Daecore's own
+    stale registration, not user content — Daecore owns that hook and its
+    current template `matcher` must win on adoption. Excluding `matcher` is
+    what lets Daecore update its own hooks (e.g. widen the PostToolUse
+    matcher to add a tool); keying on it instead would strand the old entry
+    as a permanent duplicate the update can never reconcile.
+
+    Returns `(matches, canonical)`. When `canonical` is True the match was
+    made on script identity: `value`'s script path is Daecore's own, so
+    every matching entry is a stale form of that exact hook and all of them
+    collapse, however many. When the shape can't be canonicalised, matching
+    falls back to raw structural equality and the caller keeps the old
+    single-match guard, since a byte-identical peer outside a recognisable
+    hook shape can't be safely claimed sight unseen.
     """
     comparable = _without_sentinel(value)
+    value_identity = _hook_group_identity(comparable)
     matches: list[int] = []
     for idx, item in enumerate(array):
-        if (
-            isinstance(item, dict)
-            and SENTINEL_KEY not in item
-            and _without_sentinel(item) == comparable
-        ):
+        if not isinstance(item, dict) or SENTINEL_KEY in item:
+            continue
+        if value_identity is not None:
+            if _hook_group_identity(item) == value_identity:
+                matches.append(idx)
+        elif item == comparable:
             matches.append(idx)
-    return matches
+    return matches, value_identity is not None
 
 
 def _remove_duplicate_sentinel_entries(
@@ -364,16 +393,25 @@ def _remove_legacy_equivalent_entries(
     *,
     keep_idx: int,
 ) -> None:
+    """Drop pre-sentinel entries that are legacy forms of `value`.
+
+    Same identity predicate as `_find_legacy_equivalent_entries` (`matcher`
+    intentionally excluded — see there): a sentinel-less peer at the same
+    Daecore-owned script path is a stale registration and is swept alongside
+    the entry `apply` just wrote at `keep_idx`.
+    """
     comparable = _without_sentinel(value)
+    value_identity = _hook_group_identity(comparable)
     for idx in range(len(array) - 1, -1, -1):
-        item = array[idx]
         if idx == keep_idx:
             continue
-        if (
-            isinstance(item, dict)
-            and SENTINEL_KEY not in item
-            and _without_sentinel(item) == comparable
-        ):
+        item = array[idx]
+        if not isinstance(item, dict) or SENTINEL_KEY in item:
+            continue
+        if value_identity is not None:
+            if _hook_group_identity(item) == value_identity:
+                array.pop(idx)
+        elif item == comparable:
             array.pop(idx)
 
 
@@ -381,6 +419,100 @@ def _without_sentinel(value: dict[str, Any]) -> dict[str, Any]:
     clone = copy.deepcopy(value)
     clone.pop(SENTINEL_KEY, None)
     return clone
+
+
+def _hook_group_identity(entry: dict[str, Any]) -> tuple[Any, ...] | None:
+    """Canonical identity for a `/hooks/<Event>` array entry.
+
+    Keyed on the `hooks` list's parsed invocations only, in order —
+    `matcher` and any other sibling keys never enter the comparison.
+    Returns None when `entry` doesn't have the expected hook-group shape
+    (no `hooks` list, or a command inside it that doesn't parse), so
+    callers fall back to raw structural equality.
+    """
+    hooks = entry.get('hooks')
+    if not isinstance(hooks, list) or not hooks:
+        return None
+    identities: list[tuple[str, str, tuple[str, ...]]] = []
+    for cmd in hooks:
+        if not isinstance(cmd, dict):
+            return None
+        identity = _canonical_hook_invocation(cmd)
+        if identity is None:
+            return None
+        identities.append(identity)
+    return tuple(identities)
+
+
+def _canonical_hook_invocation(cmd: dict[str, Any]) -> tuple[str, str, tuple[str, ...]] | None:
+    """Parse a hook command dict into `(executable, script_path, extra_args)`.
+
+    Handles both encodings a Claude `settings.json` carries in practice:
+    a single `command` string (optionally `node "quoted path"` for a path
+    with spaces), or a bare `command` executable plus a separate `args`
+    list carrying the script path. Returns None when there's no script to
+    compare — a missing/blank `command`, or a bare executable with
+    nothing after it.
+    """
+    command = cmd.get('command')
+    if not isinstance(command, str) or not command.strip():
+        return None
+    args = cmd.get('args')
+    if isinstance(args, list) and args and all(isinstance(a, str) for a in args):
+        executable = command.strip().casefold()
+        script, *extra = args
+    else:
+        tokens = _tokenize_command_string(command)
+        if len(tokens) < 2:
+            return None
+        executable, script, *extra = tokens
+        executable = executable.casefold()
+    return (executable, _canonical_script_path(script), tuple(extra))
+
+
+def _canonical_script_path(path: str) -> str:
+    """Normalise a hook script path for cross-encoding identity comparison.
+
+    Unifies `/` and `\\` separators, collapses `.`/`..` segments via
+    `os.path.normpath`, and case-folds the result — a forward-slash path
+    from one setup generation then compares equal to a backslash path
+    (any drive-letter case) from another. Folding is explicit rather than
+    left to `os.path.normcase` so the comparison is deterministic
+    regardless of the host OS (`normcase` only folds case on Windows).
+    """
+    unified = path.replace('\\', '/')
+    normalized = os.path.normpath(unified).replace('\\', '/')
+    return normalized.casefold()
+
+
+def _tokenize_command_string(command: str) -> list[str]:
+    """Split a shell-style command string into tokens, honouring quotes.
+
+    Handles `node "C:\\Users\\you\\...\\foo.js"` — a quoted
+    argument that itself contains spaces — without treating backslashes
+    as escape characters, since Windows paths use them as separators.
+    """
+    tokens: list[str] = []
+    i, n = 0, len(command)
+    while i < n:
+        while i < n and command[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        if command[i] in ('"', "'"):
+            quote = command[i]
+            i += 1
+            start = i
+            while i < n and command[i] != quote:
+                i += 1
+            tokens.append(command[start:i])
+            i += 1
+        else:
+            start = i
+            while i < n and not command[i].isspace():
+                i += 1
+            tokens.append(command[start:i])
+    return tokens
 
 
 def _collect_owned_payload(doc: dict[str, Any]) -> dict[str, Any]:

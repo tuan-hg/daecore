@@ -63,6 +63,24 @@ class SalienceAuditTests:
         row = _read(log)[0]
         assert 'fired_facets' not in row and 'fired_classes' not in row
 
+    def test_fired_record_ids_and_duration_recorded(self, tmp_path, monkeypatch) -> None:
+        log = self._log(tmp_path, monkeypatch)
+        salience_audit.append_decision(
+            decision='fire', fired=2, fired_record_ids=('m1', 'm2'), duration_ms=37,
+        )
+        row = _read(log)[0]
+        assert row['fired_record_ids'] == ['m1', 'm2']
+        assert row['duration_ms'] == 37
+
+    def test_skip_omits_fired_record_ids_and_duration(self, tmp_path, monkeypatch) -> None:
+        # duration_ms and fired_record_ids default to absent -- the shape a skip
+        # decision (no candidates to name, no measurement passed) produces.
+        log = self._log(tmp_path, monkeypatch)
+        salience_audit.append_decision(decision='skip', reasons=('below_relevance',))
+        row = _read(log)[0]
+        assert 'fired_record_ids' not in row
+        assert 'duration_ms' not in row
+
     def test_invalid_decision_not_logged(self, tmp_path, monkeypatch) -> None:
         log = self._log(tmp_path, monkeypatch)
         # kill-switch / cold states are not decisions and must never be recorded.
