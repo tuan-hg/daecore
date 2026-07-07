@@ -954,6 +954,64 @@ def _check_discovery_cascade_notice(config) -> DoctorFinding:
         conn.close()
 
 
+# WARN when the last ingest ran this many times slower per chunk than the best
+# run under the same stack. The failure modes this catches are large (DirectML
+# spill to CPU measured ~3-8x; CPU-provider fallback ~5.7x), so 3x clears
+# machine-load noise while still firing on every known regression class.
+_INGEST_PERF_WARN_FACTOR = 3.0
+
+
+def _check_ingest_perf(config) -> DoctorFinding:
+    """Ingest throughput watchdog: WARN when the last recorded ingest ran a
+    multiple slower per chunk than the best run under the SAME
+    embedder/provider/classifier stack (`daecore_meta.ingest_perf`, written by
+    the build cores). Catches regressions that otherwise only show up as
+    wall-clock pain — DirectML batches spilling to CPU after a window change,
+    a GPU driver falling back to CPU, the RAM governor throttling every batch.
+    Advisory-only: SKIPs on any read problem, never FAILs; the builder resets
+    the baseline whenever the stack signature changes, so a deliberately
+    bigger model never reads as a regression."""
+    p = Path(config.index_path)
+    if not p.exists():
+        return DoctorFinding('ingest-perf', 'SKIP', 'no index')
+    from daecore import storage
+    try:
+        conn = storage.open_db(str(p))
+    except Exception as e:  # noqa: BLE001 -- advisory-only; never FAIL (see docstring)
+        return DoctorFinding('ingest-perf', 'SKIP', f'open_db failed: {e}')
+    try:
+        # Key literal matches retrieval.indexer.INGEST_PERF_META (not imported:
+        # doctor must not pull the indexer's model stack into its import graph).
+        raw = storage.get_meta(conn, 'ingest_perf')
+    except Exception as e:  # noqa: BLE001 -- advisory-only; never FAIL (see docstring)
+        return DoctorFinding('ingest-perf', 'SKIP', f'meta read failed: {e}')
+    finally:
+        conn.close()
+    if not raw:
+        return DoctorFinding('ingest-perf', 'SKIP', 'no ingest telemetry recorded yet')
+    try:
+        rec = json.loads(raw)
+        last = dict(rec.get('last') or {})
+        best = dict(rec.get('best') or {})
+    except (ValueError, TypeError, AttributeError):
+        return DoctorFinding('ingest-perf', 'SKIP', 'unreadable ingest telemetry')
+    slow = []
+    for seg in ('embed', 'classify'):
+        last_ms, best_ms = last.get(f'{seg}_ms'), best.get(f'{seg}_ms')
+        if last_ms and best_ms and last_ms > _INGEST_PERF_WARN_FACTOR * best_ms:
+            slow.append(f'{seg} {last_ms:.0f} ms/chunk (best {best_ms:.0f})')
+    if slow:
+        return DoctorFinding(
+            'ingest-perf', 'WARN',
+            f'last ingest ran >={_INGEST_PERF_WARN_FACTOR:.0f}x slower per chunk '
+            f'than the best run under the same stack '
+            f'({rec.get("sig", "?")}): {"; ".join(slow)}. Likely GPU batches '
+            'spilling to CPU, a provider/driver fallback, or RAM-governor '
+            'throttling — re-run the ingest and investigate if it persists.',
+        )
+    return DoctorFinding('ingest-perf', 'OK', 'ingest throughput within expected range')
+
+
 def _check_sample_query(config) -> DoctorFinding:
     """Run one tiny query to confirm the searcher pipeline is wired."""
     p = Path(config.index_path)
@@ -3789,6 +3847,7 @@ CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
     ('live-reindex', _check_live_reindex, ARG_CONFIG),
     ('source-globs', _check_overlapping_sources, ARG_CONFIG),
     ('discovery-cascade-notice', _check_discovery_cascade_notice, ARG_CONFIG),
+    ('ingest-perf', _check_ingest_perf, ARG_CONFIG),
     ('sample-query', _check_sample_query, ARG_CONFIG),
     ('memory-store', _check_memory_store_from_stats, ARG_MEMORY_STATS),
     ('setup-split-scope', _check_setup_split_scope, ARG_PROJECT_ROOT),

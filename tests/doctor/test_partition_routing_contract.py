@@ -94,6 +94,11 @@ EXPECTED_BUCKET: dict[str, str] = {
     # _INTERNAL_HANDLING_SIGNALS), which correctly falls to the upstream
     # catch-all — same shape as salience-relay / content-rekey-pending below.
     'discovery-cascade-notice': 'upstream_patch_required',
+    # Advisory throughput watchdog (real statuses WARN/OK/SKIP, never FAIL).
+    # Not in any name set — the synthetic FAIL finding exercises the NAME
+    # route, which correctly falls to the upstream catch-all, same shape as
+    # discovery-cascade-notice above.
+    'ingest-perf':          'upstream_patch_required',
     'sample-query':         'upstream_patch_required',
     'memory-store':         'upstream_patch_required',
     # --- setup checks ---

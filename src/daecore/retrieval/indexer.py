@@ -106,6 +106,64 @@ def _emit_embed_init(stage: str, dt_ms: float | None = None) -> None:
 EMBED_BATCH_SIZE = int(envconf.get('DAECORE_EMBED_BATCH_SIZE'))
 LAST_INDEX_DURATION_MS_META = 'last_index_duration_ms'
 
+# Per-chunk ingest throughput telemetry (`daecore_meta.ingest_perf`), read by
+# the doctor's `ingest-perf` check to catch silent throughput regressions
+# (DirectML spilling to CPU, provider/driver fallback, governor throttling).
+INGEST_PERF_META = 'ingest_perf'
+# Segments smaller than this are dropped: ms/chunk over a handful of chunks is
+# model-warmup noise, not throughput signal.
+_INGEST_PERF_MIN_CHUNKS = 64
+
+
+def _ingest_perf_sig(embedder_model: str, classifier=None) -> str:
+    """Identity of the perf-relevant stack for `ingest_perf` telemetry:
+    embedder, its sequence window, execution-provider kind, classifier
+    artifact. The regression baseline resets whenever any of these change —
+    slower ms/chunk under a NEW stack is a new baseline, not a regression."""
+    provs = _embedder_providers() or []
+    kind = 'dml' if 'DmlExecutionProvider' in provs else (
+        'cuda' if 'CUDAExecutionProvider' in provs else 'cpu')
+    clf_ver = str(getattr(classifier, 'version', None) or '-')
+    return f'{embedder_model}|seq{_embedder_seq_len(embedder_model)}|{kind}|{clf_ver}'
+
+
+def _record_ingest_perf(
+    conn, sig: str, *,
+    embed_ms: float | None = None, embed_n: int = 0,
+    classify_ms: float | None = None, classify_n: int = 0,
+) -> None:
+    """Record per-chunk ingest throughput into `daecore_meta.ingest_perf` and
+    fold the best-known values forward under the current stack signature. The
+    doctor's `ingest-perf` check compares the last run against the best under
+    the SAME signature; a changed signature resets the baseline. `*_ms` are
+    per-chunk milliseconds; segments under `_INGEST_PERF_MIN_CHUNKS` chunks
+    are dropped as warmup noise. Telemetry only: never raises into ingest."""
+    try:
+        rec_embed = embed_ms is not None and embed_n >= _INGEST_PERF_MIN_CHUNKS
+        rec_cls = classify_ms is not None and classify_n >= _INGEST_PERF_MIN_CHUNKS
+        if not (rec_embed or rec_cls):
+            return
+        try:
+            prev = json.loads(storage.get_meta(conn, INGEST_PERF_META) or '{}')
+        except ValueError:
+            prev = {}
+        if not isinstance(prev, dict) or prev.get('sig') != sig:
+            prev = {'sig': sig}
+        best = dict(prev.get('best') or {})
+        last: dict = {}
+        if rec_embed:
+            last.update(embed_ms=round(embed_ms, 2), embed_n=embed_n)
+            best['embed_ms'] = round(min(best.get('embed_ms', embed_ms), embed_ms), 2)
+        if rec_cls:
+            last.update(classify_ms=round(classify_ms, 2), classify_n=classify_n)
+            best['classify_ms'] = round(
+                min(best.get('classify_ms', classify_ms), classify_ms), 2,
+            )
+        prev.update(last=last, best=best, ts=int(time.time()))
+        storage.set_meta(conn, INGEST_PERF_META, json.dumps(prev))
+    except Exception:  # noqa: BLE001 — telemetry must never break an ingest
+        pass
+
 
 def _indexed_at_threshold(conn) -> float | None:
     """Return the most precise indexed-at timestamp available."""
@@ -195,34 +253,104 @@ def _index_is_stale(config: Config) -> bool:
     return False
 
 
-class _DmlBatchCapEmbedder:
-    """Caps `.embed()` batch on DirectML so the gte-modernbert seq-512 attention
-    FusedMatMul (batch x seq x seq) can't OOM the GPU. A DML OOM kills the ONNX
-    session with no recovery, so the cap AVOIDS the OOM rather than retrying
-    through a dead session. The cliff is sharp: on an 8GB card batch 16 runs
-    clean while batch 24 already spills nodes to CPU ~7x slower, so the cap is
-    set per-VRAM-tier (see `_auto_dml_embed_cap`). Transparent — every other
-    attribute delegates to the wrapped embedder; CPU/CUDA paths are never wrapped."""
+# Adaptive DML mode re-orders texts by length within a bounded window before
+# batching: the inner tokenizer pads to the LONGEST-IN-BATCH (not the model
+# window), so a batch of short texts pays attention cost for its own length
+# only — but only if short texts actually land together. The window bounds
+# result buffering (results scatter back to input order) and keeps caller
+# progress bars live on huge inputs.
+_DML_ADAPT_WINDOW = 256
+# Conservative chars->tokens estimate for grouping/cap decisions. English BPE
+# runs ~4 chars/token; dividing by 3 OVERESTIMATES token counts, which shrinks
+# the batch — the safe direction (a group that underestimates its true longest
+# sequence can spill to CPU; overestimating only costs a slightly smaller batch).
+_DML_EST_CHARS_PER_TOKEN = 3.0
 
-    def __init__(self, inner, cap: int):
+
+class _DmlBatchCapEmbedder:
+    """Caps `.embed()` batch on DirectML so the attention FusedMatMul
+    (batch x seq x seq) can't OOM the GPU. A DML OOM kills the ONNX session with
+    no recovery, so the cap AVOIDS the OOM rather than retrying through a dead
+    session. The cliff is sharp AND sequence-dependent: on an 8GB card at seq-512
+    batch 16 runs clean while batch 24 spills nodes to CPU ~7x slower; the
+    attention buffer grows with sequence length, so at seq-1024 the same card's
+    clean ceiling drops to ~14 (batch 16 spills, measured ~3-8x slower). The cap
+    is therefore set per VRAM tier AND scaled per sequence length (see
+    `_auto_dml_embed_cap`).
+
+    Two modes:
+    - fixed (`cap_for_seq=None`): clamp the batch size to `cap` and delegate.
+      The explicit `DAECORE_DML_EMBED_BATCH` pin, and the fallback when the
+      inner tokenizer's padding could not be shape-quantized.
+    - adaptive (`cap_for_seq` given): length-group texts within a bounded
+      window and size each batch from ITS OWN estimated longest sequence, so
+      short texts run at the seq-512 base cap instead of the model-window
+      worst case AND pad only to their own length. Results scatter back to
+      input order — callers zip positionally. Requires quantized padding
+      (`_quantize_embedder_padding`): without it every group would present a
+      new (batch, seq) shape and DirectML JIT-compiles kernels per shape,
+      eating the win.
+
+    Transparent — every other attribute delegates to the wrapped embedder;
+    CPU/CUDA paths are never wrapped."""
+
+    def __init__(self, inner, cap: int, *, seq_len: int | None = None,
+                 cap_for_seq=None):
         self._inner = inner
         self._cap = cap
+        self._seq_len = seq_len
+        self._cap_for_seq = cap_for_seq
+
+    def _est_seq(self, text: str) -> int:
+        est = int(len(text or '') / _DML_EST_CHARS_PER_TOKEN) + 2
+        hi = self._seq_len or est
+        return max(8, min(hi, est))
 
     def embed(self, texts, batch_size: int = 64, parallel=None):
-        return self._inner.embed(
-            texts, batch_size=min(batch_size, self._cap), parallel=parallel,
-        )
+        if self._cap_for_seq is None:
+            yield from self._inner.embed(
+                texts, batch_size=min(batch_size, self._cap), parallel=parallel,
+            )
+            return
+        if not isinstance(texts, (list, tuple)):
+            texts = list(texts)
+        for w0 in range(0, len(texts), _DML_ADAPT_WINDOW):
+            window = texts[w0:w0 + _DML_ADAPT_WINDOW]
+            order = sorted(
+                range(len(window)), key=lambda i: len(window[i] or ''),
+                reverse=True,
+            )
+            out: list = [None] * len(window)
+            pos = 0
+            while pos < len(order):
+                # Descending order -> the group's first text is its longest,
+                # so it alone determines the group's safe batch size.
+                cap = self._cap_for_seq(self._est_seq(window[order[pos]]))
+                take = max(1, min(cap, batch_size))
+                group = order[pos:pos + take]
+                embs = self._inner.embed(
+                    [window[i] for i in group],
+                    batch_size=len(group), parallel=parallel,
+                )
+                for off, emb in enumerate(embs):
+                    out[group[off]] = emb
+                pos += len(group)
+            yield from out
 
     def __getattr__(self, name):
         return getattr(self._inner, name)
 
 
-# Conservative VRAM tiers for the gte (seq-512) embedder's DirectML batch cap.
-# The 8GB -> 16 anchor is MEASURED (batch 16 clean; batch 24 spills ~7x slower;
-# the seq-512 attention is the binding cost). Larger tiers are deliberately
-# conservative EXTRAPOLATIONS — a too-high cap OOMs fatally on hardware that
-# can't be tested here, and the cliff is sharp — so they sit well below the
-# linear projection. Power users pin the exact ceiling with DAECORE_DML_EMBED_BATCH.
+# Conservative VRAM tiers for the DirectML embed batch cap, MEASURED at the
+# seq-512 calibration point (`_DML_CAP_CALIB_SEQ`). The 8GB -> 16 anchor is
+# measured (batch 16 clean; batch 24 spills ~7x slower; the attention buffer is
+# the binding cost). Larger tiers are deliberately conservative EXTRAPOLATIONS —
+# a too-high cap OOMs fatally on hardware that can't be tested here, and the
+# cliff is sharp — so they sit well below the linear projection. For windows
+# longer than the calibration, `_auto_dml_embed_cap` scales these DOWN (attention
+# grows with seq). Power users pin the exact ceiling with DAECORE_DML_EMBED_BATCH
+# (absolute — not seq-scaled).
+_DML_CAP_CALIB_SEQ = 512
 _DML_EMBED_CAP_FLOOR = 16
 _DML_EMBED_CAP_TIERS: tuple[tuple[float, int], ...] = (
     (24.0, 48),   # >=24GB (3090/4090-class)
@@ -231,43 +359,178 @@ _DML_EMBED_CAP_TIERS: tuple[tuple[float, int], ...] = (
 )
 
 
-def _auto_dml_embed_cap(vram_gb: float | None) -> int:
-    """The DirectML embed-batch cap for a GPU with `vram_gb` of VRAM. Unknown
-    VRAM (None) falls to the measured-safe floor (16) — fail toward the value
-    proven not to OOM rather than guess high."""
+def _auto_dml_embed_cap(vram_gb: float | None, seq_len: int | None = None) -> int:
+    """The DirectML embed-batch cap for `vram_gb` of VRAM at `seq_len` tokens.
+
+    The VRAM tiers are calibrated at seq-512 (`_DML_CAP_CALIB_SEQ`). The attention
+    buffer grows with sequence length, so a longer window needs a SMALLER batch to
+    stay off the OOM cliff — empirically ~linear on tested hardware (8GB: cap 16
+    clean at seq-512; cap 8 clean, cap 16 spills at seq-1024). The base cap is
+    scaled by `calib_seq / seq_len` for windows longer than the calibration,
+    floored at 1, and NEVER inflated above the base for shorter windows (keep the
+    measured-safe ceiling). Unknown VRAM (None) falls to the seq-512 floor (16)
+    first, then scales — fail toward the value proven not to OOM.
+    """
+    base = _DML_EMBED_CAP_FLOOR
     if vram_gb is not None:
         for min_gb, cap in _DML_EMBED_CAP_TIERS:
             if vram_gb >= min_gb:
-                return cap
-    return _DML_EMBED_CAP_FLOOR
+                base = cap
+                break
+    if seq_len and seq_len > _DML_CAP_CALIB_SEQ:
+        return max(1, (base * _DML_CAP_CALIB_SEQ) // seq_len)
+    return base
 
 
-def _resolve_dml_embed_cap() -> int:
+def _resolve_dml_embed_cap(seq_len: int | None = None) -> int:
     """The effective DirectML embed-batch cap from `DAECORE_DML_EMBED_BATCH`:
-    0 (default) -> auto (VRAM tier); >0 -> that explicit cap; <0 -> 0 meaning
-    'disabled, no cap'. The VRAM probe (memoized, shells out) is reached ONLY in
-    auto mode, so an explicit or disabled setting pays nothing."""
+    0 (default) -> auto (VRAM tier, scaled for `seq_len`); >0 -> that explicit cap
+    (absolute — a power user's pin is not seq-scaled); <0 -> 0 meaning 'disabled,
+    no cap'. The VRAM probe (memoized, shells out) is reached ONLY in auto mode,
+    so an explicit or disabled setting pays nothing."""
     raw = int(envconf.get('DAECORE_DML_EMBED_BATCH'))
     if raw > 0:
         return raw
     if raw < 0:
         return 0
     from daecore.inference.accelerator import detect_gpu_vram_gb
-    return _auto_dml_embed_cap(detect_gpu_vram_gb())
+    return _auto_dml_embed_cap(detect_gpu_vram_gb(), seq_len=seq_len)
 
 
-def _maybe_cap_dml_batch(result, providers):
+def _embedder_seq_len(model_id: str | None) -> int:
+    """The sequence window `model_id`'s embedder actually runs at — the driver of
+    the DirectML batch cap (attention memory scales with it). Delegates to the
+    single source of truth (`config.schema._effective_embedder_max_seq`), which
+    reads the model spec's `max_seq_len` or falls back to DENSE_SEQUENCE_BUDGET."""
+    from daecore.config.schema import _effective_embedder_max_seq
+    return _effective_embedder_max_seq(model_id or storage.EMBED_MODEL)
+
+
+# Progress is cost-weighted, not item-count-weighted. The embed pass runs
+# longest chunks first for DML batching; a raw chunk counter samples the most
+# expensive bucket first and badly overstates ETA. These constants are rough
+# steady-state timing weights, not telemetry: they only need to preserve the
+# order of magnitude between short embeds, full-window embeds, and classifier
+# texts so ETA extrapolates from comparable work units.
+_INGEST_PROGRESS_UNIT_SCALE = 10
+_INGEST_PROGRESS_EMBED_MIN_MS = 16.0
+_INGEST_PROGRESS_EMBED_MAX_MS = 120.0
+_INGEST_PROGRESS_CLASSIFY_MS = 90.0
+
+
+def _estimate_embed_progress_units(
+    text: str, model_id: str | None = None,
+) -> int:
+    """Estimated progress cost for embedding one text.
+
+    The tokenizer is intentionally not invoked here: this runs during planning,
+    before models load. The char/token estimate is the same conservative one
+    used by the adaptive DML wrapper. Units are proportional to expected
+    steady-state milliseconds, scaled to integers for :class:`term.Progress`.
+    """
+    window = max(1, _embedder_seq_len(model_id))
+    est_seq = int(len(text or '') / _DML_EST_CHARS_PER_TOKEN) + 2
+    est_seq = max(8, min(window, est_seq))
+    # Interpolate from a short-text floor to full-window cost. This is not a
+    # benchmark; it prevents the first longest-first slice from representing the
+    # whole job and keeps short-chunk-heavy tails from looking cost-free.
+    frac = min(1.0, max(0.0, est_seq / window))
+    ms = _INGEST_PROGRESS_EMBED_MIN_MS + (
+        (_INGEST_PROGRESS_EMBED_MAX_MS - _INGEST_PROGRESS_EMBED_MIN_MS) * frac
+    )
+    return max(1, int(round(ms * _INGEST_PROGRESS_UNIT_SCALE)))
+
+
+def _estimate_classify_progress_units(n_texts: int) -> int:
+    """Estimated progress cost for classifying ``n_texts`` logical sections."""
+    return max(0, int(n_texts)) * int(
+        round(_INGEST_PROGRESS_CLASSIFY_MS * _INGEST_PROGRESS_UNIT_SCALE)
+    )
+
+
+def _memory_embed_progress_units(
+    records: list,
+    embedding_cache: dict[str, list[float]] | None = None,
+    model_id: str | None = None,
+) -> dict[str, int]:
+    """Progress units for live memory records that will be embedded."""
+    try:
+        from daecore.memory.policy import TERMINAL_STATES
+    except Exception:  # noqa: BLE001 — progress accounting must never block ingest
+        TERMINAL_STATES = set()
+    cache = embedding_cache or {}
+    out: dict[str, int] = {}
+    for record in records or []:
+        content = getattr(record, 'content', '')
+        if not content or content in cache:
+            continue
+        if getattr(record, 'state', None) in TERMINAL_STATES:
+            continue
+        out[content] = _estimate_embed_progress_units(content, model_id)
+    return out
+
+
+def _quantize_embedder_padding(inner) -> bool:
+    """Snap the inner embedder tokenizer's longest-in-batch padding to
+    multiples of 64 tokens. Length-grouped batches otherwise present a nearly
+    continuous run of distinct (batch, seq) input shapes, and DirectML
+    JIT-compiles kernels PER SHAPE — seconds each, which would eat the grouping
+    win. Quantized, at most seq_max/64 sequence shapes exist. Padding stays
+    longest-in-batch (length=None) so short batches keep their savings; a True
+    return is the precondition for the wrapper's adaptive mode. Best-effort:
+    the tokenizer attribute path is embedder-internal (fastembed's
+    OnnxTextModel exposes `model.tokenizer`), so any unexpected shape returns
+    False and the caller falls back to the fixed cap."""
+    for path in ('model.tokenizer', 'tokenizer', 'model.model.tokenizer'):
+        obj = inner
+        try:
+            for attr in path.split('.'):
+                obj = getattr(obj, attr)
+        except AttributeError:
+            continue
+        try:
+            params = dict(obj.padding or {})
+            if not params or params.get('length') is not None:
+                # Fixed-length padding: every batch is already seq_max, so
+                # length-grouping cannot shrink shapes — and sizing groups by
+                # content length would OVERSHOOT (the pad, not the content,
+                # sets the attention cost). Stay on the fixed worst-case cap.
+                return False
+            obj.enable_padding(
+                direction=str(params.get('direction') or 'right'),
+                pad_id=int(params.get('pad_id') or 0),
+                pad_type_id=int(params.get('pad_type_id') or 0),
+                pad_token=str(params.get('pad_token') or '[PAD]'),
+                pad_to_multiple_of=64,
+            )
+            return True
+        except Exception:  # noqa: BLE001 — perf-only; the fixed cap is the safe fallback
+            return False
+    return False
+
+
+def _maybe_cap_dml_batch(result, providers, model_id=None):
     """Wrap `result` with the DirectML embed-batch cap when on DML; a no-op on
     CPU/CUDA (the VRAM probe never fires there) or when the cap is disabled
-    (`DAECORE_DML_EMBED_BATCH` < 0). The cap defaults to a VRAM-tier value so a
-    capable GPU runs larger batches with no manual tuning while an 8GB card stays
-    at its measured-safe floor."""
+    (`DAECORE_DML_EMBED_BATCH` < 0). Auto mode (the default) is ADAPTIVE: the
+    worst-case cap comes from the VRAM tier scaled for the embedder's full
+    sequence window, and batches are then length-grouped and re-sized for
+    their own content (see `_DmlBatchCapEmbedder`), so an 8GB card at seq-1024
+    runs its long chunks at the measured-safe ~8 and its short chunks at the
+    seq-512 ceiling of 16. An explicit `DAECORE_DML_EMBED_BATCH` pin stays
+    absolute: fixed clamp, no re-ordering, no seq scaling."""
     if not (providers and 'DmlExecutionProvider' in providers):
         return result
-    cap = _resolve_dml_embed_cap()
-    if cap > 0:
+    cap = _resolve_dml_embed_cap(_embedder_seq_len(model_id))
+    if cap <= 0:
+        return result
+    raw = int(envconf.get('DAECORE_DML_EMBED_BATCH'))
+    if raw > 0 or not _quantize_embedder_padding(result):
         return _DmlBatchCapEmbedder(result, cap)
-    return result
+    return _DmlBatchCapEmbedder(
+        result, cap, seq_len=_embedder_seq_len(model_id),
+        cap_for_seq=lambda s: _resolve_dml_embed_cap(seq_len=s),
+    )
 
 
 def make_embedder(providers=None, model_id: str | None = None):
@@ -313,7 +576,7 @@ def make_embedder(providers=None, model_id: str | None = None):
         result = LoraOnnxEmbedder(providers=providers)
         _emit_embed_init('factory_call', (time.perf_counter() - t) * 1000)
         _emit_embed_init('total', (time.perf_counter() - t_total) * 1000)
-        return _maybe_cap_dml_batch(result, providers)
+        return _maybe_cap_dml_batch(result, providers, model_id=effective)
     t = time.perf_counter()
     from fastembed import TextEmbedding
     _emit_embed_init('fastembed_import', (time.perf_counter() - t) * 1000)
@@ -334,7 +597,7 @@ def make_embedder(providers=None, model_id: str | None = None):
     )
     _emit_embed_init('factory_call', (time.perf_counter() - t) * 1000)
     _emit_embed_init('total', (time.perf_counter() - t_total) * 1000)
-    return _maybe_cap_dml_batch(result, providers)
+    return _maybe_cap_dml_batch(result, providers, model_id=effective)
 
 
 def _collect_chunks(config: Config) -> list[dict]:
@@ -3163,15 +3426,31 @@ def _build_global_index_core(
         # SAME `ingesting` bar; a store-open failure here just zeroes the memory
         # segment (the projection below also fails soft).
         mem_records, mem_needs = _plan_memory_embed(config, mem_cache)
+        embed_progress_units = {
+            i: _estimate_embed_progress_units(
+                ded_chunks[i].get('content') or '', effective_embedder,
+            )
+            for i in needs
+        }
+        embed_progress_total = sum(embed_progress_units.values())
+        classify_progress_total = _estimate_classify_progress_units(clf_total)
+        mem_progress_units = _memory_embed_progress_units(
+            mem_records, mem_cache, effective_embedder,
+        )
+        mem_progress_total = sum(mem_progress_units.values())
 
         new_emb: dict[str, list[float]] = {}
         embedder = None
         n_refs = 0
         n_memory = 0
-        ingest_total = len(needs) + clf_total + mem_needs
+        ingest_total = (
+            embed_progress_total + classify_progress_total + mem_progress_total
+        )
         # One bar across embed -> classify -> memory. Both models are co-loaded
         # up front (operator choice: single peak-VRAM residency, one progress
-        # line). A zero total renders nothing — a fully warm rebuild stays silent.
+        # line). The bar uses estimated compute-cost units rather than raw item
+        # counts so longest-first embedding does not make ETA pessimistic. A zero
+        # total renders nothing — a fully warm rebuild stays silent.
         with Progress('  ingesting', ingest_total, stream=sys.stderr) as ingest:
             if ingest_total > 0:
                 with _term_task('loading models', stream=sys.stderr) as _t:
@@ -3202,9 +3481,19 @@ def _build_global_index_core(
             # and slows the pass when memory is tight (see _IngestRamGovernor). One
             # instance is shared with the classify segment below (pace-only there).
             gov = _IngestRamGovernor(EMBED_BATCH_SIZE, note_fn=ingest.set_note)
+            perf_embed_s = 0.0
             if needs:
-                done_embed = 0
+                # Longest-first: the adaptive DML wrapper length-groups each
+                # window, so a pre-sorted stream forms homogeneous batches even
+                # across the governor's window slices. Order-free here —
+                # results land in a dict keyed by chunk id.
+                needs.sort(
+                    key=lambda j: len(ded_chunks[j].get('content') or ''),
+                    reverse=True,
+                )
+                done_embed_units = 0
                 pos = 0
+                t_embed = time.perf_counter()
                 while pos < len(needs):
                     bs = gov.before_batch()
                     window = needs[pos:pos + bs]
@@ -3213,9 +3502,10 @@ def _build_global_index_core(
                         embedder.embed(wtexts, batch_size=bs, parallel=None)
                     ):
                         new_emb[ded_ids[window[off]]] = emb.tolist()
-                        done_embed += 1
-                        ingest.update(done_embed)
+                        done_embed_units += embed_progress_units.get(window[off], 1)
+                        ingest.update(done_embed_units)
                     pos += len(window)
+                perf_embed_s = time.perf_counter() - t_embed
 
             # Classify segment: one batched pass across every workspace's pending
             # sections, advancing the shared bar; then stamp ALL chunks (a plan
@@ -3223,11 +3513,14 @@ def _build_global_index_core(
             # governor PACES (no resize) between the classifier's forward passes —
             # resizing could shift a borderline facet stamp, so the index stays
             # reproducible while still yielding when memory is tight.
+            t_classify = time.perf_counter()
             _run_classify(
                 classifier, facet_plans, progress=ingest,
-                progress_base=len(needs), progress_span=clf_total,
+                progress_base=embed_progress_total,
+                progress_span=classify_progress_total,
                 governor=gov,
             )
+            perf_classify_s = time.perf_counter() - t_classify
             for plan in facet_plans:
                 _stamp_chunks_from_plan(plan)
 
@@ -3252,6 +3545,15 @@ def _build_global_index_core(
                 storage.set_meta(conn, 'indexed_at_micro', repr(time.time()))
                 storage.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
                 storage.set_meta(conn, 'config_hash', config.registry_signature or '')
+                _record_ingest_perf(
+                    conn, _ingest_perf_sig(effective_embedder, classifier),
+                    embed_ms=(perf_embed_s * 1000 / len(needs)) if needs else None,
+                    embed_n=len(needs),
+                    classify_ms=(
+                        (perf_classify_s * 1000 / clf_total) if clf_total else None
+                    ),
+                    classify_n=clf_total,
+                )
                 # toml-less source manifests, atomic with the corpus insert (set_meta
                 # inside the already-open explicit tx needs no BEGIN of its own).
                 for _wsid, _manifest in manifest_by_wsid.items():
@@ -3286,7 +3588,8 @@ def _build_global_index_core(
             n_memory = _project_memory_records(
                 conn, config, embedding_cache=mem_cache, records=mem_records,
                 embedder=embedder, progress=ingest,
-                progress_base=len(needs) + clf_total,
+                progress_base=embed_progress_total + classify_progress_total,
+                progress_units_by_content=mem_progress_units,
             )
             if embedder is not None:
                 del embedder
@@ -3517,9 +3820,17 @@ def build_workspace_index(config: Config, registry, workspace_id: str) -> dict:
 
         needs = [i for i, cid in enumerate(ded_ids) if cid not in cache]
         clf_total = sum(len(p['clf_idx']) for p in plans)
+        embed_progress_units = {
+            i: _estimate_embed_progress_units(
+                ded_chunks[i].get('content') or '', effective_embedder,
+            )
+            for i in needs
+        }
+        embed_progress_total = sum(embed_progress_units.values())
+        classify_progress_total = _estimate_classify_progress_units(clf_total)
         new_emb: dict[str, list[float]] = {}
         embedder = None
-        ingest_total = len(needs) + clf_total
+        ingest_total = embed_progress_total + classify_progress_total
         with Progress('  ingesting', ingest_total, stream=sys.stderr) as ingest:
             if ingest_total > 0:
                 with _term_task('loading models', stream=sys.stderr) as _t:
@@ -3538,9 +3849,17 @@ def build_workspace_index(config: Config, registry, workspace_id: str) -> dict:
                     _t.stop(detail=' + '.join(detail) if detail else None)
 
             gov = _IngestRamGovernor(EMBED_BATCH_SIZE, note_fn=ingest.set_note)
+            perf_embed_s = 0.0
             if needs:
-                done_embed = 0
+                # Longest-first for homogeneous adaptive-DML batches; order-free
+                # (results keyed by chunk id). Mirrors the global core.
+                needs.sort(
+                    key=lambda j: len(ded_chunks[j].get('content') or ''),
+                    reverse=True,
+                )
+                done_embed_units = 0
                 pos = 0
+                t_embed = time.perf_counter()
                 while pos < len(needs):
                     bs = gov.before_batch()
                     window = needs[pos:pos + bs]
@@ -3549,14 +3868,18 @@ def build_workspace_index(config: Config, registry, workspace_id: str) -> dict:
                         embedder.embed(wtexts, batch_size=bs, parallel=None)
                     ):
                         new_emb[ded_ids[window[off]]] = emb.tolist()
-                        done_embed += 1
-                        ingest.update(done_embed)
+                        done_embed_units += embed_progress_units.get(window[off], 1)
+                        ingest.update(done_embed_units)
                     pos += len(window)
+                perf_embed_s = time.perf_counter() - t_embed
 
+            t_classify = time.perf_counter()
             _run_classify(
                 ws_classifier, plans, progress=ingest,
-                progress_base=len(needs), progress_span=clf_total, governor=gov,
+                progress_base=embed_progress_total,
+                progress_span=classify_progress_total, governor=gov,
             )
+            perf_classify_s = time.perf_counter() - t_classify
             for p in plans:
                 _stamp_chunks_from_plan(p)
 
@@ -3639,6 +3962,15 @@ def build_workspace_index(config: Config, registry, workspace_id: str) -> dict:
                 storage.set_meta(conn, 'indexed_at_micro', repr(time.time()))
                 storage.set_meta(conn, 'rebuild_nonce', _uuid4().hex)
                 storage.set_meta(conn, 'config_hash', config.registry_signature or '')
+                _record_ingest_perf(
+                    conn, _ingest_perf_sig(effective_embedder, ws_classifier),
+                    embed_ms=(perf_embed_s * 1000 / len(needs)) if needs else None,
+                    embed_n=len(needs),
+                    classify_ms=(
+                        (perf_classify_s * 1000 / clf_total) if clf_total else None
+                    ),
+                    classify_n=clf_total,
+                )
                 try:
                     # Source manifest: written for a toml-LESS workspace (so the
                     # daemon/watcher reconstruct its convention-resolved sources
@@ -3934,6 +4266,7 @@ def _project_memory_records(
     embedder=None,
     progress=None,
     progress_base: int = 0,
+    progress_units_by_content: dict[str, int] | None = None,
 ) -> int:
     """Re-project every live memory record into the freshly built index.
 
@@ -3948,8 +4281,9 @@ def _project_memory_records(
 
     `embedder` is the corpus pass's co-loaded model, reused so the memory phase
     never reloads; None lazy-loads on the first miss. `progress` (+`progress_base`)
-    folds the memory-embed misses into the caller's shared `ingesting` bar;
-    without it a private `ingesting (memory)` bar is owned (the standalone path).
+    folds the memory-embed misses into the caller's shared cost-weighted
+    `ingesting` bar; without it a private `ingesting (memory)` bar is owned (the
+    standalone path).
 
     Fail-soft: a projection failure costs memory-side index freshness only
     (recall falls back to the lexical scorer), never the build. Commits its
@@ -3982,10 +4316,17 @@ def _project_memory_records(
             emb_iter = model.embed(texts, batch_size=EMBED_BATCH_SIZE, parallel=None)
             out = []
             if progress is not None:
-                # Advance the caller's shared `ingesting` bar over the misses.
-                for done, emb in enumerate(emb_iter):
+                # Advance the caller's shared cost-weighted `ingesting` bar over
+                # the misses.
+                done_units = 0
+                units_by_content = progress_units_by_content or {}
+                for text, emb in zip(texts, emb_iter, strict=True):
                     out.append(emb)
-                    progress.update(progress_base + done + 1)
+                    done_units += units_by_content.get(
+                        text,
+                        _estimate_embed_progress_units(text, config.embedder_model),
+                    )
+                    progress.update(progress_base + done_units)
             else:
                 with Progress('  ingesting (memory)', len(texts)) as p:
                     for done, emb in enumerate(emb_iter):

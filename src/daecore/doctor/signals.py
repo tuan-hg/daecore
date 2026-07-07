@@ -62,6 +62,7 @@ SignalName = Literal[
     'live-reindex',
     'source-globs',
     'discovery-cascade-notice',
+    'ingest-perf',
     'sample-query',
     'memory-store',
     'setup-split-scope',

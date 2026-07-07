@@ -73,6 +73,9 @@ FACET_HYPOTHESES: dict[str, str] = {
 
 PREMISE_CHARS = 1100
 MAX_LEN = 320
+# Swept on 8GB DirectML at near-max premises (seq<=320): 48 and 64 plateau at
+# ~63 ms/chunk steady-state, 32/96 no better — no spill cliff in range, unlike
+# the embedder's window-scaled cap.
 BATCH_SIZE = 48
 
 # Pinned thresholds, frozen with the promoted artifact. Two operating points:
@@ -408,8 +411,16 @@ class ComprehensionClassifier:
                 pad_token = str(tok_config.get('pad_token') or pad_token)
             except ValueError:
                 pass
+        # Longest-in-batch padding, snapped to multiples of 32 tokens: batches
+        # arrive length-sorted (see classify_batch), so free-running pad
+        # lengths would present ~one new (batch, seq) input shape per batch
+        # and DirectML JIT-compiles kernels per shape. Snapping bounds the
+        # shape count at MAX_LEN/32 while short batches stay cheap. Padding is
+        # attention-masked, so logits — and the pinned tau tables — are
+        # unchanged.
         tok.enable_padding(
             pad_id=int(config.get('pad_token_id') or 0), pad_token=pad_token,
+            pad_to_multiple_of=32,
         )
         self._tok = tok
         # Explicit `providers` (the write path pins CPU) wins; otherwise the
@@ -498,15 +509,25 @@ class ComprehensionClassifier:
 
         premises = [(t or '')[:PREMISE_CHARS] for t in texts]
         posteriors: list[dict[str, float]] = [{} for _ in texts]
+        # Length-sorted batching: padding is longest-in-batch, so grouping
+        # like lengths cuts wasted pad compute (the forward pass is the whole
+        # cost). Posteriors scatter back by original index — output order and
+        # batch COUNT are unchanged (same progress-unit total) — and each
+        # pair's logits are batch-independent (padding is attention-masked),
+        # so the pinned tau calibration is untouched.
+        order = sorted(
+            range(len(premises)), key=lambda i: len(premises[i]), reverse=True,
+        )
         n_batches = (len(premises) + BATCH_SIZE - 1) // BATCH_SIZE
         total_units = len(FACETS) * n_batches
         done_units = 0
         for facet in FACETS:
             hypothesis = FACET_HYPOTHESES[facet]
-            for start in range(0, len(premises), BATCH_SIZE):
-                batch = premises[start:start + BATCH_SIZE]
+            for start in range(0, len(order), BATCH_SIZE):
+                idxs = order[start:start + BATCH_SIZE]
+                batch = [premises[i] for i in idxs]
                 for offset, p in enumerate(entail_probs(batch, hypothesis)):
-                    posteriors[start + offset][facet] = float(p)
+                    posteriors[idxs[offset]][facet] = float(p)
                 done_units += 1
                 if on_progress is not None:
                     on_progress(done_units, total_units)

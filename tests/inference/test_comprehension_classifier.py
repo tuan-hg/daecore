@@ -4,7 +4,9 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+import daecore.inference.comprehension_classifier as cc
 from daecore.inference.comprehension_classifier import (
     FACET_HYPOTHESES,
     FACETS,
@@ -153,6 +155,60 @@ class VersionIdentityTests(unittest.TestCase):
             (d / 'model.onnx').write_bytes(b'engine')
             v = ComprehensionClassifier(d).version
         self.assertIn('@', v)
+
+
+class ClassifyBatchOrderTests(unittest.TestCase):
+    """classify_batch iterates premises length-sorted (padding efficiency);
+    the posteriors MUST scatter back to input positions — a shifted index
+    would stamp one chunk with another chunk's facets."""
+
+    def _classifier(self, tmp):
+        d = Path(tmp)
+        (d / 'model.onnx').write_bytes(b'engine')
+        (d / 'tokenizer.json').write_text('{}', encoding='utf-8')
+        # backend pinned: _load (stubbed below) is what normally resolves it.
+        clf = ComprehensionClassifier(d, backend='onnx')
+        clf._load = lambda: None  # no model: probs are faked per test
+        return clf
+
+    def test_posteriors_scatter_back_to_input_positions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            clf = self._classifier(tmp)
+            seen_batches = []
+
+            def fake_probs(premises, hypothesis):
+                seen_batches.append([len(p) for p in premises])
+                # Each premise's posterior encodes its own length — any
+                # scatter mistake lands the wrong value on a text.
+                return [len(p) / 10000.0 for p in premises]
+
+            clf._entail_probs_onnx = fake_probs
+            texts = ['a' * n for n in (5, 900, 30, 1200, 1, 400, 77, 640)]
+            with mock.patch.object(cc, 'BATCH_SIZE', 3):
+                stamps = clf.classify_batch(texts)
+
+        for t, s in zip(texts, stamps):
+            expected = min(len(t), cc.PREMISE_CHARS) / 10000.0
+            for facet in FACETS:
+                self.assertAlmostEqual(s.posteriors[facet], expected)
+        # And the pass really ran length-descending within each facet.
+        per_facet = len(seen_batches) // len(FACETS)
+        flat = [n for batch in seen_batches[:per_facet] for n in batch]
+        self.assertEqual(flat, sorted(flat, reverse=True))
+
+    def test_progress_units_unchanged_by_sorting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            clf = self._classifier(tmp)
+            clf._entail_probs_onnx = lambda premises, hypothesis: [0.0] * len(premises)
+            calls = []
+            with mock.patch.object(cc, 'BATCH_SIZE', 3):
+                clf.classify_batch(
+                    ['x' * n for n in (5, 900, 30, 1200)],
+                    on_progress=lambda done, total: calls.append((done, total)),
+                )
+        # ceil(4/3)=2 batches x 5 facets = 10 units, monotonically advanced.
+        self.assertEqual(calls[-1], (10, 10))
+        self.assertEqual([d for d, _ in calls], list(range(1, 11)))
 
 
 if __name__ == '__main__':

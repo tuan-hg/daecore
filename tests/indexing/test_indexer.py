@@ -657,14 +657,20 @@ class DmlBatchCapTests(unittest.TestCase):
         self.assertIs(out, sentinel)   # identity: unwrapped off DML
         probe.assert_not_called()      # hot-path safety: no VRAM probe off DML
 
-    def test_dml_auto_wraps_with_tier_cap(self):
+    def test_dml_auto_wraps_with_window_scaled_tier_cap(self):
+        # The auto cap is the VRAM tier SCALED for the default embedder's
+        # sequence window (8GB tier 16 at the seq-512 calibration -> 8 at the
+        # shipping seq-1024 default). A plain recording embedder exposes no
+        # tokenizer to shape-quantize, so the wrapper stays in fixed mode.
         inner = _RecordingEmbedder(dim=4)
         with mock.patch.dict(os.environ, {'DAECORE_DML_EMBED_BATCH': '0'}), \
                 mock.patch(self._PROBE, return_value=8.0):
             out = indexer._maybe_cap_dml_batch(
                 inner, ['DmlExecutionProvider', 'CPUExecutionProvider'])
         self.assertIsInstance(out, indexer._DmlBatchCapEmbedder)
-        self.assertEqual(out._cap, 16)  # 8GB-class -> measured-safe floor
+        seq = indexer._embedder_seq_len(None)
+        self.assertEqual(out._cap, indexer._auto_dml_embed_cap(8.0, seq_len=seq))
+        self.assertIsNone(out._cap_for_seq)  # no tokenizer -> fixed mode
 
     def test_dml_disabled_does_not_wrap(self):
         inner = _RecordingEmbedder(dim=4)

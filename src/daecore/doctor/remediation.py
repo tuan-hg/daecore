@@ -960,6 +960,14 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
                     '.daecoreignore, or set [discovery] cascade = true to accept and silence '
                     'this notice.',
     ),
+    'ingest-perf': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Investigate the slow ingest (GPU batches spilling to CPU, a '
+                    'provider/driver fallback, RAM-governor throttling), then re-run it; '
+                    'the baseline resets automatically when the embedder/classifier '
+                    'stack changes.',
+    ),
     'sample-query': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
