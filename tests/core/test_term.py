@@ -134,7 +134,7 @@ class TestReport:
         lines = [ln for ln in text.splitlines() if ln.strip()]
         assert len(lines) == 3  # off-tty: one un-wrapped line per row, no hanging indent
         value_col = max(len(r[1]) for r in rows) + 7  # leaders end at a fixed column
-        for ln, (_, _, val) in zip(lines, rows):
+        for ln, (_, _, val) in zip(lines, rows, strict=True):
             assert ln[value_col:].startswith(val)  # value sits at the fixed column
             assert ln[value_col - 2] == "."  # a dot leader sits just before the value
         assert "+ python" in text and "! source-quality" in text

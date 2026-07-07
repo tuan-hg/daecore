@@ -38,6 +38,66 @@ markdown corpus (per daecore.toml [[sources]])
                 + read-only inventory resources
 ```
 
+## Package layering
+
+The dependency structure is an enforced invariant, not a convention:
+`tests/core/test_architecture_layering.py` walks every module-level import
+and fails on any package edge outside its `ALLOWED` table — in both
+directions, so the table can neither drift behind reality nor accumulate
+aspirational entries. Function-scoped (lazy) imports are exempt by design:
+they are the sanctioned pattern for startup latency and optional heavy
+dependencies.
+
+```
+root leaves   paths · envconf · time_utils · term · _version · _branding
+              (import zero daecore code; freely importable by anyone)
+
+data plane    storage ─→ memory        (detect.py schema-version probe ONLY)
+              store   ─→ memory        (WAL queue flushes MemoryRecords)
+
+domain        memory ⇄ inference       (documented pair — see exceptions)
+              memory ─→ storage, observability
+
+retrieval     retrieval ─→ memory, inference, storage, config, parsers,
+                           observability
+
+policy        salience ─→ memory, retrieval, config
+              agentic  ─→ retrieval, observability
+
+serving       server ─→ retrieval, memory, storage, agentic, workspace,
+                        daemon, mcp, config, observability
+              ui     ─→ retrieval, storage, config, observability
+
+operator      cli · doctor · setup     (wide by design — they wire to the
+                                        subsystems they front)
+
+evaluation    eval ─→ memory, retrieval, salience
+```
+
+Placement rules:
+
+- A generic helper becomes a **root leaf module** only if it imports zero
+  daecore code; otherwise it belongs to the package that owns its domain.
+- New one-shot store migrations go in `memory/migrations/`.
+- New doctor checks register in the doctor check registry, new CLI verbs in
+  their own `cli/<name>_commands.py` module.
+- A new module-level edge between packages is an **architecture change**:
+  update the `ALLOWED` table and this section in the same commit,
+  deliberately.
+
+Documented exceptions:
+
+- `memory ⇄ inference` is a deliberate two-package pair —
+  `memory/native_import.py` warms the write classifier while
+  `inference/comprehension_classifier.py` reads `CLASSIFIER_FACETS` from
+  memory's coordinate schema. Breaking the cycle requires extracting the
+  facet constants; until then both halves are pinned in the table.
+- `storage → memory` exists solely so `storage/detect.py` can read
+  `MEMORY_SCHEMA_VERSION` for compat detection; a dedicated test pins that
+  no other name and no other file widens the edge.
+- `daecore.memory` never imports `daecore.eval` at module level (enforced;
+  the eval helpers live at `daecore.eval.memory` and are not re-exported).
+
 ## Configuration
 
 `daecore.toml` at the repo root drives everything. The full schema lives in

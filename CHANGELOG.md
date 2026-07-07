@@ -6,6 +6,22 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: package layout — root subsystems became packages; import paths
+  moved (2026-07-07).** Pure-move restructuring with the layering now
+  enforced by an executable contract (`tests/core/test_architecture_layering.py`;
+  see ARCHITECTURE.md "Package layering"). Import-path changes:
+  `daecore.admission_prototypes` → `daecore.admission.prototypes`
+  (`daecore.admission`'s public surface is unchanged);
+  `daecore.recall_policy` → `daecore.retrieval.recall_policy`;
+  `daecore.humanize` removed — `format_duration_ms_with_seconds` now lives in
+  `daecore.term`; the six one-shot migration modules moved under
+  `daecore.memory.migrations.*`; `utc_now`/`format_time` moved to the new
+  root leaf `daecore.time_utils` (`daecore.memory.schema` still exposes them
+  for its own types); `daecore.backup` is now a package (public names
+  unchanged). Also from the preceding hardening pass: `daecore.memory` no
+  longer re-exports the eval helpers — import them from
+  `daecore.eval.memory`.
+
 - **Fixed: a memory record with a retired taxonomy value made the whole store
   unreadable (2026-07-02).** `MemoryRecord.from_dict` runs on every stored row,
   so one record carrying a value a schema migration removed — the pre-5-facet
