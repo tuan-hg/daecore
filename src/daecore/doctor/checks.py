@@ -1926,6 +1926,7 @@ def _check_cwd_workspace_absorbed(config) -> DoctorFinding:
     chunk_count: int | None = None
     try:
         import sqlite3 as _sqlite3
+
         from daecore.paths import home as _home
         idx = _home() / 'index.db'
         if idx.exists():
@@ -2418,8 +2419,7 @@ def _check_mcp_json_template_hash(project_root: Path) -> DoctorFinding:
 
     # Compute the expected template hash from the bundled patch template.
     try:
-        from daecore.sentinel.hashing import compute_content_hash
-        from daecore.sentinel.hashing import normalise_newlines
+        from daecore.sentinel.hashing import compute_content_hash, normalise_newlines
         from daecore.setup import template_root as _template_root
 
         tmpl_path = _template_root() / 'claude-code' / 'mcp.json.patch'
@@ -3716,13 +3716,13 @@ def _check_setup_template_drift(project_root: Path) -> DoctorFinding:
     # Lazy imports avoid a circular dependency at module load time
     # (doctor -> setup is a layering inversion that is safe when deferred).
     try:
+        from daecore import _version
+        from daecore.setup.cli import HOST_NAMES
         from daecore.setup.config import load_setup_config
         from daecore.setup.detection import detect_all
+        from daecore.setup.merge import MergeAction
         from daecore.setup.plan import build_plan
         from daecore.setup.render import build_render_params
-        from daecore.setup.cli import HOST_NAMES
-        from daecore.setup.merge import MergeAction
-        from daecore import _version
     except Exception as exc:  # noqa: BLE001 -- import failure -> SKIP, not crash
         return DoctorFinding(
             'setup-template-drift', 'SKIP',

@@ -88,7 +88,7 @@ class _Step:
         self.label = label
         self._task: term._Task | None = None
 
-    def __enter__(self) -> '_Step':
+    def __enter__(self) -> _Step:
         self._task = term.task(self.label, stream=sys.stdout)
         self._task.__enter__()
         return self
@@ -1034,7 +1034,6 @@ def cmd_update(args) -> int:
         print(f'daecore update: auto-update {state} ({changed_path})')
         return 0
 
-    import time
     _enable_windows_vt()
     try:
         plan = build_plan(args)

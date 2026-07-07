@@ -100,6 +100,18 @@ class KeychainCommonResolveKeyTests:
         fake_keyring.raise_on_get = OSError("keychain transport unavailable")
         assert keychain_common.resolve_key() is None
 
+    def test_non_narrowed_exception_propagates_instead_of_falling_through(self, fake_keyring):
+        # AttributeError is NOT in the narrowed tuple (ImportError,
+        # RuntimeError, OSError, ValueError) `resolve_key` catches around
+        # `keyring.get_password` / `set_password` (see the docstring:
+        # "Everything else is treated as a programming bug and
+        # re-raised"). Sibling of the DBus/OSError fallthrough test
+        # above, but for the complementary case: a programming bug must
+        # raise, not be swallowed into the same silent None return.
+        fake_keyring.raise_on_get = AttributeError("keyring lib: unexpected result shape")
+        with pytest.raises(AttributeError, match="unexpected result shape"):
+            keychain_common.resolve_key()
+
 
 class SqlcipherKeystoreOsKeychainTierTests:
     """Wires through to OS_KEYCHAIN tier end-to-end."""
@@ -120,6 +132,51 @@ class SqlcipherKeystoreOsKeychainTierTests:
         assert verdict.backend is sk.KeystoreBackend.OS_KEYCHAIN
         assert verdict.key is not None
         assert len(verdict.key) == sk.KEYSTORE_KEY_BYTES
+
+    def test_try_os_keychain_backend_propagates_non_narrowed_exception(self, fake_keyring):
+        # TypeError is NOT in the narrowed tuple (ImportError, OSError,
+        # ValueError, RuntimeError) `_try_os_keychain_backend` catches
+        # around `module.resolve_key()`. Exercises the REAL call chain
+        # (`_try_os_keychain_backend` -> `keychain_windows.resolve_key`
+        # (same object as `keychain_common.resolve_key`, see
+        # `KeychainShimUniformityTests`) -> `keyring.get_password`), so
+        # this pins BOTH except-tuples on that path in one assertion: a
+        # future broadening of either one would swallow the bug into a
+        # silent None (demoting the daemon to MACHINE_DERIVED) instead
+        # of raising.
+        fake_keyring.raise_on_get = TypeError("keyring lib: bad argument shape")
+        with pytest.raises(TypeError, match="bad argument shape"):
+            sk._try_os_keychain_backend()
+
+
+class SqlcipherKeystoreTpmTierTests:
+    """`_try_tpm_backend` exception-narrowing discipline.
+
+    Platform-agnostic (unlike `SqlcipherKeystoreTpmWindowsTierTests`
+    below, which needs real DPAPI/win32crypt): mocks whichever TPM shim
+    `_platform_module_name` resolves to on the current test platform, so
+    it runs the same way on Windows/macOS/Linux CI.
+    """
+
+    def test_try_tpm_backend_propagates_non_narrowed_exception(self, monkeypatch):
+        # AttributeError is NOT in the narrowed tuple (ImportError,
+        # OSError, ValueError, RuntimeError) `_try_tpm_backend` catches
+        # around `module.resolve_key()` -- its own docstring names
+        # "AttributeError on wrong contract shape" as the example
+        # programming-bug category that must still raise. A future
+        # `except Exception:` broadening here would swallow it into a
+        # silent None (fall through to the OS-keychain tier) instead.
+        import importlib
+
+        module_name = sk._platform_module_name("tpm")
+        tpm_module = importlib.import_module(module_name)
+
+        def _raise():
+            raise AttributeError("tpm backend: wrong contract shape")
+
+        monkeypatch.setattr(tpm_module, "resolve_key", _raise)
+        with pytest.raises(AttributeError, match="wrong contract shape"):
+            sk._try_tpm_backend()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="DPAPI is Windows-only")

@@ -47,7 +47,7 @@ def _render_salience_markdown(entries) -> str:
     lines.append('|---|---|---|---|---|---|---|')
     for e in entries:
         score = e.get('top_score')
-        score_s = f'{score:.3f}' if isinstance(score, (int, float)) else '-'
+        score_s = f'{score:.3f}' if isinstance(score, int | float) else '-'
         reasons = ', '.join(e.get('reasons') or []) or '-'
         lines.append(
             f"| `{e.get('ts', '-')}` | {e.get('decision', '-')} | {e.get('channel', '-')} | "

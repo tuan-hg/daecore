@@ -864,6 +864,7 @@ class SemanticSearcher:
         (None/canonical -> canonical, else -> imported). Unstamped memory (no
         stored class, no authority) stays null."""
         import json
+
         from daecore.memory.coordinates import epistemic_class_for_authority
         meta = self._row_get(row, 'metadata')
         if meta:

@@ -7,14 +7,13 @@ focused cases for merge convergence and replacement-free retirement.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
 from daecore.memory.as_of import apply_as_of, parse_as_of, version_at, walk_chain
 from daecore.memory.schema import MemoryRecord, MemoryState, MemoryTier
 
-UTC = timezone.utc
 T0 = datetime(2026, 1, 1, tzinfo=UTC)   # v1 born
 T1 = datetime(2026, 3, 1, tzinfo=UTC)   # v1 -> v2
 T2 = datetime(2026, 6, 1, tzinfo=UTC)   # v2 -> v3 (active head)
@@ -159,8 +158,16 @@ def test_apply_as_of_expands_merge_into_co_valid_set():
 def test_convergence_flattens_and_co_valid_pick_is_deterministic(caplog):
     # Content-addressed collapse: v1 and v1b both superseded into v3 with
     # OVERLAPPING validity (both born T0). walk_chain flattens the convergence;
-    # at a T in the overlap both are co-valid -> deterministic latest-authored
-    # pick + warning (never a crash, never a wrong drop).
+    # at a T in the overlap both are co-valid -> deterministic pick + warning
+    # (never a crash, never a wrong drop). v1 and v1b TIE on created_at (both
+    # T0), so versions_at's sort key `(created_at, id)` with `reverse=True`
+    # falls to the secondary `.id` key: 'v1b' > 'v1' lexicographically, so
+    # 'v1b' sorts first under reverse=True and wins -- confirmed empirically
+    # against the production sort (independent of chain input order). Pinning
+    # the exact id (not just membership in {'v1', 'v1b'}) catches a flipped
+    # tie-break sort (e.g. `reverse=False`, which would pick 'v1') or a
+    # dropped secondary `.id` key (which would make the pick depend on
+    # walk_chain's traversal order instead of being deterministic).
     v1 = _rec('v1', 'alpha release', created_at=T0, superseded_by='v3', superseded_at=T1)
     v1b = _rec('v1b', 'alpha hotfix', created_at=T0, superseded_by='v3', superseded_at=T2)
     v3 = _rec('v3', 'stable release', created_at=T2, state=MemoryState.ACTIVE, lifecycle='active')
@@ -168,7 +175,7 @@ def test_convergence_flattens_and_co_valid_pick_is_deterministic(caplog):
     assert {r.id for r in walk_chain(store, v3)} == {'v3', 'v1', 'v1b'}
     with caplog.at_level(logging.WARNING, logger='daecore.memory.as_of'):
         got = version_at(walk_chain(store, v3), datetime(2026, 2, 1, tzinfo=UTC))
-    assert got.id in {'v1', 'v1b'}
+    assert got.id == 'v1b'
     assert any('co-valid' in r.message for r in caplog.records)
 
 

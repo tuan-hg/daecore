@@ -101,6 +101,29 @@ class RestartFlowTests(unittest.TestCase):
         code, _mocks = self._run(spawn_ok=False)
         self.assertEqual(code, 1)
 
+    def test_no_live_pidfile_skips_terminate_and_falls_through_to_wait(self):
+        # Kills: cmd_restart's `if pid is not None and not
+        # _terminate_pid(pid)` guard regressing to call _terminate_pid(None)
+        # or to skip the wait-for-tcp-down fall-through entirely when no
+        # live pidfile claims the port. Every other fixture hardcodes
+        # pid=4242; this is the only test driving the pid=None branch.
+        code, mocks = self._run(pid=None)
+        self.assertEqual(code, 0)
+        mocks['_terminate_pid'].assert_not_called()
+        mocks['_wait_for_tcp_down'].assert_called_once_with('127.0.0.1', 7424)
+        mocks['_spawn_and_wait_with_backoff'].assert_called_once()
+
+    def test_no_live_pidfile_and_port_still_bound_aborts(self):
+        # Kills: a mutant that ignores _wait_for_tcp_down's return value on
+        # the pid=None path specifically (e.g. always falls through to
+        # spawn once pid is None, instead of aborting when the port never
+        # frees). Distinct from test_port_still_bound_after_kill_aborts,
+        # which covers the same guard on the pid-known/_terminate_pid path.
+        code, mocks = self._run(pid=None, tcp_down_ok=False)
+        self.assertEqual(code, 1)
+        mocks['_terminate_pid'].assert_not_called()
+        mocks['_spawn_and_wait_with_backoff'].assert_not_called()
+
     def test_untrusted_port_is_never_terminated(self):
         # Port bound, health does not answer as daecore, pidfile fails the
         # launcher's identity check: a stale pidfile plus a recycled PID

@@ -12,6 +12,7 @@ and re-exported from daecore.server.__init__ for test access.
 from __future__ import annotations
 
 import uuid as _uuid_mod
+from datetime import UTC
 
 from daecore import envconf
 from daecore.agentic import attach_evidence
@@ -525,7 +526,7 @@ def _search_corpus_by_facets(
         )
     if not facet_rowids:
         return []
-    from daecore.retrieval.oci_ranker import QueryContext, OPERATION_COEFFICIENTS
+    from daecore.retrieval.oci_ranker import OPERATION_COEFFICIENTS, QueryContext
 
     # The operation's facet is a soft coordinate (the OCI re-rank weight), not a
     # membership gate; a single explicit content_type is the legacy fallback.
@@ -821,9 +822,8 @@ def _to_utc_iso(dt) -> str:
     same-instant offset string, mis-ranking same-date memory-vs-corpus items.
     Normalizing every memory timestamp to a UTC offset keeps the compare monotone.
     """
-    from datetime import timezone
-    aware = dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
-    return aware.astimezone(timezone.utc).isoformat()
+    aware = dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+    return aware.astimezone(UTC).isoformat()
 
 
 def _recent_memory_items(max_results: int) -> list[dict]:
@@ -918,14 +918,18 @@ def _recent_corpus_items(max_results: int) -> list[dict]:
         ).fetchall()
     except Exception:  # noqa: BLE001 — corpus recency best-effort
         return []
+    def _col(row, key: str, idx: int):
+        # sqlite3.Row supports key access; a plain-tuple fallback keeps the
+        # shape tolerant of row_factory differences.
+        return row[key] if hasattr(row, 'keys') else row[idx]
+
     items = []
     for row in rows:
-        get = (lambda k, i: row[k] if hasattr(row, 'keys') else row[i])
-        cd = get('corpus_date', 3)
+        cd = _col(row, 'corpus_date', 3)
         items.append({
-            'title': get('source_path', 1) or get('source', 0) or '?',
-            'text': get('content', 2) or '',
-            'source_path': get('source_path', 1),
+            'title': _col(row, 'source_path', 1) or _col(row, 'source', 0) or '?',
+            'text': _col(row, 'content', 2) or '',
+            'source_path': _col(row, 'source_path', 1),
             'memory_class': 'corpus',
             'last_modified': f'{cd}T00:00:00+00:00' if cd else None,
         })

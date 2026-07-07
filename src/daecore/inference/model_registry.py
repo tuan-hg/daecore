@@ -116,7 +116,7 @@ def _clamp_tokenizer_max_length(tc_path: Path, cap: int) -> None:
     or an over-cap value gets clamped, never a legitimate smaller length)."""
     tc = json.loads(tc_path.read_text(encoding="utf-8"))
     cur = tc.get("model_max_length")
-    if not isinstance(cur, (int, float)) or isinstance(cur, bool) or cur > cap:
+    if not isinstance(cur, int | float) or isinstance(cur, bool) or cur > cap:
         tc["model_max_length"] = cap
         tc_path.write_text(json.dumps(tc), encoding="utf-8")
 

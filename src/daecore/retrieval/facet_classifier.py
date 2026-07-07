@@ -20,9 +20,8 @@ from __future__ import annotations
 
 import fnmatch
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Sequence
-
 
 # --- Deterministic facet resolution (wins over the learned classifier) -----
 
@@ -173,7 +172,7 @@ def resolve_deterministic_facets(
             # legacy frontmatter `type: rule` / `type: design` still resolves
             # (and folds to its successor below) rather than silently deferring
             # to the classifier.
-            from daecore.memory.coordinates import ContentType, ROUTING_FOLD_ALIASES
+            from daecore.memory.coordinates import ROUTING_FOLD_ALIASES, ContentType
             acceptable = {c.value for c in ContentType} | set(ROUTING_FOLD_ALIASES)
             if fm_type in acceptable:
                 content_type, source = fm_type, "frontmatter"

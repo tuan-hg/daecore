@@ -18,7 +18,6 @@ regardless of how the base was produced.
 """
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -97,7 +96,10 @@ def temporal_validity_decay(ctx: QueryContext, record: MemoryRecord) -> float:
 
 
 def _decay(days: float) -> float:
-    return math.exp(-abs(days) / _TEMPORAL_HALFLIFE_DAYS)
+    # True half-life decay: the score halves every _TEMPORAL_HALFLIFE_DAYS, so a
+    # record one half-life outside its validity window scores exactly 0.5 — matching
+    # this module's contract and oci_ranker's recency half-life. _decay(0.0) == 1.0.
+    return 0.5 ** (abs(days) / _TEMPORAL_HALFLIFE_DAYS)
 
 
 def causal_proximity(ctx: QueryContext, record: MemoryRecord) -> float:

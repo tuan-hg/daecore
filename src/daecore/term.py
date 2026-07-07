@@ -310,7 +310,7 @@ class _Task:
         self._animate = use_color(self._s)  # a color-capable TTY drives animation
         self._frames = _SPIN_UNICODE if use_unicode(self._s) else _SPIN_ASCII
 
-    def __enter__(self) -> '_Task':
+    def __enter__(self) -> _Task:
         self._t0 = time.monotonic()
         if self._animate:
             self._thread = threading.Thread(target=self._loop, daemon=True)
@@ -759,7 +759,7 @@ class Progress:
             self.stream.write(f'{self.label}: {state} in {elapsed}\n')
             self.stream.flush()
 
-    def __enter__(self) -> 'Progress':
+    def __enter__(self) -> Progress:
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:

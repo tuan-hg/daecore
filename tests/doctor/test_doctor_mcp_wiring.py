@@ -331,6 +331,27 @@ class CheckMcpJsonPathsTests(unittest.TestCase):
         self.assertEqual(status, 'FAIL')
         self.assertIn('daecore.args[0]', msg)
 
+    def test_bare_command_no_separator_returns_ok(self):
+        """command has no '/' or '\\' (e.g. bare 'python', PATH-resolved)
+        -> the separator heuristic must skip the filesystem-existence
+        check entirely, not FAIL on a nonexistent './python' file. Kills
+        a mutant that drops the ``'/' in command or '\\' in command``
+        guard and always resolves ``command`` as a literal path."""
+        data = {
+            'mcpServers': {
+                'daecore': {
+                    'command': 'python',
+                    'args': [],
+                }
+            }
+        }
+        _write_mcp_json(self.tmp, data)
+        _finding = _check_mcp_json_paths(self.tmp)
+        name, status, msg = _finding.name, _finding.status, _finding.message
+        self.assertEqual(name, 'mcp-json-paths')
+        self.assertEqual(status, 'OK')
+        self.assertEqual(msg, 'all paths in .mcp.json resolve')
+
     def test_unparseable_mcp_json_returns_fail(self):
         """Corrupt JSON → FAIL."""
         (self.tmp / '.mcp.json').write_text('{bad json', encoding='utf-8')
@@ -374,8 +395,7 @@ class CheckMcpJsonTemplateHashTests(unittest.TestCase):
 
     def _current_template_hash(self) -> str:
         """Compute the current expected template hash the same way plan.py does."""
-        from daecore.sentinel.hashing import compute_content_hash
-        from daecore.sentinel.hashing import normalise_newlines
+        from daecore.sentinel.hashing import compute_content_hash, normalise_newlines
         from daecore.setup import template_root
 
         tmpl = template_root() / 'claude-code' / 'mcp.json.patch'

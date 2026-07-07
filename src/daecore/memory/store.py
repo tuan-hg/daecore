@@ -15,11 +15,11 @@ from daecore.memory.engine import (
     _PRODUCER_HISTORY_CAP,
     _PROMOTION_DISTINCT_QUERIES_THRESHOLD,
     _QUERY_BEARING_EVENT_TYPES,
+    _WORKSPACE_UNSET,
     ACTIVATION_PROFILES,
     DEFAULT_OVERLOAD_THRESHOLD,
     DEFAULT_OVERLOAD_WINDOW_HOURS,
     Engine,
-    _WORKSPACE_UNSET,
     _constrain_content,
     _fit_utf8,
 )

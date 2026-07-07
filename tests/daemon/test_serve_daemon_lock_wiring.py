@@ -50,6 +50,12 @@ def _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, srv_mod):
     # stub — the lock-wiring assertions don't need real model loads.
     monkeypatch.setattr(cli_daemon, '_preflight_warmup', lambda: None)
     monkeypatch.setattr(cli_daemon, '_start_heartbeat', lambda *_a, **_k: None)
+    # The reconciler loop is a daemon thread that outlives cmd_serve's return
+    # (run_http is stubbed, so cmd_serve exits immediately while the loop keeps
+    # atomic-writing reconciler_state.json into this test's now-stale tmp home).
+    # Leaked threads then fire inside LATER tests' mock windows — the
+    # test_server_guards Path.replace flake in full-suite order. Never start it.
+    monkeypatch.setattr(cli_daemon, '_start_reconciler_loop', lambda *_a, **_k: None)
     monkeypatch.setattr(srv_mod, 'run_http', lambda host, port: None)
 
 
@@ -154,6 +160,9 @@ class LockContractIntegrationTests:
         monkeypatch.setattr(cli_daemon, '_check_singleton', lambda *_a, **_k: None)
         monkeypatch.setattr(cli_daemon, '_preflight_embed_warmup', lambda: None)
         monkeypatch.setattr(cli_daemon, '_start_heartbeat', lambda *_a, **_k: None)
+        # See _neutralise_cmd_serve_side_effects: the reconciler daemon thread
+        # must never start, or it leaks past this test into later mock windows.
+        monkeypatch.setattr(cli_daemon, '_start_reconciler_loop', lambda *_a, **_k: None)
         monkeypatch.setattr(srv_mod, 'run_http', blocking_run_http)
         # IMPORTANT: do NOT monkeypatch acquire_exclusive — the real OS-level
         # lock is what runtime.health() probes. A regression that wraps with

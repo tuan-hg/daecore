@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sys
+from datetime import UTC
 from pathlib import Path
 
 from daecore import envconf
@@ -271,7 +272,7 @@ def cmd_reclassify(args) -> int:
     reports the in-scope population and exits without mutating anything.
     """
     import time
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     from daecore import term
     from daecore.inference import comprehension_classifier as cc
@@ -379,7 +380,7 @@ def cmd_reclassify(args) -> int:
             return 1
         t.stop(detail=getattr(classifier, 'version', None) or 'ready')
 
-    stamp = datetime.now(tz=timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+    stamp = datetime.now(tz=UTC).strftime('%Y%m%dT%H%M%SZ')
     backup_dir = home() / 'backups' / f'reclassify-{stamp}'
     if in_scope:
         with term.task('backup store', stream=sys.stdout) as t:
@@ -679,7 +680,7 @@ def cmd_memory_sync_native(args):
 
 def cmd_memory_eval(args):
     """Evaluate generated-memory retrieval against a JSONL golden set."""
-    from daecore.memory import evaluate_memory_cases, load_memory_golden_set
+    from daecore.eval.memory import evaluate_memory_cases, load_memory_golden_set
 
     cases = load_memory_golden_set(Path(args.golden))
     context_only = [
@@ -715,7 +716,7 @@ def cmd_memory_eval(args):
 def cmd_memory_eval_context(args):
     """Evaluate saved brief JSON bundles against context cases."""
     from daecore.eval.context import evaluate_context_bundle_cases
-    from daecore.memory import load_memory_golden_set
+    from daecore.eval.memory import load_memory_golden_set
 
     cases = load_memory_golden_set(Path(args.golden))
     payload = json.loads(Path(args.bundle).read_text(encoding='utf-8'))
@@ -737,7 +738,8 @@ def cmd_memory_capture_context(args):
     """Capture live brief-equivalent bundles for context eval."""
     from daecore import storage
     from daecore.eval.context import capture_context_bundles_for_cases
-    from daecore.memory import MemoryStore, load_memory_golden_set
+    from daecore.eval.memory import load_memory_golden_set
+    from daecore.memory import MemoryStore
     from daecore.retrieval import capture_context_source_results
     from daecore.retrieval.indexer import (
         _index_is_stale,
@@ -821,7 +823,7 @@ def cmd_memory_capture_context(args):
 
 def cmd_memory_bootstrap_golden(args):
     """Derive a starter generated-memory golden set from the local memory store."""
-    from daecore.memory import build_memory_golden_cases, write_memory_golden_set
+    from daecore.eval.memory import build_memory_golden_cases, write_memory_golden_set
 
     config = _load_config(args)
     output = Path(args.output) if args.output else config.repo_root / 'eval' / 'memory_golden.jsonl'
@@ -843,7 +845,7 @@ def cmd_memory_bootstrap_golden(args):
 
 def cmd_memory_baseline(args):
     """Run and optionally save a generated-memory pre-training baseline report."""
-    from daecore.memory import build_memory_eval_baseline, load_memory_golden_set
+    from daecore.eval.memory import build_memory_eval_baseline, load_memory_golden_set
 
     golden_path = Path(args.golden)
     cases = load_memory_golden_set(golden_path)

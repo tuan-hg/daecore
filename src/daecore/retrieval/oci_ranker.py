@@ -31,7 +31,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 MODES = ('off', 'shadow', 'on')
 
@@ -82,11 +82,16 @@ class QueryContext:
     """Coordinates known about the QUERY side. Every field optional —
     missing fields null the corresponding axis. `facet` (set by callers that
     route on the content-type axis directly) takes precedence over the
-    tool-name affinity map."""
+    tool-name affinity map.
+
+    Bi-temporal ``as_of`` deliberately does NOT live here: snapshot recall is
+    resolved at the MCP tool layer (``server/tools``, backed by
+    ``daecore.memory.as_of``) before ranking, so the ranker never sees a
+    time-travel axis. (A prior ``as_of`` field sat unread and unwritten on
+    this class; removed as dark code.)"""
     tool: str | None = None
     facet: str | None = None
     zone: str | None = None
-    as_of: str | None = None
 
 
 @dataclass(frozen=True)
@@ -192,7 +197,7 @@ def _parse_date(value) -> datetime | None:
     except (ValueError, OverflowError):
         return None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+        parsed = parsed.replace(tzinfo=UTC)
     return parsed
 
 
@@ -273,7 +278,7 @@ def extract_features(row, *, position: int, pool_size: int,
 
     corpus_date = _parse_date(_row_get(row, 'corpus_date'))
     if corpus_date is not None:
-        reference = now or datetime.now(timezone.utc)
+        reference = now or datetime.now(UTC)
         age_days = max(0.0, (reference - corpus_date).total_seconds() / 86400.0)
         features['recency'] = math.exp(-math.log(2.0) * age_days / _RECENCY_HALFLIFE_DAYS)
     else:
@@ -315,7 +320,7 @@ def rank(rows, *, config: OciRankConfig, context: QueryContext,
     if now is None:
         # Resolved once per call, not per row — recency decay across one
         # pool must share a single reference instant anyway.
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
     coefficients = config.coefficients_for(context.tool)
     pool_size = len(rows)
     scored = []

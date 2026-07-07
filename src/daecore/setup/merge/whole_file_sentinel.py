@@ -34,8 +34,7 @@ import difflib
 import re
 from pathlib import Path
 
-from daecore.sentinel.hashing import compute_content_hash
-from daecore.sentinel.hashing import normalise_newlines
+from daecore.sentinel.hashing import compute_content_hash, normalise_newlines
 from daecore.sentinel.marker import parse_marker, render_marker
 from daecore.sentinel.ownership import parse_ownership_line
 from daecore.sentinel.types import SentinelKey

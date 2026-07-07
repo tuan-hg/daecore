@@ -74,7 +74,6 @@ from daecore.server.lifecycle import (
     _get_salience_engine,
     _get_searcher,
     _get_write_queue,
-    _start_salience_warm,
     _maybe_migrate_per_repo_memory,
     _profile,
     _profile_recall,
@@ -82,6 +81,7 @@ from daecore.server.lifecycle import (
     _recall_path_is_warm,
     _resolve_active_workspace,
     _resolve_rerank_eager,
+    _start_salience_warm,
     _sync_record_index,
     _sync_record_index_safe,
     _warmup,
@@ -108,13 +108,13 @@ from daecore.server.search import (
     _query_variant_pairs,
     _recent_corpus_items,
     _recent_memory_items,
+    _resolve_scoping,
+    _resolve_workspace_ids,
     _scope_filter_memtable_entries,
     _search_corpus,
     _search_corpus_by_facets,
     _search_corpus_for_profile,
     _search_corpus_timeline,
-    _resolve_scoping,
-    _resolve_workspace_ids,
     _search_history_merged,
     _search_source,
     _search_timeline_merged,
@@ -139,7 +139,6 @@ _rebuild_lock = _state._rebuild_lock
 
 _RESULT_CACHE = server_cache._RESULT_CACHE
 _CACHE_MAX = server_cache.CACHE_MAX
-_CACHE_INDEX_MTIME = server_cache.index_mtime()
 
 
 # ---------------------------------------------------------------------------
@@ -166,11 +165,11 @@ def _cache_enabled() -> bool:
 
 
 def _cache_get(key: tuple) -> tuple[str, int | None, list[dict] | None] | None:
-    global _CACHE_INDEX_MTIME
-    server_cache.set_index_mtime(_CACHE_INDEX_MTIME)
-    cached = server_cache.get(key, _get_config().index_path)
-    _CACHE_INDEX_MTIME = server_cache.index_mtime()
-    return cached
+    # The watermark lives solely in server_cache (lock-guarded there). A prior
+    # module-level shadow copy was round-tripped through every get, regressing
+    # the watermark under concurrent tool calls; set it via
+    # ``server_cache.set_index_mtime`` instead.
+    return server_cache.get(key, _get_config().index_path)
 
 
 def _cache_put(

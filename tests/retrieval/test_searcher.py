@@ -225,11 +225,16 @@ class RerankerEarlyExitTests(unittest.TestCase):
         self.assertLessEqual(searcher._RERANKER_EARLY_EXIT_THRESHOLD, 0.30)
         self.assertGreater(searcher._RERANKER_EARLY_EXIT_THRESHOLD, 0.0)
 
-    def test_vocab_preflight_token_cap_is_short(self):
-        """The cap exists because off-topic noise in long queries
-        shouldn't gate retrieval. Tightening below 5 risks blocking
-        normal `recall_*` MCP queries that average 4-8 tokens."""
-        self.assertGreaterEqual(searcher._VOCAB_PREFLIGHT_MAX_TOKENS, 5)
+    def test_vocab_preflight_token_cap_is_exactly_five(self):
+        """Defect killed: a `>=5`-only check passes a regression to e.g.
+        500, which would silently defeat the cap's purpose (gating
+        long, legitimately-noisy queries again -- see the module
+        comment above `_VOCAB_PREFLIGHT_MAX_TOKENS`). Pin the exact,
+        currently-justified value instead of a one-sided bound: below 5
+        risks blocking normal `recall_*` MCP queries (4-8 token
+        average); at/above ~10 the cap stops doing its job. Mirrors the
+        exact-pin idiom `test_k_canonical` already uses in this file."""
+        self.assertEqual(searcher._VOCAB_PREFLIGHT_MAX_TOKENS, 5)
 
     def test_early_exit_falls_through_to_fusion_never_empty(self):
         """Regression (default-on rerank): when the top-3 fused candidates
@@ -269,6 +274,104 @@ class RerankerEarlyExitTests(unittest.TestCase):
                 os.environ.pop('DAECORE_RERANK_MODE', None)
             else:
                 os.environ['DAECORE_RERANK_MODE'] = prev
+
+
+class ClassifyQueryShapeTests(unittest.TestCase):
+    """`_classify_query_shape` feeds the rerank gate: the cross-encoder LoRA
+    was trained on question-passage pairs and degrades on bag-of-keyword
+    input (paired eval: covers_all@10 -3.40pp on keyword form). No test
+    previously asserted the classifier's actual return value, so a
+    regression collapsing both branches to one constant, or silently
+    dropping one of the three OR'd signals ('?' present / wh-aux start /
+    function-word ratio), would pass unnoticed. Each test below isolates
+    ONE signal (the other two must be absent) so a mutant that deletes a
+    single branch is caught by a dedicated test, not masked by the other
+    two signals firing anyway.
+    """
+
+    def setUp(self):
+        import os
+        self._prev_threshold = os.environ.get('DAECORE_RERANK_FUNCWORD_THRESHOLD')
+        # Pin to the documented default (0.20) so the ratio-boundary tests
+        # are deterministic regardless of ambient env or test ordering.
+        os.environ['DAECORE_RERANK_FUNCWORD_THRESHOLD'] = '0.20'
+
+    def tearDown(self):
+        import os
+        if self._prev_threshold is None:
+            os.environ.pop('DAECORE_RERANK_FUNCWORD_THRESHOLD', None)
+        else:
+            os.environ['DAECORE_RERANK_FUNCWORD_THRESHOLD'] = self._prev_threshold
+
+    def test_clear_question_with_all_signals_classifies_as_question(self):
+        # A natural-language question trips all three signals at once
+        # ('?', wh-start "what", ratio 0.6). Defect killed: classifier
+        # broken across the board (e.g. always returning 'keyword', or
+        # raising).
+        self.assertEqual(
+            searcher._classify_query_shape("what is the ledger flow?"),
+            "question",
+        )
+
+    def test_clear_keyword_query_classifies_as_keyword(self):
+        # No '?', no wh/aux start, ratio 0/3. Defect killed: classifier
+        # defaulting to 'question' for everything (e.g. an inverted
+        # return or an always-true signal) -- the reranker would then
+        # apply the question-tuned cap to bag-of-keyword input,
+        # reproducing the -3.40pp covers_all@10 regression the gate
+        # exists to prevent.
+        self.assertEqual(
+            searcher._classify_query_shape("ledger flow reconciliation"),
+            "keyword",
+        )
+
+    def test_question_mark_signal_alone_classifies_as_question(self):
+        # Isolates signal 1: no wh/aux start ("ledger"), ratio 0/3 (well
+        # under threshold) -- ONLY the trailing '?' can fire. Defect
+        # killed: the `"?" in text` branch deleted or short-circuited
+        # (this case would silently fall through to 'keyword' since
+        # neither other signal fires).
+        self.assertEqual(
+            searcher._classify_query_shape("ledger flow reconciliation?"),
+            "question",
+        )
+
+    def test_wh_word_start_signal_alone_classifies_as_question(self):
+        # Isolates signal 2: no '?', ratio 1/6 = 0.1667 < 0.20 (the
+        # wh-word "which" is itself the only function-word token, but
+        # the ratio still sits under threshold) -- ONLY the
+        # tokens[0]-in-stems check can fire. Defect killed: the wh/aux
+        # start-word branch deleted (this case would silently fall
+        # through to 'keyword' since neither other signal fires).
+        self.assertEqual(
+            searcher._classify_query_shape(
+                "which ledger reconciliation flow diagram fails"),
+            "question",
+        )
+
+    def test_funcword_ratio_at_threshold_classifies_as_question(self):
+        # Isolates signal 3: no '?', first token "ledger" is not a
+        # wh/aux stem. 5 tokens, 1 function word ("with") -> ratio ==
+        # 1/5 == 0.20 == threshold exactly. Defect killed: `>=` regressed
+        # to `>` (or the ratio comparison direction flipped) would
+        # misclassify this boundary case as 'keyword'.
+        self.assertEqual(
+            searcher._classify_query_shape(
+                "ledger flow reconciliation issue with"),
+            "question",
+        )
+
+    def test_funcword_ratio_just_below_threshold_classifies_as_keyword(self):
+        # Same function-word count (1: "with"), one more content token ->
+        # ratio == 1/6 ~= 0.1667 < 0.20 threshold. Defect killed: the
+        # threshold check ignored or the comparison always-true (e.g.
+        # `>=` regressed to a no-op), which would misclassify a genuine
+        # keyword query as 'question'.
+        self.assertEqual(
+            searcher._classify_query_shape(
+                "ledger flow reconciliation issue tracker with"),
+            "keyword",
+        )
 
 
 class FtsQueryTests(unittest.TestCase):

@@ -78,6 +78,50 @@ class DetectorTests(unittest.TestCase):
         )
         self.assertIn('negation_asymmetry', {signal.name for signal in report.signals})
 
+    def test_negation_asymmetry_self_compare_never_fires(self):
+        # Self-compare (identical content both sides) must never fire
+        # negation_asymmetry. Attribution note: this does NOT kill the
+        # line-160 symmetry-guard mutant (`==` -> `!=`) in isolation -- for
+        # identical content the redundant line-162
+        # `left.content == right.content` guard independently blocks the
+        # signal too (that mutant is already killed by
+        # test_negation_asymmetry_fires_when_one_side_negated above, which
+        # uses asymmetric content). Line 162 itself is unreachable dead code:
+        # identical content guarantees identical match-truthiness, so
+        # line 160 always returns None first -- no test can kill a mutant on
+        # line 162 alone. This test only kills a mutant that disables BOTH
+        # guards at once (e.g. an unconditional signal on identical content).
+        rec = _record('Never run daecore refresh after pulling new sources')
+        report = evaluate_conflict(rec, rec)
+        self.assertEqual(report.signals, ())
+        self.assertEqual(report.score, 0.0)
+        self.assertFalse(report.flagged)
+
+    def test_negation_asymmetry_below_min_shared_terms_does_not_fire(self):
+        # Exactly 2 shared terms (CONFLICT_MIN_SHARED_TERMS - 1) with genuine
+        # negation asymmetry must NOT fire. Kills a dropped/weakened
+        # `len(shared) < CONFLICT_MIN_SHARED_TERMS` guard (removed entirely,
+        # or the floor lowered to <= 2) -- NOT the `<` -> `<=` flip (2 <= 3
+        # is still True, same outcome as `<`); that flip is killed by the
+        # at-boundary sibling test below.
+        left = _record('Never enable widget alpha')
+        right = _record('Please enable widget beta')
+        self.assertEqual(shared_terms(left, right), {'enable', 'widget'})  # N-1 == 2
+        report = evaluate_conflict(left, right)
+        self.assertNotIn('negation_asymmetry', {signal.name for signal in report.signals})
+
+    def test_negation_asymmetry_fires_at_min_shared_terms_boundary(self):
+        # Exactly CONFLICT_MIN_SHARED_TERMS=3 shared terms with negation
+        # asymmetry MUST fire. Kills the `<` -> `<=` flip specifically:
+        # 3 < 3 is False (original proceeds and fires) but 3 <= 3 is True (a
+        # `<=` mutant would wrongly return None here); also kills
+        # floor-raising mutants (3 -> 4).
+        left = _record('Never enable widget alpha bravo')
+        right = _record('Please enable widget alpha charlie')
+        self.assertEqual(shared_terms(left, right), {'enable', 'widget', 'alpha'})  # N == 3
+        report = evaluate_conflict(left, right)
+        self.assertIn('negation_asymmetry', {signal.name for signal in report.signals})
+
     def test_antonym_pair_fires_on_opposed_direction(self):
         report = evaluate_conflict(
             _record('Agents must use parity-check before mirror push'),
@@ -111,6 +155,18 @@ class DetectorTests(unittest.TestCase):
         signal = next(s for s in report.signals if s.name == 'numeric_disagreement')
         self.assertEqual(signal.evidence['key'], 'timeout')
         self.assertEqual(signal.evidence['unit'], 's')
+
+    def test_numeric_disagreement_skips_when_units_differ(self):
+        # Kills a dropped/weakened `left_unit != right_unit` guard in
+        # _numeric_disagreement (e.g. collapsing the `or` down to just the
+        # value check): same key with DIFFERENT values (30 vs 45) but
+        # mismatched units must NOT fire -- a value-only check would wrongly
+        # fire here since 30 != 45.
+        report = evaluate_conflict(
+            _record('Agent timeout=30s for daecore parity sync'),
+            _record('Agent timeout=45m for daecore parity sync'),
+        )
+        self.assertNotIn('numeric_disagreement', {signal.name for signal in report.signals})
 
     def test_supersession_marker_is_weak_without_corroboration(self):
         report = evaluate_conflict(
@@ -183,6 +239,10 @@ class CosineAndEmbedderTests(unittest.TestCase):
             'switch to plaintext everywhere': [0.0, 1.0],
         }))
         self.assertEqual(set(vectors), {a.id, b.id})
+        # Kills an id<->vector mispairing (e.g. a reversed/off-by-one zip in
+        # embed_records): pin each id to ITS OWN vector, not just the key set.
+        self.assertEqual(vectors[a.id], [1.0, 0.0])
+        self.assertEqual(vectors[b.id], [0.0, 1.0])
 
 
 class ConflictPacketIntegrationTests(unittest.TestCase):

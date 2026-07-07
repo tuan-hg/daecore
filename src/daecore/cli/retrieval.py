@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import sys
 import time
+from datetime import UTC
 from pathlib import Path
 
 from daecore import envconf, term
@@ -191,15 +192,15 @@ def cmd_refresh(args):
         # registered workspace through the sole build core. The deliberate
         # heavyweight rebuild; the lightweight per-chunk delta is owned by the
         # live file-watcher (server._apply_delta_event), not a refresh mode.
-        from daecore.workspace.registry import load_registry
         from daecore.retrieval.indexer import build_global_index
+        from daecore.workspace.registry import load_registry
         result = build_global_index(config, load_registry())
     else:
         # Bare `refresh`: re-index ONLY the current workspace via the scoped
         # per-workspace build path (empty-guarded + atomic). The intake gate
         # above guaranteed this cwd workspace is registered.
-        from daecore.workspace.registry import load_registry
         from daecore.retrieval.indexer import build_workspace_index
+        from daecore.workspace.registry import load_registry
         result = build_workspace_index(config, load_registry(), scoped_ident.workspace_id)
     elapsed = time.perf_counter() - t0
     chunk_count = result.get('chunk_count', 0)
@@ -580,7 +581,7 @@ def cmd_explain(args):
 
 def cmd_oci_report(args):
     """Render the coordinate-ranking counterfactual report from the query log."""
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
     from daecore.observability.oci_report import (
         analyze_entries,
@@ -591,7 +592,7 @@ def cmd_oci_report(args):
     from daecore.observability.query_log import read_entries
 
     days = max(1, int(getattr(args, 'days', 7) or 7))
-    since = datetime.now(timezone.utc) - timedelta(days=days)
+    since = datetime.now(UTC) - timedelta(days=days)
     entries, _total = read_entries(since=since)
     tool = getattr(args, 'tool', None)
     if tool:
@@ -638,7 +639,7 @@ def cmd_oci_report(args):
 
 def cmd_routing_report(args):
     """Render the routing / adoption report from the query log."""
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
     from daecore.observability.query_log import read_entries
     from daecore.observability.routing_report import (
@@ -650,7 +651,7 @@ def cmd_routing_report(args):
     since = None
     label = 'all logged'
     if days > 0:
-        since = datetime.now(timezone.utc) - timedelta(days=days)
+        since = datetime.now(UTC) - timedelta(days=days)
         label = f'last {days}d'
     entries, _total = read_entries(since=since)
     print(render_routing_report(build_routing_report(entries), window_label=label))

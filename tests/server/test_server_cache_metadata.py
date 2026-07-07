@@ -150,8 +150,9 @@ class ResultCacheTests(unittest.TestCase):
         # Pin the mtime watermark above any real file's mtime so the
         # automatic stale-detection in `_cache_get` does not flush the
         # synthetic entries on the first read. Tests that exercise the
-        # mtime path override this explicitly.
-        self.server._CACHE_INDEX_MTIME = float('inf')
+        # mtime path override this explicitly. (The watermark lives solely
+        # in server_cache now — the module-level shadow copy is gone.)
+        self.server.server_cache.set_index_mtime(float('inf'))
         self._saved = os.environ.get('DAECORE_RESULT_CACHE')
         os.environ.pop('DAECORE_RESULT_CACHE', None)
 
@@ -201,7 +202,7 @@ class ResultCacheTests(unittest.TestCase):
         # whole test flow (setUp's `inf` would mask the bump).
         from unittest.mock import patch
 
-        self.server._CACHE_INDEX_MTIME = 1000.0
+        self.server.server_cache.set_index_mtime(1000.0)
 
         key = ('t', 'q', 0.0, 1)
         self.server._cache_put(key, 'OLD', 1)

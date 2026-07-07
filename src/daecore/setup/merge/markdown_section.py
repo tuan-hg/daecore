@@ -20,8 +20,7 @@ import difflib
 import re
 from pathlib import Path
 
-from daecore.sentinel.hashing import compute_content_hash
-from daecore.sentinel.hashing import normalise_newlines
+from daecore.sentinel.hashing import compute_content_hash, normalise_newlines
 from daecore.sentinel.marker import parse_marker
 
 from .types import DetectionResult, MergeAction, MergePlan, SetupError

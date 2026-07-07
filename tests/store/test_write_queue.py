@@ -24,10 +24,10 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from daecore.store.write_queue import (  # noqa: E402
-    MemTableFullError,
-    WriteQueue,
     _DLQ_MAX,
     _MAX_FLUSH_ATTEMPTS,
+    MemTableFullError,
+    WriteQueue,
 )
 
 _PROFILE = settings(max_examples=40, deadline=2000)
@@ -469,6 +469,122 @@ class DLQTests(WriteQueueTestBase):
         self.assertEqual(len(store.calls), 2)
         self.assertEqual(q.memtable_size()[0], 0)
         self.assertEqual(len(q.dead_letters()), 0)
+
+
+class DrainRaceTests(WriteQueueTestBase):
+    """The flush window (I/O outside the lock) racing same-id dedup writes."""
+
+    def test_dedup_write_during_flush_window_is_not_lost(self) -> None:
+        # A same-id write landing while _drain_once is mid-flush must survive:
+        # the drain flushed the OLD snapshot, so the NEW ack'd content must
+        # stay in the MemTable, must NOT be tombstoned (a tombstone would mask
+        # its WAL line on replay — durable loss of an acknowledged write), and
+        # must flush on the next cycle. Kills the unconditional pop-by-id.
+        class _InterleavingStore:
+            """Flushes normally, but the FIRST flush triggers a same-id dedup
+            write — remember() runs outside the queue lock, which is exactly
+            the window a concurrent writer occupies."""
+
+            def __init__(self) -> None:
+                self.calls: list[dict] = []
+                self.queue: WriteQueue | None = None
+                self._fired = False
+
+            def remember(self, **kwargs):
+                if not self._fired:
+                    self._fired = True
+                    self.queue.write(_record('a', 'NEW ack-d content'))
+                self.calls.append(kwargs)
+
+        store = _InterleavingStore()
+        q = WriteQueue(self._wal, memory_store=store, _start_drainer=False)
+        store.queue = q
+        q.write(_record('a', 'OLD content'))
+
+        q._drain_once()   # flushes OLD; NEW lands mid-flush
+
+        self.assertIsNotNone(q.get('a'), 'ack-d dedup write was evicted')
+        self.assertEqual(q.get('a')['content'], 'NEW ack-d content')
+        self.assertNotIn('a', q._read_tombstone())
+        # Crash-safety: a fresh replay over the same WAL still yields NEW.
+        replayed = WriteQueue(self._wal, _start_drainer=False)
+        self.assertEqual(replayed.get('a')['content'], 'NEW ack-d content')
+        # The next healthy cycle flushes the NEW content and clears the table.
+        q._drain_once()
+        self.assertEqual(store.calls[-1]['content'], 'NEW ack-d content')
+        self.assertEqual(q.memtable_size()[0], 0)
+
+
+class ReplayByteAccountingTests(WriteQueueTestBase):
+    def test_replay_recomputes_bytes_from_surviving_entries(self) -> None:
+        # Dedup leaves N WAL lines per id but replay's dict keeps only the
+        # last version — the byte counter must equal the FINAL table's bytes,
+        # not the sum over every historical line (a ~28x inflation here that
+        # caused premature MemTableFullError backpressure after restart).
+        q = self._queue()
+        for i in range(50):
+            q.write(_record('a', f'value-{i:03d}'))   # 9 bytes each version
+        q.write(_record('b', 'keep me'))              # 7 bytes
+
+        replayed = self._queue()
+
+        self.assertEqual(
+            replayed.memtable_size(),
+            (2, len(b'value-049') + len(b'keep me')),
+        )
+
+
+class WalCompactionTests(WriteQueueTestBase):
+    """WAL reclaim: startup-replay compaction and runtime threshold compaction.
+
+    _compact_wal rewrites the WAL down to the live MemTable entries; the runtime
+    path fires from a drain cycle once the WAL passes wal_compact_trigger_bytes.
+    """
+
+    def test_startup_replay_compacts_dedup_bloat(self) -> None:
+        # Dedup writes leave superseded lines in the append-only WAL; a fresh
+        # queue's replay rebuilds the MemTable then compacts the WAL down to the
+        # surviving entries. Exercises _compact_wal's rewrite loop (the
+        # ``json.dumps(rec) + '\n'`` body) with a NON-EMPTY surviving set.
+        q = self._queue()
+        for i in range(50):
+            q.write(_record('a', f'value-{i:03d}'))   # 50 lines, one live entry
+        q.write(_record('b', 'keep me'))
+        wal_before = self._wal.stat().st_size
+
+        replayed = self._queue()   # replay + startup compaction
+
+        self.assertLess(self._wal.stat().st_size, wal_before)         # bloat reclaimed
+        self.assertEqual(replayed.get('a')['content'], 'value-049')   # last-write-wins
+        self.assertEqual(replayed.get('b')['content'], 'keep me')
+        self.assertEqual(replayed.memtable_size()[0], 2)
+
+    def test_runtime_compaction_fires_when_wal_exceeds_trigger(self) -> None:
+        # A drain past wal_compact_trigger_bytes rewrites the WAL in place.
+        store = _FakeMemoryStore()
+        q = self._queue(memory_store=store, wal_compact_trigger_bytes=150)
+        for i in range(40):
+            q.write(_record('a', f'value-{i:03d}'))   # bloat the WAL past 150 bytes
+        wal_before = self._wal.stat().st_size
+        self.assertGreater(wal_before, 150)
+
+        q._drain_once()   # flush 'a' + fire _maybe_compact_wal (wal_bytes > 150)
+
+        self.assertLess(self._wal.stat().st_size, wal_before)   # compaction reclaimed
+        self.assertEqual(q.memtable_size()[0], 0)
+
+    def test_no_runtime_compaction_below_trigger(self) -> None:
+        # Below the trigger the WAL is left intact — pins the other side of the
+        # threshold so ``wal_bytes <= trigger`` cannot be mutated to always-compact.
+        store = _FakeMemoryStore()
+        q = self._queue(memory_store=store, wal_compact_trigger_bytes=10_000_000)
+        q.write(_record('a', 'small'))
+        q.write(_record('b', 'small'))
+        wal_before = self._wal.stat().st_size
+
+        q._drain_once()   # flush both; WAL well under trigger -> no compaction
+
+        self.assertEqual(self._wal.stat().st_size, wal_before)
 
 
 if __name__ == '__main__':  # pragma: no cover

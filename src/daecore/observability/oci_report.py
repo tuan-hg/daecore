@@ -23,8 +23,9 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import datetime, timedelta
-from typing import Any, Callable
+from typing import Any
 
 _SHINGLE_WORDS = 5
 _ENGAGEMENT_WINDOW = timedelta(minutes=30)
@@ -151,7 +152,7 @@ def join_engagement(
 
 def _fused_position(fused: float) -> int | None:
     """Invert the reciprocal-rank anchor (1/(1+pos)) back to a pool position."""
-    if not isinstance(fused, (int, float)) or fused <= 0:
+    if not isinstance(fused, int | float) or fused <= 0:
         return None
     return round(1.0 / float(fused)) - 1
 

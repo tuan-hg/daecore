@@ -19,7 +19,7 @@ fetched by id, never by vector search.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from daecore.memory.schema import MemoryRecord
@@ -56,7 +56,7 @@ def _aware(dt: datetime | None) -> datetime | None:
     """Normalize to tz-aware UTC so chain timestamps and T compare safely."""
     if dt is None:
         return None
-    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt
 
 
 def walk_chain(store: Any, head: MemoryRecord) -> list[MemoryRecord]:
@@ -98,7 +98,7 @@ def _end_of(v: MemoryRecord) -> datetime | None:
     return _aware(v.superseded_at) or _aware(v.invalid_at)
 
 
-_MIN_AWARE = datetime.min.replace(tzinfo=timezone.utc)
+_MIN_AWARE = datetime.min.replace(tzinfo=UTC)
 
 
 def versions_at(chain: list[MemoryRecord], at: datetime) -> list[MemoryRecord]:

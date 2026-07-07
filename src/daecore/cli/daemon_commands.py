@@ -10,7 +10,6 @@ from daecore import envconf, term
 from daecore.cli.common import _load_config, _load_daemon_config
 from daecore.daemon.identity import runtime_fingerprint
 
-
 _LIFECYCLE_STATUS = {
     'created': 'ok',
     'removed': 'ok',

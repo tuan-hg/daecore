@@ -163,6 +163,21 @@ class EnabledSuppressTests(_NearDupTestBase):
         self.assertEqual(phrasings.count(INSIGHT_B), 1)
         self.assertEqual(len(self._active_records()), 1)
 
+    def test_near_dup_at_exact_cosine_threshold_boundary_is_suppressed(self):
+        # engine.py _near_dup_match: `if not matched_id or float(cosine) <
+        # float(self._near_dup_threshold): return None` -- `<` means cosine
+        # >= threshold suppresses. Kills a `<` -> `<=` flip: cosine EXACTLY
+        # equal to the threshold must still be treated as a match
+        # (suppressed), not skipped/inserted as new.
+        first = _remember_typed(self.store, INSIGHT_A, ['trap'], confidence=0.80)
+        before = len(self._active_records())
+        self._arm(threshold=0.93, probe=self._stub_probe(first.id, 0.93))
+        self._set_origin('ws-bbbb')
+        returned = _remember_typed(self.store, INSIGHT_B, ['trap'], confidence=0.99)
+        # Suppressed: no new record; the matched record is returned.
+        self.assertEqual(len(self._active_records()), before)
+        self.assertEqual(returned.id, first.id)
+
 
 class EnabledBelowThresholdTests(_NearDupTestBase):
     def test_below_threshold_inserts_as_new(self):

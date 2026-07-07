@@ -416,6 +416,9 @@ def _register_admin_routes_once() -> None:
 
 _ACCEL_INFO_CACHE: dict | None = None
 _ACCEL_INFO_DONE = False
+# Serializes first-call detection: without it, concurrent /health GETs during
+# startup each spawn the (blocking, subprocess-heavy) accelerator probe.
+_ACCEL_INFO_LOCK = threading.Lock()
 _ACCEL_LABELS = {
     'DmlExecutionProvider': 'DirectML',
     'CUDAExecutionProvider': 'CUDA',
@@ -435,21 +438,24 @@ def _accelerator_info_cached() -> dict | None:
     notice) poll on a 1s budget. Detect once, reuse.
     """
     global _ACCEL_INFO_CACHE, _ACCEL_INFO_DONE
-    if _ACCEL_INFO_DONE:
+    if _ACCEL_INFO_DONE:  # fast path: settled state needs no lock
         return _ACCEL_INFO_CACHE
-    try:
-        from daecore.inference.accelerator import (
-            detect_accelerator_status as _detect_accel,
-        )
-        provs = list(_detect_accel().accelerated_providers)
-        label = (
-            ', '.join(_ACCEL_LABELS.get(p, p) for p in provs) if provs else 'CPU'
-        )
-        _ACCEL_INFO_CACHE = {'providers': provs, 'label': label}
-    except Exception:  # noqa: BLE001
-        _ACCEL_INFO_CACHE = None
-    _ACCEL_INFO_DONE = True
-    return _ACCEL_INFO_CACHE
+    with _ACCEL_INFO_LOCK:
+        if _ACCEL_INFO_DONE:  # re-check: another thread detected while we waited
+            return _ACCEL_INFO_CACHE
+        try:
+            from daecore.inference.accelerator import (
+                detect_accelerator_status as _detect_accel,
+            )
+            provs = list(_detect_accel().accelerated_providers)
+            label = (
+                ', '.join(_ACCEL_LABELS.get(p, p) for p in provs) if provs else 'CPU'
+            )
+            _ACCEL_INFO_CACHE = {'providers': provs, 'label': label}
+        except Exception:  # noqa: BLE001
+            _ACCEL_INFO_CACHE = None
+        _ACCEL_INFO_DONE = True
+        return _ACCEL_INFO_CACHE
 
 
 def _build_health_snapshot() -> dict:
@@ -515,8 +521,9 @@ def _build_health_snapshot() -> dict:
 
     idle_timeout_sec: int | None
     try:
-        from daecore.paths import home as _ph
         import json as _json_idle
+
+        from daecore.paths import home as _ph
         _pid_path = _ph() / 'daemon.pid'
         _pid_data = _json_idle.loads(_pid_path.read_text(encoding='utf-8'))
         _raw_timeout = _pid_data.get('idle_timeout_sec')

@@ -138,11 +138,11 @@ def _dispatch_autonomous_forget_sweep() -> None:
     Wrapped fail-soft so a forget hiccup never disturbs the tool call.
     """
     try:
+        import daecore.server as _server
         from daecore.memory.forget import (
             ENTRY_SWEEP_THROTTLE_SECONDS,
             maybe_sweep_due,
         )
-        import daecore.server as _server
 
         config = _server._get_config()
 

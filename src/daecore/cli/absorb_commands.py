@@ -11,7 +11,7 @@ absorbed workspace (merged) until per-workspace scoping lands.
 from __future__ import annotations
 
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from daecore.paths import home
@@ -186,7 +186,7 @@ def cmd_absorb(args) -> int:
         root_path=str(root),
         git_remote=ident.git_remote,
         sources_origin=sources_origin,
-        added_at=datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+        added_at=datetime.now(UTC).strftime('%Y-%m-%dT%H:%M:%SZ'),
     )
     registry = register_workspace(entry)
     term.step(

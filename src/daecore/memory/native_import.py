@@ -486,7 +486,7 @@ def _import_file(
     source: NativeMemorySource,
     item: NativeMemoryFile,
     report: NativeImportReport,
-    classifier: "ComprehensionClassifier | None",
+    classifier: ComprehensionClassifier | None,
 ) -> set[str] | None:
     raw = item.path.read_bytes()
     if len(raw) > MAX_NATIVE_MEMORY_BYTES:
@@ -586,7 +586,7 @@ def _native_chunk_from_content(content: str, *, index: int, count: int) -> Nativ
 
 def _classify_import(
     content: str,
-    classifier: "ComprehensionClassifier | None",
+    classifier: ComprehensionClassifier | None,
 ) -> tuple[list[str], dict[str, float] | None, str | None, str | None]:
     """Classify imported content into routing facets (classify-only).
 
@@ -616,7 +616,7 @@ def _import_chunk(
     content_hash: str,
     source_path: str,
     report: NativeImportReport,
-    classifier: "ComprehensionClassifier | None",
+    classifier: ComprehensionClassifier | None,
 ) -> None:
     # Classify-only: the comprehension classifier is the sole source of an
     # imported record's routing facets — and therefore of its tier and byte

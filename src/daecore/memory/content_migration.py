@@ -34,7 +34,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from daecore.memory.schema import MemoryEvent, MemoryEventType, utc_now
+from daecore.memory.schema import MemoryEventType, utc_now
 
 # Bracket-structure tells: a leading [TAG] marker or section markers like
 # [trap-1:] / [signal] / [fix] anywhere in the body. Records matching none
@@ -293,7 +293,9 @@ def restamp_record(store, record, *, classifier=None) -> None:
     provenance), recompute tier and the continuous half-life."""
     from daecore.memory.coordinates import primary_content_type
     from daecore.memory.schema import (
-        TIER_DEFAULT_HALF_LIFE_HOURS, MemoryTier, tier_for_types,
+        TIER_DEFAULT_HALF_LIFE_HOURS,
+        MemoryTier,
+        tier_for_types,
     )
 
     if classifier is None:
@@ -359,7 +361,9 @@ def restamp_records(store, records, *, classifier=None, on_progress=None) -> int
     (all-or-nothing), unlike the loop which could half-apply."""
     from daecore.memory.coordinates import primary_content_type
     from daecore.memory.schema import (
-        TIER_DEFAULT_HALF_LIFE_HOURS, MemoryTier, tier_for_types,
+        TIER_DEFAULT_HALF_LIFE_HOURS,
+        MemoryTier,
+        tier_for_types,
     )
 
     records = list(records)
@@ -388,7 +392,9 @@ def restamp_records(store, records, *, classifier=None, on_progress=None) -> int
     stamps_list = classifier.classify_batch(
         [(r.content or '') for r in records], on_progress=_clf_progress,
     )
-    stamps_by_id = {r.id: s for r, s in zip(records, stamps_list)}
+    # strict: a classifier returning fewer stamps than records would otherwise
+    # silently leave tail records on their old stamps — mispairing, not skipping.
+    stamps_by_id = {r.id: s for r, s in zip(records, stamps_list, strict=True)}
 
     def _apply(fresh) -> None:
         stamps = stamps_by_id.get(fresh.id)

@@ -17,7 +17,7 @@ import hashlib
 import json
 import tomllib
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from daecore.paths import home
@@ -112,7 +112,7 @@ class Registry:
             for p in sorted(self.workspaces, key=lambda e: e.workspace_id)
         )
         return hashlib.sha256(
-            f"v{self.registry_version}|{material}".encode("utf-8")
+            f"v{self.registry_version}|{material}".encode()
         ).hexdigest()[:16]
 
 
@@ -273,7 +273,7 @@ def write_active_workspace(workspace_id: str) -> Path:
     payload = json.dumps(
         {
             "workspace_id": str(workspace_id),
-            "set_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "set_at": datetime.now(UTC).isoformat(timespec="seconds"),
         },
         ensure_ascii=False,
     )

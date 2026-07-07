@@ -258,7 +258,16 @@ class WriteQueue:
                 continue
             # Re-insert without cap check (replay from durable WAL).
             self._table[record_id] = record
-            self._table_bytes += len(record.get('content', '').encode('utf-8'))
+
+        # Recompute bytes from the SURVIVING entries: dedup leaves multiple
+        # WAL lines per id and the dict keeps only the last version, so
+        # summing every line would inflate the counter (~Nx per rewritten
+        # record) and trigger premature MemTableFullError backpressure for
+        # the rest of the process's life.
+        self._table_bytes = sum(
+            len(rec.get('content', '').encode('utf-8'))
+            for rec in self._table.values()
+        )
 
         # Compact: rewrite WAL to only surviving entries, reset tombstone.
         self._compact_wal()
@@ -433,12 +442,12 @@ class WriteQueue:
         with self._lock:
             to_flush = list(self._table.items())
 
-        flushed_ids: list[str] = []
+        flushed: list[tuple[str, dict]] = []
         failed: list[tuple[str, dict, Exception]] = []
         for record_id, record in to_flush:
             try:
                 self._flush_one(record)
-                flushed_ids.append(record_id)
+                flushed.append((record_id, record))
                 # Clear any prior failure count on success.
                 self._flush_failures.pop(record_id, None)
             except Exception as exc:
@@ -461,7 +470,7 @@ class WriteQueue:
         # _MAX_FLUSH_ATTEMPTS such cycles. A lone always-failing record (every
         # cycle is all-fail) is never evicted — retried forever, the accepted
         # fallback, since it cannot be distinguished from an outage of one.
-        if failed and flushed_ids:
+        if failed and flushed:
             for record_id, record, exc in failed:
                 self._flush_failures[record_id] = (
                     self._flush_failures.get(record_id, 0) + 1
@@ -473,17 +482,28 @@ class WriteQueue:
                     if self._evict_poison(record_id, record, exc):
                         self._flush_failures.pop(record_id, None)
 
-        if flushed_ids:
-            # Remove from MemTable and write tombstones.
+        if flushed:
+            # Remove from MemTable and write tombstones — but ONLY for records
+            # whose table entry is still the exact object we flushed. A same-id
+            # dedup write landing during the flush I/O window (outside the
+            # lock) replaces the dict value; popping/tombstoning by id alone
+            # would evict the NEWER ack'd content and mask its WAL line on
+            # replay — durable loss of an acknowledged write. Superseded
+            # entries stay queued and flush on the next cycle.
+            tombstone_ids: list[str] = []
             with self._lock:
-                for rid in flushed_ids:
-                    rec = self._table.pop(rid, None)
-                    if rec is not None:
-                        self._table_bytes -= len(rec.get('content', '').encode('utf-8'))
-                        if self._table_bytes < 0:
-                            self._table_bytes = 0
+                for rid, flushed_rec in flushed:
+                    if self._table.get(rid) is not flushed_rec:
+                        continue
+                    self._table.pop(rid, None)
+                    self._table_bytes -= len(
+                        flushed_rec.get('content', '').encode('utf-8')
+                    )
+                    if self._table_bytes < 0:
+                        self._table_bytes = 0
+                    tombstone_ids.append(rid)
             # Tombstone writes are outside the lock (I/O, not MemTable mutation).
-            for rid in flushed_ids:
+            for rid in tombstone_ids:
                 try:
                     self._append_tombstone(rid)
                 except Exception as exc:

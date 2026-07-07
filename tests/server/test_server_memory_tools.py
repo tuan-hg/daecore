@@ -97,8 +97,9 @@ class RecallMemoryTests(unittest.TestCase):
         # Guidance advertising it sends MCP clients to nonexistent tools.
         server, _ = _load_server_with_config(_BASIC_TOML)
         self.assertNotIn('recall_<source>', server._INSTRUCTIONS)
-        from daecore.server import prompts as server_prompts
         import inspect
+
+        from daecore.server import prompts as server_prompts
         self.assertNotIn('recall_<source>', inspect.getsource(server_prompts))
 
     def test_recall_memory_renders_memory_items(self):
@@ -842,6 +843,12 @@ class Phase25McpRememberTests(unittest.TestCase):
             try:
                 self.assertIn('ERROR', body)
                 self.assertIn('timed out waiting for memory store lock', body)
+                # Branch pin: the not-persisted prefix proves the
+                # MemoryStoreWriteError/OSError branch fired — not the
+                # MemTableFullError drain-guidance branch and not a bare
+                # `ERROR: {e}` fallback.
+                self.assertIn('memory write was not persisted', body)
+                self.assertNotIn('write queue full', body)
             finally:
                 self._stop_queue(server)
 
@@ -865,6 +872,55 @@ class Phase25McpRememberTests(unittest.TestCase):
             try:
                 self.assertIn('ERROR', body)
                 self.assertIn('disk write failed', body)
+                # Branch pin: OSError routes to the not-persisted branch, kept
+                # distinguishable from the write-queue-full drain guidance.
+                self.assertIn('memory write was not persisted', body)
+                self.assertNotIn('write queue full', body)
+            finally:
+                self._stop_queue(server)
+
+    def test_remember_reports_memtable_full_with_distinct_drain_guidance(self):
+        # Defect killed: memory.py's `remember` has two adjacent except
+        # branches on the WriteQueue.write() call --
+        # `except MemTableFullError` (backpressure; return a drain-guidance
+        # message) and `except (MemoryStoreWriteError, OSError)` (a generic
+        # "not persisted" message, covered by the two OSError tests above).
+        # If the branches were collapsed/reordered, or the MemTableFullError
+        # f-string were copy-pasted from the OSError one, this test is the
+        # only one that would catch it -- the sibling OSError tests never
+        # raise MemTableFullError, so they can't tell the branches apart.
+        from daecore.store.write_queue import MemTableFullError
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        import unittest.mock
+        with tempfile.TemporaryDirectory() as td:
+            server._state._config = self._temp_store_config(td)
+            server._state._write_queue = None
+            ctx = self._ctx_with_client('claude-code')
+            with unittest.mock.patch(
+                'daecore.store.write_queue.WriteQueue.write',
+                side_effect=MemTableFullError(
+                    'MemTable at capacity: 1000 entries / 10485760 bytes. '
+                    'Drain pending writes first.'
+                ),
+            ):
+                body = server.remember(
+                    content="write should surface drain guidance",
+                    ctx=ctx,
+                )
+
+            try:
+                # Exact match on the full return value: the branch returns
+                # bare (no success banner), so this pins the precise
+                # drain-guidance wording AND -- because it is the *whole*
+                # string -- rules out the generic OSError-branch message
+                # having fired instead.
+                self.assertEqual(
+                    body,
+                    'ERROR: write queue full — drain pending writes first: '
+                    'MemTable at capacity: 1000 entries / 10485760 bytes. '
+                    'Drain pending writes first.',
+                )
+                self.assertNotIn('memory write was not persisted', body)
             finally:
                 self._stop_queue(server)
 

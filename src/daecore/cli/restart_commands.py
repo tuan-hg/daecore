@@ -16,8 +16,8 @@ import sys
 
 from daecore import term
 from daecore.cli.update_commands import (
-    _Step,
     _enable_windows_vt,
+    _Step,
 )
 
 

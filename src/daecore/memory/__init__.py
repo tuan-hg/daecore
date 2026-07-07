@@ -1,13 +1,13 @@
-"""Three-layer adaptive memory lifecycle for Daecore."""
+"""Three-layer adaptive memory lifecycle for Daecore.
+
+Deliberately does NOT import ``daecore.eval`` — eval's golden-set harness
+imports memory's submodules back, so an eager re-export here creates a
+cross-package import cycle (latent partially-initialized ImportError) and
+charges eval's import cost to every consumer of the core package. Eval-harness
+entry points live at ``daecore.eval.memory``; import them from there.
+"""
 from __future__ import annotations
 
-from daecore.eval.memory import (
-    build_memory_eval_baseline,
-    build_memory_golden_cases,
-    evaluate_memory_cases,
-    load_memory_golden_set,
-    write_memory_golden_set,
-)
 from daecore.memory.budget import memory_budget_report, memory_compaction_plan
 from daecore.memory.decay import apply_decay, current_strength
 from daecore.memory.graph import memory_graph_report
@@ -49,18 +49,13 @@ __all__ = [
     'apply_decay',
     'apply_agent_resolution',
     'build_conflict_packets',
-    'build_memory_eval_baseline',
-    'build_memory_golden_cases',
     'build_training_dataset',
     'build_training_examples',
     'current_strength',
-    'evaluate_memory_cases',
-    'load_memory_golden_set',
     'memory_budget_report',
     'memory_compaction_plan',
     'memory_graph_report',
     'resolve_conflicts',
     'search_memory',
     'synthesize_coactivations',
-    'write_memory_golden_set',
 ]

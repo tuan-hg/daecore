@@ -32,9 +32,12 @@ from daecore.parsers import expand_paths
 from daecore.parsers.builtin import collect_for_source
 from daecore.recall_policy import (
     FACET_SOURCE_CONTENT_TYPE as _FACET_SOURCE_CONTENT_TYPE,
+)
+from daecore.recall_policy import (
     TRAP_BASE_SHAPES as _TRAP_BASE_SHAPES,
 )
-from daecore.term import Progress, task as _term_task
+from daecore.term import Progress
+from daecore.term import task as _term_task
 
 # Reverses `parsers.builtin._build_section_chunks`'s `(part N/M)` split so the
 # facet classifier can operate on a whole logical section instead of a fragment.
@@ -312,7 +315,7 @@ class _DmlBatchCapEmbedder:
                 texts, batch_size=min(batch_size, self._cap), parallel=parallel,
             )
             return
-        if not isinstance(texts, (list, tuple)):
+        if not isinstance(texts, list | tuple):
             texts = list(texts)
         for w0 in range(0, len(texts), _DML_ADAPT_WINDOW):
             window = texts[w0:w0 + _DML_ADAPT_WINDOW]
@@ -1035,7 +1038,7 @@ def _plan_facets(
         cache = facet_cache or {}
         cur_ver = getattr(classifier, 'version', None)
         cur_tau = getattr(classifier, 'tau_version', None)
-        for i, (group, d) in enumerate(zip(groups, det)):
+        for i, (group, d) in enumerate(zip(groups, det, strict=True)):
             if d.content_type is not None or group[0].get('source') not in eligible_sources:
                 continue
             first = group[0]
@@ -1137,7 +1140,9 @@ def _run_classify(
     else:
         if _bar:
             _bar[0].close()
-    for (plan, gi), res in zip(scatter, results):
+    # strict: results come from classify_batch over exactly scatter's texts; a
+    # short result list means stamps landing on the wrong groups, never "less work".
+    for (plan, gi), res in zip(scatter, results, strict=True):
         plan['clf_stamps'][gi] = res
     if progress is not None:
         # Land the segment exactly on its boundary (rounding may have stopped a
@@ -1151,7 +1156,9 @@ def _stamp_chunks_from_plan(plan: dict) -> None:
     No GPU work; safe to call whether or not the classify pass ran.
     """
     from daecore.memory.coordinates import (
-        ContentType, DEFAULT_ACTION_VECTOR, primary_content_type,
+        DEFAULT_ACTION_VECTOR,
+        ContentType,
+        primary_content_type,
     )
     groups = plan['groups']
     det = plan['det']
@@ -1161,7 +1168,9 @@ def _stamp_chunks_from_plan(plan: dict) -> None:
     # (not operator-declared). `.get` + `or` tolerates a plan built before this
     # key existed (defensive; every live caller now populates it).
     discovered_source_names = plan.get('discovered_source_names') or frozenset()
-    for i, (group, d, corpus_date) in enumerate(zip(groups, det, corpus_dates)):
+    for i, (group, d, corpus_date) in enumerate(
+        zip(groups, det, corpus_dates, strict=True)
+    ):
         content_type = d.content_type
         content_types: list[str] | None = [content_type] if content_type else None
         facet_confidence = None
@@ -1635,7 +1644,13 @@ def delta_update_for_file(
             # parallel=None → in-process; fastembed's spawn workers can't see
             # a runtime-registered custom encoder (gte) and 1 worker gives no
             # parallelism (see _build_global_index_core for the full why).
-            for cid, emb in zip(insert_ids, model.embed(texts, batch_size=EMBED_BATCH_SIZE, parallel=None), strict=False):
+            # strict: ids and embeddings derive from the same to_insert list; a
+            # short embed batch must raise, not mispair vectors against ids.
+            for cid, emb in zip(
+                insert_ids,
+                model.embed(texts, batch_size=EMBED_BATCH_SIZE, parallel=None),
+                strict=True,
+            ):
                 new_embeddings[cid] = emb.tolist()
             del model
 
@@ -1950,6 +1965,7 @@ def _read_existing_embeddings(
     Config is threaded through (rare).
     """
     import numpy as np
+
     from daecore.config.schema import _effective_embedder_max_seq
     eff_model = embedder_model or storage.EMBED_MODEL
     eff_dim = embed_dim if embed_dim is not None else storage.EMBED_DIM
@@ -2035,6 +2051,7 @@ def _read_existing_memory_embeddings(
     memory pass just re-embeds.
     """
     import numpy as np
+
     from daecore.config.schema import _effective_embedder_max_seq
     eff_model = embedder_model or storage.EMBED_MODEL
     eff_dim = embed_dim if embed_dim is not None else storage.EMBED_DIM
@@ -3526,6 +3543,7 @@ def _build_global_index_core(
 
             now_epoch = int(time.time())
             from uuid import uuid4 as _uuid4
+
             from daecore.config.schema import _effective_embedder_max_seq
             cur = conn.cursor()
             cur.execute('BEGIN')
@@ -3885,6 +3903,7 @@ def build_workspace_index(config: Config, registry, workspace_id: str) -> dict:
 
             now_epoch = int(time.time())
             from uuid import uuid4 as _uuid4
+
             from daecore.config.schema import _effective_embedder_max_seq
             cur = conn.cursor()
             cur.execute('BEGIN')

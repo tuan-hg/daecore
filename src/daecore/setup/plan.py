@@ -11,8 +11,7 @@ import json
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from daecore.sentinel.hashing import compute_content_hash
-from daecore.sentinel.hashing import normalise_newlines
+from daecore.sentinel.hashing import compute_content_hash, normalise_newlines
 
 from . import template_root
 from .config import SetupConfig

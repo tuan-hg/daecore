@@ -157,9 +157,9 @@ def _negation_asymmetry(
         return None
     left_match = _NEGATION_RE.search(left.content)
     right_match = _NEGATION_RE.search(right.content)
+    # Identical content needs no separate guard: equal text yields equal
+    # negation-match truthiness, so the asymmetry check above already returns.
     if bool(left_match) == bool(right_match):
-        return None
-    if left.content == right.content:
         return None
     return ConflictSignal(
         name='negation_asymmetry',
@@ -364,7 +364,9 @@ def embed_records(
     # worker — which can't see a runtime-registered custom encoder (gte) and
     # would raise "not supported". A single worker gives no parallelism anyway.
     iterator = embedder.embed(texts, batch_size=max(1, min(len(texts), 32)), parallel=None)
-    for record, vector in zip(records, iterator, strict=False):
+    # strict: a short embed batch must fail loudly — silent truncation here
+    # would drop tail records' vectors and skew conflict scoring invisibly.
+    for record, vector in zip(records, iterator, strict=True):
         vectors[record.id] = list(vector)
     return vectors
 

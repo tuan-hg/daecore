@@ -15,7 +15,8 @@ carries no memory rows (fresh install, no daemon, isolated test stores).
 from __future__ import annotations
 
 import time
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from daecore import storage
 from daecore.memory.coordinates import (
@@ -162,7 +163,9 @@ def project_all_records(
     miss_map: dict[str, list[float]] = {}
     if miss_records:
         embeddings = embed_fn([r.content for r in miss_records])
-        for r, emb in zip(miss_records, embeddings):
+        # strict: a short embed batch must fail loudly here, not mispair
+        # vectors against the wrong record contents downstream.
+        for r, emb in zip(miss_records, embeddings, strict=True):
             miss_map[r.content] = emb.tolist() if hasattr(emb, 'tolist') else list(emb)
     now_epoch = int(time.time())
     count = 0

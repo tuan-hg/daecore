@@ -263,6 +263,42 @@ class ForgetDelayClampTests(unittest.TestCase):
 
 
 @pytest.mark.contract
+class ForgetDelayClampExactValueTests(unittest.TestCase):
+    """Exact-value pins for _delay_hours / _recovery_days.
+
+    The Hypothesis properties above only assert `>= FLOOR`, which is
+    true-by-construction of `max()` -- a defect that ignores `value` and
+    always returns the floor would still satisfy `>= FLOOR` for every
+    generated input. These pin the actual clamp/pass-through values so an
+    "ignores input" or "returns a constant" defect is caught.
+    """
+
+    def test_delay_hours_below_floor_clamps_to_floor(self) -> None:
+        from daecore.memory.forget import FORGET_DELAY_MIN_HOURS, _delay_hours
+        self.assertEqual(_delay_hours(0.5), FORGET_DELAY_MIN_HOURS)
+
+    def test_delay_hours_above_floor_passes_through_unchanged(self) -> None:
+        from daecore.memory.forget import _delay_hours
+        self.assertEqual(_delay_hours(5.0), 5.0)
+
+    def test_delay_hours_exactly_at_floor_returns_floor(self) -> None:
+        from daecore.memory.forget import FORGET_DELAY_MIN_HOURS, _delay_hours
+        self.assertEqual(_delay_hours(FORGET_DELAY_MIN_HOURS), FORGET_DELAY_MIN_HOURS)
+
+    def test_recovery_days_below_floor_clamps_to_floor(self) -> None:
+        from daecore.memory.forget import FORGET_RECOVERY_MIN_DAYS, _recovery_days
+        self.assertEqual(_recovery_days(3), FORGET_RECOVERY_MIN_DAYS)
+
+    def test_recovery_days_above_floor_passes_through_unchanged(self) -> None:
+        from daecore.memory.forget import _recovery_days
+        self.assertEqual(_recovery_days(10), 10)
+
+    def test_recovery_days_exactly_at_floor_returns_floor(self) -> None:
+        from daecore.memory.forget import FORGET_RECOVERY_MIN_DAYS, _recovery_days
+        self.assertEqual(_recovery_days(FORGET_RECOVERY_MIN_DAYS), FORGET_RECOVERY_MIN_DAYS)
+
+
+@pytest.mark.contract
 class ForgetCancelAfterExecutedTests(unittest.TestCase):
     """cancel_forget raises when operation is already executed (state-machine monotonicity).
 

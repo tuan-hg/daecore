@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from daecore.config.schema import SpatialBiasConfig
 from daecore.memory.schema import MemoryRecord, MemoryTier
 from daecore.retrieval.coordinate_bias import (
@@ -96,11 +98,56 @@ def test_temporal_open_ended_validity():
     assert temporal_validity_decay(QueryContext(now=now), rec) == 1.0
 
 
-def test_temporal_decays_after_invalid_at():
+@pytest.mark.parametrize('days_past, expected', [
+    (0, 1.0),      # boundary: at invalid_at exactly, no decay yet
+    (30, 0.5),     # one half-life
+    (60, 0.25),    # two half-lives
+    (90, 0.125),   # three half-lives
+])
+def test_temporal_decay_is_exact_half_life_after_invalid(days_past, expected):
+    # Pins _decay's exact curve: a wrong _TEMPORAL_HALFLIFE_DAYS constant, a
+    # dropped half-life base, or a mutated operator all shift these values.
+    # Regression for the exp(-d/30)=0.368 vs true-half-life 0.5 fix.
     now = datetime.now(UTC)
-    rec = _rec('a', valid_at=now - timedelta(days=60), invalid_at=now - timedelta(days=30))
+    rec = _rec('a', valid_at=now - timedelta(days=days_past + 100),
+               invalid_at=now - timedelta(days=days_past))
     score = temporal_validity_decay(QueryContext(now=now), rec)
-    assert 0.0 < score < 1.0  # one half-life past invalid -> ~0.5
+    assert score == pytest.approx(expected)
+
+
+def test_temporal_decay_at_fractional_half_life():
+    # Half a half-life (15 days) past invalid_at -> sqrt(0.5) ~ 0.70711. Pins the
+    # smooth exponent: a `days // _TEMPORAL_HALFLIFE_DAYS` floor-division mutant
+    # would step to _decay(0)=1.0 instead of the true 0.707.
+    now = datetime.now(UTC)
+    rec = _rec('a', valid_at=now - timedelta(days=200), invalid_at=now - timedelta(days=15))
+    score = temporal_validity_decay(QueryContext(now=now), rec)
+    assert score == pytest.approx(0.70710678, abs=1e-6)
+
+
+def test_temporal_decays_before_valid_at():
+    # The now < valid_at branch (record not yet valid) — one half-life early
+    # scores exactly 0.5. Exercises _decay((valid_at - now) / 86400).
+    now = datetime.now(UTC)
+    rec = _rec('a', valid_at=now + timedelta(days=30), invalid_at=now + timedelta(days=100))
+    assert temporal_validity_decay(QueryContext(now=now), rec) == pytest.approx(0.5)
+
+
+def test_temporal_before_window_scales_with_distance():
+    # Two half-lives before validity -> 0.25 (pins the subtraction + /86400 in
+    # the before-window branch, distinct from the after-invalid branch).
+    now = datetime.now(UTC)
+    rec = _rec('a', valid_at=now + timedelta(days=60), invalid_at=now + timedelta(days=100))
+    assert temporal_validity_decay(QueryContext(now=now), rec) == pytest.approx(0.25)
+
+
+def test_temporal_coerces_naive_now_to_utc():
+    # A tz-naive now must be coerced to UTC (not raise): a record valid across
+    # noon UTC scores 1.0 when queried with a naive noon clock.
+    naive_now = datetime(2026, 1, 1, 12, 0, 0)  # no tzinfo
+    rec = _rec('a', valid_at=datetime(2026, 1, 1, 11, tzinfo=UTC),
+               invalid_at=datetime(2026, 1, 1, 13, tzinfo=UTC))
+    assert temporal_validity_decay(QueryContext(now=naive_now), rec) == 1.0
 
 
 def test_temporal_null_axis():
@@ -164,7 +211,10 @@ def test_edge_cases_empty_and_single():
     assert apply_coordinate_bias([], QueryContext()) == []
     rec = _rec('only', zone='payments')
     out = apply_coordinate_bias([(rec, 0.42)], QueryContext(zone='payments'))
-    assert len(out) == 1 and out[0][0].id == 'only'  # single candidate, span 0
+    # Single candidate -> span 0 -> base_norm exactly 1.0; zone match adds gamma.
+    # Pins the span==0 base_norm constant (a 1.0->other mutant shifts the score).
+    assert len(out) == 1 and out[0][0].id == 'only'
+    assert out[0][1] == pytest.approx(1.2)   # base_norm 1.0 + gamma(0.2)*zone(1.0)
 
 
 # --- config -----------------------------------------------------------------
@@ -179,3 +229,23 @@ def test_parse_spatial_bias_override_and_fallback():
     assert _parse_spatial_bias({}) == SpatialBiasConfig()
     c = _parse_spatial_bias({'gamma': 0.5})
     assert c.gamma == 0.5 and c.delta == 0.2  # overridden key + defaulted key
+
+
+def test_apply_fuses_all_four_terms_with_normalization():
+    # All four bias terms non-zero + a real base spread, so the exact final
+    # score pins BOTH min-max normalization ((base-lo)/span) AND each
+    # gamma/delta/epsilon/zeta * term. A mutated operator on any of those lines
+    # shifts the asserted score off 1.1 (defaults: 0.2/0.2/0.1/0.1).
+    now = datetime.now(UTC)
+    anchor = _anchor('pay.py', 'charge')
+    ctx = QueryContext(zone='payments', code_anchors=(anchor,), now=now,
+                       causal_anchor_ids=('m1',))
+    mid = _rec('mid', zone='payments', code_anchors=[anchor],
+               valid_at=now - timedelta(days=1), invalid_at=now + timedelta(days=1),
+               linked_memory_ids=['m1'])
+    out = apply_coordinate_bias([(_rec('lo'), 0.2), (mid, 0.4), (_rec('hi'), 0.6)], ctx)
+    scores = {r.id: s for r, s in out}
+    # base_norm(mid) = (0.4-0.2)/(0.6-0.2) = 0.5 ; bias = 0.2+0.2+0.1+0.1 = 0.6
+    assert scores['mid'] == pytest.approx(1.1)
+    assert scores['hi'] == pytest.approx(1.0)   # base_norm 1.0, no coords
+    assert scores['lo'] == pytest.approx(0.0)   # base_norm 0.0, no coords

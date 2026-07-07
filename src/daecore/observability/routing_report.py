@@ -20,6 +20,7 @@ dark.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from datetime import UTC
 from typing import Any
 
 # Broad composers: the agent asked for a whole orientation packet, not a source.
@@ -124,8 +125,7 @@ def render_routing_report(stats: dict[str, Any], *, window_label: str = '') -> s
 
 def main() -> int:
     import argparse
-    import sys
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
     from daecore.observability import query_log
 
@@ -136,7 +136,7 @@ def main() -> int:
     since = None
     label = 'all logged'
     if a.days > 0:
-        since = datetime.now(timezone.utc) - timedelta(days=a.days)
+        since = datetime.now(UTC) - timedelta(days=a.days)
         label = f'last {a.days}d'
     entries, _ = query_log.read_entries(since=since)
     stats = build_routing_report(entries)

@@ -23,6 +23,9 @@ from daecore.memory.coordinates import (
 from daecore.memory.coordinates import (
     ContentType as _ContentType,
 )
+from daecore.memory.coordinates import (
+    primary_content_type as _primary_content_type,
+)
 from daecore.memory.decay import current_strength
 from daecore.memory.policy import ACTIVATABLE_STATES, TERMINAL_STATES, clamp_half_life
 from daecore.memory.schema import (
@@ -41,9 +44,6 @@ from daecore.memory.schema import (
     normalize_query,
     tier_for_types,
     utc_now,
-)
-from daecore.memory.coordinates import (
-    primary_content_type as _primary_content_type,
 )
 from daecore.memory.validation import validate_record as _validate_record
 from daecore.memory.zone import derive_zone as _derive_zone

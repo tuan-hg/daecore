@@ -181,7 +181,6 @@ def refresh_archive(ctx: Context | None = None) -> str:
         _s._cache_clear()
         if swapped:
             server_cache.mark_index_refreshed(config.index_path)
-            _s._CACHE_INDEX_MTIME = server_cache.index_mtime()
             body = f"Refreshed {count} chunks. Index at {config.index_path}"
         else:
             body = (

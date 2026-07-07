@@ -287,6 +287,13 @@ target-version = "py312"
 select = ["E", "F", "I", "W", "UP", "B"]
 ignore = ["E501"]  # line-length handled separately
 
+[tool.ruff.lint.per-file-ignores]
+# cli/__init__.py interleaves imports with load-order-sensitive statements on
+# purpose (parser.main is imported mid-init and re-exported; handler binding
+# is a lazy factory for CLI startup latency). Import-position lint would force
+# breaking that documented ordering.
+"src/daecore/cli/__init__.py" = ["E402"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py"]

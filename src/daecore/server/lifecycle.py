@@ -346,7 +346,10 @@ def _project_record_into_index(record) -> None:
             conn.close()
         except Exception:
             pass
-    searcher = _state._searcher
+    # Snapshot under the singleton lock so a concurrent background swap can't
+    # hand us a half-replaced reference; invalidate outside the lock.
+    with _state._singleton_lock:
+        searcher = _state._searcher
     if searcher is not None:
         searcher.invalidate_caches()
 
@@ -372,7 +375,9 @@ def _remove_record_from_index(memory_id: str) -> None:
             conn.close()
         except Exception:
             pass
-    searcher = _state._searcher
+    # Same locked snapshot as _project_record_into_index — see note there.
+    with _state._singleton_lock:
+        searcher = _state._searcher
     if searcher is not None:
         searcher.invalidate_caches()
 

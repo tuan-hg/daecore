@@ -338,6 +338,7 @@ class LiveStatusBuildSnapshotTests(unittest.TestCase):
 
     def _snap(self, health: dict | None = None, now: float = 1_700_000_100.0) -> dict:
         import json as _json
+
         from daecore.doctor.live_status import build_snapshot
         # Write a minimal pidfile so build_snapshot resolves host+port
         # and enters the _fetch_health call path.
@@ -412,13 +413,27 @@ class RenderSnapshotVisibilityTests(unittest.TestCase):
 
     def _render(self, snapshot: dict) -> str:
         from io import StringIO
+
         from rich.console import Console
+
         from daecore.doctor.live_status import render_snapshot
         buf = StringIO()
         console = Console(file=buf, highlight=False, markup=False)
         table = render_snapshot(snapshot)
         console.print(table)
         return buf.getvalue()
+
+    def _row_value(self, out: str, label: str) -> str:
+        """Return the Value-column cell for the row whose Field cell equals
+        ``label``, by splitting on the box-drawing column separator ('|').
+        Anchors an assertion to one specific row instead of a bare
+        ``assertIn`` that could match the placeholder on an unrelated row.
+        """
+        for line in out.splitlines():
+            cells = [cell.strip() for cell in line.split('│')]
+            if len(cells) >= 3 and cells[1] == label:
+                return cells[2]
+        raise AssertionError(f'no rendered row found for label {label!r} in:\n{out}')
 
     def _base_snap(self, **overrides) -> dict:
         base = {
@@ -462,9 +477,14 @@ class RenderSnapshotVisibilityTests(unittest.TestCase):
         self.assertIn('cold', out)
 
     def test_render_shows_dash_when_models_warm_none(self) -> None:
+        # Kills: render_snapshot's inline models-row expression
+        # (`'warm' if _mw else ('cold' if _mw is not None else '-')`)
+        # regressing to blank, 'N/A', or a leaked 'warm'/'cold' for the
+        # None case. Pins the exact placeholder ('-') the code emits,
+        # anchored to the 'models' row so it can't pass on some other
+        # row's dash.
         out = self._render(self._base_snap(models_warm=None))
-        # Row still present; value is '-'
-        self.assertIn('models', out)
+        self.assertEqual(self._row_value(out, 'models'), '-')
 
     def test_render_accelerator_label_shown(self) -> None:
         out = self._render(self._base_snap(
@@ -473,8 +493,11 @@ class RenderSnapshotVisibilityTests(unittest.TestCase):
         self.assertIn('DirectML', out)
 
     def test_render_accelerator_dash_when_none(self) -> None:
+        # Kills: _fmt_accelerator(None) regressing away from its
+        # documented '-' return for a non-dict accelerator value (e.g.
+        # blank or 'N/A'). Anchored to the 'accelerator' row.
         out = self._render(self._base_snap(accelerator=None))
-        self.assertIn('accelerator', out)
+        self.assertEqual(self._row_value(out, 'accelerator'), '-')
 
     def test_render_idle_shutdown_shown(self) -> None:
         out = self._render(self._base_snap(idle_countdown_sec=300))
@@ -482,8 +505,13 @@ class RenderSnapshotVisibilityTests(unittest.TestCase):
         self.assertIn('5m', out)
 
     def test_render_idle_shutdown_dash_when_none(self) -> None:
+        # Kills: _fmt_duration(None) regressing away from its documented
+        # em-dash ('—') return when idle_countdown_sec is None (e.g.
+        # blank or 'N/A'). Note this placeholder is the em dash, not the
+        # ASCII hyphen used by the models/accelerator rows above -- pin
+        # the exact character. Anchored to the 'idle shutdown in' row.
         out = self._render(self._base_snap(idle_countdown_sec=None))
-        self.assertIn('idle shutdown in', out)
+        self.assertEqual(self._row_value(out, 'idle shutdown in'), '—')
 
 
 if __name__ == '__main__':  # pragma: no cover

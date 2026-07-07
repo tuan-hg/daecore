@@ -264,6 +264,7 @@ class ReembedOnlyTests(unittest.TestCase):
 
     def test_reembed_preserves_chunks_facets_and_swaps_vectors(self):
         from unittest.mock import patch
+
         from daecore import storage
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / 'index.db'
@@ -333,6 +334,7 @@ class ReembedOnlyTests(unittest.TestCase):
 
     def test_reembed_restores_on_failure(self):
         from unittest.mock import patch
+
         from daecore import storage
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / 'index.db'
@@ -370,6 +372,7 @@ class ReembedOnlyTests(unittest.TestCase):
         # INSERT so the ORIGINAL dim-4 vec_chunks survives — proving in-
         # transaction crash consistency, not just the outer snapshot net.
         from unittest.mock import patch
+
         from daecore import storage
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / 'index.db'
@@ -409,6 +412,7 @@ class ReembedOnlyTests(unittest.TestCase):
         # pre-fix form) would fail this assertion.
         import dataclasses
         from unittest.mock import patch
+
         from daecore import storage
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / 'index.db'
@@ -662,14 +666,24 @@ class DmlBatchCapTests(unittest.TestCase):
         # sequence window (8GB tier 16 at the seq-512 calibration -> 8 at the
         # shipping seq-1024 default). A plain recording embedder exposes no
         # tokenizer to shape-quantize, so the wrapper stays in fixed mode.
+        #
+        # Expected cap (8) is hand-derived from the constants in
+        # `_auto_dml_embed_cap` -- NOT by calling that function, which was
+        # the prior oracle and let a broken tier/scaling formula move both
+        # sides of the assertion together:
+        #   base tier for 8.0 GB: below all three `_DML_EMBED_CAP_TIERS`
+        #     thresholds (12/16/24 GB), so it falls through to
+        #     `_DML_EMBED_CAP_FLOOR` = 16.
+        #   seq_len = 1024 (gte-modernbert-base's `max_seq_len`, i.e.
+        #     `DENSE_SEQUENCE_BUDGET`) > `_DML_CAP_CALIB_SEQ` (512), so the
+        #     base is scaled down: (16 * 512) // 1024 == 8.
         inner = _RecordingEmbedder(dim=4)
         with mock.patch.dict(os.environ, {'DAECORE_DML_EMBED_BATCH': '0'}), \
                 mock.patch(self._PROBE, return_value=8.0):
             out = indexer._maybe_cap_dml_batch(
                 inner, ['DmlExecutionProvider', 'CPUExecutionProvider'])
         self.assertIsInstance(out, indexer._DmlBatchCapEmbedder)
-        seq = indexer._embedder_seq_len(None)
-        self.assertEqual(out._cap, indexer._auto_dml_embed_cap(8.0, seq_len=seq))
+        self.assertEqual(out._cap, 8)
         self.assertIsNone(out._cap_for_seq)  # no tokenizer -> fixed mode
 
     def test_dml_disabled_does_not_wrap(self):

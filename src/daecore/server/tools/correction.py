@@ -528,6 +528,7 @@ def revert_correction(
     """
     import daecore.server as _s
     from daecore.memory import MemoryStore
+
     # Aliased: this MCP tool is itself named `revert_correction`, so import the
     # core under a private name to keep the call unambiguous (not self-recursive).
     from daecore.memory.correction import CorrectionError

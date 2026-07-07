@@ -14,8 +14,8 @@ from daecore.workspace.identity import (
     identify_workspace,
 )
 from daecore.workspace.registry import (
-    WorkspaceEntry,
     Registry,
+    WorkspaceEntry,
     active_workspace_path,
     clear_active_workspace,
     load_registry,
