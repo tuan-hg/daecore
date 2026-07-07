@@ -335,7 +335,7 @@ class SqlcipherBackendTests(unittest.TestCase):
         # meta.json sidecar) -- the wiring the reconcile registry's
         # idempotency depends on on the DEFAULT (encrypted) install.
         from daecore.memory import MemoryStore
-        from daecore.memory.content_migration import read_store_meta, write_store_meta
+        from daecore.memory.migrations.content_migration import read_store_meta, write_store_meta
         config = types.SimpleNamespace(memory_root=self._tmp / 'memory')
         store = MemoryStore(config, backend='sqlcipher', encryption_key=b'k' * 32)
         try:

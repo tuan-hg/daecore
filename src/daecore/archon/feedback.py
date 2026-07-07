@@ -43,7 +43,7 @@ from daecore.archon.decisions import (
     DuplicateDecisionError,
     make_decision,
 )
-from daecore.memory.schema import utc_now
+from daecore.time_utils import utc_now
 
 logger = logging.getLogger(__name__)
 

@@ -1,7 +1,7 @@
 """Backfill re-stamps mislabeled agent writes; leaves genuine imports alone."""
 from __future__ import annotations
 
-from daecore.memory.epistemic_backfill import backfill_agent_authored
+from daecore.memory.migrations.epistemic_backfill import backfill_agent_authored
 from daecore.memory.schema import MemoryEventType
 from daecore.memory.store import MemoryStore
 

@@ -35,7 +35,7 @@ from unittest import mock
 import numpy as np
 import pytest
 
-from daecore.admission import (
+from daecore.admission.cascade import (
     AdmissionReport,
     FileVerdict,
     _compile_ignore,
@@ -163,7 +163,7 @@ def test_is_data_dump_exempts_markdown_table_rows_from_uniformity():
     # Unit-level: the uniformity ratio itself must not count aligned `|`-led
     # table rows -- isolates the sniff-level fix from the Stage-1 order fix
     # below.
-    from daecore.admission import _is_data_dump
+    from daecore.admission.cascade import _is_data_dump
 
     header = "| Package    | Version    | Status    |"
     sep = "| ---------- | ---------- | --------- |"
@@ -199,7 +199,7 @@ def test_stage1_uniformity_hit_under_knowledge_root_demotes_to_unsure(tmp_path, 
     # STAGE-1 ORDER fix in isolation from the table-exemption heuristic above
     # (a real table might never trip the sniff at all once that heuristic is
     # in place, which would prove nothing about the ordering fix on its own).
-    import daecore.admission as admission_mod
+    from daecore.admission import cascade as admission_mod
 
     monkeypatch.setattr(
         admission_mod, "_is_data_dump",
@@ -361,7 +361,7 @@ def _inject_stub_prototypes(monkeypatch):
     """Replace the in-wheel prototype set with a tiny orthonormal stub set so
     the marker embedder above yields a controllable margin. Patches the module
     global `ProtoScorer.__init__` resolves at call time."""
-    from daecore.admission_prototypes import Prototype
+    from daecore.admission.prototypes import Prototype
 
     protos = [
         Prototype(id="k1", archetype="readme", label="knowledge",
@@ -374,7 +374,7 @@ def _inject_stub_prototypes(monkeypatch):
                   source="synthetic", content="JUNKMARK exemplar two"),
     ]
     monkeypatch.setattr(
-        "daecore.admission_prototypes.load_prototypes", lambda: list(protos),
+        "daecore.admission.prototypes.load_prototypes", lambda: list(protos),
     )
     return protos
 
@@ -421,7 +421,7 @@ def test_stage2_prototype_excludes_junk_leaning_sample(tmp_path, monkeypatch):
 
 
 def test_stage2_prototype_uncertain_admits_and_flags(tmp_path, monkeypatch):
-    from daecore.admission_prototypes import ADMIT_HI, EXCL_LO
+    from daecore.admission.prototypes import ADMIT_HI, EXCL_LO
 
     _inject_stub_prototypes(monkeypatch)
     midpoint = (ADMIT_HI + EXCL_LO) / 2.0
@@ -521,7 +521,7 @@ def test_stage2_none_sample_admits_and_flags_without_embedding(tmp_path, monkeyp
     """An IO-race unreadable Stage-2 sample (`_read_admission_sample` returns
     None) must also admit+flag without ever reaching `embed_fn` -- a direct
     monkeypatch, since a real IO race is not portably reproducible."""
-    import daecore.admission as admission_mod
+    from daecore.admission import cascade as admission_mod
 
     _inject_stub_prototypes(monkeypatch)
     _write(tmp_path, "RACY.md", _unsure_note("RACY_SAMPLE"))
@@ -554,7 +554,7 @@ def test_stage2_none_sample_admits_and_flags_without_embedding(tmp_path, monkeyp
 # ---------------------------------------------------------------------------
 
 def test_admission_sample_small_file_is_head_only(tmp_path):
-    from daecore.admission import _read_admission_sample
+    from daecore.admission.cascade import _read_admission_sample
 
     body = "# Small\n\nShort knowledge content well under the admission budget.\n"
     p = _write(tmp_path, "small.md", body)
@@ -564,7 +564,7 @@ def test_admission_sample_small_file_is_head_only(tmp_path):
 
 
 def test_admission_sample_includes_head_and_interior_windows(tmp_path):
-    from daecore.admission import ADMISSION_SAMPLE_MAX_CHARS, _read_admission_sample
+    from daecore.admission.cascade import ADMISSION_SAMPLE_MAX_CHARS, _read_admission_sample
 
     # A file well over the budget: a distinct HEAD token, then a DENSE repeat of
     # an INTERIOR token so any mid / three-quarter window lands on at least one.
@@ -579,7 +579,7 @@ def test_admission_sample_includes_head_and_interior_windows(tmp_path):
 
 
 def test_admission_sample_caps_at_512_token_budget(tmp_path):
-    from daecore.admission import ADMISSION_SAMPLE_MAX_CHARS, _read_admission_sample
+    from daecore.admission.cascade import ADMISSION_SAMPLE_MAX_CHARS, _read_admission_sample
 
     p = _write(tmp_path, "huge.md", "z" * 100_000)
     sample = _read_admission_sample(p)
@@ -648,7 +648,7 @@ class _RecordingEmbedder:
 
 
 def _fp_stub_prototypes():
-    from daecore.admission_prototypes import Prototype
+    from daecore.admission.prototypes import Prototype
 
     return [
         Prototype(id="k1", archetype="readme", label="knowledge",
@@ -659,7 +659,7 @@ def _fp_stub_prototypes():
 
 
 def test_prototype_cache_fingerprint_includes_embed_budget(tmp_path):
-    from daecore.admission_prototypes import ProtoScorer
+    from daecore.admission.prototypes import ProtoScorer
 
     protos = _fp_stub_prototypes()
     embedder = _MarkerEmbedder({"KNOWMARK": _KNOW, "JUNKMARK": _JUNK}, default=_KNOW)
@@ -676,7 +676,7 @@ def test_prototype_cache_fingerprint_includes_embed_budget(tmp_path):
 
 
 def test_prototype_cache_busts_on_embed_budget_change(tmp_path):
-    from daecore.admission_prototypes import ProtoScorer
+    from daecore.admission.prototypes import ProtoScorer
 
     protos = _fp_stub_prototypes()
     proto_texts = [p.content for p in protos]

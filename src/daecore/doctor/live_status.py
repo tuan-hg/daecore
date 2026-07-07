@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from daecore.humanize import format_duration_ms_with_seconds
+from daecore.term import format_duration_ms_with_seconds
 
 HEARTBEAT_FRESH_SEC: float = 300.0
 """Heartbeat-staleness threshold.  Daemon writes ``daemon.last_seen``

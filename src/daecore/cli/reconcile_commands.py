@@ -48,7 +48,7 @@ def _stored_fingerprints(args) -> dict[str, str | None]:
     from daecore import storage
     from daecore.config.schema import _effective_embedder_max_seq
     from daecore.memory import MemoryStore
-    from daecore.memory.content_migration import read_store_meta
+    from daecore.memory.migrations.content_migration import read_store_meta
 
     config = _load_config(args)
     fingerprints: dict[str, str | None] = {

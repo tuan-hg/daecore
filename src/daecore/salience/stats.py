@@ -20,7 +20,7 @@ import threading
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from daecore.memory.schema import utc_now
+from daecore.time_utils import utc_now
 
 
 @dataclass

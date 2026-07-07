@@ -289,7 +289,7 @@ def _model_cache_candidates(name: str) -> list[Path]:
 def _check_admission_prototypes(config) -> DoctorFinding:
     """Surface the health of the corpus-admission Stage-2 prototype axis: the
     in-wheel knowledge-vs-junk exemplar set (``data/admission_prototypes.jsonl``,
-    loaded via ``admission_prototypes.load_prototypes()``) and its fingerprint-
+    loaded via ``admission.prototypes.load_prototypes()``) and its fingerprint-
     keyed embedded-vector cache under ``<home>/admission/prototype_cache/``.
 
     This covers only the STATIC prototype artifact and its embedder-global
@@ -314,7 +314,7 @@ def _check_admission_prototypes(config) -> DoctorFinding:
       - OK -- the prototype set loads with both classes populated, and the
         vector cache (when present) parses with non-empty vectors.
     """
-    from daecore.admission_prototypes import _MEAN_TOP_K, ProtoScorer, load_prototypes
+    from daecore.admission.prototypes import _MEAN_TOP_K, ProtoScorer, load_prototypes
 
     try:
         prototypes = load_prototypes()
@@ -658,7 +658,7 @@ def _check_source_quality(config) -> DoctorFinding:
         # classifier bundle failed to download) are unreachable: no source tool,
         # no facet match. Surface them so the operator can add [[overrides]]
         # pins, `type:` frontmatter, or repair the classifier.
-        from daecore.recall_policy import source_has_facet_recall
+        from daecore.retrieval.recall_policy import source_has_facet_recall
         suppressed = {s.name for s in config.sources if source_has_facet_recall(s)}
         stranded: dict[str, int] = {}
         if suppressed:
@@ -3607,7 +3607,7 @@ def _check_content_rekey_pending(config) -> DoctorFinding:
             'no memory store on disk -- nothing to content-rekey',
         )
     try:
-        from daecore.memory.content_rekey import content_rekey
+        from daecore.memory.migrations.content_rekey import content_rekey
         result = content_rekey(store, apply=False)
     except Exception as exc:  # noqa: BLE001 -- read error -> WARN, never crash.
         return DoctorFinding(

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from daecore.memory.schema import utc_now
+from daecore.time_utils import utc_now
 from daecore.salience.stats import SessionState, SessionStateRegistry
 
 

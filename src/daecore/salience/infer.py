@@ -14,10 +14,11 @@ from __future__ import annotations
 from typing import Protocol
 
 from daecore.config.schema import SpatialBiasConfig
-from daecore.memory.schema import MemoryRecord, utc_now
+from daecore.memory.schema import MemoryRecord
 from daecore.retrieval.coordinate_bias import QueryContext, apply_coordinate_bias
 from daecore.salience.candidate import SalienceCandidate
 from daecore.salience.situation import SituationVector
+from daecore.time_utils import utc_now
 
 
 class RetrievalBackend(Protocol):

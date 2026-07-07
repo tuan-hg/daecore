@@ -585,7 +585,7 @@ def test_cmd_reclassify_all_restamps_corpus_without_reembedding(tmp_path, monkey
     # `_anchor_classifier_version`), so this does NOT equal "test-clf@fake".
     from daecore.inference.comprehension_classifier import CLASSIFIER_BUNDLE
     assert _read_index_meta(args, "classifier_version") == CLASSIFIER_BUNDLE.classifier_version
-    from daecore.memory.content_migration import read_store_meta
+    from daecore.memory.migrations.content_migration import read_store_meta
     store_meta = read_store_meta(MemoryStore(_load_config(args)))
     assert store_meta.get("classifier_version") == CLASSIFIER_BUNDLE.classifier_version
 

@@ -31,7 +31,7 @@ from typing import Any
 from uuid import uuid4
 
 from daecore.archon.chain import ChainRow
-from daecore.memory.schema import format_time, utc_now
+from daecore.time_utils import format_time, utc_now
 
 CHECKPOINT_SIGNING_HKDF_SALT = b'checkpoint-signing-key'
 CHECKPOINT_SIGNING_HKDF_INFO = b'daecore-checkpoint-ed25519-v1'

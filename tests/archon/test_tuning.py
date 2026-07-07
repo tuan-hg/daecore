@@ -49,7 +49,7 @@ class APTAnalyzerTests(unittest.TestCase):
             HardInvariantViolation,
             PerfRegression,
         )
-        from daecore.memory.schema import utc_now
+        from daecore.time_utils import utc_now
         analyzer = APTAnalyzer()
         # Synthesize a malicious adjustment directly and pass through validator.
         bad_adj = BoundedAdjustment(
@@ -71,7 +71,7 @@ class APTAnalyzerTests(unittest.TestCase):
             HardInvariantViolation,
             PerfRegression,
         )
-        from daecore.memory.schema import utc_now
+        from daecore.time_utils import utc_now
         analyzer = APTAnalyzer()
         bad_adj = BoundedAdjustment(
             adjustment_id='BA-bad',

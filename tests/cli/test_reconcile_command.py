@@ -148,7 +148,7 @@ def test_stored_fingerprints_reads_agreeing_classifier_version(tmp_path, monkeyp
     from daecore import storage
     from daecore.cli.common import _load_config
     from daecore.memory import MemoryStore
-    from daecore.memory.content_migration import write_store_meta
+    from daecore.memory.migrations.content_migration import write_store_meta
 
     args = _fp_args(tmp_path, monkeypatch)
     config = _load_config(args)
@@ -185,7 +185,7 @@ def test_stored_fingerprints_split_brain_forces_mismatch(tmp_path, monkeypatch):
     from daecore import storage
     from daecore.cli.common import _load_config
     from daecore.memory import MemoryStore
-    from daecore.memory.content_migration import write_store_meta
+    from daecore.memory.migrations.content_migration import write_store_meta
 
     args = _fp_args(tmp_path, monkeypatch)
     config = _load_config(args)
@@ -213,7 +213,7 @@ def test_stored_fingerprints_no_index_trusts_store_classifier_anchor(tmp_path, m
     reconciles."""
     from daecore.cli.common import _load_config
     from daecore.memory import MemoryStore
-    from daecore.memory.content_migration import write_store_meta
+    from daecore.memory.migrations.content_migration import write_store_meta
 
     args = _fp_args(tmp_path, monkeypatch)
     config = _load_config(args)

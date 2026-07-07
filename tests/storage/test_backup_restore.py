@@ -121,7 +121,7 @@ def test_backup_force_replaces_existing_backup_directory(tmp_path):
 
 
 def test_failed_forced_backup_keeps_previous_backup(monkeypatch, tmp_path):
-    import daecore.backup as backup_mod
+    from daecore.backup import core as backup_mod
 
     config = _config(tmp_path)
     target = create_full_backup(config, tmp_path / 'backup').path
@@ -275,7 +275,7 @@ def test_restore_missing_index_does_not_replace_memory(tmp_path):
 
 
 def test_restore_rolls_back_memory_when_index_copy_fails(monkeypatch, tmp_path):
-    import daecore.backup as backup_mod
+    from daecore.backup import core as backup_mod
 
     source = _config(tmp_path / 'source')
     dest = _config(tmp_path / 'dest')

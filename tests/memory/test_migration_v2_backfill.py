@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.memory.migration_v2 import migrate_records_to_v2
+from daecore.memory.migrations.migration_v2 import migrate_records_to_v2
 
 
 def _write_records(jsonl_path: Path, records: list[dict]) -> None:
@@ -185,7 +185,7 @@ def test_migration_failure_leaves_original_untouched(tmp_path: Path, monkeypatch
     original_content = records.read_text()
 
     # Force os.replace to fail
-    import daecore.memory.migration_v2 as migration_v2_module
+    import daecore.memory.migrations.migration_v2 as migration_v2_module
 
     def bad_replace(*args, **kwargs):
         raise OSError("simulated rename failure")

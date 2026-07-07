@@ -34,7 +34,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from daecore.memory.schema import MemoryEventType, utc_now
+from daecore.memory.schema import MemoryEventType
+from daecore.time_utils import utc_now
 
 # Bracket-structure tells: a leading [TAG] marker or section markers like
 # [trap-1:] / [signal] / [fix] anywhere in the body. Records matching none

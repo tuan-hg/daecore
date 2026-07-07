@@ -5,8 +5,9 @@ import json
 from typing import Any
 
 from daecore.memory.decay import current_strength
-from daecore.memory.schema import MemoryEventType, MemoryState, MemoryTier, utc_now
+from daecore.memory.schema import MemoryEventType, MemoryState, MemoryTier
 from daecore.memory.synthesis import synthesize_coactivations
+from daecore.time_utils import utc_now
 
 DEFAULT_ACTIVE_CAPS = {
     MemoryTier.SHORT: 2000,

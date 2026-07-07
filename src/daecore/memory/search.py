@@ -7,7 +7,8 @@ from datetime import datetime
 
 from daecore.memory.decay import current_strength
 from daecore.memory.policy import TERMINAL_STATES
-from daecore.memory.schema import MemoryRecord, MemoryTier, utc_now
+from daecore.memory.schema import MemoryRecord, MemoryTier
+from daecore.time_utils import utc_now
 
 _TOKEN_RE = re.compile(r'[A-Za-z0-9_./-]+')
 

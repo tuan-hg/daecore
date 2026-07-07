@@ -155,7 +155,7 @@ class BusDrainDeliversDecisionToAuditTests(unittest.TestCase):
     def test_published_decision_lands_in_archon_global(self) -> None:
         from daecore.archon.bus import EventType, LayerEvent, LayerId, Severity
         from daecore.archon.decisions import ArchonAction, make_decision
-        from daecore.memory.schema import utc_now
+        from daecore.time_utils import utc_now
 
         with spawn_daemon(master_key=os.urandom(32)) as daemon:
             meta = daemon.meta_store()

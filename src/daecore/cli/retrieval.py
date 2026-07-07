@@ -9,7 +9,7 @@ from pathlib import Path
 
 from daecore import envconf, term
 from daecore.cli.common import _load_config
-from daecore.humanize import format_duration_ms_with_seconds
+from daecore.term import format_duration_ms_with_seconds
 
 
 def _query_variant_pairs(model, query_text: str, query_embedding) -> list[tuple[str, object]]:
@@ -220,7 +220,7 @@ def cmd_refresh(args):
     # Advisory — a failure here must never fail the refresh.
     try:
         from daecore.memory import MemoryStore
-        from daecore.memory.content_migration import needs_migration
+        from daecore.memory.migrations.content_migration import needs_migration
 
         stale_memory = sum(
             1 for r in MemoryStore(config).list_records(include_inactive=True)

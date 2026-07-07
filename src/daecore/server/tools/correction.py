@@ -93,7 +93,8 @@ def supersede_memory(
         supersede_record,
     )
     from daecore.memory.policy import TERMINAL_STATES
-    from daecore.memory.schema import MemoryState, utc_now
+    from daecore.memory.schema import MemoryState
+    from daecore.time_utils import utc_now
 
     _s._check_mcp_rate_limit('supersede_memory', ctx)
     if not target_memory_id or not isinstance(target_memory_id, str):
@@ -328,7 +329,8 @@ def merge_memories(
         merge_records,
     )
     from daecore.memory.policy import TERMINAL_STATES
-    from daecore.memory.schema import MemoryState, utc_now
+    from daecore.memory.schema import MemoryState
+    from daecore.time_utils import utc_now
 
     _s._check_mcp_rate_limit('merge_memories', ctx)
     if not isinstance(target_memory_ids, list) or not all(

@@ -33,7 +33,7 @@ from enum import Enum
 from typing import Any
 from uuid import uuid4
 
-from daecore.memory.schema import utc_now
+from daecore.time_utils import utc_now
 
 
 class LayerId(str, Enum):

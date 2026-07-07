@@ -41,7 +41,7 @@ class VerifyChainCommandTests(unittest.TestCase):
         """Seed ``self._tmp`` with a clean chained meta store."""
         from daecore.archon.chain import GENESIS_PREV_HASH, compute_row_hash
         from daecore.archon.decisions import make_decision
-        from daecore.memory.schema import format_time
+        from daecore.time_utils import format_time
         from daecore.storage.meta_store import open_meta_store
 
         meta = open_meta_store(self._tmp, self._master)
@@ -202,7 +202,7 @@ class VerifyChainCommandTests(unittest.TestCase):
         from daecore.archon.decisions import make_decision
         from daecore.cli.daemon_commands import derive_project_key
         from daecore.cli.verify_commands import cmd_verify_chain
-        from daecore.memory.schema import format_time
+        from daecore.time_utils import format_time
         from daecore.memory.sqlcipher_backend import SqlcipherBackend
 
         project_id = 'proj-only'
@@ -268,7 +268,7 @@ class VerifyInclusionCommandTests(unittest.TestCase):
     def _seed(self, n: int = 4):
         from daecore.archon.chain import GENESIS_PREV_HASH, compute_row_hash
         from daecore.archon.decisions import make_decision
-        from daecore.memory.schema import format_time
+        from daecore.time_utils import format_time
         from daecore.storage.meta_store import open_meta_store
 
         meta = open_meta_store(self._tmp, self._master)
@@ -339,7 +339,8 @@ class VerifyInclusionCommandTests(unittest.TestCase):
             sign_checkpoint,
         )
         from daecore.cli.verify_commands import cmd_verify_inclusion
-        from daecore.memory.schema import format_time, utc_now
+        from daecore.time_utils import format_time
+        from daecore.time_utils import utc_now
         from daecore.storage.meta_store import open_meta_store
         decisions = self._seed(4)
         # Build an anchor capturing the SAME root the verifier would
@@ -600,7 +601,7 @@ class VerifyCheckpointCommandTests(unittest.TestCase):
             derive_signing_seed,
             write_checkpoint_over_streams,
         )
-        from daecore.memory.schema import format_time
+        from daecore.time_utils import format_time
         from daecore.storage.meta_store import open_meta_store
 
         meta = open_meta_store(self._tmp, self._master)

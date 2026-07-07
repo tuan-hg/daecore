@@ -245,7 +245,7 @@ packages = ["src/daecore"]
 # `pip install daecore` — without this, Codex `config.toml` bakes in a
 # nonexistent path and the MCP server fails to start.
 # `daecore/data/admission_prototypes.jsonl` ships the in-wheel document-
-# admission Stage-2 prototype exemplars (`daecore.admission_prototypes`) so
+# admission Stage-2 prototype exemplars (`daecore.admission.prototypes`) so
 # the knowledge-vs-junk axis is available offline on a fresh install — no
 # separate download, no re-derivation from the (gitignored, eval-only)
 # admission-probe corpus.

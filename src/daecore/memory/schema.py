@@ -17,6 +17,7 @@ from daecore.memory.coordinates import (
     LifecycleState,
     ValidationStatus,
 )
+from daecore.time_utils import format_time, utc_now
 
 # Schema-version constant for the memory-record JSONL format.
 # See docs/schema-versioning.md for the three-version coordination rules.
@@ -187,10 +188,6 @@ TIER_CONTENT_BYTE_LIMITS = {
 }
 
 
-def utc_now() -> datetime:
-    return datetime.now(UTC)
-
-
 def parse_time(value: str | datetime | None) -> datetime:
     if isinstance(value, datetime):
         return value if value.tzinfo else value.replace(tzinfo=UTC)
@@ -198,10 +195,6 @@ def parse_time(value: str | datetime | None) -> datetime:
         return utc_now()
     parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
-
-
-def format_time(value: datetime) -> str:
-    return value.astimezone(UTC).isoformat().replace('+00:00', 'Z')
 
 
 def normalize_content(content: str) -> str:

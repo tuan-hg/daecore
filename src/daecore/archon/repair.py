@@ -32,7 +32,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from daecore.archon.bus import EventType, LayerEvent, LayerId, Severity
-from daecore.memory.schema import utc_now
+from daecore.time_utils import utc_now
 
 logger = logging.getLogger(__name__)
 

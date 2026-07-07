@@ -19,7 +19,8 @@ from __future__ import annotations
 
 import json
 
-from daecore.memory.schema import MemoryEventType, utc_now
+from daecore.memory.schema import MemoryEventType
+from daecore.time_utils import utc_now
 
 
 def _stale_trigger_ids(backend) -> set:

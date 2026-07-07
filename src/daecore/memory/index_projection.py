@@ -26,7 +26,8 @@ from daecore.memory.coordinates import (
     primary_content_type,
 )
 from daecore.memory.policy import TERMINAL_STATES
-from daecore.memory.schema import MemoryRecord, format_time
+from daecore.memory.schema import MemoryRecord
+from daecore.time_utils import format_time
 
 # Legacy declared labels (`rule`, `design`) fold to their successor facets
 # (`constraint`, `mechanism`) at projection so legacy-typed records stay

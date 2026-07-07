@@ -16,7 +16,7 @@ from daecore.memory.forget import (
     recover_forget_snapshot,
     schedule_forget,
 )
-from daecore.memory.schema import format_time
+from daecore.time_utils import format_time
 
 
 def _selector_from_args(args) -> ForgetSelector:

@@ -168,7 +168,8 @@ class TestRenameMigrationOnRead:
 
     def test_legacy_on_disk_value_reads_back_as_confirmed(self, tmp_path):
         from daecore.memory.store import MemoryStore
-        from daecore.memory.schema import MemoryEventType, utc_now
+        from daecore.memory.schema import MemoryEventType
+        from daecore.time_utils import utc_now
 
         store = MemoryStore(tmp_path)
         rec = store.remember('operator seed', epistemic_class='confirmed')

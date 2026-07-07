@@ -24,7 +24,8 @@ value, so they are never touched — either signal alone excludes them.
 from __future__ import annotations
 
 from daecore.memory.coordinates import EpistemicClass
-from daecore.memory.schema import MemoryEventType, utc_now
+from daecore.memory.schema import MemoryEventType
+from daecore.time_utils import utc_now
 
 # Classes the provenance catch-all has ever assigned to an unclassified record.
 # A stamped record sitting at one of these fell through the default; any other

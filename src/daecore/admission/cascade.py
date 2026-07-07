@@ -14,7 +14,7 @@ Two stages, cheapest first:
       UNSURE  -- neither confidently prose nor confidently junk
 
   Stage-2 (embedding gate, UNSURE files only): a two-class, in-wheel prototype
-    scorer (`admission_prototypes.ProtoScorer`, nearest-exemplar). Every
+    scorer (`prototypes.ProtoScorer`, nearest-exemplar). Every
     workspace's UNSURE files are scored identically against a FIXED authored
     knowledge-vs-junk exemplar set (shipped in the wheel), producing a signed
     margin banded three ways: confident-knowledge -> admit, confident-junk ->
@@ -37,7 +37,7 @@ in the walker's DEFAULT_SKIP_DIRS, BEFORE Stage-1 ever sees them -- that is the
 documented closure of the separation probe's only blind spot (a fixture that is
 byte-identical to a real lesson log would otherwise clear the centroid gate).
 
-The three-band margin thresholds (`ADMIT_HI` / `EXCL_LO`, in `admission_prototypes`)
+The three-band margin thresholds (`ADMIT_HI` / `EXCL_LO`, in `prototypes`)
 are LOCKED after a full-cascade discovery-quality eval over the labeled corpus;
 the data-dump sniff cutoffs remain provisional, tuned later against the same eval,
 not a build gate.
@@ -53,7 +53,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
-from daecore.admission_prototypes import (
+from daecore.admission.prototypes import (
     ADMISSION_SAMPLE_MAX_TOKENS,
     ADMIT_HI,
     EXCL_LO,
@@ -110,7 +110,7 @@ LINE_LENGTH_BUCKET: int = 4
 # 1024 measurably degrades code-doc (`well_commented_source`) separation. Capping
 # the sample TEXT to ~512 tokens' worth of characters makes the embedder's own
 # clamp (512 or 1024) moot -- a sub-clamp input embeds identically either way.
-# The token budget lives in `admission_prototypes` (it also keys the vector
+# The token budget lives in `prototypes` (it also keys the vector
 # cache); the char budget below is its ~4-chars/token operationalization.
 ADMISSION_SAMPLE_MAX_CHARS: int = ADMISSION_SAMPLE_MAX_TOKENS * 4  # ~512 tok ~= 2048 chars
 

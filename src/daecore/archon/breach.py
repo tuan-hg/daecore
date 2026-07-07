@@ -39,7 +39,7 @@ from daecore.archon.chain import (
     read_project_chain,
     validate_chain,
 )
-from daecore.memory.schema import format_time, utc_now
+from daecore.time_utils import format_time, utc_now
 
 logger = logging.getLogger(__name__)
 

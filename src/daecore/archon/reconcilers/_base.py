@@ -33,7 +33,7 @@ from daecore.archon.bus import (
     LayerId,
     Severity,
 )
-from daecore.memory.schema import utc_now
+from daecore.time_utils import utc_now
 
 logger = logging.getLogger(__name__)
 

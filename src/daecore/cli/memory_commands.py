@@ -233,7 +233,7 @@ def _anchor_classifier_version(config, store) -> None:
     """
     from daecore import storage
     from daecore.inference import comprehension_classifier as cc
-    from daecore.memory.content_migration import write_store_meta
+    from daecore.memory.migrations.content_migration import write_store_meta
 
     version = cc.CLASSIFIER_BUNDLE.classifier_version
     if config.index_path.exists():
@@ -276,7 +276,11 @@ def cmd_reclassify(args) -> int:
 
     from daecore import term
     from daecore.inference import comprehension_classifier as cc
-    from daecore.memory.content_migration import backup_store, needs_migration, restamp_records
+    from daecore.memory.migrations.content_migration import (
+        backup_store,
+        needs_migration,
+        restamp_records,
+    )
     from daecore.paths import home
 
     all_ws = getattr(args, 'all_workspaces', False)

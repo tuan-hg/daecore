@@ -22,9 +22,9 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from daecore.memory.schema import format_time, utc_now
 from daecore.storage.encrypted import EncryptedDbUnavailable, open_encrypted_db
 from daecore.storage.encrypted_meta_schema import init_encrypted_meta_schema
+from daecore.time_utils import format_time, utc_now
 
 META_STORE_FILENAME = 'meta.enc'
 """Filename for the daemon-global encrypted meta-store under ``~/.daecore/``."""

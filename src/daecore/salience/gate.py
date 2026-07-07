@@ -30,10 +30,11 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from daecore.memory.coordinates import ContentType, EpistemicClass, ValidationStatus
-from daecore.memory.schema import normalize_content, utc_now
+from daecore.memory.schema import normalize_content
 from daecore.salience.candidate import SalienceCandidate
 from daecore.salience.situation import SituationVector
 from daecore.salience.stats import SessionState
+from daecore.time_utils import utc_now
 
 # Fail-closed floor: only these provenance-bound classes push pre-attentively.
 # Operator-ratified widening (2026-06-24): admits durable agent-authored memory

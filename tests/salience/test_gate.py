@@ -480,7 +480,7 @@ class NudgeTests:
     def test_nudge_suppressed_within_cooldown(self) -> None:
         from datetime import timedelta
 
-        from daecore.memory.schema import utc_now
+        from daecore.time_utils import utc_now
         now = utc_now()
         s = SessionState()
         s.record_nudge(when=now - timedelta(seconds=60))
@@ -491,7 +491,7 @@ class NudgeTests:
     def test_nudge_resumes_after_cooldown(self) -> None:
         from datetime import timedelta
 
-        from daecore.memory.schema import utc_now
+        from daecore.time_utils import utc_now
         now = utc_now()
         s = SessionState()
         s.record_nudge(when=now - timedelta(seconds=4000))

@@ -13,10 +13,10 @@ from pathlib import Path
 from mcp.server.fastmcp import Context
 
 from daecore import envconf
-from daecore.humanize import format_duration_ms_with_seconds
 from daecore.retrieval.indexer import LAST_INDEX_DURATION_MS_META
 from daecore.server import mcp  # mcp is bound before tools is imported
 from daecore.server.tool_runtime import mcp_tool_guard
+from daecore.term import format_duration_ms_with_seconds
 
 
 def _format_duration_ms(raw: str | None) -> str:

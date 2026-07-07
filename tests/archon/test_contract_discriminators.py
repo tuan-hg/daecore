@@ -66,7 +66,7 @@ class ReconcilerStateContractTests(unittest.TestCase):
             ReconcilerEvaluation,
             ReconcilerState,
         )
-        from daecore.memory.schema import utc_now
+        from daecore.time_utils import utc_now
 
         for state in ReconcilerState:
             ev = ReconcilerEvaluation(
@@ -193,7 +193,7 @@ class EventTypeAndLayerIdContractTests(unittest.TestCase):
             LayerId,
             Severity,
         )
-        from daecore.memory.schema import utc_now
+        from daecore.time_utils import utc_now
 
         bus = ArchonBus()
         received: list[LayerEvent] = []
@@ -222,7 +222,7 @@ class EventTypeAndLayerIdContractTests(unittest.TestCase):
             LayerId,
             Severity,
         )
-        from daecore.memory.schema import utc_now
+        from daecore.time_utils import utc_now
 
         bus = ArchonBus()
         received: list[LayerEvent] = []
@@ -251,7 +251,7 @@ class EventTypeAndLayerIdContractTests(unittest.TestCase):
             LayerId,
             Severity,
         )
-        from daecore.memory.schema import utc_now
+        from daecore.time_utils import utc_now
 
         bus = ArchonBus()
         received: list[LayerEvent] = []

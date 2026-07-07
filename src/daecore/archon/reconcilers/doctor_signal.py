@@ -30,7 +30,7 @@ from daecore.archon.reconcilers._base import (
     ReconcilerEvaluation,
     ReconcilerState,
 )
-from daecore.memory.schema import utc_now
+from daecore.time_utils import utc_now
 
 
 @dataclass(frozen=True, slots=True)

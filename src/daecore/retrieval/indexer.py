@@ -30,10 +30,10 @@ from daecore.inference.providers import (
 from daecore.observability import profile_io as _profile_io
 from daecore.parsers import expand_paths
 from daecore.parsers.builtin import collect_for_source
-from daecore.recall_policy import (
+from daecore.retrieval.recall_policy import (
     FACET_SOURCE_CONTENT_TYPE as _FACET_SOURCE_CONTENT_TYPE,
 )
-from daecore.recall_policy import (
+from daecore.retrieval.recall_policy import (
     TRAP_BASE_SHAPES as _TRAP_BASE_SHAPES,
 )
 from daecore.term import Progress

@@ -30,8 +30,8 @@ from daecore.memory.jsonl_backend import (
     MemoryStoreLockTimeout,
     MemoryStoreWriteError,
 )
-from daecore.memory.migration import merge_from as _merge_from
-from daecore.memory.migration import migrate_per_repo_memory_if_needed
+from daecore.memory.migrations.migration import merge_from as _merge_from
+from daecore.memory.migrations.migration import migrate_per_repo_memory_if_needed
 from daecore.memory.schema import (
     TIER_CONTENT_BYTE_LIMITS,
     MemoryEdge,
@@ -531,7 +531,7 @@ class MemoryStore:
         reason: str | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> None:
-        from daecore.memory.schema import utc_now
+        from daecore.time_utils import utc_now
         self.append_event(MemoryEvent(
             record_id=record_id,
             event_type=event_type,

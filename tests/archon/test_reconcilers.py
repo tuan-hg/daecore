@@ -31,7 +31,7 @@ class ReconcilerStateContractTests(unittest.TestCase):
 
     def test_evaluation_is_doctor_visible_only_for_breach_and_blocked(self) -> None:
         from daecore.archon.reconcilers import ReconcilerEvaluation, ReconcilerState
-        from daecore.memory.schema import utc_now
+        from daecore.time_utils import utc_now
         for state in ReconcilerState:
             ev = ReconcilerEvaluation(
                 state=state,
@@ -175,7 +175,7 @@ class ChainIntegrityReconcilerTests(unittest.TestCase):
     def _seed_clean_meta(self, n: int = 3):
         from daecore.archon.chain import GENESIS_PREV_HASH, compute_row_hash
         from daecore.archon.decisions import make_decision
-        from daecore.memory.schema import format_time
+        from daecore.time_utils import format_time
         from daecore.storage.meta_store import open_meta_store
 
         meta = open_meta_store(self._tmp, self._master)
@@ -295,7 +295,7 @@ class DoctorSignalReconcilerTests(unittest.TestCase):
             DoctorSignalReconciler,
             ReconcilerState,
         )
-        from daecore.memory.schema import utc_now
+        from daecore.time_utils import utc_now
         very_old = utc_now() - timedelta(hours=48)
         snapshot = DoctorFindingSnapshot(
             finding_id='F-1', category='storage_crypto', status='open',
@@ -314,7 +314,7 @@ class DoctorSignalReconcilerTests(unittest.TestCase):
             DoctorSignalReconciler,
             ReconcilerState,
         )
-        from daecore.memory.schema import utc_now
+        from daecore.time_utils import utc_now
         recent = utc_now()
         snap = DoctorFindingSnapshot(
             finding_id='F-2', category='encryption', status='open',

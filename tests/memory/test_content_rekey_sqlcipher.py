@@ -72,7 +72,7 @@ class ContentRekeyEncryptedBackendTests(unittest.TestCase):
             existing[b.id] = b
             self.store._backend._write_records(existing)
 
-        from daecore.memory.content_rekey import content_rekey
+        from daecore.memory.migrations.content_rekey import content_rekey
         result = content_rekey(self.store, apply=True)
         self.assertTrue(result['applied'])
         self.assertEqual(result['merge_groups'], 1)
@@ -100,7 +100,7 @@ class ContentRekeyEncryptedBackendTests(unittest.TestCase):
             existing[rec.id] = rec
             self.store._backend._write_records(existing)
 
-        from daecore.memory.content_rekey import content_rekey
+        from daecore.memory.migrations.content_rekey import content_rekey
         result = content_rekey(self.store, apply=True)
         self.assertTrue(result['applied'])
         self.assertEqual(result['merge_groups'], 0)
@@ -143,7 +143,7 @@ class ContentRekeyEncryptedBackendTests(unittest.TestCase):
         before = self.store._backend.read_bindings()
         self.assertEqual(before[0]['record_id'], 'mem_enc_anchor_b')
 
-        from daecore.memory.content_rekey import content_rekey
+        from daecore.memory.migrations.content_rekey import content_rekey
         result = content_rekey(self.store, apply=True)
         self.assertTrue(result['applied'])
         self.assertEqual(result['merge_groups'], 1)
@@ -176,7 +176,7 @@ class ContentRekeyEncryptedBackendTests(unittest.TestCase):
                 'schema_version': 1,
             }])
 
-        from daecore.memory.content_rekey import content_rekey
+        from daecore.memory.migrations.content_rekey import content_rekey
         content_rekey(self.store, apply=True)
 
         survivor_id = memory_id(content)
@@ -201,7 +201,7 @@ class ContentRekeyEncryptedBackendTests(unittest.TestCase):
                 'schema_version': 1,
             }])
 
-        from daecore.memory.content_rekey import content_rekey
+        from daecore.memory.migrations.content_rekey import content_rekey
         content_rekey(self.store, apply=True)
 
         bindings = self.store._backend.read_bindings()
@@ -257,7 +257,7 @@ class ContentRekeyEncryptedCrashRecoveryTests(unittest.TestCase):
             raise RuntimeError('injected crash inside commit_rekey txn')
 
         backend._write_edges_core = boom
-        from daecore.memory.content_rekey import content_rekey
+        from daecore.memory.migrations.content_rekey import content_rekey
         with self.assertRaises(RuntimeError):
             content_rekey(self.store, apply=True)
         backend._write_edges_core = real_edges_core

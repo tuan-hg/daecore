@@ -187,7 +187,7 @@ class ContentRekeyMigrationTests(unittest.TestCase):
     def test_dry_run_reports_group_and_does_not_mutate(self):
         a, b = self._two_scope_dups()
         self._seed([a, b])
-        from daecore.memory.content_rekey import content_rekey
+        from daecore.memory.migrations.content_rekey import content_rekey
         result = content_rekey(self.store, apply=False)
         self.assertEqual(result['merge_groups'], 1)
         self.assertEqual(result['records_removed'], 1)
@@ -201,7 +201,7 @@ class ContentRekeyMigrationTests(unittest.TestCase):
         a.successful_use_count = 1
         b.successful_use_count = 4
         self._seed([a, b])
-        from daecore.memory.content_rekey import content_rekey
+        from daecore.memory.migrations.content_rekey import content_rekey
         result = content_rekey(self.store, apply=True)
         self.assertTrue(result['applied'])
         recs = self.store.list_records(include_inactive=True)
@@ -231,7 +231,7 @@ class ContentRekeyMigrationTests(unittest.TestCase):
         a.epistemic_class = 'imported'
         b.epistemic_class = 'expertise_canonical'
         self._seed([a, b])
-        from daecore.memory.content_rekey import content_rekey
+        from daecore.memory.migrations.content_rekey import content_rekey
         content_rekey(self.store, apply=True)
         s = self.store.list_records(include_inactive=True)[0]
         self.assertEqual(s.epistemic_class, 'expertise_canonical')
@@ -248,7 +248,7 @@ class ContentRekeyMigrationTests(unittest.TestCase):
                 created_at=datetime(2026, 5, 1, 14, 0, 0, tzinfo=UTC),
                 reason='pre-merge event on a loser id',
             ))
-        from daecore.memory.content_rekey import content_rekey
+        from daecore.memory.migrations.content_rekey import content_rekey
         content_rekey(self.store, apply=True)
         survivor_id = memory_id('fk body')
         live_ids = {r.id for r in self.store.list_records(include_inactive=True)}
@@ -264,7 +264,7 @@ class ContentRekeyMigrationTests(unittest.TestCase):
     def test_apply_is_idempotent(self):
         a, b = self._two_scope_dups('idempotent body')
         self._seed([a, b])
-        from daecore.memory.content_rekey import content_rekey
+        from daecore.memory.migrations.content_rekey import content_rekey
         content_rekey(self.store, apply=True)
         second = content_rekey(self.store, apply=True)
         self.assertEqual(second['merge_groups'], 0)
@@ -279,7 +279,7 @@ class ContentRekeyMigrationTests(unittest.TestCase):
         rec = _record('stranded singleton body', scope='repo-a', idx=0)
         rec.id = 'mem_stale_preR2_id'  # legacy tier/scope-qualified id
         self._seed([rec])
-        from daecore.memory.content_rekey import content_rekey
+        from daecore.memory.migrations.content_rekey import content_rekey
         # Dry run must NOT read as a no-op: records_rekeyed surfaces the work.
         dry = content_rekey(self.store, apply=False)
         self.assertEqual(dry['merge_groups'], 0)
@@ -316,7 +316,7 @@ class ContentRekeyMigrationTests(unittest.TestCase):
                 created_at=datetime(2026, 5, 1, 14, 0, 0, tzinfo=UTC),
                 reason='event on a stranded singleton',
             ))
-        from daecore.memory.content_rekey import content_rekey
+        from daecore.memory.migrations.content_rekey import content_rekey
         content_rekey(self.store, apply=True)
         cid = memory_id('event remap singleton')
         ev_record_ids = {e.record_id for e in self.store.list_events()}
@@ -329,7 +329,7 @@ class ContentRekeyMigrationTests(unittest.TestCase):
         rec = _record('pure rekey idempotent body', scope='repo-a', idx=0)
         rec.id = 'mem_stale_pure'
         self._seed([rec])
-        from daecore.memory.content_rekey import content_rekey
+        from daecore.memory.migrations.content_rekey import content_rekey
         content_rekey(self.store, apply=True)
         second = content_rekey(self.store, apply=True)
         self.assertEqual(second['merge_groups'], 0)
@@ -345,7 +345,7 @@ class ContentRekeyMigrationTests(unittest.TestCase):
         a.state = MemoryState.QUARANTINED  # oldest (idx 0)
         b.state = MemoryState.ACTIVE       # newer (idx 5)
         self._seed([a, b])
-        from daecore.memory.content_rekey import content_rekey
+        from daecore.memory.migrations.content_rekey import content_rekey
         result = content_rekey(self.store, apply=True)
         s = self.store.list_records(include_inactive=True)[0]
         self.assertEqual(s.state, MemoryState.QUARANTINED)
@@ -361,7 +361,7 @@ class ContentRekeyMigrationTests(unittest.TestCase):
         a.state = MemoryState.ACTIVE       # oldest (idx 0)
         b.state = MemoryState.QUARANTINED  # newer (idx 5)
         self._seed([a, b])
-        from daecore.memory.content_rekey import content_rekey
+        from daecore.memory.migrations.content_rekey import content_rekey
         result = content_rekey(self.store, apply=True)
         s = self.store.list_records(include_inactive=True)[0]
         self.assertEqual(s.state, MemoryState.QUARANTINED)
@@ -374,7 +374,7 @@ class ContentRekeyMigrationTests(unittest.TestCase):
         a.lifecycle_state = 'active'    # oldest -> would-be survivor
         b.lifecycle_state = 'refuted'   # newer dead member
         self._seed([a, b])
-        from daecore.memory.content_rekey import content_rekey
+        from daecore.memory.migrations.content_rekey import content_rekey
         result = content_rekey(self.store, apply=True)
         s = self.store.list_records(include_inactive=True)[0]
         self.assertEqual(s.lifecycle_state, 'refuted')
@@ -385,7 +385,7 @@ class ContentRekeyMigrationTests(unittest.TestCase):
         # the survivor stays ACTIVE/active.
         a, b = self._two_scope_dups('all-live body')
         self._seed([a, b])
-        from daecore.memory.content_rekey import content_rekey
+        from daecore.memory.migrations.content_rekey import content_rekey
         result = content_rekey(self.store, apply=True)
         s = self.store.list_records(include_inactive=True)[0]
         self.assertEqual(s.state, MemoryState.ACTIVE)
@@ -448,7 +448,7 @@ class ContentRekeyCrashRecoveryTests(unittest.TestCase):
                 raise RuntimeError('injected crash mid-rekey')
 
         backend._atomic_write_text = crashing_atomic
-        from daecore.memory.content_rekey import content_rekey
+        from daecore.memory.migrations.content_rekey import content_rekey
         with self.assertRaises(RuntimeError):
             content_rekey(self.store, apply=True)
         backend._atomic_write_text = real_atomic
@@ -494,7 +494,7 @@ class ContentRekeyCrashRecoveryTests(unittest.TestCase):
         with self.store._locked():
             backend._ensure_dir()
         backend.rekey_journal_path.write_text('{ not valid json', encoding='utf-8')
-        from daecore.memory.content_rekey import content_rekey
+        from daecore.memory.migrations.content_rekey import content_rekey
         result = content_rekey(self.store, apply=True)
         self.assertTrue(result['applied'])
         self.assertFalse(backend.rekey_journal_path.exists())

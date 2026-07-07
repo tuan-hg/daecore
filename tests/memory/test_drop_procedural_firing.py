@@ -21,7 +21,7 @@ if str(SRC) not in sys.path:
 import types  # noqa: E402
 
 from daecore.memory import MemoryStore  # noqa: E402
-from daecore.memory.drop_procedural_firing import drop_procedural_firing  # noqa: E402
+from daecore.memory.migrations.drop_procedural_firing import drop_procedural_firing  # noqa: E402
 from daecore.memory.schema import MemoryEventType  # noqa: E402
 
 

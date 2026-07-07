@@ -1,7 +1,7 @@
 """Unit coverage for the `admission-prototypes` doctor check.
 
 Covers the two artifacts the check inspects: the in-wheel knowledge-vs-junk
-prototype set (`admission_prototypes.load_prototypes()`) and its
+prototype set (`admission.prototypes.load_prototypes()`) and its
 fingerprint-keyed embedded-vector cache under
 `<home>/admission/prototype_cache/`. Isolates `DAECORE_HOME` per test (same
 fixture pattern as `test_absorb_command.py`) so a real developer machine's
@@ -22,7 +22,7 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore import admission_prototypes  # noqa: E402
+from daecore.admission import prototypes as admission_prototypes  # noqa: E402
 from daecore.doctor.checks import _check_admission_prototypes  # noqa: E402
 
 _TEST_EMBEDDER_MODEL = 'test-embedder/does-not-load'

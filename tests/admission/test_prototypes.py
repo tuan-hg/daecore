@@ -1,4 +1,4 @@
-"""Unit tests for the Stage-2 admission prototype scorer (`admission_prototypes.py`).
+"""Unit tests for the Stage-2 admission prototype scorer (`admission/prototypes.py`).
 
 Covers the in-wheel prototype loader, the `ProtoScorer` embed-once/cache-by-
 fingerprint contract, and the three-band margin decision. A real-embedder test
@@ -21,7 +21,7 @@ import math
 import numpy as np
 import pytest
 
-from daecore.admission_prototypes import (
+from daecore.admission.prototypes import (
     ADMIT_HI,
     DEFAULT_SCORING_MODE,
     EXCL_LO,
@@ -310,7 +310,7 @@ def test_prototype_content_edit_invalidates_cache_even_with_same_fingerprint(tmp
     `ProtoScorer.fingerprint`), so an exemplar-text edit invalidates the cache
     even when the caller passes the SAME `embedder_fingerprint` string (e.g.
     the embedder id genuinely did not change)."""
-    import daecore.admission_prototypes as ap
+    import daecore.admission.prototypes as ap
 
     cache_dir = tmp_path / 'cache'
     embedder = _DirectionEmbedder({'NORTH': _NORTH, 'SOUTH': _SOUTH}, default=_NORTH)

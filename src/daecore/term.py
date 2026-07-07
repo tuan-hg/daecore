@@ -16,11 +16,13 @@ default (progress and prompts).
 """
 from __future__ import annotations
 
+import math
 import os
 import re
 import sys
 import threading
 import time
+from typing import Any
 
 _TRUTHY = {'1', 'true', 'yes', 'on'}
 
@@ -447,6 +449,19 @@ def _fmt_eta_coarse(seconds: float) -> str:
     total_minutes = int(round(seconds / 60))
     hours, minutes = divmod(total_minutes, 60)
     return f'~{hours}h {minutes}m'
+
+
+def format_duration_ms_with_seconds(raw: Any, *, placeholder: str = '?') -> str:
+    """Render milliseconds with a seconds equivalent for non-technical readers."""
+    if raw is None:
+        return placeholder
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return placeholder
+    if not math.isfinite(value) or value < 0:
+        return placeholder
+    return f'{value:.0f} ms ({value / 1000.0:.2f}s)'
 
 
 def confirm(

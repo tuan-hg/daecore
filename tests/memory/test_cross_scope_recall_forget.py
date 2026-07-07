@@ -32,7 +32,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from daecore.memory import MemoryStore  # noqa: E402
-from daecore.memory.content_rekey import content_rekey  # noqa: E402
+from daecore.memory.migrations.content_rekey import content_rekey  # noqa: E402
 from daecore.memory.forget import _matches_selector  # noqa: E402
 from daecore.memory.schema import (  # noqa: E402
     MemoryRecord,

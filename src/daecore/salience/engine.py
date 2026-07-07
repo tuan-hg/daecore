@@ -29,7 +29,6 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from daecore.config.schema import SpatialBiasConfig
-from daecore.memory.schema import utc_now
 from daecore.salience.compose import (
     _DEFAULT_MAX_TOKENS,
     ComposedReminder,
@@ -40,6 +39,7 @@ from daecore.salience.gate import GateConfig, _available_budget, _content_hash, 
 from daecore.salience.infer import RetrievalBackend, infer_candidates
 from daecore.salience.situation import SituationVector
 from daecore.salience.stats import SessionStateRegistry
+from daecore.time_utils import utc_now
 
 
 @dataclass(frozen=True)

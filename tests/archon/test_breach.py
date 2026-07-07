@@ -28,7 +28,7 @@ class BreachWatcherTests(unittest.TestCase):
         """Seed a chained meta store with ``n`` clean global rows."""
         from daecore.archon.chain import GENESIS_PREV_HASH, compute_row_hash
         from daecore.archon.decisions import make_decision
-        from daecore.memory.schema import format_time
+        from daecore.time_utils import format_time
         from daecore.storage.meta_store import open_meta_store
 
         meta = open_meta_store(self._tmp, self._master)

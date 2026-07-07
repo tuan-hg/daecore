@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from daecore.memory.migration_v2 import migrate_records_to_v2
+from daecore.memory.migrations.migration_v2 import migrate_records_to_v2
 
 
 def cmd_migrate_schema_v2(args: argparse.Namespace) -> int:
@@ -26,7 +26,7 @@ def cmd_migrate_epistemic_backfill(args: argparse.Namespace) -> int:
     """
     from daecore.cli.common import _load_config
     from daecore.memory import MemoryStore
-    from daecore.memory.epistemic_backfill import backfill_agent_authored
+    from daecore.memory.migrations.epistemic_backfill import backfill_agent_authored
 
     store = MemoryStore(_load_config(args))
     result = backfill_agent_authored(store, apply=args.apply)
@@ -50,8 +50,8 @@ def cmd_migrate_content_rekey(args: argparse.Namespace) -> int:
     """
     from daecore.cli.common import _load_config
     from daecore.memory import MemoryStore
-    from daecore.memory.content_migration import backup_store
-    from daecore.memory.content_rekey import content_rekey
+    from daecore.memory.migrations.content_migration import backup_store
+    from daecore.memory.migrations.content_rekey import content_rekey
 
     store = MemoryStore(_load_config(args))
     if args.apply:
@@ -94,7 +94,7 @@ def cmd_migrate_drop_procedural_firing(args: argparse.Namespace) -> int:
     """
     from daecore.cli.common import _load_config
     from daecore.memory import MemoryStore
-    from daecore.memory.drop_procedural_firing import drop_procedural_firing
+    from daecore.memory.migrations.drop_procedural_firing import drop_procedural_firing
 
     store = MemoryStore(_load_config(args))
     result = drop_procedural_firing(store, apply=args.apply)

@@ -4,7 +4,8 @@ from __future__ import annotations
 from datetime import datetime
 
 from daecore.memory.policy import TERMINAL_STATES
-from daecore.memory.schema import MemoryEventType, MemoryRecord, MemoryState, MemoryTier, utc_now
+from daecore.memory.schema import MemoryEventType, MemoryRecord, MemoryState, MemoryTier
+from daecore.time_utils import utc_now
 
 # Strength floor at which a record demotes to DECAYED (dormant but still
 # retrievable + reactivatable). Decay never deletes — only `forget` does.
