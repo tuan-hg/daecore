@@ -8,7 +8,7 @@ from pathlib import Path
 
 from daecore import envconf
 from daecore.cli.common import _load_config
-from daecore.cli.retrieval import _query_variant_pairs
+from daecore.cli.retrieval_commands import _query_variant_pairs
 
 
 def cmd_maintain(args):
@@ -299,7 +299,7 @@ def cmd_reclassify(args) -> int:
         out_of_scope = 0
         scope_workspace_id = None
     else:
-        from daecore.cli.retrieval import _refresh_workspace_root
+        from daecore.cli.retrieval_commands import _refresh_workspace_root
         from daecore.workspace.identity import identify_workspace
         ident = identify_workspace(_refresh_workspace_root(args))
         scope_label = ident.display_name

@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.cli import retrieval
+from daecore.cli import retrieval_commands as retrieval
 
 
 @pytest.fixture(autouse=True)

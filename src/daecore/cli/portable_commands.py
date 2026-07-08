@@ -39,7 +39,7 @@ from typing import Any
 
 from daecore import term
 from daecore.cli.common import _load_config
-from daecore.cli.retrieval import cmd_refresh
+from daecore.cli.retrieval_commands import cmd_refresh
 from daecore.memory.portable import (
     PortableImportError,
     export_portable_archive,
@@ -352,8 +352,8 @@ def _write_project_jsonls(
     Returns the record count so the caller can build the archive
     manifest summary line.
     """
-    from daecore.cli.daemon_commands import derive_project_key
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.security.keys import derive_project_key
 
     staging_project_dir.mkdir(parents=True, exist_ok=True)
     project_key = derive_project_key(master_key, project_id)
@@ -940,9 +940,9 @@ def _restore_projects(
     master via the same HKDF the daemon uses at runtime; the source master is
     never reused.
     """
-    from daecore.cli.daemon_commands import derive_project_key
     from daecore.memory.schema import MemoryEdge, MemoryEvent, MemoryRecord
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.security.keys import derive_project_key
 
     total_records = 0
     projects_src = staging / 'projects'

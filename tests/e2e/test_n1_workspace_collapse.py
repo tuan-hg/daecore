@@ -92,7 +92,7 @@ def _refresh_args(root: Path) -> Namespace:
 # Edge case 1: refresh on an empty registry rejects + hints absorb.
 # --------------------------------------------------------------------------
 def test_refresh_empty_registry_rejects_and_hints(tmp_path, capsys):
-    from daecore.cli.retrieval import cmd_refresh
+    from daecore.cli.retrieval_commands import cmd_refresh
 
     repo = _make_repo(tmp_path / "repo")
     assert load_registry().workspaces == ()  # empty registry precondition
@@ -191,7 +191,7 @@ def _distinct_workspace_ids(index_path: Path) -> list:
 # --------------------------------------------------------------------------
 def test_n1_absorb_then_refresh_tags_chunks(tmp_path):
     from daecore.cli.absorb_commands import cmd_absorb
-    from daecore.cli.retrieval import cmd_refresh
+    from daecore.cli.retrieval_commands import cmd_refresh
     from daecore.paths import home
     from daecore.workspace.identity import identify_workspace
 

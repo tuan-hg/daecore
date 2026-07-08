@@ -92,8 +92,8 @@ def cmd_verify_chain(args) -> int:
         read_global_chain,
         read_project_chain,
     )
-    from daecore.cli.daemon_commands import derive_project_key
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.security.keys import derive_project_key
     from daecore.storage.meta_store import open_meta_store
 
     # Route every chain walk through the BreachWatcher so a break

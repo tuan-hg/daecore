@@ -116,7 +116,7 @@ def _run_rule(rule: ReconcileRule, args) -> int:
     plan-step announcement `cmd_reconcile` prints around the call.
     """
     from daecore.cli.memory_commands import cmd_reclassify
-    from daecore.cli.retrieval import cmd_refresh
+    from daecore.cli.retrieval_commands import cmd_refresh
     from daecore.cli.schema_commands import NEEDS_REBUILD, cmd_migrate_schema
 
     if rule.name == 'schema':

@@ -255,7 +255,7 @@ def _load_ecs_marker_and_resolve_key(
 
     # Marker present or config-default encryption enabled — every failure
     # path is fail-closed from here on.
-    from daecore.cli.daemon_commands import derive_project_key
+    from daecore.security.keys import derive_project_key
     try:
         verdict = _keystore.resolve_key(
             config=config_or_root, encryption_required=True,

@@ -219,6 +219,7 @@ def build_parser() -> argparse.ArgumentParser:
     # subparsers, so a nested typo (`daecore memory <typo>`) is handled too.
     sub = parser.add_subparsers(dest='cmd', required=True, parser_class=_SuggestiveParser)
 
+    # --- Indexing & workspace intake -----------------------------------------
     refresh_p = sub.add_parser('refresh', help='Re-index source files')
     refresh_mode = refresh_p.add_mutually_exclusive_group()
     refresh_mode.add_argument(
@@ -289,6 +290,7 @@ def build_parser() -> argparse.ArgumentParser:
         help='Workspace id or display name to make active (omit to show the current one)',
     )
     sub.add_parser('stats', help='Index health and strategy advice')
+    # --- Observability reports -----------------------------------------------
     oci_report_p = sub.add_parser(
         'oci-report',
         help='How coordinate ranking refined recent retrievals (from the query log)',
@@ -315,6 +317,7 @@ def build_parser() -> argparse.ArgumentParser:
         'warm',
         help='Warm the local cache with the embedder + reranker model bundles',
     )
+    # --- Data portability & backup -------------------------------------------
     export_p = sub.add_parser(
         'export',
         help='Export generated memory as portable JSONL records',
@@ -392,6 +395,7 @@ def build_parser() -> argparse.ArgumentParser:
         action='store_true',
         help='Confirm local key migration for a backup created on another machine',
     )
+    # --- Memory inspection & lifecycle ---------------------------------------
     inspect_p = sub.add_parser(
         'inspect',
         help='Inspect operator-visible Daecore state',
@@ -476,6 +480,7 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help='Path to a pre-forget recovery snapshot directory',
     )
+    # --- Install lifecycle & host wiring -------------------------------------
     sub.add_parser(
         'setup',
         help='Wire Daecore into agent hosts (Claude Code, Codex, Cursor, Copilot, AGENTS.md)',
@@ -546,6 +551,7 @@ def build_parser() -> argparse.ArgumentParser:
         help='Report what would happen without touching disk.',
     )
 
+    # --- Versioning, update & maintenance ------------------------------------
     version_p = sub.add_parser(
         'version',
         help='Print daecore version and recent hot-swap upgrade history.',
@@ -688,6 +694,7 @@ def build_parser() -> argparse.ArgumentParser:
         help='Refresh interval in seconds for --live (default: 1.0).',
     )
 
+    # --- Diagnostics ----------------------------------------------------------
     doctor_p = sub.add_parser(
         'doctor',
         help='Run health checks on the daecore install, workspace, and memory store',
@@ -747,6 +754,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
+    # --- Encryption & event-integrity verification ---------------------------
     migrate_enc_p = sub.add_parser(
         'migrate-to-encrypted',
         help=_help_for(
@@ -873,6 +881,7 @@ def build_parser() -> argparse.ArgumentParser:
         help='Output format (default: markdown)',
     )
 
+    # --- Governance: corrections, Archon, breach, feedback -------------------
     correction_p = sub.add_parser(
         'correction',
         help='Revert a supersession correction (operator parity for the MCP tool)',
@@ -958,6 +967,7 @@ def build_parser() -> argparse.ArgumentParser:
         help='Output format (default: markdown)',
     )
 
+    # --- Daemon & console -----------------------------------------------------
     serve_p = sub.add_parser(
         'serve',
         help=_help_for(
@@ -1069,6 +1079,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     relocate_p.add_argument('--format', choices=['text', 'json'], default='text')
 
+    # --- Memory & retrieval verbs ---------------------------------------------
     explain_p = sub.add_parser(
         'explain',
         help='Show retrieval provenance and evidence contract for a query',

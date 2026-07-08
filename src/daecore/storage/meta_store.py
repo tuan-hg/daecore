@@ -48,7 +48,7 @@ different key from the same master without re-encrypting the v1 store.
 def derive_meta_key(master_key: bytes) -> bytes:
     """Derive the meta-store SQLCipher key from the master via HKDF.
 
-    Mirrors :func:`cli.daemon_commands.derive_project_key` shape so the
+    Mirrors :func:`security.keys.derive_project_key` shape so the
     two derivations share a verifiable pattern.  Same master + same
     HKDF parameters yield the same 32-byte meta key, so the daemon can
     re-derive on restart without persisting any intermediary.

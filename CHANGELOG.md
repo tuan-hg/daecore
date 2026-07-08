@@ -18,9 +18,14 @@ Notable changes to Daecore are recorded here. The format follows
   `daecore.memory.migrations.*`; `utc_now`/`format_time` moved to the new
   root leaf `daecore.time_utils` (`daecore.memory.schema` still exposes them
   for its own types); `daecore.backup` is now a package (public names
-  unchanged). Also from the preceding hardening pass: `daecore.memory` no
-  longer re-exports the eval helpers — import them from
-  `daecore.eval.memory`.
+  unchanged);
+  `daecore.server.daemon` → `daecore.server.transport`;
+  `daecore.cli.retrieval` → `daecore.cli.retrieval_commands`;
+  `daecore.retrieval.clustering` → `daecore.ui.clustering` (Console
+  clustering is a presentation concern, not retrieval); and
+  `daecore.memory` no longer re-exports the eval helpers — import them
+  from `daecore.eval.memory`. All are breaking import-path changes; no
+  compatibility shims are provided.
 
 - **Fixed: a memory record with a retired taxonomy value made the whole store
   unreadable (2026-07-02).** `MemoryRecord.from_dict` runs on every stored row,

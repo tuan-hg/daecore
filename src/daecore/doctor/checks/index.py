@@ -1,0 +1,594 @@
+"""Index, ingest, and source-discovery doctor checks."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from daecore import envconf
+from daecore.doctor.checks._common import DoctorFinding
+
+
+def _check_index(config) -> DoctorFinding:
+    p = Path(config.index_path)
+    if not p.exists():
+        return DoctorFinding('index', 'WARN', f'{p} does not exist — run `daecore refresh` to build it')
+    try:
+        size_mb = p.stat().st_size / (1024 * 1024)
+    except OSError as e:
+        return DoctorFinding('index', 'FAIL', f'cannot stat {p}: {e}')
+    return DoctorFinding('index', 'OK', f'{p} ({size_mb:.1f} MB)')
+
+
+def _check_schema(config) -> DoctorFinding:
+    from daecore import storage
+    p = Path(config.index_path)
+    if not p.exists():
+        return DoctorFinding('schema', 'SKIP', 'no index yet')
+    try:
+        conn = storage.open_db(str(p))
+    except Exception as e:
+        return DoctorFinding('schema', 'FAIL', f'open_db failed: {e}')
+    try:
+        try:
+            stored_version = storage.get_meta(conn, 'schema_version')
+        except Exception as e:
+            return DoctorFinding('schema', 'FAIL', f'meta read failed: {e}')
+        chunks = storage.get_chunk_count(conn)
+        # Fail-closed: if daecore.storage stops exposing SCHEMA_VERSION as a
+        # module-level constant the check has nothing to compare against.
+        # Default-to-stored would silently always pass; surface the bug.
+        if not hasattr(storage, 'SCHEMA_VERSION'):
+            return DoctorFinding(
+                'schema', 'FAIL',
+                'daecore.storage missing SCHEMA_VERSION — package corruption?',
+            )
+        expected = str(storage.SCHEMA_VERSION)
+        if stored_version is None:
+            return DoctorFinding('schema', 'FAIL', 'no schema_version recorded — corrupt index')
+        if stored_version != expected:
+            return DoctorFinding(
+                'schema', 'FAIL',
+                f'index schema_version={stored_version}, package expects {expected} '
+                f'— run `daecore refresh` to rebuild',
+            )
+        return DoctorFinding('schema', 'OK', f'v{stored_version} ({chunks} chunks)')
+    finally:
+        conn.close()
+
+
+def _check_embed_geometry(config) -> DoctorFinding:
+    """Flag when the built index's dense embedding geometry no longer matches
+    the configured effective sequence budget (``max_seq_len``).
+
+    A change to the retrieval clamp (e.g. ``DENSE_SEQUENCE_BUDGET`` 512->1024)
+    re-geometries every dense vector, but the embedder model id AND dim are
+    unchanged -- so neither the index's ``embedder_model`` / ``embedder_dim``
+    meta nor the warm-rebuild cache (``_read_existing_embeddings``, which keys on
+    model-id/dim) observes it. ``Config.index_signature()`` folds the resolved
+    clamp into ``daecore_meta.config_hash``, so a clamp change flips the stored
+    config_hash; this check surfaces that drift and points at the efficient
+    remediation: ``daecore refresh --reembed-only`` re-embeds every chunk at
+    the new clamp WITHOUT re-walking the corpus. A plain ``daecore refresh``
+    also re-embeds the affected chunks once it detects the drift, but it
+    re-walks/re-parses/re-classifies first, so it is heavier.
+
+    The stored config_hash covers the whole index-affecting config, so this WARN
+    also lights up on a source / override / induce change -- the wording names
+    both actions (reembed for a geometry-only change, plain refresh otherwise).
+
+    Outcomes:
+      - SKIP -- no index yet, or the index predates the config_hash meta
+        (legacy; the ``schema`` / ``index`` checks cover that), or no comparable
+        signature could be computed.
+      - OK   -- the stored config signature matches the current config, so the
+        index geometry is current at the reported effective budget.
+      - WARN -- the stored config signature is stale; if the sequence budget
+        changed, unchanged chunks retain the old truncation geometry until a
+        reembed.
+    """
+    from daecore import storage
+    from daecore.config.schema import _effective_embedder_max_seq
+
+    budget = _effective_embedder_max_seq(config.embedder_model)
+    p = Path(config.index_path)
+    if not p.exists():
+        return DoctorFinding(
+            'embed-geometry', 'SKIP',
+            f'no index yet — configured dense budget is {budget} tokens',
+        )
+    try:
+        conn = storage.open_db(str(p))
+    except Exception as e:  # noqa: BLE001 — doctor reports, never crashes
+        return DoctorFinding('embed-geometry', 'SKIP', f'open_db failed: {e}')
+    try:
+        stored_hash = storage.get_meta(conn, 'config_hash')
+    except Exception as e:  # noqa: BLE001 — doctor reports, never crashes
+        return DoctorFinding('embed-geometry', 'SKIP', f'config_hash read failed: {e}')
+    finally:
+        conn.close()
+    # A falsy stored hash is a legacy/degenerate index (pre-config_hash, or a
+    # global build with no registered workspace). Not this check's job — the
+    # `schema`/`index` checks own that surface, so stay quiet here.
+    if not stored_hash:
+        return DoctorFinding(
+            'embed-geometry', 'SKIP',
+            f'index has no config_hash yet — reembed to stamp it (budget {budget} tokens)',
+        )
+    try:
+        expected = (
+            config.registry_signature
+            if config.is_global and config.registry_signature
+            else config.index_signature()
+        )
+    except Exception as e:  # noqa: BLE001 — doctor reports, never crashes
+        return DoctorFinding('embed-geometry', 'SKIP', f'signature compute failed: {e}')
+    if not expected:
+        return DoctorFinding(
+            'embed-geometry', 'SKIP',
+            f'no comparable config signature (dense budget {budget} tokens)',
+        )
+    if stored_hash == expected:
+        return DoctorFinding(
+            'embed-geometry', 'OK',
+            f'index geometry current (dense budget {budget} tokens)',
+        )
+    return DoctorFinding(
+        'embed-geometry', 'WARN',
+        f'index config signature is stale (built under {stored_hash}, current is '
+        f'{expected}); if the dense sequence budget changed, `daecore refresh '
+        f'--reembed-only` is the fastest fix — it re-embeds every chunk at '
+        f'{budget} tokens without re-walking the corpus. A plain `daecore refresh` '
+        f'also re-embeds on geometry drift, but re-walks/parses/classifies first, '
+        f'so it is heavier. For a non-geometry source/config change, a plain '
+        f'`daecore refresh` is sufficient.',
+    )
+
+
+def _check_config(config) -> DoctorFinding:
+    if config.config_path is None:
+        # A missing daecore.toml is the canonical out-of-the-box state:
+        # the package default supplies all necessary values and no file
+        # is written at install time. Surfacing this as WARN would noise
+        # up every fresh install — only a present-but-invalid toml
+        # warrants operator attention.
+        return DoctorFinding('config', 'OK', 'no daecore.toml — using package default')
+    n_sources = len(config.sources)
+    return DoctorFinding('config', 'OK', f'{config.config_path} ({n_sources} source[s])')
+
+
+def _check_env_shadow(config) -> DoctorFinding:
+    """Surface any env-var that's overriding the toml-declared model."""
+    shadows = []
+    env_embed = envconf.get('DAECORE_EMBED_MODEL')
+    env_rerank = envconf.get('DAECORE_RERANKER')
+    if env_embed:
+        shadows.append(f'DAECORE_EMBED_MODEL={env_embed}')
+    if env_rerank:
+        shadows.append(f'DAECORE_RERANKER={env_rerank}')
+    if not shadows:
+        return DoctorFinding('env-shadow', 'OK', 'no env-vars overriding toml')
+    return DoctorFinding('env-shadow', 'WARN', '; '.join(shadows) + ' (env overrides toml)')
+
+
+def _check_source_quality(config) -> DoctorFinding:
+    """Per-source post-refresh quality audit.
+
+    For every ``[[sources]]`` block in ``daecore.toml``, surface anomalies
+    that suggest the parser misfired or the auto-detect picked the wrong
+    arm:
+
+      - chunk_count == 0          → FAIL  (parser produced no output)
+      - >80% chunks <50 chars     → WARN  (parser fragmenting or stub content)
+      - chunk_count == 1          → WARN  (parser collapsed everything; likely shape mismatch)
+      - parser_trace.band LOW/ABSTAIN → WARN  (shape detector was not confident;
+                                              file dispatched to safe-superset)
+      - facet-suppressed source w/ NULL content_types → WARN  (source-routed tool
+                                              suppressed but chunks unstamped, so
+                                              unreachable via its facet tool)
+      - >10% chunks oversized + unsplit → WARN  (a bullet/record longer than
+                                              MAX_SECTION_CHARS not run through the
+                                              body splitter — truncates silently
+                                              at the embedder window)
+
+    Skipped silently when the config has no ``[[sources]]`` (default-template
+    install) or when the index doesn't exist yet (``daecore refresh`` not run).
+    """
+    p = Path(config.index_path)
+    if not p.exists():
+        return DoctorFinding('source-quality', 'SKIP', 'no index')
+    if not config.sources:
+        return DoctorFinding('source-quality', 'SKIP', 'no [[sources]] in config')
+
+    from daecore import storage
+    try:
+        conn = storage.open_db(str(p))
+    except Exception as e:
+        return DoctorFinding('source-quality', 'FAIL', f'open_db failed: {e}')
+
+    try:
+        cur = conn.cursor()
+        try:
+            rows = cur.execute(
+                "SELECT source, COUNT(*) AS n, "
+                "SUM(CASE WHEN length(content) < 50 THEN 1 ELSE 0 END) AS short_n "
+                "FROM chunks GROUP BY source"
+            ).fetchall()
+        except Exception as e:
+            return DoctorFinding('source-quality', 'FAIL', f'query failed: {e}')
+        per_source = {row[0]: (row[1], row[2] or 0) for row in rows}
+
+        # Shape-detection band arm: files whose detection verdict fell below the
+        # confidence bar (parser_trace.band in LOW/ABSTAIN) were dispatched to
+        # the safe-superset shape — surface them so the operator can review a
+        # possibly mis-detected file. parser_trace is JSON in `metadata`;
+        # NULL/absent band is excluded by the IN filter (pinned-parser chunks
+        # have no parser_trace). Degrades to no-op if JSON1 is unavailable.
+        low_abstain: dict[str, int] = {}
+        try:
+            for src_name, n_files in cur.execute(
+                "SELECT source, COUNT(DISTINCT source_path) "
+                "FROM chunks "
+                "WHERE json_extract(metadata, '$.parser_trace.band') "
+                "IN ('LOW', 'ABSTAIN') "
+                "GROUP BY source"
+            ).fetchall():
+                low_abstain[src_name] = n_files
+        except Exception:  # noqa: BLE001 — JSON1 missing / legacy index; arm is additive
+            low_abstain = {}
+
+        # Facet-suppression coverage arm: a source whose source-routed recall
+        # tool is suppressed (decisions/rules/design source names, or trap
+        # names/parsers) relies ENTIRELY on its facet tool, which matches on
+        # `content_types`. Chunks left with NULL content_types (no override /
+        # frontmatter AND no classifier — e.g. a partial warm where the
+        # classifier bundle failed to download) are unreachable: no source tool,
+        # no facet match. Surface them so the operator can add [[overrides]]
+        # pins, `type:` frontmatter, or repair the classifier.
+        from daecore.retrieval.recall_policy import source_has_facet_recall
+        suppressed = {s.name for s in config.sources if source_has_facet_recall(s)}
+        stranded: dict[str, int] = {}
+        if suppressed:
+            try:
+                for src_name, n in cur.execute(
+                    "SELECT source, COUNT(*) FROM chunks "
+                    "WHERE content_types IS NULL GROUP BY source"
+                ).fetchall():
+                    if src_name in suppressed and n:
+                        stranded[src_name] = n
+            except Exception:  # noqa: BLE001 — column missing / legacy index; arm is additive
+                stranded = {}
+
+        # Oversized-blob arm: a chunk longer than MAX_SECTION_CHARS that carries
+        # no split-suffix is an unsplit blob that truncates at the embedder
+        # window. The `sections` / plaintext paths split via `_split_long_body`
+        # (section_path suffix `(part N/M)` / `part N/M` / `block N/M`), so this
+        # targets the bullet / jsonl paths, where one oversized bullet or record
+        # is NOT run through the splitter. Degrades to no-op on a legacy index
+        # with no section_path column.
+        from daecore.parsers.builtin import MAX_SECTION_CHARS
+        oversized: dict[str, int] = {}
+        try:
+            for src_name, n_blob in cur.execute(
+                "SELECT source, COUNT(*) FROM chunks "
+                "WHERE length(content) > ? AND (section_path IS NULL OR ("
+                "section_path NOT LIKE '%(part %/%' "
+                "AND section_path NOT LIKE 'part %/%' "
+                "AND section_path NOT LIKE 'block %/%')) "
+                "GROUP BY source",
+                (MAX_SECTION_CHARS,),
+            ).fetchall():
+                if n_blob:
+                    oversized[src_name] = n_blob
+        except Exception:  # noqa: BLE001 — section_path column missing / legacy index; arm is additive
+            oversized = {}
+
+        zero_chunks: list[str] = []
+        short_dominant: list[str] = []
+        single_chunk: list[str] = []
+        for src in config.sources:
+            n, short_n = per_source.get(src.name, (0, 0))
+            if n == 0:
+                zero_chunks.append(src.name)
+                continue
+            if n == 1:
+                single_chunk.append(src.name)
+                continue
+            if short_n / n > 0.80:
+                short_dominant.append(f'{src.name} ({100 * short_n // n}% short)')
+
+        problems: list[str] = []
+        if zero_chunks:
+            problems.append(f"{len(zero_chunks)} zero-chunk: {', '.join(zero_chunks)}")
+        if single_chunk:
+            problems.append(f"{len(single_chunk)} single-chunk: {', '.join(single_chunk)}")
+        if short_dominant:
+            problems.append(f"{len(short_dominant)} short-dominant: {', '.join(short_dominant)}")
+        if low_abstain:
+            flagged = [
+                f'{name} ({cnt} file{"" if cnt == 1 else "s"})'
+                for name, cnt in sorted(low_abstain.items())
+            ]
+            problems.append(
+                f"{len(low_abstain)} low-confidence shape detection: "
+                f"{', '.join(flagged)}"
+            )
+        if stranded:
+            flagged_s = [
+                f'{name} ({n} chunk{"" if n == 1 else "s"})'
+                for name, n in sorted(stranded.items())
+            ]
+            problems.append(
+                f"{len(stranded)} facet-suppressed source(s) with unreachable "
+                f"unstamped chunks (classifier missing? add [[overrides]] pins "
+                f"or `type:` frontmatter): {', '.join(flagged_s)}"
+            )
+        blob_dominant = [
+            f'{name} ({100 * n_blob // per_source[name][0]}% oversized)'
+            for name, n_blob in sorted(oversized.items())
+            if per_source.get(name, (0, 0))[0]
+            and n_blob / per_source[name][0] > 0.10
+        ]
+        if blob_dominant:
+            problems.append(
+                f"{len(blob_dominant)} oversized-unsplit "
+                f"(>{MAX_SECTION_CHARS}-char chunks, not split): "
+                f"{', '.join(blob_dominant)}"
+            )
+
+        if zero_chunks:
+            return DoctorFinding('source-quality', 'FAIL', '; '.join(problems))
+        if problems:
+            return DoctorFinding('source-quality', 'WARN', '; '.join(problems))
+        return DoctorFinding(
+            'source-quality', 'OK',
+            f'{len(config.sources)} source(s) producing chunks',
+        )
+    finally:
+        conn.close()
+
+
+def _check_overlapping_sources(config) -> DoctorFinding:
+    """Warn when two ``[[sources]]`` blocks resolve to overlapping files.
+
+    Live-reindex uses first-match semantics on overlapping globs (the
+    cheaper ``delta_update_for_file`` path); full ``refresh_archive``
+    walks all sources and dedupes by chunk_id. The two paths diverge
+    on overlap, so flagging it lets the user fix the config before
+    drift surfaces as missing chunks. README documents the contract
+    in the live-reindex section.
+    """
+    from daecore.parsers import expand_paths
+
+    file_sets: list[tuple[str, set[Path]]] = []
+    for source in config.sources:
+        try:
+            paths = {
+                p.resolve()
+                for p in expand_paths(
+                    source.path,
+                    source.path_glob,
+                    source.glob,
+                    source.recursive,
+                    config.repo_root,
+                    exclude_globs=source.exclude_globs,
+                )
+                if p.is_file()
+            }
+        except OSError:
+            continue
+        file_sets.append((source.name, paths))
+
+    overlaps: list[str] = []
+    for i, (name_a, set_a) in enumerate(file_sets):
+        for name_b, set_b in file_sets[i + 1:]:
+            shared = set_a & set_b
+            if shared:
+                # Show one example file so the user can grep their
+                # config for the offending entry.
+                example = next(iter(shared))
+                overlaps.append(f'{name_a} ↔ {name_b} ({example.name})')
+
+    if not overlaps:
+        return DoctorFinding('source-globs', 'OK', f'{len(file_sets)} source(s); no overlaps')
+    return DoctorFinding(
+        'source-globs',
+        'WARN',
+        'overlapping sources (first-match on live-reindex): ' + '; '.join(overlaps[:3]),
+    )
+
+
+def _check_discovery_cascade_notice(config) -> DoctorFinding:
+    """One-time notice: discovery cascade is defaulting AND has broadened the
+    indexed corpus beyond a workspace's deliberately-declared ``[[sources]]``.
+
+    ``[discovery] cascade`` defaults True (install-everything, see
+    `DiscoveryConfig`): a ``daecore.toml`` written before the two-lane hybrid
+    feature existed declares a narrow ``[[sources]]`` list with no
+    ``[discovery]`` block at all, and the cascade silently sweeps the rest of
+    the repo into the served corpus -- a least-privilege / data-exposure
+    surprise for that operator. This check never changes the default or the
+    indexing behavior; it only surfaces the choice so the operator makes it
+    deliberately.
+
+    Fires (INFO, non-blocking) only when ALL hold:
+      1. ``config.sources`` is non-empty. ``config`` here is always the
+         DECLARED-lane config: ``config.loader.load_config`` /
+         ``_build_config`` never invoke the discovery-cascade merge (that
+         only happens inside the indexer's build path, via
+         ``retrieval.indexer._merge_discovery_lane``), so a non-empty
+         ``sources`` IS the "deliberately declared" set -- it can never
+         contain a cascade-synthesized entry. No re-parse of daecore.toml
+         needed.
+      2. ``not config.discovery.cascade_explicit`` -- the operator has not
+         yet made an explicit ``[discovery] cascade = true|false`` choice.
+         Setting either value counts as "operator decided" and self-silences
+         this notice (see `DiscoveryConfig.cascade_explicit`).
+      3. The last-built index actually contains chunks whose ``source`` is
+         NOT one of the declared names -- empirical proof the cascade
+         broadened the corpus, not just a config-shape guess.
+
+    Detection for (3) deliberately avoids two fragile alternatives:
+      - ``discovered_by`` (``admission.FileVerdict.discovered_by`` / the
+        in-memory-only chunk key stamped at
+        ``retrieval.indexer._stamp_chunks_from_plan``) is NEVER persisted:
+        ``storage.insert_chunk``'s explicit column list has no such column
+        and does not fold it into the ``metadata`` JSON blob either, so it
+        cannot be queried back out of ``chunks``.
+      - Re-running the admission cascade here (``_merge_discovery_lane`` /
+        ``admission.classify_workspace``) would cost a full repo walk (plus
+        a possible Stage-2 embed) on every ``daecore doctor`` invocation --
+        every other check in this module is a cheap, pure read of already-
+        persisted state, and this one stays consistent with that contract.
+
+    Instead this reuses the exact `_check_source_quality` idiom (``SELECT
+    source, COUNT(DISTINCT source_path) ... GROUP BY source``) against the
+    LAST BUILT index and diffs the source names against the declared set --
+    zero new persistence, zero full-repo re-walk. ``memory_class = 'corpus'``
+    is required in the WHERE clause: a generated-memory row's ``source``
+    defaults to the literal ``'memory'`` (``storage.upsert_memory_chunk``),
+    which is never a declared ``[[sources]]`` name and would otherwise
+    misfire this notice for any workspace with generated memory -- i.e.
+    nearly every one.
+
+    Known limitation (shared by every other config-vs-index doctor check,
+    e.g. ``source-quality``): the built index can be stale relative to the
+    CURRENT ``daecore.toml`` if ``daecore refresh`` hasn't re-run since a
+    ``[[sources]]`` rename -- a stale source name could misread as
+    cascade-discovered until the next refresh.
+
+    Skipped when there are no declared ``[[sources]]`` (nothing to broaden
+    beyond) or no index yet (nothing to inspect). Never FAILs: this is an
+    advisory-only notice, and any DB-read problem here is already reported
+    by the ``index`` / ``schema`` / ``source-quality`` checks, so this one
+    degrades to SKIP rather than duplicate that signal as a second FAIL.
+    """
+    if not config.sources:
+        return DoctorFinding('discovery-cascade-notice', 'SKIP', 'no [[sources]] declared')
+    if getattr(config.discovery, 'cascade_explicit', False):
+        return DoctorFinding(
+            'discovery-cascade-notice', 'OK',
+            'operator has explicitly set [discovery] cascade -- notice silenced',
+        )
+    p = Path(config.index_path)
+    if not p.exists():
+        return DoctorFinding('discovery-cascade-notice', 'SKIP', 'no index')
+
+    from daecore import storage
+    try:
+        conn = storage.open_db(str(p))
+    except Exception as e:  # noqa: BLE001 -- advisory-only; never FAIL (see docstring)
+        return DoctorFinding('discovery-cascade-notice', 'SKIP', f'open_db failed: {e}')
+
+    try:
+        try:
+            rows = conn.cursor().execute(
+                "SELECT source, COUNT(DISTINCT source_path) FROM chunks "
+                "WHERE memory_class = 'corpus' GROUP BY source"
+            ).fetchall()
+        except Exception as e:  # noqa: BLE001 -- advisory-only; never FAIL (see docstring)
+            return DoctorFinding('discovery-cascade-notice', 'SKIP', f'query failed: {e}')
+
+        declared_names = {s.name for s in config.sources}
+        cascade_sources = {
+            name: n_files for name, n_files in rows
+            if n_files and name not in declared_names
+        }
+        if not cascade_sources:
+            return DoctorFinding(
+                'discovery-cascade-notice', 'OK',
+                'cascade has not broadened the corpus beyond declared [[sources]]',
+            )
+        n_files = sum(cascade_sources.values())
+        names = ', '.join(sorted(cascade_sources))
+        return DoctorFinding(
+            'discovery-cascade-notice', 'INFO',
+            f'Discovery cascade is on by default and has indexed {n_files} '
+            f'file{"" if n_files == 1 else "s"} beyond your declared [[sources]] '
+            f'(non-declared source(s): {names}). If you scoped [[sources]] '
+            f'deliberately: set `[discovery] cascade = false` to index only '
+            f'declared sources, add paths to `.daecoreignore`, or set '
+            f'`[discovery] cascade = true` to accept and silence this notice.',
+        )
+    finally:
+        conn.close()
+
+
+# WARN when the last ingest ran this many times slower per chunk than the best
+# run under the same stack. The failure modes this catches are large (DirectML
+# spill to CPU measured ~3-8x; CPU-provider fallback ~5.7x), so 3x clears
+# machine-load noise while still firing on every known regression class.
+_INGEST_PERF_WARN_FACTOR = 3.0
+
+
+def _check_ingest_perf(config) -> DoctorFinding:
+    """Ingest throughput watchdog: WARN when the last recorded ingest ran a
+    multiple slower per chunk than the best run under the SAME
+    embedder/provider/classifier stack (`daecore_meta.ingest_perf`, written by
+    the build cores). Catches regressions that otherwise only show up as
+    wall-clock pain — DirectML batches spilling to CPU after a window change,
+    a GPU driver falling back to CPU, the RAM governor throttling every batch.
+    Advisory-only: SKIPs on any read problem, never FAILs; the builder resets
+    the baseline whenever the stack signature changes, so a deliberately
+    bigger model never reads as a regression."""
+    p = Path(config.index_path)
+    if not p.exists():
+        return DoctorFinding('ingest-perf', 'SKIP', 'no index')
+    from daecore import storage
+    try:
+        conn = storage.open_db(str(p))
+    except Exception as e:  # noqa: BLE001 -- advisory-only; never FAIL (see docstring)
+        return DoctorFinding('ingest-perf', 'SKIP', f'open_db failed: {e}')
+    try:
+        # Key literal matches retrieval.indexer.INGEST_PERF_META (not imported:
+        # doctor must not pull the indexer's model stack into its import graph).
+        raw = storage.get_meta(conn, 'ingest_perf')
+    except Exception as e:  # noqa: BLE001 -- advisory-only; never FAIL (see docstring)
+        return DoctorFinding('ingest-perf', 'SKIP', f'meta read failed: {e}')
+    finally:
+        conn.close()
+    if not raw:
+        return DoctorFinding('ingest-perf', 'SKIP', 'no ingest telemetry recorded yet')
+    try:
+        rec = json.loads(raw)
+        last = dict(rec.get('last') or {})
+        best = dict(rec.get('best') or {})
+    except (ValueError, TypeError, AttributeError):
+        return DoctorFinding('ingest-perf', 'SKIP', 'unreadable ingest telemetry')
+    slow = []
+    for seg in ('embed', 'classify'):
+        last_ms, best_ms = last.get(f'{seg}_ms'), best.get(f'{seg}_ms')
+        if last_ms and best_ms and last_ms > _INGEST_PERF_WARN_FACTOR * best_ms:
+            slow.append(f'{seg} {last_ms:.0f} ms/chunk (best {best_ms:.0f})')
+    if slow:
+        return DoctorFinding(
+            'ingest-perf', 'WARN',
+            f'last ingest ran >={_INGEST_PERF_WARN_FACTOR:.0f}x slower per chunk '
+            f'than the best run under the same stack '
+            f'({rec.get("sig", "?")}): {"; ".join(slow)}. Likely GPU batches '
+            'spilling to CPU, a provider/driver fallback, or RAM-governor '
+            'throttling — re-run the ingest and investigate if it persists.',
+        )
+    return DoctorFinding('ingest-perf', 'OK', 'ingest throughput within expected range')
+
+
+def _check_sample_query(config) -> DoctorFinding:
+    """Run one tiny query to confirm the searcher pipeline is wired."""
+    p = Path(config.index_path)
+    if not p.exists():
+        return DoctorFinding('sample-query', 'SKIP', 'no index')
+    from daecore import storage
+    try:
+        conn = storage.open_db(str(p))
+        try:
+            chunks = storage.get_chunk_count(conn)
+        finally:
+            conn.close()
+    except Exception as e:
+        return DoctorFinding('sample-query', 'FAIL', f'pre-query check failed: {e}')
+    if chunks == 0:
+        return DoctorFinding('sample-query', 'SKIP', 'index empty')
+    # Skip the actual embedding+search to keep doctor fast (<1s typical).
+    # `doctor` only needs to confirm the wiring is plausible; full
+    # search rehearsal lives in `daecore search`.
+    return DoctorFinding('sample-query', 'OK', f'{chunks} chunks ready')

@@ -1,0 +1,524 @@
+"""Setup-layer template and schema drift doctor checks."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from daecore.doctor.checks._common import DoctorFinding
+from daecore.doctor.setup_drift import HOOK_TARGETS, collect_setup_sentinel_issues
+from daecore.doctor.signals import EncStoreFailure
+from daecore.paths import home
+
+# === Setup-layer drift checks (read-only) ===
+#
+# These four checks surface drift between the canonical Daecore setup
+# templates and what is actually installed on the consumer's machine.
+# Each returns a :class:`DoctorFinding` consumed by the orchestrator.
+# Remediations are wired through :mod:`daecore.doctor.remediation`.
+#
+# Status semantics:
+#   OK   — no drift
+#   WARN — drift detected, manual intervention suggested
+#   FAIL — drift detected AND state is operationally broken (e.g.,
+#          memory store from a newer Daecore version than this runtime
+#          can read)
+#   SKIP — check is not applicable (e.g., memory store absent)
+
+
+def _check_setup_split_scope(project_root: Path) -> DoctorFinding:
+    """WARN when a chain dispatcher references daecore hooks that live user-scope.
+
+    A project's ``.claude/hooks/chains/*`` dispatcher references hook
+    files by name. If the user installed daecore user-scope (default)
+    AND a dispatcher entry still names a project-scope daecore hook,
+    the dispatcher won't find it — "everything says installed, nothing
+    fires." Detect that exact mismatch (not merely the directory layout)
+    so the WARN clears once the operator scrubs stale dispatcher refs.
+    """
+    user_hooks_dir = Path.home() / '.claude' / 'hooks'
+    user_hooks_present = any(
+        (user_hooks_dir / target.subdir / target.filename).exists()
+        for target in HOOK_TARGETS
+    )
+    project_chains_dir = project_root / '.claude' / 'hooks' / 'chains'
+    if not (user_hooks_present and project_chains_dir.is_dir()):
+        return DoctorFinding('setup-split-scope', 'OK', 'no scope mismatch detected')
+
+    # Hook stems without `.js` so the search matches both `'../sub/name'`
+    # and `'../sub/name.js'` dispatcher import patterns.  Map stem → sub so
+    # the predicate can verify the dispatcher reference would actually fail
+    # to resolve (project-scope hook file absent) before flagging — a
+    # dispatcher reference with a working project-scope file in place is a
+    # dual-install, not a split-scope mismatch.
+    hook_stem_to_sub = {
+        target.filename.removesuffix('.js'): target.subdir for target in HOOK_TARGETS
+    }
+    stale_targets: list[str] = []
+    try:
+        dispatcher_files = sorted(project_chains_dir.glob('*.js'))
+    except OSError:
+        dispatcher_files = []
+    for dispatcher in dispatcher_files:
+        try:
+            text = dispatcher.read_text(encoding='utf-8', errors='replace')
+        except OSError:
+            continue
+        for stem, sub in hook_stem_to_sub.items():
+            if stem not in text:
+                continue
+            project_hook = project_root / '.claude' / 'hooks' / sub / f'{stem}.js'
+            if project_hook.exists():
+                continue  # dispatcher reference resolves at project-scope
+            stale_targets.append(f'{dispatcher.name} -> {stem}')
+            break  # one stale reference per dispatcher is enough to flag
+
+    if stale_targets:
+        sample = ', '.join(stale_targets[:3])
+        return DoctorFinding(
+            'setup-split-scope', 'WARN',
+            f'user-scope daecore hooks at {user_hooks_dir} but project chain '
+            f'dispatcher still references project-scope paths ({sample}). '
+            f'Remove stale dispatcher refs before relying on user-scope hooks, '
+            f'or `daecore setup --scope project` to keep hooks project-scope '
+            f'so the dispatcher reaches them.',
+        )
+    return DoctorFinding('setup-split-scope', 'OK', 'no scope mismatch detected')
+
+
+def _check_setup_sentinel_orphans(project_root: Path) -> DoctorFinding:
+    """WARN per Daecore-owned target file that lacks the ``_daecore_owned`` sentinel.
+
+    A sentinel-missing file at an install target path is a silent-fail
+    surface: the install engine has no way to detect such a file needs
+    upgrading because it cannot recognise it as Daecore-owned. Scan
+    both user-scope and project-scope install targets across pre- and
+    post-rename naming.
+    """
+    issues = collect_setup_sentinel_issues(project_root)
+    if not issues:
+        return DoctorFinding('setup-sentinel-orphans', 'OK', 'no orphan hook files')
+    rel = ', '.join(f'{issue.path}: {issue.detail}' for issue in issues[:3])
+    suffix = f' (+{len(issues) - 3} more)' if len(issues) > 3 else ''
+    return DoctorFinding(
+        'setup-sentinel-orphans', 'WARN',
+        f'{len(issues)} hook file(s) have invalid Daecore sentinel state: '
+        f'{rel}{suffix}. Back up + delete or repair, then re-run `daecore setup` '
+        f'(``--fix`` will automate this).',
+    )
+
+
+def _check_setup_ledger_writer() -> DoctorFinding:
+    """Surface the adoption-ledger silent-fail class.
+
+    States:
+        OK     — ``~/.daecore/adoption-ledger.jsonl`` exists and has entries.
+        WARN   — Stop hook installed but lacks ``appendLedger``; ledger
+                 writes will silently no-op.
+        WARN   — Stop hook code is current but ledger file empty/missing
+                 (no Stop boundary fired yet, or hook chain not wired).
+        SKIP   — No Stop hook installed at any known target path.
+    """
+    ledger = home() / 'adoption-ledger.jsonl'
+    stop_hook = Path.home() / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
+    if not stop_hook.exists():
+        stop_hook = None  # type: ignore[assignment]
+    if stop_hook is None:
+        return DoctorFinding('setup-ledger-writer', 'SKIP', 'no user-scope Stop hook installed')
+    try:
+        hook_src = stop_hook.read_text(encoding='utf-8')
+    except OSError as exc:
+        return DoctorFinding('setup-ledger-writer', 'WARN', f'could not read {stop_hook}: {exc}')
+    has_writer = 'appendLedger' in hook_src or 'adoption-ledger.jsonl' in hook_src
+    if not has_writer:
+        return DoctorFinding(
+            'setup-ledger-writer', 'WARN',
+            f'{stop_hook} lacks ledger-writing code. '
+            f'Re-run `daecore setup --refresh-templates` to refresh.',
+        )
+    if not ledger.exists():
+        return DoctorFinding(
+            'setup-ledger-writer', 'WARN',
+            f'Stop hook is current but {ledger} has not been created. '
+            f'The hook fires on Stop boundaries — confirm the hook chain '
+            f'dispatcher is wired and fire one Claude Code Stop event.',
+        )
+    try:
+        line_count = sum(1 for _ in ledger.open(encoding='utf-8'))
+    except OSError as exc:
+        return DoctorFinding('setup-ledger-writer', 'WARN', f'could not read {ledger}: {exc}')
+    if line_count == 0:
+        return DoctorFinding(
+            'setup-ledger-writer', 'WARN',
+            f'{ledger} exists but is empty.',
+        )
+    return DoctorFinding('setup-ledger-writer', 'OK', f'{ledger} ({line_count} entries)')
+
+
+def _ecs_schema_version_probe(home_root: Path) -> DoctorFinding | None:
+    """Probe ``encrypted_schema_version`` on every ``<home>/projects/*/store.enc``.
+
+    Returns:
+      - ``None`` when ECS is active but no encrypted stores exist yet
+        (the caller falls through to the JSONL probe).
+      - A ``SKIP`` finding when the keystore returns a weaker tier than
+        needed to derive per-project keys (conservative: never let an
+        unreachable keystore manifest as a drift WARN).
+      - A ``WARN`` finding when one or more stores carry a version that
+        differs from the runtime constant.
+      - An ``OK`` finding when every encrypted store matches.
+    """
+    projects_dir = home_root / 'projects'
+    if not projects_dir.exists():
+        return None
+    enc_stores = sorted(
+        p / 'store.enc'
+        for p in projects_dir.iterdir()
+        if p.is_dir() and (p / 'store.enc').exists()
+    )
+    if not enc_stores:
+        return None
+    try:
+        from daecore.security import sqlcipher_keystore as _keystore
+        from daecore.security.keys import derive_project_key
+        from daecore.storage.encrypted import (
+            EncryptedDbUnavailable,
+            open_encrypted_db,
+        )
+        from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
+    except ImportError as exc:
+        return DoctorFinding(
+            'setup-schema-version', 'SKIP',
+            f'encrypted-store dependency unavailable: {exc}',
+        )
+    try:
+        verdict = _keystore.resolve_key(config=None, encryption_required=False)
+    except Exception as exc:  # noqa: BLE001 — doctor reports, never crashes
+        return DoctorFinding(
+            'setup-schema-version', 'SKIP',
+            f'cannot resolve master key for ECS schema probe: {exc}',
+        )
+    # Conservative: same rule as page-checksum-mismatch — weaker tier or
+    # missing key means the right per-project key cannot be derived, so
+    # the probe is skipped rather than spuriously WARN'd.
+    if (
+        verdict.key is None
+        or verdict.backend is _keystore.KeystoreBackend.MACHINE_DERIVED
+        or verdict.backend is _keystore.KeystoreBackend.UNAVAILABLE
+    ):
+        return DoctorFinding(
+            'setup-schema-version', 'SKIP',
+            'ECS schema-version probe skipped: keystore returned weaker '
+            'tier than required to derive per-project key',
+        )
+    master_key = verdict.key
+    drift: list[tuple[str, str]] = []  # (project_id, found_version)
+    probe_errors: list[str] = []
+    for store_path in enc_stores:
+        project_id = store_path.parent.name
+        try:
+            project_key = derive_project_key(master_key, project_id)
+            conn = open_encrypted_db(store_path, project_key)
+        except (EncryptedDbUnavailable, ValueError, TypeError) as exc:
+            probe_errors.append(f'{project_id} ({type(exc).__name__})')
+            continue
+        try:
+            row = conn.execute(
+                "SELECT value FROM daecore_meta WHERE key='encrypted_schema_version'",
+            ).fetchone()
+        except Exception as exc:  # noqa: BLE001 — table might be missing
+            probe_errors.append(f'{project_id} (meta read raised {type(exc).__name__})')
+            row = None
+        finally:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+        if row is None:
+            # Pre-meta-table store; treat as drift only when there is no
+            # row, since the runtime always stamps the row on open.
+            drift.append((project_id, 'missing'))
+            continue
+        # sqlcipher3 rows index either by name or by position; normalize.
+        found_raw = row[0] if not hasattr(row, 'keys') else row['value']
+        if str(found_raw) != str(ENCRYPTED_SCHEMA_VERSION):
+            drift.append((project_id, str(found_raw)))
+    if drift:
+        affected_ids = tuple(pid for pid, _v in drift)
+        first = '; '.join(f'{p}={v}' for p, v in drift[:3])
+        return DoctorFinding(
+            'setup-schema-version', 'WARN',
+            f'{len(drift)} encrypted store(s) report encrypted_schema_version '
+            f'!= {ENCRYPTED_SCHEMA_VERSION}: {first}'
+            f'{" (+more)" if len(drift) > 3 else ""}. Newer runtime may be '
+            f'needed, or the store may pre-date the current schema stamp.',
+            payload=EncStoreFailure(
+                failure_mode='ecs_schema_version_drift',
+                project_id=affected_ids[0] if len(affected_ids) == 1 else None,
+                affected_projects=affected_ids,
+                detail=(
+                    f'runtime ENCRYPTED_SCHEMA_VERSION={ENCRYPTED_SCHEMA_VERSION}; '
+                    f'drifting: {first}'
+                ),
+            ),
+        )
+    if probe_errors:
+        return DoctorFinding(
+            'setup-schema-version', 'WARN',
+            f'{len(probe_errors)} encrypted store(s) could not be probed for '
+            f'encrypted_schema_version: {", ".join(probe_errors[:5])}',
+        )
+    return DoctorFinding(
+        'setup-schema-version', 'OK',
+        f'{len(enc_stores)} encrypted store(s) at '
+        f'encrypted_schema_version={ENCRYPTED_SCHEMA_VERSION}',
+    )
+
+
+def _check_setup_schema_version(config) -> DoctorFinding:
+    """FAIL if the memory store is from a newer Daecore than this runtime supports.
+
+    Read-only counterpart to the install-time schema-version auto-detect.
+    The actual refusal-to-install happens in ``daecore install``; this
+    check surfaces the same drift in ``daecore doctor`` output so a user
+    who notices the install error can confirm it via ``doctor``.
+
+    Encrypted-store awareness: when ``<home>/.daecore_ecs_enabled`` is
+    present the canonical store is ``<home>/projects/*/store.enc``
+    rather than ``records.jsonl``. Enumerate each encrypted store and
+    compare its ``daecore_meta.encrypted_schema_version`` row against the
+    runtime's ``ENCRYPTED_SCHEMA_VERSION`` constant. Drift is surfaced as
+    WARN (either direction — newer-than-runtime or stale-on-disk) with
+    the affected project ids in the payload so remediation can scope its
+    action. The JSONL check still runs after the encrypted-store pass so
+    mixed-state homes mid-migration do not silently degrade.
+    """
+    try:
+        from daecore.memory.schema import MEMORY_SCHEMA_VERSION
+    except ImportError as exc:
+        return DoctorFinding(
+            'setup-schema-version', 'FAIL',
+            f'cannot import MEMORY_SCHEMA_VERSION: {exc}',
+        )
+    home_root = home()
+    # === ECS branch ===
+    # ECS-active homes route the schema-version probe through the
+    # encrypted stores. The JSONL branch below still runs afterwards in
+    # case the home is mid-migration and a stale records.jsonl is also
+    # present.
+    try:
+        from daecore.memory.store import ECS_MARKER_FILENAME
+    except ImportError:
+        ECS_MARKER_FILENAME = '.daecore_ecs_enabled'
+    ecs_marker = home_root / ECS_MARKER_FILENAME
+    if ecs_marker.exists():
+        ecs_finding = _ecs_schema_version_probe(home_root)
+        if ecs_finding is not None:
+            return ecs_finding
+        # ECS active but no encrypted stores yet; fall through to JSONL.
+    records_path = home_root / 'memory' / 'records.jsonl'
+    if not records_path.exists():
+        return DoctorFinding('setup-schema-version', 'SKIP', 'no memory store on disk')
+    try:
+        with records_path.open(encoding='utf-8') as fh:
+            first_line = fh.readline().strip()
+    except OSError as exc:
+        return DoctorFinding('setup-schema-version', 'WARN', f'could not read {records_path}: {exc}')
+    if not first_line:
+        return DoctorFinding('setup-schema-version', 'SKIP', 'memory store empty')
+    try:
+        record = json.loads(first_line)
+    except json.JSONDecodeError as exc:
+        return DoctorFinding(
+            'setup-schema-version', 'WARN',
+            f'first record at {records_path} is not valid JSON: {exc}',
+        )
+    found_version = record.get('schema_version')
+    if found_version is None:
+        return DoctorFinding(
+            'setup-schema-version', 'WARN',
+            f'no schema_version field in first record at {records_path} '
+            f'(pre-versioned store; auto-migration will fill on next write)',
+        )
+    try:
+        found_int = int(found_version)
+    except (TypeError, ValueError):
+        return DoctorFinding(
+            'setup-schema-version', 'WARN',
+            f'schema_version {found_version!r} is not an integer',
+        )
+    if found_int > MEMORY_SCHEMA_VERSION:
+        return DoctorFinding(
+            'setup-schema-version', 'FAIL',
+            f'memory store schema_version={found_int} is newer than this '
+            f'runtime supports (max={MEMORY_SCHEMA_VERSION}). Upgrade '
+            f'`daecore` to a version that supports this store, or remove '
+            f'{records_path.parent} to reset.',
+        )
+    return DoctorFinding(
+        'setup-schema-version', 'OK',
+        f'schema_version={found_int} (max supported={MEMORY_SCHEMA_VERSION})',
+    )
+
+
+def _check_bi_temporal_skew(config) -> DoctorFinding:
+    """Surface ``bi_temporal_skew_detected`` when a restored record predates observation.
+
+    Engine.remember() flags the CREATED-event metadata with
+    ``bi_temporal_skew_detected = True`` whenever a caller-supplied
+    ``valid_at`` is earlier than the locally resolved ``observed_at``
+    (the multi-axis schema clock-skew rule). Cross-machine snapshot restores are the common
+    cause: the source's wall clock differs from the local clock, so the
+    durable source-truth ``valid_at`` predates this machine's
+    ``observed_at`` ledger. The condition is operator-review-only — the
+    paired ``REMEDIATION_REGISTRY`` entry classifies it as UNFIXABLE
+    because only a human can decide whether the imported timestamps are
+    correct.
+
+    The check key uses snake_case (``bi_temporal_skew_detected``) to
+    mirror the schema signal identifier rather than the doctor-side
+    kebab-case naming convention; the matching ``REMEDIATION_REGISTRY``
+    key already follows the same convention.
+    """
+    try:
+        from daecore.memory import MemoryStore
+        store = MemoryStore(config)
+    except Exception as exc:  # noqa: BLE001 — doctor reports, never crashes
+        return DoctorFinding(
+            'bi_temporal_skew_detected', 'SKIP',
+            f'memory store unavailable: {type(exc).__name__}: {exc}',
+        )
+
+    from daecore.doctor.remediation import has_bi_temporal_skew_detected
+
+    if has_bi_temporal_skew_detected(store):
+        return DoctorFinding(
+            'bi_temporal_skew_detected', 'WARN',
+            'Source-provided valid_at predates local observed_at on one or '
+            'more records; cross-machine restore likely. Operator review '
+            'recommended — verify the imported timestamps are correct.',
+        )
+    return DoctorFinding(
+        'bi_temporal_skew_detected', 'OK',
+        'no bi-temporal skew detected on restored records',
+    )
+
+
+def _check_setup_template_drift(project_root: Path) -> DoctorFinding:
+    """WARN when installed host files differ from the current templates.
+
+    Uses the same plan engine and host-resolution logic as
+    ``daecore setup --check`` so the two surfaces agree: all hosts with a
+    positive detection signal or existing artifacts are in scope, and the
+    same stale-action set (CREATE, STALE_REFRESH, MERGE_SECTION,
+    MERGE_KEYS, CUSTOMIZED) determines drift. Keeping both surfaces in
+    sync prevents a class of silent failures where ``daecore doctor``
+    reports clean while ``setup --check`` would flag stale Claude hooks or
+    Codex config blocks.
+
+    Advisory-only (no --fix) because ``--refresh-templates`` may prompt
+    for CUSTOMIZED files and is safer driven interactively.
+    """
+    # Lazy imports avoid a circular dependency at module load time
+    # (doctor -> setup is a layering inversion that is safe when deferred).
+    try:
+        from daecore import _version
+        from daecore.setup.cli import HOST_NAMES
+        from daecore.setup.config import load_setup_config
+        from daecore.setup.detection import detect_all
+        from daecore.setup.merge import MergeAction
+        from daecore.setup.plan import build_plan
+        from daecore.setup.render import build_render_params
+    except Exception as exc:  # noqa: BLE001 -- import failure -> SKIP, not crash
+        return DoctorFinding(
+            'setup-template-drift', 'SKIP',
+            f'setup layer not importable ({type(exc).__name__}: {exc}); skipping drift check',
+        )
+
+    _STALE_ACTIONS = frozenset({
+        MergeAction.CREATE,
+        MergeAction.STALE_REFRESH,
+        MergeAction.MERGE_SECTION,
+        MergeAction.MERGE_KEYS,
+        MergeAction.CUSTOMIZED,
+    })
+
+    try:
+        setup_config = load_setup_config(None)
+        signals = detect_all(project_root)
+        # Mirror the host-resolution used by ``setup --check``: include every
+        # host that has a positive detection signal or existing artifacts so
+        # doctor and setup --check agree on what is in scope.
+        enabled: dict[str, bool] = {h: signals[h].detected for h in HOST_NAMES}
+        # Mirror the bake rule: only a real, existing daecore.toml is baked
+        # into the rendered config; a convention-only workspace has none, and an
+        # empty value is tolerated by templates + loader. This keeps the drift
+        # render consistent with what `setup` actually writes.
+        _toml = (project_root / 'daecore.toml').resolve()
+        render_params = build_render_params(
+            daecore_version=_version.__version__,
+            daemon_port=setup_config.daemon_port,
+            daemon_bind_host=setup_config.daemon_bind_host,
+            config_path=str(_toml) if _toml.exists() else '',
+        )
+        plans = build_plan(
+            signals=signals,
+            enabled_hosts=enabled,
+            setup_config=setup_config,
+            render_params=render_params,
+            project_root=project_root,
+            agents_md_strategy='prefer-plural',
+        )
+    except Exception as exc:  # noqa: BLE001 -- plan error -> WARN, not crash
+        return DoctorFinding(
+            'setup-template-drift', 'WARN',
+            f'could not compute setup plan ({type(exc).__name__}: {exc}); '
+            'run `daecore setup --check` manually to verify template state',
+        )
+
+    stale: list[str] = []
+    for host_plan in plans:
+        if not host_plan.enabled:
+            continue
+        for item in host_plan.items:
+            action = item.merge_plan.action
+            if action not in _STALE_ACTIONS:
+                continue
+            # Claude Code owns and continuously rewrites ~/.claude.json (it holds the
+            # user-scope MCP entry). Its re-serialization re-drifts the daecore region's
+            # content hash even when the entry is present and correct, so a CUSTOMIZED
+            # (hash-only) drift there is cosmetic and never clears — skip it. A missing
+            # or template-version-stale entry (CREATE / MERGE_KEYS / STALE_REFRESH) is
+            # still real and surfaces normally.
+            if (
+                host_plan.host == 'claude'
+                and item.target_path.name == '.claude.json'
+                and action == MergeAction.CUSTOMIZED
+            ):
+                continue
+            # Record the host + a short path so the operator knows
+            # which file needs attention without a wall of text.
+            try:
+                rel = item.target_path.relative_to(Path.home())
+                label = f'~/{rel}'
+            except ValueError:
+                try:
+                    label = str(item.target_path.relative_to(Path.cwd()))
+                except ValueError:
+                    label = str(item.target_path)
+            stale.append(f'[{host_plan.host}] {label}')
+
+    if not stale:
+        return DoctorFinding(
+            'setup-template-drift', 'OK',
+            'all installed host templates are current',
+        )
+
+    sample = ', '.join(stale[:5])
+    suffix = f' (+{len(stale) - 5} more)' if len(stale) > 5 else ''
+    return DoctorFinding(
+        'setup-template-drift', 'WARN',
+        f'{len(stale)} host file(s) differ from the current templates: '
+        f'{sample}{suffix}. '
+        'Run `daecore setup --refresh-templates` to update.',
+    )

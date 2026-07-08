@@ -22,7 +22,7 @@ if str(SRC) not in sys.path:
 
 from daecore import server  # noqa: E402
 from daecore.salience.engine import SalienceResult  # noqa: E402
-from daecore.server import daemon as server_daemon  # noqa: E402
+from daecore.server import transport as server_daemon  # noqa: E402
 
 
 def _cfg(enabled=True):

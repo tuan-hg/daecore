@@ -115,7 +115,7 @@ class DrainGateTests:
 class ReplaceEndpointDrainTests:
     def test_admin_replace_drain_predicate_excludes_own_request(self, monkeypatch):
         """The endpoint must not wait forever on the request doing the drain."""
-        from daecore.server import daemon as server_daemon
+        from daecore.server import transport as server_daemon
 
         c = DrainController(force_close_timeout_sec=0.5, poll_interval_sec=0.01)
         c.request_drain()
@@ -130,7 +130,7 @@ class ReplaceEndpointDrainTests:
 
     def test_health_snapshot_reports_runtime_fingerprint(self, monkeypatch):
         """Launchers need this to reject same-version stale daemons after reinstall."""
-        from daecore.server import daemon as server_daemon
+        from daecore.server import transport as server_daemon
 
         monkeypatch.setattr(
             server_daemon,

@@ -81,7 +81,7 @@ class CmdWarmSkipTests(unittest.TestCase):
         return cfg
 
     def test_cmd_warm_skips_loads_when_already_warm(self):
-        from daecore.cli import retrieval
+        from daecore.cli import retrieval_commands as retrieval
         with mock.patch.object(retrieval, '_load_config', return_value=self._config()), \
              mock.patch('daecore.storage._check_model_allowed'), \
              mock.patch('daecore.inference.warm.models_already_warm', return_value=True), \
@@ -93,7 +93,7 @@ class CmdWarmSkipTests(unittest.TestCase):
         wr.assert_not_called()   # no cold reranker load
 
     def test_cmd_warm_loads_and_records_when_not_warm(self):
-        from daecore.cli import retrieval
+        from daecore.cli import retrieval_commands as retrieval
         with mock.patch.object(retrieval, '_load_config', return_value=self._config()), \
              mock.patch('daecore.storage._check_model_allowed'), \
              mock.patch('daecore.inference.warm.models_already_warm', return_value=False), \

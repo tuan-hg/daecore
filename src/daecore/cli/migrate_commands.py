@@ -579,8 +579,8 @@ def cmd_migrate_to_encrypted(args) -> int:
     # peer, write, verify, commit-by-marker.
     # ------------------------------------------------------------------
     try:
-        from daecore.cli.daemon_commands import derive_project_key
         from daecore.security import sqlcipher_keystore as _keystore
+        from daecore.security.keys import derive_project_key
         verdict = _keystore.resolve_key(config=config, encryption_required=True)
     except Exception as exc:
         print(

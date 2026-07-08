@@ -25,7 +25,7 @@ _CONFIG = SimpleNamespace(
 
 
 def _common_patches(stack, *, emb_rer_warm, staged_seq):
-    stack.enter_context(patch('daecore.cli.retrieval._load_config', return_value=_CONFIG))
+    stack.enter_context(patch('daecore.cli.retrieval_commands._load_config', return_value=_CONFIG))
     stack.enter_context(patch('daecore.storage._check_model_allowed'))
     stack.enter_context(patch('daecore.inference.warm.models_already_warm', return_value=emb_rer_warm))
     stack.enter_context(patch('daecore.inference.warm.warm_embedder'))
@@ -41,7 +41,7 @@ def _common_patches(stack, *, emb_rer_warm, staged_seq):
 
 def test_classifier_stages_when_embedder_reranker_already_cached(capsys):
     """The original bug: emb/rer cached -> early return 0, classifier never staged."""
-    from daecore.cli.retrieval import cmd_warm
+    from daecore.cli.retrieval_commands import cmd_warm
     with ExitStack() as stack:
         # staged check: False (needs staging) then True (after warm_classifier).
         _common_patches(stack, emb_rer_warm=True, staged_seq=[False, True])
@@ -56,7 +56,7 @@ def test_classifier_stages_when_embedder_reranker_already_cached(capsys):
 
 
 def test_all_cached_including_classifier_skips_everything(capsys):
-    from daecore.cli.retrieval import cmd_warm
+    from daecore.cli.retrieval_commands import cmd_warm
     with ExitStack() as stack:
         _common_patches(stack, emb_rer_warm=True, staged_seq=[True])
         warm_clf = stack.enter_context(patch('daecore.inference.warm.warm_classifier'))
@@ -71,7 +71,7 @@ def test_classifier_staging_failure_is_warn_not_fatal(capsys):
     """A classifier that cannot stage (network/checksum) is a visible WARN; the
     command still returns 0 because the required models warmed and the classifier
     is fail-soft."""
-    from daecore.cli.retrieval import cmd_warm
+    from daecore.cli.retrieval_commands import cmd_warm
     with ExitStack() as stack:
         # never becomes staged, even after warm_classifier runs.
         _common_patches(stack, emb_rer_warm=True, staged_seq=[False, False])

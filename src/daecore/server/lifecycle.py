@@ -29,6 +29,10 @@ from daecore.retrieval.indexer import (
 )
 from daecore.retrieval.searcher import SemanticSearcher
 from daecore.server import _state  # noqa: PLC0415 — submodule, no circular risk
+from daecore.server.scoping import (
+    _detect_scope,
+    _resolve_active_workspace,  # noqa: F401 — re-exported via daecore.server
+)
 
 _INDEX_DRIFT_ERROR_NAMES = {'SchemaMismatchError', 'EmbedderMismatchError'}
 
@@ -710,90 +714,6 @@ def _maybe_migrate_per_repo_memory(config) -> None:
             f"{counters['records_collided']} collisions)",
             file=sys.stderr,
         )
-
-
-def _detect_scope(cwd: Path | None = None) -> str:
-    """Resolve the per-record ``scope`` for memory writes initiated by an MCP tool.
-
-    Preference order: ``.git/config`` origin URL of the server's working
-    directory, falling back to the absolute working-directory path when the
-    repo has no remote. The returned string is what ``MemoryRecord.scope``
-    carries on records this server creates; agents can override at the tool
-    entry point.
-    """
-    base = (cwd or Path.cwd()).resolve()
-    git_dir = base / '.git'
-    if git_dir.is_file():
-        try:
-            text = git_dir.read_text(encoding='utf-8', errors='ignore')
-            prefix = 'gitdir:'
-            if text.lower().startswith(prefix):
-                git_dir = (base / text[len(prefix):].strip()).resolve()
-        except OSError:
-            git_dir = base / '.git'
-    config_path = git_dir / 'config'
-    try:
-        import configparser
-        parser = configparser.ConfigParser()
-        parser.read(config_path, encoding='utf-8')
-        if parser.has_section('remote "origin"'):
-            url = parser.get('remote "origin"', 'url', fallback='').strip()
-            if url:
-                return url
-    except (OSError, configparser.Error):
-        pass
-    return str(base.resolve())
-
-
-def _resolve_active_workspace(cwd: str | None = None) -> str | None:
-    """The active workspace id for ``scope='active'`` corpus recall, or None.
-
-    PER-REQUEST cwd precedence. The daemon is a shared
-    singleton serving concurrent sessions from different repos; the persisted
-    ``~/.daecore/last_active.json`` pointer is a SINGLE global slot that two
-    concurrent two-repo sessions clobber. When the native-free relay stamps its
-    launch cwd onto a request (``params._meta.cwd``), the active workspace is
-    resolved REQUEST-SCOPED from that cwd instead of the shared pointer:
-
-      * ``cwd`` given -> the registered workspace that CONTAINS it
-        (``Registry.workspace_for_path``, longest-root-wins — the same matcher
-        the live watcher uses to map a changed file back to its workspace, so a
-        recall issued from a SUBDIRECTORY of the repo still resolves). A cwd
-        that matches NO registered workspace resolves to None and does NOT fall
-        back to the pointer — falling back would reintroduce the very clobber
-        this fix removes (a request from an unabsorbed repo must not silently
-        inherit another session's active pointer).
-      * ``cwd`` absent (cold CLI path, an old relay that does not stamp, or a
-        direct call) -> the persisted pointer, exactly today's behavior.
-
-    The pointer is read FRESH on every call (never cached into the Config
-    singleton — a long-lived daemon must observe a ``daecore use`` from another
-    process immediately) and validated against the live registry. An unset or
-    stale pointer (workspace forgotten / renamed away / registry absent)
-    resolves to None, which the recall resolver treats as the all-merged
-    default rather than an error.
-
-    Delegates the pointer path to the shared `registry.resolve_active_workspace`
-    so the daemon recall path and the `remember` write-stamp path resolve the
-    active workspace through one validated implementation. The cwd path is
-    confined here: the registry-level `resolve_active_workspace()` stays
-    pointer-only so the write-stamp axis is untouched.
-    """
-    from daecore.workspace.registry import load_registry, resolve_active_workspace
-
-    if cwd:
-        # Request-scoped: the cwd is authoritative for THIS request. A match
-        # yields its id; no match yields None (NOT the pointer — see docstring).
-        try:
-            registry = load_registry()
-        except ValueError:
-            registry = None
-        if registry is None:
-            return None
-        entry = registry.workspace_for_path(cwd)
-        return entry.workspace_id if entry is not None else None
-
-    return resolve_active_workspace()
 
 
 def _warmup() -> None:

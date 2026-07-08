@@ -1,0 +1,1342 @@
+"""Doctor diagnostic checks.
+
+Each ``_check_*`` function inspects one slice of install + workspace state
+and returns a :class:`DoctorFinding` carrying ``(name, status, message,
+payload)`` where ``status`` is one of ``OK``, ``WARN``, ``FAIL``, ``SKIP``,
+or ``INFO``. The optional ``payload`` field carries structured data for
+downstream reconciliation without regex-parsing the English message.
+Checks are pure read-only inspectors
+of disk + process state. Remediations live in
+:mod:`daecore.doctor.remediation` and are keyed by the same ``name`` so
+``daecore doctor --fix`` can route findings to fixers.
+
+Public surface:
+  - :func:`run_all_checks` — run every check in the registry; returns
+    ``(checks, memory_stats)`` for the orchestrator to consume.
+  - :func:`find_check` — look up a single check function by its
+    registered name (used by ``--fix`` retry paths).
+  - :data:`CHECK_REGISTRY` — ordered ``(name, callable, arg_kind)`` triples.
+  - :func:`status_summary`, :func:`report`, :func:`safe_run_check`,
+    :func:`run_fix` — rendering + dispatch helpers used by ``cmd_doctor``.
+
+The ``_check_*`` functions stay underscored: callers go through
+:func:`run_all_checks` or :data:`CHECK_REGISTRY` rather than naming the
+individual checks. Test files that need to exercise one check in
+isolation may import the underscored symbol directly; that is an
+explicit test-only hook, not a public API.
+"""
+from __future__ import annotations
+
+import dataclasses
+import json
+import sys
+import time
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+
+from daecore import envconf, term
+from daecore.daemon.identity import runtime_fingerprint
+from daecore.doctor.checks._common import (  # noqa: F401
+    _EVENT_HISTORY_ACTIONABLE_WINDOW,
+    _VALID_ARG_KINDS,
+    ARG_CONFIG,
+    ARG_MEMORY_STATS,
+    ARG_NONE,
+    ARG_PROJECT_ROOT,
+    _is_current_actionable_event,
+    _parse_event_datetime,
+    _path_mtime_utc,
+)
+from daecore.doctor.checks.encryption import (  # noqa: F401
+    _check_content_rekey_integrity,
+    _check_content_rekey_pending,
+    _check_keychain_unreachable_at_startup,
+    _check_machine_derived_tier_refused,
+    _check_migration_verify_fail,
+    _check_page_checksum_mismatch,
+    _check_project_key_decrypt_fail,
+    _check_tpm_unavailable_after_opt_in,
+)
+from daecore.doctor.checks.index import (  # noqa: F401
+    _INGEST_PERF_WARN_FACTOR,
+    _check_config,
+    _check_discovery_cascade_notice,
+    _check_embed_geometry,
+    _check_env_shadow,
+    _check_index,
+    _check_ingest_perf,
+    _check_overlapping_sources,
+    _check_sample_query,
+    _check_schema,
+    _check_source_quality,
+)
+from daecore.doctor.checks.mcp_surface import (  # noqa: F401
+    _check_mcp_json_paths,
+    _check_mcp_json_template_hash,
+)
+from daecore.doctor.checks.memory_store import (  # noqa: F401
+    _check_memory_store,
+    _check_memory_store_from_stats,
+    _counter_field,
+    _format_count_map,
+    _jsonl_summary,
+    _memory_stats,
+    _sqlcipher_memory_stats,
+    _virtual_table_summary,
+)
+from daecore.doctor.checks.models import (  # noqa: F401
+    _check_admission_prototypes,
+    _check_classifier_cache,
+    _check_embedder_cache,
+    _check_reranker_cache,
+    _model_cache_candidates,
+)
+from daecore.doctor.checks.runtime import (  # noqa: F401
+    _check_python,
+    _check_runtime_current,
+    _check_runtime_install_isolation,
+    _check_scanner_flagged,
+    _check_sqlite_vec,
+    _check_unknown_env_vars,
+)
+from daecore.doctor.checks.salience import (  # noqa: F401
+    _check_reconciler_readback,
+    _check_salience_fire_unverified,
+    _check_salience_relay,
+    _configured_claude_hosts,
+    _salience_relay_installed,
+)
+from daecore.doctor.checks.scope import (  # noqa: F401
+    _check_cwd_workspace_absorbed,
+    _check_read_audit_rate,
+    _check_scope_default,
+    _load_scope_state,
+    _save_scope_state,
+    _scope_state_path,
+)
+from daecore.doctor.checks.setup_drift import (  # noqa: F401
+    _check_bi_temporal_skew,
+    _check_setup_ledger_writer,
+    _check_setup_schema_version,
+    _check_setup_sentinel_orphans,
+    _check_setup_split_scope,
+    _check_setup_template_drift,
+    _ecs_schema_version_probe,
+)
+from daecore.doctor.signals import DoctorFinding
+from daecore.inference.accelerator import (
+    accelerator_notice,
+    choose_runtime_install,
+    detect_accelerator_status,
+    format_runtime_install_hint,
+)
+from daecore.paths import home
+from daecore.setup.fs_probe import probe_daecore_home, read_virtualization_ack
+
+try:
+    import watchdog as _watchdog  # noqa: F401
+    _WATCHDOG_AVAILABLE = True
+except ImportError:
+    _WATCHDOG_AVAILABLE = False
+
+
+# Every ``_check_*`` function is defined in one of the domain submodules
+# above and re-exported here so ``daecore.doctor.checks`` stays the single
+# import surface. Introspection over this module (``inspect.getmembers``
+# filtering by ``obj.__module__ == checks.__name__``) expects each function
+# to read as defined here rather than in its actual submodule, so their
+# ``__module__`` is stamped accordingly.
+for _n in (
+    '_check_admission_prototypes',
+    '_check_bi_temporal_skew',
+    '_check_classifier_cache',
+    '_check_config',
+    '_check_content_rekey_integrity',
+    '_check_content_rekey_pending',
+    '_check_cwd_workspace_absorbed',
+    '_check_discovery_cascade_notice',
+    '_check_embed_geometry',
+    '_check_embedder_cache',
+    '_check_env_shadow',
+    '_check_index',
+    '_check_ingest_perf',
+    '_check_keychain_unreachable_at_startup',
+    '_check_machine_derived_tier_refused',
+    '_check_mcp_json_paths',
+    '_check_mcp_json_template_hash',
+    '_check_memory_store',
+    '_check_memory_store_from_stats',
+    '_check_migration_verify_fail',
+    '_check_overlapping_sources',
+    '_check_page_checksum_mismatch',
+    '_check_project_key_decrypt_fail',
+    '_check_python',
+    '_check_read_audit_rate',
+    '_check_reconciler_readback',
+    '_check_reranker_cache',
+    '_check_runtime_current',
+    '_check_runtime_install_isolation',
+    '_check_salience_fire_unverified',
+    '_check_salience_relay',
+    '_check_sample_query',
+    '_check_scanner_flagged',
+    '_check_schema',
+    '_check_scope_default',
+    '_check_setup_ledger_writer',
+    '_check_setup_schema_version',
+    '_check_setup_sentinel_orphans',
+    '_check_setup_split_scope',
+    '_check_setup_template_drift',
+    '_check_source_quality',
+    '_check_sqlite_vec',
+    '_check_tpm_unavailable_after_opt_in',
+    '_check_unknown_env_vars',
+    '_configured_claude_hosts',
+    '_counter_field',
+    '_ecs_schema_version_probe',
+    '_format_count_map',
+    '_is_current_actionable_event',
+    '_jsonl_summary',
+    '_load_scope_state',
+    '_memory_stats',
+    '_model_cache_candidates',
+    '_parse_event_datetime',
+    '_path_mtime_utc',
+    '_salience_relay_installed',
+    '_save_scope_state',
+    '_scope_state_path',
+    '_sqlcipher_memory_stats',
+    '_virtual_table_summary',
+):
+    globals()[_n].__module__ = __name__
+del _n
+# --- END __module__ compat fixup ---
+
+
+def _check_gpu() -> DoctorFinding:
+    """Heuristic GPU-provider detection — informational, never fails."""
+    status = detect_accelerator_status()
+    if status.import_error:
+        return DoctorFinding('gpu', 'WARN', f'onnxruntime not importable ({status.import_error})')
+    if status.accelerated_providers:
+        return DoctorFinding('gpu', 'OK', f'available: {list(status.accelerated_providers)}')
+    plan = choose_runtime_install(status)
+    if plan is not None:
+        return DoctorFinding(
+            'gpu',
+            'WARN',
+            'GPU hardware detected but ONNX Runtime is CPU-only; '
+            f'{format_runtime_install_hint(plan)}',
+        )
+    notice = accelerator_notice(status)
+    if notice:
+        return DoctorFinding('gpu', 'WARN', notice)
+    return DoctorFinding(
+        'gpu',
+        'WARN',
+        'CPU-only ONNX Runtime. Install onnxruntime-directml or onnxruntime-gpu '
+        'for cold-refresh speedup when this machine has a compatible GPU.',
+    )
+
+
+def _check_fs_virtualization() -> DoctorFinding:
+    """Surface virtualized-filesystem risk and permanent acknowledgements."""
+    acknowledgement = read_virtualization_ack()
+    finding = probe_daecore_home()
+    if acknowledgement is not None:
+        kind = str(acknowledgement.get('kind') or 'unknown')
+        path = str(acknowledgement.get('path') or 'unknown path')
+        action_hint = str(
+            acknowledgement.get('action_hint')
+            or 'Move DAECORE_HOME to a local-only path.'
+        )
+        return DoctorFinding(
+            'fs-virtualization',
+            'WARN',
+            'fs_virtualization_acknowledged: install was forced under '
+            f'{kind} at {path}. {action_hint}',
+        )
+    if finding is not None:
+        return DoctorFinding(
+            'fs-virtualization',
+            'FAIL',
+            'Daecore home is under a known virtualized filesystem. '
+            f'{finding.detail} Re-run install after moving DAECORE_HOME, '
+            'or pass --force-virtualized-fs to acknowledge data-integrity risk. '
+            f'{finding.action_hint}',
+        )
+    return DoctorFinding(
+        'fs-virtualization',
+        'OK',
+        'Daecore home is not under a known virtualized filesystem.',
+    )
+
+
+def _check_live_reindex(config) -> DoctorFinding:
+    """Live reindex needs ``watchdog``; warn loudly if enabled-but-missing.
+
+    Without this, ``[live_reindex] enabled = true`` silently degrades to
+    "no auto-refresh" with only a stderr line at daecore-mcp boot. The
+    user might not see that line until they wonder why edits aren't
+    picked up.
+    """
+    if not config.live_reindex.enabled:
+        return DoctorFinding('live-reindex', 'OK', 'disabled in [live_reindex]')
+    if not _WATCHDOG_AVAILABLE:
+        return DoctorFinding(
+            'live-reindex',
+            'INFO',
+            '[live_reindex].enabled=true but `watchdog` not installed; '
+            'live reindex is disabled until installed. Install with '
+            '`pip install daecore[live]`.',
+        )
+    quiet = getattr(config.live_reindex, 'quiet_window_ms', '?')
+    max_wait = getattr(config.live_reindex, 'max_wait_ms', '?')
+    return DoctorFinding(
+        'live-reindex',
+        'OK',
+        f'watchdog ready (quiet {quiet}ms, max-wait {max_wait}ms)',
+    )
+
+
+# === Event-log + scope + audit-rate + scanner ===
+
+
+# Error-event suppression policy for default ``daecore doctor`` output.
+#
+# Latching faults fire once and never re-emit on their own (the watcher thread
+# dies and stays dead; an auto-update install fails and the daemon stays on the
+# old version). An unresolved one therefore means "still broken" and must stay
+# visible until a matching recovery event proves it resolved — with no age
+# cutoff. Recovery is matched within the same log by append order: a recovery
+# counts only when it follows the error, so a re-failure after a recovery
+# (error -> recovery -> error) stays visible.
+#
+# Transient faults re-emit while the condition persists, so the most recent one
+# always lands inside the recency window when the problem is ongoing; an old
+# isolated one is genuinely past and ages out. Unrecognised error kinds stay
+# visible (fail toward over-surfacing) so a newly added latching fault is never
+# silently aged out before it is classified here.
+_LATCHING_RECOVERY: dict[str, frozenset[str]] = {
+    'watcher_failed': frozenset({'watcher_started'}),
+    'upgrade.install_failed': frozenset({'upgrade.installed'}),
+}
+_RECOVERY_KINDS: frozenset[str] = frozenset(
+    kind for kinds in _LATCHING_RECOVERY.values() for kind in kinds
+)
+# Substring pre-filter for the full-log latching scan: only JSON-parse lines
+# that could carry a latching error or its recovery, so scanning a high-volume
+# log in full stays cheap.
+_LATCHING_SCAN_TOKENS: tuple[str, ...] = tuple(set(_LATCHING_RECOVERY) | _RECOVERY_KINDS)
+_TRANSIENT_ERROR_KINDS: frozenset[str] = frozenset({
+    'mcp_tool_timed_out',
+    'mcp_tool_config_error',
+    'mcp_tool_busy',
+    'mcp_connection_failed',
+    'error',  # per-file reindex failure: re-fires on the next edit of the file
+})
+
+
+def _is_error_row(row: dict) -> bool:
+    """True for an event-log row representing an error.
+
+    Matches an explicit ``level == "error"`` or a bare ``error`` field — the
+    reindex/watcher events carry the message there without a ``level``.
+    """
+    return str(row.get('level', '')).lower() == 'error' or 'error' in row
+
+
+def _event_log_errors(n_lines: int = 500) -> list[dict]:
+    """Return currently-actionable error records from the three event logs.
+
+    Scans ``mcp_events.jsonl``, ``daemon_events.jsonl``, and
+    ``reindex_events.jsonl``. Latching faults are resolved against the FULL log
+    (they fire once and never re-emit, so an unresolved one must stay visible
+    even when it sits beyond the tail window). Transient and unrecognised errors
+    are taken from the last ``n_lines`` only — they re-fire while live, so recency
+    captures them and the tail keeps high-volume logs cheap. See the
+    suppression-policy note above. Raw logs retain full history for manual audit.
+    """
+    try:
+        from daecore.observability.event_log import _DAEMON_EVENTS, _MCP_EVENTS, _REINDEX_EVENTS
+    except ImportError:
+        _MCP_EVENTS = 'mcp_events.jsonl'
+        _DAEMON_EVENTS = 'daemon_events.jsonl'
+        _REINDEX_EVENTS = 'reindex_events.jsonl'
+    root = home()
+    now = datetime.now(UTC)
+    results: list[dict] = []
+    for fname in (_MCP_EVENTS, _DAEMON_EVENTS, _REINDEX_EVENTS):
+        path = root / fname
+        if not path.exists():
+            continue
+        file_mtime = _path_mtime_utc(path)
+        try:
+            lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+        except OSError:
+            continue
+        results.extend(_unresolved_latching(lines, fname, file_mtime))
+        results.extend(_unresolved_transient(lines[-n_lines:], fname, file_mtime, now=now))
+    return results
+
+
+def _unresolved_latching(lines: list[str], fname: str, file_mtime: datetime | None) -> list[dict]:
+    """Latching faults from the FULL log, kept until a later recovery clears them.
+
+    A latching fault (watcher death, failed auto-update install) fires once and
+    never re-emits, so its record can sit arbitrarily far back; truncating to the
+    tail before resolving latch state would drop a still-unresolved fault and
+    report a false OK. The substring pre-filter keeps the full scan from
+    JSON-parsing every line of a high-volume log. Recovery is matched by append
+    order, so a re-failure after a recovery stays visible. Only the latest error
+    per kind is surfaced — one signal per ongoing condition.
+    """
+    last_error: dict[str, tuple[int, dict]] = {}
+    last_recovery_index: dict[str, int] = {}
+    for index, raw in enumerate(lines):
+        if not any(token in raw for token in _LATCHING_SCAN_TOKENS):
+            continue
+        try:
+            row = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        kind = row.get('kind')
+        if not isinstance(kind, str):
+            continue
+        if kind in _LATCHING_RECOVERY:
+            row['_file'] = fname
+            if file_mtime is not None:
+                row['_file_mtime'] = file_mtime
+            last_error[kind] = (index, row)
+        elif kind in _RECOVERY_KINDS:
+            last_recovery_index[kind] = index
+    unresolved: list[dict] = []
+    for kind, (err_index, row) in last_error.items():
+        recovered = any(
+            last_recovery_index.get(recovery, -1) > err_index
+            for recovery in _LATCHING_RECOVERY[kind]
+        )
+        if not recovered:
+            unresolved.append(row)
+    return unresolved
+
+
+def _unresolved_transient(
+    lines: list[str], fname: str, file_mtime: datetime | None, *, now: datetime,
+) -> list[dict]:
+    """Transient + unrecognised error rows from the tail window.
+
+    Latching kinds are handled by :func:`_unresolved_latching` (full-log) and are
+    skipped here to avoid double-reporting. Transient kinds are kept only inside
+    the recency window; unrecognised error kinds always stay visible.
+    """
+    unresolved: list[dict] = []
+    for raw in lines:
+        try:
+            row = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(row, dict) or not _is_error_row(row):
+            continue
+        kind = row.get('kind') if isinstance(row.get('kind'), str) else None
+        if kind in _LATCHING_RECOVERY:
+            continue
+        row['_file'] = fname
+        if file_mtime is not None:
+            row['_file_mtime'] = file_mtime
+        if kind in _TRANSIENT_ERROR_KINDS:
+            if _is_current_actionable_event(row, now=now):
+                unresolved.append(row)
+        else:
+            unresolved.append(row)
+    return unresolved
+
+
+def _check_event_log_errors() -> DoctorFinding:
+    """Healthy-silent event-log error check.
+
+    Tails the three Daecore event logs and surfaces only errors that are still
+    actionable: unresolved latching faults (kept until a recovery event) and
+    recent transient faults. When none remain, returns OK with a minimal
+    message (healthy = silent). Surfaced errors include their ``action_hint``
+    when present. See ``_event_log_errors`` for the suppression policy.
+    """
+    errors = _event_log_errors()
+    if not errors:
+        return DoctorFinding('event-log-errors', 'OK', 'no errors currently in event logs')
+    # Render a compact summary.
+    lines = []
+    for rec in errors[:10]:  # cap display at 10 to keep doctor readable
+        kind = rec.get('kind', '?')
+        ts = rec.get('timestamp') or rec.get('ts', '?')
+        hint = rec.get('action_hint', '')
+        msg = f"[{ts}] {kind}"
+        if hint:
+            msg += f" — {hint}"
+        lines.append(msg)
+    total = len(errors)
+    tail = f" (+{total - 10} more)" if total > 10 else ""
+    return DoctorFinding(
+        'event-log-errors',
+        'WARN',
+        f"{total} error event(s){tail}: {'; '.join(lines[:3])}",
+    )
+
+
+def _check_mcp_rate_limit_anomaly(n_lines: int = 1000) -> DoctorFinding:
+    """Warn when over-cap MCP events exceed 5% of current audited calls."""
+    try:
+        from daecore.observability.event_log import _MCP_EVENTS
+    except ImportError:
+        _MCP_EVENTS = 'mcp_events.jsonl'
+
+    path = home() / _MCP_EVENTS
+    if not path.exists():
+        return DoctorFinding('mcp-rate-limit', 'OK', 'no mcp_events.jsonl')
+
+    try:
+        lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError as exc:
+        return DoctorFinding('mcp-rate-limit', 'SKIP', f'could not read mcp_events.jsonl: {exc}')
+
+    total = 0
+    rate_limited = 0
+    file_mtime = _path_mtime_utc(path)
+    now = datetime.now(UTC)
+    for line in lines[-n_lines:]:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        kind = obj.get('kind')
+        if kind not in {'read_audit', 'rate_limited'}:
+            continue
+        if file_mtime is not None:
+            obj['_file_mtime'] = file_mtime
+        if not _is_current_actionable_event(obj, now=now):
+            continue
+        total += 1
+        if kind == 'rate_limited':
+            rate_limited += 1
+
+    if total == 0:
+        return DoctorFinding('mcp-rate-limit', 'OK', 'no current MCP read/rate-limit events')
+    ratio = rate_limited / total
+    if ratio > 0.05:
+        cap = envconf.get('DAECORE_MCP_RATE_LIMIT_PER_MIN')
+        return DoctorFinding(
+            'mcp-rate-limit',
+            'WARN',
+            f'mcp_rate_limit_rate_anomaly: {rate_limited}/{total} recent MCP '
+            f'events were rate_limited ({ratio:.1%}; threshold=5%). '
+            'Possible runaway agent loop or a cap that is too low for the '
+            f'current workload. Current cap={cap}/min; inspect '
+            'mcp_events.jsonl, stop the retrying client, or tune '
+            'DAECORE_MCP_RATE_LIMIT_PER_MIN.',
+        )
+    return DoctorFinding(
+        'mcp-rate-limit',
+        'OK',
+        f'rate_limited events: {rate_limited}/{total} ({ratio:.1%})',
+    )
+
+
+# === MCP-wiring health checks ===
+#
+# These three checks surface daemon pidfile consistency and .mcp.json
+# path + template-hash drift — the exact failure modes that produce
+# silent /mcp reconnect failures (-32000) without any clear operator
+# signal.
+
+
+def _check_daemon_pidfile() -> DoctorFinding:
+    """Surface a bound-but-no-pidfile gap before it breaks MCP launchers.
+
+    The launcher relies on ``daemon.pid`` to verify process ownership
+    before proxying. A daemon that is TCP-bound but whose pidfile is
+    missing or unparseable means the pidfile writer crashed or never ran.
+    Launchers will refuse to proxy and ``/mcp`` reconnect will fail with
+    -32000 until the daemon is restarted or ``DAECORE_DAEMON_URL`` is set
+    explicitly to bypass the ownership check.
+    """
+    import socket
+
+    try:
+        from daecore import envconf as _envconf
+        port = int(_envconf.get('DAECORE_DAEMON_PORT'))
+    except Exception:
+        port = 7424
+
+    host = '127.0.0.1'
+    try:
+        with socket.create_connection((host, port), timeout=1.0):
+            tcp_alive = True
+    except OSError:
+        tcp_alive = False
+
+    pidfile = home() / 'daemon.pid'
+
+    if not tcp_alive:
+        return DoctorFinding('daemon-pidfile', 'OK', 'no daemon listening; pidfile state n/a')
+
+    if not pidfile.exists():
+        return DoctorFinding(
+            'daemon-pidfile', 'WARN',
+            f'daemon listening on {host}:{port} but {pidfile} is missing. '
+            'MCP launchers cannot verify ownership and will refuse to proxy. '
+            'Restart the daemon or set DAECORE_DAEMON_URL explicitly to bypass '
+            'the ownership check.',
+        )
+
+    # Pidfile present — confirm it is parseable (both legacy int and JSON forms).
+    try:
+        raw = pidfile.read_text(encoding='utf-8').strip()
+    except OSError as exc:
+        return DoctorFinding(
+            'daemon-pidfile', 'WARN',
+            f'{pidfile} exists but cannot be read ({exc.__class__.__name__}: {exc}). '
+            'Remove the file and restart the daemon.',
+        )
+
+    if not raw:
+        return DoctorFinding(
+            'daemon-pidfile', 'WARN',
+            f'{pidfile} is empty. Remove the file and restart the daemon.',
+        )
+
+    # Try legacy bare-integer form first, then JSON form.
+    recorded_pid: int | None = None
+    try:
+        recorded_pid = int(raw)
+    except ValueError:
+        pass
+
+    if recorded_pid is None:
+        try:
+            data = json.loads(raw)
+            recorded_pid = int(data.get('pid', 0))
+        except (json.JSONDecodeError, ValueError, TypeError) as exc:
+            return DoctorFinding(
+                'daemon-pidfile', 'WARN',
+                f'{pidfile} exists but is unparseable ({exc.__class__.__name__}). '
+                'Remove the file and restart the daemon.',
+            )
+
+    return DoctorFinding('daemon-pidfile', 'OK', f'daemon.pid present (pid={recorded_pid})')
+
+
+_HOST_ALIGN_MARKER_TTL_SEC = 24 * 3600  # 24h — generous enough to survive
+# a manually-paced operator workflow without permanently silencing the
+# WARN.
+
+
+def _host_align_marker_fresh(current_fingerprint: str) -> bool:
+    """Return True when ``daecore hosts align --apply`` ran recently.
+
+    Used by ``daemon-health`` to auto-clear the stale-fingerprint WARN
+    once the operator has aligned host configs. Stays conservative:
+    requires the marker's fingerprint to match the current runtime
+    fingerprint AND the marker to be within the TTL window.
+    """
+    try:
+        from daecore.operations.host_align import read_align_marker
+    except Exception:  # noqa: BLE001 - import errors degrade to "stale"
+        return False
+    marker = read_align_marker()
+    if not isinstance(marker, dict):
+        return False
+    if marker.get("fingerprint") != current_fingerprint:
+        return False
+    epoch = marker.get("epoch")
+    if not isinstance(epoch, int):
+        return False
+    age = int(time.time()) - epoch
+    return 0 <= age <= _HOST_ALIGN_MARKER_TTL_SEC
+
+
+def _check_daemon_http_health() -> DoctorFinding:
+    """Probe the daemon's localhost /health endpoint, not just TCP/pidfile."""
+    import socket
+    from urllib.error import HTTPError, URLError
+    from urllib.request import Request, urlopen
+
+    try:
+        from daecore import envconf as _envconf
+        port = int(_envconf.get('DAECORE_DAEMON_PORT'))
+    except Exception:
+        port = 7424
+
+    host = '127.0.0.1'
+    try:
+        with socket.create_connection((host, port), timeout=1.0):
+            pass
+    except OSError:
+        return DoctorFinding('daemon-health', 'OK', 'no daemon listening; /health n/a')
+
+    request = Request(f'http://{host}:{port}/health', method='GET')
+    try:
+        with urlopen(request, timeout=2.0) as response:  # noqa: S310 - localhost daemon
+            payload = json.loads(response.read(65536).decode('utf-8'))
+    except (HTTPError, OSError, TimeoutError, URLError, ValueError) as exc:
+        return DoctorFinding(
+            'daemon-health',
+            'WARN',
+            f'daemon is listening on {host}:{port} but /health did not return '
+            f'a Daecore health payload ({exc.__class__.__name__}: {exc}). '
+            'The launcher will replace this daemon on the next MCP start; '
+            'restart the MCP host if the current tool transport is already closed.',
+        )
+    if isinstance(payload, dict) and isinstance(payload.get('version'), str) and isinstance(payload.get('drain'), dict):
+        current_fingerprint = runtime_fingerprint()
+        daemon_fingerprint = payload.get('runtime_fingerprint')
+        if daemon_fingerprint != current_fingerprint:
+            marker_note = ''
+            if _host_align_marker_fresh(current_fingerprint):
+                marker_note = (
+                    ' A current host-align marker is present, but the stale '
+                    'daemon is still listening and must be stopped.'
+                )
+            # A running daemon serving the wrong runtime fingerprint is the
+            # daemon's genuine APPLICABLE-but-DEGRADED case: the layer is live
+            # but stale, so it must read loud (exit-1), not as a non-blocking
+            # WARN. (A *cold* daemon stays OK above — it is lazily started by
+            # the MCP launcher, so "not listening" during a standalone doctor
+            # run is normal, not an inactive-applicable feature.)
+            return DoctorFinding(
+                'daemon-health',
+                'ACTIVATION',
+                'daemon /health responsive but stale runtime fingerprint detected. '
+                'Run `daecore doctor --fix` or restart/reconnect the MCP host so '
+                f'the launcher can replace the old daemon.{marker_note}',
+            )
+        return DoctorFinding('daemon-health', 'OK', f"/health responsive (version={payload.get('version')})")
+    return DoctorFinding(
+        'daemon-health',
+        'WARN',
+        f'daemon /health returned an unexpected payload shape: {type(payload).__name__}',
+    )
+
+
+def _check_codex_cli_config_home(project_root: Path) -> DoctorFinding:
+    """Detect the Codex CLI home mismatch that hides a good Daecore config.
+
+    Daecore setup can write the correct ``[mcp_servers.daecore]`` block,
+    but Codex will still show no tools if the launching environment points
+    Codex at a different home. This check compares ``codex mcp list`` in
+    the current environment with the same command under the config home
+    Daecore manages.
+    """
+    import os as _os
+
+    codex_home_env = _os.environ.get('CODEX_HOME')
+    codex_home = Path(codex_home_env).expanduser() if codex_home_env else Path.home() / '.codex'
+    codex_config = codex_home / 'config.toml'
+    project_config = project_root / '.codex' / 'config.toml'
+
+    has_daecore_config = (
+        _codex_config_mentions_daecore(codex_config)
+        or _codex_config_mentions_daecore(project_config)
+    )
+    if not has_daecore_config:
+        return DoctorFinding('codex-cli-config-home', 'SKIP', 'no Daecore Codex config found')
+
+    if codex_home_env:
+        return DoctorFinding(
+            'codex-cli-config-home',
+            'OK',
+            f'CODEX_HOME={codex_home}; Codex should read the Daecore config there',
+        )
+
+    rc, out, err = _run_codex_mcp_list()
+    if rc is None:
+        return DoctorFinding(
+            'codex-cli-config-home',
+            'WARN',
+            f'Daecore Codex config exists at {codex_config}, but Codex CLI '
+            f'could not be checked: {err}',
+        )
+    if rc == 0 and 'daecore' in out:
+        return DoctorFinding('codex-cli-config-home', 'OK', 'Codex CLI lists Daecore without CODEX_HOME')
+
+    override_env = dict(_os.environ)
+    override_env['CODEX_HOME'] = str(codex_home)
+    override_rc, override_out, override_err = _run_codex_mcp_list(env=override_env)
+    if override_rc == 0 and 'daecore' in override_out:
+        return DoctorFinding(
+            'codex-cli-config-home',
+            'WARN',
+            f'Daecore config is present at {codex_config}, but current '
+            f'`codex mcp list` does not see it. Set CODEX_HOME={codex_home} '
+            f'in the environment that launches Codex, then restart Codex.',
+        )
+
+    detail = (err or out or '').strip()
+    if override_err:
+        detail = f'{detail}; with CODEX_HOME: {override_err}'.strip('; ')
+    # Detect the space-in-home-path EPERM failure machine-agnostically: a shim
+    # that splits the home path on the first space sees only the prefix (e.g.
+    # `C:\Users\First` of `C:\Users\First Last`) and hits EPERM. Match that
+    # truncated prefix for whatever the current user's home actually is.
+    home = str(Path.home())
+    home_prefix_before_space = home.split(' ', 1)[0] if ' ' in home else ''
+    if (
+        'EPERM' in detail
+        and home_prefix_before_space
+        and home_prefix_before_space in detail
+    ):
+        return DoctorFinding(
+            'codex-cli-config-home',
+            'WARN',
+            f'Daecore Codex config exists at {codex_config}, but the `codex` '
+            f'executable on PATH fails before reading MCP config. This usually '
+            f'means a stale Windows shim or path-with-space home mismatch. Put '
+            f'the correct Codex shim earlier on PATH, set CODEX_HOME={codex_home} '
+            f'in the environment that launches Codex, then restart Codex.',
+        )
+    return DoctorFinding(
+        'codex-cli-config-home',
+        'WARN',
+        f'Daecore Codex config exists at {codex_config}, but Codex CLI did '
+        f'not list Daecore. Run `daecore setup --host codex --refresh-templates --yes` '
+        f'and restart Codex. Detail: {detail[:240]}',
+    )
+
+
+def _codex_config_mentions_daecore(path: Path) -> bool:
+    try:
+        text = path.read_text(encoding='utf-8')
+    except OSError:
+        return False
+    return (
+        '[mcp_servers.daecore' in text
+        or '_daecore_owned: codex.mcp_servers.daecore' in text
+    )
+
+
+def _run_codex_mcp_list(env: dict[str, str] | None = None) -> tuple[int | None, str, str]:
+    import shutil
+    import subprocess
+
+    codex = shutil.which('codex')
+    if not codex:
+        return (None, '', 'codex executable not found on PATH')
+    try:
+        proc = subprocess.run(
+            [codex, 'mcp', 'list'],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            env=env,
+            check=False,
+        )
+    except OSError as exc:
+        return (None, '', f'{type(exc).__name__}: {exc}')
+    except subprocess.TimeoutExpired:
+        return (None, '', 'codex mcp list timed out after 8s')
+    return (proc.returncode, proc.stdout, proc.stderr)
+
+
+def _windows_path_remediation(bin_dir: str) -> str:
+    """Registry-direct PATH persistence — deliberately NOT `pipx ensurepath`,
+    which no-ops whenever the directory is already on the SESSION path."""
+    return (
+        f"Run in any current PowerShell, then open a NEW terminal: "
+        f"$add = '{bin_dir}'; "
+        f"$entries = ([Environment]::GetEnvironmentVariable('Path','User') "
+        f"-split ';') | Where-Object {{ $_ }}; "
+        f"if ($add -notin $entries) {{ "
+        f"[Environment]::SetEnvironmentVariable('Path', "
+        f"(($entries + $add) -join ';'), 'User') }}"
+    )
+
+
+def _persisted_windows_path_entries() -> set[str] | None:
+    """User+machine PATH as PERSISTED in the registry (lowercased,
+    %var%-expanded). None off-Windows or when the registry is unreadable.
+
+    `shutil.which` consults only the SESSION PATH, which lies in exactly
+    the failing case: an install script that prepends the bin dir
+    in-session makes `pipx ensurepath` no-op ("already in PATH") without
+    persisting anything — the running session works, and every FRESH
+    shell reports "daecore is not recognized".
+    """
+    import os
+    import sys
+
+    if sys.platform != 'win32':
+        return None
+    try:
+        import winreg
+    except ImportError:
+        return None
+    entries: set[str] = set()
+    for root, subkey in (
+        (winreg.HKEY_CURRENT_USER, 'Environment'),
+        (
+            winreg.HKEY_LOCAL_MACHINE,
+            r'SYSTEM\CurrentControlSet\Control\Session Manager\Environment',
+        ),
+    ):
+        try:
+            with winreg.OpenKey(root, subkey) as key:
+                value, _kind = winreg.QueryValueEx(key, 'Path')
+        except OSError:
+            continue
+        for part in str(value).split(';'):
+            part = os.path.expandvars(part).strip().rstrip('\\').lower()
+            if part:
+                entries.add(part)
+    return entries or None
+
+
+def _check_daecore_on_path() -> DoctorFinding:
+    """Verify the `daecore` shim is invokable from a FRESH shell.
+
+    Two distinct failure shapes both end in "term 'daecore' is not
+    recognized" for the operator:
+
+    - Shim on disk but absent from the session PATH: the classic pipx
+      ensurepath degradation (e.g. a space in the Windows profile path
+      makes pipx warn and skip the PATH step).
+    - Shim resolvable in THIS session but its directory never persisted
+      to the user/machine PATH: an installer that prepends the dir
+      in-session makes ``pipx ensurepath`` no-op as "already in PATH",
+      so the current session works and only fresh shells break.
+
+    Custom ``PIPX_BIN_DIR`` locations are honored when probing the disk.
+    """
+    import os
+    import shutil
+    import sys
+
+    found = shutil.which('daecore')
+    if found:
+        bin_dir = str(Path(found).parent)
+        persisted = _persisted_windows_path_entries()
+        if persisted is not None and bin_dir.rstrip('\\').lower() not in persisted:
+            return DoctorFinding(
+                'daecore-on-path',
+                'WARN',
+                f'daecore resolves at {found} in THIS session, but {bin_dir} '
+                f'is not on the persisted user/machine PATH — a fresh shell '
+                f'will report "daecore is not recognized". '
+                f'{_windows_path_remediation(bin_dir)}',
+            )
+        return DoctorFinding('daecore-on-path', 'OK', f'daecore shim on PATH at {found}')
+
+    # Shim absent from session PATH. Where should it be?
+    home = Path.home()
+    exe_name = 'daecore.exe' if sys.platform == 'win32' else 'daecore'
+    candidates = []
+    pipx_bin = os.environ.get('PIPX_BIN_DIR')
+    if pipx_bin:
+        candidates.append(Path(pipx_bin) / exe_name)
+    if sys.platform == 'win32':
+        candidates += [
+            home / '.local' / 'bin' / 'daecore.exe',
+            home / 'AppData' / 'Roaming' / 'Python' / 'Scripts' / 'daecore.exe',
+        ]
+    else:
+        candidates.append(home / '.local' / 'bin' / 'daecore')
+
+    on_disk = next((p for p in candidates if p.exists()), None)
+    if on_disk is None:
+        return DoctorFinding(
+            'daecore-on-path',
+            'SKIP',
+            'daecore shim not found in any expected pipx bin location; '
+            'CLI may not have been installed via pipx.',
+        )
+
+    bin_dir = str(on_disk.parent)
+    persisted = _persisted_windows_path_entries()
+    if persisted is not None and bin_dir.rstrip('\\').lower() in persisted:
+        return DoctorFinding(
+            'daecore-on-path',
+            'OK',
+            f'daecore shim at {on_disk} is on the persisted PATH; this '
+            f'session predates the PATH change — fresh shells resolve it.',
+        )
+    if sys.platform == 'win32':
+        remediation = _windows_path_remediation(bin_dir)
+    else:
+        remediation = (
+            f'Add {bin_dir} to your shell PATH (or run `pipx ensurepath` '
+            f'and reopen the shell).'
+        )
+
+    return DoctorFinding(
+        'daecore-on-path',
+        'WARN',
+        f'daecore shim exists at {on_disk} but is not on PATH for the '
+        f'current process. A fresh shell would not find `daecore <verb>` — '
+        f'invoke via `python -m daecore <verb>` until the PATH fix below '
+        f'lands. {remediation}',
+    )
+
+
+# === Reporting helpers ===
+
+
+def status_summary(checks: list[DoctorFinding]) -> dict[str, int]:
+    return {
+        'ok': sum(1 for c in checks if c.status == 'OK'),
+        'warn': sum(1 for c in checks if c.status == 'WARN'),
+        'fail': sum(1 for c in checks if c.status == 'FAIL'),
+        'skip': sum(1 for c in checks if c.status == 'SKIP'),
+        'activation': sum(1 for c in checks if c.status == 'ACTIVATION'),
+    }
+
+
+def _serialize_finding(finding: DoctorFinding) -> dict:
+    """Render a finding into the JSON-friendly dict shape used by ``report``.
+
+    ``payload=None`` is omitted entirely (no ``"payload": null`` clutter in
+    the doctor JSON output); a populated structured payload is serialized
+    via :func:`dataclasses.asdict` so nested dataclasses such as
+    :class:`EncStoreFailure` round-trip cleanly into JSON.
+    """
+    row: dict = {
+        'name': finding.name,
+        'status': finding.status,
+        'message': finding.message,
+    }
+    if finding.payload is None:
+        return row
+    if dataclasses.is_dataclass(finding.payload) and not isinstance(finding.payload, type):
+        row['payload'] = dataclasses.asdict(finding.payload)
+    else:
+        row['payload'] = finding.payload
+    return row
+
+
+def report(checks: list[DoctorFinding], memory_stats: dict) -> dict:
+    summary = status_summary(checks)
+    # ACTIVATION outranks FAIL in the report's top-line status: an
+    # applicable-but-inactive feature is the loudest signal the surface can
+    # carry, so the worklist leads with it.
+    if summary.get('activation'):
+        status = 'activation'
+    elif summary['fail']:
+        status = 'fail'
+    elif summary['warn']:
+        status = 'warn'
+    else:
+        status = 'ok'
+    return {
+        'status': status,
+        'summary': summary,
+        'checks': [_serialize_finding(finding) for finding in checks],
+        'memory': memory_stats,
+    }
+
+
+def safe_run_check(check_fn, *args) -> DoctorFinding:
+    """Run a doctor check, converting any unexpected exception into a FAIL.
+
+    Without this wrapper a check that raises (typically a missing
+    transitive dependency like ``sqlite_vec`` causing an ImportError on
+    ``from daecore import storage``) would propagate up out of the
+    ``checks`` list comprehension and crash the entire ``cmd_doctor``
+    command — the exact opposite of what doctor is for. Surfacing
+    the exception class + message keeps the rest of the report
+    visible and actionable.
+    """
+    name = check_fn.__name__
+    if name.startswith('_check_'):
+        name = name[len('_check_'):]
+    elif name.startswith('_doctor_check_'):
+        name = name[len('_doctor_check_'):]
+    try:
+        return check_fn(*args)
+    except Exception as exc:  # noqa: BLE001 — broad by design
+        return DoctorFinding(
+            name=name,
+            status='FAIL',
+            message=f'check crashed: {type(exc).__name__}: {exc}',
+        )
+
+
+# === Registry + orchestrator ===
+
+
+# Ordered registry. Each entry pairs (name, callable, arg_kind). The
+# arg_kind tells :func:`run_all_checks` how to invoke the callable; the
+# order is preserved in the rendered report so output stays stable across
+# releases.
+CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
+    ('python', _check_python, ARG_NONE),
+    ('runtime-install', _check_runtime_install_isolation, ARG_NONE),
+    ('sqlite-vec', _check_sqlite_vec, ARG_NONE),
+    ('runtime-current', _check_runtime_current, ARG_NONE),
+    ('fs-virtualization', _check_fs_virtualization, ARG_NONE),
+    ('daemon-pidfile', _check_daemon_pidfile, ARG_NONE),
+    ('daemon-health', _check_daemon_http_health, ARG_NONE),
+    ('mcp-json-paths', _check_mcp_json_paths, ARG_PROJECT_ROOT),
+    ('mcp-json-template-hash', _check_mcp_json_template_hash, ARG_PROJECT_ROOT),
+    ('codex-cli-config-home', _check_codex_cli_config_home, ARG_PROJECT_ROOT),
+    ('config', _check_config, ARG_CONFIG),
+    ('env-shadow', _check_env_shadow, ARG_CONFIG),
+    ('embedder', _check_embedder_cache, ARG_CONFIG),
+    ('reranker', _check_reranker_cache, ARG_CONFIG),
+    ('classifier', _check_classifier_cache, ARG_CONFIG),
+    ('admission-prototypes', _check_admission_prototypes, ARG_CONFIG),
+    ('gpu', _check_gpu, ARG_NONE),
+    ('index', _check_index, ARG_CONFIG),
+    ('schema', _check_schema, ARG_CONFIG),
+    ('embed-geometry', _check_embed_geometry, ARG_CONFIG),
+    ('source-quality', _check_source_quality, ARG_CONFIG),
+    ('live-reindex', _check_live_reindex, ARG_CONFIG),
+    ('source-globs', _check_overlapping_sources, ARG_CONFIG),
+    ('discovery-cascade-notice', _check_discovery_cascade_notice, ARG_CONFIG),
+    ('ingest-perf', _check_ingest_perf, ARG_CONFIG),
+    ('sample-query', _check_sample_query, ARG_CONFIG),
+    ('memory-store', _check_memory_store_from_stats, ARG_MEMORY_STATS),
+    ('setup-split-scope', _check_setup_split_scope, ARG_PROJECT_ROOT),
+    ('setup-sentinel-orphans', _check_setup_sentinel_orphans, ARG_PROJECT_ROOT),
+    ('setup-ledger-writer', _check_setup_ledger_writer, ARG_NONE),
+    ('setup-schema-version', _check_setup_schema_version, ARG_CONFIG),
+    ('bi_temporal_skew_detected', _check_bi_temporal_skew, ARG_CONFIG),
+    ('daecore-on-path', _check_daecore_on_path, ARG_NONE),
+    ('event-log-errors', _check_event_log_errors, ARG_NONE),
+    ('scope-default', _check_scope_default, ARG_CONFIG),
+    ('cwd-workspace-absorbed', _check_cwd_workspace_absorbed, ARG_CONFIG),
+    ('scanner-flagged', _check_scanner_flagged, ARG_NONE),
+    ('env-vars', _check_unknown_env_vars, ARG_NONE),
+    ('mcp-rate-limit', _check_mcp_rate_limit_anomaly, ARG_NONE),
+    # Encrypted Canonical Storage — surface F-encstore-* failure modes.
+    # Slotted before read-audit-rate so the order pin in
+    # test_doctor_checks_registry.py keeps holding.
+    ('keychain-unreachable-at-startup', _check_keychain_unreachable_at_startup, ARG_NONE),
+    ('project-key-decrypt-fail', _check_project_key_decrypt_fail, ARG_CONFIG),
+    ('page-checksum-mismatch', _check_page_checksum_mismatch, ARG_NONE),
+    ('tpm-unavailable-after-opt-in', _check_tpm_unavailable_after_opt_in, ARG_NONE),
+    ('machine-derived-tier-refused', _check_machine_derived_tier_refused, ARG_NONE),
+    ('migration-verify-fail', _check_migration_verify_fail, ARG_NONE),
+    ('salience-fire-unverified', _check_salience_fire_unverified, ARG_CONFIG),
+    # ACTIVATION-tier checks: surface applicable-but-inactive features loud.
+    # Slotted before read-audit-rate so the registry order pin (read-audit-rate
+    # stays last) keeps holding.
+    ('salience-relay', _check_salience_relay, ARG_CONFIG),
+    ('reconciler-readback', _check_reconciler_readback, ARG_CONFIG),
+    ('content-rekey-pending', _check_content_rekey_pending, ARG_CONFIG),
+    ('content-rekey-integrity', _check_content_rekey_integrity, ARG_CONFIG),
+    # Slotted before read-audit-rate so the registry order pin keeps holding.
+    ('setup-template-drift', _check_setup_template_drift, ARG_PROJECT_ROOT),
+    ('read-audit-rate', _check_read_audit_rate, ARG_NONE),
+)
+
+
+def find_check(name: str) -> Callable | None:
+    """Return the check callable registered under ``name``, or ``None``.
+
+    Used by ``daecore doctor --fix`` per-check retry paths and by tests
+    that want to invoke a single check without walking the whole
+    registry.
+    """
+    for registered_name, fn, _arg_kind in CHECK_REGISTRY:
+        if registered_name == name:
+            return fn
+    return None
+
+
+# Checks whose body does perceptible-duration blocking work — a localhost
+# socket/HTTP probe (daemon-pidfile / daemon-health), a `codex mcp list`
+# subprocess (codex-cli-config-home), or a full open-and-integrity-check of
+# every encrypted store (page-checksum-mismatch). When ``run_all_checks`` is
+# asked for progress these get a live ``term.task`` spinner so a slow probe
+# never reads as a hang; the per-check OK/WARN/FAIL row is still rendered
+# afterwards by the caller. Sub-perceptible disk-read checks stay plain.
+_SLOW_CHECK_SPINNERS: dict[str, str] = {
+    'daemon-pidfile': 'probing daemon pidfile',
+    'daemon-health': 'probing daemon /health',
+    'codex-cli-config-home': 'checking codex MCP config',
+    'page-checksum-mismatch': 'verifying encrypted-store integrity',
+}
+
+
+def run_all_checks(
+    config, project_root: Path, *, progress: bool = False,
+) -> tuple[list[DoctorFinding], dict]:
+    """Run every check in :data:`CHECK_REGISTRY` and gather memory stats.
+
+    Returns ``(checks, memory_stats)``. ``memory_stats`` is computed once
+    here so callers (renderer, ``--fix`` dispatcher) reuse the same
+    snapshot. The ``memory-store`` row in ``checks`` is built from this
+    snapshot rather than calling the store a second time.
+
+    Dispatch is driven by each registry entry's ``arg_kind`` so adding a
+    new check is a single-line registry edit; no parallel update to a
+    name-keyed if-else block.
+
+    ``progress`` (set by the human-rendered ``daecore doctor`` path, never
+    by ``--json``) shows a live :func:`daecore.term.task` spinner while the
+    memory-store read and each network/subprocess/integrity probe runs —
+    those are the only perceptible-duration steps, and without a spinner
+    the whole batch runs silently before the first result row prints. term
+    auto-degrades off a TTY, so captured/piped output stays clean; control
+    flow and the returned findings are identical with or without it.
+    """
+    memory_stats = _run_with_optional_spinner(
+        'reading memory store', progress, _memory_stats, config,
+    )
+
+    checks: list[DoctorFinding] = []
+    for name, fn, arg_kind in CHECK_REGISTRY:
+        spinner_label = _SLOW_CHECK_SPINNERS.get(name) if progress else None
+        if arg_kind == ARG_NONE:
+            checks.append(_safe_run_check_maybe_spin(spinner_label, fn))
+        elif arg_kind == ARG_CONFIG:
+            checks.append(_safe_run_check_maybe_spin(spinner_label, fn, config))
+        elif arg_kind == ARG_PROJECT_ROOT:
+            checks.append(_safe_run_check_maybe_spin(spinner_label, fn, project_root))
+        elif arg_kind == ARG_MEMORY_STATS:
+            # Reuse the precomputed snapshot rather than re-reading the store.
+            checks.append(fn(memory_stats))
+        else:
+            raise ValueError(
+                f"check {name!r} has unknown arg_kind {arg_kind!r}; "
+                f"expected one of {sorted(_VALID_ARG_KINDS)}"
+            )
+
+    return checks, memory_stats
+
+
+def _run_with_optional_spinner(label: str, progress: bool, fn, *args):
+    """Run ``fn(*args)`` under a ``term.task`` spinner when ``progress`` is set.
+
+    The spinner is purely cosmetic — the result and any raised exception
+    propagate unchanged. Used for the memory-store read, which is not a
+    registry check (so it never produces its own term.step row).
+    """
+    if not progress:
+        return fn(*args)
+    with term.task(label, stream=sys.stdout):
+        return fn(*args)
+
+
+def _safe_run_check_maybe_spin(spinner_label: str | None, check_fn, *args) -> DoctorFinding:
+    """:func:`safe_run_check`, optionally under a ``term.task`` spinner.
+
+    ``spinner_label`` is ``None`` for sub-perceptible checks (run plain) and
+    a short progress label for the slow network/subprocess/integrity probes.
+    The spinner resolves to a neutral ``✓``/``✗`` *progress* line; the
+    diagnostic OK/WARN/FAIL row for the check is still rendered separately by
+    the caller. ``safe_run_check`` already converts a raising check into a
+    FAIL finding, so the spinner only sees an exception on a genuine
+    interpreter-level failure — in which case ``✗`` is the right indicator.
+    """
+    if spinner_label is None:
+        return safe_run_check(check_fn, *args)
+    with term.task(spinner_label, stream=sys.stdout):
+        return safe_run_check(check_fn, *args)
+
+
+def run_fix(
+    *,
+    checks: list[DoctorFinding],
+    memory_stats: dict,
+    config,
+    project_root: Path,
+    yes: bool,
+    dry_run: bool,
+    emit_json: bool,
+) -> int:
+    """Drive the safety-tier remediation pass over ``checks``.
+
+    Returns 0 when every fixable finding is resolved (or there were no
+    fixable findings); 1 when at least one remediation failed or
+    required a prompt the operator didn't pass with --yes.
+    """
+    from daecore.doctor.remediation import (
+        RemediationContext,
+        RemediationOutcome,
+        classify,
+        dispatch,
+    )
+
+    ctx = RemediationContext(
+        project_root=project_root,
+        yes=yes,
+        dry_run=dry_run,
+        config=config,
+    )
+
+    fix_rows: list[dict] = []
+    any_unresolved = False
+    for finding in checks:
+        name = finding.name
+        status = finding.status
+        if status == 'OK':
+            fix_rows.append({
+                'name': name,
+                'status': status,
+                'tier': 'auto',
+                'remediation': 'noop',
+                'detail': '',
+            })
+            continue
+        entry = classify(name)
+        outcome: RemediationOutcome = dispatch(name, status, ctx=ctx)
+        if outcome.status in ('error', 'prompt-required', 'skipped'):
+            any_unresolved = True
+        fix_rows.append({
+            'name': name,
+            'status': status,
+            'tier': entry.tier.value,
+            'remediation': outcome.status,
+            'detail': outcome.detail,
+        })
+
+    if emit_json:
+        print(json.dumps({
+            'mode': 'fix',
+            'dry_run': dry_run,
+            'rows': fix_rows,
+            'unresolved': any_unresolved,
+        }, indent=2))
+        return 1 if any_unresolved else 0
+
+    # The step glyph reflects the REMEDIATION outcome, not the finding status:
+    # a WARN that got fixed is a ✓, an OK left untouched is a ✓, an error or a
+    # prompt the operator didn't pass with --yes is a ✗, a deferred/sidecar
+    # remediation is a ‒. term has no 'warn' status, so unresolvable-by-design
+    # rows ('skipped'/'sidecar') use 'skip'.
+    _remediation_status = {
+        'fixed': 'ok',
+        'noop': 'ok',
+        'error': 'fail',
+        'prompt-required': 'fail',
+        'skipped': 'skip',
+        'sidecar': 'skip',
+    }
+    term.header('daecore doctor', 'fix (dry-run)' if dry_run else 'fix', stream=sys.stdout)
+    for row in fix_rows:
+        # Detail keeps the remediation + tier text the operator (and tests)
+        # rely on: "(auto) fixed", "(prompt) prompt-required", etc., plus any
+        # remediation note appended after a separator.
+        detail = f"({row['tier']}) {row['remediation']}"
+        if row['detail']:
+            detail += f" — {row['detail']}"
+        term.step(
+            _remediation_status.get(row['remediation'], 'info'),
+            row['name'],
+            detail=detail,
+            stream=sys.stdout,
+        )
+    if any_unresolved:
+        term.summary(
+            'some findings need operator action; re-run with --yes for '
+            'PROMPT-tier items, or address UNFIXABLE rows manually',
+            ok=False,
+            stream=sys.stdout,
+        )
+        return 1
+    term.summary('all fixable findings resolved', stream=sys.stdout)
+    return 0

@@ -46,7 +46,7 @@ class TestHealthSnapshot:
 
     def test_snapshot_reports_last_index_duration(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        from daecore.server import daemon as server_daemon
+        from daecore.server import transport as server_daemon
 
         monkeypatch.setattr(
             server_daemon,
@@ -62,7 +62,7 @@ class TestHealthSnapshot:
     def test_last_index_duration_reader_is_read_only(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         from daecore.retrieval.indexer import LAST_INDEX_DURATION_MS_META
-        from daecore.server import daemon as server_daemon
+        from daecore.server import transport as server_daemon
 
         index_path = tmp_path / 'index.db'
         conn = sqlite3.connect(index_path)
@@ -88,7 +88,7 @@ class TestHealthSnapshot:
     def test_last_index_duration_reader_ignores_invalid_metadata(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         from daecore.retrieval.indexer import LAST_INDEX_DURATION_MS_META
-        from daecore.server import daemon as server_daemon
+        from daecore.server import transport as server_daemon
 
         index_path = tmp_path / 'index.db'
         conn = sqlite3.connect(index_path)
@@ -178,13 +178,13 @@ class TestHealthSnapshotVisibilityFields:
         # The accelerator probe is memoized per process; reset it (on the module
         # where the cache globals live) so each test exercises a cold detection
         # and the monkeypatched raise/counter actually fires.
-        from daecore.server import daemon as _daemon_mod
+        from daecore.server import transport as _daemon_mod
         monkeypatch.setattr(_daemon_mod, '_ACCEL_INFO_DONE', False, raising=False)
         monkeypatch.setattr(_daemon_mod, '_ACCEL_INFO_CACHE', None, raising=False)
 
     def test_snapshot_includes_three_visibility_keys(self, monkeypatch, tmp_path):
         self._reset(monkeypatch, tmp_path)
-        from daecore.server import daemon as server_daemon
+        from daecore.server import transport as server_daemon
         snap = server_daemon._build_health_snapshot()
         assert 'models_warm' in snap
         assert 'accelerator' in snap
@@ -192,13 +192,13 @@ class TestHealthSnapshotVisibilityFields:
 
     def test_models_warm_is_bool(self, monkeypatch, tmp_path):
         self._reset(monkeypatch, tmp_path)
-        from daecore.server import daemon as server_daemon
+        from daecore.server import transport as server_daemon
         snap = server_daemon._build_health_snapshot()
         assert isinstance(snap['models_warm'], bool)
 
     def test_models_warm_false_when_warm_predicate_raises(self, monkeypatch, tmp_path):
         self._reset(monkeypatch, tmp_path)
-        from daecore.server import daemon as server_daemon
+        from daecore.server import transport as server_daemon
 
         def _boom():
             raise RuntimeError('warm predicate exploded')
@@ -213,7 +213,7 @@ class TestHealthSnapshotVisibilityFields:
 
     def test_accelerator_none_when_detect_raises(self, monkeypatch, tmp_path):
         self._reset(monkeypatch, tmp_path)
-        from daecore.server import daemon as server_daemon
+        from daecore.server import transport as server_daemon
 
         def _boom():
             raise OSError('onnxruntime probe failed')
@@ -230,7 +230,7 @@ class TestHealthSnapshotVisibilityFields:
         # /health must NOT re-run the (subprocess-spawning) GPU detection on
         # every request — it is detected once per process and cached.
         self._reset(monkeypatch, tmp_path)
-        from daecore.server import daemon as server_daemon
+        from daecore.server import transport as server_daemon
 
         calls = []
 
@@ -253,7 +253,7 @@ class TestHealthSnapshotVisibilityFields:
 
     def test_accelerator_is_dict_with_label_and_providers_on_success(self, monkeypatch, tmp_path):
         self._reset(monkeypatch, tmp_path)
-        from daecore.server import daemon as server_daemon
+        from daecore.server import transport as server_daemon
         snap = server_daemon._build_health_snapshot()
         # accelerator may be None if the probe fails in CI (no GPU), but when
         # it IS set it must have the documented shape.
@@ -265,7 +265,7 @@ class TestHealthSnapshotVisibilityFields:
     def test_idle_timeout_sec_none_when_no_pidfile(self, monkeypatch, tmp_path):
         # tmp_path has no daemon.pid — expect graceful None.
         self._reset(monkeypatch, tmp_path)
-        from daecore.server import daemon as server_daemon
+        from daecore.server import transport as server_daemon
         snap = server_daemon._build_health_snapshot()
         assert snap['idle_timeout_sec'] is None
 
@@ -275,7 +275,7 @@ class TestHealthSnapshotVisibilityFields:
         (tmp_path / 'daemon.pid').write_text(
             _json.dumps({'pid': 999, 'idle_timeout_sec': 3600}), encoding='utf-8'
         )
-        from daecore.server import daemon as server_daemon
+        from daecore.server import transport as server_daemon
         snap = server_daemon._build_health_snapshot()
         assert snap['idle_timeout_sec'] == 3600
 
@@ -285,6 +285,6 @@ class TestHealthSnapshotVisibilityFields:
         (tmp_path / 'daemon.pid').write_text(
             _json.dumps({'pid': 999}), encoding='utf-8'
         )
-        from daecore.server import daemon as server_daemon
+        from daecore.server import transport as server_daemon
         snap = server_daemon._build_health_snapshot()
         assert snap['idle_timeout_sec'] is None

@@ -630,7 +630,7 @@ from daecore.server.tools.memory import (  # noqa: F401
 
 # ---------------------------------------------------------------------------
 # Daemon idle-tracking state — owned here so monkeypatching in tests works.
-# Functions in daecore.server.daemon read and write these via sys.modules at
+# Functions in daecore.server.transport read and write these via sys.modules at
 # call time, so patches on `server.<name>` are visible without extra indirection.
 # ---------------------------------------------------------------------------
 
@@ -654,7 +654,7 @@ _admin_routes_registered = False
 # Daemon entry points and HTTP bridge — canonical definitions in daemon.py.
 # Re-exported here so existing imports (cli, tests, console-scripts) resolve.
 # ---------------------------------------------------------------------------
-from daecore.server.daemon import (  # noqa: E402
+from daecore.server.transport import (  # noqa: E402
     _background_warmup,
     _build_health_snapshot,
     _common_boot,

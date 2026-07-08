@@ -93,7 +93,7 @@ from daecore.cli.relocate_commands import cmd_relocate_home
 from daecore.cli.restart_commands import (
     cmd_restart,
 )
-from daecore.cli.retrieval import (
+from daecore.cli.retrieval_commands import (
     _format_search_hit,
     _query_variant_pairs,
     _truncate_at_sentence_boundary,

@@ -24,14 +24,31 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable
-from dataclasses import dataclass
-from enum import Enum
-from pathlib import Path
 
-from daecore.doctor.setup_drift import (
-    SentinelFixAction,
-    collect_setup_sentinel_issues,
+from daecore.doctor.remediation._common import (  # noqa: F401
+    RemediationContext,
+    RemediationEntry,
+    RemediationFn,
+    RemediationOutcome,
+    SafetyTier,
+    _remediate_unfixable,
+)
+from daecore.doctor.remediation.mcp_wiring import (  # noqa: F401
+    _remediate_mcp_json_paths,
+    _remediate_mcp_json_template_hash,
+)
+from daecore.doctor.remediation.models import (  # noqa: F401
+    _remediate_warm_classifier,
+    _remediate_warm_reranker,
+)
+from daecore.doctor.remediation.runtime import (  # noqa: F401
+    _remediate_repair_runtime_current,
+)
+from daecore.doctor.remediation.setup_drift import (  # noqa: F401
+    _next_orphan_backup_path,
+    _remediate_setup_drift,
+    _remediate_setup_sentinel_orphans,
+    _restore_backups,
 )
 from daecore.inference.accelerator import (
     choose_runtime_install,
@@ -40,236 +57,8 @@ from daecore.inference.accelerator import (
 )
 
 
-class SafetyTier(Enum):
-    """How aggressively ``--fix`` may resolve a finding."""
-
-    AUTO = 'auto'
-    PROMPT = 'prompt'
-    INTERACTIVE = 'interactive'
-    UNFIXABLE = 'unfixable'
-
-
-@dataclass
-class RemediationContext:
-    """Inputs every remediation callable receives.
-
-    Kept as a struct so the registry stays a plain ``dict[name, fn]``
-    without leaking call-site shape into every entry's signature.
-    """
-
-    project_root: Path
-    yes: bool = False
-    dry_run: bool = False
-    config: object | None = None
-
-
-@dataclass
-class RemediationOutcome:
-    """Result of running a single remediation."""
-
-    status: str  # 'fixed' | 'skipped' | 'prompt-required' | 'sidecar' | 'error' | 'noop'
-    detail: str = ''
-
-
-# Type alias for a remediation function — uniform shape per registry entry.
-RemediationFn = Callable[[RemediationContext], RemediationOutcome]
-
-
-@dataclass(frozen=True)
-class RemediationEntry:
-    """One check's classification + the callable that resolves it."""
-
-    tier: SafetyTier
-    fn: RemediationFn | None = None
-    description: str = ''
-
-
 class StaleDaemonPidUnavailable(RuntimeError):
     """A stale daemon is listening, but doctor could not map it to a PID."""
-
-
-# Built-in remediation functions.
-# ----------------------------------------------------------------------
-# These are intentionally small wrappers over the existing setup verbs.
-# Each remediation is idempotent — running it against a healthy state is
-# a no-op; running it against a known drift state re-converges the
-# install onto the current template.
-
-
-def _remediate_setup_drift(ctx: RemediationContext) -> RemediationOutcome:
-    """Re-run setup's hidden cleanup path to clear drift findings.
-
-    Covers ``setup-split-scope`` and ``setup-sentinel-orphans`` style
-    findings whose root cause is a stale template + stale dispatcher
-    reference combo from a prior install.  The setup engine refuses to
-    overwrite CUSTOMIZED files so the AUTO tier here is safe: a
-    customized file surfaces as a sidecar in the per-host plan, not as
-    a destructive overwrite.
-    """
-    if ctx.dry_run:
-        return RemediationOutcome(
-            status='fixed',
-            detail='dry-run: would refresh setup and remove stale project-scope Daecore hook refs',
-        )
-    from daecore.setup import cli as setup_cli
-
-    argv = [
-        '--host', 'all',
-        '--refresh-templates',
-        '--migrate',
-        '--yes',
-        '--project-root', str(ctx.project_root),
-    ]
-    rc = setup_cli.main(argv)
-    if rc == 0:
-        return RemediationOutcome(status='fixed', detail='setup re-render succeeded')
-    return RemediationOutcome(
-        status='error',
-        detail=f'setup re-render exited with code {rc}',
-    )
-
-
-def _remediate_setup_sentinel_orphans(ctx: RemediationContext) -> RemediationOutcome:
-    """Back up orphaned hook targets, then re-run setup.
-
-    This is intentionally narrower than ``_remediate_setup_drift``.
-    A hook target with no parseable Daecore ownership line blocks the
-    setup engine, so rerendering alone cannot fix it. Conversely, a
-    target carrying a different/unknown key or content-hash drift may
-    be user-modified; those are surfaced for operator action instead
-    of being overwritten.
-    """
-    issues = collect_setup_sentinel_issues(ctx.project_root)
-    if not issues:
-        return RemediationOutcome(status='noop', detail='no setup sentinel issues found')
-
-    blockers = [issue for issue in issues if issue.action is SentinelFixAction.BLOCK]
-    if blockers:
-        return RemediationOutcome(
-            status='prompt-required',
-            detail='; '.join(issue.detail for issue in blockers[:3]),
-        )
-
-    to_backup = [issue for issue in issues if issue.action is SentinelFixAction.BACKUP_THEN_SETUP]
-    setup_only = [issue for issue in issues if issue.action is SentinelFixAction.SETUP_ONLY]
-
-    if ctx.dry_run:
-        parts: list[str] = []
-        if to_backup:
-            parts.append(f'would back up {len(to_backup)} orphan hook file(s)')
-        if setup_only:
-            parts.append(f'would repair {len(setup_only)} partial sentinel file(s)')
-        parts.append('would refresh setup and remove stale project-scope Daecore hook refs')
-        return RemediationOutcome(status='fixed', detail='dry-run: ' + '; '.join(parts))
-
-    backups: list[tuple[Path, Path]] = []
-    try:
-        for issue in to_backup:
-            backup = _next_orphan_backup_path(issue.path)
-            issue.path.replace(backup)
-            backups.append((issue.path, backup))
-
-        outcome = _remediate_setup_drift(ctx)
-        if outcome.status == 'fixed':
-            detail = outcome.detail
-            if backups:
-                detail += f'; backed up {len(backups)} orphan hook file(s)'
-            if setup_only:
-                detail += f'; repaired {len(setup_only)} partial sentinel file(s)'
-            return RemediationOutcome(status='fixed', detail=detail)
-
-        restored = _restore_backups(backups)
-        return RemediationOutcome(
-            status='error',
-            detail=f'{outcome.detail}; restored {restored} backed-up orphan hook file(s)',
-        )
-    except OSError as exc:
-        restored = _restore_backups(backups)
-        return RemediationOutcome(
-            status='error',
-            detail=f'orphan backup failed: {exc}; restored {restored} file(s)',
-        )
-
-
-def _next_orphan_backup_path(path: Path) -> Path:
-    base = path.with_name(path.name + '.daecore-orphan-backup')
-    candidate = base
-    idx = 1
-    while candidate.exists():
-        candidate = path.with_name(f'{path.name}.daecore-orphan-backup.{idx}')
-        idx += 1
-    return candidate
-
-
-def _restore_backups(backups: list[tuple[Path, Path]]) -> int:
-    restored = 0
-    for target, backup in reversed(backups):
-        if target.exists() or not backup.exists():
-            continue
-        try:
-            backup.replace(target)
-            restored += 1
-        except OSError:
-            continue
-    return restored
-
-
-def _remediate_warm_reranker(ctx: RemediationContext) -> RemediationOutcome:
-    """Re-download the reranker bundle by replaying the warm step."""
-    if ctx.dry_run:
-        return RemediationOutcome(
-            status='fixed',
-            detail='dry-run: would run `daecore warm` to refresh reranker bundle',
-        )
-    try:
-        from daecore.doctor.checks import _check_reranker_cache
-        from daecore.inference.warm import warm_models
-        warm_models(ctx.config)
-        finding = _check_reranker_cache(ctx.config)
-        if finding.status != 'OK':
-            return RemediationOutcome(
-                status='error',
-                detail=f'warm completed but reranker check is still {finding.status}: {finding.message}',
-            )
-        return RemediationOutcome(status='fixed', detail='reranker bundle refreshed')
-    except ImportError:
-        return RemediationOutcome(
-            status='error',
-            detail='daecore.inference.warm.warm_models not importable in this build',
-        )
-    except Exception as exc:  # noqa: BLE001
-        return RemediationOutcome(status='error', detail=f'warm failed: {exc}')
-
-
-def _remediate_warm_classifier(ctx: RemediationContext) -> RemediationOutcome:
-    """Stage the comprehension-classifier bundle by replaying the warm step.
-
-    Mirrors :func:`_remediate_warm_reranker`. ``warm_classifier`` is best-effort
-    and never raises, so success is confirmed by re-running the check rather
-    than by the staging call returning."""
-    if ctx.dry_run:
-        return RemediationOutcome(
-            status='fixed',
-            detail='dry-run: would run `daecore warm` to stage classifier bundle',
-        )
-    try:
-        from daecore.doctor.checks import _check_classifier_cache
-        from daecore.inference.warm import warm_models
-        warm_models(ctx.config)
-        finding = _check_classifier_cache(ctx.config)
-        if finding.status != 'OK':
-            return RemediationOutcome(
-                status='error',
-                detail=f'warm completed but classifier check is still {finding.status}: {finding.message}',
-            )
-        return RemediationOutcome(status='fixed', detail='classifier bundle staged')
-    except ImportError:
-        return RemediationOutcome(
-            status='error',
-            detail='daecore.inference.warm.warm_models not importable in this build',
-        )
-    except Exception as exc:  # noqa: BLE001
-        return RemediationOutcome(status='error', detail=f'warm failed: {exc}')
 
 
 def _remediate_gpu_runtime(ctx: RemediationContext) -> RemediationOutcome:
@@ -388,47 +177,6 @@ def _remediate_gpu_runtime(ctx: RemediationContext) -> RemediationOutcome:
             f'installed {plan.package}; set DAECORE_USE_GPU={plan.provider_mode} '
             'before the next cold refresh'
         ),
-    )
-
-
-def _remediate_unfixable(ctx: RemediationContext) -> RemediationOutcome:
-    """Stub for findings that --fix cannot resolve on its own."""
-    return RemediationOutcome(
-        status='skipped',
-        detail='finding requires operator action; --fix cannot resolve',
-    )
-
-
-def _remediate_repair_runtime_current(ctx: RemediationContext) -> RemediationOutcome:
-    """Repoint ``runtime/current`` to the newest valid ``daecore-*/`` target.
-
-    Idempotent: running against a healthy state is a no-op (the check
-    only surfaces this finding when the pointer's target is missing).
-    Falls back to ``skipped`` when no repair candidate exists — the
-    operator must reinstall.
-    """
-    if ctx.dry_run:
-        return RemediationOutcome(
-            status='fixed',
-            detail='dry-run: would repoint runtime/current to newest valid target',
-        )
-    from daecore.daemon import runtime
-    target = runtime.find_repair_target()
-    if target is None:
-        return RemediationOutcome(
-            status='skipped',
-            detail='no valid runtime/daecore-*/ target found; reinstall required',
-        )
-    try:
-        runtime.flip_to(target)
-    except Exception as exc:  # noqa: BLE001
-        return RemediationOutcome(
-            status='error',
-            detail=f'flip_to failed: {type(exc).__name__}: {exc}',
-        )
-    return RemediationOutcome(
-        status='fixed',
-        detail=f'repointed runtime/current → {target}',
     )
 
 
@@ -775,36 +523,6 @@ def _remediate_daemon_pidfile(ctx: RemediationContext) -> RemediationOutcome:
             status='error',
             detail=f'failed to write {pidfile}: {exc}',
         )
-
-
-def _remediate_mcp_json_paths(ctx: RemediationContext) -> RemediationOutcome:
-    """Stale .mcp.json paths — surface setup refresh pointer to operator.
-
-    Running ``daecore setup --refresh-templates`` writes outside doctor's domain
-    (project root, host configs, hooks). Doctor surfaces the instruction;
-    the operator invokes it.
-    """
-    return RemediationOutcome(
-        status='prompt-required',
-        detail=(
-            '.mcp.json references missing files. Run `daecore setup --refresh-templates` '
-            'to refresh the template against the current daecore install. '
-            'If the issue persists after refresh, run `daecore setup --check` '
-            'to see what daecore expects vs. what is on disk.'
-        ),
-    )
-
-
-def _remediate_mcp_json_template_hash(ctx: RemediationContext) -> RemediationOutcome:
-    """Template hash drift — suggest ``daecore setup --refresh-templates``."""
-    return RemediationOutcome(
-        status='prompt-required',
-        detail=(
-            '.mcp.json template hash drift detected. Run `daecore setup '
-            '--refresh-templates` to refresh against the current template, or '
-            '`daecore setup --refresh-templates --force` to overwrite hand-edits.'
-        ),
-    )
 
 
 # Registry — check name → entry.

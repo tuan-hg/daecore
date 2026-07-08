@@ -66,7 +66,7 @@ policy        salience ─→ memory, retrieval, config
 
 serving       server ─→ retrieval, memory, storage, agentic, workspace,
                         daemon, mcp, config, observability
-              ui     ─→ retrieval, storage, config, observability
+              ui     ─→ storage, config, observability
 
 operator      cli · doctor · setup     (wide by design — they wire to the
                                         subsystems they front)

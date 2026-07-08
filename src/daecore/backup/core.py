@@ -195,7 +195,7 @@ def _resolve_encrypted_master_key(config) -> bytes:
 
 
 def _snapshot_encrypted_memory_store(config, target: Path) -> bool:
-    from daecore.cli.daemon_commands import derive_project_key
+    from daecore.security.keys import derive_project_key
 
     daecore_home = _daecore_home(config)
     projects = _encrypted_project_stores(daecore_home)
@@ -616,8 +616,8 @@ def _restore_encrypted_memory_store(
     *,
     force: bool,
 ) -> tuple[bool, bool]:
-    from daecore.cli.daemon_commands import derive_project_key
     from daecore.cli.migrate_commands import _write_marker
+    from daecore.security.keys import derive_project_key
 
     daecore_home = _daecore_home(config)
     existing = _encrypted_project_stores(daecore_home)

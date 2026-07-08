@@ -78,7 +78,7 @@ def test_a_nonzero_exit_from_a_rule_marks_overall_failure():
 
 def test_run_rule_schema_stops_at_migrate_when_current():
     with mock.patch('daecore.cli.schema_commands.cmd_migrate_schema', return_value=0) as migrate, \
-         mock.patch('daecore.cli.retrieval.cmd_refresh') as refresh:
+         mock.patch('daecore.cli.retrieval_commands.cmd_refresh') as refresh:
         result = rc._run_rule(_rule('schema', ['refresh', '--all']), _args())
     assert result == 0
     migrate.assert_called_once()
@@ -88,7 +88,7 @@ def test_run_rule_schema_stops_at_migrate_when_current():
 def test_run_rule_schema_escalates_to_refresh_all_on_needs_rebuild():
     from daecore.cli.schema_commands import NEEDS_REBUILD
     with mock.patch('daecore.cli.schema_commands.cmd_migrate_schema', return_value=NEEDS_REBUILD), \
-         mock.patch('daecore.cli.retrieval.cmd_refresh', return_value=0) as refresh:
+         mock.patch('daecore.cli.retrieval_commands.cmd_refresh', return_value=0) as refresh:
         result = rc._run_rule(_rule('schema', ['refresh', '--all']), _args())
     assert result == 0
     refresh.assert_called_once()
@@ -97,7 +97,7 @@ def test_run_rule_schema_escalates_to_refresh_all_on_needs_rebuild():
 
 
 def test_run_rule_embedder_runs_refresh_all_directly():
-    with mock.patch('daecore.cli.retrieval.cmd_refresh', return_value=0) as refresh:
+    with mock.patch('daecore.cli.retrieval_commands.cmd_refresh', return_value=0) as refresh:
         result = rc._run_rule(_rule('embedder', ['refresh', '--all']), _args())
     assert result == 0
     called_args = refresh.call_args[0][0]

@@ -72,7 +72,7 @@ def test_accelerator_probe_runs_once_under_contention(monkeypatch):
     # entering before DONE is set must yield exactly ONE detection probe
     # (the probe spawns subprocesses; a duplicate stalls /health polling).
     from daecore.inference import accelerator as accel_mod
-    from daecore.server import daemon as server_daemon
+    from daecore.server import transport as server_daemon
 
     monkeypatch.setattr(server_daemon, '_ACCEL_INFO_CACHE', None)
     monkeypatch.setattr(server_daemon, '_ACCEL_INFO_DONE', False)

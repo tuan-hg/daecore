@@ -65,7 +65,7 @@ ALLOWED: dict[str, set[str]] = {
     'storage': {'memory'},
     # write_queue flushes MemoryRecords (schema types).
     'store': {'memory'},
-    'ui': {'config', 'observability', 'retrieval', 'storage'},
+    'ui': {'config', 'observability', 'storage'},
 }
 
 

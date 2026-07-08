@@ -14,10 +14,15 @@ from __future__ import annotations
 import uuid as _uuid_mod
 from datetime import UTC
 
-from daecore import envconf
 from daecore.agentic import attach_evidence
 from daecore.retrieval.reconstitution import (
     reconstitute_errors_entries as _reconstitute_errors_entries,
+)
+from daecore.server.scoping import (
+    _resolve_scoping,
+    _resolve_workspace_ids,  # noqa: F401 — re-exported via daecore.server
+    _scope_filter_memtable_entries,
+    _workspace_rowids_for,
 )
 
 # ---------------------------------------------------------------------------
@@ -190,34 +195,6 @@ def _query_variant_pairs(query_text: str, query_embedding) -> list[tuple[str, ob
     return query_variant_pairs(_s._get_model(), query_text, query_embedding)
 
 
-def _scope_filter_memtable_entries(
-    entries: list[dict],
-    scope_mode: str,
-    current_scope: str,
-) -> list[dict]:
-    """Filter MemTable scan results by scope mode (Delta 2 — Item 9 integration).
-
-    Modes:
-      ``strict``   only entries whose scope matches current_scope
-      ``relaxed``  entries matching current_scope OR with no scope set
-      ``all``      no filtering
-
-    Unknown modes fall back to ``relaxed``.
-    """
-    if scope_mode == "all":
-        return entries
-    result: list[dict] = []
-    for entry in entries:
-        entry_scope = entry.get("scope") or ""
-        if scope_mode == "strict":
-            if entry_scope == current_scope:
-                result.append(entry)
-        else:  # relaxed (default)
-            if not entry_scope or entry_scope == current_scope:
-                result.append(entry)
-    return result
-
-
 def _union_memtable(
     results: list[dict],
     query_text: str,
@@ -258,168 +235,6 @@ def _union_memtable(
 
     combined = results + extra
     return combined[:top_k]
-
-
-def _workspace_rowids_for(workspace_ids, config):
-    """Corpus-channel workspace filter: translate a workspace-id selection into a
-    rowid allow-set, or None for no narrowing.
-
-    Confined to the corpus channel — NEVER applied to the memory/timeline
-    channel, whose rows carry NULL workspace_id and are governed by their own
-    scope axis. Returns None when no workspace selection is given (no
-    narrowing; all workspaces are searched).
-    """
-    if not workspace_ids:
-        return None
-    import daecore.server as _s
-    return _s._get_searcher()._rowids_for_workspace(tuple(workspace_ids))
-
-
-def _resolve_workspace_ids(config, workspaces, *, cwd=None):
-    """Map a recall ``workspaces=`` selection to a tuple of workspace_ids for the
-    corpus filter, or None for "all workspaces merged" (no narrowing).
-
-    ``cwd`` (the per-request launch directory stamped by the native-free relay)
-    is threaded into the active-workspace resolution so ``scope=active`` and the
-    omitted-``active``-posture path resolve the active workspace REQUEST-SCOPED
-    from the cwd rather than the shared global pointer. When
-    cwd is None (cold CLI / old relay / direct call) the pointer is used,
-    exactly today's behavior. ``scope=active`` stays FAIL-CLOSED: it still
-    raises when neither cwd nor pointer resolves to a registered workspace.
-
-    OMITTED (``workspaces`` None/empty) -> the configured posture
-    (``[recall.cross_workspace].default``): "all" -> None (merged); "active" ->
-    the active workspace, or None (merged) when none is set. A BARE recall never
-    errors — it falls back to the merged default.
-
-    EXPLICIT selectors FAIL LOUD (raise ValueError) when they cannot resolve to a
-    real workspace, rather than silently WIDENING to the merged corpus (a
-    least-surprise + cross-workspace-disclosure trap: a typo / case mismatch /
-    stale active pointer would otherwise turn a scoped recall into an all-
-    workspace one) or silently returning nothing:
-      * "all" / "*" -> None (merged, explicit).
-      * "active" / "current" -> the active workspace; RAISES if none is set.
-      * comma-separated ids / display-names -> those ids; RAISES if ANY token is
-        unknown, so the bad token surfaces instead of degrading the scope.
-    """
-    import daecore.server as _s
-    from daecore.workspace.registry import load_registry
-
-    # Omitted -> posture default. The default path merge-falls-back so a bare
-    # recall never errors; only EXPLICIT narrowing fails loud.
-    if not workspaces:
-        # Fallback mirrors the shipped CrossWorkspaceConfig.default ('active');
-        # unreachable for a schema-built Config (cross_workspace is never None),
-        # but a hand-built mock must not silently restore the pre-flip 'all'.
-        posture = getattr(getattr(config, 'cross_workspace', None), 'default', 'active')
-        if posture == 'active':
-            active = _s._resolve_active_workspace(cwd)
-            return (active,) if active else None
-        return None
-
-    token = str(workspaces).strip().lower()
-    if token in ('all', '*'):
-        return None
-    if token in ('active', 'current'):
-        active = _s._resolve_active_workspace(cwd)
-        if not active:
-            raise ValueError(
-                "workspaces='active' but no active workspace is set — run "
-                "`daecore use <id>`, name explicit workspaces, or omit "
-                "workspaces= to span all workspaces."
-            )
-        return (active,)
-
-    try:
-        registry = load_registry()
-    except ValueError:
-        registry = None
-    if registry is None or not registry.workspaces:
-        raise ValueError(
-            f"workspaces={workspaces!r} requested but no workspaces are "
-            "registered. Run `daecore absorb <path>`, or omit workspaces=."
-        )
-    ids: list[str] = []
-    unknown: list[str] = []
-    for tok in str(workspaces).split(','):
-        tok = tok.strip()
-        if not tok:
-            continue
-        entry = registry.get(tok)
-        if entry is None:
-            matches = [w for w in registry.workspaces if w.display_name == tok]
-            entry = matches[0] if len(matches) == 1 else None
-        if entry is not None:
-            ids.append(entry.workspace_id)
-        else:
-            unknown.append(tok)
-    if unknown:
-        available = ", ".join(
-            f"{w.workspace_id} ({w.display_name})" for w in registry.workspaces
-        )
-        raise ValueError(
-            f"unknown workspace(s) {unknown}: not in the registry. "
-            f"Registered: {available}. Omit workspaces= to span all."
-        )
-    # Degenerate input (e.g. only commas) -> treat as omitted/merged.
-    return tuple(ids) if ids else None
-
-
-def _resolve_scoping(config, workspaces, *, cwd=None):
-    """Resolve a recall selection into ``(hard_ws, local_ws, foreign_floor)``.
-
-    ``cwd`` is the per-request launch directory the native-free relay stamps
-    onto the request (``params._meta.cwd``). It is threaded into the active-
-    workspace resolution so BOTH the hard ``scope=active`` channel and the soft
-    ``global``-posture local boost track the request's actual workspace rather
-    than the shared global pointer (this eliminates the concurrent
-    two-repo clobber). cwd=None preserves today's pointer behavior.
-
-    Exactly ONE of the workspace channels is ever populated — the two mechanisms
-    are mutually exclusive (asserted below):
-
-      * ``hard_ws``  — HARD isolation rowid selection (``scope=active`` /
-        ``scope=<ws>``, or the ``active`` posture). Fail-closed: raises on an
-        explicit-but-unresolvable selector (via `_resolve_workspace_ids`).
-        Threaded as the searcher's ``workspace_rowids`` membership filter.
-      * ``local_ws`` — SOFT ranking prior (the ``global`` default posture, bare
-        recall only): the active workspace as a boost hint, NOT a filter.
-        Threaded as ``local_workspace_ids``. ``foreign_floor`` is the dense floor
-        a foreign row must clear; ``None`` means "pure relevance, floor OFF".
-
-    The ``global`` posture is three-way:
-      * active workspace set  -> ``(None, (active,), <env floor>)`` — boost + floor
-      * no active workspace   -> ``(None, None, None)`` — pure relevance, floor OFF
-      * any explicit selector / ``all`` -> handled by `_resolve_workspace_ids`
-        (hard or None); the soft channel stays off.
-    """
-    hard_ws = _resolve_workspace_ids(config, workspaces, cwd=cwd)
-
-    local_ws = None
-    foreign_floor = None
-    posture = getattr(
-        getattr(config, 'cross_workspace', None), 'default', 'global'
-    )
-    # Soft boost is ONLY the bare-recall `global` posture. An explicit
-    # `workspaces=` selector is always hard isolation or pure-`all` — never
-    # boosted (the caller asked for a specific scope, honor it literally).
-    if not workspaces and posture == 'global' and hard_ws is None:
-        import daecore.server as _s
-        active = _s._resolve_active_workspace(cwd)
-        if active:
-            local_ws = (active,)
-            foreign_floor = envconf.get('DAECORE_RECALL_FOREIGN_FLOOR')
-
-    # Mutual exclusivity is a fail-closed guard: a populated hard selection must
-    # never coexist with a soft boost, or a row that should be hard-isolated could
-    # be admitted via the soft path. A hard `raise` (not `assert`, which `-O`
-    # strips) keeps the guard live in optimized runtimes.
-    if hard_ws and local_ws:
-        raise RuntimeError(
-            "scoping resolved BOTH a hard isolation set and a soft boost set — "
-            "refusing to recall (would risk a cross-workspace leak)"
-        )
-    return hard_ws, local_ws, foreign_floor
 
 
 def _search_source(

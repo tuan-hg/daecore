@@ -21,7 +21,7 @@ def test_observability_reset_truncates_isolated_log(tmp_path, monkeypatch) -> No
     log.write_text('{"tool":"recall_constraints"}\n{"tool":"brief"}\n', encoding='utf-8')
     monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(log))
 
-    from daecore.cli.retrieval import cmd_observability_reset
+    from daecore.cli.retrieval_commands import cmd_observability_reset
 
     rc = cmd_observability_reset(argparse.Namespace())
     assert rc == 0
@@ -35,7 +35,7 @@ def test_observability_reset_missing_file_is_success(tmp_path, monkeypatch) -> N
     log = tmp_path / 'never-written.jsonl'
     monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(log))
 
-    from daecore.cli.retrieval import cmd_observability_reset
+    from daecore.cli.retrieval_commands import cmd_observability_reset
 
     rc = cmd_observability_reset(argparse.Namespace())
     assert rc == 0
@@ -44,7 +44,7 @@ def test_observability_reset_missing_file_is_success(tmp_path, monkeypatch) -> N
 def test_observability_reset_returns_nonzero_on_truncate_failure(monkeypatch) -> None:
     # cmd_observability_reset imports truncate from the query_log module inside
     # the function body, so patching the source binding is picked up at call.
-    import daecore.cli.retrieval as retrieval
+    import daecore.cli.retrieval_commands as retrieval
     import daecore.observability.query_log as ql
 
     monkeypatch.setattr(ql, 'truncate', lambda: False)

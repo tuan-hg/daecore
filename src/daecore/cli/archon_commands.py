@@ -241,8 +241,8 @@ def cmd_feedback_submit(args) -> int:
         FeedbackKind,
         FeedbackRateLimitExceeded,
     )
-    from daecore.cli.daemon_commands import derive_project_key
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.security.keys import derive_project_key
     from daecore.storage.meta_store import open_meta_store
 
     project_backends: dict = {}
@@ -334,8 +334,8 @@ def cmd_feedback_list(args) -> int:
     except Exception as exc:
         _emit_error(args, str(exc))
         return 2
-    from daecore.cli.daemon_commands import derive_project_key
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
+    from daecore.security.keys import derive_project_key
     from daecore.storage.meta_store import open_meta_store
 
     meta = open_meta_store(home, master) if has_meta else None
