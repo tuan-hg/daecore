@@ -222,21 +222,31 @@ def _detect_cursor(root: Path) -> HostSignal:
 
 
 def _detect_copilot(root: Path) -> HostSignal:
-    """Copilot reads `.github/copilot-instructions.md`."""
+    """Copilot reads `.github/copilot-instructions.md`.
+
+    Mirrors the CLAUDE.md host: Daecore joins a copilot-instructions file the
+    workspace already authors but never creates one on its own. Detecting on the
+    mere presence of `.github/` (nearly every repo has it, e.g. for workflows)
+    would sprinkle a daecore-branded — and, unlike CLAUDE.md/AGENTS.md, NOT
+    conventionally git-excluded — instructions file into repos that never asked
+    for one, and into their committed tree. Explicit `--host copilot` still
+    opts in.
+    """
     github_dir = root / '.github'
     instructions = github_dir / 'copilot-instructions.md'
-    if github_dir.is_dir():
+    if instructions.exists():
         return HostSignal(
             host='copilot',
             detected=True,
             project_paths=(instructions,),
-            notes=(f'Detected `.github/` — will merge into `{instructions.name}`.',),
+            notes=(f'Detected `{instructions.name}` — section merge into it.',),
         )
     return HostSignal(
         host='copilot',
         detected=False,
         project_paths=(instructions,),
-        notes=('No `.github/` directory at project root.',),
+        notes=('No `.github/copilot-instructions.md`; Daecore does not create one '
+               '(pass --host copilot to opt in).',),
     )
 
 def detect_project_scope_artefacts(project_root: Path) -> list[Path]:

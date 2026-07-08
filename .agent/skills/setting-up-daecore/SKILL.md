@@ -33,11 +33,13 @@ pip install 'daecore[gpu-cuda]'       # NVIDIA CUDA 12 + cuDNN 9
 daecore install
 ```
 
-This writes a `daecore.toml` (if one doesn't exist), wires AI-assistant hosts
-(`.claude/`, `.codex/`, `.cursor/`, `AGENTS.md`), downloads the embedder +
-reranker models (~150 MB), and builds the SQLite index. A repo with a `docs/`
-folder works without any manual config — the internal default indexes
-`docs/**/*.md` and root `*.md` files.
+This wires AI-assistant hosts (Claude Code, Codex, Cursor — **user-scope by
+default**, so one setup reaches every workspace; plus a section merged into an
+existing `AGENTS.md`/`CLAUDE.md`), downloads the embedder + reranker models
+(~150 MB), and builds the SQLite index. Daecore does **not** write a
+`daecore.toml`: a repo with a `docs/` folder works with no config at all (the
+internal default indexes `docs/**/*.md` and root `*.md` files); create one only
+to customise `[[sources]]`.
 
 If the user already has a `daecore.toml`, `daecore install` respects it.
 If they want to customise which directories are indexed, create or edit
@@ -62,7 +64,7 @@ If `daecore refresh` reports `chunks: 0`, the source paths in `daecore.toml` don
 daecore doctor
 ```
 
-Runs 10 checks: Python version, sqlite-vec, config validity, env-vs-toml shadow, embedder/reranker cache, GPU provider, index file, schema version, sample query.
+Runs a battery of checks across install/runtime, config, env-vs-toml shadow, embedder/reranker/classifier cache, GPU provider, index file + schema, sample query, MCP wiring, and memory-store state.
 
 - **All OK** → setup is good; move to Step 5.
 - **WARN only** → non-blocking, but tell the user what each WARN means (typically: missing model cache → run `daecore setup`, or no GPU provider → fine for query-time, slower for cold rebuilds).
@@ -71,19 +73,14 @@ Runs 10 checks: Python version, sqlite-vec, config validity, env-vs-toml shadow,
   - sqlite-vec import → reinstall daecore
   - LoRA bundle missing → unset `DAECORE_EMBED_MODEL` env var or point `DAECORE_LORA_ONNX_DIR` at a valid bundle dir
 
-## Step 5: wire into the MCP host
+## Step 5: MCP wiring
 
-Tell the user to add this to `.mcp.json` at the repo root:
-
-```json
-{
-  "mcpServers": {
-    "daecore": {
-      "command": "daecore-mcp"
-    }
-  }
-}
-```
+`daecore install` (Step 2) already registers the MCP server for the detected
+hosts — **user-scope by default** (`~/.claude.json`, `~/.codex/config.toml`,
+`~/.cursor/mcp.json`), so one setup reaches every workspace and nothing is
+written into the repo. Do **not** hand-write a project `.mcp.json`: a committed
+project-scope entry shadows the user-scope one. Use `daecore setup --scope
+project` only for a deliberately team-shared, in-repo install.
 
 Then restart their MCP host (Claude Code, Cursor, Codex, etc.). The recall surface is fixed and intent-routed — `[[sources]]` entries control what gets indexed, not what tools exist. Pick by the question being answered, and use several proactively before any planning, review, or debug session:
 

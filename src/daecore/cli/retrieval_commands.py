@@ -253,44 +253,61 @@ def cmd_refresh(args):
                 f"glob={s.glob!r} recursive={s.recursive}",
                 file=sys.stderr,
             )
-    if reembed_only and chunk_count > 0:
-        # A running daemon caches its searcher + embedder for the process
-        # lifetime and does NOT reload after an out-of-process vector swap
-        # (same contract as a CLI `refresh`). Until it reloads it serves the
-        # OLD embedder's query vectors against the new index — a hard
-        # dim-mismatch error on a dim change, or silently wrong cosines on a
-        # same-dim model swap. Tell the operator to refresh the connection.
-        term.step(
-            'info', 'daemon',
-            detail='vectors swapped in place -- reconnect a connected MCP host '
-                   '(/mcp) or restart the daemon so it loads the new embedder',
-            stream=sys.stdout,
-        )
     term.summary(
         f"indexed {chunk_count} chunks",
         elapsed=term._fmt_secs(elapsed),
         ok=chunk_count > 0,
         stream=sys.stdout,
     )
+    # Artifact-hygiene sweep (design-canon invariant: every temp/backup file
+    # is reusable or auto-pruned). Best-effort — a sweep failure must never
+    # fail a refresh that already succeeded. Honors DAECORE_ARTIFACT_PRUNE_DISABLED
+    # (the same kill-switch as the daemon scheduler task) so the documented
+    # off-switch covers this common CLI path too, not only the scheduler.
     try:
-        from daecore.doctor.live_status import build_snapshot as _build_snap
-        _snap = _build_snap()
-        if _snap.get('alive'):
-            _accel = _snap.get('accelerator') or {}
-            _accel_label = _accel.get('label') or 'CPU'
-            _port = _snap.get('port') or 7424
-            term.step(
-                'info', 'daemon',
-                detail=(
-                    f"daecore daemon running on {_accel_label} port {_port}"
-                    " -- 'daecore status --live' to watch,"
-                    " 'daecore restart' to restart,"
-                    " 'daecore disable' to stop"
-                ),
-                stream=sys.stdout,
-            )
-    except Exception:  # noqa: BLE001 — best-effort notice, must never block or raise
+        from daecore import envconf
+        if not envconf.get('DAECORE_ARTIFACT_PRUNE_DISABLED'):
+            from daecore.paths import home as _home
+            from daecore.storage.janitor import execute_prune, plan_prune
+            _report = execute_prune(plan_prune(_home()))
+            if _report['deleted']:
+                term.step(
+                    'info', 'prune',
+                    detail=(
+                        f"reclaimed {_report['bytes_reclaimed']:,} B across "
+                        f"{_report['deleted']} superseded artifact(s)"
+                    ),
+                    stream=sys.stdout,
+                )
+    except Exception:  # noqa: BLE001 — hygiene is advisory on this path
         pass
+    # A running daemon keeps serving the generation (and the embedder) it
+    # opened at boot until it reopens; generation-aware daemons reopen on
+    # their next request, older runtimes never do, and an embedder swap
+    # (--reembed-only) always needs a model reload. Bounce the daemon after
+    # a successful refresh so every runtime serves the fresh index
+    # immediately — restart is graceful (drain + spawn) and connected hosts
+    # reattach through their relay on the next tool call.
+    if chunk_count > 0:
+        alive = False
+        try:
+            from daecore.doctor.live_status import build_snapshot as _build_snap
+            alive = bool(_build_snap().get('alive'))
+        except Exception:  # noqa: BLE001 — liveness probe is best-effort
+            pass
+        if alive:
+            try:
+                from daecore.cli.restart_commands import cmd_restart
+                cmd_restart(args)
+            except Exception as e:  # noqa: BLE001 — refresh already succeeded
+                term.step(
+                    'warn', 'daemon',
+                    detail=(
+                        f"automatic restart failed ({e}) -- the daemon is "
+                        "serving the previous index; run `daecore restart`"
+                    ),
+                    stream=sys.stdout,
+                )
     return 0
 
 
@@ -609,7 +626,8 @@ def cmd_oci_report(args):
             # report, never a dependency — a missing or schema-stale index
             # must not discard the already-computed stats above.
             try:
-                if not config.index_path.exists():
+                from daecore.storage.index_generations import index_exists
+                if not index_exists(config.index_path):
                     return {}
                 from daecore import storage
                 conn = storage.open_db(str(config.index_path))

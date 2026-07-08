@@ -41,8 +41,10 @@ ALLOWED: dict[str, set[str]] = {
         'admission', 'backup', 'config', 'daemon', 'memory',
         'observability', 'operations', 'security', 'setup', 'storage',
     },
-    # Operator plane: doctor inspects daemon/inference/setup state.
-    'doctor': {'daemon', 'inference', 'sentinel', 'setup'},
+    # Operator plane: doctor inspects daemon/inference/setup state; the index
+    # check resolves the generational pointer (storage.index_generations)
+    # before probing index health.
+    'doctor': {'daemon', 'inference', 'sentinel', 'setup', 'storage'},
     'eval': {'memory', 'retrieval', 'salience'},
     # memory: CLASSIFIER_FACETS in comprehension_classifier — one half of the
     # documented memory<->inference pair (see 'memory' below).

@@ -16,6 +16,11 @@ import numpy as np
 import pytest
 
 from daecore.config import load_config
+from daecore.storage.index_generations import (
+    generation_path,
+    read_pointer,
+    resolve_index_path,
+)
 from daecore.workspace.registry import (
     WorkspaceEntry,
     load_registry,
@@ -70,7 +75,10 @@ def _entry(wsid: str, root: Path, name: str) -> WorkspaceEntry:
 
 
 def _chunks_by_workspace(index_path: Path) -> dict[str, int]:
-    conn = sqlite3.connect(str(index_path))
+    # build_global_index installs generationally (index.db.gen-NNNN + pointer
+    # flip); resolve the logical base path to the served generation before a
+    # raw connect, or this silently opens/creates an empty sibling file.
+    conn = sqlite3.connect(str(resolve_index_path(index_path)))
     try:
         return {
             wsid: n
@@ -252,7 +260,7 @@ def test_warm_global_rebuild_reuses_facet_and_memory_caches(tmp_path):
     # Defense-in-depth: the cache must not just be HIT, the stamp must LAND —
     # a warm rebuild that skips the classifier but drops the facet stamp would
     # pass the skip assertions above with a null-faceted index.
-    conn = sqlite3.connect(str(cfg.index_path))
+    conn = sqlite3.connect(str(resolve_index_path(cfg.index_path)))
     try:
         cts = {
             r[0]
@@ -352,18 +360,22 @@ def test_clamp_change_invalidates_warm_cache_but_same_geometry_still_reuses(
 
 # ---------------------------------------------------------------------------
 # Build-core contracts re-homed from the deleted single-repo `_build_index_core`.
-# These pinned snapshot/restore + empty-guard on
-# the old in-place core; the SOLE core (`build_global_index` / `build_index`)
-# uses a strictly safer temp-build + atomic-swap, so the same contracts —
+# These pinned snapshot/restore + empty-guard on the old in-place core; the
+# SOLE core (`build_global_index` / `build_index`) now uses the generational
+# build-then-pointer-flip install (`daecore.storage.index_generations`),
+# strictly safer than a temp-build + rename-swap, so the same contracts —
 # "a failed or empty rebuild never destroys a working index" — are re-pinned
 # here on the global path.
 # ---------------------------------------------------------------------------
 
 
 def test_build_global_raise_mid_build_leaves_live_index_untouched(tmp_path):
-    # Atomicity: a mid-build failure (embedder raises) must NOT touch the live
-    # index. The global core builds into a `.rebuild` temp and only swaps on
-    # success, so the live index is byte-identical after the failure.
+    # Atomicity: a mid-build failure (embedder raises) must NOT touch the
+    # serving generation. The global core builds into a fresh GENERATION file
+    # (index.db.gen-NNNN) and only installs it via an atomic pointer flip on
+    # success (daecore.storage.index_generations); a failure discards the
+    # generation and never writes the serving file at all, so the serving
+    # generation is byte-identical and the pointer still names it.
     a = tmp_path / "repo-a"
     _make_workspace(
         a, doc_name="a.md",
@@ -376,7 +388,9 @@ def test_build_global_raise_mid_build_leaves_live_index_untouched(tmp_path):
     # Seed a populated live index via a clean build.
     _build_global(cfg, load_registry())
     assert _chunks_by_workspace(cfg.index_path).get("ws-a", 0) >= 1
-    live_bytes = cfg.index_path.read_bytes()
+    ptr_before = read_pointer(cfg.index_path)
+    assert ptr_before is not None
+    live_bytes = ptr_before.path.read_bytes()
 
     class _RaisingEmbedder:
         def embed(self, texts, batch_size=None, parallel=None):
@@ -395,14 +409,20 @@ def test_build_global_raise_mid_build_leaves_live_index_untouched(tmp_path):
         with pytest.raises(RuntimeError):
             indexer.build_global_index(cfg, load_registry())
 
-    # The live index must be byte-for-byte unchanged — temp+swap never touched it.
-    assert cfg.index_path.read_bytes() == live_bytes, (
-        "a mid-build failure must leave the live index byte-identical"
+    # The pointer must still name the pre-failure generation, byte-identical —
+    # the failed build's target was never installed.
+    ptr_after = read_pointer(cfg.index_path)
+    assert ptr_after is not None
+    assert ptr_after.generation == ptr_before.generation, (
+        "a mid-build failure must leave the serving generation installed unchanged"
     )
-    # No orphan .rebuild left behind.
-    assert not cfg.index_path.with_suffix(
-        cfg.index_path.suffix + ".rebuild"
-    ).exists()
+    assert ptr_after.path.read_bytes() == live_bytes, (
+        "a mid-build failure must leave the serving generation byte-identical"
+    )
+    # No orphan generation left behind from the failed build — begin_generation
+    # reserved gen N+1 as the target; a failure must discard it, not orphan it.
+    orphan = generation_path(cfg.index_path, ptr_before.generation + 1)
+    assert not orphan.exists(), "the failed generation must be discarded, not orphaned"
 
 
 def test_build_global_zero_chunks_over_populated_raises_and_preserves(tmp_path):
@@ -418,7 +438,9 @@ def test_build_global_zero_chunks_over_populated_raises_and_preserves(tmp_path):
     cfg = load_config(a / "daecore.toml", repo_root=a)
     _build_global(cfg, load_registry())
     assert _chunks_by_workspace(cfg.index_path).get("ws-a", 0) >= 1
-    live_bytes = cfg.index_path.read_bytes()
+    ptr_before = read_pointer(cfg.index_path)
+    assert ptr_before is not None
+    live_bytes = ptr_before.path.read_bytes()
 
     # Empty the workspace's sources so the rebuild parses 0 chunks.
     (a / "docs" / "a.md").unlink()
@@ -431,7 +453,10 @@ def test_build_global_zero_chunks_over_populated_raises_and_preserves(tmp_path):
         with pytest.raises(indexer.EmptyRebuildError):
             indexer.build_global_index(cfg, load_registry())
 
-    assert cfg.index_path.read_bytes() == live_bytes, (
+    ptr_after = read_pointer(cfg.index_path)
+    assert ptr_after is not None
+    assert ptr_after.generation == ptr_before.generation
+    assert ptr_after.path.read_bytes() == live_bytes, (
         "a 0-chunk rebuild must not wipe a populated index"
     )
 

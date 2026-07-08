@@ -110,7 +110,8 @@ def _check_cwd_workspace_absorbed(config) -> DoctorFinding:
         import sqlite3 as _sqlite3
 
         from daecore.paths import home as _home
-        idx = _home() / 'index.db'
+        from daecore.storage.index_generations import resolve_index_path
+        idx = resolve_index_path(_home() / 'index.db')
         if idx.exists():
             with _sqlite3.connect(str(idx), timeout=2) as _con:
                 row = _con.execute(

@@ -96,9 +96,13 @@ class BackgroundRebuildEmptySwapGuardTests(unittest.TestCase):
             ),
             patch('os.replace') as mock_replace,
         ):
-            # The Path.with_suffix produces a sibling .rebuild file.
-            # It needs to "exist" briefly so the cleanup path tries
-            # to unlink it after the guard refuses the swap.
+            # `_background_rebuild_and_swap` now builds into a generational
+            # `index.db.gen-NNNN` target (daecore.storage.index_generations),
+            # not a `.rebuild` sibling — that in-place temp file was retired
+            # along with `_atomic_swap_index`. Blanket-patch Path.exists so the
+            # failure-path cleanup check (`if temp_path.exists(): ... unlink`)
+            # is a no-op here; what's under test is that the empty-chunk guard
+            # refuses the swap (os.replace not called) before cleanup matters.
             with patch.object(Path, 'exists', return_value=False):
                 server._background_rebuild_and_swap()
             mock_replace.assert_not_called()

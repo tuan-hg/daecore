@@ -93,8 +93,9 @@ def _corpus_reclassify_scope(
     workspace that has never run `daecore refresh`.
     """
     from daecore import storage
+    from daecore.storage.index_generations import index_exists
 
-    if not config.index_path.exists():
+    if not index_exists(config.index_path):
         return [], 0
     conn = storage.open_db(config.index_path)
     try:
@@ -234,9 +235,10 @@ def _anchor_classifier_version(config, store) -> None:
     from daecore import storage
     from daecore.inference import comprehension_classifier as cc
     from daecore.memory.migrations.content_migration import write_store_meta
+    from daecore.storage.index_generations import index_exists
 
     version = cc.CLASSIFIER_BUNDLE.classifier_version
-    if config.index_path.exists():
+    if index_exists(config.index_path):
         conn = storage.open_db(config.index_path)
         try:
             storage.set_meta(conn, 'classifier_version', version)
@@ -282,6 +284,7 @@ def cmd_reclassify(args) -> int:
         restamp_records,
     )
     from daecore.paths import home
+    from daecore.storage.index_generations import index_exists
 
     all_ws = getattr(args, 'all_workspaces', False)
     store = _memory_store(args)
@@ -331,7 +334,7 @@ def cmd_reclassify(args) -> int:
     term.step(
         'info', 'corpus scope',
         detail=(
-            f'{len(corpus_rows)} chunk(s) in scope' if config.index_path.exists()
+            f'{len(corpus_rows)} chunk(s) in scope' if index_exists(config.index_path)
             else 'no index yet -- corpus skipped, run `daecore refresh` first'
         ),
         stream=sys.stdout,
@@ -752,9 +755,10 @@ def cmd_memory_capture_context(args):
         query_path_providers,
     )
     from daecore.retrieval.searcher import SemanticSearcher
+    from daecore.storage.index_generations import index_exists
 
     config = _load_config(args)
-    if not config.index_path.exists():
+    if not index_exists(config.index_path):
         print("ERROR: no index. Run `daecore refresh` first.", file=sys.stderr)
         return 1
     if _index_is_stale(config):

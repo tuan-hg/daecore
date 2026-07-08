@@ -168,6 +168,11 @@ _REGISTRY: dict[str, EnvVar] = {
         'Allow `daecore refresh` to produce an empty index',
         OwnerCategory.CONFIG,
     ),
+    'DAECORE_ARTIFACT_PRUNE_DISABLED': EnvVar(
+        'DAECORE_ARTIFACT_PRUNE_DISABLED', bool, False,
+        'Disable the daily artifact-hygiene prune scheduler task',
+        OwnerCategory.DAEMON,
+    ),
 
     # === Embedder / reranker / search ===
     'DAECORE_EMBED_MODEL': EnvVar(

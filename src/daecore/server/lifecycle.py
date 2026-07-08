@@ -10,7 +10,6 @@ Locking order (always acquire in this sequence to avoid deadlock):
 """
 from __future__ import annotations
 
-import os
 import shutil
 import sqlite3
 import sys
@@ -183,8 +182,13 @@ def _restore_populated_backup_if_active_empty(config: Config) -> bool:
     backup is safe because a 0-chunk active DB cannot serve useful recall, and
     the backup must prove it has rows before we copy it back.
     """
-    active_path = Path(config.index_path)
-    backup_path = active_path.with_suffix(active_path.suffix + ".bak")
+    from daecore.storage import index_generations as gens
+
+    base_path = Path(config.index_path)
+    active_path = gens.resolve_index_path(base_path)
+    # Legacy artifact: only the pre-generation in-place rebuild produced a
+    # ``.bak`` sibling of the base file; generational builds never do.
+    backup_path = base_path.with_suffix(base_path.suffix + ".bak")
     active_count = _sqlite_chunk_count(active_path)
     if active_count != 0:
         return False
@@ -196,6 +200,7 @@ def _restore_populated_backup_if_active_empty(config: Config) -> bool:
         if _state._searcher is not None:
             _state._searcher.close()
             _state._searcher = None
+            _state._searcher_generation_token = None
 
     _remove_sqlite_sidecars(active_path)
     shutil.copy2(backup_path, active_path)
@@ -328,11 +333,16 @@ def _project_record_into_index(record) -> None:
     record itself is already durable and the next full reindex reconciles.
     """
     from daecore.memory import index_projection
+    from daecore.storage import index_generations as gens
 
     cfg = _get_config()
     db_path = str(cfg.index_path)
-    if not Path(db_path).exists():
+    if not gens.index_exists(cfg.index_path):
         return  # no index yet — the first full build projects all records
+    # index_exists resolves the pointer: the generational layout retires the
+    # bare index.db, so a raw Path(db_path).exists() gate would always be False
+    # once a build has gone generational, and every live remember would be
+    # dropped from the serving generation until the next full rebuild.
     # parallel=None → embed in-process on the drainer thread, reusing the
     # daemon's already-loaded model. parallel=1 spawned a fastembed worker
     # PER record (subprocess + ONNX reload each time) and — fatally for custom
@@ -365,11 +375,14 @@ def _remove_record_from_index(memory_id: str) -> None:
     content-free). Raising is fine — the store is the source of truth and the next
     full reindex reconciles."""
     from daecore.memory import index_projection
+    from daecore.storage import index_generations as gens
 
     cfg = _get_config()
     db_path = str(cfg.index_path)
-    if not Path(db_path).exists():
-        return
+    if not gens.index_exists(cfg.index_path):
+        return  # resolve the pointer — see _project_record_into_index; a raw
+        # gate here would leave forgotten/superseded records surfacing in
+        # recall (violating forget determinism) until the next full rebuild.
     conn = storage.open_db(db_path)
     try:
         index_projection.remove_record(conn, memory_id)
@@ -450,14 +463,31 @@ def _get_searcher() -> SemanticSearcher:
     (double-checked locking) so the wait-then-skip path is cheap when
     another thread already finished the build.
     """
+    from daecore.storage import index_generations as gens
+
     config = _get_config()
-    db_path = str(config.index_path)
+    db_path = str(gens.resolve_index_path(config.index_path))
 
     with _state._singleton_lock:
         if _state._searcher is not None:
-            return _state._searcher
+            # Out-of-process generation flip check: a CLI refresh installs a
+            # new generation by pointer flip while this process serves the old
+            # file. The pointer stat is the cheap change token; on change,
+            # drop the searcher and fall through to reopen the new
+            # generation. Without a pointer (legacy layout) the token is
+            # constant, and a None recorded token (searcher injected without
+            # going through the publish path) disables the check — either way
+            # this stays the plain fast path.
+            recorded = _state._searcher_generation_token
+            if recorded is None or recorded == gens.generation_token(config.index_path):
+                return _state._searcher
+            _state._searcher.close()
+            _state._searcher = None
+            _state._searcher_generation_token = None
+            _state._stale_check_done = True  # freshly installed, not stale
+            db_path = str(gens.resolve_index_path(config.index_path))
 
-    if Path(db_path).exists():
+    if gens.index_exists(config.index_path):
         with _state._rebuild_lock:
             if _restore_populated_backup_if_active_empty(config):
                 # The restored backup may still be stale, but it is a usable
@@ -473,12 +503,12 @@ def _get_searcher() -> SemanticSearcher:
     # Acquire the rebuild lock OUTSIDE the singleton lock to match the ordering
     # used by ``_background_rebuild_and_swap`` and ``refresh_archive``.
     needs_build = (
-        not Path(db_path).exists()
+        not gens.index_exists(config.index_path)
         or (not _state._stale_check_done and _index_is_stale(config))
     )
     if needs_build:
         with _state._rebuild_lock:
-            if not Path(db_path).exists():
+            if not gens.index_exists(config.index_path):
                 # First build: async + non-blocking. Create an empty placeholder
                 # and kick off the background build; this query falls through to
                 # open the placeholder and returns empty results + a 'building'
@@ -535,11 +565,14 @@ def _get_searcher() -> SemanticSearcher:
         if _state._searcher is not None:
             return _state._searcher
         try:
-            _state._searcher = SemanticSearcher(
+            searcher = SemanticSearcher(
                 db_path,
                 embedder_model=config.embedder_model,
                 reranker_model=config.reranker_model,
             )
+            _state._searcher = searcher
+            # Token for the out-of-process flip check in the fast path above.
+            _state._searcher_generation_token = gens.generation_token(config.index_path)
             return _state._searcher
         except Exception as e:
             if not _is_index_drift_error(e):
@@ -755,7 +788,11 @@ def _warmup() -> None:
               file=sys.stderr)
     skip = bool(envconf.get('DAECORE_WARMUP_SKIP_REBUILD'))
     t = time.perf_counter()
-    is_first_build = not Path(config.index_path).exists()
+    from daecore.storage import index_generations as gens
+    # Resolve the pointer: the generational layout retires the bare index.db, so
+    # a raw exists-check would report is_first_build=True on every daemon start
+    # and dispatch a needless full-corpus rebuild each boot.
+    is_first_build = not gens.index_exists(config.index_path)
     _profile('index_path_check', (time.perf_counter() - t) * 1000)
 
     if is_first_build:
@@ -918,7 +955,9 @@ def _kick_off_first_build_locked(config) -> None:
     'building' health status) instead of blocking for the full embed. The
     populated index atomic-swaps in via ``_background_rebuild_and_swap``.
     """
-    if not Path(config.index_path).exists():
+    from daecore.storage import index_generations as gens
+
+    if not gens.index_exists(config.index_path):
         conn = storage.open_db(config.index_path)
         try:
             storage.init_schema(
@@ -988,10 +1027,10 @@ def _background_rebuild_and_swap() -> bool:
     so the next ``_get_searcher`` reopens against the swapped-in index.
     """
     from daecore.retrieval.indexer import build_index_into  # local import: avoid module-load cost
+    from daecore.storage import index_generations as gens
 
     config = _get_config()
     src_path = Path(config.index_path)
-    temp_path = src_path.with_suffix(src_path.suffix + '.rebuild')
 
     # Stage the embedder (first-run ~150MB download for non-native ONNX
     # encoders) BEFORE acquiring _rebuild_lock. The build below also constructs
@@ -1008,26 +1047,24 @@ def _background_rebuild_and_swap() -> bool:
     # cannot race the file replace (lock ordering: _rebuild_lock then
     # _singleton_lock, identical in refresh_archive).
     with _state._rebuild_lock:
-        if temp_path.exists():
-            # Orphan from a prior crashed rebuild; safe to remove.
-            try:
-                temp_path.unlink()
-            except OSError as e:
-                print(
-                    f"daecore: background rebuild aborted "
-                    f"(cannot clear orphan {temp_path}: {e})",
-                    file=sys.stderr,
-                )
-                return False
+        try:
+            temp_path = gens.begin_generation(src_path)
+        except RuntimeError as e:
+            print(
+                f"daecore: background rebuild aborted ({e})",
+                file=sys.stderr,
+            )
+            return False
 
         t0 = time.perf_counter()
         try:
-            # Rebuild EVERY registered workspace into the temp file through the
-            # SOLE build core (via build_index_into). A single-repo user is the
-            # N=1 workspace, so there is no separate single-repo build path. The
-            # surrounding swap + empty-guard own atomicity; build_index_into
-            # warm-caches embeddings from the live index so a rebuild doesn't
-            # cold re-embed every workspace.
+            # Rebuild EVERY registered workspace into the next generation file
+            # through the SOLE build core (via build_index_into). A single-repo
+            # user is the N=1 workspace, so there is no separate single-repo
+            # build path. The surrounding pointer flip + empty-guard own
+            # atomicity; build_index_into warm-caches embeddings from the
+            # serving generation so a rebuild doesn't cold re-embed every
+            # workspace.
             result = build_index_into(config, str(temp_path))
         except Exception as e:  # noqa: BLE001
             print(
@@ -1051,7 +1088,7 @@ def _background_rebuild_and_swap() -> bool:
         from daecore.retrieval.indexer import _existing_index_is_populated  # noqa: PLC0415
         if (
             result.get('chunk_count', 0) == 0
-            and _existing_index_is_populated(str(src_path))
+            and _existing_index_is_populated(str(gens.resolve_index_path(src_path)))
             and not envconf.get('DAECORE_ALLOW_EMPTY_REBUILD')
         ):
             print(
@@ -1068,18 +1105,17 @@ def _background_rebuild_and_swap() -> bool:
                 pass
             return False
 
-        # Swap window: close searcher (releases SQLite handle), atomic-
-        # replace, null the singleton. ``_get_searcher`` lazy-reopens.
+        # Install window: verify + atomic pointer flip, then close the
+        # searcher and null the singleton so ``_get_searcher`` lazy-reopens
+        # against the new generation. No file is ever renamed over the one
+        # the searcher (or any other process) holds open.
         with _state._singleton_lock:
-            if _state._searcher is not None:
-                _state._searcher.close()
-                _state._searcher = None
             try:
-                os.replace(str(temp_path), str(src_path))
-            except OSError as e:
+                gens.commit_generation(src_path, temp_path)
+            except (gens.IndexIntegrityError, OSError, ValueError) as e:
                 print(
-                    f"daecore: index swap failed ({e}); "
-                    "restart daecore-mcp to recover",
+                    f"daecore: index install failed ({e}); "
+                    "existing index unchanged",
                     file=sys.stderr,
                 )
                 if temp_path.exists():
@@ -1088,10 +1124,15 @@ def _background_rebuild_and_swap() -> bool:
                     except OSError:
                         pass
                 return False
+            if _state._searcher is not None:
+                _state._searcher.close()
+                _state._searcher = None
+                _state._searcher_generation_token = None
+        gens.prune_generations(src_path)
 
         dt = time.perf_counter() - t0
         print(
-            f"daecore: background rebuild + swap complete in {dt:.1f}s",
+            f"daecore: background rebuild + install complete in {dt:.1f}s",
             file=sys.stderr,
         )
         return True

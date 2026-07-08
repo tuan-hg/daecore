@@ -22,6 +22,7 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'oci-report': VisibilityClass.OPERATOR,
     'routing-report': VisibilityClass.OPERATOR,
     'observability': VisibilityClass.OPERATOR,
+    'prune': VisibilityClass.OPERATOR,
     'warm': VisibilityClass.OPERATOR,
     'export': VisibilityClass.OPERATOR,
     'import': VisibilityClass.OPERATOR,
@@ -290,6 +291,14 @@ def build_parser() -> argparse.ArgumentParser:
         help='Workspace id or display name to make active (omit to show the current one)',
     )
     sub.add_parser('stats', help='Index health and strategy advice')
+    prune_p = sub.add_parser(
+        'prune',
+        help='Reclaim superseded backup/staging artifacts (dry-run by default)',
+    )
+    prune_p.add_argument(
+        '--apply', action='store_true',
+        help='Execute the plan (default only prints it)',
+    )
     # --- Observability reports -----------------------------------------------
     oci_report_p = sub.add_parser(
         'oci-report',
@@ -1464,6 +1473,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'oci-report': _cli.cmd_oci_report,
         'routing-report': _cli.cmd_routing_report,
         'observability': _cmd_observability,
+        'prune': _cli.cmd_prune,
         'warm': _cli.cmd_warm,
         'export': _cli.cmd_export,
         'import': _cli.cmd_import,

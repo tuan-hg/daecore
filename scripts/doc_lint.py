@@ -38,6 +38,10 @@ SKIP_PATH_FRAGMENTS = (
     'scripts/doc_lint.py',
     'src/daecore/ui/static/dist/',
     'ui/console/node_modules/',
+    # Private, gitignored design canon: historical decision refs, template
+    # placeholders, and pre-rebrand model names are expected here (planning /
+    # RFC material), exactly as in docs/archive/ — not authoritative prose.
+    'docs/master-design/',
 )
 
 

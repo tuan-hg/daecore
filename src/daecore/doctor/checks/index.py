@@ -7,10 +7,11 @@ from pathlib import Path
 
 from daecore import envconf
 from daecore.doctor.checks._common import DoctorFinding
+from daecore.storage.index_generations import resolve_index_path
 
 
 def _check_index(config) -> DoctorFinding:
-    p = Path(config.index_path)
+    p = resolve_index_path(Path(config.index_path))
     if not p.exists():
         return DoctorFinding('index', 'WARN', f'{p} does not exist — run `daecore refresh` to build it')
     try:
@@ -22,7 +23,7 @@ def _check_index(config) -> DoctorFinding:
 
 def _check_schema(config) -> DoctorFinding:
     from daecore import storage
-    p = Path(config.index_path)
+    p = resolve_index_path(Path(config.index_path))
     if not p.exists():
         return DoctorFinding('schema', 'SKIP', 'no index yet')
     try:
@@ -91,7 +92,7 @@ def _check_embed_geometry(config) -> DoctorFinding:
     from daecore.config.schema import _effective_embedder_max_seq
 
     budget = _effective_embedder_max_seq(config.embedder_model)
-    p = Path(config.index_path)
+    p = resolve_index_path(Path(config.index_path))
     if not p.exists():
         return DoctorFinding(
             'embed-geometry', 'SKIP',
@@ -194,7 +195,7 @@ def _check_source_quality(config) -> DoctorFinding:
     Skipped silently when the config has no ``[[sources]]`` (default-template
     install) or when the index doesn't exist yet (``daecore refresh`` not run).
     """
-    p = Path(config.index_path)
+    p = resolve_index_path(Path(config.index_path))
     if not p.exists():
         return DoctorFinding('source-quality', 'SKIP', 'no index')
     if not config.sources:
@@ -470,7 +471,7 @@ def _check_discovery_cascade_notice(config) -> DoctorFinding:
             'discovery-cascade-notice', 'OK',
             'operator has explicitly set [discovery] cascade -- notice silenced',
         )
-    p = Path(config.index_path)
+    p = resolve_index_path(Path(config.index_path))
     if not p.exists():
         return DoctorFinding('discovery-cascade-notice', 'SKIP', 'no index')
 
@@ -531,7 +532,7 @@ def _check_ingest_perf(config) -> DoctorFinding:
     Advisory-only: SKIPs on any read problem, never FAILs; the builder resets
     the baseline whenever the stack signature changes, so a deliberately
     bigger model never reads as a regression."""
-    p = Path(config.index_path)
+    p = resolve_index_path(Path(config.index_path))
     if not p.exists():
         return DoctorFinding('ingest-perf', 'SKIP', 'no index')
     from daecore import storage
@@ -574,7 +575,7 @@ def _check_ingest_perf(config) -> DoctorFinding:
 
 def _check_sample_query(config) -> DoctorFinding:
     """Run one tiny query to confirm the searcher pipeline is wired."""
-    p = Path(config.index_path)
+    p = resolve_index_path(Path(config.index_path))
     if not p.exists():
         return DoctorFinding('sample-query', 'SKIP', 'no index')
     from daecore import storage

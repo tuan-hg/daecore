@@ -65,6 +65,9 @@ tmprev*/
 # remediation drafts). Never published; reproducible from src/ + tests/.
 .audit/
 
+# Full daecore past/present/future design canon (private)
+/docs/master-design/
+
 # Python build output (`python -m build` produces wheels + sdists here).
 /dist/
 

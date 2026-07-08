@@ -867,6 +867,28 @@ def _start_scheduler(
 
         scheduler.register('memory_decay', float(_interval_sec), _decay_task)
 
+    if not envconf.get('DAECORE_ARTIFACT_PRUNE_DISABLED'):
+        def _prune_task():
+            from daecore.paths import home
+            from daecore.storage.janitor import execute_prune, plan_prune
+            try:
+                report = execute_prune(plan_prune(home()))
+                if report['deleted'] or report['skipped']:
+                    _log.info(
+                        "daecore maintenance [artifact_prune]: deleted=%d "
+                        "skipped=%d bytes=%d",
+                        report['deleted'], report['skipped'],
+                        report['bytes_reclaimed'],
+                    )
+            except Exception as exc:
+                _log.error(
+                    "daecore maintenance [artifact_prune]: failed — %s: %s",
+                    type(exc).__name__, exc,
+                )
+                raise
+
+        scheduler.register('artifact_prune', 86400.0, _prune_task)
+
     if _synthesis_enabled:
         def _synthesis_task():
             from daecore.memory import MemoryStore

@@ -557,7 +557,8 @@ def _read_last_index_duration_ms() -> float | None:
     try:
         mod = _server_mod()
         config = mod._get_config()
-        index_path = Path(config.index_path)
+        from daecore.storage.index_generations import resolve_index_path
+        index_path = resolve_index_path(Path(config.index_path))
         if not index_path.exists():
             return None
         from daecore.retrieval.indexer import LAST_INDEX_DURATION_MS_META

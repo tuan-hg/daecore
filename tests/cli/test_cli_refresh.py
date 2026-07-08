@@ -457,8 +457,12 @@ def _patch_build_global(monkeypatch, result=None):
     )
 
 
-def test_cmd_refresh_prints_daemon_notice_when_alive(monkeypatch, tmp_path, capsys):
-    """When build_snapshot reports alive=True, a one-line ASCII daemon notice is printed."""
+def test_cmd_refresh_restarts_daemon_when_alive(monkeypatch, tmp_path):
+    """When build_snapshot reports alive=True (and chunk_count > 0), cmd_refresh
+    auto-invokes cmd_restart so every runtime reopens the fresh generation
+    immediately, instead of the retired static "daemon running on <port>"
+    advisory print. Restart is mocked out: a real cmd_restart drains/spawns a
+    daemon, which is neither hermetic nor what this unit test is pinning."""
     monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _a: True)
     monkeypatch.setattr(retrieval, "_load_config", lambda _a: _make_full_cfg(tmp_path))
     monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
@@ -468,22 +472,46 @@ def test_cmd_refresh_prints_daemon_notice_when_alive(monkeypatch, tmp_path, caps
         "daecore.doctor.live_status.build_snapshot",
         lambda **_kw: _make_alive_snap(accel_label='DirectML', port=7424),
     )
+    from daecore.cli import restart_commands
+    restart_calls = []
+    monkeypatch.setattr(
+        restart_commands, "cmd_restart",
+        lambda args: restart_calls.append(args),
+    )
+
+    args = SimpleNamespace(incremental=False, reembed_only=False)
+    rc = retrieval.cmd_refresh(args)
+    assert rc == 0
+    assert restart_calls == [args], (
+        "an alive daemon (chunk_count > 0) must be auto-restarted after refresh"
+    )
+
+
+def test_cmd_refresh_warns_but_still_succeeds_when_restart_fails(monkeypatch, tmp_path, capsys):
+    """A failed automatic restart must not fail the refresh — it already
+    succeeded — but must warn visibly so the operator knows to restart by hand."""
+    monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _a: True)
+    monkeypatch.setattr(retrieval, "_load_config", lambda _a: _make_full_cfg(tmp_path))
+    monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
+    _patch_build_global(monkeypatch)
+
+    monkeypatch.setattr(
+        "daecore.doctor.live_status.build_snapshot",
+        lambda **_kw: _make_alive_snap(),
+    )
+    from daecore.cli import restart_commands
+
+    def _boom(_args):
+        raise RuntimeError("daemon busy")
+
+    monkeypatch.setattr(restart_commands, "cmd_restart", _boom)
 
     rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False, reembed_only=False))
-    assert rc == 0
+    assert rc == 0, "refresh must still report success when the auto-restart fails"
 
     out = capsys.readouterr().out
-    assert "daemon" in out
-    assert "DirectML" in out
-    assert "7424" in out
-    assert "daecore status --live" in out
-    # The detail argument itself must be cp1252-encodable (plain ASCII hyphens,
-    # no em-dash or smart-quotes).  Extract the detail portion between the known
-    # fixed anchors so term's own bullet characters don't pollute the check.
-    detail_start = out.find("daecore daemon running on")
-    assert detail_start >= 0, "daemon notice detail not found in output"
-    detail_line = out[detail_start: out.find("\n", detail_start)]
-    detail_line.encode("cp1252")
+    assert "automatic restart failed" in out
+    assert "daecore restart" in out
 
 
 def test_cmd_refresh_silent_when_daemon_not_alive(monkeypatch, tmp_path, capsys):

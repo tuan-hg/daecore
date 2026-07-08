@@ -206,7 +206,7 @@ The MCP write surface is intentionally narrow. `remember` writes generated memor
 |---|---|
 | `daecore install [--yes]` | Happy-path bootstrap: config, model warm, host setup, refresh, and doctor |
 | `daecore warm` | Warm local cache with embedder + reranker bundles (~150 MB) |
-| `daecore setup` | Wire Daecore into agent hosts (.claude/, .codex/, .cursor/, AGENTS.md) |
+| `daecore setup` | Wire Daecore into agent hosts — user-scope by default (`~/.claude`, `~/.codex`, `~/.cursor`); `--scope project` for an in-repo install |
 | `daecore refresh [--all]` | Re-index the current workspace (full rebuild with content-hash embedding reuse); `--all`/`--global` rebuilds every registered workspace |
 | `daecore export --format portable FILE` | Export a portable generated-memory archive |
 | `daecore import FILE [--force]` | Restore a portable generated-memory archive and refresh the index |

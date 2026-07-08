@@ -221,7 +221,8 @@ def _stored_index_schema_version() -> str | None:
     try:
         from daecore import storage
         from daecore.config import load_config
-        index_path = Path(load_config().index_path)
+        from daecore.storage.index_generations import resolve_index_path
+        index_path = resolve_index_path(Path(load_config().index_path))
         if not index_path.exists():
             return None
         conn = storage.open_db(index_path)

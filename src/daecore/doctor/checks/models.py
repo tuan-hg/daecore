@@ -105,6 +105,7 @@ def _check_classifier_cache(config) -> DoctorFinding:
                      nothing to stamp; staying loud here would be false noise.
     """
     from daecore.inference import comprehension_classifier as cc
+    from daecore.storage.index_generations import index_exists
 
     override = envconf.get('DAECORE_COMPREHENSION_CLASSIFIER_DIR')
     if override:
@@ -125,7 +126,7 @@ def _check_classifier_cache(config) -> DoctorFinding:
     # not-yet-applicable one, so SKIP rather than fire loud.
     index_applicable = False
     try:
-        index_applicable = Path(config.index_path).exists()
+        index_applicable = index_exists(config.index_path)
     except Exception:  # noqa: BLE001 — config shape guard; default to not-applicable
         index_applicable = False
     if not index_applicable:

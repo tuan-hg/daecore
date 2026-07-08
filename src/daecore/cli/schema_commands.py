@@ -51,10 +51,11 @@ def cmd_migrate_schema(args) -> int:
         NoMigrationPathError,
         migrate_corpus_schema,
     )
+    from daecore.storage.index_generations import resolve_index_path
     from daecore.storage.migrations import MigrationError
 
     config = _load_config(args)
-    index_path = Path(config.index_path)
+    index_path = resolve_index_path(Path(config.index_path))
     target = str(storage.SCHEMA_VERSION)
     arrow = term.arrow(sys.stdout)
 

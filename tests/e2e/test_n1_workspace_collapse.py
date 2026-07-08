@@ -25,6 +25,7 @@ from pathlib import Path
 
 import pytest
 
+from daecore.storage.index_generations import resolve_index_path
 from daecore.workspace.registry import load_registry, registry_path
 
 
@@ -163,9 +164,13 @@ def test_absorb_toml_source_but_empty_dir(tmp_path):
 
 
 def _chunk_count(index_path: Path) -> int:
-    if not index_path.exists():
+    # Builds install generationally (index.db.gen-NNNN + pointer flip); the
+    # logical base path must be resolved before existence checks / raw reads,
+    # or a populated generational index reads as absent/empty.
+    resolved = resolve_index_path(index_path)
+    if not resolved.exists():
         return 0
-    conn = sqlite3.connect(str(index_path))
+    conn = sqlite3.connect(str(resolved))
     try:
         return conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
     except sqlite3.OperationalError:
@@ -175,7 +180,7 @@ def _chunk_count(index_path: Path) -> int:
 
 
 def _distinct_workspace_ids(index_path: Path) -> list:
-    conn = sqlite3.connect(str(index_path))
+    conn = sqlite3.connect(str(resolve_index_path(index_path)))
     try:
         rows = conn.execute(
             "SELECT DISTINCT workspace_id FROM chunks "
@@ -208,7 +213,10 @@ def test_n1_absorb_then_refresh_tags_chunks(tmp_path):
     assert reg.workspaces[0].workspace_id == expected_wsid
 
     gidx = home() / "index.db"
-    assert gidx.exists(), "absorb must build the shared global index"
+    # Generational layout: the build lands in index.db.gen-NNNN + pointer,
+    # never the bare logical filename — check through the pointer.
+    from daecore.storage.index_generations import index_exists
+    assert index_exists(gidx), "absorb must build the shared global index"
 
     # Now refresh (the second operator step) -- must succeed in global mode.
     rc_refresh = cmd_refresh(_refresh_args(repo))

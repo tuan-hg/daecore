@@ -32,8 +32,9 @@ def _check_mtime_locked(index_path: str | Path) -> None:
     the read that follows it.
     """
     global _CACHE_INDEX_MTIME
+    from daecore.storage.index_generations import resolve_index_path
     try:
-        current = Path(index_path).stat().st_mtime
+        current = resolve_index_path(Path(index_path)).stat().st_mtime
     except OSError:
         return
     if current > _CACHE_INDEX_MTIME:
@@ -88,8 +89,9 @@ def set_index_mtime(value: float) -> None:
 def mark_index_refreshed(index_path: str | Path) -> None:
     """Watermark the cache after an in-process rebuild."""
     global _CACHE_INDEX_MTIME
+    from daecore.storage.index_generations import resolve_index_path
     try:
-        mtime = Path(index_path).stat().st_mtime
+        mtime = resolve_index_path(Path(index_path)).stat().st_mtime
     except OSError:
         mtime = float('inf')
     with _LOCK:

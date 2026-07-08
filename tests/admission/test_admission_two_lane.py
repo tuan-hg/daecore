@@ -587,7 +587,9 @@ def test_hybrid_discovery_remainder_indexes_to_real_chunks(tmp_path, monkeypatch
         os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
         indexer.build_global_index(cfg, load_registry())
 
-    conn = sqlite3.connect(str(cfg.index_path))
+    # The build installs a generation file + pointer; resolve before raw connect.
+    from daecore.storage.index_generations import resolve_index_path
+    conn = sqlite3.connect(str(resolve_index_path(cfg.index_path)))
     try:
         paths = {
             r[0] for r in conn.execute(

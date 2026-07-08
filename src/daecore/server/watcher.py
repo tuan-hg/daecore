@@ -217,11 +217,16 @@ def _apply_delta_event(abs_path: Path) -> None:
         # interception: callers patch _cache_clear on server.__init__, which
         # delegates here. Importing at call-time means the patch is visible.
         from daecore.server import _cache_clear  # noqa: PLC0415
+        from daecore.storage.index_generations import resolve_index_path  # noqa: PLC0415
         with _state._singleton_lock:
             _cache_clear()
             try:
+                # Resolve the pointer: a raw getmtime on the retired bare
+                # index.db raises, and the except below then poisons the cache
+                # watermark to +inf — permanently disabling mtime-based
+                # staleness invalidation for the rest of the daemon's life.
                 server_cache.set_index_mtime(
-                    os.path.getmtime(str(config.index_path))
+                    os.path.getmtime(str(resolve_index_path(config.index_path)))
                 )
             except OSError:
                 server_cache.set_index_mtime(float('inf'))

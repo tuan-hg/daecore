@@ -1,8 +1,8 @@
 """daecore.retrieval.indexer — atomic build + reranker import-path regressions.
 
-Snapshot/restore helpers are tested independently of the full
-embed-and-write pipeline so the suite runs without the sqlite-vec C
-extension or any embedder model.
+The generational build/install primitives (`daecore.storage.index_generations`)
+are exercised independently of the full embed-and-write pipeline so the suite
+runs without the sqlite-vec C extension or any embedder model.
 """
 import os
 import sqlite3
@@ -24,135 +24,124 @@ def _stub_sqlite_vec():
 
 _stub_sqlite_vec()
 from daecore.retrieval import indexer  # noqa: E402
+from daecore.storage import index_generations as gens  # noqa: E402
 
 
-class SnapshotTests(unittest.TestCase):
-    """`_maybe_snapshot_existing_index` and `_restore_index_snapshot`.
+def _build_index_with_chunks(db_path: Path, n: int) -> None:
+    """Hand-build a minimal chunks table + N rows."""
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute('''
+            CREATE TABLE chunks (
+                id TEXT PRIMARY KEY,
+                content TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+        ''')
+        for i in range(n):
+            conn.execute(
+                'INSERT INTO chunks (id, content, created_at, updated_at) '
+                'VALUES (?, ?, 0, 0)',
+                (f'c{i}', f'body {i}'),
+            )
+        conn.commit()
+    finally:
+        conn.close()
 
-    The atomic-build wrapper uses these two helpers to preserve the
-    prior index across a failed rebuild. Critical invariant: a
-    snapshot is created ONLY when there's something to lose
-    (existing index with ≥ 1 chunk).
+
+class GenerationalBuildSafetyTests(unittest.TestCase):
+    """The generational replacement for the retired in-place
+    snapshot/restore-on-failure mechanics (`_maybe_snapshot_existing_index`
+    / `_restore_index_snapshot`, deleted from `indexer.py`).
+
+    A build/reembed never mutates the serving file: `begin_generation`
+    reserves a fresh `index.db.gen-NNNN` target, the write lands there, and
+    `commit_generation` installs it with one atomic pointer-file replace
+    (`daecore.storage.index_generations`). A failed build never touches the
+    prior generation at all — there is nothing to restore, because nothing
+    was ever overwritten in place. `_discard_generation` best-effort-removes
+    the FAILED target (+ its WAL/SHM sidecars) so it doesn't accrete as an
+    orphan; the janitor and the next build also sweep it.
     """
 
-    def _build_index_with_chunks(self, db_path: Path, n: int) -> None:
-        """Hand-build a minimal chunks table + N rows."""
-        conn = sqlite3.connect(str(db_path))
-        try:
-            conn.execute('''
-                CREATE TABLE chunks (
-                    id TEXT PRIMARY KEY,
-                    content TEXT NOT NULL,
-                    created_at INTEGER NOT NULL,
-                    updated_at INTEGER NOT NULL
-                )
-            ''')
-            for i in range(n):
-                conn.execute(
-                    'INSERT INTO chunks (id, content, created_at, updated_at) '
-                    'VALUES (?, ?, 0, 0)',
-                    (f'c{i}', f'body {i}'),
-                )
-            conn.commit()
-        finally:
-            conn.close()
-
-    def test_no_file_no_snapshot(self):
+    def test_no_pointer_resolves_to_base_path(self):
+        # Analog of test_no_file_no_snapshot: nothing built yet -> nothing to
+        # lose, no pointer installed, resolution is a pass-through.
         with tempfile.TemporaryDirectory() as tmp:
-            db = Path(tmp) / 'index.db'
-            self.assertIsNone(indexer._maybe_snapshot_existing_index(str(db)))
+            base = Path(tmp) / 'index.db'
+            self.assertEqual(gens.resolve_index_path(base), base)
 
-    def test_empty_index_no_snapshot(self):
+    def test_first_commit_installs_pointer_without_writing_base_path(self):
+        # Analog of test_chunks_present_snapshot_created (something real to
+        # preserve): the build lands in a generation file and is installed by
+        # pointer flip — the bare logical filename is never written at all
+        # (no rename-over, no in-place mutation to protect).
         with tempfile.TemporaryDirectory() as tmp:
-            db = Path(tmp) / 'index.db'
-            self._build_index_with_chunks(db, n=0)
-            # File exists but no rows -> nothing to lose, no snapshot.
-            self.assertIsNone(indexer._maybe_snapshot_existing_index(str(db)))
+            base = Path(tmp) / 'index.db'
+            target = gens.begin_generation(base)
+            _build_index_with_chunks(target, n=3)
+            gens.commit_generation(base, target)
 
-    def test_chunks_present_snapshot_created(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            db = Path(tmp) / 'index.db'
-            self._build_index_with_chunks(db, n=3)
-            backup = indexer._maybe_snapshot_existing_index(str(db))
-            self.assertIsNotNone(backup)
-            self.assertTrue(backup.exists())
-            self.assertEqual(backup.suffix, '.bak')
-            # Original still on disk + intact.
-            self.assertTrue(db.exists())
-            conn = sqlite3.connect(str(db))
+            self.assertFalse(base.exists(), 'the bare base filename is never written')
+            resolved = gens.resolve_index_path(base)
+            self.assertEqual(resolved, target)
+            conn = sqlite3.connect(str(resolved))
             try:
                 count = conn.execute('SELECT COUNT(*) FROM chunks').fetchone()[0]
             finally:
                 conn.close()
             self.assertEqual(count, 3)
 
-    def test_restore_replaces_corrupt_with_backup(self):
-        """Failure-path test: a destructive partial-rebuild gets reverted."""
+    def test_failed_build_discards_target_leaves_serving_generation_untouched(self):
+        # Analog of test_restore_replaces_corrupt_with_backup, reframed: the
+        # serving generation lives at a DIFFERENT path than a subsequent
+        # build's target, so a destructive/partial rebuild can never land on
+        # it in the first place — there is nothing to restore, only an
+        # orphaned target to discard.
         with tempfile.TemporaryDirectory() as tmp:
-            db = Path(tmp) / 'index.db'
-            self._build_index_with_chunks(db, n=5)
-            backup = indexer._maybe_snapshot_existing_index(str(db))
-            self.assertIsNotNone(backup)
+            base = Path(tmp) / 'index.db'
+            gen1 = gens.begin_generation(base)
+            _build_index_with_chunks(gen1, n=5)
+            gens.commit_generation(base, gen1)
 
-            # Simulate a destructive partial rebuild: truncate db to 0 rows.
-            conn = sqlite3.connect(str(db))
-            try:
-                conn.execute('DELETE FROM chunks')
-                conn.commit()
-            finally:
-                conn.close()
+            gen2 = gens.begin_generation(base)
+            _build_index_with_chunks(gen2, n=0)  # simulate a destructive partial build
+            indexer._discard_generation(gen2)  # the failure-path cleanup
 
-            # Restore from the .bak.
-            indexer._restore_index_snapshot(str(db), backup)
-            self.assertFalse(backup.exists(), 'restore should consume the .bak')
-
-            conn = sqlite3.connect(str(db))
+            self.assertFalse(gen2.exists(), 'the failed generation must be discarded')
+            resolved = gens.resolve_index_path(base)
+            self.assertEqual(
+                resolved, gen1,
+                'the pointer must still name the prior good generation',
+            )
+            conn = sqlite3.connect(str(resolved))
             try:
                 count = conn.execute('SELECT COUNT(*) FROM chunks').fetchone()[0]
             finally:
                 conn.close()
             self.assertEqual(
-                count, 5,
-                'restored index must contain the original chunks, '
-                'not the post-truncate state',
+                count, 5, 'the serving generation must be untouched by the failed build',
             )
 
-    def test_restore_clears_stale_wal_sidecars(self):
-        """A failed in-place rebuild leaves a -wal that already holds the
-        corpus reset. The restore must remove that sidecar before swapping the
-        snapshot in, else the stale WAL re-attaches to the restored file and
-        surfaces it as empty — the exact failure that stranded a 0-chunk live
-        index after a hung refresh.
-        """
+    def test_discard_generation_clears_stale_wal_and_shm_sidecars(self):
+        # Analog of test_restore_clears_stale_wal_sidecars: a failed build can
+        # leave -wal/-shm sidecars next to its (never-installed) target; the
+        # discard helper must clear all three so no orphan accretes.
         with tempfile.TemporaryDirectory() as tmp:
-            db = Path(tmp) / 'index.db'
-            self._build_index_with_chunks(db, n=6)
-            backup = indexer._maybe_snapshot_existing_index(str(db))
-            self.assertIsNotNone(backup)
-
-            # Simulate the failed rebuild's leftovers: a truncated db plus
-            # stale WAL/SHM sidecars that belong to the destructive partial.
-            conn = sqlite3.connect(str(db))
-            try:
-                conn.execute('DELETE FROM chunks')
-                conn.commit()
-            finally:
-                conn.close()
-            wal = Path(str(db) + '-wal')
-            shm = Path(str(db) + '-shm')
+            base = Path(tmp) / 'index.db'
+            target = gens.begin_generation(base)
+            _build_index_with_chunks(target, n=6)
+            wal = Path(str(target) + '-wal')
+            shm = Path(str(target) + '-shm')
             wal.write_bytes(b'stale-wal-frame')
             shm.write_bytes(b'stale-shm')
 
-            indexer._restore_index_snapshot(str(db), backup)
+            indexer._discard_generation(target)
 
-            self.assertFalse(wal.exists(), 'restore must clear the stale -wal sidecar')
-            self.assertFalse(shm.exists(), 'restore must clear the stale -shm sidecar')
-            conn = sqlite3.connect(str(db))
-            try:
-                count = conn.execute('SELECT COUNT(*) FROM chunks').fetchone()[0]
-            finally:
-                conn.close()
-            self.assertEqual(count, 6, 'restored index must hold the original chunks')
+            self.assertFalse(target.exists())
+            self.assertFalse(wal.exists(), 'discard must clear the -wal sidecar')
+            self.assertFalse(shm.exists(), 'discard must clear the -shm sidecar')
 
 
 class _RecordingEmbedder:
@@ -744,45 +733,67 @@ class RefreshScopeLabelTests(unittest.TestCase):
             self.assertIsNone(auto.call_args.kwargs.get('scope_label'))
 
 
-class AtomicSwapTests(unittest.TestCase):
-    """`_atomic_swap_index` — the index install. Normally one atomic rename; on
-    Windows where a serving daemon holds the target open, it stops the daemon
-    under the update lock, retries, and lets it relaunch. POSIX and the
-    daemon-not-running Windows path must never bounce the daemon.
+class ConcurrentWriterSafetyTests(unittest.TestCase):
+    """The generational replacement for `_atomic_swap_index` (deleted from
+    `indexer.py`), which handled a rename-over-the-serving-file design: on
+    Windows, a serving daemon holding the target open would block the rename,
+    so the old code stopped the daemon under an update lock and retried: a
+    workaround for a failure class the generational design retires entirely.
+
+    A build/reembed installs by writing a NEW generation file and flipping
+    the pointer — the serving file is a DIFFERENT path and is never opened
+    for write, so a concurrent reader (a live daemon's searcher connection)
+    holding the OLD generation open can never block, and never needs to be
+    stopped/restarted, for the new generation to install successfully.
     """
 
-    def test_swap_succeeds_without_touching_the_daemon(self):
-        tmp, src = mock.Mock(), mock.Mock()
-        with mock.patch('daecore.cli.update_commands._stop_daemon') as stop:
-            indexer._atomic_swap_index(tmp, src)
-        tmp.replace.assert_called_once_with(src)
-        stop.assert_not_called()  # the happy path never imports/stops the daemon
+    def test_commit_survives_a_concurrent_reader_holding_the_serving_generation_open(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / 'index.db'
+            gen1 = gens.begin_generation(base)
+            _build_index_with_chunks(gen1, n=2)
+            gens.commit_generation(base, gen1)
 
-    def test_windows_lock_bounces_daemon_then_retries(self):
-        tmp, src = mock.Mock(), mock.Mock()
-        # First rename is blocked (daemon holds it); after the stop it succeeds.
-        tmp.replace.side_effect = [PermissionError(5, 'Access is denied'), None]
-        lock = mock.Mock()
-        with mock.patch('os.name', 'nt'), \
-                mock.patch('daecore.cli.update_commands._stop_daemon',
-                           return_value=True) as stop, \
-                mock.patch('daecore.cli.update_commands._update_lock_path',
-                           return_value=lock), \
-                mock.patch.object(indexer.time, 'sleep'):
-            indexer._atomic_swap_index(tmp, src)
-        stop.assert_called_once()
-        self.assertEqual(tmp.replace.call_count, 2)  # blocked, then succeeded
-        lock.write_text.assert_called_once()         # update lock taken...
-        lock.unlink.assert_called_once()             # ...and released in finally
+            # Stand-in for a live daemon's searcher connection: held open for
+            # the ENTIRE next build+install below.
+            reader = sqlite3.connect(str(gen1))
+            try:
+                gen2 = gens.begin_generation(base)
+                _build_index_with_chunks(gen2, n=4)
+                gens.commit_generation(base, gen2)  # must not raise or touch gen1
 
-    def test_posix_permission_error_is_real_and_reraises(self):
-        tmp, src = mock.Mock(), mock.Mock()
-        tmp.replace.side_effect = PermissionError(13, 'Permission denied')
-        with mock.patch('os.name', 'posix'), \
-                mock.patch('daecore.cli.update_commands._stop_daemon') as stop:
-            with self.assertRaises(PermissionError):
-                indexer._atomic_swap_index(tmp, src)
-        stop.assert_not_called()  # POSIX denial is real, not a daemon-lock artifact
+                # The reader's already-open handle is unaffected: still its
+                # own generation's original row count, not truncated/replaced.
+                count = reader.execute('SELECT COUNT(*) FROM chunks').fetchone()[0]
+                self.assertEqual(
+                    count, 2, "the concurrent reader's open file must be untouched",
+                )
+            finally:
+                reader.close()
+
+            resolved = gens.resolve_index_path(base)
+            self.assertEqual(resolved, gens.generation_path(base, 2))
+            self.assertTrue(gen1.exists(), 'the prior generation survives one build cycle')
+
+    def test_new_generation_install_never_renames_or_deletes_the_prior_file(self):
+        # Analog of test_swap_succeeds_without_touching_the_daemon: the happy
+        # path never touches anything but the target file and the pointer.
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / 'index.db'
+            gen1 = gens.begin_generation(base)
+            _build_index_with_chunks(gen1, n=1)
+            gens.commit_generation(base, gen1)
+            gen1_bytes_before = gen1.read_bytes()
+
+            gen2 = gens.begin_generation(base)
+            _build_index_with_chunks(gen2, n=1)
+            gens.commit_generation(base, gen2)
+
+            self.assertTrue(gen1.exists(), 'install must not delete the prior generation')
+            self.assertEqual(
+                gen1.read_bytes(), gen1_bytes_before,
+                'install must not rewrite the prior generation file',
+            )
 
 
 if __name__ == '__main__':

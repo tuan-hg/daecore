@@ -6,6 +6,25 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: the corpus index is served from side-by-side generation files
+  installed by an atomic pointer flip (2026-07-08).** A build writes
+  `index.db.gen-NNNN` and installs it by rewriting `index.db.pointer.json`;
+  every reader resolves the pointer before opening, so a rebuilt database can no
+  longer be paired with a previous run's `-wal`/`-shm` sidecars — the
+  "database disk image is malformed" class that could surface behind an exit-0
+  refresh. A `PRAGMA quick_check` gates every install; the bare `index.db` is
+  retired once a pointer exists; the daemon reopens on an out-of-process flip,
+  keyed on a token that includes the generation number; and the pointer install
+  retries on transient Windows sharing violations. Live `remember`/`forget`,
+  incremental-refresh freshness, warmup first-build detection, the result-cache
+  staleness guard, and `refresh_archive` chunk counts all resolve the pointer.
+
+- **Added: a system-wide artifact-hygiene sweep (2026-07-08).** Every temporary
+  or backup artifact is reusable or auto-pruned; telemetry is retained
+  indefinitely. A `daecore prune` command (dry-run unless `--apply`) and a daily
+  daemon task reclaim superseded index generations, stale rebuild temps, and
+  expired snapshots, both honoring `DAECORE_ARTIFACT_PRUNE_DISABLED`.
+
 - **Changed: package layout — root subsystems became packages; import paths
   moved (2026-07-07).** Pure-move restructuring with the layering now
   enforced by an executable contract (`tests/core/test_architecture_layering.py`;

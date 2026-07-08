@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 import sys
 import time
@@ -29,10 +28,6 @@ from daecore.inference.providers import (
 from daecore.observability import profile_io as _profile_io
 from daecore.parsers import expand_paths
 from daecore.parsers.builtin import collect_for_source
-from daecore.retrieval.index_snapshot import (
-    _maybe_snapshot_existing_index,
-    _restore_index_snapshot,
-)
 from daecore.retrieval.ingest_governor import (
     _default_ram_pct_fn,  # noqa: F401 — patched via indexer
     _ingest_ram_cap_pct,  # noqa: F401 — resolved via indexer
@@ -223,7 +218,9 @@ def _index_is_stale(config: Config) -> bool:
     than a stale rebuild. Returns True conservatively on any read error
     so a corrupt index can't masquerade as fresh.
     """
-    p = Path(config.index_path)
+    from daecore.storage.index_generations import resolve_index_path
+
+    p = resolve_index_path(Path(config.index_path))
     if not p.exists():
         return False
     # Wrap the connection lifecycle in try/finally so an exception
@@ -1325,7 +1322,9 @@ def files_modified_since_indexed(config: Config) -> list[Path]:
     Returns absolute paths. Empty list if the index doesn't exist
     yet or the timestamp can't be read (caller decides what to do).
     """
-    p = Path(config.index_path)
+    from daecore.storage.index_generations import resolve_index_path
+
+    p = resolve_index_path(Path(config.index_path))
     if not p.exists():
         return []
     conn = None
@@ -1592,7 +1591,12 @@ def delta_update_for_file(
 
     effective_embedder = config.embedder_model
 
-    db_path = str(config.index_path)
+    # Resolve to the installed generation before the existence gate: under a
+    # pointer layout the bare index_path does not exist, and bailing here
+    # would silently kill every watcher delta until the next full refresh.
+    from daecore.storage.index_generations import resolve_index_path
+
+    db_path = str(resolve_index_path(Path(config.index_path)))
     if not Path(db_path).exists():
         # No index yet — nothing to delta against. Caller should run a
         # full build_index first.
@@ -1941,11 +1945,15 @@ def _bump_index_watermark(config: Config) -> None:
     an already-committed delta is idempotent (content-derived chunk_id), so
     the retry converges on the same index a full rebuild would produce.
     """
-    db_path = str(config.index_path)
+    from daecore.storage.index_generations import resolve_index_path
+    db_path = str(resolve_index_path(Path(config.index_path)))
     if not Path(db_path).exists():
         # Index vanished between the deltas and the bump — do not recreate an
         # empty file just to stamp a watermark; the caller already handles a
-        # disappeared index by falling back to a full rebuild.
+        # disappeared index by falling back to a full rebuild. Resolve the
+        # pointer first: under the generational layout the bare index.db is
+        # retired, so a raw gate here would always early-return and the
+        # freshness watermark would never advance.
         return
     conn = storage.open_db(db_path)
     try:
@@ -2332,20 +2340,21 @@ def reembed_index(config: Config) -> dict:
     current, so a full build (which re-reads sources AND swaps the embedder)
     runs instead.
 
-    Atomicity: same contract as ``build_index``. Snapshots the existing index
-    to ``<db>.bak``; on any failure the snapshot is restored. The vector swap +
-    embedder-meta update run in ONE transaction (vec0 DDL is transactional), so
-    a mid-swap error rolls back to the prior vectors with no empty-vec window.
+    Atomicity: re-vectors a fresh GENERATION copy of the serving index
+    (``VACUUM INTO``), installed by atomic pointer flip only after the swap
+    transaction commits and quick_check passes — the serving file is never
+    written, so any failure simply discards the copy. The vector swap +
+    embedder-meta update run in ONE transaction (vec0 DDL is transactional).
 
-    Caveat (shared with a plain CLI ``refresh``):
-    - A live daemon caches its searcher + embedder for the process lifetime and
-      does NOT reload after this out-of-process swap; it serves the OLD
-      embedder's vectors until it reconnects/restarts (the CLI prints this
-      reminder). The operator deploy path stops the daemon before refresh, so
-      it is unaffected.
+    A live daemon notices the pointer flip on its next request and reopens
+    the new generation (server generation check); older daemons serve the
+    prior generation until restarted.
     """
+    from daecore.storage import index_generations as gens
+
     started = time.perf_counter()
-    db_path = str(config.index_path)
+    base_path = Path(config.index_path)
+    db_path = str(gens.resolve_index_path(base_path))
     if not _existing_index_is_populated(db_path):
         print(
             "  reembed-only: no populated index to re-embed; running a full "
@@ -2371,22 +2380,23 @@ def reembed_index(config: Config) -> dict:
 
     effective_embedder = config.embedder_model
     effective_dim = storage.infer_embed_dim(effective_embedder)
-    backup_path = _maybe_snapshot_existing_index(db_path)
+    target = gens.begin_generation(base_path)
+    snap = storage.open_db(db_path)
     try:
-        result = _reembed_core(config, db_path, effective_embedder, effective_dim)
-    except Exception:
-        if backup_path is not None:
-            _restore_index_snapshot(db_path, backup_path)
+        snap.execute('VACUUM INTO ?', (str(target),))
+    finally:
+        snap.close()
+    try:
+        result = _reembed_core(config, str(target), effective_embedder, effective_dim)
+        gens.commit_generation(base_path, target)  # quick_check + atomic pointer flip
+    except BaseException:
+        _discard_generation(target)
         raise
+    gens.prune_generations(base_path)
 
     duration_ms = (time.perf_counter() - started) * 1000
     result[LAST_INDEX_DURATION_MS_META] = duration_ms
-    _record_last_index_duration(db_path, duration_ms)
-    if backup_path is not None:
-        try:
-            backup_path.unlink()
-        except OSError:
-            pass
+    _record_last_index_duration(str(target), duration_ms)
     return result
 
 
@@ -2873,59 +2883,11 @@ def _build_global_index_core(
             pass
 
 
-def _atomic_swap_index(temp_path: Path, src_path: Path) -> None:
-    """Install the freshly built index over the live one with one atomic rename.
-
-    POSIX renames over an open file fine; Windows does NOT — a serving daemon
-    holds `src_path` open (SQLite opens it without FILE_SHARE_DELETE), so the
-    rename raises ``PermissionError`` (WinError 5). In that one case, stop the
-    daemon under the update lock — so the launcher cannot respawn it into the
-    swap window; it relaunches lazily afterward and the relay reattaches the host
-    transparently — then retry until the OS releases the handle. The POSIX path
-    and the daemon-not-running Windows path never enter the retry. On ultimate
-    failure the rebuilt index is preserved at `temp_path` (the caller does not
-    clear it on the swap path), so no work is lost.
-    """
-    try:
-        temp_path.replace(src_path)
-        return
-    except PermissionError:
-        if os.name != 'nt':
-            raise  # POSIX has no open-file-rename block — a denial here is real
-
-    # Windows + a live daemon holds src_path. Hold the update lock (the launcher
-    # refuses to respawn while it exists), stop the daemon, and retry the swap
-    # until the handle drops. The daemon relaunches on the next MCP call.
-    from daecore.cli.update_commands import _stop_daemon, _update_lock_path
-    lock = _update_lock_path()
-    print(
-        '  daecore: the index is being served; stopping the daemon to install '
-        'the rebuild (it relaunches on the next call)...',
-        file=sys.stderr,
-    )
-    try:
-        lock.write_text(json.dumps({'pid': os.getpid()}), encoding='utf-8')
-    except OSError:
-        pass
-    try:
-        _stop_daemon()
-        last: PermissionError | None = None
-        for _ in range(40):  # ~8s: process exit + Windows handle-release lag
-            try:
-                temp_path.replace(src_path)
-                return
-            except PermissionError as e:
-                last = e
-                time.sleep(0.2)
-        raise RuntimeError(
-            f'could not install the rebuilt index over {src_path}: it stayed '
-            f'locked after the daemon was stopped. The rebuilt index is kept at '
-            f'{temp_path} — stop every process using the index and move it into '
-            f'place, or re-run refresh with the daemon stopped.'
-        ) from last
-    finally:
+def _discard_generation(target: Path) -> None:
+    """Best-effort removal of an uncommitted generation file + its sidecars."""
+    for f in (target, Path(str(target) + '-wal'), Path(str(target) + '-shm')):
         try:
-            lock.unlink()
+            f.unlink()
         except OSError:
             pass
 
@@ -2934,59 +2896,51 @@ def build_global_index(config: Config, registry) -> dict:
     """Atomic global rebuild from the registry. Used by `daecore absorb` /
     `daecore refresh`.
 
-    Builds into a temp file (warm-caching embeddings from the live index), then
-    refuses to swap a 0-chunk result over a populated index, then atomic-swaps.
-    The live index is UNTOUCHED until the swap, so an embed failure mid-build
-    (model download, OOM, Ctrl-C) or a registry whose roots all vanished cannot
-    wipe an existing corpus. A FULL rebuild reconstructs every registered
-    workspace, so a previously-absorbed workspace can never be silently dropped.
-    `DAECORE_ALLOW_EMPTY_REBUILD=1` forces an empty swap.
+    Builds a fresh GENERATION file side-by-side (warm-caching embeddings from
+    the serving generation), refuses to install a 0-chunk result over a
+    populated index, verifies the artifact with PRAGMA quick_check, then
+    installs it with one atomic pointer flip (`storage.index_generations`).
+    The serving index file is never renamed over or mutated, so a live daemon
+    — a legitimate concurrent writer via its watcher and memory-outbox
+    projections — can keep serving its open generation through the entire
+    build; distinct generation filenames give each database its own WAL/SHM
+    sidecars, which kills the swap-under-stale-sidecars corruption observed
+    2026-07-07. A FULL rebuild reconstructs every registered workspace, so a
+    previously-absorbed workspace can never be silently dropped.
+    `DAECORE_ALLOW_EMPTY_REBUILD=1` forces an empty install.
     """
     import dataclasses
 
+    from daecore.storage import index_generations as gens
+
     src_path = Path(config.index_path)
-    temp_path = src_path.with_suffix(src_path.suffix + '.rebuild')
-    if temp_path.exists():
-        try:
-            temp_path.unlink()
-        except OSError as e:
-            raise RuntimeError(
-                f"daecore: cannot clear orphan rebuild file {temp_path}: {e}"
-            ) from e
+    serving = gens.resolve_index_path(src_path)
+    target = gens.begin_generation(src_path)
 
     allow_empty = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
     try:
         result = _build_global_index_core(
-            dataclasses.replace(config, index_path=temp_path),
+            dataclasses.replace(config, index_path=target),
             registry,
-            str(temp_path),
-            cache_source_path=str(src_path),
+            str(target),
+            cache_source_path=str(serving),
             # The empty-rebuild opt-out also relaxes the per-workspace scanner
             # gate (proceed with non-auto sources when the scanner is missing).
             allow_scanner_fallback=allow_empty,
         )
     except BaseException:
-        # Atomicity: the live index was never touched (temp+swap), so a mid-build
-        # failure leaves it byte-unchanged. Clear the partial temp so an orphan
-        # `.rebuild` can't accrete (the next build also clears it, but cleaning
-        # up on the failing path keeps the workspace tidy). BaseException so a
-        # KeyboardInterrupt mid-embed is cleaned too.
-        if temp_path.exists():
-            try:
-                temp_path.unlink()
-            except OSError:
-                pass
+        # The serving generation was never touched; clear the partial target so
+        # an orphan can't accrete (the janitor and the next build also sweep
+        # it). BaseException so a KeyboardInterrupt mid-embed is cleaned too.
+        _discard_generation(target)
         raise
 
     if (
         result.get('chunk_count', 0) == 0
-        and _existing_index_is_populated(str(src_path))
+        and _existing_index_is_populated(str(serving))
         and not allow_empty
     ):
-        try:
-            temp_path.unlink()
-        except OSError:
-            pass
+        _discard_generation(target)
         raise EmptyRebuildError(
             "global rebuild produced 0 chunks across all registered workspaces "
             "but the existing index is non-empty — refusing to wipe it. Check "
@@ -2994,7 +2948,12 @@ def build_global_index(config: Config, registry) -> dict:
             "DAECORE_ALLOW_EMPTY_REBUILD=1 to force."
         )
 
-    _atomic_swap_index(temp_path, src_path)  # atomic swap; bounces a serving daemon on Windows
+    try:
+        gens.commit_generation(src_path, target)  # quick_check + atomic pointer flip
+    except BaseException:
+        _discard_generation(target)
+        raise
+    gens.prune_generations(src_path)
     return result
 
 
@@ -3014,19 +2973,29 @@ def build_workspace_index(config: Config, registry, workspace_id: str) -> dict:
     Embeddings are computed BEFORE the write transaction (ONNX inference is slow);
     the delete+insert+meta then commit atomically, so a mid-embed failure leaves
     the live index untouched and a tx error rolls back cleanly.
+
+    The surgical replacement runs against a fresh GENERATION copy of the
+    serving index (``VACUUM INTO`` — consistent under a concurrent WAL
+    writer), installed by atomic pointer flip only after the transaction
+    commits and the artifact passes quick_check. The serving generation is
+    never written, so a live daemon's own index writers cannot interleave
+    with this out-of-process build.
     """
+    from daecore.storage import index_generations as gens
+
     src_path = Path(config.index_path)
+    serving = gens.resolve_index_path(src_path)
     entry = next(
         (e for e in registry.workspaces if e.workspace_id == workspace_id), None,
     )
     if (entry is None or len(registry.workspaces) <= 1
-            or not src_path.exists()
-            or not _existing_index_is_populated(str(src_path))):
+            or not serving.exists()
+            or not _existing_index_is_populated(str(serving))):
         return build_global_index(config, registry)
 
     effective_embedder = config.embedder_model
     effective_dim = storage.infer_embed_dim(effective_embedder)
-    probe = storage.open_db(str(src_path))
+    probe = storage.open_db(str(serving))
     try:
         idx_model = storage.get_meta(probe, 'embedder_model')
     finally:
@@ -3049,7 +3018,39 @@ def build_workspace_index(config: Config, registry, workspace_id: str) -> dict:
     for c in raw:
         c['workspace_id'] = workspace_id
 
-    conn = storage.open_db(str(src_path))
+    # Copy the serving generation to the next one and mutate the COPY. VACUUM
+    # INTO reads a consistent WAL snapshot, so it is correct even while the
+    # daemon writes the serving file (see index_snapshot.py for the rationale
+    # against plain file copies of a WAL-mode database).
+    target = gens.begin_generation(src_path)
+    snap = storage.open_db(str(serving))
+    try:
+        snap.execute('VACUUM INTO ?', (str(target),))
+    finally:
+        snap.close()
+
+    try:
+        result = _build_workspace_rows_into(
+            config, target, pcfg, raw,
+            workspace_id=workspace_id, entry=entry,
+            effective_embedder=effective_embedder, effective_dim=effective_dim,
+            discovered_names=discovered_names, allow_empty=allow_empty,
+        )
+        gens.commit_generation(src_path, target)  # quick_check + atomic pointer flip
+    except BaseException:
+        _discard_generation(target)
+        raise
+    gens.prune_generations(src_path)
+    return result
+
+
+def _build_workspace_rows_into(
+    config: Config, target: Path, pcfg, raw: list[dict], *,
+    workspace_id: str, entry, effective_embedder: str, effective_dim: int,
+    discovered_names, allow_empty: bool,
+) -> dict:
+    """The scoped delete+insert body, run against an uninstalled generation."""
+    conn = storage.open_db(str(target))
     try:
         storage.init_schema(conn, embed_dim=effective_dim)
         cache = _read_existing_embeddings(
@@ -3253,13 +3254,14 @@ def build_workspace_index(config: Config, registry, workspace_id: str) -> dict:
                 except Exception:  # noqa: BLE001 — manifest is an optimization
                     pass
 
-                # Graph refs populated INSIDE the corpus tx so the refresh
-                # is atomic with the replacement. The shared live index has no
-                # temp+swap (unlike the global core), so a ref-extraction failure
-                # AFTER a separate corpus commit would leave new chunks committed
-                # but old refs deleted with no replacement. `_populate_references_locked`
-                # does NOT manage its own tx; if it raises, the except below rolls
-                # the whole delete/insert/refs unit back to the pre-absorb state.
+                # Graph refs populated INSIDE the corpus tx so the refresh is
+                # atomic with the replacement: a ref-extraction failure after a
+                # separate corpus commit would leave new chunks committed but
+                # old refs deleted with no replacement (and the generation would
+                # still flip, installing that half-state).
+                # `_populate_references_locked` does NOT manage its own tx; if
+                # it raises, the except below rolls the whole
+                # delete/insert/refs unit back and the generation is discarded.
                 n_refs = 0
                 if pcfg.graph.enabled:
                     # Refs never cross a workspace boundary (full core invariant),
@@ -3317,10 +3319,13 @@ def build_index_into(config: Config, dest_path: str) -> dict:
         )
     started = time.perf_counter()
     # Point the core's config at dest_path (mirror build_global_index's
-    # temp-build replace) and capture cache_source_path from the ORIGINAL live
-    # index first, so the out-of-place build reads the warm cache from the live
-    # index while writing into dest_path.
-    cache_source = str(config.index_path)
+    # temp-build replace) and capture cache_source_path from the SERVING
+    # generation, so the out-of-place build reads the warm cache from the live
+    # index while writing into dest_path. Resolution matters: under a pointer
+    # layout the bare index_path does not exist, and an unresolved path here
+    # silently skips the cache — every rebuild would cold re-embed the corpus.
+    from daecore.storage.index_generations import resolve_index_path
+    cache_source = str(resolve_index_path(Path(config.index_path)))
     result = _build_global_index_core(
         dataclasses.replace(config, index_path=Path(dest_path)),
         registry, dest_path,

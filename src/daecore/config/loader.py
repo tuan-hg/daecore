@@ -1130,7 +1130,9 @@ def _read_index_embedder(index_path) -> str | None:
     any read error (missing / locked / encrypted-at-rest index) returns None so
     the caller keeps its configured/default embedder rather than crashing.
     """
-    p = Path(index_path)
+    from daecore.storage.index_generations import resolve_index_path
+
+    p = resolve_index_path(Path(index_path))
     if not p.exists():
         return None
     try:

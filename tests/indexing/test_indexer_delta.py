@@ -36,6 +36,7 @@ from daecore.config import (
     SourceConfig,
 )
 from daecore.retrieval import indexer
+from daecore.storage.index_generations import resolve_index_path
 
 # ---------------------------------------------------------------------------
 # Stub embedder — yields objects whose .tolist() returns a 768-dim zero
@@ -73,6 +74,12 @@ BODY_C = "Third section body inserted during a modify-flow assertion here."
 
 _WSID = "ws-a"
 
+# Regression guard: `delta_update_for_file` must resolve the generation pointer
+# before its exists-gate (indexer.py ~L1600). Under the generational layout the
+# bare index.db is retired by prune_generations, so a raw gate would make every
+# delta a silent no-op until the next full refresh. Fixed in src; this suite
+# keeps production's exact call shape as the guard.
+
 
 def _make_config(repo: Path, *, graph: GraphConfig | None = None) -> Config:
     # `workspace_id=_WSID`: `_seeded_index` builds through the SOLE global core,
@@ -99,8 +106,14 @@ def _make_config(repo: Path, *, graph: GraphConfig | None = None) -> Config:
     )
 
 
+# Seeds go through the generational build (index.db.gen-NNNN + pointer flip),
+# so every raw read/write helper resolves the logical base path to the served
+# generation first — connecting to the bare path creates an empty sibling file.
+# resolve_index_path is a no-op pass-through for hand-seeded legacy-layout
+# fixtures (no pointer present).
+
 def _chunk_count(db_path: Path) -> int:
-    conn = sqlite3.connect(str(db_path))
+    conn = sqlite3.connect(str(resolve_index_path(db_path)))
     try:
         return conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
     finally:
@@ -108,7 +121,7 @@ def _chunk_count(db_path: Path) -> int:
 
 
 def _ref_count_for(db_path: Path, dst_path: str) -> int:
-    conn = sqlite3.connect(str(db_path))
+    conn = sqlite3.connect(str(resolve_index_path(db_path)))
     try:
         return conn.execute(
             "SELECT COUNT(*) FROM chunk_references WHERE dst_source_path = ?",
@@ -119,7 +132,7 @@ def _ref_count_for(db_path: Path, dst_path: str) -> int:
 
 
 def _source_path_count(db_path: Path, source_path: str) -> int:
-    conn = sqlite3.connect(str(db_path))
+    conn = sqlite3.connect(str(resolve_index_path(db_path)))
     try:
         return conn.execute(
             "SELECT COUNT(*) FROM chunks WHERE source_path = ?",
@@ -130,7 +143,7 @@ def _source_path_count(db_path: Path, source_path: str) -> int:
 
 
 def _meta(db_path: Path, key: str) -> str | None:
-    conn = sqlite3.connect(str(db_path))
+    conn = sqlite3.connect(str(resolve_index_path(db_path)))
     conn.row_factory = sqlite3.Row
     try:
         return storage.get_meta(conn, key)
@@ -147,7 +160,7 @@ def _set_watermark(db_path: Path, epoch: float) -> None:
     mtimes it also fixes — making mid-batch-failure re-discovery
     deterministic regardless of the real wall clock.
     """
-    conn = sqlite3.connect(str(db_path))
+    conn = sqlite3.connect(str(resolve_index_path(db_path)))
     try:
         storage.set_meta(conn, "indexed_at", str(int(epoch)))
         storage.set_meta(conn, "indexed_at_micro", repr(float(epoch)))
@@ -163,7 +176,7 @@ def _facet_snapshot(db_path: Path) -> dict[str, tuple]:
     consults — not just chunk counts — so a delta that lands the right rows
     with the wrong facets still fails the parity assertion.
     """
-    conn = sqlite3.connect(str(db_path))
+    conn = sqlite3.connect(str(resolve_index_path(db_path)))
     conn.row_factory = sqlite3.Row
     try:
         rows = conn.execute(
@@ -365,7 +378,7 @@ class DeltaUpdateTests(unittest.TestCase):
         self.assertGreater(r["deleted"], 0)
 
         # No chunks remain for the deleted path.
-        conn = sqlite3.connect(str(cfg.index_path))
+        conn = sqlite3.connect(str(resolve_index_path(cfg.index_path)))
         try:
             remaining = conn.execute(
                 "SELECT COUNT(*) FROM chunks WHERE source_path = ?",
@@ -513,7 +526,10 @@ class DeltaDurabilityTests(unittest.TestCase):
         with _stub_embedder():
             _seed_via_global_core(full_cfg)
         snap = _facet_snapshot(sibling)
-        sibling.unlink()
+        # The build installs a generation + pointer; the bare sibling path may
+        # never exist. Sweep every artifact of the sibling index.
+        for leftover in self.repo.glob("full.db*"):
+            leftover.unlink(missing_ok=True)
         return snap
 
     # ------------------------------------------------------------------
@@ -536,6 +552,27 @@ class DeltaDurabilityTests(unittest.TestCase):
             before_nonce,
             after_nonce,
             "single-file delta must bump the freshness watermark (rebuild_nonce)",
+        )
+
+    def test_bump_index_watermark_advances_meta_under_generational_layout(self) -> None:
+        """`_bump_index_watermark` (the batched-refresh finalizer, distinct from
+        the per-file bump above) must resolve the pointer before its exists-gate.
+        A generational build retires the bare index.db, so a raw
+        `Path(config.index_path).exists()` gate is False and the freshness meta
+        (indexed_at / rebuild_nonce) silently never advances after a batched
+        incremental refresh — staleness detection and nonce-keyed cache
+        invalidation then read forever-stale meta.
+        """
+        self.assertFalse(
+            Path(self.cfg.index_path).exists(),
+            "precondition: the generational build leaves no bare index.db",
+        )
+        before = _meta(self.cfg.index_path, "rebuild_nonce")
+        indexer._bump_index_watermark(self.cfg)
+        after = _meta(self.cfg.index_path, "rebuild_nonce")
+        self.assertNotEqual(
+            before, after,
+            "_bump_index_watermark must advance the watermark on the resolved index",
         )
 
     # ------------------------------------------------------------------
@@ -639,7 +676,7 @@ class WorkspaceAwareDeltaTests(unittest.TestCase):
         conn = storage.open_db(str(self.shared_index))
         try:
             storage.init_schema(conn, embed_dim=_EMBED_DIM)
-            for repo, wsid, body, head in (
+            for _repo, wsid, body, head in (
                 (self.repo_a, self._WS_A, BODY_A, "Alpha A"),
                 (self.repo_b, self._WS_B, BODY_B, "Beta B"),
             ):

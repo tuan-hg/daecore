@@ -907,7 +907,11 @@ def _build_global(global_config, registry):
 
 
 def _chunks_by_workspace(index_path: Path) -> dict[str, int]:
-    conn = sqlite3.connect(str(index_path))
+    # build_global_index installs generationally (index.db.gen-NNNN + pointer
+    # flip); resolve the logical base path to the served generation before a
+    # raw connect, or this silently opens/creates an empty sibling file.
+    from daecore.storage.index_generations import resolve_index_path
+    conn = sqlite3.connect(str(resolve_index_path(index_path)))
     try:
         return {
             wsid: n
@@ -978,7 +982,8 @@ def test_tomlless_workspace_indexes_nonzero_chunks(tmp_path):
 
     # The junk .jsonl and the eval/ fixture must not have contributed chunks:
     # the only indexed source_path should be the guide.
-    conn = sqlite3.connect(str(cfg.index_path))
+    from daecore.storage.index_generations import resolve_index_path
+    conn = sqlite3.connect(str(resolve_index_path(cfg.index_path)))
     try:
         paths = {
             r[0]

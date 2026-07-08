@@ -8,7 +8,6 @@ instance created early in daecore.server.__init__ before this module is loaded.
 from __future__ import annotations
 
 import time
-from pathlib import Path
 
 from mcp.server.fastmcp import Context
 
@@ -32,16 +31,16 @@ def health(ctx: Context | None = None) -> str:
     returning nothing?", "is the index even built?") — health surfaces the
     state Daecore is operating against without rebuilding anything.
     """
-    from pathlib import Path
 
     import daecore.server as _s
     from daecore import storage
+    from daecore.storage.index_generations import index_exists
 
     _s._check_mcp_rate_limit('health', ctx)
     t0 = time.perf_counter()
     config = _s._get_config()
     building = _s.index_build_in_progress()
-    if not Path(config.index_path).exists():
+    if not index_exists(config.index_path):
         body = (
             f"index missing at {config.index_path}\n"
             + ("first build in progress — serving empty until ready\n" if building
@@ -139,6 +138,7 @@ def refresh_archive(ctx: Context | None = None) -> str:
     from daecore.retrieval.searcher import SemanticSearcher
     from daecore.server import _state
     from daecore.server import cache as server_cache
+    from daecore.storage.index_generations import index_exists
 
     _s._check_mcp_rate_limit('refresh_archive', ctx)
     if not envconf.get('DAECORE_MCP_ALLOW_REFRESH'):
@@ -170,7 +170,7 @@ def refresh_archive(ctx: Context | None = None) -> str:
                 reranker_model=config.reranker_model,
             )
             _state._stale_check_done = True
-    if Path(config.index_path).exists():
+    if index_exists(config.index_path):
         conn = storage.open_db(str(config.index_path))
         try:
             count = storage.get_chunk_count(conn)
@@ -203,10 +203,12 @@ def set_active_workspace(workspace_id: str, ctx: Context | None = None) -> str:
     """Set the active workspace for scoped recall (accepts a workspace id OR display name).
 
     **Call when:** you are working across several absorbed workspaces and want
-    ``scope='active'`` / ``workspaces='active'`` recalls — and, under the shipped
-    ``[recall.cross_workspace] default = "active"``, bare recalls too — to narrow
-    the CORPUS to one workspace. Reversible and idempotent: re-run any time, or
-    pass a different id to switch.
+    ``scope='active'`` / ``workspaces='active'`` recalls to narrow the CORPUS to
+    one workspace. Under the shipped ``[recall.cross_workspace] default =
+    "global"`` a BARE recall is NOT narrowed — every workspace stays visible and
+    the active one is only a soft relevance prior; pass ``scope='active'`` (or
+    pin ``workspaces=``) for a hard single-workspace filter. Reversible and
+    idempotent: re-run any time, or pass a different id to switch.
 
     Memory recall is unaffected by the active workspace in this release
     (cross-workspace memory stays visible; per-workspace memory isolation is the

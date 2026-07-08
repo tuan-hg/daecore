@@ -22,6 +22,7 @@ from pathlib import Path
 from daecore import storage
 from daecore.config import Config
 from daecore.parsers import expand_paths
+from daecore.storage.index_generations import index_exists
 from daecore.term import task as _term_task
 
 
@@ -186,7 +187,7 @@ def _workspace_config_from_manifest(workspace_id: str, root: Path, index_path):
     load-bearing contract: a manifest miss must never break recall registration.
     """
     try:
-        if not Path(index_path).exists():
+        if not index_exists(index_path):
             return None
         from daecore.config import loader as _loader
         conn = storage.open_db(str(index_path))

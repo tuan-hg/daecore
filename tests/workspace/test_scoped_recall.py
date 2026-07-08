@@ -25,6 +25,7 @@ from daecore.config.loader import _parse_cross_workspace
 from daecore.config.scope import auto_detect_scope_mode
 from daecore.retrieval import indexer
 from daecore.retrieval.searcher import SemanticSearcher
+from daecore.storage.index_generations import resolve_index_path
 from daecore.workspace.registry import (
     WorkspaceEntry,
     active_workspace_path,
@@ -274,7 +275,10 @@ def _build_two_workspace_index(tmp_path):
 
 
 def _rowids_for(index_path, wsid):
-    conn = sqlite3.connect(str(index_path))
+    # Builds go generational (index.db.gen-NNNN + pointer flip); resolve the
+    # logical base path to the currently-served generation before opening a
+    # raw connection, or this silently connects to a nonexistent/empty file.
+    conn = sqlite3.connect(str(resolve_index_path(index_path)))
     try:
         return {
             int(r[0])
@@ -286,6 +290,21 @@ def _rowids_for(index_path, wsid):
         conn.close()
 
 
+def _open_searcher(cfg) -> SemanticSearcher:
+    # SemanticSearcher._load() pre-checks Path(db_path).exists() on the
+    # LOGICAL path before ever calling storage.open_db (which self-resolves
+    # the pointer). Under the generational layout the bare base file doesn't
+    # exist once a pointer is installed, so an unresolved path here leaves
+    # searcher.conn = None. Resolve first, matching the production call
+    # sites that open an already-built index (e.g. server/lifecycle.py's
+    # get_searcher).
+    return SemanticSearcher(
+        str(resolve_index_path(cfg.index_path)),
+        embedder_model=cfg.embedder_model,
+        reranker_model=cfg.reranker_model,
+    )
+
+
 class TestRowidsForWorkspace:
     def test_in_filter_excludes_other_workspace(self, tmp_path):
         cfg = _build_two_workspace_index(tmp_path)
@@ -293,11 +312,7 @@ class TestRowidsForWorkspace:
         rows_b = _rowids_for(cfg.index_path, "ws-b")
         assert rows_a and rows_b  # both workspaces produced corpus rows
 
-        searcher = SemanticSearcher(
-            str(cfg.index_path),
-            embedder_model=cfg.embedder_model,
-            reranker_model=cfg.reranker_model,
-        )
+        searcher = _open_searcher(cfg)
         try:
             scoped = searcher._rowids_for_workspace(("ws-a",))
             assert rows_a <= scoped, "ws-a corpus rows must be in scope"
@@ -312,18 +327,14 @@ class TestRowidsForWorkspace:
         cfg = _build_two_workspace_index(tmp_path)
         rows_b = _rowids_for(cfg.index_path, "ws-b")
 
-        conn = sqlite3.connect(str(cfg.index_path))
+        conn = sqlite3.connect(str(resolve_index_path(cfg.index_path)))
         try:
             conn.execute("UPDATE chunks SET workspace_id = NULL WHERE workspace_id = 'ws-b'")
             conn.commit()
         finally:
             conn.close()
 
-        searcher = SemanticSearcher(
-            str(cfg.index_path),
-            embedder_model=cfg.embedder_model,
-            reranker_model=cfg.reranker_model,
-        )
+        searcher = _open_searcher(cfg)
         try:
             scoped = searcher._rowids_for_workspace(("ws-a",))
             assert rows_b <= scoped, "NULL-workspace rows must be exempt (always visible)"
@@ -336,7 +347,7 @@ class TestRowidsForWorkspace:
         # axis, not the corpus workspace filter. Exemption is by memory_class,
         # not by NULL workspace_id — which stamped memory rows no longer carry.
         cfg = _build_two_workspace_index(tmp_path)
-        conn = sqlite3.connect(str(cfg.index_path))
+        conn = sqlite3.connect(str(resolve_index_path(cfg.index_path)))
         try:
             conn.execute(
                 "UPDATE chunks SET memory_class = 'written' WHERE workspace_id = 'ws-b'"
@@ -352,11 +363,7 @@ class TestRowidsForWorkspace:
             conn.close()
         assert stamped  # the re-tagged rows exist
 
-        searcher = SemanticSearcher(
-            str(cfg.index_path),
-            embedder_model=cfg.embedder_model,
-            reranker_model=cfg.reranker_model,
-        )
+        searcher = _open_searcher(cfg)
         try:
             scoped = searcher._rowids_for_workspace(("ws-a",))
             assert stamped <= scoped, (
@@ -367,11 +374,7 @@ class TestRowidsForWorkspace:
 
     def test_cache_keyed_by_workspace_set(self, tmp_path):
         cfg = _build_two_workspace_index(tmp_path)
-        searcher = SemanticSearcher(
-            str(cfg.index_path),
-            embedder_model=cfg.embedder_model,
-            reranker_model=cfg.reranker_model,
-        )
+        searcher = _open_searcher(cfg)
         try:
             a_only = searcher._rowids_for_workspace(("ws-a",))
             both = searcher._rowids_for_workspace(("ws-a", "ws-b"))
@@ -686,11 +689,7 @@ class TestExpansionScoping:
         # threaded workspace_rowids, so a re-drop on ANY return path is caught.
         monkeypatch.setenv("DAECORE_PARAPHRASE_ROUTE", "0")
         cfg = _build_two_workspace_index(tmp_path)
-        searcher = SemanticSearcher(
-            str(cfg.index_path),
-            embedder_model=cfg.embedder_model,
-            reranker_model=cfg.reranker_model,
-        )
+        searcher = _open_searcher(cfg)
         captured: list = []
         orig = searcher._maybe_adaptive_expand
 
@@ -727,11 +726,7 @@ class TestExpansionScoping:
         # query lands on the MAIN fall-through return.
         monkeypatch.setenv("DAECORE_PARAPHRASE_ROUTE", "0")
         cfg = _build_two_workspace_index(tmp_path)
-        searcher = SemanticSearcher(
-            str(cfg.index_path),
-            embedder_model=cfg.embedder_model,
-            reranker_model=cfg.reranker_model,
-        )
+        searcher = _open_searcher(cfg)
         captured: list = []
         orig = searcher._maybe_adaptive_expand
 
@@ -772,11 +767,7 @@ class TestExpansionScoping:
         monkeypatch.setenv("DAECORE_RERANK_MODE", "off")
         monkeypatch.delenv("DAECORE_ADAPTIVE_TOPK", raising=False)
         cfg = _build_two_workspace_index(tmp_path)
-        searcher = SemanticSearcher(
-            str(cfg.index_path),
-            embedder_model=cfg.embedder_model,
-            reranker_model=cfg.reranker_model,
-        )
+        searcher = _open_searcher(cfg)
         captured: list = []
         orig = searcher._maybe_adaptive_expand
 

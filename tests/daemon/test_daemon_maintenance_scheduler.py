@@ -299,3 +299,47 @@ class NoMaintenanceAttributeTests:
         cfg = SimpleNamespace(update=SimpleNamespace(auto=False))
         result = daemon_commands._start_scheduler(config=cfg)
         assert result is None
+
+
+class ArtifactPruneSchedulerTests:
+    """The janitor's only automatic caller — the daily ``artifact_prune`` task.
+
+    Registration is gated by ``DAECORE_ARTIFACT_PRUNE_DISABLED`` (registered in
+    envconf.REGISTRY; a missing registration would KeyError-crash daemon
+    bootstrap before a single task registered). The scheduler only starts when
+    some task is enabled, so these piggyback on ``decay_enabled=True``.
+    """
+
+    def _start_with_decay(self, monkeypatch, tmp_path):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        import daecore.memory as _mem_pkg
+        import daecore.memory.decay as _decay_mod
+        monkeypatch.setattr(_mem_pkg, 'MemoryStore', lambda cfg: SimpleNamespace())
+        monkeypatch.setattr(
+            _decay_mod, 'apply_decay',
+            lambda store, *, apply=False: {'checked': 0, 'decayed': 0, 'applied': apply},
+        )
+        stop = threading.Event()
+        cfg = _make_cfg(decay_enabled=True, interval_sec=86400)
+        scheduler = daemon_commands._start_scheduler(
+            config=cfg, stop_event=stop, wake_sec=9999.0,
+        )
+        stop.set()
+        return scheduler
+
+    def test_artifact_prune_registered_and_fires_by_default(self, monkeypatch, tmp_path):
+        monkeypatch.delenv('DAECORE_ARTIFACT_PRUNE_DISABLED', raising=False)
+        scheduler = self._start_with_decay(monkeypatch, tmp_path)
+        assert scheduler is not None
+        assert scheduler.last_run('artifact_prune') is not None, (
+            'the artifact_prune hygiene task (janitor auto-caller) must register '
+            'and fire on the initial replay by default'
+        )
+
+    def test_artifact_prune_suppressed_when_disabled(self, monkeypatch, tmp_path):
+        monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
+        scheduler = self._start_with_decay(monkeypatch, tmp_path)
+        assert scheduler is not None
+        assert scheduler.last_run('artifact_prune') is None, (
+            'DAECORE_ARTIFACT_PRUNE_DISABLED=1 must suppress the prune task'
+        )

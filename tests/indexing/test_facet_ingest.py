@@ -32,6 +32,7 @@ from daecore.config import (
 from daecore.config.schema import OverrideConfig
 from daecore.retrieval import facet_classifier as fc
 from daecore.retrieval import indexer
+from daecore.storage.index_generations import resolve_index_path
 from daecore.workspace.registry import (
     WorkspaceEntry,
     load_registry,
@@ -142,7 +143,10 @@ def _make_config(repo: Path, overrides=()) -> Config:
 
 
 def _rows(db_path: Path) -> dict[str, sqlite3.Row]:
-    conn = sqlite3.connect(str(db_path))
+    # Builds install generationally (index.db.gen-NNNN + pointer flip); raw
+    # reads must resolve the logical base path to the served generation, or
+    # they connect to a nonexistent/empty sibling file.
+    conn = sqlite3.connect(str(resolve_index_path(db_path)))
     conn.row_factory = sqlite3.Row
     try:
         out = {}
@@ -158,7 +162,7 @@ def _rows(db_path: Path) -> dict[str, sqlite3.Row]:
 
 
 def _meta(db_path: Path, key: str):
-    conn = sqlite3.connect(str(db_path))
+    conn = sqlite3.connect(str(resolve_index_path(db_path)))
     conn.row_factory = sqlite3.Row
     try:
         return storage.get_meta(conn, key)
@@ -268,7 +272,7 @@ class FacetIngestCompositionTests(unittest.TestCase):
 
         _build_isolated(cfg)
 
-        conn = sqlite3.connect(str(cfg.index_path))
+        conn = sqlite3.connect(str(resolve_index_path(cfg.index_path)))
         conn.row_factory = sqlite3.Row
         try:
             rows = conn.execute(
@@ -349,7 +353,7 @@ class FacetIngestCompositionTests(unittest.TestCase):
 
         _build_isolated(cfg)
 
-        conn = sqlite3.connect(str(cfg.index_path))
+        conn = sqlite3.connect(str(resolve_index_path(cfg.index_path)))
         conn.row_factory = sqlite3.Row
         try:
             rows = conn.execute(
@@ -392,7 +396,7 @@ class FacetIngestCompositionTests(unittest.TestCase):
 
         _build_isolated(cfg)
 
-        conn = sqlite3.connect(str(cfg.index_path))
+        conn = sqlite3.connect(str(resolve_index_path(cfg.index_path)))
         conn.row_factory = sqlite3.Row
         try:
             rows = conn.execute(
@@ -502,7 +506,7 @@ class FacetIngestCompositionTests(unittest.TestCase):
         self.assertIn(mem_text, seen, "cold build must embed the memory content")
         # The memory row landed in the index (mem:<id>).
         import sqlite3 as _sql
-        conn = _sql.connect(str(self.cfg.index_path))
+        conn = _sql.connect(str(resolve_index_path(self.cfg.index_path)))
         try:
             n_mem = conn.execute(
                 "SELECT COUNT(*) FROM chunks WHERE source = 'memory'"
@@ -520,7 +524,7 @@ class FacetIngestCompositionTests(unittest.TestCase):
 
 
 def _corpus_dates(db_path: Path) -> dict[str, str | None]:
-    conn = sqlite3.connect(str(db_path))
+    conn = sqlite3.connect(str(resolve_index_path(db_path)))
     conn.row_factory = sqlite3.Row
     try:
         out: dict[str, str | None] = {}

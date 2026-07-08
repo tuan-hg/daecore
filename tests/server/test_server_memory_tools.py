@@ -125,10 +125,15 @@ class RecallMemoryTests(unittest.TestCase):
              patch('daecore.memory.MemoryStore', autospec=True) as fake_store:
             fake_store.return_value = object()
             body = server.recall_memory('regional payout fees')
+        # The first line is the `_format_retrieval_summary` banner (banner.py):
+        # "**Retrieval:** N memory store(s) searched; N memory/memories found;
+        # N memory/memories retrieved." — the metrics-joined ` · ` style banner
+        # only renders when DAECORE_BANNER is enabled, which this test config
+        # is not, so the summary line is what actually appears first.
         banner = body.splitlines()[0]
-        self.assertIn(' · 1 memory store · ', banner)
-        self.assertIn(' · 1 memory found · ', banner)
-        self.assertIn(' · 1 memory retrieved · ', banner)
+        self.assertIn('1 memory store searched', banner)
+        self.assertIn('1 memory found', banner)
+        self.assertIn('1 memory retrieved', banner)
         self.assertNotIn('hits', banner)
         self.assertIn('Generated Memory', body)
         self.assertIn('memory:m-abc', body)
@@ -418,10 +423,13 @@ class BriefBudgetTests(unittest.TestCase):
              patch('daecore.memory.MemoryStore', autospec=True):
             body = server.brief('q')
 
+        # First line is the `_format_retrieval_summary` banner (banner.py), not
+        # the metrics-joined ` · ` style banner — that only renders when
+        # DAECORE_BANNER is enabled, which this test config is not.
         banner = body.splitlines()[0]
-        self.assertIn(' · 2 sources · ', banner)
-        self.assertIn(' · 3 results found · ', banner)
-        self.assertIn(' · 2 context items retrieved · ', banner)
+        self.assertIn('2 sources searched', banner)
+        self.assertIn('3 results found', banner)
+        self.assertIn('2 context items retrieved', banner)
         self.assertNotIn('hits', banner)
         # Assert the count phrase only — not the trailing punctuation. The
         # banner may append an honest "; index build in progress — results
@@ -568,7 +576,10 @@ class BriefBudgetTests(unittest.TestCase):
                    side_effect=PermissionError('store lock denied')):
             body = server.brief('q')
 
-        self.assertIn('brief', body)
+        # Degrade-not-crash: the tool must still return a well-formed context
+        # bundle (render_context_bundle's title header), carrying the visible
+        # degraded-memory reason, rather than an error or an empty/garbled body.
+        self.assertIn('# Agent context for: q', body)
         self.assertIn('memory_store_unavailable', body)
         self.assertNotIn('Error executing tool', body)
 

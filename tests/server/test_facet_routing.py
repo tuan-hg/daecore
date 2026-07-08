@@ -35,6 +35,7 @@ from daecore.config import (
 )
 from daecore.retrieval import indexer
 from daecore.retrieval.searcher import SemanticSearcher
+from daecore.storage.index_generations import resolve_index_path
 
 # ---------------------------------------------------------------------------
 # Deterministic 768-d embedder — same as test_facet_ingest.py
@@ -139,7 +140,16 @@ def _build_facet_db(db_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 def _open_searcher(db_path: Path) -> SemanticSearcher:
-    return SemanticSearcher(str(db_path), embedder_model=_EMBEDDER_LABEL)
+    # Resolve the logical base path to its currently-served generation file
+    # first: SemanticSearcher._load() gates on Path(db_path).exists() BEFORE
+    # calling storage.open_db (which self-resolves the pointer), so passing
+    # the unresolved base path leaves conn=None once a build has moved to
+    # the generational index.db.gen-NNNN + pointer layout. A no-op when no
+    # pointer exists yet (the raw _build_facet_db/_build_authority_db
+    # fixtures write directly to the bare path).
+    return SemanticSearcher(
+        str(resolve_index_path(db_path)), embedder_model=_EMBEDDER_LABEL
+    )
 
 
 # ===========================================================================

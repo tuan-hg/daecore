@@ -15,9 +15,10 @@ MAINTENANCE_SCHEMA_VERSION = 1
 
 def _read_index_summary(config) -> dict[str, Any]:
     from daecore import storage
+    from daecore.storage.index_generations import index_exists
 
     summary: dict[str, Any] = {
-        'exists': Path(config.index_path).exists(),
+        'exists': index_exists(config.index_path),
         'chunk_count': 0,
         'indexed_at': None,
         'embedder_model': None,

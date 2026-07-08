@@ -88,6 +88,7 @@ from daecore.cli.memory_commands import (
 )
 from daecore.cli.parser import main
 from daecore.cli.portable_commands import cmd_export, cmd_import
+from daecore.cli.prune_commands import cmd_prune
 from daecore.cli.reconcile_commands import cmd_reconcile
 from daecore.cli.relocate_commands import cmd_relocate_home
 from daecore.cli.restart_commands import (

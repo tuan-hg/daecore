@@ -312,9 +312,12 @@ class CliTests:
         assert command == 'C:/bin/daecore-mcp.exe'
         assert cursor_mcp_doc['mcpServers']['daecore']['args'] == []
         assert cursor_mcp_doc['mcpServers']['daecore']['_daecore_owned'] == 'cursor.mcp.daecore@1'
-        # Project still owns AGENTS.md and copilot instructions.
+        # AGENTS.md pre-exists in the fixture (agents_md merges into it). Copilot
+        # is NOT auto-created: only `.github/` is present (no copilot-instructions.md),
+        # and Daecore never sprinkles that file — it mirrors the CLAUDE.md host and
+        # joins one the repo already authors.
         assert (scaffolded / 'AGENTS.md').exists()
-        assert (scaffolded / '.github' / 'copilot-instructions.md').exists()
+        assert not (scaffolded / '.github' / 'copilot-instructions.md').exists()
         assert not (scaffolded / '.claude' / 'hooks' / 'lib' / 'daecore-risk-domains.json').exists()
         # Project Claude dirs should NOT carry hook scripts under user-scope default.
         assert not (scaffolded / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js').exists()

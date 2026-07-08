@@ -31,6 +31,12 @@ from daecore.retrieval.indexer import (
     build_global_index,
     build_workspace_index,
 )
+# Builds (global AND scoped — build_workspace_index VACUUM-INTO-copies the
+# serving generation and commits via pointer flip) install generationally:
+# the bare logical index.db filename is never written, so existence checks
+# must go through the pointer. Reads in this module already self-resolve via
+# storage.open_db.
+from daecore.storage.index_generations import index_exists
 from daecore.workspace.registry import Registry, WorkspaceEntry
 
 # Default model is Alibaba-NLP/gte-modernbert-base → 768d
@@ -190,7 +196,7 @@ class TestFallbacksToFullRebuild:
 
         # Seed a 2-workspace index with model X
         _seed_index(index_path, root_a, "ws-a", root_b, "ws-b")
-        assert index_path.exists()
+        assert index_exists(index_path)
 
         # Now build_workspace_index with a DIFFERENT embedder model
         entry_a = _make_entry("ws-a", root_a)
@@ -356,7 +362,7 @@ class TestManifestWritten:
                 os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
                 build_global_index(cfg_anchor, registry)
 
-        assert index_path.exists()
+        assert index_exists(index_path)
 
         # Now do a scoped re-absorb of ws-toml-less via build_workspace_index
         # We patch _resolve_workspace_config to return a minimal autodetect config
@@ -440,7 +446,7 @@ class TestScopedAbsorbPreservesMemoryRows:
         #    (it falls back to full rebuild when only one workspace exists or
         #    the index is absent).
         _seed_index(index_path, root_a, "ws-a", root_b, "ws-b")
-        assert index_path.exists()
+        assert index_exists(index_path)
 
         # 2. Seed a MEMORY row tagged with ws-a's workspace_id directly into
         #    the live index, mimicking what index_projection.project_record does.
@@ -565,7 +571,7 @@ class TestEmptyResultGuard:
         index_path = tmp_path / "home" / "index.db"
         index_path.parent.mkdir(parents=True, exist_ok=True)
         _seed_index(index_path, root_a, "ws-a", root_b, "ws-b")
-        assert index_path.exists()
+        assert index_exists(index_path)
         return root_a, root_b, index_path
 
     def test_populated_to_empty_default_refuses_and_preserves(
@@ -728,7 +734,7 @@ class TestScopedGraphRefreshAtomic:
             with mock.patch.dict(os.environ):
                 os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
                 build_global_index(cfg, registry)
-        assert index_path.exists()
+        assert index_exists(index_path)
 
         def _snapshot():
             conn = storage.open_db(str(index_path))

@@ -40,6 +40,7 @@ _stub_sqlite_vec()
 from daecore.config import load_config  # noqa: E402
 from daecore.retrieval import indexer  # noqa: E402
 from daecore.retrieval.indexer import ScannerUnavailableError  # noqa: E402
+from daecore.storage.index_generations import index_exists  # noqa: E402
 from daecore.workspace.registry import (  # noqa: E402
     WorkspaceEntry,
     load_registry,
@@ -94,9 +95,12 @@ def test_build_index_raises_when_scanner_missing_and_no_override(tmp_path):
         with pytest.raises(ScannerUnavailableError):
             indexer.build_index(cfg)
 
-    # No index swapped into place (the build raised before any swap).
-    assert not cfg.index_path.exists(), (
-        "build_index must not create an index when the scanner is unavailable"
+    # No index installed (the build raised before any pointer commit). Check
+    # through the generational pointer: the bare logical path is never written
+    # even by a SUCCESSFUL build, so a bare-path exists() check would
+    # false-pass against a wrongly committed generation.
+    assert not index_exists(cfg.index_path), (
+        "build_index must not install an index when the scanner is unavailable"
     )
 
 

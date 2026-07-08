@@ -23,6 +23,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from daecore.storage import open_db
+from daecore.storage.index_generations import index_exists
 
 
 @dataclass(frozen=True)
@@ -61,7 +62,7 @@ def seed_demo_queries(
     vary ``cache_hit`` and ``duration_ms`` so the dashboard ribbons show
     realistic variance.
     """
-    if not index_path.exists():
+    if not index_exists(index_path):
         return SeedDemoResult(
             status='no_index',
             written=0,

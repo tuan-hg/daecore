@@ -19,6 +19,7 @@ import pytest
 
 from daecore.cli import cmd_absorb
 from daecore.retrieval import indexer
+from daecore.storage.index_generations import index_exists
 from daecore.workspace.registry import load_registry, read_active_workspace
 
 _DIM = 768
@@ -69,7 +70,9 @@ def test_absorb_registers_and_builds(tmp_path, capsys):
     registry = load_registry()
     assert registry is not None and len(registry.workspaces) == 1
     # The shared index exists and carries the absorbed workspace's chunks.
-    assert (tmp_path / "home" / "index.db").exists()
+    # Builds install generationally (index.db.gen-NNNN + pointer flip), so the
+    # bare logical filename is never written — resolve via the pointer.
+    assert index_exists(tmp_path / "home" / "index.db")
 
 
 def test_absorb_build_failure_keeps_registry_and_returns_1(tmp_path, capsys):

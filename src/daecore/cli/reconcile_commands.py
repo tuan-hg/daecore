@@ -49,15 +49,16 @@ def _stored_fingerprints(args) -> dict[str, str | None]:
     from daecore.config.schema import _effective_embedder_max_seq
     from daecore.memory import MemoryStore
     from daecore.memory.migrations.content_migration import read_store_meta
+    from daecore.storage.index_generations import index_exists as _index_exists
 
     config = _load_config(args)
     fingerprints: dict[str, str | None] = {
         'schema_version': None,
         'embedder_model': None,
     }
-    index_exists = config.index_path.exists()
+    has_index = _index_exists(config.index_path)
     index_classifier_version: str | None = None
-    if index_exists:
+    if has_index:
         conn = storage.open_db(config.index_path)
         try:
             fingerprints['schema_version'] = storage.get_meta(conn, 'schema_version')
@@ -80,7 +81,7 @@ def _stored_fingerprints(args) -> dict[str, str | None]:
             conn.close()
 
     store_classifier_version = read_store_meta(MemoryStore(config)).get('classifier_version')
-    if index_exists:
+    if has_index:
         fingerprints['classifier_version'] = (
             index_classifier_version
             if index_classifier_version == store_classifier_version

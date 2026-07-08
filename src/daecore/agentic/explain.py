@@ -1,7 +1,6 @@
 """Agent-facing retrieval explanation reports."""
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 from daecore.agentic.evidence import EVIDENCE_SCHEMA_VERSION, attach_evidence
@@ -21,6 +20,7 @@ def explain_query(
     from daecore import storage
     from daecore.retrieval.indexer import _index_is_stale, make_embedder, query_path_providers
     from daecore.retrieval.searcher import SemanticSearcher
+    from daecore.storage.index_generations import index_exists
 
     query = ' '.join((query or '').split())
     if not query:
@@ -39,7 +39,7 @@ def explain_query(
         'top_k': top_k,
         'threshold': threshold,
         'index_path': str(config.index_path),
-        'index_exists': Path(config.index_path).exists(),
+        'index_exists': index_exists(config.index_path),
         'index_stale': False,
         'index_signature': config.index_signature(),
         'results': [],

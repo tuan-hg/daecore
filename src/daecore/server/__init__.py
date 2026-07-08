@@ -455,11 +455,13 @@ def resource_sources() -> str:
 @mcp.resource("daecore://index/stats")
 def resource_index_stats() -> str:
     """Read-only SQLite index statistics for agent inventory checks."""
+    from daecore.storage.index_generations import index_exists
+
     config = _get_config()
     payload = {
         'schema_version': 1,
         'index_path': str(config.index_path),
-        'exists': Path(config.index_path).exists(),
+        'exists': index_exists(config.index_path),
         'chunk_count': 0,
         'embedder_model': None,
         'embedder_dim': None,

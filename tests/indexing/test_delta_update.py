@@ -19,7 +19,6 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
-
 from unittest import mock
 
 from daecore import storage
@@ -31,6 +30,7 @@ from daecore.config import (
     SourceConfig,
 )
 from daecore.retrieval import indexer
+from daecore.storage.index_generations import resolve_index_path
 from daecore.workspace.registry import (
     WorkspaceEntry,
     load_registry,
@@ -38,6 +38,11 @@ from daecore.workspace.registry import (
 )
 
 _WSID = "ws-a"
+
+# Regression guard: `delta_update_for_file` must resolve the generation pointer
+# before its exists-gate (indexer.py ~L1600). Under the generational layout the
+# bare index.db is retired, so a raw gate would make every delta a silent no-op.
+# Fixed in src; these tests keep production's exact call shape as the guard.
 
 
 def _make_config(repo: Path) -> Config:
@@ -91,7 +96,10 @@ def _seed(cfg: Config) -> dict:
 
 
 def _chunk_count(db_path: Path) -> int:
-    conn = sqlite3.connect(str(db_path))
+    # Seeds go through the generational build (index.db.gen-NNNN + pointer
+    # flip), so raw reads must resolve the logical base path to the served
+    # generation first — connecting to the bare path creates an empty file.
+    conn = sqlite3.connect(str(resolve_index_path(db_path)))
     try:
         return conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
     finally:
@@ -99,7 +107,7 @@ def _chunk_count(db_path: Path) -> int:
 
 
 def _meta(db_path: Path, key: str) -> str | None:
-    conn = sqlite3.connect(str(db_path))
+    conn = sqlite3.connect(str(resolve_index_path(db_path)))
     conn.row_factory = sqlite3.Row
     try:
         return storage.get_meta(conn, key)
@@ -197,7 +205,7 @@ class PathRoundTripTests(unittest.TestCase):
             _seed(cfg)
 
             # What's stored in the DB?
-            conn = sqlite3.connect(str(cfg.index_path))
+            conn = sqlite3.connect(str(resolve_index_path(cfg.index_path)))
             stored = conn.execute(
                 "SELECT DISTINCT source_path FROM chunks"
             ).fetchall()[0][0]
@@ -364,7 +372,7 @@ class GraphReferencesAfterDeltaTests(unittest.TestCase):
 
     @staticmethod
     def _reference_count_for(db_path: Path, dst_path: str) -> int:
-        conn = sqlite3.connect(str(db_path))
+        conn = sqlite3.connect(str(resolve_index_path(db_path)))
         try:
             return conn.execute(
                 "SELECT COUNT(*) FROM chunk_references WHERE dst_source_path = ?",
@@ -375,7 +383,7 @@ class GraphReferencesAfterDeltaTests(unittest.TestCase):
 
     @staticmethod
     def _reference_count(db_path: Path) -> int:
-        conn = sqlite3.connect(str(db_path))
+        conn = sqlite3.connect(str(resolve_index_path(db_path)))
         try:
             return conn.execute(
                 "SELECT COUNT(*) FROM chunk_references"
@@ -402,7 +410,7 @@ class FrontmatterOnlyEditRestampsUnchangedChunksTests(unittest.TestCase):
         return f"---\ndate: {date}\nauthority: {authority}\n---\n\n{self._BODY}"
 
     def _h2_row(self, db_path: Path) -> sqlite3.Row:
-        conn = sqlite3.connect(str(db_path))
+        conn = sqlite3.connect(str(resolve_index_path(db_path)))
         conn.row_factory = sqlite3.Row
         try:
             # The H2 'Note' section chunk — stable across the frontmatter edit.

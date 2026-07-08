@@ -290,8 +290,18 @@ def open_db(
     Note: sqlite-vec loads the same way against both sqlite3 and
     sqlcipher3 connections (the latter is a CPython-level fork of the
     former that supports the same extension surface).
+
+    Generational resolution: when a ``<db_path>.pointer.json`` sibling exists
+    (see :mod:`daecore.storage.index_generations`), the connection opens the
+    generation file the pointer names instead of ``db_path`` itself. This is
+    what lets every consumer keep passing the logical ``config.index_path``
+    while builds install side-by-side generations; paths without a pointer
+    (legacy layout, temp/generation files, the memory store) pass through
+    untouched.
     """
-    db_path = Path(db_path)
+    from daecore.storage.index_generations import resolve_index_path
+
+    db_path = resolve_index_path(Path(db_path))
     db_path.parent.mkdir(parents=True, exist_ok=True)
     if encryption_key is not None:
         # Lazy import to avoid forcing every storage consumer to load

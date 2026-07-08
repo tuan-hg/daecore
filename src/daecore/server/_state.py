@@ -21,6 +21,12 @@ _model = None
 _searcher: SemanticSearcher | None = None
 _stale_check_done: bool = False
 
+# Pointer-file change token captured when `_searcher` was published (see
+# storage.index_generations.generation_token). None means "no token recorded"
+# — e.g. a test injected a searcher directly — and disables the reopen check
+# rather than forcing a spurious reopen. Guarded by _singleton_lock.
+_searcher_generation_token: tuple[int, float, int] | None = None
+
 # True while the initial cold index build runs in the background (no prior
 # snapshot existed). An empty placeholder index is served meanwhile so queries
 # return empty + a 'building' status instead of blocking on the full embed.

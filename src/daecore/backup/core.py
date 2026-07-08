@@ -148,8 +148,16 @@ def _has_backup_manifest(path: Path) -> bool:
 
 
 def _backup_sqlite_index(config, target: Path) -> bool:
+    from daecore.storage.index_generations import resolve_index_path
+
     index_path = _config_path(config, 'index_path')
-    if index_path is None or not index_path.exists():
+    if index_path is None:
+        return False
+    # Resolve to the currently-installed generation so the backup captures
+    # what is actually served, not a legacy base path a pointer has moved on
+    # from.
+    index_path = resolve_index_path(index_path)
+    if not index_path.exists():
         return False
     target.parent.mkdir(parents=True, exist_ok=True)
     source_uri = f'file:{index_path.resolve().as_posix()}?mode=ro'
@@ -437,10 +445,15 @@ def _restore_rollback_dir(config) -> Path:
 def _snapshot_restore_targets(config, rollback_dir: Path) -> Path:
     """Snapshot destination files so a failed restore can be rolled back."""
 
+    from daecore.storage.index_generations import resolve_index_path
+
     manifest: dict[str, Any] = {'index': [], 'memory': [], 'app_wal': []}
 
     index_path = _config_path(config, 'index_path')
     if index_path is not None:
+        # Snapshot the CURRENTLY-SERVED generation's sidecars (not the
+        # unresolved base path, which may not exist under a pointer layout).
+        index_path = resolve_index_path(index_path)
         for source in _index_sidecars(index_path):
             backup_name = source.name
             existed = _copy_existing(source, rollback_dir / 'index' / backup_name)
@@ -545,6 +558,34 @@ def _restore_rollback(config, rollback_dir: Path) -> None:
             target.unlink(missing_ok=True)
 
 
+def _clear_stale_index_generations(base: Path) -> None:
+    """Drop any pointer + generation files left from a prior generational
+    install so they cannot shadow the legacy single file a restore just
+    wrote to ``base``.
+
+    Best-effort, mirroring `index_generations.prune_generations`: a file
+    held open (e.g. a Windows sharing violation) is skipped rather than
+    failing the restore. The restored install is the legacy single-file
+    layout; the next `daecore refresh` re-creates generations from it.
+    """
+    from daecore.storage.index_generations import pointer_path
+
+    try:
+        pointer_path(base).unlink(missing_ok=True)
+    except OSError:
+        pass
+    prefix = base.name + '.gen-'
+    for cand in base.parent.glob(base.name + '.gen-*'):
+        tail = cand.name[len(prefix):]
+        if not tail.isdigit():
+            continue
+        for victim in (cand, cand.with_name(cand.name + '-wal'), cand.with_name(cand.name + '-shm')):
+            try:
+                victim.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def _restore_sqlite_index(config, backup_dir: Path, manifest: dict[str, Any]) -> bool:
     sqlite_info = manifest.get('sqlite_index') or {}
     if not isinstance(sqlite_info, dict) or not sqlite_info.get('included'):
@@ -568,6 +609,11 @@ def _restore_sqlite_index(config, backup_dir: Path, manifest: dict[str, Any]) ->
         shutil.copy2(source, dest)
     except OSError as exc:
         raise BackupRestoreError(f'could not restore SQLite index to {dest}: {exc}') from exc
+    # A restore always lands the legacy single-file layout at the BASE
+    # index_path (`dest`, unresolved above): clear any pointer + generation
+    # files left over from a generational install so they cannot shadow the
+    # just-restored file. The next `daecore refresh` re-creates generations.
+    _clear_stale_index_generations(dest)
     return True
 
 

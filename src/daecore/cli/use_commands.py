@@ -1,8 +1,9 @@
 """`daecore use [workspace]` — set (or show) the active workspace for scoped recall.
 
 The active workspace is the target of `scope='active'` / `workspaces='active'`
-corpus recalls — and of bare recalls under the shipped
-`[recall.cross_workspace] default = "active"`. It is stored in
+corpus recalls. Under the shipped `[recall.cross_workspace] default = "global"`
+a bare recall is NOT narrowed to it — every workspace stays visible and the
+active one is only a soft relevance prior. It is stored in
 `~/.daecore/last_active.json`, deliberately separate from the registry so
 switching it never invalidates the global index.
 
