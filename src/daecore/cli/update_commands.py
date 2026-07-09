@@ -1,25 +1,24 @@
-"""`daecore update` — one-command version promotion.
+"""`daecore update` — one-command version promotion, side-by-side.
 
 Composes the whole activation sequence that otherwise takes manual steps:
-stop the running daemon, reinstall the package, re-render the workspace's
-host templates, and — only when the index schema version actually changed —
-rebuild the index.
+install a new runtime, flip the pointer, stop the running daemon, re-render
+the workspace's host templates, and reconcile the index against the freshly
+installed code.
 
-Self-replacement discipline: this process runs FROM the environment being
-updated, so its in-memory modules are stale the moment the install lands.
-Every post-install step therefore executes as a SUBPROCESS of the freshly
-installed executables; nothing after the install step trusts in-process
-imports of daecore code.
+Side-by-side, never in place (canon § 6): the update runs FROM the current
+runtime and provisions a fresh ``~/.daecore/runtime/daecore-<version>/``
+without touching a single file in the running one, then atomically flips
+``runtime/current`` (``daemon.runtime`` owns the pointer, the flip, and the
+rollback marker). Because no busy executable is ever overwritten, there is no
+detached handoff and no platform split — one continuous process on Windows and
+POSIX alike. The first update on a legacy pipx-only install provisions the
+runtime root (the one-time migration); every later update installs beside the
+active runtime and flips.
 
-On Windows the discipline goes one step further: `pipx install --force`
-recreates the venv, and the OS refuses to replace `python.exe` or the
-console-script launchers while any process runs from them — including THIS
-process and the shim chain that spawned it, plus the daemon and any MCP
-relay a connected host keeps alive. The install phase therefore hands off
-to a generated stdlib-only script executed by the venv's BASE interpreter:
-it waits for this process to exit, stops every remaining process running
-from the venv, and only then installs and reconciles the workspace. POSIX
-replaces busy files by unlink, so the in-process path remains correct there.
+Self-replacement discipline still holds: this process's in-memory modules are
+the OLD runtime's, so every post-flip step (warm, setup, reconcile, restart)
+executes as a SUBPROCESS of the NEW runtime's executables; nothing after the
+flip trusts in-process imports of daecore code.
 """
 from __future__ import annotations
 
@@ -103,8 +102,8 @@ class UpdatePlan:
     venv_root: Path
     install_spec: str
     current_version: str | None
-    workspace: Path | None = None          # cwd when it holds a daecore.toml (template probe)
-    workspace_label: str | None = None     # registered-workspace display name (global registry)
+    workspace: Path | None = None          # cwd when it holds a daecore.toml (config override)
+    workspace_label: str | None = None     # registered-workspace name (global registry; gates reconcile)
     stored_schema_version: str | None = None
 
 
@@ -116,10 +115,10 @@ def build_plan(args) -> UpdatePlan:
         current = _pkg_version('daecore')
     except Exception:  # noqa: BLE001 — version display is best-effort
         current = None
-    # `workspace` stays the cwd-if-it-holds-a-daecore.toml Path (used only for the
-    # template-currency probe). The DISPLAY label + the index-schema probe come from
-    # the global registry / global index, which exist regardless of a local
-    # daecore.toml (an optional override) — so probe the schema unconditionally.
+    # `workspace` stays the cwd-if-it-holds-a-daecore.toml Path (cwd override for the
+    # template probe and the post-install reconcile). Workspace PRESENCE is
+    # `workspace_label`: the global registry knows absorbed directories regardless of
+    # a local daecore.toml (an optional override) — so probe the schema unconditionally.
     workspace = Path.cwd() if (Path.cwd() / 'daecore.toml').exists() else None
     stored = _stored_index_schema_version()
     return UpdatePlan(
@@ -134,7 +133,15 @@ def build_plan(args) -> UpdatePlan:
 
 def _cwd_workspace_label() -> str | None:
     """Display name of the cwd's REGISTERED workspace (global registry), or None if
-    this directory has not been absorbed. Independent of any local daecore.toml."""
+    this directory has not been absorbed. Independent of any local daecore.toml.
+
+    The reconcile gate keys on this value (``has_workspace``), so a probe failure
+    is no longer cosmetic: None reads as "not a workspace" and skips reconcile.
+    The clean not-registered case returns None through the explicit branch below;
+    the except covers only a genuinely broken probe (unreadable registry, identity
+    failure). It stays fail-soft — a registry hiccup must never block or fail the
+    update — but it says so on stderr instead of skipping silently.
+    """
     try:
         from daecore.workspace.identity import identify_workspace
         from daecore.workspace.registry import load_registry
@@ -143,7 +150,11 @@ def _cwd_workspace_label() -> str | None:
         if reg is not None and reg.get(ident.workspace_id) is not None:
             return ident.display_name
         return None
-    except Exception:  # noqa: BLE001 — display only; never block an update
+    except Exception as exc:  # noqa: BLE001 — fail-soft: a broken probe must never block the update
+        print(term.style(
+            f'· workspace probe failed ({exc.__class__.__name__}) — treating cwd as not a '
+            f'workspace; reconcile will be skipped, run `daecore reconcile` manually',
+            'dim', stream=sys.stderr), file=sys.stderr)
         return None
 
 
@@ -231,15 +242,17 @@ def _read_update_marker() -> dict:
 
 
 def _write_update_marker(
-    source_hash: str | None, version: str | None, venv: str, source: str | None = None,
+    source_hash: str | None, version: str | None, runtime_target: str,
+    source: str | None = None,
 ) -> None:
-    """Persist the installed source fingerprint, bound to the venv it was
-    installed INTO. Best-effort: a marker write failure must never fail an
+    """Persist the installed source fingerprint, bound to the runtime target it
+    was flipped TO. Best-effort: a marker write failure must never fail an
     otherwise-successful update — it only forfeits the next run's short-circuit.
 
-    The marker lives under DAECORE_HOME (per-home, not per-venv); recording the
-    venv lets ``_is_up_to_date`` refuse a no-op when a *different* venv (sharing
-    the same home, installed from the same source) reads it. ``source`` (the
+    The marker lives under DAECORE_HOME (per-home); recording the flipped
+    ``runtime/current`` target lets ``_is_up_to_date`` refuse a no-op only while
+    that exact runtime is still active — after a side-by-side flip, a stale
+    binding to the source venv would make every run reinstall. ``source`` (the
     resolved install spec) is recorded so a later bare ``daecore update`` can
     reuse it instead of defaulting to the unpublished ``daecore`` package name."""
     if not source_hash:
@@ -247,7 +260,10 @@ def _write_update_marker(
     try:
         path = _update_marker_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {'source_hash': source_hash, 'version': version, 'venv': venv}
+        payload = {
+            'source_hash': source_hash, 'version': version,
+            'runtime_target': runtime_target,
+        }
         if source:
             payload['source'] = source
         path.write_text(json.dumps(payload), encoding='utf-8')
@@ -271,30 +287,6 @@ def _installed_version(venv_root: Path) -> str | None:
     return proc.stdout.strip() if proc.returncode == 0 else None
 
 
-def _changed_panel(
-    version_before: str | None,
-    version_after: str | None,
-    mode: str,
-    *,
-    had_workspace: bool,
-    schema_action: str,
-) -> None:
-    """Post-flight 'what changed' summary for the in-process (POSIX) flow.
-
-    The detached Windows updater renders its own (stdlib) equivalent — see
-    ``changed_panel`` inside the handoff body — because the parent has exited by
-    the time that install lands."""
-    if version_before and version_after and version_before != version_after:
-        ver = f'{version_before} {term.arrow(sys.stdout)} {version_after}'
-    else:
-        ver = version_after or version_before or 'unknown'
-    rows = [('version', ver), ('mode', mode)]
-    if had_workspace:
-        rows.append(('host configs', 'refreshed'))
-        rows.append(('schema', schema_action))
-    term.panel('changed', rows, stream=sys.stdout)
-
-
 def _templates_current(daecore_exe: str, workspace: Path) -> bool:
     """True when ``daecore setup --check`` reports no stale host templates.
 
@@ -311,15 +303,22 @@ def _templates_current(daecore_exe: str, workspace: Path) -> bool:
     return proc.returncode == 0
 
 
-def _is_up_to_date(plan: UpdatePlan, daecore_exe: str, source_hash: str | None) -> bool:
+def _is_up_to_date(
+    plan: UpdatePlan, daecore_exe: str, source_hash: str | None,
+    current_rt: Path | None,
+) -> bool:
     """True when nothing an update would do is pending: the installed source
     matches the recorded fingerprint, host templates are current, AND (when an
     index exists) the index schema is current.
 
     Fail-safe toward DOING the update: any unknown (published spec, missing
-    marker, marker from a different venv, unreadable index, stale templates)
-    returns False, so the only path that short-circuits is a provably-current
-    one.
+    marker, marker bound to a different runtime, unreadable index, stale
+    templates) returns False, so the only path that short-circuits is a
+    provably-current one.
+
+    Currency is bound to the ACTIVE runtime target (``current_rt``), not the
+    source venv — after a side-by-side flip the two differ, and comparing to the
+    source venv would make every post-flip run reinstall (R8).
 
     Host templates are global — the staleness probe runs regardless of whether
     cwd holds a daecore.toml.  Index schema reconcile is gated on a real stored
@@ -329,7 +328,7 @@ def _is_up_to_date(plan: UpdatePlan, daecore_exe: str, source_hash: str | None) 
     marker = _read_update_marker()
     if marker.get('source_hash') != source_hash:
         return False
-    if marker.get('venv') != str(plan.venv_root):
+    if marker.get('runtime_target') != (str(current_rt) if current_rt is not None else ''):
         return False
     # Host templates are global: probe unconditionally, falling back to cwd
     # when no workspace toml is present (the setup check does not require one).
@@ -431,8 +430,8 @@ def _uv_exe(venv_root: Path | None = None) -> str | None:
       1. a `uv` on PATH (operator-installed), then
       2. a `uv` in the target venv's Scripts/bin dir — daecore ships `uv` as a
          dependency, so the fast hardlink path is available even when PATH has
-         no uv. `venv_root` defaults to the venv this CLI runs from; the install
-         path passes the TARGET venv so a handoff re-exec resolves correctly.
+         no uv. `venv_root` defaults to the venv this CLI runs from; a caller
+         may pass a specific venv to prefer the `uv` bundled inside it.
     """
     import shutil
     on_path = shutil.which('uv')
@@ -443,435 +442,82 @@ def _uv_exe(venv_root: Path | None = None) -> str | None:
     return str(candidate) if candidate.exists() else None
 
 
-def _prebuild_wheel(install_spec: str) -> str:
-    """Build the daecore wheel once so the two incremental passes (code refresh,
-    dep sync) reuse it instead of rebuilding from the source tree each time.
-    Fail-soft: any problem returns the original spec (pip/uv will build it)."""
-    import tempfile
+def _build_wheel_once(install_spec: str) -> tuple[str, str] | None:
+    """Build the daecore wheel from a LOCAL tree once; return (wheel_path, version).
+
+    ``None`` when ``install_spec`` is a published package name — there is no local
+    tree to build and the default PyPI install seam handles it. Fail-loud on a
+    local tree that will not build: a ``--source`` update must never silently
+    fall back to the published ``daecore`` package (which is on no registry
+    pre-public and would fail with a confusing resolver error).
+    """
     if not os.path.isdir(install_spec):
-        return install_spec
+        return None
+    import tempfile
     wheel_dir = tempfile.mkdtemp(prefix='daecore-wheel-')
     rc = _run(
         [sys.executable, '-m', 'pip', 'wheel', '--no-deps', '-w', wheel_dir, install_spec],
         check=False, quiet=True,
     )
-    if rc != 0:
-        return install_spec
-    wheels = [n for n in os.listdir(wheel_dir) if n.endswith('.whl')]
-    return os.path.join(wheel_dir, wheels[0]) if wheels else install_spec
+    wheels = [n for n in os.listdir(wheel_dir) if n.endswith('.whl')] if rc == 0 else []
+    if not wheels:
+        raise RuntimeError(f'failed to build a daecore wheel from {install_spec}')
+    wheel = os.path.join(wheel_dir, wheels[0])
+    # daecore-<version>-py3-none-any.whl -> version is the second '-'-split field.
+    version = wheels[0].split('-')[1]
+    return wheel, version
 
 
-def _install_steps(
-    *, pipx_exe: str, venv_python: str, install_artifact: str, full: bool,
-) -> list[tuple[str, list[str]]]:
-    """The install commands for the in-process (POSIX) path, as (label, cmd).
+def _runtime_pip_install(artifact: str):
+    """An ``install_side_by_side`` ``pip_install`` seam that installs a prebuilt
+    wheel (WITH its dependencies) into the fresh runtime venv.
 
-    full        -> the old sledgehammer: pipx force-reinstalls every dependency.
-    incremental -> reinstall only daecore's code, then let the resolver skip
-                   every already-satisfied dependency. uv when present (hardlink
-                   install), else pip via `pipx runpip` (a SHARED pip — pip is
-                   never reinstalled into the daecore venv).
+    uv when available — it hardlinks from a shared cache instead of pip's
+    copy+unpack, so a full fresh-venv dependency install stays fast (and avoids
+    the per-file Defender scans that dominate a Windows install). uv resolved
+    from the CURRENT runtime installs cross-venv via ``--python``; the fresh
+    venv has no uv yet. Falls back to the fresh venv's own pip.
     """
-    if full:
-        return [('reinstall (all deps)', [pipx_exe, 'install', '--force', install_artifact])]
-    # Look up uv relative to the TARGET venv (where daecore is being installed),
-    # so a uv shipped inside that venv is found even when PATH has none.
-    uv = _uv_exe(_venv_root(venv_python))
-    if uv:
-        return [
-            ('reinstall daecore',
-             [uv, 'pip', 'install', '--python', venv_python, '--reinstall', '--no-deps', install_artifact]),
-            ('sync deps (uv)',
-             [uv, 'pip', 'install', '--python', venv_python, install_artifact]),
-        ]
-    return [
-        ('reinstall daecore',
-         [pipx_exe, 'runpip', 'daecore', 'install', '--force-reinstall', '--no-deps', install_artifact]),
-        ('sync deps',
-         [pipx_exe, 'runpip', 'daecore', 'install', install_artifact]),
-    ]
-
-
-
-def _needs_detached_handoff() -> bool:
-    """True when the install step cannot run from this process.
-
-    Windows forbids replacing a running executable, and the venv recreation
-    must replace `python.exe` plus the launchers this very process (and its
-    shim chain) executes from — so an in-process `pipx install --force`
-    always fails with EPERM there. POSIX replaces busy files by unlink.
-    """
-    return os.name == 'nt'
-
-
-def _base_python() -> Path | None:
-    """An interpreter OUTSIDE the venv being replaced (the venv's base),
-    fit to host the detached updater."""
-    cand = getattr(sys, '_base_executable', None)
-    if cand:
-        p = Path(cand)
-        if p.exists() and _venv_root(p) != _venv_root():
-            return p
-    if os.name == 'nt':
-        p = Path(sys.base_prefix) / 'python.exe'
-    else:
-        p = Path(sys.base_prefix) / 'bin' / 'python3'
-    return p if p.exists() else None
-
-
-# The detached updater. Stdlib-only and self-contained: it runs under the
-# BASE interpreter where daecore is not importable, so every fact it needs
-# is embedded as JSON at generation time.
-_HANDOFF_BODY = '''\
-"""Detached daecore updater (generated by `daecore update`).
-
-Runs outside the venv being replaced: waits for the parent CLI to exit, stops
-anything still running from the venv, then installs (incrementally by default —
-reinstall only daecore's code and let the resolver skip unchanged dependencies)
-and reconciles the workspace with the freshly installed executables.
-"""
-import ctypes
-import json
-import os
-import subprocess
-import sys
-import tempfile
-import threading
-import time
-
-CFG = json.loads(r\'\'\'
-__CFG_JSON__
-\'\'\')
-
-ESC = chr(27)
-
-
-def _c(code, text):
-    return (ESC + '[' + code + 'm' + text + ESC + '[0m') if CFG.get('color') else text
-
-
-def _secs(dt):
-    if dt >= 60:
-        return '%dm%02ds' % (int(dt) // 60, int(dt) % 60)
-    return '%.1fs' % dt
-
-
-_SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
-
-
-def _spinner(label, t0, stop):
-    """Animate '⠋ label  3.2s' in place until stop is set (color terminals)."""
-    i = 0
-    while not stop.is_set():
-        frame = _SPIN[i % len(_SPIN)]
-        sys.stdout.write('\\r  ' + _c('36', frame) + ' ' + label + '  '
-                         + _c('2', _secs(time.monotonic() - t0)) + '\\x1b[K')
-        sys.stdout.flush()
-        i += 1
-        stop.wait(0.1)
-
-
-def step(label, cmd, cwd=None, stream=False, env=None):
-    """One update step. stream=True lets the child write through (the long
-    rebuild). Otherwise output is captured and the step shows a live spinner
-    while it runs (so a slow pip install never looks like a hang), then a single
-    ✓/✗ result line.
-    env, when provided, is merged on top of the current environment so PATH and
-    other inherited variables remain intact."""
-    merged_env = ({**os.environ, **env} if env else None)
-    t0 = time.monotonic()
-    if stream:
-        rc = subprocess.run(cmd, cwd=cwd, env=merged_env).returncode
-        out = ''
-    else:
-        stop = threading.Event()
-        spin = None
-        if CFG.get('color'):
-            spin = threading.Thread(target=_spinner, args=(label, t0, stop), daemon=True)
-            spin.start()
+    def _install(venv_dir: Path, _target_version: str) -> None:
+        from daecore.daemon.auto_update import _venv_pip_executable
+        venv_python = str(_exe(venv_dir, 'python'))
+        uv = _uv_exe()
+        if uv:
+            _run([uv, 'pip', 'install', '--python', venv_python, artifact], quiet=True)
         else:
-            print('  ' + label + ' ...', flush=True)  # ASCII: this branch is the non-color/legacy-codepage case
-        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
-                              encoding='utf-8', errors='replace', env=merged_env)
-        rc = proc.returncode
-        out = (proc.stdout or '') + (proc.stderr or '')
-        stop.set()
-        if spin is not None:
-            spin.join()
-            sys.stdout.write('\\r\\x1b[K')  # clear the spinner line in place
-            sys.stdout.flush()
-    dt = _secs(time.monotonic() - t0)
-    if rc == 0:
-        print('  ' + _c('32', '✓') + ' ' + label + '  ' + _c('2', dt), flush=True)
-    else:
-        print('  ' + _c('31', '✗') + ' ' + label + '  ' + _c('31', '(exit %d)' % rc), flush=True)
-        if out.strip():
-            sys.stdout.write(out if out.endswith(chr(10)) else out + chr(10))
-            sys.stdout.flush()
-    return rc
-
-
-def wait_for_parent_exit(pid, timeout_s=60):
-    SYNCHRONIZE = 0x00100000
-    kernel32 = ctypes.windll.kernel32
-    handle = kernel32.OpenProcess(SYNCHRONIZE, False, int(pid))
-    if not handle:
-        return
-    kernel32.WaitForSingleObject(handle, int(timeout_s * 1000))
-    kernel32.CloseHandle(handle)
-
-
-def stop_venv_processes(venv_root):
-    # String-method prefix match, never a wildcard operator: those treat
-    # [ ] ? * as metacharacters, so a bracketed path would silently match
-    # nothing and the install would then hit the executable lock.
-    prefix = venv_root.replace("'", "''")
-    subprocess.run([
-        'powershell', '-NoProfile', '-Command',
-        "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and "
-        "$_.ExecutablePath.StartsWith('" + prefix + "', "
-        "[System.StringComparison]::OrdinalIgnoreCase) } | "
-        "ForEach-Object { Stop-Process -Id $_.ProcessId -Force "
-        "-ErrorAction SilentlyContinue }",
-    ], capture_output=True)
-
-
-def accelerated_gpu_package(python_exe):
-    """The accelerated ONNX Runtime flavor serving this venv, if any. A full
-    reinstall's --force-reinstall cascades to a transitive plain `onnxruntime`
-    that clobbers a DirectML/CUDA wheel in the same namespace; captured before
-    and re-applied after. The incremental path leaves deps untouched, so this is
-    a no-op there."""
-    probe = subprocess.run(
-        [python_exe, '-c',
-         "import onnxruntime; print(';'.join(onnxruntime.get_available_providers()))"],
-        capture_output=True, text=True,
-    )
-    if probe.returncode != 0:
-        return None
-    providers = probe.stdout.strip()
-    if 'DmlExecutionProvider' in providers:
-        return 'onnxruntime-directml'
-    if 'CUDAExecutionProvider' in providers:
-        return 'onnxruntime-gpu'
-    return None
-
-
-def build_wheel_first(install_spec):
-    """Pre-build the wheel once so both install passes reuse it instead of
-    rebuilding from a large source tree. Fail-soft: returns the original spec."""
-    if not os.path.isdir(install_spec):
-        return install_spec
-    wheel_dir = tempfile.mkdtemp(prefix='daecore-wheel-')
-    rc = step('build wheel',
-              [sys.executable, '-m', 'pip', 'wheel', '--no-deps', '-w', wheel_dir, install_spec])
-    if rc != 0:
-        return install_spec
-    wheels = [name for name in os.listdir(wheel_dir) if name.endswith('.whl')]
-    return os.path.join(wheel_dir, wheels[0]) if wheels else install_spec
-
-
-def install(spec):
-    """Reinstall daecore. --full force-reinstalls every dependency (the slow
-    path). The default reinstalls only daecore's code, then a second pass lets
-    the resolver install just the changed/missing deps and skip the rest. uv
-    when present (hardlink install); else pip via the SHARED `pipx runpip`, so
-    pip is never reinstalled into the daecore venv.
-    PIPX_HOME is pinned via CFG so pipx always targets the venv it owns, not
-    whatever its ambient PIPX_HOME env var points at."""
-    pipx_env = CFG.get('pipx_home') and {'PIPX_HOME': CFG['pipx_home']}
-    if CFG.get('full'):
-        return step('reinstall (all deps)', [CFG['pipx'], 'install', '--force', spec],
-                    env=pipx_env or None)
-    uv = CFG.get('uv')
-    if uv:
-        rc = step('reinstall daecore',
-                  [uv, 'pip', 'install', '--python', CFG['python'], '--reinstall', '--no-deps', spec])
-        if rc == 0:
-            rc = step('sync deps (uv)', [uv, 'pip', 'install', '--python', CFG['python'], spec])
-        return rc
-    rc = step('reinstall daecore',
-              [CFG['pipx'], 'runpip', 'daecore', 'install', '--force-reinstall', '--no-deps', spec],
-              env=pipx_env or None)
-    if rc == 0:
-        rc = step('sync deps', [CFG['pipx'], 'runpip', 'daecore', 'install', spec],
-                  env=pipx_env or None)
-    return rc
-
-
-def reconcile_schema(workspace):
-    """Detached-handoff twin of the POSIX in-process reconcile call: invoke
-    `daecore reconcile` (schema/embedder/classifier fingerprint diff ->
-    refresh / reclassify, as needed) through the freshly-installed executable,
-    so BOTH update paths derive from the ONE shared planner + executor.
-    Streamed (cwd=workspace, stdout inherited -- this process only observes the
-    exit code) so the reconcile verb's own TUI renders directly in this
-    console. Forwards the operator's --config (parity with the in-process
-    call) so it resolves the same workspace the update targeted. Returns the
-    subprocess exit code."""
-    cmd = [CFG['daecore']]
-    if CFG.get('config'):
-        cmd += ['--config', CFG['config']]
-    cmd.append('reconcile')
-    return subprocess.run(cmd, cwd=workspace).returncode
-
-
-def installed_version():
-    """daecore version reported by the freshly-installed venv (queried out of
-    process — this script runs under the base interpreter where daecore is not
-    importable). Best-effort: failure only forfeits the version line."""
-    try:
-        proc = subprocess.run(
-            [CFG['python'], '-c', 'import importlib.metadata as m; print(m.version("daecore"))'],
-            capture_output=True, text=True)
-    except OSError:
-        return None
-    return proc.stdout.strip() if proc.returncode == 0 else None
-
-
-def write_marker(version):
-    """Record the installed source fingerprint so the next `daecore update` with
-    no source change short-circuits. Best-effort; never fails the update."""
-    sh = CFG.get('source_hash')
-    path = CFG.get('marker_path')
-    if not sh or not path:
-        return
-    try:
-        with open(path, 'w', encoding='utf-8') as handle:
-            payload = {'source_hash': sh, 'version': version, 'venv': CFG.get('venv_root')}
-            if CFG.get('install_spec'):
-                payload['source'] = CFG['install_spec']
-            json.dump(payload, handle)
-    except OSError:
-        pass
-
-
-def changed_panel(before, after, mode, had_workspace, schema_action):
-    """Append-only 'what changed' summary. Stdlib rendering (no term module
-    here): a labelled list, dimmed keys, matching the step lines above."""
-    if before and after and before != after:
-        ver = before + ' ' + _c('2', '->') + ' ' + after
-    else:
-        ver = after or before or 'unknown'
-    rows = [('version', ver), ('mode', mode)]
-    if had_workspace:
-        rows.append(('host configs', 'refreshed'))
-        rows.append(('schema', schema_action))
-    label_w = max(len(k) for k, _ in rows)
-    print('', flush=True)
-    print('  ' + _c('1', 'changed'), flush=True)
-    for key, value in rows:
-        print('  ' + _c('2', key.rjust(label_w)) + '  ' + value, flush=True)
-
-
-def main():
-    try:
-        sys.stdout.reconfigure(encoding='utf-8')
-    except Exception:
-        pass
-    # The update lock pauses host relay spawns for the whole window — a host
-    # reconnecting mid-update respawns relays that re-lock the executables.
-    with open(CFG['update_lock'], 'w', encoding='utf-8') as handle:
-        json.dump({'pid': os.getpid()}, handle)
-    reconcile_rc = 0
-    host_rc = 0
-    try:
-        wait_for_parent_exit(CFG['parent_pid'])
-        version_before = CFG.get('version_before')
-        mode = 'full reinstall' if CFG.get('full') else ('incremental, uv' if CFG.get('uv') else 'incremental')
-        print(_c('1;36', 'daecore update') + _c('2', '  ' + mode), flush=True)
-        gpu_package = accelerated_gpu_package(CFG['python'])
-        spec = build_wheel_first(CFG['install_spec'])
-        # Sweep AFTER the slow wheel build so the lock-free window is ms, not min.
-        stop_venv_processes(CFG['venv_root'])
-        if install(spec) != 0:
-            raise SystemExit('install failed')
-        if gpu_package and accelerated_gpu_package(CFG['python']) is None:
-            step('restore ' + gpu_package,
-                 [CFG['python'], '-m', 'pip', 'install', '--force-reinstall', '--no-deps', gpu_package])
-        workspace = CFG.get('workspace')
-        # Host configs are global — refresh regardless of whether cwd holds a
-        # daecore.toml.  Without this, global-only installs silently leave stale
-        # host files while `update --check` reports "up to date".
-        host_rc = step('host configs', [CFG['daecore'], 'setup', '--host', 'all', '--yes'],
-                       cwd=workspace or '.')
-        # Fingerprint-driven reconcile (schema/embedder/classifier) requires a
-        # workspace (no index = nothing to reconcile against). `no_reconcile`
-        # defers everything to a later manual `daecore reconcile`.
-        if workspace and not CFG.get('no_reconcile'):
-            reconcile_rc = reconcile_schema(workspace)
-        version_after = installed_version()
-        # Record source currency once install + host-config refresh succeed —
-        # DECOUPLED from reconcile_rc. A failed reconcile is retried via
-        # `daecore reconcile`, not by reinstalling identical code; coupling the
-        # marker to reconcile looped `update` forever. Host staleness keeps its
-        # own guard: a failed setup withholds the marker so stale host wiring
-        # still forces a re-run.
-        if host_rc == 0:
-            write_marker(version_after)
-        overall = reconcile_rc or host_rc
-        if overall == 0:
-            changed_panel(version_before, version_after, mode, bool(workspace),
-                          'ok' if reconcile_rc == 0 else 'see reconcile output above')
-            if CFG.get('no_restart'):
-                print(_c('32;1', '✔ update complete')
-                      + _c('2', ' — reconnect the daecore MCP server to load the new code'),
-                      flush=True)
-            else:
-                print(_c('32;1', '✔ update complete')
-                      + _c('2', ' — restarting the daemon on the new code'),
-                      flush=True)
-        elif host_rc and not reconcile_rc:
-            print(_c('31;1', '✖ update finished with errors')
-                  + _c('2', ' — host config refresh failed; re-run `daecore setup`'),
-                  flush=True)
-        else:
-            print(_c('31;1', '✖ update finished with an unresolved reconcile error')
-                  + _c('2', ' — re-run `daecore reconcile` to retry (see output above)'),
-                  flush=True)
-    finally:
-        try:
-            os.remove(CFG['update_lock'])
-        except OSError:
-            pass
-    overall = reconcile_rc or host_rc
-    # Restart the daemon on the freshly installed code (default). Runs AFTER the
-    # update lock is released above — the launcher refuses to spawn a daemon
-    # while it is held. Best-effort: a restart hiccup never fails an install that
-    # already succeeded; the next MCP call relaunches the daemon lazily.
-    # `--no-restart` opts out (CI/headless where no daemon should be spawned).
-    if overall == 0 and not CFG.get('no_restart'):
-        step('restart daemon', [CFG['daecore'], 'restart'])
-    if overall != 0:
-        raise SystemExit(overall)
-
-
-if __name__ == '__main__':
-    try:
-        main()
-    except SystemExit:
-        raise
-    except Exception as exc:
-        print('update failed: %s' % exc, file=sys.stderr, flush=True)
-        sys.exit(1)
-'''
-
-
-def _render_handoff_script(cfg: dict) -> str:
-    return _HANDOFF_BODY.replace('__CFG_JSON__', json.dumps(cfg, indent=2))
+            _run([str(_venv_pip_executable(venv_dir)), 'install', artifact], quiet=True)
+    return _install
 
 
 def _update_lock_path() -> Path:
     """The launcher refuses to spawn daemons/relays while this exists —
     hosts reconnecting mid-update would re-lock the executables being
-    replaced (see scripts/mcp_launcher._update_in_progress)."""
+    replaced (see scripts/mcp_launcher._update_in_progress). The launcher
+    ages the lock out after 600s, so a long update refreshes its mtime
+    between steps (``_touch_lock``)."""
     from daecore.paths import home
     return home() / 'update.lock'
 
 
+def _touch_lock(lock: Path) -> None:
+    """Refresh the update lock's mtime so the launcher's staleness gate
+    (mcp_launcher._UPDATE_LOCK_MAX_AGE_SEC, 600s) never ages it out mid-update
+    — a long reconcile could otherwise let a reconnecting host re-lock the
+    runtime being installed. Best-effort: a touch failure never fails the
+    update."""
+    try:
+        lock.touch()
+    except OSError:
+        pass
+
+
 def _accelerated_gpu_package(python_exe: str) -> str | None:
-    """Mirror of the handoff script's pre/post GPU-flavor probe, for the
-    in-process (POSIX) flow."""
+    """The accelerated ONNX Runtime flavor serving ``python_exe``'s venv, if any.
+
+    A fresh runtime venv installs the CPU ``onnxruntime`` (transitive via
+    fastembed); when the prior runtime ran an accelerated flavor it is
+    re-applied so the new runtime keeps GPU embedding rather than silently
+    dropping to CPU."""
     proc = subprocess.run(
         [python_exe, '-c',
          "import onnxruntime; print(';'.join(onnxruntime.get_available_providers()))"],
@@ -887,87 +533,101 @@ def _accelerated_gpu_package(python_exe: str) -> str | None:
     return None
 
 
-def _handoff_install(plan: UpdatePlan, args, *, source_hash: str | None = None) -> int:
-    """Spawn the generated updater under the venv's base interpreter and
-    exit, releasing every executable lock this process holds. The child
-    inherits the console, so its output continues in the same window.
+def _gc_runtimes(runtime_root: Path, *, keep: set[Path]) -> list[str]:
+    """Remove stale ``runtime/daecore-*`` dirs, keeping ``keep`` (current +
+    rollback).
 
-    ``source_hash`` (the parent-computed source fingerprint) and the current
-    version ride into the detached process so it can record the post-install
-    marker and render the version transition — facts the child can't recompute
-    once the parent that holds the pre-install state has exited."""
+    Rename-first (``dir -> dir.gc-tmp``) so a dir a straggler process still
+    holds open is skipped cleanly instead of half-deleted: the rename fails
+    atomically on a locked dir (reported as a ▲ note), and ``.gc-tmp`` dirs are
+    ignored by ``runtime.find_repair_target`` so a rename-then-crash never
+    resurrects one. Returns the names of dirs that could not be reclaimed."""
     import shutil
-    import tempfile
+    notes: list[str] = []
+    if not runtime_root.exists():
+        return notes
+    keep_resolved = {p.resolve() for p in keep if p is not None}
+    for cand in sorted(runtime_root.glob('daecore-*')):
+        if not cand.is_dir() or cand.name.endswith('.gc-tmp'):
+            continue
+        try:
+            if cand.resolve() in keep_resolved:
+                continue
+        except OSError:
+            continue
+        tmp = cand.with_name(cand.name + '.gc-tmp')
+        try:
+            cand.rename(tmp)  # atomic; fails if a process holds the dir open
+        except OSError:
+            notes.append(cand.name)
+            continue
+        shutil.rmtree(tmp, ignore_errors=True)
+    return notes
 
-    pipx_exe = shutil.which('pipx')
-    base_py = _base_python()
-    if not pipx_exe or base_py is None:
-        missing = 'pipx on PATH' if not pipx_exe else 'a base interpreter outside the venv'
-        print(f'ERROR: cannot stage the detached updater — {missing} not found.',
-              file=sys.stderr)
-        return 2
 
-    cfg = {
-        'parent_pid': os.getpid(),
-        'venv_root': str(plan.venv_root),
-        'pipx': pipx_exe,
-        'python': str(_exe(plan.venv_root, 'python')),
-        'daecore': str(_exe(plan.venv_root, 'daecore')),
-        'install_spec': plan.install_spec,
-        'workspace': str(plan.workspace) if plan.workspace else None,
-        'stored_schema_version': plan.stored_schema_version,
-        'no_refresh': bool(getattr(args, 'no_refresh', False)),
-        'no_reconcile': bool(getattr(args, 'no_reconcile', False)),
-        'config': str(args.config) if getattr(args, 'config', None) else None,
-        'full': bool(getattr(args, 'full', False)),
-        'no_restart': bool(getattr(args, 'no_restart', False)),
-        # Resolve uv against the explicit TARGET venv (where the new daecore is
-        # installed), not the ambient sys.executable — the detached child runs
-        # under the base interpreter and consumes this pre-computed value.
-        'uv': _uv_exe(plan.venv_root),
-        # Pin PIPX_HOME so the detached updater's pipx calls target the venv
-        # they own regardless of the ambient PIPX_HOME env var in the child
-        # process.  Layout: PIPX_HOME/venvs/<pkg>.
-        'pipx_home': str(plan.venv_root.parent.parent),
-        'color': term.use_color(sys.stdout),
-        'update_lock': str(_update_lock_path()),
-        'source_hash': source_hash,
-        'marker_path': str(_update_marker_path()),
-        'version_before': plan.current_version,
-    }
-    with _stage('hand off to detached updater') as step:
-        script = Path(tempfile.gettempdir()) / 'daecore-update-handoff.py'
-        script.write_text(_render_handoff_script(cfg), encoding='utf-8')
-        creationflags = getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
-        subprocess.Popen([str(base_py), str(script)], creationflags=creationflags)
-        step.stop('ok')
-    print()
-    print(term.style('  this process now exits to release its executable locks;',
-                     'dim', stream=sys.stdout))
-    print(term.style('  the updater continues printing in this window.',
-                     'dim', stream=sys.stdout))
-    return 0
+def _update_receipt(
+    version_before: str | None,
+    version_after: str | None,
+    mode: str,
+    elapsed: str,
+    *,
+    had_workspace: bool,
+    reconcile_rc: int,
+    host_rc: int,
+    restarted: bool,
+    ok: bool,
+) -> None:
+    """One closing summary (canon § 6.7): version transition, mode, reconcile
+    outcome, daemon state. Quiet-instrument shape; the recurring update moment
+    earns the density-ramp brand banner (interactive TTY only — silent when
+    piped, so machine consumers see only data)."""
+    if not ok:
+        term.summary('update finished with errors', elapsed=elapsed, ok=False, stream=sys.stdout)
+        if host_rc:
+            print(term.style('  host config refresh failed — re-run `daecore setup` '
+                             '(see output above)', 'dim', stream=sys.stdout))
+        if reconcile_rc:
+            print(term.style('  re-run `daecore reconcile` to retry (see output above)',
+                             'dim', stream=sys.stdout))
+        return
+
+    if version_before and version_after and version_before != version_after:
+        ver = f'{version_before} {term.arrow(sys.stdout)} {version_after}'
+    else:
+        ver = version_after or version_before or 'unknown'
+    rows = [('version', ver), ('mode', mode)]
+    if had_workspace:
+        rows.append(('reconcile', 'ok' if reconcile_rc == 0 else 'see output above'))
+    rows.append(('daemon',
+                 'restarted on new runtime' if restarted else 'relaunches on next tool call'))
+    term.panel('changed', rows, stream=sys.stdout)
+    term.summary('update complete', elapsed=elapsed, stream=sys.stdout)
+    from daecore.term import brand_banner
+    brand_banner(version=version_after, tagline='updated', stream=sys.stdout)
 
 
 def cmd_update(args) -> int:
-    """Update daecore (or toggle auto-update) and reconcile daemon,
-    templates, and index.
+    """Update daecore side-by-side, then reconcile daemon, templates, and index.
 
-    Two modes on one verb: `--enable`/`--disable` configure the daemon's
-    background auto-update policy and exit; a bare invocation RUNS an update
-    now (install code + deps + host templates + a cheap in-place schema
-    migration; a full index rebuild is hinted to `daecore refresh`, never run
-    here).
+    Two modes on one verb: ``--enable``/``--disable`` configure the daemon's
+    background auto-update policy and exit; a bare invocation installs a new
+    runtime BESIDE the current one and flips ``runtime/current`` to it.
 
-    Exit code: the in-process (POSIX) path returns the schema-reconcile status. A
-    schema change that needs a full rebuild is NOT an error — it exits 0 with a
-    `daecore refresh` hint; only a genuine migrate failure exits nonzero. On
-    Windows the install runs in a detached updater (the parent must exit to
-    release executable locks), so this returns 0 once that updater is SPAWNED —
-    the updater's own outcome surfaces in its console output (a red
-    "✖ update finished …" summary), not in this exit code. Scripts that need the
-    Windows reconcile result should re-check `daecore status`/recall.
+    Side-by-side, never in place (canon § 6): the update runs FROM the current
+    runtime and provisions a fresh ``~/.daecore/runtime/daecore-<version>/``
+    without touching a single file in the running one, so there is no busy-exe
+    lock to dodge and no detached handoff on any platform. The first update on a
+    legacy pipx-only install provisions the runtime root (the one-time
+    migration); every later update installs beside the active runtime and flips.
+
+    Exit codes: OK on a clean install (a schema change that needs a full rebuild
+    is not an error — it exits OK with a ``daecore refresh`` hint); FAILED when
+    the install, host-config, or reconcile step fails; USAGE for a bad
+    ``--source``.
     """
+    from daecore.cli import exit_codes
+
+    # --- Auto-update policy toggle (no install). ---
     if getattr(args, 'enable', False) or getattr(args, 'disable', False):
         from daecore.daemon.update_config import set_auto_update
         project_root = Path(getattr(args, 'project_root', None) or Path.cwd()).resolve()
@@ -975,54 +635,46 @@ def cmd_update(args) -> int:
         changed_path = set_auto_update(project_root=project_root, enabled=enabled)
         state = 'enabled' if enabled else 'disabled'
         print(f'daecore update: auto-update {state} ({changed_path})')
-        return 0
+        return exit_codes.OK
 
     try:
         plan = build_plan(args)
     except ValueError as e:
         print(f'ERROR: {e}', file=sys.stderr)
-        return 2
+        return exit_codes.USAGE
 
-    if not _is_pipx_venv(plan.venv_root):
-        print(
-            'ERROR: this install is not pipx-managed; `daecore update` currently '
-            'supports pipx installs only. Reinstall with '
-            '`pipx install daecore` (or `pipx install <local-path>`) first.',
-            file=sys.stderr,
-        )
-        return 2
+    from daecore.daemon import auto_update, runtime
 
-    mode = (
-        'full reinstall' if getattr(args, 'full', False)
-        else ('incremental · uv' if _uv_exe() else 'incremental')
-    )
+    current_rt = runtime.current_target()
+    migrating = current_rt is None and _is_pipx_venv(plan.venv_root)
+    # The pre-update executable: the active runtime's, or (first migration) this
+    # pipx venv's. Used only for the currency probe and the GPU-flavor carry-over.
+    pre_venv = current_rt if current_rt is not None else plan.venv_root
+    daecore_exe_pre = str(_exe(pre_venv, 'daecore'))
+
+    mode = 'from source' if os.path.isdir(plan.install_spec) else 'from PyPI'
     term.header('daecore update', mode, stream=sys.stdout)
     term.panel('target', [
         ('version', plan.current_version or 'unknown'),
         ('source', plan.install_spec),
         ('workspace', plan.workspace_label or 'not absorbed (run `daecore absorb`)'),
-        ('index', f'schema v{plan.stored_schema_version}' if plan.stored_schema_version else 'no index'),
+        ('runtime',
+         current_rt.name if current_rt is not None else 'pipx venv (first update migrates)'),
     ], stream=sys.stdout)
-    if not getattr(args, 'full', False) and _uv_exe() is None:
-        term.step('info', 'tip', detail='install `uv` for near-instant dependency sync',
-                  stream=sys.stdout)
 
-    # Currency probe BEFORE stopping the daemon: when the installed source, host
-    # templates, and index schema all already match, there is nothing to do —
-    # short-circuit to a clean result instead of reinstalling identical code.
-    daecore_exe_pre = str(_exe(plan.venv_root, 'daecore'))
+    # Workspace presence gates the reconcile steps. The registry label covers the
+    # zero-config case (absorbed directory, no local daecore.toml) — gating on the
+    # toml alone silently skipped reconcile on exactly the default setup.
+    has_workspace = plan.workspace is not None or plan.workspace_label is not None
+    reconcile_cwd = str(plan.workspace or Path.cwd())
+
+    # --- Currency probe (before any install). ---
     source_hash = _source_tree_hash(plan.install_spec)
-    up_to_date = _is_up_to_date(plan, daecore_exe_pre, source_hash)
-    # A reconcile can be pending even when the CODE is current — a prior
-    # post-install reconcile may have failed (a classifier/embedder fingerprint
-    # still differs from the installed package), and the marker records INSTALL
-    # currency, not reconcile currency. Detect it separately so `update` runs the
-    # reconcile WITHOUT reinstalling — self-healing without the reinstall loop a
-    # persistently-failing reconcile would otherwise cause. (`--no-reconcile`
-    # suppresses the probe, so it collapses to a plain up-to-date result.)
+    full = bool(getattr(args, 'full', False))
+    up_to_date = (not full) and _is_up_to_date(plan, daecore_exe_pre, source_hash, current_rt)
     reconcile_pending = (
         _reconcile_pending(args)
-        if (plan.workspace is not None and not getattr(args, 'no_reconcile', False))
+        if (has_workspace and not getattr(args, 'no_reconcile', False))
         else False
     )
 
@@ -1035,171 +687,190 @@ def cmd_update(args) -> int:
         else:
             term.step('info', 'update available',
                       detail='run `daecore update` to apply', stream=sys.stdout)
-        return 0
+        return exit_codes.OK
 
     if up_to_date:
         if reconcile_pending:
-            # Code current, only a reconcile is pending — run it directly through
-            # the installed exe. NO reinstall: reconcile touches data, not the
-            # executables, so it needs no handoff, and skipping the install keeps
-            # a persistently-failing reconcile from looping full reinstalls.
+            # Code current, only a reconcile pending — run it directly through the
+            # current runtime's exe. No reinstall: reconcile touches data, not the
+            # executables, so a persistently-failing reconcile never loops installs.
             term.summary('code up to date — running the pending reconcile', stream=sys.stdout)
             print()
             reconcile_cmd = [daecore_exe_pre]
             if getattr(args, 'config', None):
                 reconcile_cmd += ['--config', str(args.config)]
             reconcile_cmd.append('reconcile')
-            return _run(reconcile_cmd, check=False, quiet=False, cwd=str(plan.workspace))
+            rc = _run(reconcile_cmd, check=False, quiet=False, cwd=reconcile_cwd)
+            return exit_codes.OK if rc == 0 else exit_codes.FAILED
         term.summary('already up to date — nothing to install', stream=sys.stdout)
-        return 0
+        return exit_codes.OK
 
+    if migrating:
+        term.step('info', 'one-time migration',
+                  detail='provisioning the side-by-side runtime root', stream=sys.stdout)
+
+    # --- Resolve the target: build the wheel (--source) or PyPI latest. ---
     t_start = time.monotonic()
-
-    with _stage('stop daemon') as step:
-        step.stop('ok') if _stop_daemon() else step.stop('skip', detail='not running')
-
-    if _needs_detached_handoff():
-        return _handoff_install(plan, args, source_hash=source_hash)
-
-    import shutil
-    pipx_exe = shutil.which('pipx')
-    if not pipx_exe:
-        print('ERROR: pipx not found on PATH.', file=sys.stderr)
-        return 2
-
-    # Pin PIPX_HOME to the home of the venv pipx is managing so that a pipx
-    # whose PIPX_HOME env var differs from the running venv's location still
-    # installs into and queries the correct venv.  Layout: PIPX_HOME/venvs/<pkg>.
-    pipx_home_env = {'PIPX_HOME': str(plan.venv_root.parent.parent)}
-
-    venv_python = str(_exe(plan.venv_root, 'python'))
-    update_lock = _update_lock_path()
-    update_lock.write_text(json.dumps({'pid': os.getpid()}), encoding='utf-8')
     try:
-        gpu_package = _accelerated_gpu_package(venv_python)
+        built = _build_wheel_once(plan.install_spec)
+    except RuntimeError as e:
+        print(f'ERROR: {e}', file=sys.stderr)
+        return exit_codes.FAILED
+    if built is not None:
+        artifact, base_version = built
+        # A same-version rebuild of a local tree (changed source, unchanged
+        # version) must still land in a fresh runtime dir rather than no-op on
+        # the version match, so disambiguate the dir by a source-content hash.
+        target_version = f'{base_version}+src{source_hash[:8]}' if source_hash else base_version
+        pip_install = _runtime_pip_install(artifact)
+    else:
+        poll = auto_update.poll_pypi_latest()
+        if poll.error or not poll.latest_version:
+            print(f'ERROR: could not resolve a PyPI version to install: '
+                  f'{poll.error or "no version returned"}', file=sys.stderr)
+            return exit_codes.FAILED
+        target_version = poll.latest_version
+        pip_install = None  # the default seam installs daecore==<version>
 
-        # Incremental by default: reinstall only daecore's code, then let the
-        # resolver skip every already-satisfied dependency. `--full` restores the
-        # old force-reinstall-everything path. Reuses the venv (pipx install
-        # --force / runpip install both reinstall in place — `pipx reinstall`
-        # would drop injected packages).
-        full = bool(getattr(args, 'full', False))
-        install_artifact = plan.install_spec
-        if not full and os.path.isdir(plan.install_spec):
-            with _stage('build wheel') as step:
-                install_artifact = _prebuild_wheel(plan.install_spec)
-                step.stop('ok')
-        for label, cmd in _install_steps(
-            pipx_exe=pipx_exe, venv_python=venv_python,
-            install_artifact=install_artifact, full=full,
-        ):
-            with _stage(label) as step:
-                # Pass PIPX_HOME so pipx targets the venv it owns, not whatever
-                # its ambient PIPX_HOME env var points at (may differ on machines
-                # with non-standard pipx home locations).
-                _run(cmd, quiet=True, env=pipx_home_env)
-                step.stop('ok')
+    runtime_root = auto_update.default_runtime_root()
+    # --full forces a fresh rebuild even when the target dir already exists
+    # (install_side_by_side otherwise no-ops on a present dir).
+    if full:
+        existing = runtime_root / f'daecore-{target_version}'
+        current_resolved = current_rt.resolve() if current_rt is not None else None
+        if existing.exists() and existing.resolve() == current_resolved:
+            # Never delete-then-rebuild the LIVE runtime to "force" a rebuild:
+            # that opens a BROKEN window (current -> deleted dir) and cannot
+            # replace the busy interpreter on Windows anyway. Side-by-side
+            # rebuilds happen beside the active runtime, never in place. Leave
+            # it; install_side_by_side no-ops on the already-current dir.
+            term.step('info', 'full rebuild skipped',
+                      detail='target is the active runtime — cannot rebuild in place',
+                      stream=sys.stdout)
+        elif existing.exists():
+            auto_update._safe_remove_tree(existing)
 
-        # The incremental --no-deps pass never reinstalls onnxruntime, so this
-        # restore is a no-op there; it guards `--full` (and any dependency bump
-        # that pulls a plain onnxruntime over the GPU wheel).
-        if gpu_package and _accelerated_gpu_package(venv_python) is None:
+    lock = _update_lock_path()
+    lock.write_text(json.dumps({'pid': os.getpid()}), encoding='utf-8')
+    host_rc = 0
+    reconcile_rc = 0
+    new_venv: Path | None = None
+    try:
+        # 1. Install side-by-side + flip current (writes the rollback marker and
+        #    emits update.installed). Never touches the running runtime.
+        with _stage(f'install runtime daecore-{target_version}') as step:
+            outcome = auto_update.install_side_by_side(
+                target_version=target_version,
+                runtime_root=runtime_root,
+                pip_install=pip_install,
+            )
+            if outcome.status == 'error':
+                step.stop('fail', detail=outcome.detail)
+                print(f'ERROR: {outcome.detail}', file=sys.stderr)
+                return exit_codes.FAILED
+            _touch_lock(lock)
+            step.stop('ok', detail=None if outcome.status == 'installed' else outcome.status)
+        new_venv = outcome.target_dir
+        new_exe = str(_exe(new_venv, 'daecore'))
+        new_python = str(_exe(new_venv, 'python'))
+
+        # 2. Re-apply an accelerated ONNX flavor the fresh venv lost (its deps
+        #    pull the CPU runtime). Best-effort — a failed restore renders ✗ but
+        #    never aborts; the runtime still serves on CPU.
+        gpu_package = _accelerated_gpu_package(str(_exe(pre_venv, 'python')))
+        if gpu_package and _accelerated_gpu_package(new_python) is None:
             with _stage(f'restore {gpu_package}') as step:
-                restore_rc = _run([venv_python, '-m', 'pip', 'install',
-                                   '--force-reinstall', '--no-deps', gpu_package],
-                                  check=False, quiet=True)
+                restore_rc = _run([new_python, '-m', 'pip', 'install', '--force-reinstall',
+                                   '--no-deps', gpu_package], check=False, quiet=True)
+                _touch_lock(lock)
                 step.stop('ok') if restore_rc == 0 else step.stop(
                     'fail', detail=f'restore exit {restore_rc}')
 
-        daecore_exe = str(_exe(plan.venv_root, 'daecore'))
+        # 3. Stop the daemon AFTER the flip — the next MCP call / the restart
+        #    below relaunches from the freshly flipped runtime.
+        with _stage('stop daemon') as step:
+            step.stop('ok') if _stop_daemon() else step.stop('skip', detail='not running')
+        _touch_lock(lock)
 
-        # Post-install reconciliation runs through the NEW executable only.
-        reconcile_rc = 0
-        host_rc = 0
-        # Host configs are global — refresh them regardless of whether cwd
-        # holds a daecore.toml.  Without this, global-only installs silently
-        # leave stale host files while `update --check` reports "up to date".
+        # 4. Warm the new runtime's models THROUGH the new exe, BEFORE reconcile,
+        #    so the first reconcile does not ambush a cold classifier (canon § 6).
+        if not getattr(args, 'skip_warm', False):
+            with _stage('warm models') as step:
+                warm_rc = _run([new_exe, 'warm'], check=False, quiet=True)
+                _touch_lock(lock)
+                step.stop('ok') if warm_rc == 0 else step.stop(
+                    'fail', detail='models will warm on first use')
+
+        # 5. Host configs — global; refresh through the NEW exe.
         with _stage('host configs') as step:
-            host_rc = _run([daecore_exe, 'setup', '--host', 'all', '--yes'],
+            host_rc = _run([new_exe, 'setup', '--host', 'all', '--yes'],
                            check=False, quiet=True)
+            _touch_lock(lock)
             step.stop('ok') if host_rc == 0 else step.stop(
                 'fail', detail=f'setup exit {host_rc} — host configs may be stale')
-        # Fingerprint-driven reconcile (schema/embedder/classifier -> refresh
-        # / reclassify, as needed) requires a workspace (no index = nothing to
-        # reconcile against). `--no-reconcile` defers everything to a later
-        # manual `daecore reconcile`. Runs through the NEW executable as a
-        # STREAMED subprocess (stdout inherited, not captured) so its own TUI
-        # -- one step per planned reconcile, cost-tagged -- renders live
-        # instead of being captured and re-narrated here; this is the ONE
-        # shared planner + executor both update paths invoke — the
-        # detached Windows updater calls the identical verb (see
-        # `reconcile_schema` in `_HANDOFF_BODY`). cwd=workspace + forwarded
-        # --config so the subprocess resolves the SAME workspace the update
-        # targeted (parity with the detached twin).
-        if plan.workspace is not None and not getattr(args, 'no_reconcile', False):
+
+        # 6. Reconcile — streamed through the NEW exe, cwd=workspace (cwd when the
+        #    workspace is registry-known without a local toml), forwarding
+        #    --config (parity with the pre-side-by-side flow).
+        if has_workspace and not getattr(args, 'no_reconcile', False):
             print()
-            reconcile_cmd = [daecore_exe]
+            reconcile_cmd = [new_exe]
             if getattr(args, 'config', None):
                 reconcile_cmd += ['--config', str(args.config)]
             reconcile_cmd.append('reconcile')
-            reconcile_rc = _run(reconcile_cmd, check=False, quiet=False, cwd=plan.workspace)
+            reconcile_rc = _run(reconcile_cmd, check=False, quiet=False, cwd=reconcile_cwd)
+            _touch_lock(lock)
+
+        # 7. GC old runtimes, keeping whatever `current` and `rollback` point
+        #    at RIGHT NOW — never `new_venv`. On the happy path current ==
+        #    new_venv, but keying GC off new_venv while `current` is elsewhere
+        #    (a build the pointer was never flipped onto) would delete the live
+        #    `current` and brick the pointer. One health() snapshot yields both.
+        rt_health = runtime.health()
+        keep = {p for p in (rt_health.current_target, rt_health.rollback_target) if p is not None}
+        locked = _gc_runtimes(runtime_root, keep=keep)
+        if locked:
+            term.step('warn', 'runtime gc',
+                      detail=f'{len(locked)} dir(s) still in use — kept', stream=sys.stdout)
     finally:
         try:
-            update_lock.unlink()
+            lock.unlink()
         except OSError:
             pass
 
     total = term._fmt_secs(time.monotonic() - t_start)
-    version_after = _installed_version(plan.venv_root)
-    # Record source currency once install + host-config refresh succeed —
-    # DECOUPLED from reconcile_rc. A failed reconcile is retried via
-    # `daecore reconcile`, never by reinstalling identical code: coupling the
-    # marker to reconcile looped `update` forever (every run reinstalled to
-    # re-attempt a reconcile that kept failing). Host staleness keeps its own
-    # guard — a failed `setup` withholds the marker so stale host wiring still
-    # forces a re-run — and `_is_up_to_date` re-probes templates + index schema.
+    version_after = _installed_version(new_venv) if new_venv is not None else None
+    # Record currency bound to the FLIPPED runtime target (not the source venv),
+    # so a later `_is_up_to_date` compares against runtime.current_target() —
+    # otherwise every post-flip run reads a stale binding and reinstalls (R8).
     if host_rc == 0:
-        _write_update_marker(source_hash, version_after, str(plan.venv_root), source=plan.install_spec)
-    final_rc = reconcile_rc or host_rc
-    if final_rc == 0:
-        _changed_panel(plan.current_version, version_after, mode,
-                       had_workspace=plan.workspace is not None,
-                       schema_action='ok' if reconcile_rc == 0 else 'see reconcile output above')
-        # Bring the daemon back up on the freshly installed code so the new
-        # surface is live immediately — no separate `daecore restart`. Runs the
-        # NEW executable, AFTER the update lock is released above (the launcher
-        # refuses to spawn a daemon while the lock is held). Best-effort: a
-        # restart hiccup must not fail an install that already succeeded — the
-        # next MCP call relaunches the daemon lazily regardless. `--no-restart`
-        # opts out (CI/headless where no daemon should be spawned).
-        restarted = False
-        if not getattr(args, 'no_restart', False):
-            with _stage('restart daemon') as step:
-                rc = _run([str(_exe(plan.venv_root, 'daecore')), 'restart'],
-                          check=False, quiet=True)
-                if rc == 0:
-                    restarted = True
-                    step.stop('ok')
-                else:
-                    step.stop('fail', detail='daemon will relaunch on the next tool call')
-        term.summary('update complete', elapsed=total, stream=sys.stdout)
-        if restarted:
-            print(term.style('  daemon restarted on the new code; connected hosts '
-                             'reattach on the next tool call', 'dim', stream=sys.stdout))
-        else:
-            print(term.style('  reconnect the daecore MCP server to load the new code',
-                             'dim', stream=sys.stdout))
-    else:
-        # Don't report success — and don't write the no-op marker — over an
-        # unresolved failure; exit nonzero so CI/scripts see it (diagnostics
-        # were printed above).
-        term.summary('update finished with errors', elapsed=total, ok=False, stream=sys.stdout)
-        if host_rc:
-            print(term.style('  host config refresh failed — re-run `daecore setup` '
-                             '(see output above)', 'dim', stream=sys.stdout))
-        if reconcile_rc:
-            print(term.style('  re-run `daecore reconcile` to retry (see output above)',
-                             'dim', stream=sys.stdout))
+        current_after = runtime.current_target()
+        _write_update_marker(
+            source_hash, version_after,
+            str(current_after) if current_after is not None else '',
+            source=plan.install_spec,
+        )
+
+    final_rc = exit_codes.OK if (host_rc == 0 and reconcile_rc == 0) else exit_codes.FAILED
+
+    # 8. Restart the daemon on the new runtime (unless opted out) — best-effort.
+    restarted = False
+    if final_rc == exit_codes.OK and not getattr(args, 'no_restart', False) and new_venv is not None:
+        with _stage('restart daemon') as step:
+            rc = _run([new_exe, 'restart'], check=False, quiet=True)
+            if rc == 0:
+                restarted = True
+                step.stop('ok')
+            else:
+                step.stop('fail', detail='daemon will relaunch on the next tool call')
+
+    # 9. Receipt.
+    _update_receipt(
+        plan.current_version, version_after, mode, total,
+        had_workspace=has_workspace,
+        reconcile_rc=reconcile_rc, host_rc=host_rc,
+        restarted=restarted, ok=(final_rc == exit_codes.OK),
+    )
     return final_rc
 
 

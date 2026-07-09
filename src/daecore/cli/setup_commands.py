@@ -89,18 +89,79 @@ _UNINSTALL_STATUS = {
     'removed': 'ok',
     'noop': 'info',
     'skip': 'skip',
+    'warn': 'warn',
     'error': 'fail',
 }
 
+_RUNTIME_STATE_LABEL = {
+    'removed': 'removed',
+    'noop': 'already absent',
+    'warn': 'partially removed -- see warning above',
+}
+
+
+def _remove_runtime_root(runtime_root: Path, *, dry_run: bool):
+    """Remove `~/.daecore/runtime/` -- every side-by-side venv plus the
+    `current`/`current.rollback` pointers.
+
+    On Windows the CURRENTLY-RUNNING process may itself be executing out of
+    a runtime venv (`daecore uninstall` invoked via `runtime/current` rather
+    than the pipx seed venv); the busy interpreter file cannot be unlinked
+    while this process holds it open. Removal is best-effort and never
+    raises for that case -- whatever survives is reported back as a `warn`
+    status with a hint to finish via `pipx uninstall daecore`, so the rest
+    of uninstall still completes instead of crashing.
+    """
+    from daecore.setup.uninstall import UninstallItem, UninstallReport
+
+    item = UninstallItem(
+        target_path=runtime_root,
+        kind='remove-runtime-root',
+        rationale='Side-by-side runtime venvs (daecore-<version>/, current, current.rollback)',
+    )
+    if not runtime_root.exists():
+        return UninstallReport(item=item, status='noop', detail=f'{runtime_root} absent')
+    if dry_run:
+        return UninstallReport(
+            item=item, status='removed', detail=f'dry-run: would remove {runtime_root}',
+        )
+    from daecore.daemon.auto_update import _safe_remove_tree
+    _safe_remove_tree(runtime_root)
+    if not runtime_root.exists():
+        return UninstallReport(item=item, status='removed', detail=f'removed {runtime_root}')
+    return UninstallReport(
+        item=item, status='warn',
+        detail=(
+            f'{runtime_root} partially removed -- a runtime venv is still in use '
+            '(likely the one this process is running from). Run `pipx uninstall '
+            'daecore` to finish removing the seed venv, then delete any remaining '
+            '`daecore-*` folders under it by hand if needed.'
+        ),
+    )
+
 
 def cmd_uninstall(args):
-    """Remove Daecore-owned setup artifacts; preserve memory store by default.
+    """Remove Daecore-owned setup artifacts and the side-by-side runtime;
+    preserve memory by default.
 
-    See `daecore.setup.uninstall` for the full sentinel-preserving uninstall contract.
-    Memory store stays untouched unless `--purge-memory` is passed.
-    Consumer chain dispatchers and `daecore.toml` are never touched.
+    See `daecore.setup.uninstall` for the sentinel-preserving host-wiring
+    contract. Beyond host wiring, uninstall also stops the running daemon
+    (so it releases any handle it holds inside the runtime tree) and removes
+    `~/.daecore/runtime/` -- the side-by-side venvs plus the `current`/
+    `current.rollback` pointers. The encrypted memory store, the index, and
+    the rest of `~/.daecore/` survive by default, so a later `daecore
+    install` resumes from prior state. `--purge` is the destructive
+    full-wipe opt-in: it additionally deletes the whole `~/.daecore/` home
+    after a typed confirmation, unless `--yes` is passed. `daecore.toml` and
+    consumer chain dispatchers are never touched.
     """
+    from daecore.cli import exit_codes
+    from daecore.cli.update_commands import _stop_daemon
+    from daecore.daemon import auto_update
+    from daecore.paths import home as daecore_home
     from daecore.setup.uninstall import (
+        UninstallItem,
+        UninstallReport,
         apply_uninstall,
         build_uninstall_plan,
         purge_memory_dir,
@@ -109,55 +170,97 @@ def cmd_uninstall(args):
     project_root = Path(getattr(args, 'project_root', None) or Path.cwd()).resolve()
     scope = getattr(args, 'scope', 'all')
     dry_run = bool(getattr(args, 'dry_run', False))
-    purge_memory = bool(getattr(args, 'purge_memory', False))
+    purge = bool(getattr(args, 'purge', False))
     skip_confirm = bool(getattr(args, 'yes', False))
 
     items = build_uninstall_plan(project_root, scope=scope)
 
-    # Confirmation gate — required for any non-dry-run with --purge-memory
-    # OR when stdin is a TTY without --yes. Uninstall of the install
-    # surface alone is generally low-risk because it's reversible by
-    # re-running `daecore install`; purge-memory is irreversible.
+    # Confirmation gate. `--purge` is irreversible (wipes the whole Daecore
+    # home) and earns a typed confirmation instead of a plain y/N; the
+    # ordinary uninstall (wiring + runtime, memory preserved) keeps the
+    # lighter y/N gate it already had. `--yes` skips either gate.
     if not dry_run and not skip_confirm:
-        prompt = (
-            'daecore uninstall will remove the Daecore-owned setup surface '
-            f'(scope={scope}). '
-        )
-        if purge_memory:
-            prompt += (
-                'AND `--purge-memory` will delete `~/.daecore/` (memory store, '
-                'queries log, adoption ledger, eval candidates). This is '
-                'irreversible. '
-            )
+        if purge:
+            home_path = daecore_home()
+            try:
+                confirmed = term.typed_confirm(
+                    f'daecore uninstall --purge will PERMANENTLY delete {home_path} '
+                    '-- the encrypted memory store, the index, and all runtime data. '
+                    'This cannot be undone.',
+                    'PURGE',
+                    stream=sys.stderr,
+                )
+            except RuntimeError as exc:
+                print(f'ERROR: {exc}', file=sys.stderr)
+                print(
+                    'daecore uninstall: pass --yes to purge on a non-interactive stream.',
+                    file=sys.stderr,
+                )
+                return exit_codes.FAILED
+            if not confirmed:
+                term.summary('aborted', ok=False, stream=sys.stdout)
+                return exit_codes.FAILED
         else:
-            prompt += '(Memory store at `~/.daecore/` will be preserved.) '
-        prompt += 'Proceed? [y/N] '
-        try:
-            answer = input(prompt)
-        except EOFError:
-            answer = ''
-        if answer.strip().lower() not in ('y', 'yes'):
-            term.summary('aborted', ok=False, stream=sys.stdout)
-            return 1
+            prompt = (
+                'daecore uninstall will remove the Daecore-owned setup surface '
+                f'(scope={scope}) and the side-by-side runtime. '
+                '(Memory store at `~/.daecore/` will be preserved.) '
+                'Proceed? [y/N] '
+            )
+            try:
+                answer = input(prompt)
+            except EOFError:
+                answer = ''
+            if answer.strip().lower() not in ('y', 'yes'):
+                term.summary('aborted', ok=False, stream=sys.stdout)
+                return exit_codes.FAILED
 
-    reports = apply_uninstall(items, dry_run=dry_run)
-    if purge_memory:
-        status, detail = purge_memory_dir(dry_run=dry_run)
-        # Tack on as a synthetic report so the summary covers it.
-        from daecore.paths import home as _daecore_home
-        from daecore.setup.uninstall import UninstallItem as _UI
-        from daecore.setup.uninstall import UninstallReport as _UR
-        synthetic = _UI(
-            target_path=_daecore_home(),
-            kind='purge-memory-dir',
-            rationale='Daecore runtime data directory',
+    term.header('daecore uninstall', 'dry-run' if dry_run else None, stream=sys.stdout)
+
+    # 1. Stop the running daemon first so it releases any handle it holds
+    #    inside the runtime tree before removal is attempted.
+    if dry_run:
+        term.step('skip', 'stop daemon', detail='dry-run', stream=sys.stdout)
+    else:
+        stopped = _stop_daemon()
+        term.step(
+            'ok' if stopped else 'skip', 'stop daemon',
+            detail=None if stopped else 'not running', stream=sys.stdout,
         )
-        reports.append(_UR(item=synthetic, status=status, detail=detail))
 
-    # Render report.
-    subtitle = 'dry-run' if dry_run else None
-    term.header('daecore uninstall', subtitle, stream=sys.stdout)
-    counts = {'removed': 0, 'noop': 0, 'skip': 0, 'error': 0}
+    # 2. Host-config scope cleanup — the existing sentinel-preserving contract.
+    reports = apply_uninstall(items, dry_run=dry_run)
+
+    # 3. Runtime-root removal — every side-by-side venv plus the pointers.
+    #    Global regardless of --scope (the runtime tree is not scoped).
+    runtime_root = auto_update.default_runtime_root()
+    runtime_report = _remove_runtime_root(runtime_root, dry_run=dry_run)
+    reports.append(runtime_report)
+
+    # 4. `--purge`: destructive full wipe of the Daecore home, gated above.
+    purge_status: str | None = None
+    if purge:
+        try:
+            purge_status, purge_detail = purge_memory_dir(dry_run=dry_run)
+        except OSError as exc:
+            purge_status, purge_detail = 'error', (
+                f'{type(exc).__name__}: {exc} -- a file is still in use (likely the '
+                'running interpreter); run `pipx uninstall daecore` first, then retry '
+                '`daecore uninstall --purge --yes`'
+            )
+        reports.append(UninstallReport(
+            item=UninstallItem(
+                target_path=daecore_home(),
+                kind='purge-memory-dir',
+                rationale='Daecore runtime data directory (memory, index, config)',
+            ),
+            status=purge_status,
+            detail=purge_detail,
+        ))
+
+    # Render each item, then a keep-data receipt so the operator knows
+    # exactly what's gone and what survived.
+    counts = {'removed': 0, 'noop': 0, 'skip': 0, 'warn': 0, 'error': 0}
     for r in reports:
         counts[r.status] = counts.get(r.status, 0) + 1
         status = _UNINSTALL_STATUS.get(r.status, 'info')
@@ -167,16 +270,32 @@ def cmd_uninstall(args):
         )
     counts_detail = (
         f'removed={counts["removed"]} noop={counts["noop"]} '
-        f'skip={counts["skip"]} error={counts["error"]}'
+        f'skip={counts["skip"]} warn={counts["warn"]} error={counts["error"]}'
     )
+
+    if purge:
+        if purge_status == 'removed':
+            memory_state = purge_detail
+        elif purge_status == 'noop':
+            memory_state = 'already absent'
+        else:  # 'error'
+            memory_state = 'partially removed -- see warning above'
+    else:
+        memory_state = 'preserved'
+    term.panel('uninstall receipt', [
+        ('host wiring', counts_detail),
+        ('runtime', _RUNTIME_STATE_LABEL.get(runtime_report.status, runtime_report.status)),
+        ('daecore home (memory, index, config)', memory_state),
+    ], stream=sys.stdout)
+
     term.summary(counts_detail, ok=(counts['error'] == 0), stream=sys.stdout)
     if not dry_run and counts['error'] == 0:
-        if purge_memory:
-            note = 'Daecore uninstalled. Run `daecore install` to re-bootstrap.'
+        if purge:
+            note = 'Daecore uninstalled and purged. Run `daecore install` for a fresh bootstrap.'
         else:
             note = (
                 'Daecore uninstalled (memory store preserved). '
                 'Run `daecore install` to re-bootstrap with prior memory state.'
             )
         print(term.style('  ' + note, 'dim', stream=sys.stdout))
-    return 1 if counts['error'] else 0
+    return exit_codes.FAILED if counts['error'] else exit_codes.OK

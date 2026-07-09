@@ -205,6 +205,12 @@ _DAEMON_EVENTS = {
     }, {
         'prior_dir': NULLABLE_STR,
     }),
+    'update.rollback': _schema({
+        'target_version': NULLABLE_STR,
+        'target_dir': STR,
+    }, {
+        'prior_dir': NULLABLE_STR,
+    }),
 }
 
 _REINDEX_FILE_EVENT = _schema({

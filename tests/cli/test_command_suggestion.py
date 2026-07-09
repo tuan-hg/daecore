@@ -85,6 +85,19 @@ class CommandSuggestionTests(unittest.TestCase):
         self.assertIn('daecore memory --help', out)
         self.assertNotIn('invalid choice', out)
 
+    def test_typo_for_runtime_verb_suggests_it(self):
+        code, out = self._err(['runtme'])
+        self.assertEqual(code, 2)
+        self.assertIn("unknown command 'runtme'", out)
+        self.assertIn("did you mean 'runtime'", out)
+
+    def test_nested_typo_under_runtime_suggests_at_nested_level(self):
+        code, out = self._err(['runtime', 'rollbak'])
+        self.assertEqual(code, 2)
+        self.assertIn("unknown command 'rollbak'", out)
+        self.assertIn("did you mean 'rollback'", out)
+        self.assertIn('daecore runtime --help', out)
+
 
 if __name__ == '__main__':  # pragma: no cover
     unittest.main()

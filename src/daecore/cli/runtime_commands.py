@@ -1,0 +1,158 @@
+"""`daecore runtime` -- side-by-side runtime target inventory + rollback.
+
+Reads and mutates the same `runtime/current` + `current.rollback` pointer
+machinery `daecore update` writes, all of which is owned by
+`daecore.daemon.runtime` (the pointer flip, the health snapshot, the
+rollback-file consumption). This module only orchestrates the CLI-facing
+verbs on top of it: stopping and restarting the daemon around a rollback,
+emitting the audit event, and rendering the on-disk runtime inventory
+alongside recent update history. Daemon stop/restart and executable
+resolution are never reimplemented here -- they are imported directly from
+`daecore.cli.update_commands`, which already owns that logic for `daecore
+update` itself.
+"""
+from __future__ import annotations
+
+import sys
+
+from daecore import term
+from daecore.cli import exit_codes, update_commands
+from daecore.daemon import runtime
+from daecore.daemon.auto_update import default_runtime_root, read_update_history
+
+
+def cmd_runtime(args) -> int:
+    """Top-level `daecore runtime ...` dispatch -- delegates to runtime_func.
+
+    Mirrors the cmd_migrate/cmd_memory pattern: the inner sub-subcommand
+    stamps `set_defaults(runtime_func=...)` during parser construction and
+    this router calls it by attribute, so a new `runtime` sub-subcommand
+    never has to touch this function.
+    """
+    return args.runtime_func(args)
+
+
+def cmd_runtime_rollback(args) -> int:
+    """Flip the active runtime back to the previously-installed target.
+
+    Refuses when no rollback target is recorded -- that marker is written by
+    `daecore update`'s side-by-side install, so a fresh install or an
+    install-free home has nothing to roll back to. On a valid rollback the
+    running daemon is stopped first, since it holds the old runtime's
+    modules loaded in memory and would otherwise keep serving stale code
+    after the pointer flips. The pointer is then flipped back through
+    `daemon.runtime.rollback`, an `update.rollback` daemon event is recorded
+    for the audit trail, and the daemon is restarted on the restored runtime
+    so the reverted code is live immediately rather than waiting for the
+    next tool call to trigger a relaunch.
+
+    The pre-rollback current target is captured before the flip runs and
+    used for the event's `prior_dir` field (the version rolled back FROM);
+    `daemon.runtime.rollback`'s return value is the restored target (the
+    version rolled back TO) and is reused for `target_dir`, the version
+    probe, and the restart executable so the post-flip state is read once.
+    """
+    health = runtime.health()
+    if not health.has_rollback:
+        term.precondition('no rollback target', 'update')
+        return exit_codes.FAILED
+
+    term.header('daecore runtime rollback', stream=sys.stdout)
+    update_commands._stop_daemon()
+
+    rolled_back_from = runtime.current_target()
+    restored = runtime.rollback()
+    if restored is None:
+        term.step('fail', 'rollback failed',
+                  detail='no rollback target recorded', stream=sys.stdout)
+        return exit_codes.FAILED
+
+    target_version = update_commands._installed_version(restored)
+
+    from daecore.observability.event_log import append_daemon_event
+    append_daemon_event(
+        'update.rollback', 'info',
+        target_version=target_version,
+        target_dir=str(restored),
+        prior_dir=str(rolled_back_from) if rolled_back_from is not None else None,
+    )
+
+    update_commands._run(
+        [str(update_commands._exe(restored, 'daecore')), 'restart'],
+        check=False, quiet=True,
+    )
+
+    term.summary('rolled back', stream=sys.stdout)
+    term.panel('runtime rollback', [
+        ('rolled back to', f'{restored.name} ({target_version or "unknown"})'),
+        (
+            'rolled back from',
+            rolled_back_from.name if rolled_back_from is not None else 'unknown',
+        ),
+    ], stream=sys.stdout)
+    return exit_codes.OK
+
+
+def cmd_runtime_versions(args) -> int:
+    """List every installed side-by-side runtime target with its provenance.
+
+    Enumerates `~/.daecore/runtime/daecore-*` directories, newest first by
+    mtime, excluding the `.gc-tmp` rename-before-delete staging suffix
+    `daecore update`'s garbage collector uses (a `.gc-tmp` dir is mid-removal,
+    not an installed target). Whichever directory is currently active and
+    whichever one the next `daecore runtime rollback` would restore are
+    annotated inline. Each directory's installed version is probed
+    out-of-process, best-effort -- a broken or partial install renders as
+    unknown rather than failing the whole listing. Recent update/rollback
+    history from the daemon event log is rendered below the inventory for
+    at-a-glance context on how the current state was reached. A machine
+    (`--json`) mode is deferred to a later slot.
+    """
+    root = default_runtime_root()
+    candidates = sorted(
+        (
+            p for p in root.glob('daecore-*')
+            if p.is_dir() and not p.name.endswith('.gc-tmp')
+        ),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    ) if root.exists() else []
+
+    current = runtime.current_target()
+    rollback_target = runtime.health().rollback_target
+    current_resolved = current.resolve() if current is not None else None
+    rollback_resolved = rollback_target.resolve() if rollback_target is not None else None
+
+    term.header('daecore runtime versions', stream=sys.stdout)
+    if not candidates:
+        term.step('info', 'no installed runtime targets found', stream=sys.stdout)
+    for cand in candidates:
+        version = update_commands._installed_version(cand) or 'unknown'
+        cand_resolved = cand.resolve()
+        tags = []
+        if current_resolved is not None and cand_resolved == current_resolved:
+            tags.append('current')
+        if rollback_resolved is not None and cand_resolved == rollback_resolved:
+            tags.append('rollback')
+        detail = f'{version}  ({", ".join(tags)})' if tags else version
+        term.step('info', cand.name, detail=detail, stream=sys.stdout)
+
+    history = read_update_history()
+    if history:
+        term.header('update history', stream=sys.stdout)
+        for record in history:
+            kind = str(record.get('kind', 'unknown'))
+            bits = []
+            timestamp = record.get('timestamp')
+            if timestamp:
+                bits.append(str(timestamp))
+            for field_name in ('target_version', 'current_version'):
+                value = record.get(field_name)
+                if value:
+                    bits.append(str(value))
+            term.step('info', kind, detail='  '.join(bits) if bits else None, stream=sys.stdout)
+
+    return exit_codes.OK
+
+
+__all__ = ['cmd_runtime', 'cmd_runtime_rollback', 'cmd_runtime_versions']

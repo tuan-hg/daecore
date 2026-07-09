@@ -65,6 +65,7 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     'memory': VisibilityClass.OPERATOR,
     'maintain': VisibilityClass.DEV_ONLY,
     'migrate': VisibilityClass.OPERATOR,
+    'runtime': VisibilityClass.OPERATOR,
 }
 
 _MIGRATE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
@@ -511,7 +512,7 @@ def build_parser() -> argparse.ArgumentParser:
         'uninstall',
         help=(
             'Remove Daecore-owned setup artifacts. Memory store is preserved '
-            'by default; use --purge-memory to wipe `~/.daecore/`. daecore.toml '
+            'by default; use --purge to wipe `~/.daecore/`. daecore.toml '
             'is never touched.'
         ),
     )
@@ -522,9 +523,10 @@ def build_parser() -> argparse.ArgumentParser:
         help='Which install scope(s) to remove from (default: all).',
     )
     uninstall_p.add_argument(
-        '--purge-memory',
+        '--purge',
         action='store_true',
-        help='Also remove `~/.daecore/` (memory store, queries log, ledger). Destructive.',
+        help='Destructive full wipe: remove the store, index, and the rest of '
+             '`~/.daecore/` (queries log, ledger). daecore.toml is never touched.',
     )
     uninstall_p.add_argument(
         '--dry-run',
@@ -617,6 +619,12 @@ def build_parser() -> argparse.ArgumentParser:
              'restart so the new code is live immediately (connected hosts '
              'reattach through their relay on the next tool call); pass this in '
              'CI/headless runs where no daemon should be spawned.',
+    )
+    update_p.add_argument(
+        '--skip-warm', action='store_true', dest='skip_warm',
+        help='Skip warming the new runtime\'s models before reconcile. Default '
+             'warms them so the first reconcile does not ambush a cold '
+             'classifier; models otherwise warm on first use.',
     )
     update_p_group = update_p.add_mutually_exclusive_group()
     update_p_group.add_argument(
@@ -1357,6 +1365,34 @@ def build_parser() -> argparse.ArgumentParser:
     migrate_drop_firing_p.set_defaults(migrate_func=_cmd_migrate_drop_procedural_firing)
     _finalize_help_surface(migrate_sub, show_dev, _MIGRATE_COMMAND_VISIBILITY)
 
+    # `runtime` is a top-level verb with sub-subcommands, mirroring `migrate`'s
+    # set_defaults(migrate_func=...) dispatch indirection via
+    # set_defaults(runtime_func=...). Direct-imported from runtime_commands
+    # (not routed through cli/__init__.py) so building this parser never
+    # touches the shared cli package init sequence.
+    from daecore.cli.runtime_commands import (
+        cmd_runtime_rollback as _cmd_runtime_rollback,
+    )
+    from daecore.cli.runtime_commands import (
+        cmd_runtime_versions as _cmd_runtime_versions,
+    )
+    runtime_p = sub.add_parser(
+        'runtime',
+        help='Inspect or roll back side-by-side runtime targets '
+             '(the versions `daecore update` installs under ~/.daecore/runtime/)',
+    )
+    runtime_sub = runtime_p.add_subparsers(dest='runtime_cmd', required=True)
+    runtime_rollback_p = runtime_sub.add_parser(
+        'rollback',
+        help='Flip the active runtime back to the previously-installed target',
+    )
+    runtime_rollback_p.set_defaults(runtime_func=_cmd_runtime_rollback)
+    runtime_versions_p = runtime_sub.add_parser(
+        'versions',
+        help='List installed side-by-side runtime targets and recent update history',
+    )
+    runtime_versions_p.set_defaults(runtime_func=_cmd_runtime_versions)
+
     maintain_p = sub.add_parser(
         'maintain',
         help=_help_for(
@@ -1467,6 +1503,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         cmd_migrate_to_encrypted as _cmd_migrate_to_encrypted,
     )
     from daecore.cli.migration_v2_commands import cmd_migrate as _cmd_migrate
+    from daecore.cli.runtime_commands import cmd_runtime as _cmd_runtime
     from daecore.cli.schema_commands import cmd_migrate_schema as _cmd_migrate_schema
     return {
         'refresh': _cli.cmd_refresh,
@@ -1521,6 +1558,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'migrate': _cmd_migrate,
         'migrate-to-encrypted': _cmd_migrate_to_encrypted,
         'migrate-schema': _cmd_migrate_schema,
+        'runtime': _cmd_runtime,
     }
 
 

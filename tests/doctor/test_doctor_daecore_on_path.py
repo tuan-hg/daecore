@@ -2,8 +2,10 @@
 
 Branches: shim on session PATH AND persisted (OK), shim resolvable in the
 session only — never persisted to the registry PATH (WARN: the
-ensurepath-no-op trap), shim on disk but not on PATH (WARN with remediation,
-including custom PIPX_BIN_DIR locations), shim not installed anywhere (SKIP).
+ensurepath-no-op trap), shim embedding the pre-redirect entry point (WARN:
+the stale pipx bin-copy trap), shim on disk but not on PATH (WARN with
+remediation, including custom PIPX_BIN_DIR locations), shim not installed
+anywhere (SKIP).
 """
 from __future__ import annotations
 
@@ -157,3 +159,43 @@ class DaecoreOnPathTests:
         assert finding.status == 'SKIP'
         assert 'not found' in finding.message.lower()
         assert 'pipx' in finding.message.lower()
+
+    def _on_path(self, monkeypatch, shim):
+        monkeypatch.setattr(
+            shutil, 'which',
+            lambda cmd: str(shim) if cmd == 'daecore' else None,
+        )
+        monkeypatch.setattr(
+            checks_mod, '_persisted_windows_path_entries',
+            lambda: _persisted(shim.parent),
+        )
+
+    def test_legacy_entry_shim_on_path_warns_to_refresh(self, monkeypatch, tmp_path):
+        # A pipx bin COPY made before the runtime-redirect entry existed keeps
+        # executing its install venv directly — updates flip runtime/current
+        # while the PATH shim never follows (live-smoke finding). The byte scan
+        # spots the legacy entry and names the one-time refresh.
+        shim = tmp_path / 'daecore.exe'
+        shim.write_bytes(b'launcher-blob\x00from daecore.cli import main\x00')
+        self._on_path(monkeypatch, shim)
+        finding = _check_daecore_on_path()
+        assert finding.status == 'WARN'
+        assert 'pipx install --force' in finding.message
+        assert 'runtime/current' in finding.message
+
+    def test_redirect_stub_shim_on_path_is_ok(self, monkeypatch, tmp_path):
+        # The stub marker wins even when the legacy string is also visible in
+        # the launcher blob.
+        shim = tmp_path / 'daecore.exe'
+        shim.write_bytes(b'blob\x00from _daecore_entry import main\x00daecore.cli\x00')
+        self._on_path(monkeypatch, shim)
+        assert _check_daecore_on_path().status == 'OK'
+
+    def test_opaque_shim_stays_ok(self, monkeypatch, tmp_path):
+        # Neither marker readable (compressed or unknown launcher): stay
+        # silent rather than guess — an unreadable binary must never turn a
+        # working PATH into a WARN.
+        shim = tmp_path / 'daecore.exe'
+        shim.write_bytes(b'\x01\x02\x03opaque-launcher')
+        self._on_path(monkeypatch, shim)
+        assert _check_daecore_on_path().status == 'OK'

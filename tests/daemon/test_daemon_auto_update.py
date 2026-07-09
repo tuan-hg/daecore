@@ -15,6 +15,7 @@ import io
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -173,6 +174,72 @@ class PyPIPollerTests:
         assert 'update.poll_failed' in events
 
 
+class RaceGuardTests:
+    """`run_auto_update_check` must defer to a manual `daecore update` that
+    holds `update.lock`, so a scheduled poll never races the venv
+    replacement a manual update is mid-flight on."""
+
+    def test_deferred_when_update_lock_is_fresh(self, monkeypatch, tmp_path):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        (tmp_path / 'update.lock').write_text('{}', encoding='utf-8')
+        cfg = SimpleNamespace(update=SimpleNamespace(auto=True))
+        called = []
+
+        def fake_urlopen(req, timeout=None):
+            called.append(True)
+            return _FakeResp(_fake_pypi_response('0.2.0'))
+
+        result = run_auto_update_check(
+            config=cfg, current_version='0.1.0', urlopen=fake_urlopen,
+        )
+
+        assert result.status == 'deferred'
+        assert result.detail == 'a manual update holds update.lock'
+        assert called == [], 'a fresh lock must short-circuit before any PyPI poll'
+
+    def test_deferred_takes_priority_over_disabled(self, monkeypatch, tmp_path):
+        """The guard sits ahead of the enabled check, so a fresh lock defers
+        even when auto-update is independently disabled -- 'deferred' is
+        never masked by 'disabled'."""
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        (tmp_path / 'update.lock').write_text('{}', encoding='utf-8')
+        cfg = SimpleNamespace(update=SimpleNamespace(auto=False))
+
+        result = run_auto_update_check(config=cfg, current_version='0.1.0')
+
+        assert result.status == 'deferred'
+
+    def test_not_deferred_when_update_lock_is_stale(self, monkeypatch, tmp_path):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        lock = tmp_path / 'update.lock'
+        lock.write_text('{}', encoding='utf-8')
+        stale = time.time() - 700  # past the 600s freshness window
+        os.utime(lock, (stale, stale))
+        cfg = SimpleNamespace(update=SimpleNamespace(auto=True))
+
+        def fake_urlopen(req, timeout=None):
+            return _FakeResp(_fake_pypi_response('0.1.0'))  # same version -> 'current'
+
+        result = run_auto_update_check(
+            config=cfg, current_version='0.1.0', urlopen=fake_urlopen,
+        )
+
+        assert result.status == 'current'
+
+    def test_not_deferred_when_no_update_lock(self, monkeypatch, tmp_path):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        cfg = SimpleNamespace(update=SimpleNamespace(auto=True))
+
+        def fake_urlopen(req, timeout=None):
+            return _FakeResp(_fake_pypi_response('0.1.0'))
+
+        result = run_auto_update_check(
+            config=cfg, current_version='0.1.0', urlopen=fake_urlopen,
+        )
+
+        assert result.status == 'current'
+
+
 class PolicyGateTests:
     def test_major_version_pin_blocks_cross_major(self):
         r = evaluate_install_policy(current_version='1.5.0', target_version='2.0.0', release_age_sec=72*3600)
@@ -276,18 +343,83 @@ class InstallPrimitiveTests:
         assert not (runtime_root / 'daecore-0.2.0').exists()
         assert flip_called == []
 
-    def test_noop_when_target_dir_already_exists(self, tmp_path):
+    @staticmethod
+    def _make_complete_runtime(target_dir):
+        """Populate `target_dir` so `_runtime_is_complete` sees a finished
+        runtime: a daecore console script + a python interpreter."""
+        import sys as _sys
+        sub = 'Scripts' if _sys.platform == 'win32' else 'bin'
+        suffix = '.exe' if _sys.platform == 'win32' else ''
+        scripts = target_dir / sub
+        scripts.mkdir(parents=True, exist_ok=True)
+        (scripts / f'daecore{suffix}').write_text('', encoding='utf-8')
+        (scripts / f'python{suffix}').write_text('', encoding='utf-8')
+
+    def test_existing_complete_dir_already_current_is_noop(self, tmp_path, monkeypatch):
+        """A complete runtime dir that `current` already points at is a true
+        no-op — no rebuild, no re-flip."""
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         runtime_root = tmp_path / 'runtime'
-        (runtime_root / 'daecore-0.2.0').mkdir(parents=True)
-        create_called = []
+        target = runtime_root / 'daecore-0.2.0'
+        self._make_complete_runtime(target)
+        (runtime_root / 'current').write_text(str(target), encoding='utf-8')
+        create_called, flip_called = [], []
         outcome = install_side_by_side(
             target_version='0.2.0', runtime_root=runtime_root,
             create_venv=lambda p: create_called.append(True),
             pip_install=lambda v, t: None,
-            flip_current_symlink=lambda link, tgt: None,
+            flip_current_symlink=lambda link, tgt: flip_called.append(True),
         )
         assert outcome.status == 'noop'
         assert create_called == []
+        assert flip_called == []
+
+    def test_existing_complete_dir_not_current_is_adopted_and_flipped(self, tmp_path, monkeypatch):
+        """A complete runtime dir that `current` does NOT point at is re-adopted:
+        the build is reused (no rebuild) and `current` is flipped onto it. This
+        is the update->rollback->re-update path that must NOT be a bare no-op."""
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        runtime_root = tmp_path / 'runtime'
+        target = runtime_root / 'daecore-0.2.0'
+        self._make_complete_runtime(target)
+        # `current` points at a DIFFERENT runtime (the rolled-back one).
+        (runtime_root / 'current').write_text(
+            str(runtime_root / 'daecore-0.1.0'), encoding='utf-8')
+        create_called, flips = [], []
+        outcome = install_side_by_side(
+            target_version='0.2.0', runtime_root=runtime_root,
+            create_venv=lambda p: create_called.append(True),
+            pip_install=lambda v, t: None,
+            flip_current_symlink=lambda link, tgt: flips.append(tgt),
+        )
+        assert outcome.status == 'installed'
+        assert create_called == []          # adopted, not rebuilt
+        assert flips == [target]            # current flipped onto the existing build
+
+    def test_existing_incomplete_dir_is_rebuilt(self, tmp_path, monkeypatch):
+        """A dir that exists but is INCOMPLETE (venv skeleton, no daecore
+        console script) is removed and rebuilt rather than adopted — flipping
+        `current` onto a half-built runtime would serve a broken CLI."""
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        runtime_root = tmp_path / 'runtime'
+        target = runtime_root / 'daecore-0.2.0'
+        target.mkdir(parents=True)
+        (target / 'pyvenv.cfg').write_text('skeleton', encoding='utf-8')  # exists but incomplete
+        create_called, flips = [], []
+
+        def _create(p):
+            create_called.append(True)
+            self._make_complete_runtime(p)  # a real create would finish the venv
+
+        outcome = install_side_by_side(
+            target_version='0.2.0', runtime_root=runtime_root,
+            create_venv=_create,
+            pip_install=lambda v, t: None,
+            flip_current_symlink=lambda link, tgt: flips.append(tgt),
+        )
+        assert outcome.status == 'installed'
+        assert create_called == [True]      # rebuilt
+        assert flips == [target]
 
 
 class VersionParsingTests:

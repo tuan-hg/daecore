@@ -1,0 +1,160 @@
+"""Console-script entry stub for the ``daecore`` command.
+
+The pipx-installed ``daecore`` console script targets this module instead
+of the real CLI package directly. ``daecore update`` installs new versions
+side by side under ``~/.daecore/runtime/daecore-<version>/`` and flips a
+pointer at ``~/.daecore/runtime/current`` to whichever one is active -- a
+real symlink on platforms that support it, and on Windows (where creating a
+symlink needs a privilege most installs do not have) a small text file
+whose body is the target path. The original pipx install location never
+changes, so without a redirect step every invocation would keep running
+whatever version pipx first installed, no matter how many updates ran
+since.
+
+This module stays free of any import from the ``daecore`` package at
+module scope, and the functions below do not touch it either until the
+very last step. Importing even a single leaf module such as
+``daecore.paths`` runs ``daecore/__init__.py``, which pulls in the memory
+store and the rest of the retrieval stack -- exactly the startup cost this
+stub exists to avoid paying before it has even decided which installed
+version should handle the command. Everything here is standard library
+until the point where redirection is ruled out and the real CLI is
+imported lazily, on the one path that actually needs it.
+"""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+# Set on the child process by this module's own re-exec, so that process
+# knows it already IS the redirected target and must not redirect again.
+_REEXEC_ENV_VAR = "DAECORE_REEXEC"
+
+
+def _daecore_home() -> Path:
+    """Return the Daecore home directory, resolved identically to
+    ``daecore.paths.home()`` but without importing the ``daecore`` package.
+
+    A ``DAECORE_HOME`` value wins only when it is non-empty after stripping
+    whitespace, and is then expanded (``~``) and resolved to an absolute
+    path; a whitespace-only value falls through to ``~/.daecore``. This must
+    match ``daecore.paths.home()`` byte for byte: the daemon and MCP launcher
+    locate ``runtime/current`` through that helper, so any divergence here
+    would send the stub looking in a different directory and silently fall
+    back to the stale pipx runtime -- the exact failure this stub prevents.
+    """
+    override = os.environ.get("DAECORE_HOME", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    return Path.home() / ".daecore"
+
+
+def _resolve_pointer(pointer: Path) -> Path | None:
+    """Read a runtime pointer file with the same semantics as
+    ``daecore.daemon.runtime._read_pointer``, in pure stdlib.
+
+    A symlink is read via ``os.readlink``; anything else falls back to the
+    Windows text-marker form and is read as a plain file whose stripped
+    body is the target path. ``is_symlink`` is checked before ``exists`` so
+    that a broken symlink -- one whose target has been removed -- still
+    yields the dead target path instead of looking like no pointer at all;
+    deciding what a missing target means is left to the caller. Any
+    ``OSError`` along the way (concurrent deletion, a permission problem)
+    is treated the same as no pointer.
+    """
+    try:
+        is_link = pointer.is_symlink()
+    except OSError:
+        return None
+    if is_link:
+        try:
+            return Path(os.readlink(pointer))
+        except OSError:
+            return None
+    if not pointer.exists():
+        return None
+    try:
+        return Path(pointer.read_text().strip())
+    except OSError:
+        return None
+
+
+def _runtime_exe(target: Path) -> Path:
+    """Return the path a runtime directory's own ``daecore`` executable
+    would live at, given the directory's OS-specific venv layout."""
+    return target / ("Scripts/daecore.exe" if os.name == "nt" else "bin/daecore")
+
+
+def _reexec_target(home: Path) -> Path | None:
+    """Decide which runtime, if any, this invocation should redirect to.
+
+    Returns the runtime directory to redirect into, or ``None`` when this
+    process should simply run the CLI itself -- covering three cases: no
+    usable pointer exists, the pointer's target has no executable of its
+    own, or the pointer already resolves to the very venv this stub is
+    running from. That last case matters because a runtime's own console
+    script also goes through this same stub; without the self-check, a
+    runtime invoked directly would spawn a copy of itself instead of
+    running the command.
+    """
+    target = _resolve_pointer(home / "runtime" / "current")
+    if target is None:
+        return None
+    if not _runtime_exe(target).exists():
+        return None
+    own_venv = Path(sys.executable).resolve().parent.parent
+    if own_venv == target.resolve():
+        return None
+    return target
+
+
+def _run_real_cli() -> int | None:
+    """Fall through to the real CLI once redirection is no longer in play.
+
+    This is the only place this module ever imports the ``daecore``
+    package, and it happens lazily, right here, rather than at module
+    scope. ``daecore.cli.main`` already calls ``sys.exit`` on every path
+    through it, so this simply lets that propagate; wrapping it in
+    ``sys.exit`` again is a harmless no-op unless that contract ever
+    changes to a plain return value.
+    """
+    from daecore.cli import main as _cli_main
+    sys.exit(_cli_main())
+
+
+def main() -> None:
+    """Entry point wired up as the ``daecore`` console script.
+
+    A process that finds ``DAECORE_REEXEC=1`` already set knows it is the
+    child spawned by a previous run of this very function, so it skips
+    straight to the real CLI -- without that check, a pointer aimed back at
+    itself (or simply a mistake in the pointer file) could bounce forever.
+    Otherwise the runtime pointer is resolved and, when it names a usable
+    and different runtime, this process hands off to it: on Windows via a
+    child process rather than replacing the process image, because
+    replacing it here would break Ctrl-C delivery, make the exit code
+    unreliable, and orphan the console pipes the parent terminal holds;
+    on other platforms ``os.execve`` replaces the process directly, which
+    carries none of those problems there.
+    """
+    if os.environ.get(_REEXEC_ENV_VAR) == "1":
+        return _run_real_cli()
+
+    target = _reexec_target(_daecore_home())
+    if target is None:
+        return _run_real_cli()
+
+    target_exe = _runtime_exe(target)
+    env = {**os.environ, _REEXEC_ENV_VAR: "1"}
+    argv_tail = sys.argv[1:]
+
+    if os.name == "nt":
+        import subprocess
+        try:
+            proc = subprocess.run([str(target_exe), *argv_tail], env=env)
+        except KeyboardInterrupt:
+            sys.exit(130)
+        sys.exit(proc.returncode)
+    else:
+        os.execve(str(target_exe), [str(target_exe), *argv_tail], env)

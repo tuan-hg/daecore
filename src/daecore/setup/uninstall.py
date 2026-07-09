@@ -8,7 +8,7 @@ Sentinel-preserving uninstall contract:
 - Memory store stays untouched by default. `~/.daecore/memory/`,
   `~/.daecore/queries.jsonl`, `~/.daecore/eval_candidates.jsonl`,
   `~/.daecore/adoption-ledger.jsonl` survive uninstall so a later
-  `daecore install` resumes seamlessly. `--purge-memory` opt-in flag
+  `daecore install` resumes seamlessly. `--purge` opt-in flag
   removes the entire `~/.daecore/` runtime dir.
 - The user's `daecore.toml` is never touched -- it is a hand-authored
   optional override, created and removed by the user.
@@ -440,7 +440,7 @@ def _apply_toml_remove(item: UninstallItem, *, dry_run: bool) -> UninstallReport
 
 
 def purge_memory_dir(daecore_home: Path | None = None, *, dry_run: bool = False) -> tuple[str, str]:
-    """Opt-in `--purge-memory` action: remove the entire `~/.daecore/` runtime dir.
+    """Opt-in `--purge` action: remove the entire `~/.daecore/` runtime dir.
 
     Returns `(status, detail)` to surface in the CLI report. Caller
     must explicitly request this — the default uninstall preserves the

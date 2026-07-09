@@ -42,13 +42,21 @@ def test_default_help_hides_dev_only_commands() -> None:
 
     assert result.returncode == 0
     commands = _usage_commands(result.stdout)
-    assert {'install', 'setup', 'doctor'} <= commands
+    assert {'install', 'setup', 'doctor', 'runtime'} <= commands
     for hidden in (
         'serve',
         'maintain',
     ):
         assert hidden not in commands
         assert f'    {hidden}' not in result.stdout
+
+
+def test_runtime_help_lists_rollback_and_versions() -> None:
+    result = _run_cli('runtime', '--help')
+
+    assert result.returncode == 0
+    commands = _usage_commands(result.stdout)
+    assert {'rollback', 'versions'} <= commands
 
 
 def test_show_dev_reveals_dev_only_commands() -> None:

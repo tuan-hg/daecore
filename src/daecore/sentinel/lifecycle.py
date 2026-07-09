@@ -15,7 +15,7 @@ Two scopes:
 
 The memory store (`$DAECORE_HOME/projects/<id>/store.enc`) is never touched
 by these operations — disable is a host-integration toggle, not a memory
-wipe. That's `daecore uninstall --purge-memory` territory.
+wipe. That's `daecore uninstall --purge` territory.
 """
 from __future__ import annotations
 

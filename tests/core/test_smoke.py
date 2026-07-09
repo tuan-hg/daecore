@@ -35,8 +35,11 @@ PYTHON = sys.executable
 def _run(*args, timeout: int = 30, env_extra: dict | None = None) -> subprocess.CompletedProcess:
     """Invoke `python -m daecore.cli <args>` and return the CompletedProcess.
 
-    daecore.cli has a package __main__.py for direct module invocation,
-    while the console script still targets daecore.cli:main.
+    daecore.cli has a package __main__.py for direct module invocation.
+    The console script targets the `_daecore_entry` redirect stub, which
+    re-execs the active side-by-side runtime (or falls through to
+    daecore.cli:main); this smoke path deliberately bypasses the stub to
+    exercise the CLI in-tree.
 
     DAECORE_CONFIG is unset on the subprocess: unit tests in the same session
     may have set it to a now-deleted tmp file via _server_test_helpers; passing

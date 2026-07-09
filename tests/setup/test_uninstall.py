@@ -4,7 +4,7 @@ Verifies the uninstall contract:
 
 - Sentinel-marked install surface is removed.
 - Memory store (`~/.daecore/`) is preserved by default.
-- `--purge-memory` opt-in wipes `~/.daecore/` end-to-end.
+- `--purge` opt-in wipes `~/.daecore/` end-to-end.
 - `daecore.toml` and consumer chain dispatchers are NEVER touched.
 - Re-running uninstall on a partially-uninstalled state is a no-op.
 - `--dry-run` produces a report without touching disk.
@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,6 +23,8 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from daecore.cli import exit_codes  # noqa: E402
+from daecore.cli.setup_commands import cmd_uninstall  # noqa: E402
 from daecore.setup.uninstall import (  # noqa: E402
     apply_uninstall,
     build_uninstall_plan,
@@ -353,3 +356,179 @@ def test_scope_user_only_skips_project_targets(fake_home, tmp_path):
     assert 'daecore' in project_cursor_doc['mcpServers'], (
         'project scope --scope=user must skip .cursor/mcp.json'
     )
+
+
+# --- `cmd_uninstall` -- side-by-side runtime removal + --purge -------------
+#
+# The tests above drive `apply_uninstall`/`build_uninstall_plan`/
+# `purge_memory_dir` directly; the tests below drive `cmd_uninstall` itself
+# so the NEW sequencing (stop daemon -> host wiring -> runtime-root removal
+# -> optional purge -> receipt) is proven end-to-end, not just its parts in
+# isolation.
+
+
+def _uninstall_args(project_root: Path, **overrides) -> SimpleNamespace:
+    defaults = dict(
+        project_root=str(project_root),
+        scope='all',
+        dry_run=False,
+        purge=False,
+        yes=True,
+    )
+    defaults.update(overrides)
+    return SimpleNamespace(**defaults)
+
+
+def _never_stop_daemon(monkeypatch, *, stopped: bool = False) -> None:
+    """Pin `_stop_daemon` so no test ever touches a real pidfile/process.
+
+    Patch the module OBJECT (fetched from sys.modules), not a dotted-string
+    target: an unrelated cold-start test (test_cli_warmup) pops `daecore.cli`
+    from sys.modules, which leaves the `update_commands` submodule unresolvable
+    through a string path while the module object itself stays importable.
+    """
+    import daecore.cli.update_commands as _uc
+    monkeypatch.setattr(_uc, '_stop_daemon', lambda: stopped)
+
+
+def test_cmd_uninstall_removes_runtime_root(fake_home, tmp_path, monkeypatch):
+    project = tmp_path / 'project'
+    project.mkdir()
+    _never_stop_daemon(monkeypatch)
+    runtime_dir = fake_home / '.daecore' / 'runtime' / 'daecore-0.1.0'
+    runtime_dir.mkdir(parents=True)
+    (runtime_dir / 'sentinel.txt').write_text('venv', encoding='utf-8')
+    (fake_home / '.daecore' / 'runtime' / 'current').write_text(
+        str(runtime_dir), encoding='utf-8',
+    )
+
+    rc = cmd_uninstall(_uninstall_args(project))
+
+    assert rc == exit_codes.OK
+    assert not (fake_home / '.daecore' / 'runtime').exists()
+
+
+def test_cmd_uninstall_dry_run_does_not_remove_runtime_root(fake_home, tmp_path, monkeypatch):
+    project = tmp_path / 'project'
+    project.mkdir()
+    _never_stop_daemon(monkeypatch)
+    runtime_dir = fake_home / '.daecore' / 'runtime' / 'daecore-0.1.0'
+    runtime_dir.mkdir(parents=True)
+
+    rc = cmd_uninstall(_uninstall_args(project, dry_run=True))
+
+    assert rc == exit_codes.OK
+    assert runtime_dir.exists(), 'dry-run must not touch disk'
+
+
+def test_cmd_uninstall_default_preserves_memory_and_shows_receipt(
+    fake_home, tmp_path, monkeypatch, capsys,
+):
+    project = tmp_path / 'project'
+    project.mkdir()
+    _seed_install(fake_home, project)
+    _never_stop_daemon(monkeypatch)
+
+    rc = cmd_uninstall(_uninstall_args(project))
+
+    assert rc == exit_codes.OK
+    records = fake_home / '.daecore' / 'memory' / 'records.jsonl'
+    assert records.exists(), 'default uninstall must preserve the memory store'
+    out = capsys.readouterr().out
+    assert 'preserved' in out
+
+
+def test_cmd_uninstall_stops_running_daemon_first(fake_home, tmp_path, monkeypatch):
+    project = tmp_path / 'project'
+    project.mkdir()
+    calls: list[bool] = []
+    import daecore.cli.update_commands as _uc
+    monkeypatch.setattr(_uc, '_stop_daemon', lambda: (calls.append(True), True)[1])
+
+    rc = cmd_uninstall(_uninstall_args(project))
+
+    assert rc == exit_codes.OK
+    assert calls == [True]
+
+
+def test_cmd_uninstall_dry_run_never_stops_daemon(fake_home, tmp_path, monkeypatch):
+    project = tmp_path / 'project'
+    project.mkdir()
+
+    def _boom():
+        raise AssertionError('dry-run must not stop the daemon')
+
+    import daecore.cli.update_commands as _uc
+    monkeypatch.setattr(_uc, '_stop_daemon', _boom)
+
+    rc = cmd_uninstall(_uninstall_args(project, dry_run=True))
+
+    assert rc == exit_codes.OK
+
+
+def test_cmd_uninstall_purge_declined_keeps_home(fake_home, tmp_path, monkeypatch):
+    project = tmp_path / 'project'
+    project.mkdir()
+    _seed_install(fake_home, project)
+    _never_stop_daemon(monkeypatch)
+    monkeypatch.setattr('daecore.term.typed_confirm', lambda *a, **kw: False)
+
+    rc = cmd_uninstall(_uninstall_args(project, purge=True, yes=False))
+
+    assert rc == exit_codes.FAILED
+    assert (fake_home / '.daecore').exists()
+
+
+def test_cmd_uninstall_purge_confirmed_wipes_home(fake_home, tmp_path, monkeypatch):
+    project = tmp_path / 'project'
+    project.mkdir()
+    _seed_install(fake_home, project)
+    _never_stop_daemon(monkeypatch)
+    monkeypatch.setattr('daecore.term.typed_confirm', lambda *a, **kw: True)
+
+    rc = cmd_uninstall(_uninstall_args(project, purge=True, yes=False))
+
+    assert rc == exit_codes.OK
+    assert not (fake_home / '.daecore').exists()
+
+
+def test_cmd_uninstall_purge_yes_skips_typed_confirm(fake_home, tmp_path, monkeypatch):
+    project = tmp_path / 'project'
+    project.mkdir()
+    _seed_install(fake_home, project)
+    _never_stop_daemon(monkeypatch)
+
+    def _boom(*a, **kw):
+        raise AssertionError('typed_confirm must not be called when --yes is passed')
+
+    monkeypatch.setattr('daecore.term.typed_confirm', _boom)
+
+    rc = cmd_uninstall(_uninstall_args(project, purge=True, yes=True))
+
+    assert rc == exit_codes.OK
+    assert not (fake_home / '.daecore').exists()
+
+
+def test_cmd_uninstall_self_delete_failure_degrades_to_warning(
+    fake_home, tmp_path, monkeypatch, capsys,
+):
+    """The Windows self-delete case: the running process is executing out of
+    the runtime tree being removed, so the busy interpreter survives a
+    best-effort rmtree. This must degrade to a warning, never crash, and
+    never fail the command."""
+    project = tmp_path / 'project'
+    project.mkdir()
+    _never_stop_daemon(monkeypatch)
+    runtime_dir = fake_home / '.daecore' / 'runtime' / 'daecore-0.1.0'
+    runtime_dir.mkdir(parents=True)
+    (runtime_dir / 'python.exe').write_text('busy', encoding='utf-8')
+    # Simulate `shutil.rmtree(ignore_errors=True)` silently skipping a
+    # locked file -- nothing actually goes away.
+    monkeypatch.setattr('daecore.daemon.auto_update._safe_remove_tree', lambda path: None)
+
+    rc = cmd_uninstall(_uninstall_args(project))
+
+    assert rc == exit_codes.OK, 'a partial self-delete must not crash or fail the command'
+    assert runtime_dir.exists()
+    out = capsys.readouterr().out
+    assert 'pipx uninstall daecore' in out

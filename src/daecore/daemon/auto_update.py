@@ -51,6 +51,17 @@ MINIMUM_RELEASE_AGE_SEC: float = 24 * 3600
 Buys 24 hours for the PyPI release to receive obvious-bug reports
 before any opted-in daemon installs it."""
 
+_UPDATE_LOCK_MAX_AGE_SEC: float = 600.0
+"""Age in seconds past which `update.lock` is treated as abandoned.
+
+Mirrors `mcp_launcher._UPDATE_LOCK_MAX_AGE_SEC` (600s). Kept as a
+duplicated literal rather than an import -- pulling in
+`daecore.scripts.mcp_launcher` here just to read one float would drag a
+large launcher module into the auto-update path for a single constant.
+The two already track each other by cross-reference comment (see also
+`update_commands._touch_lock`); keep them numerically in sync if either
+changes."""
+
 
 _TRUE_TOKENS = frozenset({'1', 'true', 'yes', 'on'})
 
@@ -87,7 +98,7 @@ def auto_update_enabled(*, config: Any | None = None) -> bool:
 class AutoUpdateCheckResult:
     """Outcome of one scheduler-driven auto-update check."""
 
-    status: str  # disabled | current | refused | installed | noop | poll_failed | error
+    status: str  # deferred | disabled | current | refused | installed | noop | poll_failed | error
     current_version: str
     latest_version: str | None = None
     detail: str = ''
@@ -301,25 +312,54 @@ def install_side_by_side(
       ``create_venv``           — stdlib ``venv.create()`` with pip
       ``pip_install``           — subprocess to the new venv's pip
       ``flip_current_symlink``  — ``os.replace`` of a temp symlink
+
+    An already-present target dir is NOT a blanket no-op. It is a true
+    ``noop`` only when it is a COMPLETE runtime that ``current`` already
+    points at. If the dir is complete but ``current`` points elsewhere — e.g.
+    a prior rollback left this build on disk while ``current`` points at the
+    rolled-back runtime — it is RE-ADOPTED: the build is reused and ``current``
+    is flipped onto it (``installed``). A bare ``noop`` there would report
+    success while the old runtime keeps serving, AND a caller GC'ing by the
+    returned target could then delete the dir ``current`` actually resolves to
+    and brick the pointer — do not "simplify" this back to GC-only handling.
+    A dir that exists but is INCOMPLETE (an interrupted install left a venv
+    skeleton without daecore) is removed and rebuilt. The pointer is read for
+    ``root`` (not the process-global ``current_target()``); this matches the
+    pointer the flip writes because every caller passes ``root ==
+    home()/runtime`` (the production default flip targets that path regardless
+    of its ``link`` argument).
     """
+    from daecore.daemon import runtime as _runtime
+
     root = runtime_root if runtime_root is not None else default_runtime_root()
     target_dir = root / f'daecore-{target_version}'
-    if target_dir.exists():
-        return InstallOutcome(
-            status='noop',
-            target_dir=target_dir,
-            detail=f'target dir already present: {target_dir}',
+    # Prior pointer target, captured before any flip so `update.installed`
+    # carries the rollback target for `daecore version` consumers.
+    current_now = _runtime.pointer_target(root)
+
+    if target_dir.exists() and _runtime_is_complete(target_dir):
+        if current_now is not None and _same_path(current_now, target_dir):
+            return InstallOutcome(
+                status='noop',
+                target_dir=target_dir,
+                detail=f'already current: {target_dir}',
+            )
+        # Adopt the existing complete build: skip create/pip, flip onto it.
+        # When `current` is broken (points at a deleted dir) this also repairs
+        # the pointer to a valid target.
+        return _flip_and_emit(
+            root, target_dir, target_version,
+            prior_dir=current_now, flip_current_symlink=flip_current_symlink,
+            detail_verb='adopted existing',
         )
+
+    # Absent, or an INCOMPLETE dir from an interrupted install: (re)build.
+    if target_dir.exists():
+        _safe_remove_tree(target_dir)
     root.mkdir(parents=True, exist_ok=True)
 
     create_fn = create_venv if create_venv is not None else _default_create_venv
     pip_fn = pip_install if pip_install is not None else _default_pip_install
-    flip_fn = (
-        flip_current_symlink
-        if flip_current_symlink is not None
-        else _default_flip_current_symlink
-    )
-
     try:
         create_fn(target_dir)
         pip_fn(target_dir, target_version)
@@ -332,12 +372,65 @@ def install_side_by_side(
             detail=f'install failed: {exc}',
         )
 
-    # Capture the previously-active target BEFORE the flip so the
-    # update.installed event carries the rollback target for `daecore
-    # version` consumers.
-    from daecore.daemon import runtime as _runtime
-    prior_dir = _runtime.current_target()
+    return _flip_and_emit(
+        root, target_dir, target_version,
+        prior_dir=current_now, flip_current_symlink=flip_current_symlink,
+        detail_verb='installed',
+    )
 
+
+def _runtime_is_complete(venv_dir: Path) -> bool:
+    """True when a runtime dir carries BOTH a daecore console script and a
+    python interpreter — the signal that a prior install finished, not just
+    that the venv skeleton exists.
+
+    A dir that merely EXISTS is not enough: an install interrupted after the
+    venv was created but before daecore's entry points were written leaves
+    ``daecore`` absent, and flipping ``current`` onto it would serve a runtime
+    with no console script. The daecore console script is written by daecore's
+    own install, so its presence is the completion signal — stricter than
+    ``runtime.find_repair_target``'s interpreter-only probe. Dependency
+    completeness is NOT proven here. On the CLI update path a deps-broken
+    runtime fails loudly at the post-flip warm/host steps; the daemon caller
+    runs no such steps, so there the launcher's own target re-validation
+    (``mcp_launcher._target_has_daecore``) is the net that catches it before a
+    daemon spawns against the runtime.
+    """
+    sub = 'Scripts' if sys.platform == 'win32' else 'bin'
+    suffix = '.exe' if sys.platform == 'win32' else ''
+    scripts = venv_dir / sub
+    return (scripts / f'daecore{suffix}').exists() and (scripts / f'python{suffix}').exists()
+
+
+def _same_path(a: Path, b: Path) -> bool:
+    """Path equality tolerant of symlinks / case / redundant separators —
+    resolve both, falling back to a literal compare if resolution fails."""
+    try:
+        return a.resolve() == b.resolve()
+    except OSError:
+        return a == b
+
+
+def _flip_and_emit(
+    root: Path,
+    target_dir: Path,
+    target_version: str,
+    *,
+    prior_dir: Path | None,
+    flip_current_symlink: Callable[[Path, Path], None] | None,
+    detail_verb: str,
+) -> InstallOutcome:
+    """Flip ``current`` onto ``target_dir`` and record the install event.
+
+    Shared tail of the fresh-build and adopt-existing paths — both end in the
+    same atomic flip + ``update.installed`` emit. ``prior_dir`` (the pointer's
+    target before the flip) rides the event as the rollback target. A flip
+    failure is the one way an otherwise-provisioned runtime still fails."""
+    flip_fn = (
+        flip_current_symlink
+        if flip_current_symlink is not None
+        else _default_flip_current_symlink
+    )
     current_link = root / 'current'
     try:
         flip_fn(current_link, target_dir)
@@ -355,7 +448,7 @@ def install_side_by_side(
     return InstallOutcome(
         status='installed',
         target_dir=target_dir,
-        detail=f'installed {target_version} at {target_dir}',
+        detail=f'{detail_verb} {target_version} at {target_dir}',
     )
 
 
@@ -371,8 +464,18 @@ def run_auto_update_check(
 
     The scheduler calls this function. It is intentionally self-contained
     and injection-friendly so tests never touch the network or spawn pip.
+    A fresh `update.lock` -- a manual `daecore update` in flight -- short-
+    circuits to `status='deferred'` before any network poll, so a
+    background check can never race the venv replacement a manual update
+    is in the middle of.
     """
     resolved_current = current_version or _current_package_version()
+    if _manual_update_lock_is_fresh():
+        return AutoUpdateCheckResult(
+            status='deferred',
+            current_version=resolved_current,
+            detail='a manual update holds update.lock',
+        )
     if not auto_update_enabled(config=config):
         return AutoUpdateCheckResult(
             status='disabled',
@@ -457,6 +560,25 @@ def run_auto_update_check(
         detail=outcome.detail,
         install_outcome=outcome,
     )
+
+
+def _manual_update_lock_is_fresh() -> bool:
+    """True while a manual `daecore update` appears to be in flight.
+
+    Reads `~/.daecore/update.lock`'s mtime without mutating it -- reaping
+    an abandoned lock is `mcp_launcher._update_in_progress`'s job on its
+    own read path, not this guard's. A lock younger than
+    `_UPDATE_LOCK_MAX_AGE_SEC` is treated as held by a live manual update;
+    a missing or older lock means no manual update is in progress and the
+    scheduler-driven check proceeds as usual.
+    """
+    from daecore.paths import home
+    lock = home() / 'update.lock'
+    try:
+        age = time.time() - lock.stat().st_mtime
+    except OSError:
+        return False
+    return age < _UPDATE_LOCK_MAX_AGE_SEC
 
 
 def _current_package_version() -> str:

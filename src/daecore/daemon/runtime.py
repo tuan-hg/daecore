@@ -74,7 +74,18 @@ class RuntimeHealth:
 
 def current_target() -> Path | None:
     """Resolve ``runtime/current`` to its target path; None if missing/broken."""
-    return _read_pointer(home() / "runtime" / "current")
+    return pointer_target(home() / "runtime")
+
+
+def pointer_target(runtime_root: Path) -> Path | None:
+    """Resolve a runtime root's ``current`` pointer to its target path.
+
+    Generalizes :func:`current_target` (hardwired to the production
+    ``home()/runtime``) to an arbitrary runtime root, so a caller operating on
+    an explicit root — the side-by-side install primitive, tests — reads the
+    same pointer the flip writes instead of the process-global one.
+    """
+    return _read_pointer(runtime_root / "current")
 
 
 def find_repair_target() -> Path | None:
@@ -89,7 +100,10 @@ def find_repair_target() -> Path | None:
     if not runtime_dir.exists():
         return None
     candidates = sorted(
-        (p for p in runtime_dir.glob("daecore-*") if p.is_dir()),
+        (
+            p for p in runtime_dir.glob("daecore-*")
+            if p.is_dir() and not p.name.endswith(".gc-tmp")
+        ),
         key=lambda p: p.stat().st_mtime,
         reverse=True,
     )
@@ -383,6 +397,7 @@ __all__ = [
     "RuntimeState",
     "RuntimeHealth",
     "current_target",
+    "pointer_target",
     "find_repair_target",
     "health",
     "flip_to",

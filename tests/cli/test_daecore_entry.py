@@ -1,0 +1,231 @@
+"""Tests for the ``daecore`` console-script entry stub (``_daecore_entry``).
+
+Four invariants are pinned here. The stub stays import-light: importing it
+alone must never pull in the real ``daecore`` package, since the entire
+point of the stub is to decide whether to redirect before paying that
+cost. Its stdlib pointer resolver agrees with
+``daecore.daemon.runtime._read_pointer`` on both pointer forms (Windows
+text-marker and, where the platform permits creating one, a real
+symlink). It actually redirects -- spawning the target's own executable
+with the loop-breaker env var set and forwarding argv and exit code --
+when a valid, different runtime is pointed to. And it falls through to
+the real CLI instead of redirecting, both when it is already the
+redirected child and when there is no usable pointer at all.
+
+The fallthrough tests mock the module's own ``_run_real_cli`` rather than
+letting a real ``from daecore.cli import main`` happen in-process: that
+import is heavy, and worse, the real CLI would try to parse pytest's own
+``sys.argv`` as Daecore subcommands. Mocking at that boundary tests
+exactly what this module is responsible for -- the redirect-or-not
+decision -- without re-testing the real CLI, which is already covered
+elsewhere (``tests/core/test_smoke.py``).
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+from unittest import mock
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SRC = ROOT / "src"
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+import _daecore_entry  # noqa: E402
+
+# === R1: import-weight pin ====================================================
+
+
+def test_importing_stub_does_not_pull_in_daecore():
+    """A fresh interpreter that imports `_daecore_entry` alone must not load
+    the `daecore` package or its memory subsystem. Run in a subprocess so
+    the check reflects a clean interpreter rather than whatever earlier
+    tests in this same session have already imported."""
+    script = (
+        "import sys\n"
+        "import _daecore_entry\n"
+        "assert 'daecore' not in sys.modules, 'daecore package loaded at import time'\n"
+        "assert 'daecore.memory' not in sys.modules, 'daecore.memory loaded at import time'\n"
+        "print('IMPORT_LIGHT_OK')\n"
+    )
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(SRC)
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        env=env,
+    )
+    assert result.returncode == 0, f"stderr={result.stderr!r}"
+    assert "IMPORT_LIGHT_OK" in result.stdout
+
+
+# === R4: pointer-parity against daecore.daemon.runtime._read_pointer ========
+
+
+def _real_read_pointer(pointer: Path):
+    from daecore.daemon.runtime import _read_pointer
+    return _read_pointer(pointer)
+
+
+def test_resolver_matches_runtime_read_pointer_for_text_marker(tmp_path):
+    """Windows fallback form: a plain file whose body is the target path."""
+    runtime_dir = tmp_path / "runtime"
+    runtime_dir.mkdir()
+    target = runtime_dir / "daecore-1.2.3"
+    target.mkdir()
+    pointer = runtime_dir / "current"
+    pointer.write_text(str(target) + "\n")
+
+    assert _daecore_entry._resolve_pointer(pointer) == target
+    assert _daecore_entry._resolve_pointer(pointer) == _real_read_pointer(pointer)
+
+
+def test_resolver_matches_runtime_read_pointer_for_symlink(tmp_path):
+    """POSIX (or Windows with Developer Mode / elevation) real-symlink form.
+
+    Skipped where symlink creation is not permitted -- the parity claim
+    for this form is exercised on platforms where it is actually reachable
+    (the text-marker test above already covers the Windows fallback)."""
+    runtime_dir = tmp_path / "runtime"
+    runtime_dir.mkdir()
+    target = runtime_dir / "daecore-1.2.3"
+    target.mkdir()
+    pointer = runtime_dir / "current"
+    try:
+        os.symlink(str(target), str(pointer))
+    except OSError:
+        pytest.skip("symlink creation not permitted in this environment")
+
+    assert _daecore_entry._resolve_pointer(pointer) == target
+    assert _daecore_entry._resolve_pointer(pointer) == _real_read_pointer(pointer)
+
+
+def test_resolver_matches_runtime_read_pointer_for_missing_pointer(tmp_path):
+    """No pointer at all -- neither a symlink nor a text-marker file."""
+    pointer = tmp_path / "runtime" / "current"
+
+    assert _daecore_entry._resolve_pointer(pointer) is None
+    assert _real_read_pointer(pointer) is None
+
+
+# === Re-exec decision ==========================================================
+
+
+def _make_runtime_target(base: Path, name: str = "daecore-9.9.9") -> Path:
+    """Build a fake runtime dir with a fake daecore executable of its own,
+    so `_reexec_target` accepts it as a redirection candidate."""
+    target = base / "runtime" / name
+    exe_dir = target / ("Scripts" if os.name == "nt" else "bin")
+    exe_dir.mkdir(parents=True)
+    exe_name = "daecore.exe" if os.name == "nt" else "daecore"
+    (exe_dir / exe_name).write_text("")
+    return target
+
+
+def _write_text_pointer(home: Path, target: Path) -> None:
+    pointer = home / "runtime" / "current"
+    pointer.parent.mkdir(parents=True, exist_ok=True)
+    pointer.write_text(str(target) + "\n")
+
+
+def test_reexec_target_is_none_when_pointer_names_own_venv(tmp_path, monkeypatch):
+    """A pointer that resolves to the venv this process is already running
+    from must not trigger a redirect -- otherwise a runtime's own console
+    script, invoked directly, would spawn a copy of itself."""
+    own_venv = tmp_path / "self-venv"
+    exe_dir = own_venv / ("Scripts" if os.name == "nt" else "bin")
+    exe_dir.mkdir(parents=True)
+    exe_name = "daecore.exe" if os.name == "nt" else "daecore"
+    (exe_dir / exe_name).write_text("")
+    _write_text_pointer(tmp_path, own_venv)
+
+    fake_python = exe_dir / ("python.exe" if os.name == "nt" else "python")
+    monkeypatch.setattr(sys, "executable", str(fake_python))
+
+    assert _daecore_entry._reexec_target(tmp_path) is None
+
+
+def test_main_reexecs_into_current_runtime(tmp_path, monkeypatch):
+    """A valid pointer to a runtime other than the one currently running
+    must be redirected to: the target's own executable is invoked with
+    DAECORE_REEXEC=1 set and the original argv forwarded, and the child's
+    exit code is propagated. On Windows this goes through subprocess.run
+    (never os.execve -- see the module docstring for why); on other
+    platforms it replaces the process image via os.execve."""
+    monkeypatch.delenv("DAECORE_REEXEC", raising=False)
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["daecore", "status"])
+    target = _make_runtime_target(tmp_path)
+    _write_text_pointer(tmp_path, target)
+    assert Path(sys.executable).resolve().parent.parent != target.resolve(), (
+        "test precondition: the real interpreter's venv must differ from the fake target"
+    )
+
+    expected_exe = str(target / ("Scripts/daecore.exe" if os.name == "nt" else "bin/daecore"))
+
+    if os.name == "nt":
+        fake_completed = mock.Mock(returncode=0)
+        with mock.patch("subprocess.run", return_value=fake_completed) as run_mock:
+            with pytest.raises(SystemExit) as exc:
+                _daecore_entry.main()
+        assert exc.value.code == 0
+        run_mock.assert_called_once()
+        cmd = run_mock.call_args.args[0]
+        call_env = run_mock.call_args.kwargs["env"]
+        assert cmd == [expected_exe, "status"]
+        assert call_env["DAECORE_REEXEC"] == "1"
+        assert call_env["DAECORE_HOME"] == str(tmp_path)
+    else:
+        with mock.patch("os.execve") as execve_mock:
+            _daecore_entry.main()
+        execve_mock.assert_called_once()
+        exe_arg, argv_arg, env_arg = execve_mock.call_args.args
+        assert exe_arg == expected_exe
+        assert argv_arg == [expected_exe, "status"]
+        assert env_arg["DAECORE_REEXEC"] == "1"
+        assert env_arg["DAECORE_HOME"] == str(tmp_path)
+
+
+def test_main_falls_through_when_already_reexeced(tmp_path, monkeypatch):
+    """DAECORE_REEXEC=1 means this process IS the redirected child; main()
+    must go straight to the real CLI and must not attempt another re-exec,
+    even though a valid pointer is present."""
+    monkeypatch.setenv("DAECORE_REEXEC", "1")
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    target = _make_runtime_target(tmp_path)
+    _write_text_pointer(tmp_path, target)
+
+    with mock.patch.object(_daecore_entry, "_run_real_cli", return_value=0) as fallthrough, \
+         mock.patch("subprocess.run") as run_mock, \
+         mock.patch("os.execve") as execve_mock:
+        _daecore_entry.main()
+
+    fallthrough.assert_called_once()
+    run_mock.assert_not_called()
+    execve_mock.assert_not_called()
+
+
+def test_main_falls_through_when_no_pointer_exists(tmp_path, monkeypatch):
+    """No `runtime/current` pointer at all -- a fresh install, or one where
+    it was deleted -- must run the real CLI directly rather than crash
+    trying to redirect somewhere."""
+    monkeypatch.delenv("DAECORE_REEXEC", raising=False)
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    # No runtime/current written at all.
+
+    with mock.patch.object(_daecore_entry, "_run_real_cli", return_value=0) as fallthrough, \
+         mock.patch("subprocess.run") as run_mock, \
+         mock.patch("os.execve") as execve_mock:
+        _daecore_entry.main()
+
+    fallthrough.assert_called_once()
+    run_mock.assert_not_called()
+    execve_mock.assert_not_called()

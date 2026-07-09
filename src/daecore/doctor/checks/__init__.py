@@ -899,10 +899,40 @@ def _persisted_windows_path_entries() -> set[str] | None:
     return entries or None
 
 
-def _check_daecore_on_path() -> DoctorFinding:
-    """Verify the `daecore` shim is invokable from a FRESH shell.
+def _shim_predates_redirect_entry(shim: Path) -> bool | None:
+    """Best-effort: does the on-PATH ``daecore`` still embed the pre-redirect entry?
 
-    Two distinct failure shapes both end in "term 'daecore' is not
+    Console-script launchers carry their entry import as readable text — POSIX
+    scripts are plain text and the pip Windows launcher appends its generated
+    shim uncompressed — so a byte scan distinguishes the redirect stub
+    (``_daecore_entry``) from the legacy direct entry (``daecore.cli``). On
+    Windows the pipx bin dir holds COPIES refreshed only by pipx-level
+    operations: a raw ``pip install`` into the venv regenerates
+    ``Scripts/daecore.exe`` but leaves the PATH copy embedding the old entry,
+    which then bypasses ``runtime/current`` forever. POSIX pipx typically
+    symlinks the bin entry, so the scan reads the current script there and
+    simply never fires. Returns True for a confirmed legacy shim,
+    False for the stub, None when unreadable or neither marker is visible
+    (an opaque launcher — stay silent rather than guess).
+    """
+    try:
+        data = shim.read_bytes()[:4_000_000]
+    except OSError:
+        return None
+    if b'_daecore_entry' in data:
+        return False
+    if b'daecore.cli' in data:
+        return True
+    return None
+
+
+def _check_daecore_on_path() -> DoctorFinding:
+    """Verify the `daecore` shim is invokable from a FRESH shell — and, when it
+    is, that it still carries the runtime-redirect entry point (a stale pipx
+    bin copy resolves and runs fine but silently pins the CLI to its install
+    venv; see ``_shim_predates_redirect_entry``).
+
+    Two distinct PATH failure shapes both end in "term 'daecore' is not
     recognized" for the operator:
 
     - Shim on disk but absent from the session PATH: the classic pipx
@@ -931,6 +961,16 @@ def _check_daecore_on_path() -> DoctorFinding:
                 f'is not on the persisted user/machine PATH — a fresh shell '
                 f'will report "daecore is not recognized". '
                 f'{_windows_path_remediation(bin_dir)}',
+            )
+        if _shim_predates_redirect_entry(Path(found)):
+            return DoctorFinding(
+                'daecore-on-path',
+                'WARN',
+                f'daecore at {found} predates the runtime-redirect entry — it always '
+                f'runs its original install venv and never follows runtime/current, '
+                f'so updates flip the pointer while this command keeps executing the '
+                f'old code. Run `pipx install --force daecore` (or your original '
+                f'install spec) once to refresh it.',
             )
         return DoctorFinding('daecore-on-path', 'OK', f'daecore shim on PATH at {found}')
 

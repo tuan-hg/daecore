@@ -202,7 +202,7 @@ Documentation = "https://github.com/tuan-hg/daecore#readme"
 Changelog = "https://github.com/tuan-hg/daecore/blob/main/CHANGELOG.md"
 
 [project.scripts]
-daecore = "daecore.cli:main"
+daecore = "_daecore_entry:main"
 daecore-mcp = "daecore.scripts.mcp_launcher:main"
 
 # ---------------------------------------------------------------------
@@ -256,6 +256,14 @@ artifacts = [
     "src/daecore/scripts/**",
     "src/daecore/data/admission_prototypes.jsonl",
 ]
+
+[tool.hatch.build.targets.wheel.force-include]
+# `packages = ["src/daecore"]` above only ships the `daecore` package
+# itself; the console-script entry stub is a sibling top-level module
+# (`src/_daecore_entry.py`) so it needs its own force-include to land at
+# the wheel root as `_daecore_entry.py`, matching the `daecore =
+# "_daecore_entry:main"` script target above.
+"src/_daecore_entry.py" = "_daecore_entry.py"
 
 [tool.hatch.build.targets.sdist]
 # Sdist mirrors the working layout — including the pre-built dist/ so
