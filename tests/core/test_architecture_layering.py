@@ -109,6 +109,15 @@ def _target_package(target: str) -> str:
     return parts[1] if len(parts) > 1 else '(root)'
 
 
+def _leaf_paths(leaf: str) -> list[Path]:
+    """A root leaf is a single module file or a package directory."""
+    pkg = SRC / leaf
+    if pkg.is_dir():
+        return sorted(pkg.rglob('*.py'))
+    module = SRC / f'{leaf}.py'
+    return [module] if module.exists() else []
+
+
 def _source_package(py: Path) -> str:
     rel = py.relative_to(SRC)
     return rel.parts[0] if len(rel.parts) > 1 else f'(root):{rel.stem}'
@@ -119,8 +128,10 @@ def _collect_edges() -> dict[tuple[str, str], set[str]]:
     edges: dict[tuple[str, str], set[str]] = {}
     for py in sorted(SRC.rglob('*.py')):
         src_pkg = _source_package(py)
-        if src_pkg.startswith('(root):') and src_pkg.split(':')[1] in ROOT_LEAVES:
-            continue  # leaves asserted separately
+        if src_pkg in ROOT_LEAVES or (
+            src_pkg.startswith('(root):') and src_pkg.split(':')[1] in ROOT_LEAVES
+        ):
+            continue  # leaves (module or package form) asserted separately
         for target in _daecore_imports(py):
             dst_pkg = _target_package(target)
             if dst_pkg in ROOT_LEAVES:
@@ -136,13 +147,15 @@ def _collect_edges() -> dict[tuple[str, str], set[str]]:
 class LayeringContractTests(unittest.TestCase):
     def test_root_leaves_import_no_daecore(self):
         for leaf in sorted(ROOT_LEAVES):
-            path = SRC / f'{leaf}.py'
-            self.assertTrue(path.exists(), f'ROOT_LEAVES names a missing module: {leaf}')
-            imports = _daecore_imports(path)
-            self.assertEqual(
-                imports, set(),
-                f'root leaf {leaf}.py must not import daecore code; found: {sorted(imports)}',
-            )
+            paths = _leaf_paths(leaf)
+            self.assertTrue(paths, f'ROOT_LEAVES names a missing module/package: {leaf}')
+            for path in paths:
+                imports = _daecore_imports(path)
+                self.assertEqual(
+                    imports, set(),
+                    f'root leaf {path.relative_to(SRC).as_posix()} must not import '
+                    f'daecore code at module level; found: {sorted(imports)}',
+                )
 
     def test_module_level_edges_match_allowed_table(self):
         edges = _collect_edges()

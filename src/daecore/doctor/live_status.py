@@ -3,7 +3,7 @@
 Reads the daemon's HTTP `/health` endpoint when it is reachable and
 falls back to on-disk artifacts the daemon maintains during its
 lifecycle — pidfile (`~/.daecore/daemon.pid`), heartbeat
-(`daemon.last_seen`), upgrade/event logs, and MCP connection telemetry.
+(`daemon.last_seen`), update/event logs, and MCP connection telemetry.
 
 Three layers stay separate so each is unit-testable:
 
@@ -55,7 +55,7 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
     now = now if now is not None else time.time()
     pid_data = _read_pidfile(home)
     last_seen = _read_last_seen(home)
-    last_upgrade = _read_last_upgrade(home)
+    last_update = _read_last_update(home)
     scope_state = _read_scope_state(home)
     mcp_connections = _read_mcp_connections(home)
     event_summary = _read_event_summary(home)
@@ -108,8 +108,8 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
         if isinstance(drain, dict):
             drain_state = drain.get('state')
         last_index_duration_ms = health.get('last_index_duration_ms')
-        if isinstance(health.get('last_upgrade'), dict):
-            last_upgrade = health['last_upgrade']
+        if isinstance(health.get('last_update'), dict):
+            last_update = health['last_update']
         # Visibility fields — present in daemon builds that support them.
         _models_warm_raw = health.get('models_warm')
         if _models_warm_raw is not None:
@@ -140,7 +140,7 @@ def build_snapshot(*, daecore_home: Path | None = None, now: float | None = None
         'last_seen': last_seen,
         'heartbeat_age_sec': heartbeat_age_sec,
         'health_error': health_error,
-        'last_upgrade': last_upgrade,
+        'last_update': last_update,
         'mcp_connections': mcp_connections,
         'event_summary': event_summary,
         'scope_state': scope_state,
@@ -185,7 +185,7 @@ def _read_last_seen(home: Path) -> float | None:
         return None
 
 
-def _read_last_upgrade(home: Path) -> dict | None:
+def _read_last_update(home: Path) -> dict | None:
     path = home / 'daemon_events.jsonl'
     try:
         text = path.read_text(encoding='utf-8')
@@ -200,7 +200,8 @@ def _read_last_upgrade(home: Path) -> dict | None:
             record = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if isinstance(record, dict) and str(record.get('kind', '')).startswith('upgrade.'):
+        # Retired `upgrade.` spelling accepted: persisted logs are never rewritten.
+        if isinstance(record, dict) and str(record.get('kind', '')).startswith(('update.', 'upgrade.')):
             last = record
     return last
 
@@ -338,8 +339,8 @@ def render_snapshot(snapshot: dict) -> Any:
         from rich.markup import escape
         table.add_row('health', f'[yellow]{escape(str(health_error))}[/yellow]')
 
-    upgrade = snapshot.get('last_upgrade') or {}
-    table.add_row('last auto-update', _fmt_upgrade(upgrade))
+    update = snapshot.get('last_update') or {}
+    table.add_row('last auto-update', _fmt_update(update))
 
     table.add_row('mcp clients', _fmt_mcp_connections(snapshot.get('mcp_connections')))
     table.add_row('recent events', _fmt_event_summary(snapshot.get('event_summary')))
@@ -408,12 +409,12 @@ def _fmt_duration_ms(ms: Any) -> str:
     return format_duration_ms_with_seconds(ms, placeholder='—')
 
 
-def _fmt_upgrade(upgrade: dict) -> str:
-    if not upgrade:
+def _fmt_update(update: dict) -> str:
+    if not update:
         return '—'
-    kind = upgrade.get('kind', 'upgrade')
-    ver = upgrade.get('target_version') or upgrade.get('version') or '?'
-    ts = upgrade.get('timestamp', '?')
+    kind = update.get('kind', 'update')
+    ver = update.get('target_version') or update.get('version') or '?'
+    ts = update.get('timestamp', '?')
     return f'{kind} {ver} @ {ts}'
 
 

@@ -5,7 +5,7 @@ Coverage:
   - missing artifacts surface as None values (caller renders placeholders)
   - alive=True only when pidfile present AND heartbeat fresh
   - alive=False when heartbeat older than HEARTBEAT_FRESH_SEC
-  - last_upgrade reads the newest upgrade event from daemon_events.jsonl
+  - last_update reads the newest update event from daemon_events.jsonl
   - /health enriches runtime fields when the daemon is reachable
   - mcp_connections.json contributes active/recent MCP client counts
   - recent warn/error event summaries are surfaced without dumping full logs
@@ -41,7 +41,7 @@ class SnapshotShapeTests:
         assert set(snap.keys()) >= {
             'version', 'pid', 'host', 'port', 'alive', 'started_at',
             'uptime_sec', 'last_seen', 'heartbeat_age_sec',
-            'last_upgrade', 'scope_state', 'daecore_home',
+            'last_update', 'scope_state', 'daecore_home',
         }
         assert snap['alive'] is False
         assert snap['version'] is None
@@ -88,8 +88,8 @@ class SnapshotShapeTests:
                 'last_request_at': 995.0,
                 'drain': {'state': 'draining'},
                 'last_index_duration_ms': 5432.1,
-                'last_upgrade': {
-                    'kind': 'upgrade.pending_restart',
+                'last_update': {
+                    'kind': 'update.pending_restart',
                     'target_version': '0.1.1',
                     'timestamp': 't-health',
                 },
@@ -106,7 +106,7 @@ class SnapshotShapeTests:
         assert snap['drain_state'] == 'draining'
         assert snap['last_request_at'] == 995.0
         assert snap['last_index_duration_ms'] == pytest.approx(5432.1)
-        assert snap['last_upgrade']['timestamp'] == 't-health'
+        assert snap['last_update']['timestamp'] == 't-health'
 
     def test_health_fetch_failure_keeps_disk_snapshot(self, monkeypatch, tmp_path):
         from daecore.doctor import live_status
@@ -186,7 +186,7 @@ class EventSummaryTests:
         (tmp_path / 'daemon_events.jsonl').write_text(
             json.dumps({
                 'timestamp': '2026-05-22T10:02:00+00:00',
-                'kind': 'upgrade.poll_failed',
+                'kind': 'update.poll_failed',
                 'level': 'warn',
                 'action_hint': 'check network',
             }) + '\n',
@@ -205,12 +205,12 @@ class EventSummaryTests:
 
         assert [event['kind'] for event in snap['event_summary']] == [
             'mcp_tool_timeout',
-            'upgrade.poll_failed',
+            'update.poll_failed',
             'watcher_failed',
         ]
         assert snap['event_summary'][0]['source'] == 'mcp_events.jsonl'
         assert snap['event_summary'][0]['action_hint'] == 'restart MCP client'
-        assert snap['last_upgrade']['kind'] == 'upgrade.poll_failed'
+        assert snap['last_update']['kind'] == 'update.poll_failed'
 
 
 class LivenessTests:
@@ -240,33 +240,45 @@ class LivenessTests:
         assert snap['alive'] is False
 
 
-class LastUpgradeTests:
-    def test_reads_newest_upgrade_event(self, tmp_path):
+class LastUpdateTests:
+    def test_reads_newest_update_event(self, tmp_path):
         events = [
-            {'kind': 'upgrade.installed', 'target_version': '0.1.0', 'timestamp': 't1'},
+            {'kind': 'update.installed', 'target_version': '0.1.0', 'timestamp': 't1'},
             {'kind': 'something.else', 'foo': 'bar'},
-            {'kind': 'upgrade.installed', 'target_version': '0.2.0', 'timestamp': 't2'},
+            {'kind': 'update.installed', 'target_version': '0.2.0', 'timestamp': 't2'},
         ]
         (tmp_path / 'daemon_events.jsonl').write_text(
             '\n'.join(json.dumps(e) for e in events) + '\n',
             encoding='utf-8',
         )
         snap = build_snapshot(daecore_home=tmp_path, now=1000.0)
-        assert snap['last_upgrade'] is not None
-        assert snap['last_upgrade']['target_version'] == '0.2.0'
+        assert snap['last_update'] is not None
+        assert snap['last_update']['target_version'] == '0.2.0'
 
-    def test_no_upgrade_events_yields_none(self, tmp_path):
+    def test_no_update_events_yields_none(self, tmp_path):
         snap = build_snapshot(daecore_home=tmp_path, now=1000.0)
-        assert snap['last_upgrade'] is None
+        assert snap['last_update'] is None
 
     def test_corrupt_event_log_does_not_crash(self, tmp_path):
         (tmp_path / 'daemon_events.jsonl').write_text(
-            '{not json\n{"kind":"upgrade.installed","target_version":"0.2.0"}\n',
+            '{not json\n{"kind":"update.installed","target_version":"0.2.0"}\n',
             encoding='utf-8',
         )
         snap = build_snapshot(daecore_home=tmp_path, now=1000.0)
-        assert snap['last_upgrade'] is not None
-        assert snap['last_upgrade']['target_version'] == '0.2.0'
+        assert snap['last_update'] is not None
+        assert snap['last_update']['target_version'] == '0.2.0'
+
+    def test_legacy_upgrade_spelling_still_populates_last_update(self, tmp_path):
+        """A daemon_events.jsonl containing only the retired `upgrade.installed`
+        spelling (no `update.` rows at all) must still populate `last_update` —
+        pins the read-tolerance contract in `_read_last_update`."""
+        (tmp_path / 'daemon_events.jsonl').write_text(
+            json.dumps({'kind': 'upgrade.installed', 'target_version': '0.1.0', 'timestamp': 't0'}) + '\n',
+            encoding='utf-8',
+        )
+        snap = build_snapshot(daecore_home=tmp_path, now=1000.0)
+        assert snap['last_update'] is not None
+        assert snap['last_update']['target_version'] == '0.1.0'
 
 
 class RenderTests:

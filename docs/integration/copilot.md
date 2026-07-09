@@ -25,7 +25,7 @@ section is appended at the end without touching existing content.
 <!-- daecore-setup:end section=daecore-memory-layer -->
 ```
 
-Content outside the markers is preserved verbatim across upgrades.
+Content outside the markers is preserved verbatim across updates.
 
 ## Caveats
 

@@ -215,6 +215,13 @@ def build_parser() -> argparse.ArgumentParser:
         '--version', action='version', version=f'daecore {_pkg_version}',
     )
     parser.add_argument('--config', help='Path to daecore.toml (default: ./daecore.toml)')
+    # `--debug` is consumed by main() BEFORE parsing (it must also reach the
+    # delegated setup/install path, which never touches this parser); it is
+    # registered here so `--help` documents it.
+    parser.add_argument(
+        '--debug', action='store_true',
+        help='Print full tracebacks on unexpected errors (or set DAECORE_DEBUG=1).',
+    )
     show_dev = _show_dev_commands()
     # parser_class propagates the suggestion-aware error() to first-level
     # subparsers, so a nested typo (`daecore memory <typo>`) is handled too.
@@ -563,13 +570,13 @@ def build_parser() -> argparse.ArgumentParser:
     # --- Versioning, update & maintenance ------------------------------------
     version_p = sub.add_parser(
         'version',
-        help='Print daecore version and recent hot-swap upgrade history.',
+        help='Print daecore version and recent hot-swap update history.',
     )
     version_p.add_argument(
         '--limit',
         type=int,
         default=5,
-        help='Maximum upgrade entries to show (default: 5).',
+        help='Maximum update entries to show (default: 5).',
     )
 
     update_p = sub.add_parser(
@@ -1518,6 +1525,64 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
 
 
 def main():
+    """CLI entry: the global exception boundary around dispatch (C8).
+
+    A raw traceback reaching an operator is a defect: unexpected exceptions
+    render one crash frame (type + message + log pointer) with the full
+    traceback available under ``--debug`` / ``DAECORE_DEBUG=1``; Ctrl-C
+    renders ``‒ aborted`` and exits 130. ``SystemExit`` passes through —
+    argparse usage errors (2) and verb return codes own their meaning.
+    """
+    from daecore.cli import exit_codes
+    debug = _debug_enabled()
+    if '--debug' in sys.argv[1:]:
+        # Consumed here, pre-parse, so the flag also works on the delegated
+        # setup/install path whose own parsers do not know it.
+        sys.argv = [sys.argv[0]] + [a for a in sys.argv[1:] if a != '--debug']
+    try:
+        rc = _dispatch()
+    except KeyboardInterrupt:
+        from daecore import term
+        term.aborted(stream=sys.stderr)
+        rc = exit_codes.INTERRUPTED
+    except SystemExit:
+        raise
+    except Exception as exc:  # noqa: BLE001 — the boundary this exists to be
+        from daecore import term
+        term.crash_frame(exc, log_pointer=_write_crash_log(exc), stream=sys.stderr)
+        if debug:
+            import traceback
+            traceback.print_exc()
+        rc = exit_codes.FAILED
+    sys.exit(rc)
+
+
+def _debug_enabled() -> bool:
+    if os.environ.get('DAECORE_DEBUG', '').strip().lower() in _TRUTHY_ENV:
+        return True
+    return '--debug' in sys.argv[1:]
+
+
+def _write_crash_log(exc: BaseException) -> str | None:
+    """Persist the full traceback so the crash frame's log pointer is real.
+
+    Best-effort: a failure to write must never mask the original error.
+    """
+    try:
+        import traceback
+
+        from daecore.paths import home
+        path = home() / 'cli-crash.log'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open('a', encoding='utf-8') as fh:
+            fh.write(f'\n--- {type(exc).__name__}: {exc} | argv: {sys.argv[1:]} ---\n')
+            traceback.print_exception(exc, file=fh)
+        return str(path)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _dispatch() -> int:
     from daecore import cli as _cli
     # `setup` and `install` own their own argparse surface (in
     # `daecore.setup.cli` and `daecore.setup.install`). Short-circuit before the
@@ -1539,7 +1604,7 @@ def main():
     args = parser.parse_args()
     _maybe_autonomous_forget_sweep(args)
     handler = _build_command_handlers()[args.cmd]
-    sys.exit(handler(args))
+    return handler(args)
 
 
 def _maybe_autonomous_forget_sweep(args) -> None:

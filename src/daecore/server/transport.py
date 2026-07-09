@@ -363,7 +363,7 @@ def _register_admin_routes_once() -> None:
         async def _health(request):
             # Build the snapshot OFF the event loop (like the admin/salience
             # routes): even with the accelerator detection cached, the pidfile
-            # read + drain/upgrade lookups are blocking I/O, and /health must
+            # read + drain/update lookups are blocking I/O, and /health must
             # stay responsive for concurrent /mcp requests + the drain gate.
             import asyncio as _asyncio
             loop = _asyncio.get_running_loop()
@@ -462,7 +462,7 @@ def _build_health_snapshot() -> dict:
     """Compose the /health response payload.
 
     Pulls live tracking state under the idle-track lock, drain
-    controller state from the singleton, and the last upgrade event
+    controller state from the singleton, and the last update event
     via the auto_update reader.  Failure-tolerant: optional
     sub-components that raise degrade to ``None`` so /health stays
     serializable even when one subsystem is broken.
@@ -489,13 +489,13 @@ def _build_health_snapshot() -> dict:
     except Exception as exc:  # noqa: BLE001
         drain_block = {'state': 'unknown', 'error': str(exc)}
 
-    last_upgrade: dict | None
+    last_update: dict | None
     try:
-        from daecore.daemon.auto_update import read_upgrade_history
-        history = read_upgrade_history(limit=1)
-        last_upgrade = history[0] if history else None
+        from daecore.daemon.auto_update import read_update_history
+        history = read_update_history(limit=1)
+        last_update = history[0] if history else None
     except Exception:  # noqa: BLE001
-        last_upgrade = None
+        last_update = None
 
     # daecore_home exposes the daemon's resolved DAECORE_HOME so external
     # callers (notably the shadow-replay smoke harness) can defend against the
@@ -544,7 +544,7 @@ def _build_health_snapshot() -> dict:
         'in_flight': in_flight,
         'last_request_at': last_request_at_wall,
         'drain': drain_block,
-        'last_upgrade': last_upgrade,
+        'last_update': last_update,
         'last_index_duration_ms': _read_last_index_duration_ms(),
         'models_warm': models_warm,
         'accelerator': accelerator_info,

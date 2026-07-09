@@ -1,6 +1,6 @@
 """In-place corpus-schema migration (storage.corpus_migrations).
 
-The live index rebuilds to 13.1 on the running upgrade, so only a synthetic v13
+The live index rebuilds to 13.1 on the running update, so only a synthetic v13
 index ever exercises the 13 -> 13.1 path. These tests stand that fixture up and
 assert both the write side (column / value / index / version) AND the read side
 (the real recall scoping predicate returns the migrated rows) — an ALTER that

@@ -29,7 +29,7 @@ _KNOWN_KEYS: Mapping[str, str] = {
 }
 
 # Retired sentinels: NO LONGER written/owned by Daecore, but still REFERENCED by
-# a `remove-by-sentinel` cleanup patch so an upgrade drops the stale
+# a `remove-by-sentinel` cleanup patch so an update drops the stale
 # registration a prior version installed (a renamed hook leaves the old sentinel
 # behind otherwise). They are deliberately NOT in `known_keys()` — consumers
 # (doctor install checks, drift) must not treat them as currently-owned/installed

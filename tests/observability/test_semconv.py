@@ -17,7 +17,7 @@ def test_registry_covers_current_event_surfaces() -> None:
 
     assert 'read_audit' in known_event_names('mcp_events')
     assert 'mcp_tool_timed_out' in known_event_names('mcp_events')
-    assert 'upgrade.installed' in known_event_names('daemon_events')
+    assert 'update.installed' in known_event_names('daemon_events')
     assert 'native_memory_sync' in known_event_names('reindex_events')
     assert is_known_event('queries', 'query_recorded')
     assert is_known_event('adoption_ledger', 'adoption_session')

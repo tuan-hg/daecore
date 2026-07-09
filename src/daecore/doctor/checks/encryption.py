@@ -119,7 +119,7 @@ def _check_project_key_decrypt_fail(config=None) -> DoctorFinding:
         # real decrypt is unavailable; a well-formed-header probe is
         # the operator-safe heuristic for "obviously-corrupt random bytes
         # were dropped here". A future doctor pass that has the master
-        # key in RSS can upgrade this to a real decrypt attempt.
+        # key in RSS can escalate this to a real decrypt attempt.
         if not blob.startswith(b'\x80'):
             failing.append(project_dir.name)
             affected_ids.append(project_dir.name)

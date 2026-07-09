@@ -452,7 +452,7 @@ class RenderSnapshotVisibilityTests(unittest.TestCase):
             'last_seen': None,
             'heartbeat_age_sec': None,
             'health_error': None,
-            'last_upgrade': None,
+            'last_update': None,
             'mcp_connections': None,
             'event_summary': None,
             'scope_state': None,

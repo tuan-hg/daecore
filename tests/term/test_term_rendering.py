@@ -143,6 +143,21 @@ class VtEnableTests(unittest.TestCase):
         term.enable_windows_vt()
 
 
+def _render_live_row(rp) -> str:
+    """Render a live region's current row on a STANDALONE console.
+
+    Printing through the region's own console entangles with its refresh
+    loop (the capture picks up a stale cached frame alongside the print);
+    a fresh console of the same width renders the row deterministically.
+    """
+    from rich.console import Console
+    c = Console(file=io.StringIO(), force_terminal=True, width=rp.console.width,
+                highlight=False, markup=False, emoji=False)
+    with c.capture() as cap:
+        c.print(rp.get_renderable())
+    return cap.get()
+
+
 class ProgressNoteTests(unittest.TestCase):
     """A transient note (e.g. a RAM-throttle notice) must ride the SAME bar line,
     never break it onto a new one — the bug this channel exists to fix."""
@@ -150,12 +165,18 @@ class ProgressNoteTests(unittest.TestCase):
     def test_note_rides_the_live_line_without_a_newline(self):
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
             p = term.Progress('ingesting', 100, stream=_ColorTTY())
-            p._done = 20  # set state without starting the animation thread
-            p.set_note('throttling · RAM 81% · batch 32')
-            line = p._compose_live_line('⠋')
-        self.assertIn('throttling', line)
-        self.assertIn('81%', line)
-        self.assertNotIn('\n', line)   # the whole point: one line, never two
+            try:
+                p.update(20)  # starts the live region
+                p.set_note('throttling · RAM 81% · batch 32')
+                self.assertIsNotNone(p._rich)
+                rp, _ = p._rich
+                # The note must be a column of the SAME row, never its own line.
+                row = _render_live_row(rp)
+            finally:
+                p.close()
+        self.assertIn('throttling', row)
+        self.assertIn('81%', row)
+        self.assertEqual(row.strip('\n').count('\n'), 0)  # one row, never two
 
     def test_clearing_note_drops_it_from_the_line(self):
         p = term.Progress('ingesting', 100, stream=_Plain())

@@ -163,7 +163,7 @@ one shared daemon when possible and exits non-zero if the daemon path
 cannot be made safe. For parallel subagent fanout, this avoids every spawned
 subagent paying a fresh ONNX model load and index hydration. Setup renders the installed console
 script from the active runtime so source checkout edits do not leak into
-MCP hosts until you install or upgrade Daecore.
+MCP hosts until you install or update Daecore.
 
 To share one warm process across every MCP client on the host:
 

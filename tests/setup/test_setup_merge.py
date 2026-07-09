@@ -245,7 +245,7 @@ class JsonPatchLegacyEncodingTests:
     several different JSON encodings for the exact same invocation — an
     args-form split vs a single quoted `command` string, forward vs
     backslash path separators, and drive-letter case. The merge engine
-    must recognise all of them as the same hook so an upgrade converges
+    must recognise all of them as the same hook so an update converges
     to one owned entry instead of stacking duplicates."""
 
     _patch = staticmethod(_hook_upsert_patch)

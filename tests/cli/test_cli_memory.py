@@ -70,7 +70,9 @@ def test_delegated_subcommands_receive_global_config_before_subcommand(
         ['daecore', '--config', str(config), subcommand, '--yes'],
     )
 
-    assert cli.main() == 0
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == 0  # main always exits with the handler's rc
     assert seen == [['--config', str(config), '--yes']]
 
 
@@ -105,7 +107,9 @@ def test_delegated_subcommand_config_overrides_global_config(
         ],
     )
 
-    assert cli.main() == 0
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == 0  # main always exits with the handler's rc
     assert seen == [['--config', str(local_config), '--yes']]
 
 

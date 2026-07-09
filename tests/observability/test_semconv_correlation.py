@@ -25,7 +25,7 @@ def test_generic_event_logs_reject_non_string_correlation_fields():
         "daemon_events",
         {
             "timestamp": "2026-05-26T00:00:00Z",
-            "kind": "upgrade.installed",
+            "kind": "update.installed",
             "level": "info",
             "target_version": "0.1.0",
             "target_dir": "/tmp/daecore",

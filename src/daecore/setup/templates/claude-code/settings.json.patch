@@ -39,7 +39,7 @@
       "op": "remove-by-sentinel",
       "path": "/hooks/UserPromptSubmit",
       "sentinel": "claude.hooks.user-prompt-intent-hint@1",
-      "_comment": "Retire the legacy prompt-lessons-injector registration. It and the new salience relay carry DIFFERENT sentinels, so upsert-by-sentinel alone would leave the old entry registered alongside the new one — firing a stale/missing hook on every prompt after the template was removed. Drop it explicitly so upgrades converge to exactly one Daecore UserPromptSubmit hook."
+      "_comment": "Retire the legacy prompt-lessons-injector registration. It and the new salience relay carry DIFFERENT sentinels, so upsert-by-sentinel alone would leave the old entry registered alongside the new one — firing a stale/missing hook on every prompt after the template was removed. Drop it explicitly so updates converge to exactly one Daecore UserPromptSubmit hook."
     },
     {
       "op": "upsert-by-sentinel",

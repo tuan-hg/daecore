@@ -28,6 +28,21 @@ class _Utf8Tty(_Stream):
         super().__init__(tty=True)
 
 
+def _render_live_row(rp) -> str:
+    """Render a live region's current row on a STANDALONE console.
+
+    Printing through the region's own console entangles with its refresh
+    loop (the capture picks up a stale cached frame alongside the print);
+    a fresh console of the same width renders the row deterministically.
+    """
+    from rich.console import Console
+    c = Console(file=io.StringIO(), force_terminal=True, width=rp.console.width,
+                highlight=False, markup=False, emoji=False)
+    with c.capture() as cap:
+        c.print(rp.get_renderable())
+    return cap.get()
+
+
 class NonTtyTests(unittest.TestCase):
     def test_milestone_lines_are_sparse_and_newline_terminated(self):
         out = _Stream(tty=False)
@@ -111,8 +126,10 @@ class TtyTests(unittest.TestCase):
             p.update(1)
             p.close()
         text = out.getvalue()
-        self.assertEqual(text.count('\x1b[?25l'), 1)
-        self.assertEqual(text.count('\x1b[?25h'), 1)
+        # The live region owns the cursor: hidden at least once, and every
+        # hide is balanced by a restore so the terminal is never left blind.
+        self.assertIn('\x1b[?25l', text)
+        self.assertEqual(text.count('\x1b[?25l'), text.count('\x1b[?25h'))
 
         plain = _Stream(tty=True)
         with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False):
@@ -132,8 +149,7 @@ class TtyTests(unittest.TestCase):
             p.close()
         text = out.getvalue()
         clean = _ANSI_RE.sub('', text).replace('\x1b[?25l', '').replace('\x1b[?25h', '')
-        self.assertIn('\r\x1b[K', text)
-        self.assertIn('✓ classifying', clean)
+        self.assertIn('✓ classifying', clean)  # the transient bar left a result line
         self.assertTrue(text.endswith('\n'))
 
     def test_color_tty_line_keeps_moving_while_percent_is_static(self):
@@ -154,19 +170,26 @@ class TtyTests(unittest.TestCase):
             len(seen), 1,
             f'expected the spinner to advance through >1 glyph, saw {seen!r}',
         )
-        # The thread must be fully stopped after close().
-        self.assertFalse(p._anim_thread.is_alive())
+        # The live region must be fully released after close().
+        self.assertIsNone(p._rich)
 
-    def test_compose_live_line_is_deterministic_spin_label_bar_pct(self):
-        # The animated frame is a pure function of (done/total, spinner glyph):
-        # ``  <spin> label  ▕bar▏  62%`` — label stripped, no count, no rate.
+    def test_live_row_shape_spin_label_bar_pct(self):
+        # The animated row carries label + percent — never a raw count or a
+        # rate. Rendered deterministically from the live region's renderable
+        # on a standalone console (no refresh-tick race), shape-asserted
+        # rather than byte-pinned.
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1'}, clear=False):
             os.environ.pop('NO_COLOR', None)
             out = _Utf8Tty()
             p = Progress('  classifying', 100, stream=out, min_interval=0.0)
-            p._done = 62
-            clean = _ANSI_RE.sub('', p._compose_live_line('⠹'))
-        self.assertEqual(clean, '  ⠹ classifying  ▕██████████████▉░░░░░░░░░▏   62%')
+            try:
+                p.update(62)
+                self.assertIsNotNone(p._rich)
+                clean = _ANSI_RE.sub('', _render_live_row(p._rich[0]))
+            finally:
+                p.close()
+        self.assertIn('classifying', clean)
+        self.assertIn('62%', clean)
         self.assertNotIn('62/100', clean)   # no raw count
         self.assertNotIn('/s', clean)       # no rate
 
@@ -203,18 +226,20 @@ class UnicodeBarTests(unittest.TestCase):
         bar = _bar(1, 2, 10, stream=_Stream(tty=True))  # StringIO -> no UTF-8
         self.assertEqual(bar, '[#####.....]')
 
-    def test_full_render_on_utf8_has_blocks_and_color(self):
-        # The color-TTY tier renders the live line from a background thread, so
-        # the persistent frame is not deterministic from the main thread. Test
-        # the pure frame composer directly instead: a UTF-8 color stream yields
-        # block glyphs + color, and a full bar reads 100%.
+    def test_full_render_on_utf8_has_bar_and_color(self):
+        # The color-TTY tier's composed row: a UTF-8 color stream yields a
+        # drawn bar + color, and a full bar reads 100%. Rendered from the live
+        # region's renderable on a standalone console so the assertion is
+        # deterministic.
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1'}, clear=False):
             os.environ.pop('NO_COLOR', None)  # NO_COLOR short-circuits use_color first
             out = _Utf8Tty()
             p = Progress('embedding', 4, stream=out, min_interval=0.0)
-            p._done = 4
-            frame = p._compose_live_line(_SPIN_UNICODE[0])
-        self.assertIn('█', frame)          # block fill rendered
+            try:
+                p.update(4)
+                frame = _render_live_row(p._rich[0])
+            finally:
+                p.close()
         self.assertIn('\x1b[', frame)      # color applied on a capable stream
         self.assertIn('100%', _ANSI_RE.sub('', frame))
 

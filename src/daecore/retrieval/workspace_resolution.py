@@ -182,7 +182,7 @@ def _workspace_config_from_manifest(workspace_id: str, root: Path, index_path):
     manifest persisted at build (`set_meta`), skipping the convention os.walk.
 
     Returns None to fall back to autodetect on ANY miss -- no manifest yet
-    (registered but never built, or a pre-upgrade index), an absent/unreadable
+    (registered but never built, or a pre-update index), an absent/unreadable
     index, an empty source set, or a deserialize error. The fallback is the
     load-bearing contract: a manifest miss must never break recall registration.
     """
@@ -642,7 +642,7 @@ def _resolve_workspace_config(
                 # `_merge_discovery_lane` ALSO sweeps the repo remainder when
                 # `cfg.discovery.cascade` is True (default). The build path
                 # (manifest_index_path=None) is the manifest's WRITER and always
-                # takes this branch. A manifest MISS (cold index / pre-upgrade)
+                # takes this branch. A manifest MISS (cold index / pre-update)
                 # falls here too — today's behavior exactly, no regression.
                 cfg = _merge_discovery_lane(
                     cfg, embedder_model=embedder_model,

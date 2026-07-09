@@ -344,7 +344,7 @@ class MemoryRecord:
     evidence: dict[str, Any] = field(default_factory=dict)
     superseded_by: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
-    # Multi-axis coordinate fields for the records.jsonl schema upgrade.
+    # Multi-axis coordinate fields for the records.jsonl schema update.
     # Stored as enum-value strings so JSONL round-trip stays native.
     content_type: str | None = None
     epistemic_class: str | None = None

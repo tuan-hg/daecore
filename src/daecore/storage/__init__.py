@@ -363,7 +363,7 @@ class SchemaMismatchError(RuntimeError):
     """Raised on a read path when on-disk schema doesn't match running code.
 
     Tells the caller to run `daecore refresh`. The indexer (write path) never
-    raises this — it upgrades in place via `init_schema`. Readers must
+    raises this — it updates in place via `init_schema`. Readers must
     NOT call `init_schema` because it is destructive (drops chunks/FTS/vec
     on drift); readers call `verify_schema` instead.
     """
@@ -530,7 +530,7 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
         else:
             reason = f"schema_version {existing_version or 'pre-versioned'} -> {SCHEMA_VERSION}"
         print(
-            f"daecore: schema upgrade -- {reason}; dropping legacy tables "
+            f"daecore: schema update -- {reason}; dropping legacy tables "
             f"(full re-embed on this refresh)",
             file=sys.stderr,
         )

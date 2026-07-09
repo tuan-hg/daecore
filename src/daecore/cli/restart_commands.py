@@ -15,10 +15,6 @@ from __future__ import annotations
 import sys
 
 from daecore import term
-from daecore.cli.update_commands import (
-    _enable_windows_vt,
-    _Step,
-)
 
 
 def _fingerprint_tag(payload: dict | None) -> str:
@@ -50,7 +46,6 @@ def cmd_restart(args) -> int:
         _wait_for_tcp_down,
     )
 
-    _enable_windows_vt()
     url, host, port, explicit_url = _resolve_daemon_url()
     old_health = _read_daemon_health(host, port)
 
@@ -75,7 +70,7 @@ def cmd_restart(args) -> int:
                 file=sys.stderr,
             )
             return 1
-        with _Step('drain and stop daemon') as step:
+        with term.task('drain and stop daemon', stream=sys.stdout) as step:
             if claims_daecore:
                 _request_daemon_replace(host, port)
             pid = _pidfile_daemon_pid(host, port)
@@ -86,9 +81,11 @@ def cmd_restart(args) -> int:
                 )
                 print(term.style(_note, 'dim', stream=sys.stdout), flush=True)
             if pid is not None and not _terminate_pid(pid):
+                step.stop('fail', detail='did not terminate')
                 print(f'ERROR: daemon pid {pid} did not terminate.', file=sys.stderr)
                 return 1
             if not _wait_for_tcp_down(host, port):
+                step.stop('fail', detail='port still bound')
                 print(
                     f'ERROR: {host}:{port} still bound after termination; '
                     f'another process may own the port.',
@@ -99,22 +96,22 @@ def cmd_restart(args) -> int:
                 _pidfile_path().unlink(missing_ok=True)
             except OSError:
                 pass
-            step.done()
+            step.stop('ok')
     else:
         # Not wrapped in `with`: render the skip line directly rather than
-        # constructing an un-entered _Step (whose spinner task is bound in
-        # __enter__).
+        # entering a live task just to skip it.
         term.step('skip', 'drain and stop daemon', detail='not running',
                   stream=sys.stdout)
 
-    with _Step('spawn daemon') as step:
+    with term.task('spawn daemon', stream=sys.stdout) as step:
         if not _spawn_and_wait_with_backoff(host, port, explicit_url):
+            step.stop('fail', detail='never became healthy')
             print(
                 f'ERROR: a fresh daemon never became healthy on {host}:{port}.',
                 file=sys.stderr,
             )
             return 1
-        step.done()
+        step.stop('ok')
 
     new_health = _read_daemon_health(host, port)
     elapsed = time.monotonic() - t_start

@@ -3,7 +3,7 @@
 # Codex CLI MCP wiring for Daecore. Setup merges this block into
 # ~/.codex/config.toml using tomlkit to preserve user comments and
 # adjacent table entries. The `_daecore_owned` sentinel comment makes
-# the block identifiable across version upgrades.
+# the block identifiable across version updates.
 
 # _daecore_owned: codex.mcp_servers.daecore@1
 # Paths are TOML literal strings ('...') so Windows backslashes pass through

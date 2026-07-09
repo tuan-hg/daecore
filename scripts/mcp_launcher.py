@@ -560,7 +560,7 @@ def _daemon_python_executable() -> str:
 
     Without step 1, auto-update can flip ``runtime/current`` to a new venv
     while every subsequent daemon spawn keeps using the launcher's
-    interpreter — upgrade reports success but the live daemon never
+    interpreter — update reports success but the live daemon never
     actually changes version.
     """
     try:

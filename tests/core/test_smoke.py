@@ -48,10 +48,15 @@ def _run(*args, timeout: int = 30, env_extra: dict | None = None) -> subprocess.
     env.pop("DAECORE_CONFIG", None)
     if env_extra:
         env.update(env_extra)
+    # The CLI reconfigures its stdout/stderr to UTF-8 (cli/__init__.py), so the
+    # captured bytes must be decoded as UTF-8 too — the platform default
+    # (cp1252 on Windows) chokes on term glyphs like the '▍' header bar.
     return subprocess.run(
         [PYTHON, "-m", "daecore.cli", *args],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout,
         env=env,
     )

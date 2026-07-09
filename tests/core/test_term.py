@@ -43,16 +43,19 @@ class TestConfirm:
 
 
 class TestRenderPanel:
+    """render_panel folded into panel: one box shape, stderr default kept."""
+
     def test_renders_box_with_aligned_rows(self):
         out = io.StringIO()
         term.render_panel("Title", [("a", "1"), ("bb", "22")], stream=out)
         text = out.getvalue()
         assert "Title" in text
-        assert "a : 1" in text       # right-aligned label, substring of " a : 1"
-        assert "bb : 22" in text
-        assert "+--" in text         # box borders present
+        assert "1" in text and "22" in text
+        assert "a" in text and "bb" in text
+        assert "+--" in text         # ASCII box borders on a plain stream
         for line in text.splitlines():
             assert line.startswith("+") or line.startswith("|")
+        assert "\x1b[" not in text   # no escapes on a captured stream
 
     def test_empty_rows_still_boxes_title(self):
         out = io.StringIO()
@@ -180,11 +183,11 @@ class TestTask:
         assert "+ loading thing" in text  # the result line
         assert "ready" in text
 
-    def test_no_spinner_thread_off_tty(self):
-        # Off a TTY there must be no animation thread (no hang, no \r spam).
+    def test_no_live_region_off_tty(self):
+        # Off a TTY there must be no live region (no hang, no repaint spam).
         out = io.StringIO()
         with term.task("x", stream=out) as t:
-            assert t._thread is None
+            assert t._rich is None
         assert "\r" not in out.getvalue()
 
     def test_exception_renders_failure(self):

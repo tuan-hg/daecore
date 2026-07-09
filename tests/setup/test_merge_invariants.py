@@ -341,7 +341,7 @@ class JsonPatchIdempotencyTests(unittest.TestCase):
 
 class JsonPatchLegacyHookRetirementTests(unittest.TestCase):
     """Codex MED#3: the real Claude settings patch retires the legacy
-    UserPromptSubmit hook on upgrade instead of leaving it registered."""
+    UserPromptSubmit hook on update instead of leaving it registered."""
 
     def test_real_patch_drops_retired_user_prompt_sentinel(self) -> None:
         """A base carrying the retired ``user-prompt-intent-hint@1`` entry must
@@ -374,14 +374,14 @@ class JsonPatchLegacyHookRetirementTests(unittest.TestCase):
         }, indent=2)
 
         eng = JsonPatchEngine()
-        plan = eng.plan(base, tpl, '9.9.9', template_hash='upgrade-h1')
+        plan = eng.plan(base, tpl, '9.9.9', template_hash='update-h1')
         self.assertIsNotNone(plan.payload)
         doc = json.loads(plan.payload)
         ups = doc['hooks']['UserPromptSubmit']
         owned = [e.get('_daecore_owned') for e in ups if e.get('_daecore_owned')]
         self.assertNotIn(
             'claude.hooks.user-prompt-intent-hint@1', owned,
-            msg='retired legacy UserPromptSubmit hook must be removed on upgrade',
+            msg='retired legacy UserPromptSubmit hook must be removed on update',
         )
         self.assertEqual(
             owned.count('claude.hooks.user-prompt-salience@1'), 1,
@@ -389,7 +389,7 @@ class JsonPatchLegacyHookRetirementTests(unittest.TestCase):
         )
         self.assertEqual(
             len(owned), 1,
-            msg='exactly one Daecore-owned UserPromptSubmit hook after upgrade',
+            msg='exactly one Daecore-owned UserPromptSubmit hook after update',
         )
 
 

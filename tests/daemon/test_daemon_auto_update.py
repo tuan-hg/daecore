@@ -170,7 +170,7 @@ class PyPIPollerTests:
 
         assert result.status == 'poll_failed'
         events = (tmp_path / 'daemon_events.jsonl').read_text(encoding='utf-8')
-        assert 'upgrade.poll_failed' in events
+        assert 'update.poll_failed' in events
 
 
 class PolicyGateTests:
@@ -302,11 +302,11 @@ class VersionParsingTests:
         assert is_same_major('1.0.0', '2.0.0') is False
 
 
-class UpgradeHistoryTests:
-    """Upgrade history reported by `daecore version`."""
+class UpdateHistoryTests:
+    """Update history reported by `daecore version`."""
 
-    def test_install_emits_upgrade_event(self, tmp_path, monkeypatch):
-        """A successful install writes one upgrade.installed event to the log."""
+    def test_install_emits_update_event(self, tmp_path, monkeypatch):
+        """A successful install writes one update.installed event to the log."""
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         runtime_root = tmp_path / 'runtime'
         outcome = install_side_by_side(
@@ -318,13 +318,13 @@ class UpgradeHistoryTests:
         )
         assert outcome.status == 'installed'
 
-        from daecore.daemon.auto_update import read_upgrade_history
-        history = read_upgrade_history()
+        from daecore.daemon.auto_update import read_update_history
+        history = read_update_history()
         assert len(history) == 1
         assert history[0]['target_version'] == '0.2.0'
-        assert history[0]['kind'] == 'upgrade.installed'
+        assert history[0]['kind'] == 'update.installed'
 
-    def test_read_upgrade_history_returns_newest_first(self, tmp_path, monkeypatch):
+    def test_read_update_history_returns_newest_first(self, tmp_path, monkeypatch):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         runtime_root = tmp_path / 'runtime'
         for v in ('0.2.0', '0.3.0', '0.4.0'):
@@ -335,12 +335,12 @@ class UpgradeHistoryTests:
                 pip_install=lambda v_, t: None,
                 flip_current_symlink=lambda link, tgt: None,
             )
-        from daecore.daemon.auto_update import read_upgrade_history
-        history = read_upgrade_history()
+        from daecore.daemon.auto_update import read_update_history
+        history = read_update_history()
         versions = [r['target_version'] for r in history]
         assert versions == ['0.4.0', '0.3.0', '0.2.0']
 
-    def test_read_upgrade_history_limit_caps_result(self, tmp_path, monkeypatch):
+    def test_read_update_history_limit_caps_result(self, tmp_path, monkeypatch):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         runtime_root = tmp_path / 'runtime'
         for v in ('0.2.0', '0.3.0', '0.4.0', '0.5.0'):
@@ -351,13 +351,31 @@ class UpgradeHistoryTests:
                 pip_install=lambda v_, t: None,
                 flip_current_symlink=lambda link, tgt: None,
             )
-        from daecore.daemon.auto_update import read_upgrade_history
-        history = read_upgrade_history(limit=2)
+        from daecore.daemon.auto_update import read_update_history
+        history = read_update_history(limit=2)
         assert len(history) == 2
         assert [r['target_version'] for r in history] == ['0.5.0', '0.4.0']
 
-    def test_read_upgrade_history_missing_log_returns_empty(self, tmp_path, monkeypatch):
+    def test_read_update_history_missing_log_returns_empty(self, tmp_path, monkeypatch):
         """No installs ever happened → history is empty, no crash."""
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        from daecore.daemon.auto_update import read_upgrade_history
-        assert read_upgrade_history() == []
+        from daecore.daemon.auto_update import read_update_history
+        assert read_update_history() == []
+
+    def test_read_update_history_tolerates_legacy_upgrade_spelling(self, tmp_path, monkeypatch):
+        """A daemon_events.jsonl written by a pre-rename daemon may contain rows
+        under the retired `upgrade.` spelling alongside new `update.` rows —
+        `read_update_history` must surface BOTH, newest first (the read-tolerance
+        contract that lets old logs stay readable across the rename)."""
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        (tmp_path / 'daemon_events.jsonl').write_text(
+            '\n'.join(json.dumps(r) for r in [
+                {'kind': 'upgrade.installed', 'target_version': '0.1.0', 'timestamp': 't1'},
+                {'kind': 'update.installed', 'target_version': '0.2.0', 'timestamp': 't2'},
+            ]) + '\n',
+            encoding='utf-8',
+        )
+        from daecore.daemon.auto_update import read_update_history
+        history = read_update_history()
+        versions = [r['target_version'] for r in history]
+        assert versions == ['0.2.0', '0.1.0']

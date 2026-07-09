@@ -16,7 +16,7 @@ on-disk surface; bumps to one do NOT imply bumps to the others.
   every record written
 - **Forward migration:** `daecore migrate schema-v2 [--home DIR]`
   normalizes existing `memory/records.jsonl` rows through the current
-  `MemoryRecord` reader/writer. Older rows are upgraded, current-version
+  `MemoryRecord` reader/writer. Older rows are migrated, current-version
   rows are rewritten in canonical v2 form, and future versions are
   rejected instead of being passed through.
 
@@ -32,7 +32,7 @@ on-disk surface; bumps to one do NOT imply bumps to the others.
   next integer). The constant is a float, consumed as `str()` everywhere.
 - **Bump when:** a column is added, removed, or renamed in any of those
   tables.
-- **Upgrade path** — on a version mismatch the index moves forward by
+- **Migration path** — on a version mismatch the index moves forward by
   whichever is cheaper:
   - *In-place migration (decimal bumps).* When
     `storage/corpus_migrations.py` registers a path from the on-disk

@@ -631,7 +631,7 @@ class WriteQueue:
         # remember MCP tool and carried on the WAL record. Thread it through so
         # write provenance matches recall scoping instead of being re-resolved
         # from the global pointer at this (async) drain time. Omit the kwarg for a
-        # pre-upgrade WAL record (no key) so the engine keeps its legacy
+        # pre-update WAL record (no key) so the engine keeps its legacy
         # pointer-based stamp for it -- an explicit None would wrongly clear it.
         workspace_kw = (
             {'workspace_id': record['workspace_id']}

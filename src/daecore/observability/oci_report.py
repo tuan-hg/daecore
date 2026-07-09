@@ -223,7 +223,7 @@ def _analyze_query(chunks: list[dict[str, Any]]) -> dict[str, Any] | None:
 def analyze_entries(entries: list[dict[str, Any]]) -> dict[str, Any]:
     """Aggregate counterfactual stats over query-log entries.
 
-    Entries without OCI layers (pre-upgrade logs, off mode) are counted but
+    Entries without OCI layers (pre-update logs, off mode) are counted but
     not analyzed — coverage is part of the report's honesty.
     """
     stats: dict[str, Any] = {

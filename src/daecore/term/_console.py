@@ -1,0 +1,37 @@
+"""The Rich seam — the only place a Console is constructed.
+
+Capability verdicts stay OURS: `use_color`/`use_unicode`/`term_width` decide
+the tier, and the Console is forced to match. Rich must never re-detect
+(its heuristics differ — e.g. a missing ``file.encoding`` reads as UTF-8-
+capable, which would break the ASCII tier), so every knob that lets Rich
+consult the environment or the real handles is pinned off.
+
+Rich imports lazily and ONLY here: the plain/piped tier of every primitive
+renders through the stdlib path without touching this module, keeping MCP
+and hook stdout free of the import tax (pinned by test).
+"""
+from __future__ import annotations
+
+from . import term_width, use_color, use_unicode
+
+
+def console_for(stream):
+    """A Rich Console bound to ``stream``, obeying our capability verdicts."""
+    from rich.console import Console
+
+    color = use_color(stream)
+    return Console(
+        file=stream,
+        force_terminal=color,
+        no_color=not color,
+        width=term_width(stream),
+        highlight=False,   # data safety: never auto-colorize numbers/paths
+        markup=False,      # '[...]' in labels/paths must never be eaten
+        emoji=False,
+        safe_box=not use_unicode(stream),
+        legacy_windows=False,  # VT is owned by enable_windows_vt()
+        _environ={},           # NO_COLOR/FORCE_COLOR were already honored by use_color
+    )
+
+
+__all__ = ['console_for']

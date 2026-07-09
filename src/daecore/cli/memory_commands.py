@@ -151,7 +151,7 @@ def _restamp_corpus_chunks(config, corpus_rows: list[dict], *, classifier, on_pr
     ingest would leave it; only classifier-eligible sections move, and an
     unchanged section under the SAME classifier is a warm-cache hit (no GPU
     work) via `_read_existing_facets` -- the same version-keyed invalidation
-    ingest relies on, so a genuine classifier upgrade still forces a
+    ingest relies on, so a genuine classifier update still forces a
     re-classify. Grouped by `workspace_id` because the facet-cache key
     (`storage.chunk_id`) folds it in -- an `--all` batch spanning several
     absorbed workspaces must classify each group under its OWN id space or
@@ -256,7 +256,7 @@ def cmd_reclassify(args) -> int:
 
     Classify-only backfill, now a full re-stamp: every in-scope record/chunk
     is re-classified, not just the posterior-less ones, so a classifier or
-    embedder upgrade can be rolled onto memory the same way an embedder swap
+    embedder update can be rolled onto memory the same way an embedder swap
     rolls onto the indexed corpus. The classifier is the sole source of
     routing facets; a record's declared types are preserved as
     ``declared_types`` provenance, and tier/decay are recomputed from the new

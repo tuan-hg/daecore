@@ -206,7 +206,7 @@ def init_encrypted_schema(conn: Any) -> None:
     cur.execute(META_DDL)
     for stmt in INDEX_DDL:
         cur.execute(stmt)
-    # Schema version stamp — advance to the current version on upgrade (the
+    # Schema version stamp — advance to the current version on update (the
     # tables self-heal to the current shape on every open, so the stamp must
     # follow), but never downgrade a store written by a newer runtime. The
     # conditional UPDATE keeps forward-compat detection intact: a stored

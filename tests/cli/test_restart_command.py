@@ -1,15 +1,36 @@
 """`daecore restart` — drain, terminate, respawn, fingerprint verification."""
 from __future__ import annotations
 
+import io
+import sys
 import tempfile
 import unittest
 from argparse import Namespace
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
 from daecore.cli import restart_commands as rc
 
+# The shape harness lives under tests/term/; make the `tests` package importable
+# from this (package-less) tests/cli module so glyph assertions ride the shared
+# status-token canon instead of raw styling bytes.
+_ROOT = Path(__file__).resolve().parents[2]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+from tests.term.shape import shape  # noqa: E402
+
 _LAUNCHER = 'daecore.scripts.mcp_launcher'
+
+
+def _statuses_for(shaped: list[str], label: str) -> set[str]:
+    """Status tokens (OK/FAIL/…) shape() assigned to ``label``'s step line(s)."""
+    tokens = set()
+    for line in shaped:
+        head, _, rest = line.partition(' ')
+        if rest.startswith(label):
+            tokens.add(head)
+    return tokens
 
 
 def _health(fingerprint, version='0.2.0'):
@@ -73,6 +94,23 @@ class RestartFlowTests(unittest.TestCase):
                     p.stop()
         return code, mocks
 
+    def _run_captured(self, **kw):
+        """Like ``_run`` but captures stdout so a test can assert the rendered
+        step glyph. The exit code alone never caught a false success line —
+        the failure paths returned 1 while still printing ✓."""
+        buf = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            patches = self._patches(tmp, **kw)
+            for p in patches.values():
+                p.start()
+            try:
+                with redirect_stdout(buf):
+                    code = rc.cmd_restart(Namespace())
+            finally:
+                for p in patches.values():
+                    p.stop()
+        return code, buf.getvalue()
+
     def test_running_daemon_is_drained_terminated_and_respawned(self):
         code, mocks = self._run()
         self.assertEqual(code, 0)
@@ -100,6 +138,33 @@ class RestartFlowTests(unittest.TestCase):
     def test_spawn_failure_exits_nonzero(self):
         code, _mocks = self._run(spawn_ok=False)
         self.assertEqual(code, 1)
+
+    def test_terminate_failure_renders_fail_not_false_ok(self):
+        # Regression: a bare `return 1` inside `with term.task(...) as step:`
+        # left __exit__ to fire the implicit stop('ok'), stamping ✓ on exactly
+        # the failure path an operator most needs to read correctly. Exit code
+        # was always 1; only the rendered glyph lied.
+        code, out = self._run_captured(terminate_ok=False)
+        self.assertEqual(code, 1)
+        statuses = _statuses_for(shape(out), 'drain and stop daemon')
+        self.assertIn('FAIL', statuses)
+        self.assertNotIn('OK', statuses)
+
+    def test_port_still_bound_renders_fail_not_false_ok(self):
+        code, out = self._run_captured(tcp_down_ok=False)
+        self.assertEqual(code, 1)
+        statuses = _statuses_for(shape(out), 'drain and stop daemon')
+        self.assertIn('FAIL', statuses)
+        self.assertNotIn('OK', statuses)
+
+    def test_spawn_failure_renders_fail_not_false_ok(self):
+        # Drain succeeds here, so 'drain and stop daemon' is legitimately ✓;
+        # the spawn step is the one that must render ✗.
+        code, out = self._run_captured(spawn_ok=False)
+        self.assertEqual(code, 1)
+        statuses = _statuses_for(shape(out), 'spawn daemon')
+        self.assertIn('FAIL', statuses)
+        self.assertNotIn('OK', statuses)
 
     def test_no_live_pidfile_skips_terminate_and_falls_through_to_wait(self):
         # Kills: cmd_restart's `if pid is not None and not

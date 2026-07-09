@@ -139,7 +139,7 @@ full rebuild. The rebuild had already reset `index.db`, but the exception
 handler that restores `index.db.bak` never ran because the process exited
 hard. The result is a valid but empty active index and a populated backup.
 
-**Fix:** upgrade to a build with the atomic MCP rebuild path. Current
+**Fix:** update to a build with the atomic MCP rebuild path. Current
 Daecore restores a populated `.bak` over an empty active index before
 opening recall. Stale MCP reads serve the existing snapshot by default;
 they do not start rebuild work unless `DAECORE_AUTO_REFRESH_ON_STALE=1`
@@ -193,7 +193,7 @@ After ~60 s daecore retries automatically (`_RERANKER_RETRY_SECONDS`).
 
 ### `SchemaMismatchError: index schema_version=3, package expects 4`
 
-**Cause:** you upgraded daecore and the on-disk index is from an older
+**Cause:** you updated daecore and the on-disk index is from an older
 schema.
 
 **Fix:**
@@ -219,7 +219,7 @@ hyphens, or starts with a digit. Daecore names become MCP tool names
 **Cause:** your `daecore.toml` was written for a newer daecore
 than what's installed.
 
-**Fix:** either upgrade daecore (`pip install -U daecore`) or
+**Fix:** either update daecore (`pip install -U daecore`) or
 reset `schema_version = 1` in your toml. The schema rarely changes;
 this error usually means you copied a config from a future-version repo.
 
@@ -267,7 +267,7 @@ daemon whose `/health.runtime_fingerprint` belongs to an older runtime and
 refreshes host alignment state. If doctor cannot map the listener to an
 owning PID, it reports `prompt-required` instead of pretending the runtime
 was replaced. Source-checkout edits alone should not affect a normal
-non-editable daemon; reinstall or upgrade the package when you want the user
+non-editable daemon; reinstall or update the package when you want the user
 runtime to absorb OSS changes.
 
 ### `recall_<source>` returns "(no matching ... found above threshold)"

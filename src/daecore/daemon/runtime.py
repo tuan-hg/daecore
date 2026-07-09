@@ -217,7 +217,7 @@ def rollback() -> Path | None:
     Use case: launcher health probe failed after a fresh ``flip_to``;
     rollback file points at the previous (known-good) target. Re-flip
     back, unlink the rollback file to avoid looping, return the path so
-    the launcher can emit ``upgrade.rollback``.
+    the launcher can emit ``update.rollback``.
 
     Returns None if no rollback file exists, the rollback target is
     missing, or the rollback target is outside the runtime sandbox —

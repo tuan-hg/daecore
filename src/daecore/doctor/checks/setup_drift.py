@@ -351,7 +351,7 @@ def _check_setup_schema_version(config) -> DoctorFinding:
         return DoctorFinding(
             'setup-schema-version', 'FAIL',
             f'memory store schema_version={found_int} is newer than this '
-            f'runtime supports (max={MEMORY_SCHEMA_VERSION}). Upgrade '
+            f'runtime supports (max={MEMORY_SCHEMA_VERSION}). Update '
             f'`daecore` to a version that supports this store, or remove '
             f'{records_path.parent} to reset.',
         )

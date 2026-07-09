@@ -32,7 +32,7 @@ class TestHealthSnapshot:
         snap = server._build_health_snapshot()
         assert set(snap.keys()) >= {
             'version', 'started_at', 'uptime_sec', 'in_flight',
-            'last_request_at', 'drain', 'last_upgrade',
+            'last_request_at', 'drain', 'last_update',
         }
 
     def test_snapshot_exposes_relay_protocol_version(self, monkeypatch, tmp_path):
@@ -153,12 +153,12 @@ class TestHealthSnapshot:
         assert 'state' in snap['drain']
         assert snap['drain']['state'] in ('active', 'draining', 'drained', 'forced')
 
-    def test_last_upgrade_is_none_when_log_empty(self, monkeypatch, tmp_path):
+    def test_last_update_is_none_when_log_empty(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         monkeypatch.setattr(server, '_daemon_started_mono', None)
         monkeypatch.setattr(server, '_daemon_started_wall', None)
         snap = server._build_health_snapshot()
-        assert snap['last_upgrade'] is None
+        assert snap['last_update'] is None
 
     def test_version_is_string(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))

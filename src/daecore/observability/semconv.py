@@ -179,27 +179,27 @@ _MCP_EVENTS = {
 }
 
 _DAEMON_EVENTS = {
-    'upgrade.poll_failed': _schema({
+    'update.poll_failed': _schema({
         'current_version': STR,
         'detail': STR,
     }),
-    'upgrade.refused': _schema({
+    'update.refused': _schema({
         'current_version': STR,
         'target_version': STR,
         'detail': STR,
     }),
-    'upgrade.pending_restart': _schema({
+    'update.pending_restart': _schema({
         'current_version': STR,
         'target_version': STR,
     }, {
         'target_dir': NULLABLE_STR,
     }),
-    'upgrade.install_failed': _schema({
+    'update.install_failed': _schema({
         'current_version': STR,
         'target_version': STR,
         'detail': STR,
     }),
-    'upgrade.installed': _schema({
+    'update.installed': _schema({
         'target_version': STR,
         'target_dir': STR,
     }, {

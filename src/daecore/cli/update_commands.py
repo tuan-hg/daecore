@@ -6,7 +6,7 @@ host templates, and — only when the index schema version actually changed —
 rebuild the index.
 
 Self-replacement discipline: this process runs FROM the environment being
-upgraded, so its in-memory modules are stale the moment the install lands.
+updated, so its in-memory modules are stale the moment the install lands.
 Every post-install step therefore executes as a SUBPROCESS of the freshly
 installed executables; nothing after the install step trusts in-process
 imports of daecore code.
@@ -33,84 +33,17 @@ from pathlib import Path
 
 from daecore import term
 
-# --- terminal presentation ---------------------------------------------------
-# Dependency-free ANSI styling. No cursor repositioning: subprocess output
-# (pipx, refresh) streams between step lines, so every line is append-only
-# and the transcript stays readable in logs and CI. Colors disable on
-# non-TTY output or NO_COLOR.
+# Terminal presentation rides `daecore.term` exclusively (C6): a live
+# `term.task` spinner per captured stage, `term.step`/`summary`/`panel` for
+# results. No cursor repositioning outside term's live regions: subprocess
+# output (pipx, refresh) streams between step lines, so the transcript stays
+# readable in logs and CI.
 
-def _color_enabled() -> bool:
-    if os.environ.get('NO_COLOR'):
-        return False
-    return bool(getattr(sys.stdout, 'isatty', lambda: False)())
-
-
-def _enable_windows_vt() -> None:
-    """Best-effort virtual-terminal enablement for legacy Windows consoles;
-    modern Windows Terminal already interprets ANSI."""
-    if os.name != 'nt':
-        return
-    try:
-        import ctypes
-        kernel32 = ctypes.windll.kernel32
-        handle = kernel32.GetStdHandle(-11)
-        mode = ctypes.c_uint32()
-        if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
-            kernel32.SetConsoleMode(handle, mode.value | 0x0004)
-    except Exception:  # noqa: BLE001 — styling is cosmetic, never fatal
-        pass
+def _stage(label: str):
+    """A live spinner for one blocking, captured update stage (stdout)."""
+    return term.task(label, stream=sys.stdout)
 
 
-_RESET, _BOLD, _DIM, _CYAN, _GREEN, _RED, _YELLOW = (
-    '\x1b[0m', '\x1b[1m', '\x1b[2m', '\x1b[36m', '\x1b[32m', '\x1b[31m', '\x1b[33m',
-)
-
-
-def _c(code: str, text: str) -> str:
-    return f'{code}{text}{_RESET}' if _color_enabled() else text
-
-
-def _fmt_secs(seconds: float) -> str:
-    if seconds >= 60:
-        m, s = divmod(int(round(seconds)), 60)
-        return f'{m}m {s:02d}s'
-    return f'{seconds:.1f}s'
-
-
-class _Step:
-    """One upgrade stage: a live :mod:`daecore.term` spinner while the (captured,
-    blocking) work runs, then a ``✓/‒/✗ label  elapsed  note`` result line. A
-    context manager so a raising stage renders its own failure line before the
-    error propagates. Only wrap captured work here — the one streamed step (the
-    re-embed rebuild) renders its own line, not a spinner."""
-
-    def __init__(self, label: str) -> None:
-        self.label = label
-        self._task: term._Task | None = None
-
-    def __enter__(self) -> _Step:
-        self._task = term.task(self.label, stream=sys.stdout)
-        self._task.__enter__()
-        return self
-
-    def done(self, note: str = '') -> None:
-        self._task.stop('ok', detail=(note or None))
-
-    def skip(self, note: str) -> None:
-        self._task.stop('skip', detail=note)
-
-    def fail(self, note: str = '') -> None:
-        """Render a ``✗`` result for a non-exceptional failure (e.g. a subprocess
-        that returned nonzero under ``check=False``). Idempotent with __exit__."""
-        self._task.stop('fail', detail=(note or 'failed'))
-
-    def __exit__(self, exc_type, exc, tb) -> None:
-        # Idempotent: a no-op if done()/skip() already rendered the result.
-        self._task.stop('fail' if exc_type is not None else 'ok',
-                        detail='failed' if exc_type is not None else None)
-
-
-# -----------------------------------------------------------------------------
 
 
 def _venv_root(executable: str | Path | None = None) -> Path:
@@ -216,7 +149,7 @@ def _cwd_workspace_label() -> str | None:
 
 def _stored_index_schema_version() -> str | None:
     """schema_version meta of the workspace index, or None. Read with the
-    CURRENT (pre-upgrade) code — a plain sqlite read whose contract has
+    CURRENT (pre-update) code — a plain sqlite read whose contract has
     never changed across schema versions."""
     try:
         from daecore import storage
@@ -331,7 +264,7 @@ def _installed_version(venv_root: Path) -> str | None:
         proc = subprocess.run(
             [str(_exe(venv_root, 'python')), '-c',
              'import importlib.metadata as m; print(m.version("daecore"))'],
-            capture_output=True, text=True,
+            capture_output=True, text=True, encoding='utf-8', errors='replace',
         )
     except OSError:
         return None
@@ -373,6 +306,7 @@ def _templates_current(daecore_exe: str, workspace: Path) -> bool:
     proc = subprocess.run(
         [daecore_exe, 'setup', '--host', 'all', '--check'],
         cwd=str(workspace), capture_output=True, text=True,
+        encoding='utf-8', errors='replace',  # daecore emits UTF-8 glyphs; never cp1252-decode
     )
     return proc.returncode == 0
 
@@ -436,7 +370,7 @@ def _reconcile_pending(args) -> bool:
 
 def _stop_daemon() -> bool:
     """Terminate the running daemon via its pidfile so the next MCP call
-    relaunches from the upgraded install. Returns True when one was stopped.
+    relaunches from the updated install. Returns True when one was stopped.
 
     The daemon writes daemon.pid as a JSON document (pid/host/port/
     fingerprint); ancient pidfiles were a bare integer. Both parse — a
@@ -454,7 +388,7 @@ def _stop_daemon() -> bool:
         except (ValueError, KeyError, TypeError):
             pid = int(raw.splitlines()[0])
         return bool(_terminate_pid(pid))
-    except Exception:  # noqa: BLE001 — a missing/stale pidfile must not block the upgrade
+    except Exception:  # noqa: BLE001 — a missing/stale pidfile must not block the update
         return False
 
 
@@ -470,7 +404,12 @@ def _run(cmd: list[str], *, check: bool = True, quiet: bool = False,
     """
     merged_env = ({**os.environ, **env} if env else None)
     if quiet:
-        proc = subprocess.run(cmd, capture_output=True, text=True, env=merged_env, cwd=cwd)
+        # daecore forces its own stdout to UTF-8 (cli/__init__), so a captured
+        # daecore subprocess emits UTF-8 (the ▍ header is E2 96 8D) — decode it
+        # as UTF-8, never the Windows cp1252 locale default that text=True picks
+        # (a stray byte like 0x8d crashes the capture reader thread).
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                              encoding='utf-8', errors='replace', env=merged_env, cwd=cwd)
         if proc.returncode != 0:
             tail = (proc.stdout or '') + (proc.stderr or '')
             if tail.strip():
@@ -652,7 +591,8 @@ def step(label, cmd, cwd=None, stream=False, env=None):
             spin.start()
         else:
             print('  ' + label + ' ...', flush=True)  # ASCII: this branch is the non-color/legacy-codepage case
-        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=merged_env)
+        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
+                              encoding='utf-8', errors='replace', env=merged_env)
         rc = proc.returncode
         out = (proc.stdout or '') + (proc.stderr or '')
         stop.set()
@@ -935,7 +875,7 @@ def _accelerated_gpu_package(python_exe: str) -> str | None:
     proc = subprocess.run(
         [python_exe, '-c',
          "import onnxruntime; print(';'.join(onnxruntime.get_available_providers()))"],
-        capture_output=True, text=True,
+        capture_output=True, text=True, encoding='utf-8', errors='replace',
     )
     if proc.returncode != 0:
         return None
@@ -989,21 +929,23 @@ def _handoff_install(plan: UpdatePlan, args, *, source_hash: str | None = None) 
         # they own regardless of the ambient PIPX_HOME env var in the child
         # process.  Layout: PIPX_HOME/venvs/<pkg>.
         'pipx_home': str(plan.venv_root.parent.parent),
-        'color': _color_enabled(),
+        'color': term.use_color(sys.stdout),
         'update_lock': str(_update_lock_path()),
         'source_hash': source_hash,
         'marker_path': str(_update_marker_path()),
         'version_before': plan.current_version,
     }
-    with _Step('hand off to detached updater') as step:
+    with _stage('hand off to detached updater') as step:
         script = Path(tempfile.gettempdir()) / 'daecore-update-handoff.py'
         script.write_text(_render_handoff_script(cfg), encoding='utf-8')
         creationflags = getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
         subprocess.Popen([str(base_py), str(script)], creationflags=creationflags)
-        step.done()
+        step.stop('ok')
     print()
-    print(_c(_DIM, '  this process now exits to release its executable locks;'))
-    print(_c(_DIM, '  the updater continues printing in this window.'))
+    print(term.style('  this process now exits to release its executable locks;',
+                     'dim', stream=sys.stdout))
+    print(term.style('  the updater continues printing in this window.',
+                     'dim', stream=sys.stdout))
     return 0
 
 
@@ -1035,7 +977,6 @@ def cmd_update(args) -> int:
         print(f'daecore update: auto-update {state} ({changed_path})')
         return 0
 
-    _enable_windows_vt()
     try:
         plan = build_plan(args)
     except ValueError as e:
@@ -1114,8 +1055,8 @@ def cmd_update(args) -> int:
 
     t_start = time.monotonic()
 
-    with _Step('stop daemon') as step:
-        step.done() if _stop_daemon() else step.skip('not running')
+    with _stage('stop daemon') as step:
+        step.stop('ok') if _stop_daemon() else step.stop('skip', detail='not running')
 
     if _needs_detached_handoff():
         return _handoff_install(plan, args, source_hash=source_hash)
@@ -1145,28 +1086,30 @@ def cmd_update(args) -> int:
         full = bool(getattr(args, 'full', False))
         install_artifact = plan.install_spec
         if not full and os.path.isdir(plan.install_spec):
-            with _Step('build wheel') as step:
+            with _stage('build wheel') as step:
                 install_artifact = _prebuild_wheel(plan.install_spec)
-                step.done()
+                step.stop('ok')
         for label, cmd in _install_steps(
             pipx_exe=pipx_exe, venv_python=venv_python,
             install_artifact=install_artifact, full=full,
         ):
-            with _Step(label) as step:
+            with _stage(label) as step:
                 # Pass PIPX_HOME so pipx targets the venv it owns, not whatever
                 # its ambient PIPX_HOME env var points at (may differ on machines
                 # with non-standard pipx home locations).
                 _run(cmd, quiet=True, env=pipx_home_env)
-                step.done()
+                step.stop('ok')
 
         # The incremental --no-deps pass never reinstalls onnxruntime, so this
         # restore is a no-op there; it guards `--full` (and any dependency bump
         # that pulls a plain onnxruntime over the GPU wheel).
         if gpu_package and _accelerated_gpu_package(venv_python) is None:
-            with _Step(f'restore {gpu_package}') as step:
-                _run([venv_python, '-m', 'pip', 'install', '--force-reinstall',
-                      '--no-deps', gpu_package], check=False, quiet=True)
-                step.done()
+            with _stage(f'restore {gpu_package}') as step:
+                restore_rc = _run([venv_python, '-m', 'pip', 'install',
+                                   '--force-reinstall', '--no-deps', gpu_package],
+                                  check=False, quiet=True)
+                step.stop('ok') if restore_rc == 0 else step.stop(
+                    'fail', detail=f'restore exit {restore_rc}')
 
         daecore_exe = str(_exe(plan.venv_root, 'daecore'))
 
@@ -1176,11 +1119,11 @@ def cmd_update(args) -> int:
         # Host configs are global — refresh them regardless of whether cwd
         # holds a daecore.toml.  Without this, global-only installs silently
         # leave stale host files while `update --check` reports "up to date".
-        with _Step('host configs') as step:
+        with _stage('host configs') as step:
             host_rc = _run([daecore_exe, 'setup', '--host', 'all', '--yes'],
                            check=False, quiet=True)
-            step.done() if host_rc == 0 else step.fail(
-                f'setup exit {host_rc} — host configs may be stale')
+            step.stop('ok') if host_rc == 0 else step.stop(
+                'fail', detail=f'setup exit {host_rc} — host configs may be stale')
         # Fingerprint-driven reconcile (schema/embedder/classifier -> refresh
         # / reclassify, as needed) requires a workspace (no index = nothing to
         # reconcile against). `--no-reconcile` defers everything to a later
@@ -1206,7 +1149,7 @@ def cmd_update(args) -> int:
         except OSError:
             pass
 
-    total = _fmt_secs(time.monotonic() - t_start)
+    total = term._fmt_secs(time.monotonic() - t_start)
     version_after = _installed_version(plan.venv_root)
     # Record source currency once install + host-config refresh succeed —
     # DECOUPLED from reconcile_rc. A failed reconcile is retried via
@@ -1231,14 +1174,14 @@ def cmd_update(args) -> int:
         # opts out (CI/headless where no daemon should be spawned).
         restarted = False
         if not getattr(args, 'no_restart', False):
-            with _Step('restart daemon') as step:
+            with _stage('restart daemon') as step:
                 rc = _run([str(_exe(plan.venv_root, 'daecore')), 'restart'],
                           check=False, quiet=True)
                 if rc == 0:
                     restarted = True
-                    step.done()
+                    step.stop('ok')
                 else:
-                    step.fail('daemon will relaunch on the next tool call')
+                    step.stop('fail', detail='daemon will relaunch on the next tool call')
         term.summary('update complete', elapsed=total, stream=sys.stdout)
         if restarted:
             print(term.style('  daemon restarted on the new code; connected hosts '

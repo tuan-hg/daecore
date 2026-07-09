@@ -88,14 +88,14 @@ def cmd_enable(args):
 
 
 def cmd_version(args):
-    """Print the daecore version + last N hot-swap upgrades.
+    """Print the daecore version + last N hot-swap updates.
 
-    Reads upgrade events from ``~/.daecore/daemon_events.jsonl`` so the
+    Reads update events from ``~/.daecore/daemon_events.jsonl`` so the
     operator can see which side-by-side venvs landed and when, without
-    chasing pipx logs.  Doctor stays silent on healthy upgrades; this
+    chasing pipx logs.  Doctor stays silent on healthy updates; this
     surface is the explicit "what happened recently" view.
     """
-    from daecore.daemon.auto_update import read_upgrade_history
+    from daecore.daemon.auto_update import read_update_history
 
     version = _daecore_version()
     term.header('daecore version', stream=sys.stdout)
@@ -103,13 +103,13 @@ def cmd_version(args):
     # reads this surface) gets `daecore X.Y.Z` without ANSI in the way.
     term.step('info', 'installed', detail=f'daecore {version}', stream=sys.stdout)
     limit = int(getattr(args, 'limit', 5) or 5)
-    history = read_upgrade_history(limit=limit)
+    history = read_update_history(limit=limit)
     if not history:
-        term.step('skip', 'upgrade history', detail='no auto-update events recorded',
+        term.step('skip', 'update history', detail='no auto-update events recorded',
                   stream=sys.stdout)
         return 0
     arrow = term.arrow(sys.stdout)
-    term.step('info', 'recent upgrades', detail='newest first', stream=sys.stdout)
+    term.step('info', 'recent updates', detail='newest first', stream=sys.stdout)
     for record in history:
         ts = record.get('timestamp', '?')
         ver = record.get('target_version', '?')

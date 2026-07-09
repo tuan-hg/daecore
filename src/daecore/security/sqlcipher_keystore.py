@@ -242,7 +242,7 @@ def _machine_derived_backend() -> KeystoreVerdict:
         key=digest[:KEYSTORE_KEY_BYTES],
         warning=(
             'keystore: using machine-derived fallback. '
-            'Run on a host with TPM or OS keychain support to upgrade '
+            'Run on a host with TPM or OS keychain support to move '
             'to the strong branch (sealed key, daemon cannot extract).'
         ),
     )

@@ -320,7 +320,10 @@ def _check_live_reindex(config) -> DoctorFinding:
 # silently aged out before it is classified here.
 _LATCHING_RECOVERY: dict[str, frozenset[str]] = {
     'watcher_failed': frozenset({'watcher_started'}),
-    'upgrade.install_failed': frozenset({'upgrade.installed'}),
+    # Persisted logs may carry the retired `upgrade.` spelling; both map to
+    # the same recovery set so an old failure still resolves on a new install.
+    'update.install_failed': frozenset({'update.installed', 'upgrade.installed'}),
+    'upgrade.install_failed': frozenset({'update.installed', 'upgrade.installed'}),
 }
 _RECOVERY_KINDS: frozenset[str] = frozenset(
     kind for kinds in _LATCHING_RECOVERY.values() for kind in kinds
@@ -831,6 +834,7 @@ def _run_codex_mcp_list(env: dict[str, str] | None = None) -> tuple[int | None, 
             [codex, 'mcp', 'list'],
             capture_output=True,
             text=True,
+            encoding='utf-8', errors='replace',  # codex emits UTF-8; never cp1252-decode on Windows
             timeout=8,
             env=env,
             check=False,

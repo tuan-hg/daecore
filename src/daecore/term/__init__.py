@@ -1,17 +1,25 @@
-"""Dependency-free terminal output for foreground CLI passes.
+"""The CLI design system: one rendering facade for every foreground pass.
 
 Two rendering tiers, chosen per stream at call time:
 
   - A capable interactive terminal (a TTY whose encoding is UTF-8, color not
-    suppressed) gets glyphs (``✓``) and ANSI color.
+    suppressed) gets glyphs (``✓``), ANSI color, and Rich-driven live regions
+    (spinners, progress bars).
   - Everything else (legacy code pages, pipes, captured stderr, CI, the
     parent process capturing a child's stdout) degrades to ASCII (``+``) with
     no escape codes — a refresh must never crash over a glyph and a captured
     line must never carry stray escape sequences.
 
+Capability verdicts are made HERE (`use_color`/`use_unicode`/`term_width`),
+never by Rich; the plain tier renders through stdlib string composition and
+never imports Rich at all, so MCP tools and hooks pay no import tax and emit
+no decoration. Live regions (``task``/``Progress``) ride Rich internally —
+one region per stream; a second concurrent region degrades to static lines
+instead of fighting the first.
+
 `NO_COLOR` forces the ASCII/plain tier; `FORCE_COLOR` forces the styled tier.
 Status helpers (`header`/`step`/`summary`) default to **stdout** (they are the
-command's result); `Progress`/`confirm`/`render_panel` keep their **stderr**
+command's result); `Progress`/`confirm`/prompts keep their **stderr**
 default (progress and prompts).
 """
 from __future__ import annotations
@@ -20,7 +28,6 @@ import math
 import os
 import re
 import sys
-import threading
 import time
 from typing import Any
 
@@ -29,7 +36,7 @@ _TRUTHY = {'1', 'true', 'yes', 'on'}
 # Single-width ASCII stand-ins so a downgrade never shifts column alignment.
 _ASCII = {
     '✓': '+', '✗': 'x', '‒': '-', '◆': '*', '✔': '*', '·': '-', '→': '->',
-    '…': '...', '▲': '!', '⟳': '~', '⌛': '~',
+    '…': '...', '▲': '!', '⟳': '~', '⌛': '~', '—': '--', '▍': '|', '○': 'O',
 }
 
 _CODES = {
@@ -137,9 +144,13 @@ _STATUS = {
 
 
 def header(title: str, subtitle: str | None = None, *, stream=None) -> None:
-    """A blank line then ``◆ title  subtitle`` (subtitle dimmed)."""
+    """A blank line then ``▍ title  subtitle`` (subtitle dimmed).
+
+    A thin accent bar, not a logo stamp — the brand mark belongs to
+    ``brand_banner`` (rare moments); everyday verbs stay typographic.
+    """
     s = _resolve(stream)
-    mark = style(glyph('◆', s), 'cyan', 'bold', stream=s)
+    mark = style(glyph('▍', s), 'cyan', 'bold', stream=s)
     line = f'{mark} {style(title, "bold", stream=s)}'
     if subtitle:
         line += '  ' + style(subtitle, 'dim', stream=s)
@@ -172,6 +183,47 @@ def step(
         line += '  ' + style(detail, 'dim', stream=s)
     s.write(line.rstrip() + '\n')
     s.flush()
+
+
+class _StepBlock:
+    """Block-scoped step alignment: one label column width per block.
+
+    Replaces the fixed ``label_width=30`` for multi-step passes — the block
+    sizes its column to ITS labels, so short-label blocks stop paying 30
+    columns of air and long labels stop overflowing the column. Register the
+    labels up front for perfect alignment with immediate rendering; a label
+    seen later only widens the column for the lines after it.
+    """
+
+    def __init__(self, *labels: str, stream=None, floor: int = 12) -> None:
+        self._s = _resolve(stream)
+        self._width = max([floor, *(len(str(label)) for label in labels)])
+
+    def step(self, status: str, label: str, *, detail: str | None = None,
+             elapsed: str | None = None) -> None:
+        self._width = max(self._width, len(label))
+        step(status, label, detail=detail, elapsed=elapsed,
+             label_width=self._width, stream=self._s)
+
+    def task(self, label: str) -> _Task:
+        """A live spinner whose result line aligns with the block's column."""
+        self._width = max(self._width, len(label))
+        return _Task(label, stream=self._s, label_width=self._width)
+
+    def __enter__(self) -> _StepBlock:
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        return None
+
+
+def step_block(*labels: str, stream=None, floor: int = 12) -> _StepBlock:
+    """Context manager grouping steps under one block-scoped label column.
+
+    ``with term.step_block('stop daemon', 'build wheel', stream=s) as block:
+    block.step('ok', 'stop daemon'); with block.task('build wheel'): ...``
+    """
+    return _StepBlock(*labels, stream=stream, floor=floor)
 
 
 def _wrap_text(text: str, width: int) -> list[str]:
@@ -287,52 +339,88 @@ def summary(text: str, *, elapsed: str | None = None, ok: bool = True, stream=No
 _SPIN_UNICODE = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
 _SPIN_ASCII = '|/-\\'
 
+# One live region (spinner or bar) per stream. Rich raises on nested Live
+# displays; a second concurrent region on the same stream degrades to static
+# lines instead — a downgraded indicator beats a crashed verb.
+_LIVE_STREAMS: set[int] = set()
+
+
+def _acquire_live(stream) -> bool:
+    key = id(stream)
+    if key in _LIVE_STREAMS:
+        return False
+    _LIVE_STREAMS.add(key)
+    return True
+
+
+def _release_live(stream) -> None:
+    _LIVE_STREAMS.discard(id(stream))
+
+
+def _start_rich_spinner(stream, label: str):
+    """A transient Rich spinner row: ``⠋ label  3.2s``. Returns (progress, task_id)."""
+    from rich.progress import Progress as _RichProgress
+    from rich.progress import ProgressColumn, SpinnerColumn
+    from rich.text import Text
+
+    from ._console import console_for
+
+    class _Desc(ProgressColumn):
+        def render(self, task):  # plain Text: labels may contain '[' (paths)
+            return Text(str(task.description))
+
+    class _Elapsed(ProgressColumn):
+        def render(self, task):
+            return Text(_fmt_secs(task.elapsed or 0.0), style='dim')
+
+    rp = _RichProgress(
+        SpinnerColumn('dots' if use_unicode(stream) else 'line', style='cyan'),
+        _Desc(),
+        _Elapsed(),
+        console=console_for(stream),
+        transient=True,
+        refresh_per_second=10,
+    )
+    rp.start()
+    task_id = rp.add_task(label, total=None)
+    return rp, task_id
+
 
 class _Task:
     """A live loading indicator for one blocking step, then a result line.
 
-    On a capable terminal a background thread animates ``⠋ label  3.2s`` in place
-    (carriage-return only) until the work finishes; on a captured/legacy stream
-    it prints ``label …`` once and nothing more until the result. On exit (or an
+    On a capable terminal a transient Rich spinner animates ``⠋ label  3.2s``
+    in place until the work finishes; on a captured/legacy stream it prints
+    ``label …`` once and nothing more until the result. On exit (or an
     explicit ``stop``) the spinner line is cleared and replaced with a
     ``term.step`` result (``✓``/``✗``/``‒``).
 
     For BLOCKING work whose output is captured. Do not wrap a step that streams
     subprocess output to the same stream — the stream itself is the indicator,
-    and the spinner's carriage returns would fight it.
+    and the spinner's repaints would fight it.
     """
 
-    def __init__(self, label: str, *, stream=None) -> None:
+    def __init__(self, label: str, *, stream=None, label_width: int | None = None) -> None:
         self.label = label
         self._s = _resolve(stream)
-        self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
         self._t0 = 0.0
         self._done = False
         self._animate = use_color(self._s)  # a color-capable TTY drives animation
-        self._frames = _SPIN_UNICODE if use_unicode(self._s) else _SPIN_ASCII
+        self._rich = None
+        self._label_width = label_width  # block-scoped column; None = step() default
 
     def __enter__(self) -> _Task:
         self._t0 = time.monotonic()
-        if self._animate:
-            self._thread = threading.Thread(target=self._loop, daemon=True)
-            self._thread.start()
-        else:
+        if self._animate and _acquire_live(self._s):
+            try:
+                self._rich = _start_rich_spinner(self._s, self.label)
+            except Exception:  # noqa: BLE001 — a broken spinner must never break the work
+                _release_live(self._s)
+                self._rich = None
+        if self._rich is None:
             self._s.write(f'  {self.label} {glyph("…", self._s)}\n')
             self._s.flush()
         return self
-
-    def _loop(self) -> None:
-        i = 0
-        while not self._stop.is_set():
-            frame = self._frames[i % len(self._frames)]
-            el = _fmt_secs(time.monotonic() - self._t0)
-            line = (f'  {style(frame, "cyan", stream=self._s)} {self.label}  '
-                    f'{style(el, "dim", stream=self._s)}')
-            self._s.write('\r' + line + '\x1b[K')
-            self._s.flush()
-            i += 1
-            self._stop.wait(0.1)
 
     def stop(self, status: str = 'ok', *, detail: str | None = None) -> None:
         """End the spinner and render the result line. Idempotent."""
@@ -340,14 +428,18 @@ class _Task:
             return
         self._done = True
         elapsed = _fmt_secs(time.monotonic() - self._t0)
-        self._stop.set()
-        if self._thread is not None:
-            self._thread.join()
-        if self._animate:
-            self._s.write('\r\x1b[K')  # clear the spinner line in place
-            self._s.flush()
+        if self._rich is not None:
+            rp, _ = self._rich
+            try:
+                rp.stop()  # transient=True clears the spinner line in place
+            except Exception:  # noqa: BLE001 — teardown hiccups must not eat the result line
+                pass
+            finally:
+                _release_live(self._s)
+                self._rich = None
+        extra = {'label_width': self._label_width} if self._label_width else {}
         step(status, self.label, detail=detail,
-             elapsed=(elapsed if status != 'skip' else None), stream=self._s)
+             elapsed=(elapsed if status != 'skip' else None), stream=self._s, **extra)
 
     def __exit__(self, exc_type, exc, tb) -> None:
         self.stop('fail' if exc_type is not None else 'ok',
@@ -504,27 +596,13 @@ def confirm(
 
 
 def render_panel(title: str, rows, *, stream=None) -> None:
-    """Print a boxed ASCII summary panel: a title bar + aligned label/value rows.
+    """Legacy alias for :func:`panel` with the historical **stderr** default.
 
-    `rows` is a sequence of `(label, value)` pairs. Labels are right-aligned to
-    a common width; the box widens to the longest line. ASCII-only so it never
-    crashes over a glyph on a legacy console code page.
+    Folded into ``panel`` (one box shape for the whole CLI): same rounded box,
+    dim labels, width clamp, and ASCII degradation. Kept as a name because the
+    stderr default differs from ``panel``'s stdout default.
     """
-    out = stream if stream is not None else sys.stderr
-    rows = list(rows)
-    label_w = max((len(str(k)) for k, _ in rows), default=0)
-    lines = [f'{str(k).rjust(label_w)} : {v}' for k, v in rows]
-    inner = min(max([len(title), *(len(line) for line in lines), 0]), max(6, term_width(out) - 4))
-    title = _truncate(title, inner, '...')
-    lines = [_truncate(line, inner, '...') for line in lines]
-    bar = '+' + '-' * (inner + 2) + '+'
-    out.write(bar + '\n')
-    out.write('| ' + title.ljust(inner) + ' |\n')
-    out.write(bar + '\n')
-    for line in lines:
-        out.write('| ' + line.ljust(inner) + ' |\n')
-    out.write(bar + '\n')
-    out.flush()
+    panel(title, rows, stream=(stream if stream is not None else sys.stderr))
 
 
 # Progress-bar glyphs. The leading partial cell gives eighth-of-a-cell
@@ -559,25 +637,77 @@ def _bar(done: int, total: int, width: int, *, stream=None) -> str:
     return f"[{'#' * filled}{'.' * (width - filled)}]"
 
 
-# Spinner re-draw cadence for the animated (color-TTY) progress tier: ~10 fps
-# keeps the bar visibly alive even when the work rate stalls a phase, so a slow
-# stretch never reads as "finished".
-_PROGRESS_ANIM_INTERVAL = 0.1
+def _start_rich_bar(stream, label: str, total: int, width: int):
+    """A transient Rich bar row: ``⠹ label ▕████░░▏ 62% ~2 min note``.
+
+    The spinner column keeps the line visibly alive at ~10 fps even when the
+    work rate stalls a phase — a frozen line reads as "done". Returns
+    ``(progress, task_id)``; the caller feeds real progress via ``update``.
+    """
+    from rich.progress import BarColumn
+    from rich.progress import Progress as _RichProgress
+    from rich.progress import ProgressColumn, SpinnerColumn
+    from rich.text import Text
+
+    from ._console import console_for
+
+    class _Desc(ProgressColumn):
+        def render(self, task):  # plain Text: labels may contain '[' (paths)
+            return Text(str(task.description), no_wrap=True, overflow='ellipsis')
+
+    class _Pct(ProgressColumn):
+        def render(self, task):
+            pct = int(task.completed * 100 // task.total) if task.total else 0
+            return Text(f'{pct:3d}%')
+
+    class _CoarseEta(ProgressColumn):
+        def render(self, task):
+            elapsed = task.elapsed or 0.0
+            if elapsed <= 0 or not task.completed or not task.total:
+                return Text('')
+            rate = task.completed / elapsed
+            remaining = task.total - task.completed
+            if rate <= 0 or remaining <= 0:
+                return Text('')
+            return Text(_fmt_eta_coarse(remaining / rate), style='dim')
+
+    class _Note(ProgressColumn):
+        def render(self, task):
+            # Truncate, never wrap: a long note must not break the bar row
+            # onto a second line (the bug the note channel exists to fix).
+            return Text(str(task.fields.get('note') or ''), style='yellow',
+                        no_wrap=True, overflow='ellipsis')
+
+    rp = _RichProgress(
+        SpinnerColumn('dots' if use_unicode(stream) else 'line', style='cyan'),
+        _Desc(),
+        BarColumn(bar_width=width, style='dim', complete_style='green',
+                  finished_style='green'),
+        _Pct(),
+        _CoarseEta(),
+        _Note(),
+        console=console_for(stream),
+        transient=True,
+        refresh_per_second=10,
+    )
+    rp.start()
+    task_id = rp.add_task(label, total=total, note='')
+    return rp, task_id
 
 
 class Progress:
     """Render a live progress bar on ``stream``.
 
     A color-capable UTF-8 TTY gets a continuously-animated single line —
-    ``⠹ label ▕████░░░▏ 62%  ~2 min`` — driven by a background thread that
-    advances a spinner ~10x/second so the bar stays visibly alive even when a
-    phase stalls (a frozen line reads as "done"). Bar and ETA reflect real
-    progress fed through ``update``. A plain TTY gets an in-place bar refreshed
-    on change (throttled by ``min_interval``, no spinner). Non-TTY streams stay
-    machine-friendly: one sparse line per ``milestone_pct`` boundary
-    (``label: 25% (250/1000)``), no carriage returns. ``close()`` stops the
-    animation, prints a step-style ``✓`` result line on TTYs, and preserves the
-    old ``label: done/total in elapsed`` record for non-TTY streams.
+    ``⠹ label ▕████░░░▏ 62%  ~2 min`` — a transient Rich region whose spinner
+    keeps the bar visibly alive even when a phase stalls (a frozen line reads
+    as "done"). Bar and ETA reflect real progress fed through ``update``.
+    A plain TTY gets an in-place bar refreshed on change (throttled by
+    ``min_interval``, no spinner). Non-TTY streams stay machine-friendly: one
+    sparse line per ``milestone_pct`` boundary (``label: 25% (250/1000)``),
+    no carriage returns. ``close()`` stops the animation, prints a step-style
+    ``✓`` result line on TTYs, and preserves the old ``label: done/total in
+    elapsed`` record for non-TTY streams.
 
     A zero ``total`` renders nothing — callers may construct unconditionally
     and let empty work pass silently.
@@ -610,16 +740,12 @@ class Progress:
         self._done = 0
         self._note = ''
         self._closed = False
-        self._cursor_hidden = False
         try:
             self._tty = bool(self.stream.isatty())
         except Exception:  # noqa: BLE001 — a stream without isatty is non-interactive
             self._tty = False
         self._color_tty = self._tty and use_color(self.stream) and use_unicode(self.stream)
-        self._spin_frames = _SPIN_UNICODE if use_unicode(self.stream) else _SPIN_ASCII
-        self._spin_i = 0
-        self._anim_stop = threading.Event()
-        self._anim_thread: threading.Thread | None = None
+        self._rich = None
 
     def _eta(self, elapsed: float) -> str:
         """A coarse ETA string, or empty until a useful sample exists."""
@@ -649,48 +775,27 @@ class Progress:
             return line
         return line + '  ' + style(_truncate(self._note, avail), 'yellow', stream=self.stream)
 
-    def _compose_live_line(self, spinner: str) -> str:
-        """Animated frame: ``  ⠹ label  ▕bar▏  62%  ~2 min`` (color-TTY tier).
+    def _ensure_rich(self) -> None:
+        """Start the transient Rich bar once; degrade on a contended stream.
 
-        The spinner advances on a timer independent of the work rate, so the
-        line keeps moving through a stalled phase instead of reading as done.
+        When another live region already owns this stream (Rich is one region
+        per console), this instance drops to sparse milestone lines — static
+        output that cannot fight the active region's repaints.
         """
-        pct = self._done * 100 // self.total if self.total > 0 else 0
-        eta = self._eta(time.monotonic() - self._start)
-        bar = _bar(self._done, self.total, self.width, stream=self.stream)
-        spin = style(spinner, 'cyan', stream=self.stream)
-        parts = [f'  {spin} {self.label.strip()}', bar, f'{pct:3d}%']
-        if eta:
-            parts.append(eta)
-        return self._with_note('  '.join(parts))
-
-    def _ensure_anim(self) -> None:
-        """Start the animation thread once; hide the cursor synchronously first."""
-        if self._anim_thread is not None or self._closed:
+        if self._rich is not None or self._closed:
             return
-        self.stream.write('\x1b[?25l')
-        self._cursor_hidden = True
-        self.stream.flush()
-        self._anim_thread = threading.Thread(target=self._animate, daemon=True)
-        self._anim_thread.start()
-
-    def _animate(self) -> None:
-        """Re-draw the one bar line in place each tick with a moving spinner."""
-        while not self._anim_stop.is_set():
-            frame = self._spin_frames[self._spin_i % len(self._spin_frames)]
-            self._spin_i += 1
-            try:
-                line = self._compose_live_line(frame)
-                # Measure VISIBLE width (ANSI-stripped) so the erase-pad isn't
-                # thrown off by color escape codes.
-                visible = len(_ANSI_RE.sub('', line))
-                pad = ' ' * max(0, self._last_line_len - visible)
-                self._last_line_len = visible
-                self.stream.write(f'\r{line}{pad}')
-                self.stream.flush()
-            except Exception:  # noqa: BLE001 — a stream hiccup must not kill the thread
-                break
-            self._anim_stop.wait(_PROGRESS_ANIM_INTERVAL)
+        if not _acquire_live(self.stream):
+            self._color_tty = False
+            self._tty = False
+            return
+        try:
+            self._rich = _start_rich_bar(
+                self.stream, self.label.strip(), self.total, self.width)
+        except Exception:  # noqa: BLE001 — a broken bar must never break the work
+            _release_live(self.stream)
+            self._rich = None
+            self._color_tty = False
+            self._tty = False
 
     def set_note(self, text: str) -> None:
         """Set a short transient status (e.g. a RAM-throttle notice) shown on the
@@ -702,6 +807,13 @@ class Progress:
         if text == self._note:
             return
         self._note = text
+        if self._rich is not None:
+            rp, task_id = self._rich
+            try:
+                rp.update(task_id, note=text)
+            except Exception:  # noqa: BLE001 — a note must never break ingest
+                pass
+            return
         if not self._tty and text:
             try:
                 self.stream.write(f'{self.label.strip()}: {text}\n')
@@ -714,9 +826,16 @@ class Progress:
             return
         self._done = min(int(done), self.total)
         if self._color_tty:
-            # The background thread owns rendering; update() only advances state.
-            self._ensure_anim()
-            return
+            self._ensure_rich()
+            if self._rich is not None:
+                rp, task_id = self._rich
+                try:
+                    rp.update(task_id, completed=self._done, note=self._note)
+                except Exception:  # noqa: BLE001 — rendering must never break the work
+                    pass
+                return
+            # _ensure_rich degraded this instance; fall through to the
+            # static tiers below on this and every later update.
         pct = self._done * 100 // self.total
         if self._tty:
             now = time.monotonic()
@@ -752,18 +871,18 @@ class Progress:
             self._closed = True
             return
         self._closed = True
-        if self._anim_thread is not None:
-            self._anim_stop.set()
-            self._anim_thread.join()
+        if self._rich is not None:
+            rp, _ = self._rich
+            try:
+                rp.stop()  # transient=True clears the bar line in place
+            except Exception:  # noqa: BLE001 — teardown must not eat the result line
+                pass
+            finally:
+                _release_live(self.stream)
+                self._rich = None
         elapsed = _fmt_secs(time.monotonic() - self._start)
         if self._tty:
-            if self._color_tty:
-                self.stream.write('\r\x1b[K')
-                if self._cursor_hidden:
-                    self.stream.write('\x1b[?25h')
-                    self._cursor_hidden = False
-                self.stream.flush()
-            elif self._last_line_len:
+            if not self._color_tty and self._last_line_len:
                 self.stream.write('\r' + (' ' * self._last_line_len) + '\r')
                 self.stream.flush()
             step(status, self.label.strip(),
@@ -781,3 +900,10 @@ class Progress:
         # A non-null exc_type means the wrapped work raised — render failure, not
         # a green success line, so a failed embed/classify can't read as done.
         self.close('fail' if exc_type is not None else 'ok')
+
+
+# Submodule surfaces re-exported at the bottom: they import primitives from
+# this package, so they must load after every primitive above is defined.
+from ._brand import brand_banner  # noqa: E402
+from ._errors import aborted, crash_frame, degraded, precondition  # noqa: E402
+from ._prompt import ask, choose, typed_confirm  # noqa: E402

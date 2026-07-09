@@ -716,7 +716,7 @@ class ClassifyAndStampHelperTests(unittest.TestCase):
 
     def test_classify_cache_invalidates_on_version_change(self) -> None:
         # A cached stamp whose classifier_version != the current classifier's is
-        # ignored — the chunk is re-classified so a model upgrade re-stamps.
+        # ignored — the chunk is re-classified so a model update re-stamps.
         from daecore.inference.comprehension_classifier import FacetStamps
         from daecore import storage
 

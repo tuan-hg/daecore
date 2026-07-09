@@ -195,7 +195,7 @@ def _release_age_from_response(
 
 
 def is_same_major(target: str, current: str) -> bool:
-    """Major-version pin: refuse 1.x → 2.x auto-upgrades.
+    """Major-version pin: refuse 1.x → 2.x auto-updates.
 
     Mismatched major versions imply breaking changes the operator
     should review before installing; auto-update never crosses the
@@ -224,7 +224,7 @@ def evaluate_install_policy(
     """Run the three policy gates over a candidate install.
 
     Evaluation order:
-      1. Major-version pin — refuse cross-major upgrades.
+      1. Major-version pin — refuse cross-major updates.
       2. Release-age — refuse releases younger than the minimum.
       3. Schema-incompat — refuse when the new version's storage
          schema differs from the current's (the daemon's schema
@@ -333,7 +333,7 @@ def install_side_by_side(
         )
 
     # Capture the previously-active target BEFORE the flip so the
-    # upgrade.installed event carries the rollback target for `daecore
+    # update.installed event carries the rollback target for `daecore
     # version` consumers.
     from daecore.daemon import runtime as _runtime
     prior_dir = _runtime.current_target()
@@ -383,7 +383,7 @@ def run_auto_update_check(
     poll = poll_pypi_latest(urlopen=urlopen, now=now)
     if poll.error:
         _emit_update_event(
-            'upgrade.poll_failed',
+            'update.poll_failed',
             'warn',
             current_version=resolved_current,
             detail=poll.error,
@@ -417,7 +417,7 @@ def run_auto_update_check(
     )
     if not policy.allowed:
         _emit_update_event(
-            'upgrade.refused',
+            'update.refused',
             'info',
             current_version=resolved_current,
             target_version=latest,
@@ -434,7 +434,7 @@ def run_auto_update_check(
     outcome = install_fn(target_version=latest)
     if outcome.status == 'installed':
         _emit_update_event(
-            'upgrade.pending_restart',
+            'update.pending_restart',
             'info',
             current_version=resolved_current,
             target_version=latest,
@@ -443,7 +443,7 @@ def run_auto_update_check(
         )
     elif outcome.status == 'error':
         _emit_update_event(
-            'upgrade.install_failed',
+            'update.install_failed',
             'error',
             current_version=resolved_current,
             target_version=latest,
@@ -483,7 +483,7 @@ def _emit_install_event(
 ) -> None:
     """Record a successful side-by-side install to daemon_events.jsonl.
 
-    ``daecore version`` consumes these records for upgrade history.
+    ``daecore version`` consumes these records for update history.
     Best-effort: a failed write does not roll back the install
     — the on-disk venv is the durable artifact.
 
@@ -493,7 +493,7 @@ def _emit_install_event(
     try:
         from daecore.observability.event_log import append_daemon_event
         append_daemon_event(
-            'upgrade.installed',
+            'update.installed',
             'info',
             target_version=target_version,
             target_dir=str(target_dir),
@@ -503,16 +503,18 @@ def _emit_install_event(
         pass
 
 
-def read_upgrade_history(
+def read_update_history(
     *,
     events_path: Path | None = None,
     limit: int = 5,
 ) -> list[dict]:
-    """Return the most recent upgrade events (newest first).
+    """Return the most recent update events (newest first).
 
     Reads ``~/.daecore/daemon_events.jsonl`` (or the override path) and
     returns up to ``limit`` records whose ``kind`` starts with
-    ``upgrade.``.  Malformed lines are skipped silently — the history
+    ``update.`` — or the retired ``upgrade.`` spelling, accepted at read
+    time because persisted history predating the rename is never
+    rewritten.  Malformed lines are skipped silently — the history
     surface must never crash ``daecore version`` for a corrupt log.
     """
     if events_path is None:
@@ -530,7 +532,7 @@ def read_upgrade_history(
                 record = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if isinstance(record, dict) and str(record.get('kind', '')).startswith('upgrade.'):
+            if isinstance(record, dict) and str(record.get('kind', '')).startswith(('update.', 'upgrade.')):
                 records.append(record)
     except OSError:
         return []
@@ -598,6 +600,6 @@ __all__ = [
     'is_same_major',
     'parse_version_tuple',
     'poll_pypi_latest',
-    'read_upgrade_history',
+    'read_update_history',
     'run_auto_update_check',
 ]

@@ -1052,7 +1052,7 @@ def _plan_facets(
     # warm-rebuild cache (`facet_cache`, keyed by chunk_id) reuses a prior
     # stamp verbatim for an unchanged section, so unchanged corpus is never
     # re-run on the GPU. Invalidation keys are the classifier identity
-    # (classifier_version + tau_version): a model or threshold upgrade leaves
+    # (classifier_version + tau_version): a model or threshold update leaves
     # the cached version mismatched, so those sections re-classify.
     clf_idx: list[int] = []
     clf_stamps: dict[int, object] = {}
@@ -2045,7 +2045,7 @@ def _read_existing_facets(conn) -> dict[str, object]:
     deterministic stamps (override / frontmatter / source-name) are cheap to
     recompute and carry no classifier_version. Reuse is gated downstream on the
     cached (classifier_version, tau_version) matching the live classifier, so a
-    model or threshold upgrade invalidates every entry. Fail-soft: any read
+    model or threshold update invalidates every entry. Fail-soft: any read
     error returns an empty cache, so the rebuild just re-classifies.
     """
     from daecore.inference.comprehension_classifier import FacetStamps

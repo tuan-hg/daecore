@@ -166,7 +166,7 @@ class SentinelRegistryTests(unittest.TestCase):
 
         # Templates may reference an ACTIVE sentinel (upsert/own) OR a RETIRED
         # one (a remove-by-sentinel cleanup patch that drops a renamed hook on
-        # upgrade). Both must be accounted for in the registry — an unknown
+        # update). Both must be accounted for in the registry — an unknown
         # sentinel in any template still fails this sync contract.
         registry = SentinelRegistry()
         registered = {

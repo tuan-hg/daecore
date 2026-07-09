@@ -2,9 +2,9 @@
 
 The auto_update layer's whole purpose is to install a side-by-side venv
 and flip ``runtime/current`` so the next daemon spawn uses the new
-interpreter. Without launcher consumption of that pointer, upgrades
+interpreter. Without launcher consumption of that pointer, updates
 silently keep using the launcher's own interpreter and the live daemon
-version diverges from doctor/upgrade reports.
+version diverges from doctor/update reports.
 """
 from __future__ import annotations
 

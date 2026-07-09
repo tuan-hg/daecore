@@ -9,7 +9,7 @@ every chunk and forces a full re-embed on the next refresh.
 A MINOR (decimal) bump under the versioning convention only renames or relabels
 within the same table shape — the embeddings are unchanged. For those bumps a
 registered migration here rewrites the existing index in place (ALTER / UPDATE /
-index swap) and advances ``schema_version``, so the upgrade costs milliseconds
+index swap) and advances ``schema_version``, so the update costs milliseconds
 instead of a corpus-wide re-embed. A MAJOR (integer) structural bump has no
 registered path and falls back to the rebuild — the caller asks for a path and
 rebuilds when none exists.
