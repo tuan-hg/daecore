@@ -1,34 +1,40 @@
-"""`daecore uninstall` — remove sentinel-marked Daecore artifacts; preserve memory.
+"""`daecore uninstall` — remove the Daecore system; preserve the memory bundle.
 
-Sentinel-preserving uninstall contract:
+`daecore uninstall` removes the ENTIRE Daecore system by default — the
+sentinel-marked host wiring, the side-by-side runtime, the index, model
+caches, config/registry, and backups — leaving only the *orphaned memory
+bundle* under `~/.daecore/`: the encrypted store(s), the sealed-key material
+(`.keystore/`, whose on-disk key is the only copy of the SQLCipher key on the
+TPM/DPAPI branch), and an `orphaned.json` manifest. The OS keychain is left
+intact so the bundle stays decryptable, and a later `daecore install`
+auto-adopts it. `--purge` additionally removes the bundle and this home's
+keychain entries — nothing of this home survives; a legacy shared keychain
+entry, if present, is retained and reported.
 
-- Daecore owns its sentinel-marked surface only. The uninstall logic
-  walks the same install targets as `daecore setup` and removes the
-  sentinel-bearing payload from each.
-- Memory store stays untouched by default. `~/.daecore/memory/`,
-  `~/.daecore/queries.jsonl`, `~/.daecore/eval_candidates.jsonl`,
-  `~/.daecore/adoption-ledger.jsonl` survive uninstall so a later
-  `daecore install` resumes seamlessly. `--purge` opt-in flag
-  removes the entire `~/.daecore/` runtime dir.
-- The user's `daecore.toml` is never touched -- it is a hand-authored
-  optional override, created and removed by the user.
-- Consumer chain dispatchers (`.claude/hooks/chains/*`) are NEVER
-  touched. Dangling references are surfaced via `daecore doctor`, not
-  cleaned up by uninstall — that's a consumer-policy file.
-- Idempotent. Re-running on a partially-uninstalled state is a
-  no-op for what's missing, completes for what remains.
+Two removal surfaces live here:
 
-Action shape: each removal target is encoded as an `UninstallItem`
-with `target_path`, an `engine`-shaped remover (`'delete-file'`,
-`'json-remove-keys'`, `'json-remove-sentinels'`, `'markdown-remove-
-section'`, `'toml-remove-blocks'`), and the sentinels/keys involved.
-The CLI iterates the plan and applies each item.
+- Host-wiring removal (`build_uninstall_plan` / `apply_uninstall`): Daecore
+  owns its sentinel-marked payload only and unwires the same install targets
+  as `daecore setup`. The user's `daecore.toml` and consumer chain dispatchers
+  (`.claude/hooks/chains/*`) are NEVER touched.
+- Home reduction (`reduce_home_to_bundle` / `remove_bundle` /
+  `remove_home_root`): preserve-by-allowlist over the home, keyed on the shared
+  store-recognition set (`daecore.paths.memory_store_dirs`) so the reducer can
+  never delete a layout the presence probe calls a store.
+
+Host-wiring removal encodes each target as an `UninstallItem` with an
+`engine`-shaped remover (`'delete-file'`, `'json-remove-by-sentinel'`,
+`'json-remove-by-key'`, `'markdown-remove-section'`, `'toml-remove-blocks'`);
+the CLI iterates the plan and applies each item.
 """
 from __future__ import annotations
 
 import json
+import shutil
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from daecore.paths import home
 from daecore.setup.merge import (
@@ -37,6 +43,19 @@ from daecore.setup.merge import (
     MergeAction,
     TomlBlockEngine,
 )
+
+# === Orphaned memory bundle ===
+# `daecore uninstall` removes the entire system EXCEPT the orphaned memory
+# bundle, which `daecore install` later auto-adopts. The bundle is exactly:
+# the recognised memory store(s), the sealed-key material, and this manifest.
+BUNDLE_MANIFEST_FILENAME = 'orphaned.json'
+MANIFEST_SCHEMA = 1
+# `.keystore/` holds the on-disk sealed master key (TPM/DPAPI branch). On that
+# branch it is the ONLY copy of the SQLCipher key, so deleting it would orphan
+# `store.enc` permanently — it MUST be preserved alongside the store.
+_KEYSTORE_DIRNAME = '.keystore'
+_PROJECTS_DIRNAME = 'projects'
+_RUNTIME_DIRNAME = 'runtime'
 
 
 @dataclass
@@ -439,18 +458,633 @@ def _apply_toml_remove(item: UninstallItem, *, dry_run: bool) -> UninstallReport
     )
 
 
-def purge_memory_dir(daecore_home: Path | None = None, *, dry_run: bool = False) -> tuple[str, str]:
-    """Opt-in `--purge` action: remove the entire `~/.daecore/` runtime dir.
+# === Orphaned memory bundle: reduce / count / manifest / purge ===
 
-    Returns `(status, detail)` to surface in the CLI report. Caller
-    must explicitly request this — the default uninstall preserves the
-    memory store so re-installing resumes from prior state.
+# UNAMBIGUOUS Daecore-authored names: their mere presence proves the directory
+# is a Daecore home. The reducer deletes every entry it does not recognise, so
+# before it sweeps ANYTHING the directory must prove ownership — a mistyped or
+# repurposed DAECORE_HOME pointing at an unrelated directory must never have its
+# contents destroyed. Deliberately EXCLUDES generic names (`config.toml`,
+# `runtime/`) that collide with countless unrelated projects; those are
+# content-verified separately so a bare look-alike cannot authorise the sweep.
+# Bare-name ownership markers: a Daecore-SPECIFIC filename whose mere existence
+# is proof enough. Deliberately NARROW — generic names that collide with
+# unrelated projects (a Java `.keystore` file, a foreign `orphaned.json`, an
+# encrypted `meta.enc`, a `runtime/current` pointer) are content- or
+# structure-verified below, never trusted by name alone.
+_OWNERSHIP_MARKERS: tuple[str, ...] = (
+    'daemon_events.jsonl',    # daemon event log — a Daecore-specific filename
+)
+
+
+def _is_daecore_registry_config(path: Path) -> bool:
+    """True only when ``path`` is a Daecore registry ``config.toml``.
+
+    A generic project ``config.toml`` must never satisfy the ownership gate.
+    Daecore's registry carries ``registry_version`` and/or a ``[[workspaces]]``
+    array of ``workspace_id`` entries — a signature no unrelated file shares.
     """
-    target = daecore_home if daecore_home is not None else (home())
-    if not target.exists():
-        return ('noop', f'{target} absent')
+    import tomllib
+    try:
+        data = tomllib.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError, tomllib.TOMLDecodeError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    if 'registry_version' in data:
+        return True
+    workspaces = data.get('workspaces')
+    return isinstance(workspaces, list) and any(
+        isinstance(w, dict) and 'workspace_id' in w for w in workspaces
+    )
+
+
+def _is_daecore_runtime(path: Path) -> bool:
+    """True only when ``path`` is Daecore's side-by-side runtime root.
+
+    Requires a versioned ``daecore-*`` runtime directory — the Daecore-specific
+    naming. A directory merely named ``runtime`` holding a bare ``current``
+    pointer must NOT satisfy the gate (``current`` is a common marker name), so a
+    foreign ``runtime/current`` layout can never authorise the sweep.
+    """
+    try:
+        if not path.is_dir():
+            return False
+        return any(
+            child.is_dir() and child.name.startswith('daecore-')
+            for child in path.iterdir()
+        )
+    except OSError:
+        return False
+
+
+def _is_daecore_keystore(path: Path) -> bool:
+    """True when ``path`` is Daecore's ``.keystore`` DIRECTORY holding sealed key
+    material — never a bare FILE named ``.keystore`` (the default Java/Android
+    keystore filename), which must not authorise the destructive sweep."""
+    try:
+        if not path.is_dir():
+            return False
+        from daecore.security.tpm_windows import SEALED_FILENAME
+        return (path / SEALED_FILENAME).exists() or any(path.glob('*.sealed'))
+    except OSError:
+        return False
+
+
+def _is_daecore_manifest(path: Path) -> bool:
+    """True when ``path`` is a Daecore ``orphaned.json`` bundle manifest — it
+    parses as JSON carrying the Daecore manifest ``schema`` marker. A foreign
+    file that merely shares the name never qualifies."""
+    import json
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get('schema') == MANIFEST_SCHEMA
+
+
+def _daecore_store_present(target: Path) -> bool:
+    """True when ``target`` holds a Daecore-authored memory store.
+
+    Deliberately STRICTER than :func:`paths.memory_store_dirs` (which is broad
+    so the reducer never overlooks a store to PRESERVE): AUTHORISING the
+    destructive sweep requires Daecore-specific evidence — an encrypted
+    ``store.enc`` (a Daecore-unique name) or a plaintext ``records.jsonl`` whose
+    first record carries a Daecore ``schema_version``. A generic
+    ``memory/notes.jsonl`` from an unrelated agent-memory tool must not qualify.
+    """
+    import json
+    try:
+        record_candidates: list[Path] = []
+        projects_root = target / 'projects'
+        if projects_root.is_dir():
+            for child in projects_root.iterdir():
+                if not child.is_dir():
+                    continue
+                if (child / 'store.enc').exists():
+                    return True
+                record_candidates.append(child / 'records.jsonl')
+        record_candidates.append(target / 'memory' / 'records.jsonl')
+        for records in record_candidates:
+            if not records.is_file():
+                continue
+            with records.open('r', encoding='utf-8') as fh:
+                first_line = fh.readline()
+            try:
+                if 'schema_version' in json.loads(first_line):
+                    return True
+            except (ValueError, TypeError):
+                continue
+        return False
+    except OSError:
+        return False
+
+
+def _looks_like_daecore_home(target: Path) -> bool:
+    """True when ``target`` carries a Daecore-authored artifact.
+
+    Every admission is either an UNAMBIGUOUS Daecore-specific name (existence is
+    proof) or CONTENT/STRUCTURE-verified. Generic names that collide with
+    unrelated projects — ``config.toml``, ``runtime/``, ``index.db``, a bare
+    ``memory/*.jsonl``, a Java ``.keystore`` FILE, a foreign ``orphaned.json``,
+    an encrypted ``meta.enc`` — never authorise by mere existence, so a mistyped
+    DAECORE_HOME cannot authorise the destructive sweep of an unrelated
+    directory.
+    """
+    try:
+        for name in _OWNERSHIP_MARKERS:
+            if (target / name).exists():
+                return True
+        if _daecore_store_present(target):
+            return True
+        if _is_daecore_registry_config(target / 'config.toml'):
+            return True
+        if _is_daecore_keystore(target / _KEYSTORE_DIRNAME):
+            return True
+        if _is_daecore_manifest(target / BUNDLE_MANIFEST_FILENAME):
+            return True
+        return _is_daecore_runtime(target / _RUNTIME_DIRNAME)
+    except OSError:
+        return False
+
+
+def _dangerous_root_reason(target: Path) -> str | None:
+    """Reason ``target`` is a location no uninstall may sweep, or None.
+
+    Applies even to a directory that carries ownership markers: if Daecore
+    was ever (mis)configured to use the user home or a workspace root AS its
+    home, its markers land next to everything the user owns — sweeping
+    "unrecognised" entries there is exactly the disaster this refuses.
+    """
+    try:
+        resolved = target.resolve()
+    except OSError as exc:
+        return f'cannot resolve {target} ({type(exc).__name__}: {exc})'
+    if resolved.parent == resolved:
+        return 'refusing to operate on a filesystem root'
+    # Refuse a target that CONTAINS the user home or the cwd, not only one equal
+    # to them. An ancestor sweep is the disaster: if DAECORE_HOME was pointed at a
+    # monorepo/workspace root above the cwd (or above home), reducing "target"
+    # would recursively delete the live repository and its siblings. `X.is_relative_to(resolved)`
+    # is True when `resolved` is `X` itself OR any ancestor of `X`, so it covers
+    # both the equality and the ancestor case in one check.
+    try:
+        if Path.home().resolve().is_relative_to(resolved):
+            return 'refusing to operate on the user home directory or an ancestor of it'
+    except OSError:
+        pass
+    try:
+        if Path.cwd().resolve().is_relative_to(resolved):
+            return 'refusing to operate on the current working directory or an ancestor of it'
+    except OSError:
+        pass
+    return None
+
+
+def _refuse_home_reduction(target: Path) -> str | None:
+    """Reason the reducer must NOT sweep ``target``, or None to proceed.
+
+    Two independent blast-radius gates: dangerous roots are refused
+    unconditionally, and any other directory must carry a Daecore ownership
+    marker before its unrecognised entries may be deleted. A marker-less
+    directory with nothing to delete passes (an empty or never-provisioned
+    home reduces to a no-op, not an error).
+    """
+    reason = _dangerous_root_reason(target)
+    if reason is not None:
+        return reason
+    if _looks_like_daecore_home(target):
+        return None
+    try:
+        has_entries = any(target.iterdir())
+    except OSError as exc:
+        return f'cannot enumerate {target} ({type(exc).__name__}: {exc})'
+    if has_entries:
+        return (
+            f'{target} contains no Daecore-authored artifact (config, runtime, '
+            'index, store, or key material) — refusing to remove its contents'
+        )
+    return None
+
+
+def _is_fs_link(path: Path) -> bool:
+    """True when ``path`` is itself a filesystem link — a symlink on any
+    platform or a Windows directory junction. Anything true here must be
+    removed AS a link (delete the link entry, never the tree it points at):
+    a linked directory can target a location outside the Daecore home, so
+    recursing through it would delete files this process does not own.
+    """
+    try:
+        return path.is_symlink() or path.is_junction()
+    except OSError:
+        return False
+
+
+def _remove_path(path: Path, *, dry_run: bool) -> UninstallReport:
+    """Remove one non-bundle home artifact (file or dir tree), best-effort.
+
+    A busy or ACL-denied path reports ``error`` rather than raising, so the
+    reduce pass finishes and the receipt shows exactly what could not go.
+    A symlink or junction is unlinked as a link — the target tree is never
+    entered (``os.unlink`` removes directory links on Windows without
+    touching their contents).
+    """
+    item = UninstallItem(
+        target_path=path,
+        kind='remove-non-bundle',
+        rationale='Non-bundle home artifact (index, model cache, config/registry, backups, logs, Archon meta)',
+    )
+    if not path.exists() and not _is_fs_link(path):
+        return UninstallReport(item=item, status='noop', detail='absent')
     if dry_run:
-        return ('removed', f'dry-run: would remove {target}')
-    import shutil as _shutil
-    _shutil.rmtree(target)
-    return ('removed', f'removed {target}')
+        return UninstallReport(item=item, status='removed', detail=f'dry-run: would remove {path}')
+    try:
+        if path.is_dir() and not _is_fs_link(path):
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+    except OSError as exc:
+        return UninstallReport(item=item, status='error', detail=f'{type(exc).__name__}: {exc}')
+    return UninstallReport(item=item, status='removed', detail=f'removed {path}')
+
+
+def reduce_home_to_bundle(
+    daecore_home: Path | None = None,
+    *,
+    dry_run: bool = False,
+    remove_runtime: Callable[[Path], UninstallReport] | None = None,
+) -> list[UninstallReport]:
+    """Reduce the Daecore home to the orphaned memory bundle.
+
+    Preserve exactly three things: every recognised memory store
+    (``paths.memory_store_dirs`` — the SHARED store-recognition set, so the
+    reducer can never eat a layout the presence probe calls a store), the
+    sealed-key material (``.keystore/`` — on the TPM/DPAPI branch the only copy
+    of the store's key), and the ``orphaned.json`` manifest. Everything else
+    under the home is removed: index, model caches, config/registry, backups,
+    logs, and the Archon meta store.
+
+    Preserve-by-ALLOWLIST, not delete-by-denylist: an unrecognised top-level
+    entry is deleted, but any recognised store is preserved wholesale, so a new
+    or legacy store layout is never silently destroyed.
+
+    ``runtime/`` is routed through ``remove_runtime`` (the busy-interpreter-
+    tolerant remover injected by the CLI) instead of a blind ``rmtree`` that
+    would choke on the Windows venv this process may be running from.
+
+    Links bound the blast radius: a symlink or junction is only ever removed
+    AS a link, and nothing is deleted whose physical location resolves outside
+    the home. A linked ``projects/`` root (whose children live elsewhere) is
+    preserved wholesale with a loud skip rather than swept through.
+
+    Ownership bounds it further: the sweep refuses dangerous roots and any
+    directory carrying no Daecore-authored artifact (see
+    :func:`_refuse_home_reduction`) — deleting the unrecognised contents of a
+    directory that was never a Daecore home is data destruction, not cleanup.
+    A refusal returns one ``error`` report and touches nothing.
+    """
+    from daecore.paths import memory_store_dirs
+
+    target = daecore_home if daecore_home is not None else home()
+    reports: list[UninstallReport] = []
+    if not target.exists():
+        return reports
+
+    refusal = _refuse_home_reduction(target)
+    if refusal is not None:
+        return [UninstallReport(
+            item=UninstallItem(
+                target_path=target,
+                kind='refuse-home-reduction',
+                rationale='blast-radius guard: ownership / dangerous-root check',
+            ),
+            status='error',
+            detail=refusal,
+        )]
+
+    physical_home = target.resolve()
+    store_dirs = {d.resolve() for d in memory_store_dirs(target)}
+    keystore = (target / _KEYSTORE_DIRNAME).resolve()
+    manifest = (target / BUNDLE_MANIFEST_FILENAME).resolve()
+    runtime_root = (target / _RUNTIME_DIRNAME).resolve()
+    # Resolve the projects root too — comparing resolved paths (not the raw
+    # name) keeps this branch case-robust on Windows, matching every other
+    # compare here so the reducer can't diverge from memory_store_dirs under a
+    # case variation and delete a store the presence probe would preserve.
+    projects_root = (target / _PROJECTS_DIRNAME).resolve()
+
+    for entry in sorted(target.iterdir()):
+        resolved = entry.resolve()
+        if resolved in (keystore, manifest):
+            continue  # sealed key material + manifest — the bundle's spine
+        if resolved == runtime_root:
+            reports.append(
+                remove_runtime(entry) if remove_runtime is not None
+                else _remove_path(entry, dry_run=dry_run)
+            )
+            continue
+        if resolved in store_dirs:
+            continue  # a legacy <home>/memory store — preserve wholesale
+        if resolved == projects_root and entry.is_dir():
+            if _is_fs_link(entry):
+                # A linked projects root — its children live outside the
+                # physical home, so sweeping through it would delete files
+                # beyond this uninstall's blast radius. Preserve it wholesale
+                # and say so; any recognised stores behind it stay intact.
+                reports.append(UninstallReport(
+                    item=UninstallItem(
+                        target_path=entry,
+                        kind='preserve-linked-path',
+                        rationale='projects root is a link; children resolve outside the home',
+                    ),
+                    status='skip',
+                    detail=f'link to {resolved}; stray children left untouched',
+                ))
+                continue
+            # Preserve the recognised per-project stores; sweep stray children.
+            for child in sorted(entry.iterdir()):
+                child_resolved = child.resolve()
+                if child_resolved in store_dirs:
+                    continue
+                if not _is_fs_link(child) and not child_resolved.is_relative_to(physical_home):
+                    # A real directory resolving outside the physical home
+                    # (a mount point, an unrecognised reparse form) — refuse
+                    # rather than reach past the blast radius. A link is fine
+                    # here: _remove_path deletes the link entry only.
+                    reports.append(UninstallReport(
+                        item=UninstallItem(
+                            target_path=child,
+                            kind='preserve-linked-path',
+                            rationale='resolves outside the Daecore home',
+                        ),
+                        status='skip',
+                        detail=f'resolves to {child_resolved}, outside the home; refusing to remove',
+                    ))
+                    continue
+                reports.append(_remove_path(child, dry_run=dry_run))
+            continue
+        reports.append(_remove_path(entry, dry_run=dry_run))
+    return reports
+
+
+def remove_bundle(
+    daecore_home: Path | None = None,
+    *,
+    dry_run: bool = False,
+    store_only: bool = False,
+) -> list[UninstallReport]:
+    """Delete the orphaned bundle itself — the ``--purge`` extra beyond reduce.
+
+    Removes every recognised memory store, the sealed-key material, and the
+    manifest so nothing decryptable survives on disk. The OS-keychain entries
+    (a separate store) are removed by the caller via
+    ``keychain_common.delete_all_keys``. Best-effort per path.
+
+    ``store_only=True`` restricts the sweep to the recognised memory-store
+    directories ONLY — ``.keystore`` and the manifest are never appended to
+    the delete list, full stop. Use this for an EXTERNAL store home (the
+    parent directory ``DAECORE_MEMORY_HOME`` relocated the store under):
+    Daecore's real keystore and manifest live at the system home and are
+    purged there through a separate call, so a ``.keystore`` directory or
+    ``orphaned.json`` file sitting beside an external store parent may well
+    be the operator's OWN unrelated data — deleting it by bare name would be
+    data loss, not cleanup.
+
+    Even on the default (``store_only=False``) path, the keystore/manifest
+    deletions are gated on the same ownership predicates the reducer uses
+    (:func:`_is_daecore_keystore` / :func:`_is_daecore_manifest`) rather than
+    trusted by bare filename alone — belt-and-suspenders so a foreign-looking
+    artifact sitting at the expected path is never removed on name alone.
+
+    A store directory that is itself a link (the operator relocated it by
+    symlink/junction) is unlinked as a link — the contents at the physical
+    location are NOT deleted through it; the report says so loudly. The purge
+    contract is that nothing of this home survives; a legacy shared keychain
+    entry, if present, is retained and reported. Linked store bytes are not
+    that permitted exception and require operator removal.
+    """
+    from daecore.paths import memory_store_dirs
+
+    target = daecore_home if daecore_home is not None else home()
+    reports: list[UninstallReport] = []
+    if not target.exists():
+        return reports
+    targets: list[Path] = list(memory_store_dirs(target))
+    if not store_only:
+        keystore = target / _KEYSTORE_DIRNAME
+        if keystore.exists() and _is_daecore_keystore(keystore):
+            targets.append(keystore)
+        manifest = target / BUNDLE_MANIFEST_FILENAME
+        if manifest.exists() and _is_daecore_manifest(manifest):
+            targets.append(manifest)
+    for path in targets:
+        linked_to: Path | None = None
+        if _is_fs_link(path):
+            try:
+                linked_to = path.resolve()
+            except OSError:
+                linked_to = None
+        report = _remove_path(path, dry_run=dry_run)
+        if linked_to is not None and report.status == 'removed' and not dry_run:
+            # A distinct kind so the CLI can tell this apart from a benign warn
+            # (a busy runtime venv) and refuse to claim "purged" while the store
+            # bytes provably survive at the link target.
+            report = UninstallReport(
+                item=UninstallItem(
+                    target_path=report.item.target_path,
+                    kind='purge-store-residue',
+                    rationale='linked store: contents survive at the physical location',
+                ),
+                status='warn',
+                detail=(
+                    f'removed the link only; store contents at {linked_to} '
+                    'were left on disk — remove them manually'
+                ),
+            )
+        reports.append(report)
+    return reports
+
+
+def remove_home_root(
+    daecore_home: Path | None = None, *, dry_run: bool = False,
+) -> UninstallReport:
+    """`--purge` final step: remove the (bundle-stripped) home directory itself
+    so nothing of this home survives; a legacy shared keychain entry, if
+    present, is retained and reported. This includes the now-empty
+    ``projects/`` and the home dir. Best-effort: a busy runtime remnant on
+    Windows reports ``error`` with
+    the pipx hint rather than raising. It runs AFTER :func:`remove_bundle`, so
+    the store + sealed key are already gone even if this final rmtree cannot
+    finish (the running interpreter's venv).
+    """
+    target = daecore_home if daecore_home is not None else home()
+    item = UninstallItem(
+        target_path=target,
+        kind='remove-home-root',
+        rationale='Daecore home directory (final --purge wipe)',
+    )
+    if not target.exists():
+        return UninstallReport(item=item, status='noop', detail='absent')
+    # Dangerous-root guard only: by the time this final wipe runs, the reduce
+    # and bundle passes have already removed the ownership markers, so the
+    # marker gate cannot apply here — but a home that IS the filesystem root,
+    # the user home, or the cwd must still never be rmtree'd.
+    danger = _dangerous_root_reason(target)
+    if danger is not None:
+        return UninstallReport(item=item, status='error', detail=danger)
+    if dry_run:
+        return UninstallReport(item=item, status='removed', detail=f'dry-run: would remove {target}')
+    try:
+        shutil.rmtree(target)
+    except OSError as exc:
+        return UninstallReport(
+            item=item, status='error',
+            detail=(
+                f'{type(exc).__name__}: {exc} -- a runtime file is still in use (likely the '
+                'running interpreter); run `pipx uninstall daecore` to finish removing the home'
+            ),
+        )
+    return UninstallReport(item=item, status='removed', detail=f'removed {target}')
+
+
+def _resolve_store_key(config: Any = None) -> bytes | None:
+    """Best-effort SQLCipher key via the keystore chain (TPM → keychain →
+    machine-derived), GET-ONLY.
+
+    ``create=False`` so counting records during an uninstall never seals or
+    mints fresh key material: a TPM-broken host would otherwise fall through to
+    the keychain tier and strand a fresh, store-mismatched `daecore.main` entry
+    while the operator is trying to REMOVE Daecore. None on any failure — the
+    caller degrades gracefully (count is a manifest nicety, never load-bearing).
+    """
+    try:
+        from daecore.security.sqlcipher_keystore import resolve_key
+        return resolve_key(config=config, create=False).key
+    except Exception:  # noqa: BLE001 — count is best-effort; never raise
+        return None
+
+
+def count_bundle_records(
+    daecore_home: Path | None = None, *, config: Any = None,
+) -> int | None:
+    """Best-effort total generated-memory record count across the bundle.
+
+    Opens each ``projects/<id>/store.enc`` with the per-project key derived
+    from the resolved master (``derive_project_key(master, <dir name>)`` —
+    the same derivation the store itself uses; the raw master never opens a
+    project store), runs ``SELECT COUNT(*) FROM records``, and CLOSES before
+    returning (so no handle is left to block the reducer on Windows) — plus
+    any legacy plaintext ``memory/records.jsonl``. Returns None on ANY failure
+    (no key, driver missing, locked/corrupt store): the count is a nicety for
+    the manifest and the "restored N records" line, and uninstall must never
+    fail on the crypto stack. Stop the daemon before calling so its own handle
+    is released.
+    """
+    target = daecore_home if daecore_home is not None else home()
+    total = 0
+    found = False
+
+    projects = target / _PROJECTS_DIRNAME
+    key = _resolve_store_key(config) if projects.is_dir() else None
+    if key is not None:
+        # Guard the driver import + dir listing too (not just per-store) so an
+        # ImportError or PermissionError degrades to None instead of raising
+        # past this best-effort contract into the CLI's crash boundary.
+        try:
+            from daecore.security.keys import derive_project_key
+            from daecore.storage.encrypted import open_encrypted_db
+            children = sorted(projects.iterdir())
+        except Exception:  # noqa: BLE001 — driver missing / listing denied
+            children = []
+        for child in children:
+            store = child / 'store.enc'
+            if store.exists():
+                conn = None
+                try:
+                    conn = open_encrypted_db(
+                        store,
+                        derive_project_key(key, child.name),
+                        mode='recovery-ro',
+                    )
+                    row = conn.execute('SELECT COUNT(*) FROM records').fetchone()
+                    total += int(row[0])
+                    found = True
+                except Exception:  # noqa: BLE001 — best-effort per store
+                    continue
+                finally:
+                    if conn is not None:
+                        try:
+                            conn.close()
+                        except Exception:  # noqa: BLE001
+                            pass
+
+    legacy = target / 'memory' / 'records.jsonl'
+    if legacy.exists():
+        try:
+            with legacy.open('r', encoding='utf-8') as fh:
+                total += sum(1 for line in fh if line.strip())
+                found = True
+        except OSError:
+            pass
+
+    return total if found else None
+
+
+def write_orphaned_manifest(
+    daecore_home: Path | None = None,
+    *,
+    version: str,
+    record_count: int | None,
+    dry_run: bool = False,
+    created_at: str | None = None,
+) -> tuple[bool, str]:
+    """Write ``<home>/orphaned.json``; return ``(ok, detail)``.
+
+    Call LAST, after the reducer, so the reduce pass can never delete the
+    manifest it just wrote. ``created_at`` is injectable for deterministic
+    tests; production stamps UTC now.
+    """
+    target = daecore_home if daecore_home is not None else home()
+    manifest_path = target / BUNDLE_MANIFEST_FILENAME
+    if dry_run:
+        return (True, f'dry-run: would write {BUNDLE_MANIFEST_FILENAME}')
+    if created_at is None:
+        from daecore.time_utils import utc_now
+        created_at = utc_now().isoformat()
+    payload = {
+        'schema': MANIFEST_SCHEMA,
+        'daecore_version': version,
+        'created_at': created_at,
+        'record_count': record_count,
+    }
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        manifest_path.write_text(json.dumps(payload, indent=2) + '\n', encoding='utf-8')
+    except OSError as exc:
+        return (False, f'{type(exc).__name__}: {exc}')
+    return (True, f'wrote {BUNDLE_MANIFEST_FILENAME}')
+
+
+def read_orphaned_manifest(daecore_home: Path | None = None) -> dict | None:
+    """Return the parsed ``orphaned.json`` when a well-formed one exists, else
+    None. ``daecore install`` uses this to detect a bundle to adopt."""
+    target = daecore_home if daecore_home is not None else home()
+    path = target / BUNDLE_MANIFEST_FILENAME
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def delete_orphaned_manifest(daecore_home: Path | None = None) -> bool:
+    """Remove the manifest once install has adopted the bundle. Best-effort."""
+    target = daecore_home if daecore_home is not None else home()
+    path = target / BUNDLE_MANIFEST_FILENAME
+    try:
+        path.unlink()
+        return True
+    except OSError:
+        return False

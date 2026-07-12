@@ -85,21 +85,6 @@ def cmd_install(args):
     return install_main(_delegated_argv('install', args))
 
 
-_UNINSTALL_STATUS = {
-    'removed': 'ok',
-    'noop': 'info',
-    'skip': 'skip',
-    'warn': 'warn',
-    'error': 'fail',
-}
-
-_RUNTIME_STATE_LABEL = {
-    'removed': 'removed',
-    'noop': 'already absent',
-    'warn': 'partially removed -- see warning above',
-}
-
-
 def _remove_runtime_root(runtime_root: Path, *, dry_run: bool):
     """Remove `~/.daecore/runtime/` -- every side-by-side venv plus the
     `current`/`current.rollback` pointers.
@@ -140,31 +125,95 @@ def _remove_runtime_root(runtime_root: Path, *, dry_run: bool):
     )
 
 
-def cmd_uninstall(args):
-    """Remove Daecore-owned setup artifacts and the side-by-side runtime;
-    preserve memory by default.
+def _confirm_uninstall(*, purge: bool, home_path: Path, scope: str):
+    """Interactive gate for `daecore uninstall`; return an exit code to abort
+    or None to proceed. Both paths are destructive now — the default removes
+    the whole system and keeps only the decryptable memory bundle; `--purge`
+    additionally destroys that bundle plus the OS-keychain entries."""
+    from daecore.cli import exit_codes
 
-    See `daecore.setup.uninstall` for the sentinel-preserving host-wiring
-    contract. Beyond host wiring, uninstall also stops the running daemon
-    (so it releases any handle it holds inside the runtime tree) and removes
-    `~/.daecore/runtime/` -- the side-by-side venvs plus the `current`/
-    `current.rollback` pointers. The encrypted memory store, the index, and
-    the rest of `~/.daecore/` survive by default, so a later `daecore
-    install` resumes from prior state. `--purge` is the destructive
-    full-wipe opt-in: it additionally deletes the whole `~/.daecore/` home
-    after a typed confirmation, unless `--yes` is passed. `daecore.toml` and
-    consumer chain dispatchers are never touched.
+    if purge:
+        try:
+            confirmed = term.typed_confirm(
+                f'daecore uninstall --purge will PERMANENTLY delete the entire Daecore '
+                f'home {home_path} INCLUDING the encrypted memory store and its keys, and '
+                'remove this home\'s OS-keychain entries. Nothing of this home survives; '
+                'a legacy shared keychain entry, if present, is retained and reported. '
+                'This cannot be undone.',
+                'PURGE',
+                stream=sys.stderr,
+            )
+        except RuntimeError as exc:
+            print(f'ERROR: {exc}', file=sys.stderr)
+            print(
+                'daecore uninstall: pass --yes to purge on a non-interactive stream.',
+                file=sys.stderr,
+            )
+            return exit_codes.FAILED
+        if not confirmed:
+            term.summary('aborted', ok=False, stream=sys.stdout)
+            return exit_codes.FAILED
+        return None
+
+    if scope != 'all':
+        # A scoped run unwires host integration only — the system and memory
+        # data stay. Say exactly that; the full-removal prompt below would
+        # claim a destruction this run does not perform.
+        prompt = (
+            f'daecore uninstall will unwire Daecore host integration '
+            f'(scope={scope}) — the sentinel-owned hooks and config blocks for '
+            'that scope. The Daecore system and memory data stay installed. '
+            'Proceed? [y/N] '
+        )
+    else:
+        prompt = (
+            f'daecore uninstall will remove the entire Daecore system (scope={scope}) — host '
+            'wiring, the side-by-side runtime, the index, model caches, config/registry, and '
+            'backups — keeping ONLY the encrypted memory bundle for a later `daecore install` '
+            'to adopt. Proceed? [y/N] '
+        )
+    try:
+        answer = input(prompt)
+    except EOFError:
+        answer = ''
+    if answer.strip().lower() not in ('y', 'yes'):
+        term.summary('aborted', ok=False, stream=sys.stdout)
+        return exit_codes.FAILED
+    return None
+
+
+def cmd_uninstall(args):
+    """Remove the entire Daecore system, preserving only the orphaned memory bundle.
+
+    Default: stops the daemon, unwires host integration, and reduces
+    `~/.daecore/` to the *orphaned memory bundle* — the encrypted store(s), the
+    sealed-key material (`.keystore/`), and an `orphaned.json` manifest —
+    removing everything else (the side-by-side runtime, index, model caches,
+    config/registry, backups, and the Archon meta store). The OS keychain is
+    left intact so the bundle stays decryptable, and a later `daecore install`
+    auto-adopts it. `--purge` additionally deletes the bundle and this home's
+    keychain entries — nothing of this home survives; a legacy shared keychain
+    entry, if present, is retained and reported. `daecore.toml` and consumer chain dispatchers
+    are never touched. The running interpreter cannot delete its own venv on
+    Windows, so the receipt ends with the one manual `pipx uninstall` step.
     """
     from daecore.cli import exit_codes
     from daecore.cli.update_commands import _stop_daemon
     from daecore.daemon import auto_update
-    from daecore.paths import home as daecore_home
+    from daecore.paths import effective_home, home, paths_equal
+    from daecore.security.keychain_common import (
+        delete_all_keys,
+        keychain_backend_available,
+        legacy_entries_present,
+    )
     from daecore.setup.uninstall import (
-        UninstallItem,
-        UninstallReport,
         apply_uninstall,
         build_uninstall_plan,
-        purge_memory_dir,
+        count_bundle_records,
+        reduce_home_to_bundle,
+        remove_bundle,
+        remove_home_root,
+        write_orphaned_manifest,
     )
 
     project_root = Path(getattr(args, 'project_root', None) or Path.cwd()).resolve()
@@ -172,130 +221,337 @@ def cmd_uninstall(args):
     dry_run = bool(getattr(args, 'dry_run', False))
     purge = bool(getattr(args, 'purge', False))
     skip_confirm = bool(getattr(args, 'yes', False))
+    # Two homes, modeled separately. `system_home` is the Daecore SYSTEM dir
+    # (`paths.home()`) — runtime, index, model caches, config/registry,
+    # backups, `.keystore/`, and the orphaned manifest all live there, and it
+    # is the ONLY tree this command ever reduces or rmtree's wholesale.
+    # `store_home` is `effective_home()` — the store's ACTUAL parent, which
+    # `DAECORE_MEMORY_HOME` can relocate away from system_home. Conflating the
+    # two used to route every destructive action at whichever one
+    # effective_home() picked; when they differ, that swept the WRONG tree (an
+    # external store's unrelated siblings) while the real system stayed fully
+    # installed and undetected. Reduce, the final home rmtree, and the
+    # manifest all act on system_home only; store_home is used to count the
+    # real store and, on --purge, to remove its bytes precisely (never via a
+    # whole-tree rmtree of its parent). In the common no-override install the
+    # two are identical, so nothing changes there.
+    system_home = home()
+    store_home = effective_home()
+    store_relocated = not paths_equal(store_home, system_home)
+
+    # Scope semantics: a scoped run (`--scope user|project`) unwires that
+    # scope's host integration ONLY. System removal — daemon stop, home
+    # reduction, bundle/manifest, purge — happens exclusively at the full
+    # scope; the global home serves every workspace, so a project-scoped
+    # command must never touch it.
+    system_removal = scope == 'all'
+    if purge and not system_removal:
+        print(
+            'ERROR: --purge removes the entire system; it cannot be combined '
+            'with --scope user/project. Run a full `daecore uninstall --purge`.',
+            file=sys.stderr,
+        )
+        return exit_codes.USAGE
 
     items = build_uninstall_plan(project_root, scope=scope)
 
-    # Confirmation gate. `--purge` is irreversible (wipes the whole Daecore
-    # home) and earns a typed confirmation instead of a plain y/N; the
-    # ordinary uninstall (wiring + runtime, memory preserved) keeps the
-    # lighter y/N gate it already had. `--yes` skips either gate.
+    # Confirmation gate (see _confirm_uninstall — the prompt states exactly
+    # what this scope will and will not remove).
     if not dry_run and not skip_confirm:
-        if purge:
-            home_path = daecore_home()
-            try:
-                confirmed = term.typed_confirm(
-                    f'daecore uninstall --purge will PERMANENTLY delete {home_path} '
-                    '-- the encrypted memory store, the index, and all runtime data. '
-                    'This cannot be undone.',
-                    'PURGE',
-                    stream=sys.stderr,
-                )
-            except RuntimeError as exc:
-                print(f'ERROR: {exc}', file=sys.stderr)
-                print(
-                    'daecore uninstall: pass --yes to purge on a non-interactive stream.',
-                    file=sys.stderr,
-                )
-                return exit_codes.FAILED
-            if not confirmed:
-                term.summary('aborted', ok=False, stream=sys.stdout)
-                return exit_codes.FAILED
-        else:
-            prompt = (
-                'daecore uninstall will remove the Daecore-owned setup surface '
-                f'(scope={scope}) and the side-by-side runtime. '
-                '(Memory store at `~/.daecore/` will be preserved.) '
-                'Proceed? [y/N] '
-            )
-            try:
-                answer = input(prompt)
-            except EOFError:
-                answer = ''
-            if answer.strip().lower() not in ('y', 'yes'):
-                term.summary('aborted', ok=False, stream=sys.stdout)
-                return exit_codes.FAILED
+        rc = _confirm_uninstall(purge=purge, home_path=system_home, scope=scope)
+        if rc is not None:
+            return rc
 
-    term.header('daecore uninstall', 'dry-run' if dry_run else None, stream=sys.stdout)
-
-    # 1. Stop the running daemon first so it releases any handle it holds
-    #    inside the runtime tree before removal is attempted.
-    if dry_run:
-        term.step('skip', 'stop daemon', detail='dry-run', stream=sys.stdout)
-    else:
-        stopped = _stop_daemon()
-        term.step(
-            'ok' if stopped else 'skip', 'stop daemon',
-            detail=None if stopped else 'not running', stream=sys.stdout,
-        )
-
-    # 2. Host-config scope cleanup — the existing sentinel-preserving contract.
-    reports = apply_uninstall(items, dry_run=dry_run)
-
-    # 3. Runtime-root removal — every side-by-side venv plus the pointers.
-    #    Global regardless of --scope (the runtime tree is not scoped).
-    runtime_root = auto_update.default_runtime_root()
-    runtime_report = _remove_runtime_root(runtime_root, dry_run=dry_run)
-    reports.append(runtime_report)
-
-    # 4. `--purge`: destructive full wipe of the Daecore home, gated above.
-    purge_status: str | None = None
-    if purge:
-        try:
-            purge_status, purge_detail = purge_memory_dir(dry_run=dry_run)
-        except OSError as exc:
-            purge_status, purge_detail = 'error', (
-                f'{type(exc).__name__}: {exc} -- a file is still in use (likely the '
-                'running interpreter); run `pipx uninstall daecore` first, then retry '
-                '`daecore uninstall --purge --yes`'
-            )
-        reports.append(UninstallReport(
-            item=UninstallItem(
-                target_path=daecore_home(),
-                kind='purge-memory-dir',
-                rationale='Daecore runtime data directory (memory, index, config)',
-            ),
-            status=purge_status,
-            detail=purge_detail,
-        ))
-
-    # Render each item, then a keep-data receipt so the operator knows
-    # exactly what's gone and what survived.
-    counts = {'removed': 0, 'noop': 0, 'skip': 0, 'warn': 0, 'error': 0}
-    for r in reports:
-        counts[r.status] = counts.get(r.status, 0) + 1
-        status = _UNINSTALL_STATUS.get(r.status, 'info')
-        term.step(
-            status, f'{r.status}  {r.item.target_path}',
-            detail=(r.detail or r.item.rationale), stream=sys.stdout,
-        )
-    counts_detail = (
-        f'removed={counts["removed"]} noop={counts["noop"]} '
-        f'skip={counts["skip"]} warn={counts["warn"]} error={counts["error"]}'
+    term.header(
+        'daecore uninstall',
+        'dry-run' if dry_run else (
+            'purge' if purge else (None if system_removal else f'scope={scope}')
+        ),
+        stream=sys.stdout,
     )
 
-    if purge:
-        if purge_status == 'removed':
-            memory_state = purge_detail
-        elif purge_status == 'noop':
-            memory_state = 'already absent'
-        else:  # 'error'
-            memory_state = 'partially removed -- see warning above'
-    else:
-        memory_state = 'preserved'
-    term.panel('uninstall receipt', [
-        ('host wiring', counts_detail),
-        ('runtime', _RUNTIME_STATE_LABEL.get(runtime_report.status, runtime_report.status)),
-        ('daecore home (memory, index, config)', memory_state),
-    ], stream=sys.stdout)
+    # Purge preflight: the keychain backend must be reachable BEFORE anything
+    # is destroyed. Discovering it afterwards would strand credential entries
+    # with the bundle already gone — aborting up front leaves a coherent
+    # retry. keyring is a hard dependency, so unavailability means a broken
+    # install, not a supported configuration.
+    if purge and not dry_run and not keychain_backend_available():
+        term.step(
+            'fail', 'keychain',
+            detail=(
+                'keychain backend not usable — cannot verify or remove '
+                'credential entries, so `--purge` cannot guarantee nothing '
+                'survives. This means EITHER the `keyring` package is missing OR '
+                'the platform has no working keychain backend (e.g. a headless '
+                'host with no Secret Service). Nothing was removed. Enable/repair '
+                'a keychain backend and retry, or remove the home directory '
+                'manually once you have confirmed no credentials remain.'
+            ),
+            stream=sys.stdout,
+        )
+        term.summary('aborted', ok=False, stream=sys.stdout)
+        return exit_codes.FAILED
 
-    term.summary(counts_detail, ok=(counts['error'] == 0), stream=sys.stdout)
-    if not dry_run and counts['error'] == 0:
+    # 1. Stop the daemon so it releases any handle inside the home tree —
+    #    only the full uninstall touches the home, so a scoped run leaves the
+    #    daemon alone.
+    if system_removal:
+        if dry_run:
+            term.step('skip', 'stop daemon', detail='dry-run', stream=sys.stdout)
+        else:
+            stopped = _stop_daemon()
+            term.step(
+                'ok' if stopped else 'skip', 'stop daemon',
+                detail=None if stopped else 'not running', stream=sys.stdout,
+            )
+
+    # 2. Record count for the manifest + receipt — best-effort, taken AFTER the
+    #    daemon is stopped (handle released) and closed before the reduce runs.
+    #    Counted at store_home: a relocated store lives there, not necessarily
+    #    under system_home, and counting at the wrong one silently reads zero.
+    record_count = (
+        None if (dry_run or not system_removal) else count_bundle_records(store_home)
+    )
+
+    # 3. Host-config scope cleanup — the sentinel-preserving contract.
+    host_reports = apply_uninstall(items, dry_run=dry_run)
+
+    # 4. Reduce the SYSTEM home to the bundle (full scope only); `runtime/` is
+    #    routed through the busy-interpreter-tolerant remover so the running
+    #    Windows venv can't crash the sweep. Never store_home: reduce sweeps
+    #    every unrecognised entry, which is correct for the Daecore system
+    #    tree but would be a blast-radius disaster against an external
+    #    directory that merely happens to hold a relocated store.
+    system_reports = [] if not system_removal else reduce_home_to_bundle(
+        system_home, dry_run=dry_run,
+        remove_runtime=lambda p: _remove_runtime_root(p, dry_run=dry_run),
+    )
+    # A refused reduction (blast-radius guard: dangerous root / no ownership
+    # marker) means the directory was NOT treated as a Daecore home — no
+    # manifest may be written into it and no bundle rows may be claimed.
+    reduction_refused = any(
+        r.item.kind == 'refuse-home-reduction' for r in system_reports
+    )
+
+    # 5. `--purge` deletes this home's keychain entries + bundle; the default
+    #    writes the manifest LAST so the reduce pass can never eat it. A legacy
+    #    shared keychain entry, if present, is retained and reported. A refused
+    #    reduction stops the purge extras too — remove_home_root would
+    #    otherwise rmtree the very directory the guard just protected.
+    keychain_outcomes: dict[str, str] = {}
+    legacy_keychain_entries: dict[str, bool] = {}
+    keychain_failed = False
+    manifest_ok = True
+    manifest_detail = ''
+    store_reports: list = []
+    if purge and not reduction_refused:
+        # Delete the keychain material FIRST — before the on-disk bundle. A
+        # backend that fails at call time (despite the preflight) then leaves
+        # the bundle intact and the run recoverable, rather than stranding
+        # credential entries with the store already gone. On a keychain failure
+        # the destructive half is SKIPPED entirely so nothing is stranded.
+        if not dry_run:
+            keychain_outcomes = delete_all_keys()
+            legacy_keychain_entries = legacy_entries_present()
+            keychain_failed = any(
+                s in ('failed', 'backend-unavailable')
+                for s in keychain_outcomes.values()
+            )
+        if not keychain_failed:
+            system_reports.extend(remove_bundle(system_home, dry_run=dry_run))
+            if store_relocated:
+                # The store's bytes live outside system_home — purge them too,
+                # PRECISELY: store_only=True restricts remove_bundle to the
+                # recognised store dirs ONLY at this external target — it
+                # never appends or removes a `.keystore` or `orphaned.json`
+                # there. Daecore's REAL keystore + manifest live at
+                # system_home (purged above); a `.keystore` dir or
+                # `orphaned.json` sitting beside an external store parent may
+                # be the operator's own unrelated data, so an unrelated
+                # sibling living next to a relocated store survives untouched.
+                store_reports = remove_bundle(store_home, dry_run=dry_run, store_only=True)
+            # Final wipe so nothing of this home survives. A legacy shared
+            # keychain entry, if present, is retained and reported. This runs
+            # AFTER remove_bundle so the store + sealed key are already gone
+            # even if a busy runtime remnant blocks this last rmtree. Never
+            # store_home: an external store's parent is never rmtree'd, only
+            # surgically purged above.
+            system_reports.append(remove_home_root(system_home, dry_run=dry_run))
+    elif system_removal and not reduction_refused:
+        version = auto_update._current_package_version()
+        manifest_ok, manifest_detail = write_orphaned_manifest(
+            system_home, version=version, record_count=record_count, dry_run=dry_run,
+        )
+
+    # Receipt — summarised (the reduce sweeps dozens of files); anomalies loud:
+    # errors fail, and every skip (a refusal to delete — sentinel missing, a
+    # linked path) renders its own line so nothing left behind goes unsaid.
+    # store_reports (the relocated store's own purge, when applicable) is kept
+    # out of system_reports so `sys_removed` below still counts only the
+    # system-home sweep, but it is folded into every aggregate check here so
+    # nothing about the relocated store's purge goes unreported.
+    all_reports = host_reports + system_reports + store_reports
+    errors = [r for r in all_reports if r.status == 'error']
+    warns = [r for r in all_reports if r.status == 'warn']
+    skips = [r for r in all_reports if r.status == 'skip']
+    host_removed = sum(1 for r in host_reports if r.status == 'removed')
+    sys_removed = sum(1 for r in system_reports if r.status == 'removed')
+
+    term.step(
+        'ok', 'host wiring',
+        detail=f'{host_removed} artifact(s) unwired (scope={scope})', stream=sys.stdout,
+    )
+    if system_removal and not reduction_refused:
+        term.step(
+            'ok', 'system removed',
+            detail=(
+                f'{sys_removed} path(s) — runtime, index, model caches, config/registry, '
+                'backups (incl. pre-forget snapshots)'
+            ),
+            stream=sys.stdout,
+        )
+    for r in skips:
+        term.step('skip', r.item.target_path.name, detail=r.detail, stream=sys.stdout)
+    for r in warns:
+        term.step('warn', r.item.target_path.name, detail=r.detail, stream=sys.stdout)
+    for r in errors:
+        term.step('fail', r.item.target_path.name, detail=r.detail, stream=sys.stdout)
+
+    if purge and not reduction_refused:
+        if not dry_run and keychain_failed:
+            # The destructive half was SKIPPED to avoid stranding credentials
+            # (keys could not be fully removed) — report honestly: the bundle is
+            # preserved and the run is recoverable once the backend is healthy.
+            k_failed = sorted(a for a, s in keychain_outcomes.items() if s == 'failed')
+            if k_failed:
+                term.step(
+                    'fail', 'keychain',
+                    detail=(
+                        f'could not delete: {", ".join(k_failed)} — on-disk '
+                        'bundle left intact (nothing stranded); retry once the '
+                        'keyring backend is healthy'
+                    ),
+                    stream=sys.stdout,
+                )
+            else:
+                term.step(
+                    'fail', 'keychain',
+                    detail=(
+                        'backend became unavailable — entries not removed; '
+                        'on-disk bundle left intact (nothing stranded), retry '
+                        'after repairing the keyring backend'
+                    ),
+                    stream=sys.stdout,
+                )
+            term.step(
+                'warn', 'memory bundle',
+                detail='preserved — purge aborted before destroying the store',
+                stream=sys.stdout,
+            )
+        else:
+            term.step(
+                'ok', 'memory bundle',
+                detail='purged — store, keys, and manifest removed', stream=sys.stdout,
+            )
+            if store_relocated:
+                store_bad = any(r.status in ('error', 'warn') for r in store_reports)
+                store_removed = sum(1 for r in store_reports if r.status == 'removed')
+                term.step(
+                    'warn' if store_bad else 'ok', 'relocated store',
+                    detail=(
+                        f'residue may remain at {store_home} — see the warning above'
+                        if store_bad else
+                        f'{store_removed} path(s) purged at {store_home} (DAECORE_MEMORY_HOME)'
+                    ),
+                    stream=sys.stdout,
+                )
+            if not dry_run:
+                k_removed = sorted(a for a, s in keychain_outcomes.items() if s == 'removed')
+                if k_removed:
+                    n = len(k_removed)
+                    term.step(
+                        'ok', 'keychain',
+                        detail=f'{n} entr{"y" if n == 1 else "ies"} removed',
+                        stream=sys.stdout,
+                    )
+                else:
+                    term.step(
+                        'ok', 'keychain',
+                        detail='no entries present (TPM / machine-derived branch)',
+                        stream=sys.stdout,
+                    )
+        if not dry_run and any(legacy_keychain_entries.values()):
+            term.step(
+                'warn', 'legacy keychain',
+                detail=(
+                    'legacy shared keychain entry retained — it may serve '
+                    'other Daecore homes on this machine; on a single-install '
+                    'machine, remove it manually from the OS credential manager'
+                ),
+                stream=sys.stdout,
+            )
+    elif system_removal and not reduction_refused:
+        count_txt = (
+            f'{record_count} records' if record_count is not None
+            else 'record count unavailable'
+        )
+        if manifest_ok:
+            term.step(
+                'ok', 'memory bundle',
+                detail=f'preserved — {count_txt} at {store_home / "projects"}', stream=sys.stdout,
+            )
+        else:
+            term.step(
+                'warn', 'memory bundle',
+                detail=f'store preserved but manifest not written ({manifest_detail})',
+                stream=sys.stdout,
+            )
+        term.step('ok', 'keychain', detail='preserved — bundle stays decryptable', stream=sys.stdout)
+
+    # Honest exit: a failed (or unverifiable) keychain deletion — computed above,
+    # which also SKIPPED the destructive half so nothing is stranded — an
+    # unwritten manifest, OR a store whose bytes provably survived the purge (a
+    # store dir linked outside the home: the link is removed but its contents
+    # remain) all break the verb's contract. For purge, nothing of this home
+    # survives; a legacy shared keychain entry, if present, is retained and
+    # reported. For default uninstall, `install` must adopt the bundle. Any of
+    # these failures therefore fails the run even though the sweep finished.
+    store_residue = purge and any(
+        r.item.kind == 'purge-store-residue' for r in system_reports + store_reports
+    )
+    ok = not errors and manifest_ok and not keychain_failed and not store_residue
+    if dry_run:
+        verdict = 'would uninstall' if system_removal else 'would unwire host integration'
+    elif purge:
+        verdict = (
+            'purge incomplete — keychain namespace could not be removed; '
+            'memory bundle preserved'
+            if keychain_failed else
+            'purge incomplete — store residue survived; see the warning above'
+            if store_residue else
+            'uninstalled and purged'
+        )
+    elif system_removal:
+        verdict = 'uninstalled'
+    else:
+        verdict = f'host integration unwired (scope={scope})'
+    term.summary(verdict, ok=ok, stream=sys.stdout)
+    if not dry_run and ok:
         if purge:
-            note = 'Daecore uninstalled and purged. Run `daecore install` for a fresh bootstrap.'
+            note = (
+                'This Daecore home was fully removed. Run `pipx uninstall daecore` to remove the runtime '
+                'seed, then `daecore install` for a fresh bootstrap.'
+            )
+        elif system_removal:
+            note = (
+                'Memory bundle preserved — `daecore install` will adopt it. Other workspaces '
+                'were de-registered from the global registry. Run `pipx uninstall daecore` to '
+                'remove the runtime seed.'
+            )
         else:
             note = (
-                'Daecore uninstalled (memory store preserved). '
-                'Run `daecore install` to re-bootstrap with prior memory state.'
+                'The Daecore system and memory data remain installed. Run '
+                '`daecore uninstall` without --scope for full removal.'
             )
         print(term.style('  ' + note, 'dim', stream=sys.stdout))
-    return exit_codes.FAILED if counts['error'] else exit_codes.OK
+    return exit_codes.OK if ok else exit_codes.FAILED

@@ -28,7 +28,6 @@ from daecore.cli.setup_commands import cmd_uninstall  # noqa: E402
 from daecore.setup.uninstall import (  # noqa: E402
     apply_uninstall,
     build_uninstall_plan,
-    purge_memory_dir,
 )
 
 
@@ -233,26 +232,6 @@ def test_uninstall_is_idempotent_on_partial_state(fake_home, tmp_path):
     second = apply_uninstall(items2, dry_run=False)
     removed_second = sum(1 for r in second if r.status == 'removed')
     assert removed_second == 0
-
-
-def test_purge_memory_dir_wipes_runtime_data(fake_home, tmp_path):
-    project = tmp_path / 'project'
-    project.mkdir()
-    _seed_install(fake_home, project)
-    # purge_memory_dir is the explicit opt-in path.
-    status, detail = purge_memory_dir(daecore_home=fake_home / '.daecore', dry_run=False)
-    assert status == 'removed'
-    assert not (fake_home / '.daecore').exists()
-
-
-def test_purge_memory_dir_dry_run_does_not_delete(fake_home, tmp_path):
-    project = tmp_path / 'project'
-    project.mkdir()
-    _seed_install(fake_home, project)
-    status, detail = purge_memory_dir(daecore_home=fake_home / '.daecore', dry_run=True)
-    assert status == 'removed'
-    assert 'dry-run' in detail
-    assert (fake_home / '.daecore').exists()
 
 
 def test_uninstall_refuses_to_delete_sentinel_missing_file(fake_home, tmp_path):
