@@ -24,6 +24,15 @@ class ReconcileRule:
     most rules; the schema rule's executor additionally tries a cheaper
     in-place migration first (see `cli.reconcile_commands`), but the
     fingerprint comparison itself never knows that.
+
+    `subject` names the on-disk artifact this rule converges ('index' or
+    'store'). A rule is only ELIGIBLE for planning when its subject exists:
+    absence is not drift -- a never-installed home has nothing to converge,
+    and planning against it would report drift on a fresh system (and the
+    rule's command would provision state as a side effect of what should be
+    a read-only probe). Callers filter by subject via
+    `cli.reconcile_commands._eligible_rules` before planning; a new rule
+    must declare its subject rather than rely on the default.
     """
 
     name: str
@@ -32,6 +41,7 @@ class ReconcileRule:
     command: list[str]
     cost: str  # 'cheap' | 'expensive'
     order: int
+    subject: str = 'index'  # 'index' | 'store'
 
 
 def _schema_package_fp() -> str:
@@ -74,6 +84,7 @@ RECONCILE_RULES: tuple[ReconcileRule, ...] = (
         command=['refresh', '--all'],
         cost='expensive',
         order=0,
+        subject='index',
     ),
     ReconcileRule(
         name='embedder',
@@ -82,14 +93,16 @@ RECONCILE_RULES: tuple[ReconcileRule, ...] = (
         command=['refresh', '--all'],
         cost='expensive',
         order=0,
+        subject='index',
     ),
     ReconcileRule(
         name='classifier',
         meta_key='classifier_version',
         package_fp=_classifier_package_fp,
-        command=['reclassify', '--all'],
+        command=['memory', 'reclassify', '--all'],
         cost='cheap',
         order=1,
+        subject='store',
     ),
 )
 

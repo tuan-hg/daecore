@@ -13,8 +13,10 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -387,14 +389,64 @@ def test_read_timeout_refreshes_across_daemon_swap(monkeypatch, tmp_path):
     assert list_timeouts[1] == pytest.approx(120.0 + buffer)
 
 
-def test_update_in_progress_reads_fixture_lock(monkeypatch, tmp_path):
+def test_update_in_progress_active_live_pid_ignores_stale_mtime(monkeypatch, tmp_path):
     relay = _load_relay()
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("DAECORE_HOME", str(home))
-    assert relay._update_in_progress() is False
-    (home / "update.lock").write_text("", encoding="utf-8")
+    lock = home / "update.lock"
+    lock.write_text(
+        json.dumps({"pid": 4242, "state": "active"}),
+        encoding="utf-8",
+    )
+    stale = time.time() - 3600
+    os.utime(lock, (stale, stale))
+    monkeypatch.setattr(
+        relay,
+        "_update_lock_pid_is_alive",
+        lambda _pid: True,
+        raising=False,
+    )
+
     assert relay._update_in_progress() is True
+    assert lock.exists()
+
+
+def test_update_in_progress_dead_pid_never_unlinks_persistent_lock(
+    monkeypatch,
+    tmp_path,
+):
+    relay = _load_relay()
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("DAECORE_HOME", str(home))
+    lock = home / "update.lock"
+    lock.write_text(
+        json.dumps({"pid": 4242, "state": "active"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        relay,
+        "_update_lock_pid_is_alive",
+        lambda _pid: False,
+        raising=False,
+    )
+
+    assert relay._update_in_progress() is False
+    assert lock.exists()
+
+
+def test_update_in_progress_idle_state_is_not_held(monkeypatch, tmp_path):
+    relay = _load_relay()
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("DAECORE_HOME", str(home))
+    (home / "update.lock").write_text(
+        json.dumps({"pid": None, "state": "idle"}),
+        encoding="utf-8",
+    )
+
+    assert relay._update_in_progress() is False
 
 
 # --------------------------------------------------------------------------- #

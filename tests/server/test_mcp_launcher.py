@@ -1,13 +1,16 @@
 import importlib.util
+import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-LAUNCHER = ROOT / "scripts" / "mcp_launcher.py"
+LAUNCHER = ROOT / "src" / "daecore" / "scripts" / "mcp_launcher.py"
+SOURCE_ENTRYPOINT = ROOT / "scripts" / "mcp_launcher.py"
 
 
 def assert_action_hint(stderr: str):
@@ -78,6 +81,30 @@ def test_module_execution_uses_installed_main_when_no_source_root(monkeypatch, t
     launcher._run_module_or_source_script(tmp_path / "site-packages" / "daecore" / "scripts" / "mcp_launcher.py")
 
     assert calls == ["main"]
+
+
+def test_repo_root_entrypoint_preserves_source_checkout_config_discovery(monkeypatch):
+    """The thin root entry point must retain the packaged source dispatcher."""
+    from daecore.scripts import mcp_launcher as packaged_launcher
+
+    spec = importlib.util.spec_from_file_location(
+        "mcp_source_entrypoint_under_test",
+        SOURCE_ENTRYPOINT,
+    )
+    entrypoint = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(entrypoint)
+
+    calls = []
+    monkeypatch.setattr(
+        packaged_launcher,
+        "run_source_entrypoint",
+        lambda path: calls.append(path),
+    )
+
+    entrypoint._main()
+
+    assert calls == [SOURCE_ENTRYPOINT]
 
 
 def test_pidfile_claim_accepts_same_python_environment(monkeypatch, tmp_path):
@@ -242,6 +269,112 @@ def test_process_alive_rejects_missing_windows_process(monkeypatch, tmp_path):
     )
 
     assert not launcher._process_alive(123)
+
+
+def test_update_lock_pid_is_alive_true_for_self(monkeypatch, tmp_path):
+    """Exercises the REAL Windows ctypes SYNCHRONIZE branch against this
+    test process's own pid -- guaranteed alive, deterministic, no mocking."""
+    launcher = load_launcher(monkeypatch, tmp_path)
+    assert launcher._update_lock_pid_is_alive(os.getpid()) is True
+
+
+def test_update_lock_pid_is_alive_false_for_nonpositive_pid(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    assert launcher._update_lock_pid_is_alive(0) is False
+    assert launcher._update_lock_pid_is_alive(-1) is False
+
+
+def test_update_lock_pid_is_alive_posix_branch(monkeypatch, tmp_path):
+    """Forces the POSIX branch's three exception paths via a mocked
+    `os.kill` -- never the real syscall. A real `os.kill(pid, 0)` on this
+    Windows dev machine can terminate the target rather than probe it, so
+    the branch is exercised through mocking, not a forced real call."""
+    launcher = load_launcher(monkeypatch, tmp_path)
+    monkeypatch.setattr(launcher.os, "name", "posix")
+
+    def _lookup_error(pid, sig):
+        raise ProcessLookupError()
+    monkeypatch.setattr(launcher.os, "kill", _lookup_error)
+    assert launcher._update_lock_pid_is_alive(4242) is False
+
+    def _permission_error(pid, sig):
+        raise PermissionError()
+    monkeypatch.setattr(launcher.os, "kill", _permission_error)
+    assert launcher._update_lock_pid_is_alive(4242) is True
+
+    monkeypatch.setattr(launcher.os, "kill", lambda pid, sig: None)
+    assert launcher._update_lock_pid_is_alive(4242) is True
+
+
+def test_read_update_lock_state_absent_returns_none(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    assert launcher._read_update_lock_state() is None
+
+
+def test_read_update_lock_state_corrupt_returns_none(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    lock = tmp_path / "home" / "update.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text("{not-json", encoding="utf-8")
+    assert launcher._read_update_lock_state() is None
+
+
+def test_update_in_progress_true_when_active_state_pid_alive_even_with_stale_mtime(
+    monkeypatch, tmp_path,
+):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    home = tmp_path / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    lock = home / "update.lock"
+    lock.write_text(
+        json.dumps({"pid": os.getpid(), "state": "active"}), encoding="utf-8",
+    )
+    stale = time.time() - 700  # would have failed the old 600s mtime window
+    os.utime(lock, (stale, stale))
+
+    assert launcher._update_in_progress() is True
+    assert lock.exists()
+
+
+def test_update_in_progress_false_when_pid_dead_and_lock_not_unlinked(
+    monkeypatch, tmp_path,
+):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    home = tmp_path / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    lock = home / "update.lock"
+    payload = {"pid": 999999, "state": "active"}
+    lock.write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setattr(launcher, "_update_lock_pid_is_alive", lambda pid: False)
+
+    assert launcher._update_in_progress() is False
+    assert lock.exists(), "a dead-pid lock must never be unlinked by this reader"
+    assert json.loads(lock.read_text(encoding="utf-8")) == payload
+
+
+def test_update_in_progress_false_when_idle(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    home = tmp_path / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "update.lock").write_text(
+        json.dumps({"pid": None, "state": "idle"}), encoding="utf-8",
+    )
+
+    assert launcher._update_in_progress() is False
+
+
+def test_update_in_progress_false_when_absent(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    assert launcher._update_in_progress() is False
+
+
+def test_update_in_progress_false_when_unparseable(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path)
+    home = tmp_path / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "update.lock").write_text("{not-json", encoding="utf-8")
+
+    assert launcher._update_in_progress() is False
 
 
 def test_daemon_alive_and_trusted_requires_responsive_health(monkeypatch, tmp_path):
@@ -427,18 +560,13 @@ def test_end_to_end_adoption_through_real_pidfile_gate(monkeypatch, tmp_path):
         "127.0.0.1", 7424, explicit_url=False)
 
 
-def test_launcher_dual_copy_stays_in_sync():
-    # The launcher ships from src/daecore/scripts/ (entry point daecore-mcp) but
-    # the suite loads repo-root scripts/. They must stay content-identical or the
-    # tests validate a different file than ships. Compared EOL-normalized so a
-    # CRLF/LF working-tree difference isn't a false failure.
+def test_repo_root_launcher_is_a_thin_packaged_delegate():
     root = (ROOT / "scripts" / "mcp_launcher.py").read_text(encoding="utf-8")
-    shipped = (ROOT / "src" / "daecore" / "scripts" / "mcp_launcher.py").read_text(
-        encoding="utf-8")
-    assert root.replace("\r\n", "\n") == shipped.replace("\r\n", "\n"), (
-        "scripts/mcp_launcher.py and src/daecore/scripts/mcp_launcher.py drifted "
-        "— sync them (the tests load root; the wheel ships src)"
-    )
+
+    assert len(root.splitlines()) < 25
+    assert 'from daecore.scripts.mcp_launcher import run_source_entrypoint' in root
+    assert 'if __name__ == "__main__":' in root
+    assert 'run_source_entrypoint(Path(__file__).resolve())' in root
 
 
 def test_pidfile_claim_rejects_stale_runtime_fingerprint(monkeypatch, tmp_path):

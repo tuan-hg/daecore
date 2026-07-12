@@ -144,27 +144,60 @@ def _update_lock_path() -> Path:
     return _daecore_home() / "update.lock"
 
 
-_UPDATE_LOCK_MAX_AGE_SEC = 600.0
+def _read_update_lock_state() -> dict | None:
+    """Return parsed ``update.lock`` state, or None if absent/corrupt.
+
+    A reader must never unlink the persistent OS-lock inode. Only the lock
+    owner publishes active/idle state; deleting the file could let another
+    updater lock a replacement inode while the first still holds the old one.
+    """
+    try:
+        return json.loads(_update_lock_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _update_lock_pid_is_alive(pid: int) -> bool:
+    """Probe liveness for the pid recorded in the update-lock state."""
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+
+        synchronize = 0x00100000  # SYNCHRONIZE
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = kernel32.OpenProcess(synchronize, False, pid)
+        if not handle:
+            return False
+        kernel32.CloseHandle(handle)
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
 
 
 def _update_in_progress() -> bool:
-    """True while ``daecore update`` holds the venv-replacement window open.
+    """True while ``daecore update`` records an active, live owner.
 
-    Stdlib-only duplicate of ``mcp_launcher._update_in_progress``. A stale lock
-    (crashed updater) older than the max age is ignored and removed.
+    This stdlib-only reader mirrors the launcher and daemon readers. It never
+    ages out or unlinks the persistent lock inode; process death releases the
+    OS lock, while the recorded pid distinguishes a live transaction from a
+    crashed owner's leftover state.
     """
-    lock = _update_lock_path()
+    state = _read_update_lock_state()
+    if not isinstance(state, dict) or state.get("state") != "active":
+        return False
     try:
-        age = time.time() - lock.stat().st_mtime
-    except OSError:
+        pid = int(state.get("pid"))
+    except (TypeError, ValueError):
         return False
-    if age > _UPDATE_LOCK_MAX_AGE_SEC:
-        try:
-            lock.unlink()
-        except OSError:
-            pass
-        return False
-    return True
+    return _update_lock_pid_is_alive(pid)
 
 
 def _read_pidfile() -> dict | None:

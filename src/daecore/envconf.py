@@ -135,6 +135,20 @@ _REGISTRY: dict[str, EnvVar] = {
         'Path to daecore.toml (overrides repo-walk search)',
         OwnerCategory.CONFIG,
     ),
+    'DAECORE_REEXEC': EnvVar(
+        'DAECORE_REEXEC', str, None,
+        'Set by the entry stub on the redirected child so it runs the CLI '
+        'directly instead of redirecting again (loop breaker; process '
+        'plumbing, not an operator knob)',
+        OwnerCategory.DAEMON,
+    ),
+    'DAECORE_SEED_VENV': EnvVar(
+        'DAECORE_SEED_VENV', Path, None,
+        'Set by the entry stub on the redirected child: the pipx seed venv '
+        'this invocation came through, read by seed-drift detection '
+        '(process plumbing, not an operator knob)',
+        OwnerCategory.DAEMON,
+    ),
     'DAECORE_CLI': EnvVar(
         'DAECORE_CLI', Path, None,
         'Absolute path to the venv `daecore` console script. Rendered into the '

@@ -16,7 +16,7 @@ from mcp.types import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
-LAUNCHER = ROOT / "scripts" / "mcp_launcher.py"
+LAUNCHER = ROOT / "src" / "daecore" / "scripts" / "mcp_launcher.py"
 
 
 def load_launcher(monkeypatch, tmp_path):
@@ -328,26 +328,40 @@ class TestUpdateLockGate:
         # Hosts reconnecting mid-update respawn relays within seconds,
         # re-locking the executables the updater must replace — the lock
         # turns that into a clean refusal until the update finishes.
-        launcher = load_launcher(monkeypatch, tmp_path)
-        home = tmp_path / "home"
-        home.mkdir(exist_ok=True)
-        (home / "update.lock").write_text('{"pid": 1}', encoding="utf-8")
-        with pytest.raises(SystemExit) as exc:
-            launcher._route_and_run()
-        assert exc.value.code == 2
-
-    def test_stale_update_lock_is_removed_and_routing_proceeds(
-        self, monkeypatch, tmp_path,
-    ):
+        # In-progress is decided by the lock's JSON state + the recorded
+        # pid's liveness, never by mtime -- this test's own pid stands in
+        # for the live updater (guaranteed alive for the test's duration).
+        import json
         import os
 
         launcher = load_launcher(monkeypatch, tmp_path)
         home = tmp_path / "home"
         home.mkdir(exist_ok=True)
+        (home / "update.lock").write_text(
+            json.dumps({"pid": os.getpid(), "state": "active"}), encoding="utf-8",
+        )
+        with pytest.raises(SystemExit) as exc:
+            launcher._route_and_run()
+        assert exc.value.code == 2
+
+    def test_dead_pid_update_lock_is_not_removed_and_routing_proceeds(
+        self, monkeypatch, tmp_path,
+    ):
+        # A crashed updater leaves `state: active` behind with a pid that no
+        # longer runs. That must read as NOT in progress (no mtime-age check
+        # exists any more) AND the lock file must be left untouched -- only
+        # `auto_update.acquire_update_lock`/`UpdateLock` may mutate it; a
+        # reader that unlinked it could let a second updater create+lock a
+        # NEW inode while the first is still mid-install.
+        import json
+
+        launcher = load_launcher(monkeypatch, tmp_path)
+        home = tmp_path / "home"
+        home.mkdir(exist_ok=True)
         lock = home / "update.lock"
-        lock.write_text('{"pid": 1}', encoding="utf-8")
-        stale = (lock.stat().st_mtime - 3600, lock.stat().st_mtime - 3600)
-        os.utime(lock, stale)
+        payload = {"pid": 999999, "state": "active"}
+        lock.write_text(json.dumps(payload), encoding="utf-8")
+        monkeypatch.setattr(launcher, "_update_lock_pid_is_alive", lambda pid: False)
         monkeypatch.setenv("DAECORE_DAEMON_MODE", "off")
         calls = []
         monkeypatch.setattr(
@@ -355,7 +369,8 @@ class TestUpdateLockGate:
         )
         launcher._route_and_run()
         assert calls == ["stdio"]
-        assert not lock.exists()
+        assert lock.exists(), "a dead-pid lock must never be unlinked by this reader"
+        assert json.loads(lock.read_text(encoding="utf-8")) == payload
 
 
 class TestReplaySessionStart:

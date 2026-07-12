@@ -17,6 +17,20 @@ from daecore import envconf  # noqa: E402
 from daecore.envconf import EnvVar, OwnerCategory  # noqa: E402
 
 
+class EntryStubVarsTests(unittest.TestCase):
+    def test_entry_stub_process_vars_are_registered(self):
+        # The entry stub sets these on every redirected child; the env-vars
+        # doctor check must never flag daecore's own process plumbing as an
+        # unknown variable.
+        with mock.patch.dict(os.environ, {
+            'DAECORE_REEXEC': '1',
+            'DAECORE_SEED_VENV': 'C:/pipx/venvs/daecore',
+        }, clear=False):
+            unknown = envconf.unknown_env_vars()
+        self.assertNotIn('DAECORE_REEXEC', unknown)
+        self.assertNotIn('DAECORE_SEED_VENV', unknown)
+
+
 class GetTests(unittest.TestCase):
     def test_returns_default_when_env_unset(self):
         with mock.patch.dict(os.environ, {}, clear=True):

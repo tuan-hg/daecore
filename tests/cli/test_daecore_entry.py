@@ -37,7 +37,7 @@ if str(SRC) not in sys.path:
 
 import _daecore_entry  # noqa: E402
 
-# === R1: import-weight pin ====================================================
+# === Import-weight pin =========================================================
 
 
 def test_importing_stub_does_not_pull_in_daecore():
@@ -67,7 +67,7 @@ def test_importing_stub_does_not_pull_in_daecore():
     assert "IMPORT_LIGHT_OK" in result.stdout
 
 
-# === R4: pointer-parity against daecore.daemon.runtime._read_pointer ========
+# === Pointer-parity against daecore.daemon.runtime._read_pointer ===========
 
 
 def _real_read_pointer(pointer: Path):
@@ -180,9 +180,15 @@ def test_main_reexecs_into_current_runtime(tmp_path, monkeypatch):
         run_mock.assert_called_once()
         cmd = run_mock.call_args.args[0]
         call_env = run_mock.call_args.kwargs["env"]
+    # The seed identity travels with the redirect so the runtime can detect an
+    # external pipx upgrade that changed the seed behind the pointer.
+    expected_seed = str(Path(sys.executable).resolve().parent.parent)
+
+    if os.name == "nt":
         assert cmd == [expected_exe, "status"]
         assert call_env["DAECORE_REEXEC"] == "1"
         assert call_env["DAECORE_HOME"] == str(tmp_path)
+        assert call_env["DAECORE_SEED_VENV"] == expected_seed
     else:
         with mock.patch("os.execve") as execve_mock:
             _daecore_entry.main()
@@ -192,6 +198,7 @@ def test_main_reexecs_into_current_runtime(tmp_path, monkeypatch):
         assert argv_arg == [expected_exe, "status"]
         assert env_arg["DAECORE_REEXEC"] == "1"
         assert env_arg["DAECORE_HOME"] == str(tmp_path)
+        assert env_arg["DAECORE_SEED_VENV"] == expected_seed
 
 
 def test_main_falls_through_when_already_reexeced(tmp_path, monkeypatch):

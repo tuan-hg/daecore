@@ -31,6 +31,15 @@ from pathlib import Path
 # knows it already IS the redirected target and must not redirect again.
 _REEXEC_ENV_VAR = "DAECORE_REEXEC"
 
+# Also set on the child: the venv this stub is running from (the pipx seed).
+# The redirected runtime compares the seed's installed version against its
+# own to detect an external `pipx upgrade`/reinstall that the pointer
+# redirect would otherwise hide forever (see
+# ``daecore.daemon.auto_update.detect_seed_drift``). Exporting one env var
+# keeps the stub decision-free — the comparison and any reporting happen in
+# the real CLI, never here.
+_SEED_ENV_VAR = "DAECORE_SEED_VENV"
+
 
 def _daecore_home() -> Path:
     """Return the Daecore home directory, resolved identically to
@@ -146,7 +155,8 @@ def main() -> None:
         return _run_real_cli()
 
     target_exe = _runtime_exe(target)
-    env = {**os.environ, _REEXEC_ENV_VAR: "1"}
+    own_venv = Path(sys.executable).resolve().parent.parent
+    env = {**os.environ, _REEXEC_ENV_VAR: "1", _SEED_ENV_VAR: str(own_venv)}
     argv_tail = sys.argv[1:]
 
     if os.name == "nt":

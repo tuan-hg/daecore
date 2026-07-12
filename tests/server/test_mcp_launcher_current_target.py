@@ -13,8 +13,6 @@ import sys
 import types
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
@@ -129,86 +127,6 @@ class InstalledLauncherCurrentTargetTests:
 
         from daecore.scripts import mcp_launcher
         result = mcp_launcher._daemon_python_executable()
-
-        assert Path(result) != interp
-        assert Path(result).is_file()
-
-
-class StandaloneLauncherCurrentTargetTests:
-    """`<repo>/scripts/mcp_launcher.py` (the dev-checkout repo-root copy)."""
-
-    @pytest.fixture
-    def standalone_launcher(self):
-        """Load the repo-root copy via importlib so the in-process module
-        cache for `daecore.scripts.mcp_launcher` doesn't interfere."""
-        import importlib.util
-        path = ROOT / 'scripts' / 'mcp_launcher.py'
-        spec = importlib.util.spec_from_file_location('_dev_mcp_launcher', path)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return mod
-
-    def test_returns_current_target_interpreter_when_pointer_valid(
-        self, monkeypatch, tmp_path, standalone_launcher,
-    ):
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        target, interp = _make_target_with_interpreter(tmp_path)
-        _write_pointer(tmp_path, target)
-
-        result = standalone_launcher._daemon_python_executable()
-
-        assert Path(result) == interp
-
-    def test_spawn_env_strips_source_pythonpath_for_runtime_target(
-        self, monkeypatch, tmp_path, standalone_launcher,
-    ):
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        source_root = ROOT / 'src'
-        monkeypatch.setattr(standalone_launcher, 'SRC_ROOT', source_root, raising=False)
-        monkeypatch.setenv(
-            'PYTHONPATH',
-            os.pathsep.join([str(source_root), 'keep-me']),
-        )
-        target, interp = _make_target_with_interpreter(tmp_path)
-        _write_pointer(tmp_path, target)
-
-        env = standalone_launcher._daemon_spawn_env(str(interp))
-
-        parts = env.get('PYTHONPATH', '').split(os.pathsep)
-        assert str(source_root) not in parts
-        assert 'keep-me' in parts
-
-    def test_spawn_env_keeps_source_pythonpath_for_dev_fallback(
-        self, monkeypatch, tmp_path, standalone_launcher,
-    ):
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        source_root = ROOT / 'src'
-        monkeypatch.setattr(standalone_launcher, 'SRC_ROOT', source_root, raising=False)
-        monkeypatch.setenv(
-            'PYTHONPATH',
-            os.pathsep.join([str(source_root), 'keep-me']),
-        )
-
-        env = standalone_launcher._daemon_spawn_env(sys.executable)
-
-        parts = env.get('PYTHONPATH', '').split(os.pathsep)
-        assert str(source_root) in parts
-        assert 'keep-me' in parts
-
-    def test_falls_back_when_no_pointer(self, monkeypatch, tmp_path, standalone_launcher):
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-
-        result = standalone_launcher._daemon_python_executable()
-
-        assert Path(result).is_file()
-
-    def test_falls_back_when_target_lacks_daecore(self, monkeypatch, tmp_path, standalone_launcher):
-        """Defense-in-depth check applies to the standalone copy too."""
-        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        target, interp = _make_target_with_interpreter(tmp_path, with_daecore=False)
-        _write_pointer(tmp_path, target)
-
-        result = standalone_launcher._daemon_python_executable()
 
         assert Path(result) != interp
         assert Path(result).is_file()

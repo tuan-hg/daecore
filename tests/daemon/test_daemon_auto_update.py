@@ -19,11 +19,14 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from daecore.daemon import auto_update as auto_update_mod  # noqa: E402
 from daecore.daemon.auto_update import (  # noqa: E402
     auto_update_enabled,
     evaluate_install_policy,
@@ -177,11 +180,24 @@ class PyPIPollerTests:
 class RaceGuardTests:
     """`run_auto_update_check` must defer to a manual `daecore update` that
     holds `update.lock`, so a scheduled poll never races the venv
-    replacement a manual update is mid-flight on."""
+    replacement a manual update is mid-flight on.
 
-    def test_deferred_when_update_lock_is_fresh(self, monkeypatch, tmp_path):
+    Deferral is decided by the lock's JSON ``state``/``pid`` and the
+    pid's liveness -- never by mtime. Each lock fixture below writes a
+    realistic payload rather than the old bare ``'{}'`` placeholder, and
+    uses this TEST PROCESS's own pid (``os.getpid()``) as the "live"
+    holder -- guaranteed alive for the duration of the test, no mocking
+    required for the positive case.
+    """
+
+    def test_deferred_when_lock_pid_is_alive_even_with_stale_mtime(self, monkeypatch, tmp_path):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        (tmp_path / 'update.lock').write_text('{}', encoding='utf-8')
+        lock = tmp_path / 'update.lock'
+        lock.write_text(
+            json.dumps({'pid': os.getpid(), 'state': 'active'}), encoding='utf-8',
+        )
+        stale = time.time() - 700  # would have failed the old 600s mtime window
+        os.utime(lock, (stale, stale))
         cfg = SimpleNamespace(update=SimpleNamespace(auto=True))
         called = []
 
@@ -195,30 +211,54 @@ class RaceGuardTests:
 
         assert result.status == 'deferred'
         assert result.detail == 'a manual update holds update.lock'
-        assert called == [], 'a fresh lock must short-circuit before any PyPI poll'
+        assert called == [], 'a live-pid lock must short-circuit before any PyPI poll'
 
     def test_deferred_takes_priority_over_disabled(self, monkeypatch, tmp_path):
-        """The guard sits ahead of the enabled check, so a fresh lock defers
-        even when auto-update is independently disabled -- 'deferred' is
-        never masked by 'disabled'."""
+        """The guard sits ahead of the enabled check, so a live-pid lock
+        defers even when auto-update is independently disabled --
+        'deferred' is never masked by 'disabled'."""
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-        (tmp_path / 'update.lock').write_text('{}', encoding='utf-8')
+        (tmp_path / 'update.lock').write_text(
+            json.dumps({'pid': os.getpid(), 'state': 'active'}), encoding='utf-8',
+        )
         cfg = SimpleNamespace(update=SimpleNamespace(auto=False))
 
         result = run_auto_update_check(config=cfg, current_version='0.1.0')
 
         assert result.status == 'deferred'
 
-    def test_not_deferred_when_update_lock_is_stale(self, monkeypatch, tmp_path):
+    def test_not_deferred_when_lock_pid_is_dead(self, monkeypatch, tmp_path):
+        """A crashed manual update leaves `state: active` behind with a pid
+        that no longer runs. That must read as NOT in progress regardless of
+        mtime (no age check exists any more), and the lock file must be left
+        untouched -- only `acquire_update_lock`/`UpdateLock` may mutate it."""
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         lock = tmp_path / 'update.lock'
-        lock.write_text('{}', encoding='utf-8')
-        stale = time.time() - 700  # past the 600s freshness window
-        os.utime(lock, (stale, stale))
+        payload = {'pid': 999999, 'state': 'active'}
+        lock.write_text(json.dumps(payload), encoding='utf-8')
+        monkeypatch.setattr(auto_update_mod, '_update_lock_pid_is_alive', lambda pid: False)
         cfg = SimpleNamespace(update=SimpleNamespace(auto=True))
 
         def fake_urlopen(req, timeout=None):
             return _FakeResp(_fake_pypi_response('0.1.0'))  # same version -> 'current'
+
+        result = run_auto_update_check(
+            config=cfg, current_version='0.1.0', urlopen=fake_urlopen,
+        )
+
+        assert result.status == 'current'
+        assert lock.exists(), 'a dead-pid lock must never be unlinked by this reader'
+        assert json.loads(lock.read_text(encoding='utf-8')) == payload
+
+    def test_not_deferred_when_lock_idle(self, monkeypatch, tmp_path):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        (tmp_path / 'update.lock').write_text(
+            json.dumps({'pid': None, 'state': 'idle'}), encoding='utf-8',
+        )
+        cfg = SimpleNamespace(update=SimpleNamespace(auto=True))
+
+        def fake_urlopen(req, timeout=None):
+            return _FakeResp(_fake_pypi_response('0.1.0'))
 
         result = run_auto_update_check(
             config=cfg, current_version='0.1.0', urlopen=fake_urlopen,
@@ -238,6 +278,173 @@ class RaceGuardTests:
         )
 
         assert result.status == 'current'
+
+    def test_held_os_lock_defers_install_even_when_pid_liveness_probe_misses_it(
+        self, monkeypatch, tmp_path,
+    ):
+        monkeypatch.setattr('daecore.paths.home', lambda: tmp_path)
+        monkeypatch.setattr(auto_update_mod, '_manual_update_lock_is_fresh', lambda: False)
+        handle = auto_update_mod.acquire_update_lock(tmp_path / 'update.lock')
+        assert handle is not None
+        installs = []
+
+        try:
+            result = run_auto_update_check(
+                config=SimpleNamespace(update=SimpleNamespace(auto=True)),
+                current_version='0.1.0',
+                urlopen=lambda *_args, **_kwargs: _FakeResp(
+                    _fake_pypi_response('0.2.0')
+                ),
+                install=lambda **kwargs: installs.append(kwargs),
+                now=1800000000.0,
+            )
+        finally:
+            handle.release()
+
+        assert result.status == 'deferred'
+        assert result.detail == 'update lock held'
+        assert installs == []
+
+
+class UpdateLockPidLivenessTests:
+    """Direct coverage of the pid-liveness protocol that replaced the old
+    mtime-abandonment window: `acquire_update_lock`'s state write,
+    `_update_lock_pid_is_alive`'s cross-platform probe, and
+    `_manual_update_lock_is_fresh`'s read contract."""
+
+    def test_acquire_writes_active_state_with_own_pid(self, tmp_path):
+        lock_path = tmp_path / 'update.lock'
+        handle = auto_update_mod.acquire_update_lock(lock_path)
+        assert handle is not None
+        try:
+            # Read back through the SAME handle the lock already holds: on
+            # Windows, `msvcrt.locking` is mandatory, so a second, separate
+            # `open()` (e.g. `lock_path.read_text()`) on the still-locked
+            # region raises `PermissionError` even from this same process.
+            handle._handle.seek(0)
+            content = handle._handle.read()
+            assert json.loads(content.decode('utf-8')) == {
+                'pid': os.getpid(),
+                'state': 'active',
+            }
+        finally:
+            handle.release()
+
+    def test_pid_is_alive_true_for_self(self):
+        """Exercises the REAL platform branch (ctypes SYNCHRONIZE on
+        Windows, os.kill(0) on POSIX) against this test process's own
+        pid -- guaranteed alive, no mocking, deterministic."""
+        assert auto_update_mod._update_lock_pid_is_alive(os.getpid()) is True
+
+    def test_pid_is_alive_false_for_nonpositive_pid(self):
+        assert auto_update_mod._update_lock_pid_is_alive(0) is False
+        assert auto_update_mod._update_lock_pid_is_alive(-1) is False
+
+    def test_pid_is_alive_posix_branch(self, monkeypatch):
+        """Forces the POSIX branch's three exception paths via a mocked
+        `os.kill` -- never the real syscall, so this is safe on any host
+        (including this Windows dev machine, where a real `os.kill` with
+        signal 0 can terminate the target rather than probe it)."""
+        monkeypatch.setattr(auto_update_mod.os, 'name', 'posix')
+
+        def _lookup_error(pid, sig):
+            raise ProcessLookupError()
+        monkeypatch.setattr(auto_update_mod.os, 'kill', _lookup_error)
+        assert auto_update_mod._update_lock_pid_is_alive(4242) is False
+
+        def _permission_error(pid, sig):
+            raise PermissionError()
+        monkeypatch.setattr(auto_update_mod.os, 'kill', _permission_error)
+        assert auto_update_mod._update_lock_pid_is_alive(4242) is True
+
+        monkeypatch.setattr(auto_update_mod.os, 'kill', lambda pid, sig: None)
+        assert auto_update_mod._update_lock_pid_is_alive(4242) is True
+
+    @pytest.mark.skipif(
+        sys.platform == 'win32',
+        reason='Windows keeps OpenProcess succeeding on a terminated pid while '
+               'this process still holds a handle to it (via Popen); only real '
+               'POSIX guarantees a spawn+wait pid is fully reaped and unusable.',
+    )
+    def test_pid_is_alive_false_for_really_dead_posix_pid(self):
+        import subprocess
+        proc = subprocess.Popen([sys.executable, '-c', 'pass'])
+        proc.wait()
+        assert auto_update_mod._update_lock_pid_is_alive(proc.pid) is False
+
+    def test_read_update_lock_state_absent_returns_none(self, tmp_path):
+        assert auto_update_mod._read_update_lock_state(tmp_path / 'update.lock') is None
+
+    def test_read_update_lock_state_corrupt_returns_none(self, tmp_path):
+        lock = tmp_path / 'update.lock'
+        lock.write_text('{not-json', encoding='utf-8')
+        assert auto_update_mod._read_update_lock_state(lock) is None
+
+    def test_manual_lock_is_fresh_false_when_dead_pid_and_not_unlinked(
+        self, monkeypatch, tmp_path,
+    ):
+        monkeypatch.setattr('daecore.paths.home', lambda: tmp_path)
+        lock = tmp_path / 'update.lock'
+        payload = {'pid': 999999, 'state': 'active'}
+        lock.write_text(json.dumps(payload), encoding='utf-8')
+        monkeypatch.setattr(auto_update_mod, '_update_lock_pid_is_alive', lambda pid: False)
+
+        assert auto_update_mod._manual_update_lock_is_fresh() is False
+        assert lock.exists()
+        assert json.loads(lock.read_text(encoding='utf-8')) == payload
+
+    def test_crashed_updater_lock_is_reacquired_and_reads_as_not_in_progress(
+        self, monkeypatch, tmp_path,
+    ):
+        """Simulates a crashed updater: the file carries a leftover
+        `state: active` + dead pid, but nothing in THIS test ever took the
+        OS-level lock on it (mirroring how a crashed process's OS lock is
+        released by the OS itself). A fresh `acquire_update_lock` must
+        succeed immediately, and the reader must report not-in-progress --
+        neither waits out any age window."""
+        monkeypatch.setattr('daecore.paths.home', lambda: tmp_path)
+        lock_path = tmp_path / 'update.lock'
+        payload = {'pid': 999999, 'state': 'active'}
+        lock_path.write_text(json.dumps(payload), encoding='utf-8')
+        monkeypatch.setattr(auto_update_mod, '_update_lock_pid_is_alive', lambda pid: False)
+
+        assert auto_update_mod._manual_update_lock_is_fresh() is False
+
+        handle = auto_update_mod.acquire_update_lock(lock_path)
+        assert handle is not None, 'a crashed holder must never block a fresh acquire'
+        handle.release()
+
+
+class UpdateLockTests:
+    def test_second_handle_contends_on_same_lock_path(self, tmp_path):
+        lock_path = tmp_path / 'nested' / 'update.lock'
+        first = auto_update_mod.acquire_update_lock(lock_path)
+        assert first is not None
+
+        try:
+            assert auto_update_mod.acquire_update_lock(lock_path) is None
+        finally:
+            first.release()
+
+    def test_release_keeps_idle_stale_file_and_allows_reacquire(
+        self, monkeypatch, tmp_path,
+    ):
+        monkeypatch.setattr('daecore.paths.home', lambda: tmp_path)
+        lock_path = tmp_path / 'update.lock'
+        first = auto_update_mod.acquire_update_lock(lock_path)
+        assert first is not None
+        first.release()
+
+        assert lock_path.exists()
+        assert json.loads(lock_path.read_text(encoding='utf-8')) == {
+            'pid': None,
+            'state': 'idle',
+        }
+        assert not auto_update_mod._manual_update_lock_is_fresh()
+
+        second = auto_update_mod.acquire_update_lock(lock_path)
+        assert second is not None
+        second.release()
 
 
 class PolicyGateTests:
@@ -420,6 +627,155 @@ class InstallPrimitiveTests:
         assert outcome.status == 'installed'
         assert create_called == [True]      # rebuilt
         assert flips == [target]
+
+
+class StableRelayRefreshTests:
+    """A successful runtime flip (`daecore update`'s CLI path OR the
+    scheduler-driven background auto-update -- both share `_flip_and_emit`)
+    must refresh the stable relay copy (`daecore.paths.relay_script_path`)
+    from the JUST-FLIPPED runtime's own `mcp_relay.py`, so a relay-code
+    change ships and stays protocol-compatible with the swapped daemon even
+    when no `daecore setup` subprocess runs afterward (the background
+    auto-update path never runs one)."""
+
+    @staticmethod
+    def _build_runtime_with_relay(target_dir, relay_body: bytes) -> None:
+        """Populate `target_dir` with a complete runtime (daecore console
+        script + python interpreter, mirroring `_make_complete_runtime`)
+        PLUS a `daecore/scripts/mcp_relay.py` under its site-packages."""
+        import sys as _sys
+        sub = 'Scripts' if _sys.platform == 'win32' else 'bin'
+        suffix = '.exe' if _sys.platform == 'win32' else ''
+        scripts = target_dir / sub
+        scripts.mkdir(parents=True, exist_ok=True)
+        (scripts / f'daecore{suffix}').write_text('', encoding='utf-8')
+        (scripts / f'python{suffix}').write_text('', encoding='utf-8')
+        site = (
+            target_dir / 'Lib' / 'site-packages' if _sys.platform == 'win32'
+            else target_dir / 'lib' / 'python3.12' / 'site-packages'
+        )
+        relay_dir = site / 'daecore' / 'scripts'
+        relay_dir.mkdir(parents=True, exist_ok=True)
+        (relay_dir / 'mcp_relay.py').write_bytes(relay_body)
+
+    def test_flip_refreshes_stable_relay_from_new_runtime(self, monkeypatch, tmp_path):
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        runtime_root = tmp_path / 'runtime'
+        relay_body = b'# relay v2 -- stdlib-only\n'
+
+        def fake_create(target):
+            self._build_runtime_with_relay(target, relay_body)
+
+        outcome = install_side_by_side(
+            target_version='0.2.0', runtime_root=runtime_root,
+            create_venv=fake_create,
+            pip_install=lambda v, t: None,
+            flip_current_symlink=lambda link, tgt: link.write_text(str(tgt), encoding='utf-8'),
+        )
+        assert outcome.status == 'installed'
+
+        from daecore.paths import relay_script_path
+        stable = relay_script_path()
+        assert stable.is_file(), 'a runtime flip must refresh the stable relay copy'
+        assert stable.read_bytes() == relay_body
+
+    def test_flip_relay_refresh_overwrites_across_repeated_updates(self, monkeypatch, tmp_path):
+        """A SECOND flip (a later `daecore update`) must overwrite the stable
+        copy with the NEW runtime's relay body -- not silently keep the
+        first one, which would ship stale relay code forever after the
+        first update."""
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        runtime_root = tmp_path / 'runtime'
+
+        def _install(version, body):
+            def fake_create(target):
+                self._build_runtime_with_relay(target, body)
+            return install_side_by_side(
+                target_version=version, runtime_root=runtime_root,
+                create_venv=fake_create,
+                pip_install=lambda v, t: None,
+                flip_current_symlink=lambda link, tgt: link.write_text(str(tgt), encoding='utf-8'),
+            )
+
+        _install('0.2.0', b'# relay v2\n')
+        outcome = _install('0.3.0', b'# relay v3\n')
+        assert outcome.status == 'installed'
+
+        from daecore.paths import relay_script_path
+        assert relay_script_path().read_bytes() == b'# relay v3\n'
+
+    def test_refresh_uses_atomic_replace_no_partial_dest_on_failure(self, monkeypatch, tmp_path):
+        """A copy interrupted mid-write must never corrupt the stable relay --
+        the prior file stays intact, no temp file is left behind, and a
+        later successful refresh still replaces cleanly."""
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        from daecore.paths import relay_script_path
+        stable = relay_script_path()
+        stable.parent.mkdir(parents=True, exist_ok=True)
+        old_body = b'# old relay body -- must survive an interrupted refresh\n'
+        stable.write_bytes(old_body)
+
+        runtime_root = tmp_path / 'runtime'
+        new_body = b'# new relay body\n'
+
+        def fake_create(target):
+            self._build_runtime_with_relay(target, new_body)
+
+        def _boom(*args, **kwargs):
+            raise OSError('disk full mid-copy')
+
+        with monkeypatch.context() as mp:
+            mp.setattr('shutil.copyfileobj', _boom)
+            outcome = install_side_by_side(
+                target_version='0.2.0', runtime_root=runtime_root,
+                create_venv=fake_create,
+                pip_install=lambda v, t: None,
+                flip_current_symlink=lambda link, tgt: link.write_text(str(tgt), encoding='utf-8'),
+            )
+        # The flip itself is independent of the relay refresh and must still succeed.
+        assert outcome.status == 'installed'
+
+        # The stable relay must be untouched -- old content, never truncated/partial.
+        assert stable.read_bytes() == old_body
+        leftovers = [p for p in stable.parent.iterdir() if p != stable]
+        assert leftovers == [], f'interrupted refresh left temp file(s) behind: {leftovers}'
+
+        # A subsequent, unpatched flip must still replace cleanly.
+        outcome2 = install_side_by_side(
+            target_version='0.3.0', runtime_root=runtime_root,
+            create_venv=lambda target: self._build_runtime_with_relay(target, new_body),
+            pip_install=lambda v, t: None,
+            flip_current_symlink=lambda link, tgt: link.write_text(str(tgt), encoding='utf-8'),
+        )
+        assert outcome2.status == 'installed'
+        assert stable.read_bytes() == new_body
+        leftovers = [p for p in stable.parent.iterdir() if p != stable]
+        assert leftovers == [], f'successful refresh left temp file(s) behind: {leftovers}'
+
+    def test_gc_incomplete_dir_rebuild_also_refreshes_relay(self, monkeypatch, tmp_path):
+        """The rebuild-on-incomplete-dir branch (a prior install left a venv
+        skeleton) reaches the same `_flip_and_emit` tail, so it must refresh
+        the stable relay copy too -- not just the fresh-build happy path."""
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        runtime_root = tmp_path / 'runtime'
+        target = runtime_root / 'daecore-0.2.0'
+        target.mkdir(parents=True)
+        (target / 'pyvenv.cfg').write_text('skeleton', encoding='utf-8')  # incomplete
+        relay_body = b'# rebuilt relay\n'
+
+        def _create(p):
+            self._build_runtime_with_relay(p, relay_body)
+
+        outcome = install_side_by_side(
+            target_version='0.2.0', runtime_root=runtime_root,
+            create_venv=_create,
+            pip_install=lambda v, t: None,
+            flip_current_symlink=lambda link, tgt: link.write_text(str(tgt), encoding='utf-8'),
+        )
+        assert outcome.status == 'installed'
+
+        from daecore.paths import relay_script_path
+        assert relay_script_path().read_bytes() == relay_body
 
 
 class VersionParsingTests:

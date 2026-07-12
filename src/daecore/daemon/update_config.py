@@ -1,6 +1,6 @@
 """Manage the ``[update].auto`` boolean in ``daecore.toml``.
 
-Backing module for ``daecore update --enable`` and ``daecore update --disable``.
+Backing module for ``daecore update --auto on`` and ``daecore update --auto off``.
 Uses ``tomlkit`` so the round-trip preserves user comments and the table order
 of every untouched section.
 

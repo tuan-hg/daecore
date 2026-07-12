@@ -153,7 +153,9 @@ class SideBySideUpdateIntegrationTests(unittest.TestCase):
             self.assertLess(warm_idx, reconcile_idx, h.calls)
 
             new_exe = str(up._exe(target, 'daecore'))
-            setup_call = next(c for c in h.calls if c[-4:] == ['setup', '--host', 'all', '--yes'])
+            setup_call = next(
+                c for c in h.calls if c[-5:] == ['setup', '--host', 'all', '--yes', '--force']
+            )
             reconcile_call = next(c for c in h.calls if c[-1] == 'reconcile')
             self.assertEqual(setup_call[0], new_exe)
             self.assertEqual(reconcile_call[0], new_exe)
@@ -176,7 +178,7 @@ class SideBySideUpdateIntegrationTests(unittest.TestCase):
             self.assertEqual(health.current_target, second)
             self.assertEqual(health.rollback_target, first)
 
-            # C7: side-by-side must never touch an existing runtime dir's
+            # Side-by-side must never touch an existing runtime dir's
             # contents -- the first dir's mtime is untouched by the second
             # update (only a NEW dir is created; nothing is written into `first`).
             self.assertEqual(first.stat().st_mtime, first_mtime_before)
@@ -196,7 +198,7 @@ class SideBySideUpdateIntegrationTests(unittest.TestCase):
             self.assertEqual(runtime.current_target(), first)
 
     def test_reupdate_after_rollback_reflips_and_preserves_live_runtime(self):
-        """Regression (adversarial S3 review, CRITICAL): update -> rollback ->
+        """Regression (adversarial review, CRITICAL): update -> rollback ->
         re-update the SAME source must re-flip `current` onto the target and
         must NOT let GC delete the live runtime.
 
@@ -266,7 +268,7 @@ class SideBySideUpdateIntegrationTests(unittest.TestCase):
             self.assertEqual(remaining, {second.name, third.name})
 
     def test_full_flag_does_not_delete_the_live_runtime(self):
-        """F2 (adversarial S3 review): `daecore update --full` on the ACTIVE
+        """Regression (adversarial review): `daecore update --full` on the ACTIVE
         version must NOT delete the live `current` dir (which would open a
         BROKEN window before rebuild). The pre-removal is skipped when the
         target dir resolves to the active runtime.
@@ -317,7 +319,10 @@ class SideBySideUpdateIntegrationTests(unittest.TestCase):
             # is best-effort and must not abort the update -- but the step
             # itself must render FAIL.
             self.assertEqual(rc, 0)
-            statuses = _statuses_for(shape(buf.getvalue()), 'restore onnxruntime-directml')
+            # The restore stage renders through term.phases(); a best-effort
+            # failure expands under the in-progress phase label ('restoring …',
+            # not the settled 'restored …'), and still exits 0.
+            statuses = _statuses_for(shape(buf.getvalue()), 'restoring onnxruntime-directml')
             self.assertIn('FAIL', statuses)
             self.assertNotIn('OK', statuses)
 

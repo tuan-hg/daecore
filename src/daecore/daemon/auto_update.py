@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from daecore._atomic_file import atomic_copy_file
 from daecore.daemon._version_util import parse_version_tuple
 
 PYPI_JSON_URL = 'https://pypi.org/pypi/daecore/json'
@@ -50,17 +51,6 @@ MINIMUM_RELEASE_AGE_SEC: float = 24 * 3600
 """Release must be at least this old before auto-update considers it.
 Buys 24 hours for the PyPI release to receive obvious-bug reports
 before any opted-in daemon installs it."""
-
-_UPDATE_LOCK_MAX_AGE_SEC: float = 600.0
-"""Age in seconds past which `update.lock` is treated as abandoned.
-
-Mirrors `mcp_launcher._UPDATE_LOCK_MAX_AGE_SEC` (600s). Kept as a
-duplicated literal rather than an import -- pulling in
-`daecore.scripts.mcp_launcher` here just to read one float would drag a
-large launcher module into the auto-update path for a single constant.
-The two already track each other by cross-reference comment (see also
-`update_commands._touch_lock`); keep them numerically in sync if either
-changes."""
 
 
 _TRUE_TOKENS = frozenset({'1', 'true', 'yes', 'on'})
@@ -103,6 +93,143 @@ class AutoUpdateCheckResult:
     latest_version: str | None = None
     detail: str = ''
     install_outcome: InstallOutcome | None = None
+
+
+@dataclass
+class UpdateLock:
+    """Process-held exclusive lock for one update transaction."""
+
+    path: Path
+    _handle: Any
+    _unlock: Callable[[int], None]
+    _released: bool = False
+
+    def touch(self) -> None:
+        """Refresh the lock's mtime without changing ownership or state.
+
+        Legacy, non-authoritative hint only: readers decide "in progress"
+        from the JSON ``state``/``pid`` written at acquire time and the
+        recorded pid's liveness, never from elapsed mtime. Kept so any
+        reader that still glances at mtime sees it move during a long
+        install.
+        """
+        if self._released:
+            return
+        try:
+            os.utime(self.path, None)
+        except OSError:
+            pass
+
+    def release(self) -> None:
+        """Publish the idle state, stale its mtime, and release the OS lock.
+
+        The idle ``state`` is what every reader keys on; the staled mtime
+        is a legacy hint only, kept for any reader that predates the
+        pid-liveness protocol.
+        """
+        if self._released:
+            return
+        try:
+            try:
+                _write_update_lock_state(
+                    self._handle,
+                    {'pid': None, 'state': 'idle'},
+                )
+            except OSError:
+                pass
+            try:
+                stale = time.time() - 3600
+                os.utime(self.path, (stale, stale))
+            except OSError:
+                pass
+        finally:
+            try:
+                self._unlock(self._handle.fileno())
+            except OSError:
+                pass
+            finally:
+                self._handle.close()
+                self._released = True
+
+    def __enter__(self) -> UpdateLock:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.release()
+
+
+def _write_update_lock_state(handle: Any, payload: dict[str, Any]) -> None:
+    handle.seek(0)
+    handle.write(json.dumps(payload).encode('utf-8'))
+    handle.truncate()
+    handle.flush()
+    os.fsync(handle.fileno())
+
+
+def acquire_update_lock(lock_path: Path) -> UpdateLock | None:
+    """Acquire the persistent update lock without blocking.
+
+    The file is never removed: OS-held ownership prevents concurrent
+    updates. The written JSON state (``{"pid": ..., "state": "active"}``)
+    is the authoritative signal readers key on -- `mcp_launcher.
+    _update_in_progress` and `_manual_update_lock_is_fresh` both check the
+    recorded pid's liveness, never the file's mtime. The mtime touch below
+    remains only as a best-effort freshness hint for any reader that
+    predates the pid-liveness protocol.
+    """
+    import errno as _errno
+
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    if os.name == 'nt':
+        import msvcrt
+
+        def _lock(fd: int) -> None:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+
+        def _unlock(fd: int) -> None:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        def _lock(fd: int) -> None:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        def _unlock(fd: int) -> None:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, 'O_BINARY', 0)
+    raw_fd = os.open(lock_path, flags, 0o600)
+    try:
+        handle = os.fdopen(raw_fd, 'r+b')
+    except OSError:
+        os.close(raw_fd)
+        raise
+
+    try:
+        handle.seek(0)
+        try:
+            _lock(handle.fileno())
+        except OSError as exc:
+            if exc.errno in {_errno.EACCES, _errno.EAGAIN}:
+                handle.close()
+                return None
+            raise
+        try:
+            _write_update_lock_state(handle, {'pid': os.getpid(), 'state': 'active'})
+            os.utime(lock_path, None)
+        except OSError:
+            try:
+                _unlock(handle.fileno())
+            finally:
+                handle.close()
+            raise
+    except Exception:
+        if not handle.closed:
+            handle.close()
+        raise
+    return UpdateLock(path=lock_path, _handle=handle, _unlock=_unlock)
 
 
 @dataclass
@@ -423,9 +550,10 @@ def _flip_and_emit(
     """Flip ``current`` onto ``target_dir`` and record the install event.
 
     Shared tail of the fresh-build and adopt-existing paths — both end in the
-    same atomic flip + ``update.installed`` emit. ``prior_dir`` (the pointer's
-    target before the flip) rides the event as the rollback target. A flip
-    failure is the one way an otherwise-provisioned runtime still fails."""
+    same atomic flip + stable-relay refresh + ``update.installed`` emit.
+    ``prior_dir`` (the pointer's target before the flip) rides the event as
+    the rollback target. A flip failure is the one way an otherwise-
+    provisioned runtime still fails."""
     flip_fn = (
         flip_current_symlink
         if flip_current_symlink is not None
@@ -440,6 +568,7 @@ def _flip_and_emit(
             target_dir=target_dir,
             detail=f'symlink flip failed: {exc}',
         )
+    _refresh_stable_relay(target_dir)
     _emit_install_event(
         target_version=target_version,
         target_dir=target_dir,
@@ -450,6 +579,53 @@ def _flip_and_emit(
         target_dir=target_dir,
         detail=f'{detail_verb} {target_version} at {target_dir}',
     )
+
+
+def _refresh_stable_relay(target_dir: Path) -> None:
+    """Re-copy the just-flipped runtime's ``mcp_relay.py`` to the stable,
+    GC-immune path host MCP configs point at (``daecore.paths.relay_script_path``).
+
+    Runs on EVERY successful flip -- the interactive ``daecore update`` CLI
+    path and the scheduler-driven background auto-update alike, since both
+    share this tail (``install_side_by_side`` -> ``_flip_and_emit``) -- so a
+    relay-code change ships and stays protocol-compatible with the swapped
+    daemon even when no ``daecore setup`` subprocess runs afterward (the
+    background auto-update path never runs one).
+
+    Located by path arithmetic under ``target_dir``, never by import: this
+    process may still have an OLDER runtime's modules loaded, so ``import
+    daecore.scripts.mcp_relay`` here could silently resolve to the WRONG
+    copy -- and the relay module itself must stay import-free of ``daecore``
+    regardless of who is copying it. Mirrors ``_seed_dist_version``'s
+    Windows/POSIX site-packages discovery.
+
+    Best-effort: any I/O failure here must never fail an otherwise-successful
+    install -- the stable relay path is a robustness enhancement, not an
+    install prerequisite. The copy itself is atomic (see
+    :func:`daecore._atomic_file.atomic_copy_file`) so a daemon reading the stable path mid-refresh
+    never observes a half-written file, and an interrupted refresh never
+    corrupts the relay the just-swapped daemon is still serving through.
+    """
+    site_dirs = [target_dir / 'Lib' / 'site-packages']  # Windows venv layout
+    try:
+        site_dirs.extend(sorted((target_dir / 'lib').glob('python*/site-packages')))  # POSIX
+    except OSError:
+        pass
+    source = None
+    for site in site_dirs:
+        candidate = site / 'daecore' / 'scripts' / 'mcp_relay.py'
+        if candidate.is_file():
+            source = candidate
+            break
+    if source is None:
+        return
+    try:
+        from daecore.paths import relay_script_path
+        dest = relay_script_path()
+        dest.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return
+    atomic_copy_file(source, dest)
 
 
 def run_auto_update_check(
@@ -464,10 +640,11 @@ def run_auto_update_check(
 
     The scheduler calls this function. It is intentionally self-contained
     and injection-friendly so tests never touch the network or spawn pip.
-    A fresh `update.lock` -- a manual `daecore update` in flight -- short-
-    circuits to `status='deferred'` before any network poll, so a
-    background check can never race the venv replacement a manual update
-    is in the middle of.
+    An `update.lock` actively held by a live manual `daecore update` --
+    checked by pid liveness, never by mtime -- short-circuits to
+    `status='deferred'` before any network poll, so a background check
+    can never race the venv replacement a manual update is in the middle
+    of.
     """
     resolved_current = current_version or _current_package_version()
     if _manual_update_lock_is_fresh():
@@ -534,7 +711,20 @@ def run_auto_update_check(
         )
 
     install_fn = install or install_side_by_side
-    outcome = install_fn(target_version=latest)
+    from daecore.paths import home
+    update_lock = acquire_update_lock(home() / 'update.lock')
+    if update_lock is None:
+        return AutoUpdateCheckResult(
+            status='deferred',
+            current_version=resolved_current,
+            latest_version=latest,
+            detail='update lock held',
+        )
+    try:
+        update_lock.touch()
+        outcome = install_fn(target_version=latest)
+    finally:
+        update_lock.release()
     if outcome.status == 'installed':
         _emit_update_event(
             'update.pending_restart',
@@ -551,7 +741,7 @@ def run_auto_update_check(
             current_version=resolved_current,
             target_version=latest,
             detail=outcome.detail,
-            action_hint='run daecore doctor --fix and retry daecore update --enable',
+            action_hint='run daecore doctor --fix and retry daecore update',
         )
     return AutoUpdateCheckResult(
         status=outcome.status,
@@ -562,23 +752,99 @@ def run_auto_update_check(
     )
 
 
-def _manual_update_lock_is_fresh() -> bool:
-    """True while a manual `daecore update` appears to be in flight.
+def _update_lock_pid_is_alive(pid: int) -> bool:
+    """Liveness probe for the pid recorded in `update.lock`'s JSON state.
 
-    Reads `~/.daecore/update.lock`'s mtime without mutating it -- reaping
-    an abandoned lock is `mcp_launcher._update_in_progress`'s job on its
-    own read path, not this guard's. A lock younger than
-    `_UPDATE_LOCK_MAX_AGE_SEC` is treated as held by a live manual update;
-    a missing or older lock means no manual update is in progress and the
-    scheduler-driven check proceeds as usual.
+    Mirrors `mcp_launcher._update_lock_pid_is_alive` -- duplicated rather
+    than imported. `mcp_launcher` is a thin, stdlib-only launcher that
+    must never import this (or any) daemon module, and this reader must
+    not import the launcher script either, so each side keeps its own
+    copy; keep the two bodies in sync if either changes.
+
+    Deliberately separate from a PROCESS_QUERY_LIMITED_INFORMATION-based
+    helper elsewhere in the codebase (`mcp_launcher._process_alive`,
+    `storage.janitor._pid_alive`): those treat a Windows ACCESS_DENIED as
+    "alive" -- a carve-out for daemons a sandboxed MCP host cannot
+    inspect. An update-lock holder is always this daemon's own spawned
+    updater (same user), so the minimal SYNCHRONIZE right is enough and a
+    plain OpenProcess failure means dead; no ACCESS_DENIED carve-out
+    applies here.
+
+    Windows: `OpenProcess(SYNCHRONIZE, False, pid)` -- a nonzero handle
+    means the pid is a live process (closed immediately; this is a probe,
+    not a retained handle). Never `os.kill` on Windows: signal 0 there can
+    actually terminate the target instead of merely probing it.
+
+    POSIX: `os.kill(pid, 0)` -- `ProcessLookupError` means the pid is
+    gone, `PermissionError` means it exists but signaling it needs a
+    privilege this process lacks (still alive), and a clean return also
+    means alive.
     """
-    from daecore.paths import home
-    lock = home() / 'update.lock'
+    if pid <= 0:
+        return False
+    if os.name == 'nt':
+        import ctypes
+        synchronize = 0x00100000  # SYNCHRONIZE -- minimal right, just probing liveness
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        handle = kernel32.OpenProcess(synchronize, False, pid)
+        if not handle:
+            return False
+        kernel32.CloseHandle(handle)
+        return True
     try:
-        age = time.time() - lock.stat().st_mtime
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
     except OSError:
         return False
-    return age < _UPDATE_LOCK_MAX_AGE_SEC
+    return True
+
+
+def _read_update_lock_state(lock_path: Path) -> dict | None:
+    """Parse `update.lock`'s JSON payload, or None if absent/corrupt.
+
+    Never mutates or removes the file -- `acquire_update_lock`/`UpdateLock`
+    own the lock's lifecycle end to end; a reader that unlinked on a parse
+    miss could let a second updater create+lock a NEW inode while the
+    first is still mid-install.
+    """
+    try:
+        return json.loads(lock_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+
+
+def _manual_update_lock_is_fresh() -> bool:
+    """True while a manual `daecore update` appears to be actively in flight.
+
+    Despite the name (kept for call-site and test-monkeypatch
+    compatibility), this is no longer an mtime-freshness check -- it is a
+    pid-liveness check. Reads `~/.daecore/update.lock`'s JSON state
+    without mutating or unlinking it: reaping a lock left behind by a
+    crashed updater is `mcp_launcher._update_in_progress`'s job on its own
+    read path, not this guard's, and it too never unlinks -- the OS
+    already released a dead holder's lock, so the inode is harmless.
+
+    A lock reads as held by a live update IFF its JSON ``state`` is
+    ``"active"`` AND the recorded pid is still alive
+    (`_update_lock_pid_is_alive`). A crashed updater leaves `state:
+    active` behind with a pid that no longer runs -- that reads False
+    here regardless of how old the file's mtime is, so a fresh
+    `acquire_update_lock` right after this check succeeds immediately
+    instead of waiting out a fixed age window. An idle, absent, or
+    unparseable lock also reads False.
+    """
+    from daecore.paths import home
+    state = _read_update_lock_state(home() / 'update.lock')
+    if not isinstance(state, dict) or state.get('state') != 'active':
+        return False
+    try:
+        pid = int(state.get('pid'))
+    except (TypeError, ValueError):
+        return False
+    return _update_lock_pid_is_alive(pid)
 
 
 def _current_package_version() -> str:
@@ -587,6 +853,102 @@ def _current_package_version() -> str:
         return __version__
     except ImportError:
         return '0.0.0'
+
+
+SEED_ENV_VAR = 'DAECORE_SEED_VENV'
+"""Set by the pipx entry stub when it re-execs into the active runtime: the
+absolute path of the seed venv the invocation came through.
+
+The redirect otherwise hides external package-manager updates forever: after
+a `pipx upgrade`/`pipx install --force` the seed carries new code but
+`runtime/current` still names the old runtime, every invocation lands in the
+old code, and fingerprint detection runs THERE — where the stored
+fingerprints match its own package, so nothing reads as drifted. Carrying
+the seed identity across the redirect lets the running runtime compare
+versions and report the drift; convergence stays on the managed path
+(`daecore update` installs side-by-side and flips as usual)."""
+
+
+@dataclass(frozen=True)
+class SeedDrift:
+    """The pipx seed carries a NEWER base version than the active runtime.
+
+    Only the newer direction is drift: an external install put code in the
+    seed that the pointer redirect hides. The seed being OLDER is the
+    designed steady state of side-by-side updates — the managed updater
+    flips ``runtime/current`` and never touches the seed venv, so after the
+    first update the seed trails the runtime for the install's lifetime.
+    Reporting that would WARN forever with a "fix" that cannot converge it.
+    """
+
+    seed_version: str
+    active_version: str
+
+
+def _base_version(version: str) -> str:
+    """PEP 440 public part. A `+local` label (e.g. the `+src<hash>` a
+    source-tree install stamps) names a variant of the SAME release, so it
+    never counts as seed drift."""
+    return version.split('+', 1)[0]
+
+
+def _seed_dist_version(venv: Path) -> str | None:
+    """Version of the daecore distribution installed in ``venv``, read from
+    the ``daecore-<version>.dist-info`` directory name under site-packages.
+
+    A pure filesystem probe: nothing is executed or imported from the
+    foreign venv, so a newer (or broken) seed can never crash the running
+    process. None when the venv or its dist-info cannot be found.
+    """
+    candidates = [venv / 'Lib' / 'site-packages']  # Windows venv layout
+    try:
+        candidates.extend(sorted((venv / 'lib').glob('python*/site-packages')))  # POSIX
+    except OSError:
+        pass
+    for site in candidates:
+        try:
+            infos = sorted(site.glob('daecore-*.dist-info'))
+        except OSError:
+            continue
+        for info in infos:
+            version = info.name[len('daecore-'):-len('.dist-info')]
+            if version:
+                return version
+    return None
+
+
+def detect_seed_drift(environ: dict | None = None) -> SeedDrift | None:
+    """Detect a pipx seed whose base version is NEWER than the running runtime.
+
+    Returns None when the process was not launched through the entry stub
+    (``DAECORE_SEED_VENV`` unset — direct venv runs, ``python -m daecore``,
+    tests), when the seed version cannot be read or ordered, or when the
+    seed is the same release or older. Older-or-equal is not drift: the
+    managed updater advances the runtime and never the seed, so the seed
+    trailing the runtime is the permanent steady state after the first
+    update — only a NEWER seed means an external install landed code the
+    pointer redirect would otherwise hide forever.
+    """
+    env = environ if environ is not None else os.environ
+    seed_path = (env.get(SEED_ENV_VAR) or '').strip()
+    if not seed_path:
+        return None
+    seed_version = _seed_dist_version(Path(seed_path))
+    if not seed_version:
+        return None
+    active = _current_package_version()
+    if _base_version(seed_version) == _base_version(active):
+        return None
+    try:
+        seed_newer = (
+            parse_version_tuple(_base_version(seed_version))
+            > parse_version_tuple(_base_version(active))
+        )
+    except Exception:  # noqa: BLE001 — unorderable versions cannot claim drift
+        return None
+    if not seed_newer:
+        return None
+    return SeedDrift(seed_version=seed_version, active_version=active)
 
 
 def _emit_update_event(kind: str, level: str, **fields) -> None:

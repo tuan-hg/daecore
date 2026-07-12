@@ -171,34 +171,101 @@ def _spawn_lock_path() -> Path:
     return _daecore_home() / "spawn.lock"
 
 
-_UPDATE_LOCK_MAX_AGE_SEC = 600.0
-
-
 def _update_lock_path() -> Path:
     return _daecore_home() / "update.lock"
 
 
+def _read_update_lock_state() -> dict | None:
+    """Return parsed `update.lock` JSON state, or None if absent/corrupt.
+
+    Never mutates or removes the file -- the OS-held lock
+    (`auto_update.acquire_update_lock`) is the only party allowed to
+    release it; a reader that unlinked on a parse miss could let a second
+    updater create+lock a NEW inode while the first is still mid-install.
+    """
+    try:
+        return json.loads(_update_lock_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _update_lock_pid_is_alive(pid: int) -> bool:
+    """Liveness probe for the pid recorded in `update.lock`'s JSON state.
+
+    Mirrors `daecore.daemon.auto_update._update_lock_pid_is_alive` --
+    duplicated rather than imported. This launcher is a thin, stdlib-only
+    script that must never import daemon modules, and the daemon-side
+    reader must not import this launcher script either, so each side
+    keeps its own copy; keep the two bodies in sync if either changes.
+
+    Deliberately separate from `_process_alive` (used for daemon-pidfile
+    trust, below): that helper requests PROCESS_QUERY_LIMITED_INFORMATION
+    and treats a Windows ACCESS_DENIED as "alive" -- a carve-out for
+    daemons a sandboxed MCP host cannot inspect. An update-lock holder is
+    always this host's own spawned updater (same user), so the minimal
+    SYNCHRONIZE right is enough and a plain OpenProcess failure means
+    dead; no ACCESS_DENIED carve-out applies here.
+
+    Windows: `OpenProcess(SYNCHRONIZE, False, pid)` -- a nonzero handle
+    means the pid is a live process (closed immediately; this is a probe,
+    not a retained handle). Never `os.kill` on Windows: signal 0 there can
+    actually terminate the target instead of merely probing it.
+
+    POSIX: `os.kill(pid, 0)` -- `ProcessLookupError` means the pid is
+    gone, `PermissionError` means it exists but signaling it needs a
+    privilege this process lacks (still alive), and a clean return also
+    means alive.
+    """
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        synchronize = 0x00100000  # SYNCHRONIZE -- minimal right, just probing liveness
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = kernel32.OpenProcess(synchronize, False, pid)
+        if not handle:
+            return False
+        kernel32.CloseHandle(handle)
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
 def _update_in_progress() -> bool:
-    """True while `daecore update` holds the venv-replacement window open.
+    """True while `daecore update` holds the update lock with a live pid.
 
     A host launching a relay mid-update would re-lock the very executables
     the updater must replace (relays respawn within seconds of a sweep —
     observed live), failing the install with EPERM. Hosts get a clean
-    refusal instead and reconnect after the update finishes. A stale lock
-    (crashed/killed updater) is ignored and removed.
+    refusal instead and reconnect after the update finishes.
+
+    In-progress is decided by the lock's JSON state, never by mtime: the
+    lock reads as held IFF its ``state`` is ``"active"`` AND the recorded
+    pid is still alive (`_update_lock_pid_is_alive`). A crashed updater
+    leaves `state: active` behind with a pid that no longer runs -- the OS
+    already released the file lock when that process died, so this reads
+    False, and the file is NEVER unlinked here: the lock's own acquire/
+    release protocol (`auto_update.acquire_update_lock`/`UpdateLock`) owns
+    its lifecycle end to end, and a reader that deleted it could let a
+    second updater create+lock a NEW inode while the first is still
+    installing -- the exact race an OS-held lock exists to prevent. An
+    idle, absent, or unparseable lock also reads False.
     """
-    lock = _update_lock_path()
+    state = _read_update_lock_state()
+    if not isinstance(state, dict) or state.get("state") != "active":
+        return False
     try:
-        age = time.time() - lock.stat().st_mtime
-    except OSError:
+        pid = int(state.get("pid"))
+    except (TypeError, ValueError):
         return False
-    if age > _UPDATE_LOCK_MAX_AGE_SEC:
-        try:
-            lock.unlink()
-        except OSError:
-            pass
-        return False
-    return True
+    return _update_lock_pid_is_alive(pid)
 
 
 def _read_pidfile() -> dict | None:
@@ -1108,7 +1175,8 @@ _PROXY_HEALTHY_SESSION_SEC = 10.0
 # window). The relay extends its reconnect window to this while update.lock is
 # held, so it waits out the update and adopts the new-version daemon instead of
 # giving up and forcing the host to /mcp. Bounded so a stale lock can't hang the
-# relay forever (_update_in_progress also self-clears a stale lock by age).
+# relay forever (_update_in_progress reads a crashed updater's leftover
+# `state: active` lock as not-held once its pid is dead, never by mtime age).
 _UPDATE_RECONNECT_WINDOW_SEC = 300.0
 
 # Replay policy is FAIL-CLOSED: after a daemon swap, only protocol-level
@@ -1761,6 +1829,11 @@ def _run_module_or_source_script(script: Path) -> None:
         return
     _bootstrap_source_checkout(script)
     _route_and_run()
+
+
+def run_source_entrypoint(script: Path) -> None:
+    """Run a thin source-checkout entry point through the shared dispatcher."""
+    _run_module_or_source_script(script)
 
 
 if __name__ == "__main__":
