@@ -22,8 +22,9 @@ from __future__ import annotations
 
 import argparse
 import sys
+import textwrap
 
-_TAGLINE = 'local memory infrastructure for AI agents'
+_TAGLINE = 'local context infrastructure for AI agents'
 
 # Root-help layout: section heading -> ordered top-level verbs. Membership is
 # layout only; names missing from the live parser are skipped, and visible
@@ -47,6 +48,21 @@ _FRONT_DOOR_SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 _INDENT = '  '
+
+
+class DesignedVerbParser(argparse.ArgumentParser):
+    """Standalone verb parser using the shared help and usage-error chrome.
+
+    Setup and install own their argument surfaces outside the root parser, but
+    operators should not see a different visual system at that delegation seam.
+    """
+
+    def error(self, message):
+        render_usage_error(self.prog, message)
+        self.exit(2)
+
+    def print_help(self, file=None):
+        restyled_verb_help(self, stream=file or sys.stdout)
 
 
 def _command_help_map(parser: argparse.ArgumentParser) -> dict[str, str]:
@@ -73,18 +89,31 @@ def _subparsers_action(parser: argparse.ArgumentParser):
 
 
 def _rows(names, help_map, *, stream, accent=False) -> list[str]:
-    """Aligned ``name  description`` rows for the names present in help_map."""
+    """Aligned ``name  description`` rows with hanging-indent wrapping."""
     from daecore import term
     present = [n for n in names if n in help_map]
     if not present:
         return []
     width = max(len(n) for n in present) + 2
+    value_column = len(_INDENT) + width
+    value_width = max(8, term.term_width(stream) - value_column)
     lines = []
     for name in present:
         label = term.style(name, 'cyan', stream=stream) if accent else name
         pad = ' ' * (width - len(name))
-        desc = term.style(help_map[name], 'dim', stream=stream)
-        lines.append(f'{_INDENT}{label}{pad}{desc}')
+        chunks = textwrap.wrap(
+            help_map[name],
+            width=value_width,
+            break_long_words=True,
+            break_on_hyphens=False,
+        ) or ['']
+        lines.append(
+            f'{_INDENT}{label}{pad}{term.style(chunks[0], "dim", stream=stream)}'
+        )
+        lines.extend(
+            ' ' * value_column + term.style(chunk, 'dim', stream=stream)
+            for chunk in chunks[1:]
+        )
     return lines
 
 
@@ -152,14 +181,17 @@ def render_root_help(parser: argparse.ArgumentParser, *, stream=None) -> None:
             + term.style("more via 'daecore <group> --help'", 'dim', stream=s) + '\n'
         )
     s.write('\n' + _heading('options', stream=s) + '\n')
-    for flag, text in (
+    options = (
         ('--version', 'print the installed version'),
         ('--config', 'path to daecore.toml (default: ./daecore.toml)'),
         ('--debug', 'full tracebacks on unexpected errors'),
         ('-h, --help', 'show this help'),
-    ):
-        pad = ' ' * (12 - len(flag))
-        s.write(f'{_INDENT}{flag}{pad}{term.style(text, "dim", stream=s)}\n')
+    )
+    s.write('\n'.join(_rows(
+        (flag for flag, _ in options),
+        dict(options),
+        stream=s,
+    )) + '\n')
     s.flush()
 
 

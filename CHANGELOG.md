@@ -2894,8 +2894,8 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
   missing, leave unchanged via content-hash) instead of a full rebuild.
   No manual `refresh_archive` required. Default ON; disable with
   `[live_reindex] enabled = false` in `daecore.toml`. Debounce default
-  500ms; tune via `[live_reindex] debounce_ms`. New `[live]` install
-  extra adds `watchdog>=4.0`. Watcher dies → `watcher_failed` event
+  500ms; tune via `[live_reindex] debounce_ms`. The default install includes
+  `watchdog>=4.0`. Watcher dies → `watcher_failed` event
   emitted to `~/.daecore/reindex_events.jsonl` so Console can show
   "live updates paused"; restart daecore-mcp to resume. First-match
   semantics on overlapping `[[sources]]` globs (full `refresh_archive`
@@ -2951,7 +2951,7 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
   - `live-reindex` — WARN if `[live_reindex].enabled = true` but
     `watchdog` isn't installed (silent-degradation footgun: the
     config says yes, the runtime says no, edits aren't picked up).
-    Suggests `pip install daecore[live]`.
+    Suggests repairing the managed runtime with `daecore update --full`.
   - `source-globs` — WARN when two `[[sources]]` blocks resolve to
     overlapping files. Live-reindex uses first-match (the cheap
     delta path); `refresh_archive` walks all sources. The two paths

@@ -627,8 +627,9 @@ def _start_file_watcher() -> None:
             from watchdog.observers import Observer
         except ImportError:
             print(
-                "daecore: live reindex requested but `watchdog` not installed. "
-                "Install the [live] extra: `pip install daecore[live]`. "
+                "daecore: live reindex requested but the active runtime is "
+                "missing its `watchdog` dependency. Repair it with "
+                "`daecore update --full`. "
                 "Falling back to manual `refresh_archive` until then.",
                 file=sys.stderr,
             )

@@ -4,7 +4,7 @@ import json
 from datetime import UTC, datetime, timedelta
 
 
-def test_live_reindex_missing_watchdog_is_info(monkeypatch):
+def test_live_reindex_missing_watchdog_is_actionable_warning(monkeypatch):
     from daecore.doctor import checks
 
     monkeypatch.setattr(checks, "_WATCHDOG_AVAILABLE", False, raising=False)
@@ -13,8 +13,9 @@ def test_live_reindex_missing_watchdog_is_info(monkeypatch):
     _finding_1 = checks._check_live_reindex(config)
     name, status, message = _finding_1.name, _finding_1.status, _finding_1.message
     assert name == "live-reindex"
-    assert status == "INFO"
-    assert "pip install daecore[live]" in message
+    assert status == "WARN"
+    assert "daecore update --full" in message
+    assert "daecore[live]" not in message
 
 
 def test_event_log_errors_filters_stale_history(tmp_path, monkeypatch):

@@ -54,7 +54,7 @@ class TestBareInvocations:
         help_screens.render_front_door(build_parser(), stream=buf)
         out = buf.getvalue()
         assert out.startswith('daecore ')
-        assert 'local memory infrastructure' in out
+        assert 'local context infrastructure' in out
         assert 'getting started' in out
         assert 'everyday' in out
         assert "'daecore --help' lists all commands" in out
@@ -90,6 +90,35 @@ class TestHelpScreens:
         for member in ('stats', 'explain', 'inspect', 'info'):
             assert member in helped.stdout
             assert member in bare.stderr
+
+    def test_designed_help_wraps_descriptions_to_terminal_width(self, monkeypatch):
+        monkeypatch.setenv('COLUMNS', '60')
+
+        for argv in (('--help',), ('memory', '--help')):
+            result = _run_cli(*argv)
+            assert result.returncode == 0
+            assert max(map(len, result.stdout.splitlines())) <= 60
+
+        memory = _run_cli('memory', '--help')
+        lines = memory.stdout.splitlines()
+        reclassify = next(i for i, line in enumerate(lines) if line.startswith('  reclassify'))
+        assert lines[reclassify + 1].startswith(' ' * 21)
+
+    def test_delegated_verb_help_uses_designed_chrome(self, monkeypatch):
+        monkeypatch.setenv('FORCE_COLOR', '1')
+        monkeypatch.delenv('NO_COLOR', raising=False)
+
+        for verb in ('setup', 'install'):
+            result = _run_cli(verb, '--help')
+            assert result.returncode == 0
+            assert '\x1b[2moptions\x1b[0m' in result.stdout
+
+    def test_delegated_verb_errors_use_designed_shape(self):
+        result = _run_cli('setup', '--scope', 'invalid')
+
+        assert result.returncode == 2
+        assert 'usage:' not in result.stderr
+        assert "see 'daecore setup --help'" in result.stderr
 
 
 class TestUsageErrors:

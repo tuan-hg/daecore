@@ -64,6 +64,11 @@ dependencies = [
     # machine-derived weak tier and `DAECORE_ENCRYPT_AT_REST=1` refuses
     # to start unless `_ALLOW_WEAK=1` is also set.
     "keyring>=24.0",
+    # Live reindex is enabled by default and advertised as normal operation.
+    # Watchdog uses native filesystem events, so it adds no polling loop or
+    # meaningful idle cost; keeping it in the base runtime also ensures the
+    # side-by-side updater cannot silently drop live reindex.
+    "watchdog>=4.0",
     # SQLCipher driver for encrypted canonical storage. Promoted from
     # the `[sqlcipher]` extra to a base dependency: the migrate verb,
     # backup, and portable export/import paths all import it
@@ -145,14 +150,6 @@ training = [
 # Eval-harness deps (run_eval.py + bootstrap CIs in stats_utils.py).
 eval = [
     "scipy>=1.11",
-]
-# File-watcher dep for `[live_reindex]`. Watchdog uses native FS events
-# (inotify / ReadDirectoryChangesW / FSEvents) so idle CPU is ~0; idle
-# polling at 500ms over a multi-source globbed corpus would burn cycles.
-# When this extra is missing, server.py degrades to "no live reindex"
-# with a stderr warning instead of crashing.
-live = [
-    "watchdog>=4.0",
 ]
 # Daecore UI (`daecore console`) — localhost FastAPI server + static
 # React bundle. Optional extra; no runtime dependency from the wheel

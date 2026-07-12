@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from daecore import envconf
+from daecore.cli.help_screens import DesignedVerbParser
 from daecore.observability.rotate import append_with_rotation as _rotate_append
 from daecore.paths import home
 from daecore.setup.fs_probe import (
@@ -86,7 +87,7 @@ class StepResult:
 
 def build_parser() -> argparse.ArgumentParser:
     """Argparse surface for `daecore install`. Reused by tests + delegate."""
-    p = argparse.ArgumentParser(
+    p = DesignedVerbParser(
         prog='daecore install',
         description=(
             'Bootstrap a working Daecore install in one shot -- '

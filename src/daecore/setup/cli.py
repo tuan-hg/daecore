@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .. import _version
+from ..cli.help_screens import DesignedVerbParser
 from .auto_repair import (
     scrub_dispatcher_orphan_entries as _scrub_dispatcher_orphan_entries,
 )
@@ -79,7 +80,7 @@ def build_parser() -> argparse.ArgumentParser:
     Kept separate so `daecore.cli` can attach it to the top-level
     subparsers without circular imports.
     """
-    p = argparse.ArgumentParser(
+    p = DesignedVerbParser(
         prog='daecore setup',
         description='Wire Daecore into agent hosts (Claude Code, Codex, Cursor, Copilot, AGENTS.md).',
     )

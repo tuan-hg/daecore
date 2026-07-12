@@ -747,11 +747,14 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
             'cross-machine clock or provenance drift; --fix cannot resolve.'
         ),
     ),
-    # Informational signals — --fix surfaces them but cannot resolve.
+    # Operator-owned signals — --fix surfaces them but cannot resolve.
     'live-reindex': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='Optional dependency only: install `watchdog` with `pip install daecore[live]` to enable live reindex.',
+        description=(
+            'The active runtime is missing the base `watchdog` dependency. '
+            'Run `daecore update --full` to enable live reindex.'
+        ),
     ),
     'event-log-errors': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,

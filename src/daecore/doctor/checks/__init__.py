@@ -353,7 +353,7 @@ def _check_fs_virtualization(config) -> DoctorFinding:
 
 
 def _check_live_reindex(config) -> DoctorFinding:
-    """Live reindex needs ``watchdog``; warn loudly if enabled-but-missing.
+    """Live reindex needs the base ``watchdog`` runtime dependency.
 
     Without this, ``[live_reindex] enabled = true`` silently degrades to
     "no auto-refresh" with only a stderr line at daecore-mcp boot. The
@@ -365,10 +365,10 @@ def _check_live_reindex(config) -> DoctorFinding:
     if not _WATCHDOG_AVAILABLE:
         return DoctorFinding(
             'live-reindex',
-            'INFO',
-            '[live_reindex].enabled=true but `watchdog` not installed; '
-            'live reindex is disabled until installed. Install with '
-            '`pip install daecore[live]`.',
+            'WARN',
+            '[live_reindex].enabled=true but the active runtime is missing '
+            'its `watchdog` dependency; live reindex is disabled. Repair the '
+            'managed runtime with `daecore update --full`.',
         )
     quiet = getattr(config.live_reindex, 'quiet_window_ms', '?')
     max_wait = getattr(config.live_reindex, 'max_wait_ms', '?')
