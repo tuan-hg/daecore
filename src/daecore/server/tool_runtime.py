@@ -101,7 +101,7 @@ def _assert_recall_breach_gate(tool_name: str) -> None:
             code=MCP_TOOL_CONFIG_ERROR_CODE,
             message=(
                 f'{tool_name}: recall refused — Archon breach active. '
-                f'Operator must run `daecore breach acknowledge` to clear. '
+                f'Operator must run `daecore archon acknowledge` to clear. '
                 f'Detail: {exc.state.detail!r}'
             ),
             data={
@@ -167,12 +167,28 @@ def _dispatch_autonomous_forget_sweep() -> None:
 
 def run_mcp_tool(tool_name: str, ctx: Any | None, fn: Callable[[], _T]) -> _T:
     """Run ``fn`` under the configured native MCP tool deadline."""
-    _dispatch_autonomous_forget_sweep()
-    timeout_sec = _resolve_timeout_seconds()
-    if timeout_sec <= 0:
+    def _run_guarded() -> _T:
+        if tool_name != 'health':
+            import daecore.server as _server
+            from daecore.storage.fs_safety import ensure_active_config_filesystems
+
+            ensure_active_config_filesystems(_server._get_config())
+            _dispatch_autonomous_forget_sweep()
         return fn()
 
+    timeout_sec = _resolve_timeout_seconds()
     client_id = _client_id(ctx)
+    if timeout_sec <= 0:
+        try:
+            return _run_guarded()
+        except Exception as exc:
+            if isinstance(exc, McpError):
+                raise
+            known_error = _known_tool_error(tool_name, client_id, exc)
+            if known_error is not None:
+                raise known_error from exc
+            raise
+
     if not _acquire_worker_slot():
         _emit_tool_busy_event(tool_name, client_id)
         raise _busy_error(tool_name, client_id)
@@ -182,7 +198,7 @@ def run_mcp_tool(tool_name: str, ctx: Any | None, fn: Callable[[], _T]) -> _T:
         max_workers=1,
         thread_name_prefix=f'daecore-mcp-{_safe_thread_name(tool_name)}',
     )
-    future = executor.submit(fn)
+    future = executor.submit(_run_guarded)
     try:
         result = future.result(timeout=timeout_sec)
     except FutureTimeout as exc:
@@ -418,8 +434,28 @@ def _busy_error(tool_name: str, client_id: str) -> McpError:
 def _known_tool_error(tool_name: str, client_id: str, exc: Exception) -> McpError | None:
     try:
         from daecore import storage
+        from daecore.storage.fs_safety import StoreFsUnsafeError
     except Exception:  # noqa: BLE001
         return None
+
+    if isinstance(exc, StoreFsUnsafeError):
+        detail = ' '.join(str(exc).splitlines())
+        return McpError(
+            ErrorData(
+                code=MCP_TOOL_CONFIG_ERROR_CODE,
+                message=f'{tool_name}: {detail}',
+                data={
+                    'tool': tool_name,
+                    'client_id': client_id,
+                    'error_type': exc.__class__.__name__,
+                    'detail': detail,
+                    'action_hint': (
+                        'Relocate the store with `daecore store relocate '
+                        '--to <local path>`, then retry the tool.'
+                    ),
+                },
+            )
+        )
 
     if isinstance(exc, storage.SchemaMismatchError | storage.EmbedderMismatchError):
         _emit_tool_config_error_event(tool_name, client_id, exc)

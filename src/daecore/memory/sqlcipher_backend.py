@@ -63,16 +63,15 @@ class SqlcipherBackend:
     Constructor mirrors the JSONL signature loosely — the high-level
     :class:`MemoryStore` knows whether to pass a ``config_or_root`` or a
     ``(memory_dir, key)`` pair and routes accordingly. Both code paths
-    end up with a populated ``self.memory_dir`` and an open SQLCipher
-    connection.
+    end up with a populated ``self.memory_dir``; the SQLCipher connection
+    opens lazily on first use after the active-filesystem guard runs.
 
     The ``archon_per_project`` table reserves a per-project audit surface;
     v1 exposes only explicit append/read helpers for tests and diagnostics.
     """
 
-    def __init__(self, memory_dir: Path | str, key: bytes):
+    def __init__(self, memory_dir: Path | str, key: bytes, *, mode: str = 'active'):
         self.memory_dir = Path(memory_dir)
-        self.memory_dir.mkdir(parents=True, exist_ok=True)
         self.store_path = self.memory_dir / STORE_FILENAME
         # Path stubs to keep tests + diagnostics legible — none of these
         # are written for the sqlcipher backend; the forget protocol uses
@@ -82,6 +81,11 @@ class SqlcipherBackend:
         self.edges_path = self.memory_dir / 'edges.jsonl'
         self.lock_path = self.memory_dir / '.store.lock'
         self._key = bytes(key)
+        # 'active' (default) keeps every existing caller byte-identical.
+        # 'recovery-ro' threads through to open_encrypted_db so a guard-
+        # refused home can still be READ (no WAL, query_only=ON, never
+        # creates); see open_encrypted_db's docstring for the full contract.
+        self._mode = mode
         self._conn_lock = threading.RLock()
         self._conn: Any | None = None
 
@@ -102,12 +106,18 @@ class SqlcipherBackend:
         with self._conn_lock:
             if self._conn is not None:
                 return self._conn
-            conn = open_encrypted_db(self.store_path, self._key)
-            try:
-                init_encrypted_schema(conn)
-            except Exception:
-                conn.close()
-                raise
+            conn = open_encrypted_db(self.store_path, self._key, mode=self._mode)
+            if self._mode != 'recovery-ro':
+                # A read-only recovery connection must never attempt schema
+                # self-heal / version-stamping — both are writes, and
+                # open_encrypted_db's recovery-ro branch never creates a
+                # path, so a successful recovery-ro open always means the
+                # store was already initialized; there is nothing to heal.
+                try:
+                    init_encrypted_schema(conn)
+                except Exception:
+                    conn.close()
+                    raise
             self._conn = conn
         return self._conn
 

@@ -33,6 +33,37 @@ class ArchonLogCommandTests(unittest.TestCase):
     def _cleanup(self) -> None:
         shutil.rmtree(self._tmp, ignore_errors=True)
 
+    def test_existing_home_master_key_resolution_is_get_only(self) -> None:
+        from daecore.cli import archon_commands
+
+        (self._tmp / 'meta.enc').write_bytes(b'encrypted')
+        with patch(
+            'daecore.security.sqlcipher_keystore.resolve_key',
+            return_value=_Verdict(self._master),
+        ) as resolve:
+            assert archon_commands._resolve_master_key(self._tmp) == self._master
+
+        resolve.assert_called_once_with(
+            encryption_required=True,
+            create=False,
+            existing_store=True,
+        )
+
+    def test_fresh_home_master_key_resolution_may_create(self) -> None:
+        from daecore.cli import archon_commands
+
+        with patch(
+            'daecore.security.sqlcipher_keystore.resolve_key',
+            return_value=_Verdict(self._master),
+        ) as resolve:
+            assert archon_commands._resolve_master_key(self._tmp) == self._master
+
+        resolve.assert_called_once_with(
+            encryption_required=True,
+            create=True,
+            existing_store=False,
+        )
+
     def _seed(self, n: int = 3) -> None:
         from daecore.archon.decisions import (
             ArchonAction,

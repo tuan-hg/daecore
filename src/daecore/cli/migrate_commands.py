@@ -1,4 +1,4 @@
-"""`daecore migrate-to-encrypted` — plaintext-JSONL → SQLCipher store.enc.
+"""`daecore store encrypt` — plaintext-JSONL → SQLCipher store.enc.
 
 Operator-facing verb that migrates the per-home memory dir from the
 historical JSONL layout (records.jsonl, events.jsonl, edges.jsonl,
@@ -34,7 +34,8 @@ Behavior summary:
      auto-route the 25+ bare ``MemoryStore(config)`` call sites to
      SqlcipherBackend without source modification.
 
-Refuses on virtualized FS unless ``--force-virtualized-fs`` is set.
+Refuses on unsafe filesystems. ``--force-virtualized-fs`` overrides only
+the secondary name-based advisory, never a property-based hard refusal.
 
 ``--confirm-cleanup`` is a separate invocation mode: rejects until
 the recorded migration is at least 7 days old, then removes the
@@ -119,6 +120,46 @@ def _detect_virtualized(memory_dir: Path) -> Any:
     """Surface a virtualized-FS finding when one applies."""
     from daecore.setup.fs_probe import detect_virtualized_path
     return detect_virtualized_path(memory_dir)
+
+
+def _run_active_fs_preflight(home: Path, *, force: bool) -> int | None:
+    """Authorize migration only on a filesystem permitted for active use."""
+    from daecore.setup.fs_probe import write_virtualization_ack
+    from daecore.storage.fs_safety import probe_path_safety
+
+    verdict = probe_path_safety(home)
+    if verdict.status == 'indeterminate' or (
+        verdict.status == 'unsafe' and not verdict.overridable
+    ):
+        print(
+            'ERROR: daecore store encrypt refused. '
+            f'rule={verdict.rule}; {verdict.detail}; '
+            f'final_path={verdict.final_path}. '
+            '--force-virtualized-fs does not override this filesystem rule. '
+            'Move it with `daecore store relocate --to <local path>`.',
+            file=sys.stderr,
+        )
+        return 2
+
+    finding = _detect_virtualized(verdict.final_path)
+    if verdict.status == 'safe' and finding is None:
+        return None
+    if finding is None:
+        print(
+            'ERROR: daecore store encrypt refused. '
+            f'rule={verdict.rule}; {verdict.detail}',
+            file=sys.stderr,
+        )
+        return 2
+    if not force:
+        print(
+            f'ERROR: daecore store encrypt refused. '
+            f'{finding.detail} {finding.action_hint}',
+            file=sys.stderr,
+        )
+        return 2
+    write_virtualization_ack(finding)
+    return None
 
 
 def _read_plaintext_payload(memory_dir: Path) -> dict[str, Any]:
@@ -368,7 +409,7 @@ def _build_migration_event(
         record_id='__migration_to_encrypted__',
         event_type=event_kind,
         created_at=utc_now(),
-        reason='daecore migrate-to-encrypted',
+        reason='daecore store encrypt',
         metadata=metadata,
     )
 
@@ -485,14 +526,14 @@ def _confirm_cleanup(memory_dir: Path, *, now: datetime) -> int:
         return 1
     shutil.rmtree(migrated_dir, ignore_errors=False)
     print(
-        f"daecore migrate-to-encrypted: removed {migrated_dir} "
+        f"daecore store encrypt: removed {migrated_dir} "
         f"after {age.days}-day grace period."
     )
     return 0
 
 
 def cmd_migrate_to_encrypted(args) -> int:
-    """`daecore migrate-to-encrypted` entry point — top-level CLI dispatch."""
+    """`daecore store encrypt` entry point — top-level CLI dispatch."""
     config = _load_config(args)
     memory_dir = _resolve_memory_dir(config)
     home = _resolve_home(memory_dir)
@@ -503,18 +544,12 @@ def cmd_migrate_to_encrypted(args) -> int:
     if getattr(args, 'confirm_cleanup', False):
         return _confirm_cleanup(memory_dir, now=now)
 
-    # Virtualized-FS guard. The encrypted store is a SQLite database;
-    # OneDrive / Dropbox / GDrive cldflt-style filter drivers weaken
-    # atomic-replace + mmap guarantees that SQLCipher relies on.
-    if not getattr(args, 'force_virtualized_fs', False):
-        finding = _detect_virtualized(memory_dir)
-        if finding is not None:
-            print(
-                f"ERROR: daecore migrate-to-encrypted refused. "
-                f"{finding.detail} {finding.action_hint}",
-                file=sys.stderr,
-            )
-            return 2
+    fs_rc = _run_active_fs_preflight(
+        home,
+        force=bool(getattr(args, 'force_virtualized_fs', False)),
+    )
+    if fs_rc is not None:
+        return fs_rc
 
     dry_run = not getattr(args, 'no_dry_run', False)
 
@@ -536,12 +571,12 @@ def cmd_migrate_to_encrypted(args) -> int:
     if marker.exists():
         if dry_run:
             print(
-                f"daecore migrate-to-encrypted (dry-run): marker present at "
+                f"daecore store encrypt (dry-run): marker present at "
                 f"{marker}; no migration needed."
             )
         else:
             print(
-                f"daecore migrate-to-encrypted: marker present at "
+                f"daecore store encrypt: marker present at "
                 f"{marker}; no migration needed (idempotent)."
             )
         return 0
@@ -554,7 +589,7 @@ def cmd_migrate_to_encrypted(args) -> int:
         preview_store_path = (
             home / 'projects' / preview_project_id / 'store.enc'
         )
-        print("daecore migrate-to-encrypted (dry-run):")
+        print("daecore store encrypt (dry-run):")
         print(f"  memory_dir: {memory_dir}")
         print(f"  home:       {home}")
         print(f"  project_id: {preview_project_id}")
@@ -580,17 +615,26 @@ def cmd_migrate_to_encrypted(args) -> int:
     # ------------------------------------------------------------------
     try:
         from daecore.security import sqlcipher_keystore as _keystore
-        from daecore.security.keys import derive_project_key
-        verdict = _keystore.resolve_key(config=config, encryption_required=True)
+        from daecore.security.keys import (
+            derive_project_key,
+            encrypted_artifacts_present,
+        )
+        existing_store = encrypted_artifacts_present(home)
+        verdict = _keystore.resolve_key(
+            config=config,
+            encryption_required=True,
+            create=not existing_store,
+            existing_store=existing_store,
+        )
     except Exception as exc:
         print(
-            f"ERROR: daecore migrate-to-encrypted: keystore unavailable: {exc}",
+            f"ERROR: daecore store encrypt: keystore unavailable: {exc}",
             file=sys.stderr,
         )
         return 2
     if verdict.key is None:
         print(
-            "ERROR: daecore migrate-to-encrypted: keystore returned no key; "
+            "ERROR: daecore store encrypt: keystore returned no key; "
             f"verdict.backend={verdict.backend.value} warning={verdict.warning!r}",
             file=sys.stderr,
         )
@@ -609,7 +653,6 @@ def cmd_migrate_to_encrypted(args) -> int:
 
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
     project_dir = home / 'projects' / project_id
-    project_dir.mkdir(parents=True, exist_ok=True)
     sqlcipher_path = project_dir / 'store.enc'
     # Defensive: a partial run from a previous attempt could leave a
     # half-built store.enc behind. Remove it before opening a fresh
@@ -684,7 +727,7 @@ def cmd_migrate_to_encrypted(args) -> int:
             enc_backend.close()
             sqlcipher_path.unlink(missing_ok=True)
             print(
-                f"ERROR: daecore migrate-to-encrypted: verification "
+                f"ERROR: daecore store encrypt: verification "
                 f"failed — {joined}. Plaintext left intact; encrypted "
                 f"store removed.",
                 file=sys.stderr,
@@ -721,7 +764,7 @@ def cmd_migrate_to_encrypted(args) -> int:
             # Rollback itself failed. Surface both errors so the operator
             # knows where plaintext currently lives ("`.migrated_plaintext/`").
             print(
-                f"ERROR: daecore migrate-to-encrypted: unexpected failure "
+                f"ERROR: daecore store encrypt: unexpected failure "
                 f"during mutate: {exc}. Rollback of moved plaintext also "
                 f"failed: {rollback_exc}. Plaintext may still live under "
                 f"{memory_dir / MIGRATED_SUBDIR}; restore manually before "
@@ -731,7 +774,7 @@ def cmd_migrate_to_encrypted(args) -> int:
             return 1
         if restored:
             print(
-                f"ERROR: daecore migrate-to-encrypted: unexpected failure "
+                f"ERROR: daecore store encrypt: unexpected failure "
                 f"during mutate: {exc}. Rolled back {len(restored)} "
                 f"plaintext file(s) ({', '.join(restored)}) so the home "
                 f"reopens on JSONL with data intact.",
@@ -739,7 +782,7 @@ def cmd_migrate_to_encrypted(args) -> int:
             )
         else:
             print(
-                f"ERROR: daecore migrate-to-encrypted: unexpected failure "
+                f"ERROR: daecore store encrypt: unexpected failure "
                 f"during mutate: {exc}. No plaintext rollback needed (the "
                 f"failure occurred before any move).",
                 file=sys.stderr,
@@ -752,7 +795,7 @@ def cmd_migrate_to_encrypted(args) -> int:
             pass
 
     print(
-        "daecore migrate-to-encrypted: migration succeeded. "
+        "daecore store encrypt: migration succeeded. "
         f"Wrote {counts['records']} record(s), {counts['events']} event(s), "
         f"{counts['edges']} edge(s), {counts['bindings']} binding(s), "
         f"{counts['conversations']} conversation(s) into {sqlcipher_path}. "

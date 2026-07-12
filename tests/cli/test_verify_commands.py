@@ -41,8 +41,8 @@ class VerifyChainCommandTests(unittest.TestCase):
         """Seed ``self._tmp`` with a clean chained meta store."""
         from daecore.archon.chain import GENESIS_PREV_HASH, compute_row_hash
         from daecore.archon.decisions import make_decision
-        from daecore.time_utils import format_time
         from daecore.storage.meta_store import open_meta_store
+        from daecore.time_utils import format_time
 
         meta = open_meta_store(self._tmp, self._master)
         prev = GENESIS_PREV_HASH
@@ -74,6 +74,21 @@ class VerifyChainCommandTests(unittest.TestCase):
     def _capture_stdout(self):
         buf = io.StringIO()
         return patch.object(sys, 'stdout', buf), buf
+
+    def test_master_key_resolution_for_existing_home_is_get_only(self) -> None:
+        from daecore.cli import verify_commands
+
+        with patch(
+            'daecore.security.sqlcipher_keystore.resolve_key',
+            return_value=_StubVerdict(self._master),
+        ) as resolve:
+            assert verify_commands._resolve_master_key(self._tmp) == self._master
+
+        resolve.assert_called_once_with(
+            encryption_required=True,
+            create=False,
+            existing_store=True,
+        )
 
     def test_verify_chain_happy_path(self) -> None:
         from daecore.cli.verify_commands import cmd_verify_chain
@@ -202,8 +217,8 @@ class VerifyChainCommandTests(unittest.TestCase):
         from daecore.archon.decisions import make_decision
         from daecore.cli.daemon_commands import derive_project_key
         from daecore.cli.verify_commands import cmd_verify_chain
-        from daecore.time_utils import format_time
         from daecore.memory.sqlcipher_backend import SqlcipherBackend
+        from daecore.time_utils import format_time
 
         project_id = 'proj-only'
         project_dir = self._tmp / 'projects' / project_id
@@ -268,8 +283,8 @@ class VerifyInclusionCommandTests(unittest.TestCase):
     def _seed(self, n: int = 4):
         from daecore.archon.chain import GENESIS_PREV_HASH, compute_row_hash
         from daecore.archon.decisions import make_decision
-        from daecore.time_utils import format_time
         from daecore.storage.meta_store import open_meta_store
+        from daecore.time_utils import format_time
 
         meta = open_meta_store(self._tmp, self._master)
         prev = GENESIS_PREV_HASH
@@ -339,9 +354,8 @@ class VerifyInclusionCommandTests(unittest.TestCase):
             sign_checkpoint,
         )
         from daecore.cli.verify_commands import cmd_verify_inclusion
-        from daecore.time_utils import format_time
-        from daecore.time_utils import utc_now
         from daecore.storage.meta_store import open_meta_store
+        from daecore.time_utils import format_time, utc_now
         decisions = self._seed(4)
         # Build an anchor capturing the SAME root the verifier would
         # compute today. NO row in meta.enc.merkle_roots — only the
@@ -601,8 +615,8 @@ class VerifyCheckpointCommandTests(unittest.TestCase):
             derive_signing_seed,
             write_checkpoint_over_streams,
         )
-        from daecore.time_utils import format_time
         from daecore.storage.meta_store import open_meta_store
+        from daecore.time_utils import format_time
 
         meta = open_meta_store(self._tmp, self._master)
         seed = derive_signing_seed(self._master)

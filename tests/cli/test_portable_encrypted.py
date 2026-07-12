@@ -20,10 +20,11 @@ import sys
 import tarfile
 import tempfile
 import unittest
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
@@ -375,6 +376,14 @@ class PortableEncryptedExportTests(unittest.TestCase):
             'resolve_key must be called with encryption_required=True so '
             'F-encstore-machine-derived-tier-refused applies.',
         )
+        self.assertTrue(
+            all(kw.get('create') is False for kw in call_log),
+            'export reads existing encrypted bytes and must never mint a key',
+        )
+        self.assertTrue(
+            all(kw.get('existing_store') is True for kw in call_log),
+            'export must identify the existing-store resolution branch',
+        )
 
     def test_export_confirmation_sentence_required(self) -> None:
         """Wrong sentence → refuse + no archive."""
@@ -431,6 +440,61 @@ class PortableEncryptedExportTests(unittest.TestCase):
         self.assertIn(
             f'projects/{self._project_id}/records.jsonl', data,
         )
+
+    def test_export_falls_back_to_recovery_ro_when_home_is_fs_unsafe(self) -> None:
+        """StoreFsUnsafeError on the active-mode read → retry read-only.
+
+        Export never writes back to the source store, so a home flagged
+        unsafe for ACTIVE use must still be exportable read-only.
+        Simulates the guard refusal by monkeypatching
+        ``daecore.storage.fs_safety.ensure_active_store_fs`` to always
+        raise -- the retry succeeds because ``mode='recovery-ro'``
+        bypasses that guard entirely (see
+        ``daecore.storage.encrypted.open_encrypted_db``).
+        """
+        from daecore.storage import fs_safety
+
+        def _refuse(*_args, **_kwargs):
+            raise fs_safety.StoreFsUnsafeError(
+                'synthetic: home flagged unsafe for active use',
+            )
+
+        args = self._build_args()
+        with _patched_resolve(self.MASTER_KEY):
+            with patch.object(fs_safety, 'ensure_active_store_fs', _refuse):
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    rc = self._run_export(args)
+
+        self.assertEqual(rc, 0, 'export must succeed via the read-only fallback')
+        self.assertIn(
+            'read-only', out.getvalue(),
+            'a neutral notice must announce the read-only fallback',
+        )
+        self.assertTrue(self._archive_path().exists())
+        with tarfile.open(self._archive_path(), 'r:gz') as tar:
+            names = set(tar.getnames())
+            records_data = tar.extractfile(
+                f'projects/{self._project_id}/records.jsonl',
+            ).read().decode('utf-8')
+        self.assertIn(f'projects/{self._project_id}/records.jsonl', names)
+        self.assertEqual(
+            len([line for line in records_data.splitlines() if line.strip()]),
+            self._counts['records'],
+            'the read-only fallback must still read every record',
+        )
+
+    def test_export_safe_home_unaffected_by_recovery_ro_plumbing(self) -> None:
+        """A SAFE home's export is byte-identical: no fallback, no notice."""
+        args = self._build_args()
+        with _patched_resolve(self.MASTER_KEY):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = self._run_export(args)
+
+        self.assertEqual(rc, 0)
+        self.assertNotIn('read-only', out.getvalue())
+        self.assertTrue(self._archive_path().exists())
 
     def test_export_merges_encrypted_archon_history_with_plaintext_tail(self) -> None:
         """Export preserves audit events appended after archon encryption."""
@@ -827,14 +891,17 @@ class PortableEncryptedImportSovereigntyTests(unittest.TestCase):
         defaults.update(overrides)
         return SimpleNamespace(**defaults)
 
-    def _run_import(self, args, dest_config, *, stdin_text='', stdin_isatty=True):
+    def _run_import(
+        self, args, dest_config, *, stdin_text='', stdin_isatty=True,
+        resolve_calls=None,
+    ):
         from daecore.cli import portable_commands
         orig_load = portable_commands._load_config
         orig_refresh = portable_commands.cmd_refresh
         portable_commands._load_config = lambda _a: dest_config
         portable_commands.cmd_refresh = lambda _a: 0
         try:
-            with _patched_resolve(self.MASTER_KEY):
+            with _patched_resolve(self.MASTER_KEY, call_log=resolve_calls):
                 with _patched_stdio(
                     stdin_text=stdin_text,
                     stdout_isatty=stdin_isatty,
@@ -918,6 +985,63 @@ class PortableEncryptedImportSovereigntyTests(unittest.TestCase):
             (dest_home / 'projects' / self._project_id / 'store.enc').is_file(),
             'import must have written store.enc under destination home',
         )
+
+    def test_fresh_import_explicitly_allows_destination_key_creation(self) -> None:
+        dest_home, dest_config = self._fresh_dest()
+        args = self._import_args(
+            dest_home,
+            non_interactive=True,
+            confirm_decrypt_import=True,
+        )
+        resolve_calls: list[dict] = []
+
+        rc = self._run_import(
+            args,
+            dest_config,
+            stdin_text='',
+            stdin_isatty=False,
+            resolve_calls=resolve_calls,
+        )
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(resolve_calls), 1)
+        self.assertTrue(resolve_calls[0]['create'])
+        self.assertFalse(resolve_calls[0]['existing_store'])
+
+    def test_unsafe_destination_refuses_before_force_removes_existing_store(self) -> None:
+        from daecore.storage.fs_safety import StoreFsUnsafeError
+
+        dest_home, dest_config = self._fresh_dest()
+        project_dir = dest_home / 'projects' / self._project_id
+        project_dir.mkdir(parents=True)
+        existing = project_dir / 'store.enc'
+        existing.write_bytes(b'existing-encrypted-store')
+        args = self._import_args(
+            dest_home,
+            force=True,
+            non_interactive=True,
+            confirm_decrypt_import=True,
+        )
+        resolve_calls: list[dict] = []
+
+        def refuse(_home, *, ack_present=False):
+            raise StoreFsUnsafeError('rule=unc; relocate first')
+
+        with patch(
+            'daecore.storage.fs_safety.ensure_active_store_fs',
+            side_effect=refuse,
+        ):
+            rc = self._run_import(
+                args,
+                dest_config,
+                stdin_text='',
+                stdin_isatty=False,
+                resolve_calls=resolve_calls,
+            )
+
+        self.assertEqual(rc, 1)
+        self.assertEqual(existing.read_bytes(), b'existing-encrypted-store')
+        self.assertEqual(resolve_calls, [])
 
     def test_import_non_interactive_flags_bypass_sentence(self) -> None:
         """Both --non-interactive + --confirm-decrypt-import → no prompt, proceeds."""

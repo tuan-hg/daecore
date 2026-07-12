@@ -1,4 +1,4 @@
-"""C8 dispatch boundary: no raw traceback ever reaches an operator.
+"""Dispatch boundary: no raw traceback ever reaches an operator.
 
 An unexpected exception renders one crash frame (type + message + log
 pointer) and exits 1; the full traceback appears only under ``--debug`` /
@@ -22,11 +22,11 @@ def crash_home(tmp_path, monkeypatch):
     return tmp_path / 'home'
 
 
-def _run_main_with(handler, argv, monkeypatch):
-    """Drive main() with the `version` verb routed to `handler`."""
+def _run_main_with(handler, argv, monkeypatch, *, command='version'):
+    """Drive main() with one verb routed to ``handler``."""
     monkeypatch.setattr(sys, 'argv', argv)
     handlers = _parser._build_command_handlers()
-    handlers['version'] = handler
+    handlers[command] = handler
     with mock.patch.object(_parser, '_build_command_handlers', return_value=handlers), \
          mock.patch.object(_parser, '_maybe_autonomous_forget_sweep'):
         with pytest.raises(SystemExit) as exc:
@@ -45,6 +45,59 @@ def test_unexpected_exception_renders_crash_frame_not_traceback(
     assert 'ValueError' in err and 'kaput' in err
     assert 'Traceback' not in err          # never raw without --debug
     assert '--debug' in err                # the frame teaches the escape hatch
+
+
+def test_store_fs_refusal_is_clean_failed_precondition_without_crash_log(
+        crash_home, monkeypatch, capsys):
+    from daecore.storage.fs_safety import StoreFsUnsafeError
+
+    def _refuse(_args):
+        raise StoreFsUnsafeError(
+            'rule=cloud-tag; final_path=X; remediation: move it with '
+            '`daecore store relocate --to <local path>`',
+        )
+
+    code = _run_main_with(
+        _refuse,
+        ['daecore', 'memory', 'search', 'query'],
+        monkeypatch,
+        command='memory',
+    )
+    err = capsys.readouterr().err
+
+    assert code == 1
+    assert 'cloud-tag' in err
+    assert 'daecore store relocate' in err
+    assert 'unexpected error' not in err
+    assert 'Traceback' not in err
+    assert not (crash_home / 'cli-crash.log').exists()
+
+
+def test_real_memory_handler_fs_refusal_crosses_clean_dispatch_boundary(
+        crash_home, monkeypatch, capsys):
+    """A real store verb must reach the centralized precondition boundary."""
+    from daecore import memory
+    from daecore.storage.fs_safety import StoreFsUnsafeError
+
+    def _refuse(_config):
+        raise StoreFsUnsafeError(
+            'rule=drive-remote; final_path=X; remediation: move it with '
+            '`daecore store relocate --to <local path>`',
+        )
+
+    monkeypatch.setattr(memory, 'MemoryStore', _refuse)
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'memory', 'search', 'query'])
+    with mock.patch.object(_parser, '_maybe_autonomous_forget_sweep'):
+        with pytest.raises(SystemExit) as exc:
+            _parser.main()
+
+    err = capsys.readouterr().err
+    assert exc.value.code == 1
+    assert 'drive-remote' in err
+    assert 'daecore store relocate' in err
+    assert 'unexpected error' not in err
+    assert 'Traceback' not in err
+    assert not (crash_home / 'cli-crash.log').exists()
 
 
 def test_crash_log_pointer_is_real(crash_home, monkeypatch, capsys):

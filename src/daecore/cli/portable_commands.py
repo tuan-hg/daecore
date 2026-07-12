@@ -2,7 +2,7 @@
 
 Two code paths share this entry point:
 
-  * Plaintext path (unchanged) — ``daecore export --format portable`` when
+  * Plaintext path (unchanged) — ``daecore store export --format portable`` when
     encryption-at-rest is disabled. Single ``records.jsonl`` archive
     via :func:`daecore.memory.portable.export_portable_archive`. All
     pre-existing tests continue to drive this branch.
@@ -84,7 +84,7 @@ def _ecs_active(daecore_home: Path, config) -> bool:
     bypass the sovereignty gate when the home is actually encrypted.
     Mirrors :class:`MemoryStore`'s auto-routing predicate:
 
-      * marker file present (``daecore migrate-to-encrypted`` ran), OR
+      * marker file present (``daecore store encrypt`` ran), OR
       * any ``<home>/projects/<id>/store.enc`` exists (an import may
         have landed before the marker; treat as active and fail closed
         through the sovereignty path), OR
@@ -120,7 +120,7 @@ def cmd_export(args) -> int:
     # records without the sovereignty gate.
     if _ecs_active(daecore_home, config):
         return _cmd_export_encrypted(args, config)
-    term.header('daecore export', 'portable JSONL archive', stream=sys.stdout)
+    term.header('daecore store export', 'portable JSONL archive', stream=sys.stdout)
     # Reads the store and serializes every record to a JSONL archive — grows
     # with the corpus, so a spinner covers the indeterminate write.
     with term.task('export records', stream=sys.stdout) as t:
@@ -161,7 +161,7 @@ def cmd_import(args) -> int:
     daecore_home = _daecore_home_dir(config)
     if _ecs_active(daecore_home, config):
         return _cmd_import_encrypted(args, config)
-    term.header('daecore import', 'portable JSONL archive', stream=sys.stdout)
+    term.header('daecore store import', 'portable JSONL archive', stream=sys.stdout)
     # Parses the archive and writes every record into the store — indeterminate
     # blocking work, so a spinner. The downstream refresh re-embeds the corpus
     # and renders its own progress, so it stays a plain info step here.
@@ -230,7 +230,12 @@ def _cmd_export_encrypted(args, config) -> int:
     # (the function is imported at module top and called via the
     # module-level name so tests can monkeypatch it cleanly).
     try:
-        verdict = resolve_key(config=config, encryption_required=True)
+        verdict = resolve_key(
+            config=config,
+            encryption_required=True,
+            create=False,
+            existing_store=True,
+        )
     except KeystoreUnavailableError as exc:
         print(f'ERROR: {exc}', file=sys.stderr)
         return 1
@@ -262,7 +267,7 @@ def _cmd_export_encrypted(args, config) -> int:
 
     # Gate cleared — assemble the archive.
     daecore_home = _daecore_home_dir(config)
-    term.header('daecore export', 'encrypted portable archive', stream=sys.stdout)
+    term.header('daecore store export', 'encrypted portable archive', stream=sys.stdout)
     staging = Path(tempfile.mkdtemp(prefix='daecore-export-stage-'))
     # Per-project SQLCipher decrypt → JSONL → gzip tarball: minutes on a large
     # encrypted home and dominated by compression, an indeterminate blocking op.
@@ -313,6 +318,10 @@ def _build_encrypted_archive(
     projects_dir.mkdir(parents=True, exist_ok=True)
     total_records = 0
     project_ids: list[str] = []
+    # Shared across every project in this export run so the read-only
+    # fallback notice (see _announce_recovery_ro) prints at most once even
+    # when the home has multiple guard-refused project stores.
+    recovery_notice_state: dict = {}
     for project_id, store_path in _enumerate_projects(daecore_home):
         project_records = _write_project_jsonls(
             project_id=project_id,
@@ -320,6 +329,7 @@ def _build_encrypted_archive(
             master_key=master_key,
             staging_project_dir=projects_dir / project_id,
             include_conversations=not exclude_conversations,
+            recovery_notice_state=recovery_notice_state,
         )
         total_records += project_records
         project_ids.append(project_id)
@@ -339,6 +349,31 @@ def _build_encrypted_archive(
     return len(project_ids), total_records
 
 
+def _read_project_backend_tables(backend, *, include_conversations: bool):
+    """Read every table an export needs from one project's open backend."""
+    records = backend.read_records()
+    events = backend.list_events()
+    edges = backend.read_edges()
+    bindings = backend.read_bindings()
+    conversations = (
+        backend.read_conversations() if include_conversations else []
+    )
+    return records, events, edges, bindings, conversations
+
+
+def _announce_recovery_ro(state: dict) -> None:
+    """Print the read-only fallback notice at most once per export run."""
+    if state.get('printed'):
+        return
+    state['printed'] = True
+    term.step(
+        'info',
+        'reading store read-only',
+        detail='filesystem flagged unsafe for active use',
+        stream=sys.stdout,
+    )
+
+
 def _write_project_jsonls(
     *,
     project_id: str,
@@ -346,14 +381,22 @@ def _write_project_jsonls(
     master_key: bytes,
     staging_project_dir: Path,
     include_conversations: bool,
+    recovery_notice_state: dict,
 ) -> int:
     """Decrypt one project's store.enc; emit JSONL files into staging.
 
     Returns the record count so the caller can build the archive
-    manifest summary line.
+    manifest summary line. Attempts a normal active-mode open first. When
+    the home is flagged unsafe for active use
+    (:class:`~daecore.storage.fs_safety.StoreFsUnsafeError`, raised lazily
+    on the first read), retries read-only (``mode='recovery-ro'``) so an
+    export can still read a guard-refused store — export never writes
+    back to the source store, so this retry does not weaken any write-path
+    guard.
     """
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
     from daecore.security.keys import derive_project_key
+    from daecore.storage.fs_safety import StoreFsUnsafeError
 
     staging_project_dir.mkdir(parents=True, exist_ok=True)
     project_key = derive_project_key(master_key, project_id)
@@ -362,13 +405,23 @@ def _write_project_jsonls(
     # the SqlcipherBackend itself, so pass the parent directory.
     backend = SqlcipherBackend(store_path.parent, project_key)
     try:
-        records = backend.read_records()
-        events = backend.list_events()
-        edges = backend.read_edges()
-        bindings = backend.read_bindings()
-        conversations = (
-            backend.read_conversations() if include_conversations else []
-        )
+        try:
+            records, events, edges, bindings, conversations = (
+                _read_project_backend_tables(
+                    backend, include_conversations=include_conversations,
+                )
+            )
+        except StoreFsUnsafeError:
+            backend.close()
+            _announce_recovery_ro(recovery_notice_state)
+            backend = SqlcipherBackend(
+                store_path.parent, project_key, mode='recovery-ro',
+            )
+            records, events, edges, bindings, conversations = (
+                _read_project_backend_tables(
+                    backend, include_conversations=include_conversations,
+                )
+            )
     finally:
         backend.close()
 
@@ -688,11 +741,33 @@ def _cmd_import_encrypted(args, config) -> int:
         )
         return 1
 
+    from daecore.setup.fs_probe import read_virtualization_ack
+    from daecore.storage.fs_safety import (
+        StoreFsUnsafeError,
+        ensure_active_store_fs,
+    )
+    try:
+        ensure_active_store_fs(
+            daecore_home,
+            ack_present=read_virtualization_ack() is not None,
+        )
+    except StoreFsUnsafeError as exc:
+        print(f'ERROR: encrypted import refused: {exc}', file=sys.stderr)
+        return 1
+
     # Fresh keychain access for the destination home — same operator
     # invariant as export: a daemon RSS cached key is never used as
     # implicit operator consent.
     try:
-        verdict = resolve_key(config=config, encryption_required=True)
+        from daecore.security.keys import encrypted_artifacts_present
+
+        existing_store = encrypted_artifacts_present(daecore_home)
+        verdict = resolve_key(
+            config=config,
+            encryption_required=True,
+            create=not existing_store,
+            existing_store=existing_store,
+        )
     except KeystoreUnavailableError as exc:
         print(f'ERROR: {exc}', file=sys.stderr)
         return 1
@@ -705,7 +780,7 @@ def _cmd_import_encrypted(args, config) -> int:
         return 1
     dest_master = bytes(verdict.key)
 
-    term.header('daecore import', 'encrypted portable archive', stream=sys.stdout)
+    term.header('daecore store import', 'encrypted portable archive', stream=sys.stdout)
     staging = Path(tempfile.mkdtemp(prefix='daecore-import-stage-'))
     snapshot = _snapshot_import_targets(daecore_home)
     try:
@@ -979,7 +1054,6 @@ def _restore_projects(
         conversations = list(_iter_jsonl(conversations_path, _identity))
 
         dest_dir = daecore_home / 'projects' / project_id
-        dest_dir.mkdir(parents=True, exist_ok=True)
         project_key = derive_project_key(dest_master, project_id)
         backend = SqlcipherBackend(dest_dir, project_key)
         try:

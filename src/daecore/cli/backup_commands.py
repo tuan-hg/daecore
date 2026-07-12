@@ -29,12 +29,13 @@ def _component_step(label: str, included: bool) -> None:
 
 def cmd_backup(args) -> int:
     config = _load_config(args)
-    term.header('daecore backup', 'full WAL-safe snapshot', stream=sys.stdout)
+    term.header('daecore store backup', 'full WAL-safe snapshot', stream=sys.stdout)
     # The snapshot copies the SQLite index, the memory store (a per-project
     # WAL-checkpoint + encrypted byte copy when SQLCipher is active), and the
     # App-WAL — seconds to minutes on a large home. A live spinner keeps a slow
     # copy from looking like a hang; the work is one indeterminate blocking op,
     # so term.task (not a counted Progress bar) is the right indicator.
+    from daecore.storage.fs_safety import StoreFsUnsafeError
     try:
         with term.task('snapshot index · memory · app_wal', stream=sys.stdout) as t:
             result = create_full_backup(
@@ -43,6 +44,13 @@ def cmd_backup(args) -> int:
                 force=bool(args.force),
             )
             t.stop(detail='captured')
+    except StoreFsUnsafeError as exc:
+        # An encrypted store on an unsafe filesystem cannot be snapshotted in
+        # place -- the WAL checkpoint is a write the guard blocks. Point the
+        # operator at the relocate rescue path (file-level, works on an unsafe
+        # source) instead of crashing with a traceback.
+        print(f'ERROR: {exc}', file=sys.stderr)
+        return 1
     except BackupRestoreError as exc:
         print(f'ERROR: {exc}', file=sys.stderr)
         return 1
@@ -55,11 +63,12 @@ def cmd_backup(args) -> int:
 
 def cmd_restore(args) -> int:
     config = _load_config(args)
-    term.header('daecore restore', 'full backup restore', stream=sys.stdout)
+    term.header('daecore store restore', 'full backup restore', stream=sys.stdout)
     # Restore snapshots the destination for rollback, then re-lays the index,
     # memory store (decrypt-verify-rename per project under SQLCipher), and
     # App-WAL — the same seconds-to-minutes blocking copy as backup. One
     # indeterminate op → a term.task spinner.
+    from daecore.storage.fs_safety import StoreFsUnsafeError
     try:
         with term.task('restore index · memory · app_wal', stream=sys.stdout) as t:
             result = restore_full_backup(
@@ -69,6 +78,12 @@ def cmd_restore(args) -> int:
                 confirm_key_migration=bool(args.confirm_key_migration),
             )
             t.stop(detail='applied')
+    except StoreFsUnsafeError as exc:
+        # Restoring INTO a home on an unsafe filesystem is refused for the same
+        # WAL-corruption reason; surface a clean error pointing at relocate
+        # rather than a traceback.
+        print(f'ERROR: {exc}', file=sys.stderr)
+        return 1
     except BackupRestoreError as exc:
         print(f'ERROR: {exc}', file=sys.stderr)
         return 1

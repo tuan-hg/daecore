@@ -16,7 +16,11 @@ Backend selection precedence:
      scoped to the current user; daemon refuses to start under a
      different user even when running as the same uid (user-binding
      principle — the user that holds the key must be the user that
-     uses it).
+     uses it).  The account itself is namespaced per Daecore SYSTEM home
+     (``home_identity.load_home_id`` / ``_namespaced_account``) so two homes
+     on one machine never share a credential — this backend and
+     ``_try_os_keychain_backend`` below stay unaware of the namespacing;
+     it is entirely internal to ``keychain_common.resolve_key``.
 
   3. Machine-derived fallback.  HMAC(hostname + username, daemon-static
      pepper) — weak by design because the key can be recovered from disk
@@ -31,7 +35,7 @@ daemon discards on shutdown.
 
 Loaded configs default ``[security].encrypt_at_rest`` to ``True`` for fresh
 homes. Existing plaintext homes are fail-closed by ``MemoryStore`` until
-``daecore migrate-to-encrypted --no-dry-run`` moves their JSONL files into
+``daecore store encrypt --no-dry-run`` moves their JSONL files into
 SQLCipher. ``encryption_enabled()`` still returns ``False`` when called
 without a config or environment override so low-level tests and legacy
 helpers do not accidentally punch through to the operator's live home.
@@ -60,6 +64,8 @@ land on a different key without operator action.  The raw label is
 hashed to 32 bytes so it fills a full HMAC-SHA256 block (block-friendly
 for the HMAC key slot)."""
 
+_EXISTING_STORE_UNSET = object()
+
 
 class KeystoreBackend(Enum):
     """Which key source the keystore resolved to.
@@ -87,6 +93,7 @@ class KeystoreVerdict:
     backend: KeystoreBackend
     key: bytes | None = None
     warning: str | None = None
+    legacy_source: bool = False
 
 
 def encryption_enabled(*, config: Any | None = None) -> bool:
@@ -120,6 +127,8 @@ def resolve_key(
     prefer_machine_derived: bool = False,
     config: Any | None = None,
     encryption_required: bool | None = None,
+    create: bool = True,
+    existing_store: bool | None = None,
 ) -> KeystoreVerdict:
     """Resolve a key via the most-trusted backend the platform supports.
 
@@ -131,12 +140,27 @@ def resolve_key(
     ``prefer_machine_derived=True`` skips the secure backends and goes
     straight to the deterministic fallback.  Tests use this to exercise
     the weak path on a machine that may have a real keychain.
+
+    ``create=False`` is a GET-ONLY resolution: the TPM and OS-keychain tiers
+    return a key only if one is ALREADY provisioned (existing sealed file /
+    existing keychain entry), never sealing or minting fresh material. Read-only
+    / diagnostic callers (uninstall record-count) pass this so the resolution
+    cannot leave a stray key behind. The machine-derived tier is deterministic
+    (computed, never stored), so it is unaffected.
     """
     if not prefer_machine_derived:
-        verdict = _try_tpm_backend()
+        # Call the tier probes with NO args on the default (create=True) path so
+        # existing stubs of _try_*_backend (no-arg callables) keep working; only
+        # the read-only (create=False) path threads the flag.
+        verdict = _try_tpm_backend(create=False) if not create else _try_tpm_backend()
         if verdict is not None:
             return verdict
-        verdict = _try_os_keychain_backend()
+        if create and existing_store is None:
+            verdict = _try_os_keychain_backend()
+        else:
+            verdict = _try_os_keychain_backend(
+                create=create, existing_store=existing_store,
+            )
         if verdict is not None:
             return verdict
     verdict = _machine_derived_backend()
@@ -158,7 +182,51 @@ def resolve_key(
     return verdict
 
 
-def _try_tpm_backend() -> KeystoreVerdict | None:
+def _call_resolver(
+    fn,
+    *,
+    create: bool,
+    existing_store: bool | None | object = _EXISTING_STORE_UNSET,
+):
+    """Call a platform key resolver, passing ``create`` only if it accepts it.
+
+    The Windows TPM/keychain resolvers accept ``create=False`` (get-only, no
+    seal/mint). For a resolver that PREDATES the param:
+
+      - ``create=True`` (the normal resolve): call it plain — minting is the
+        intent anyway.
+      - ``create=False`` (a non-minting probe: doctor checks, the uninstall
+        record count): FAIL CLOSED — return ``None`` rather than call a resolver
+        that would seal/mint on read. A security probe must never create key
+        material as a side effect just because a platform resolver cannot yet
+        honour the flag.
+    """
+    import inspect
+    try:
+        accepts_create = 'create' in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        accepts_create = False
+    try:
+        accepts_existing_store = (
+            'existing_store' in inspect.signature(fn).parameters
+        )
+    except (TypeError, ValueError):
+        accepts_existing_store = False
+    kwargs = {}
+    if accepts_create:
+        kwargs['create'] = create
+    if not create:
+        if not accepts_create:
+            return None
+    if (
+        accepts_existing_store
+        and existing_store is not _EXISTING_STORE_UNSET
+    ):
+        kwargs['existing_store'] = existing_store
+    return fn(**kwargs)
+
+
+def _try_tpm_backend(*, create: bool = True) -> KeystoreVerdict | None:
     """Best-effort TPM key resolution.
 
     Returns ``None`` when no TPM-equivalent is available so the caller
@@ -179,7 +247,7 @@ def _try_tpm_backend() -> KeystoreVerdict | None:
         return None
     try:
         module = importlib.import_module(module_name)
-        key = module.resolve_key()
+        key = _call_resolver(module.resolve_key, create=create)
     except (ImportError, OSError, ValueError, RuntimeError):
         return None
     if not key:
@@ -187,7 +255,9 @@ def _try_tpm_backend() -> KeystoreVerdict | None:
     return KeystoreVerdict(backend=KeystoreBackend.TPM, key=bytes(key))
 
 
-def _try_os_keychain_backend() -> KeystoreVerdict | None:
+def _try_os_keychain_backend(
+    *, create: bool = True, existing_store: bool | None = None,
+) -> KeystoreVerdict | None:
     """Best-effort OS keychain resolution.
 
     Routes per ``sys.platform`` to the ``keyring``-backed shim (Mac
@@ -203,13 +273,21 @@ def _try_os_keychain_backend() -> KeystoreVerdict | None:
         return None
     try:
         module = importlib.import_module(module_name)
-        result = module.resolve_key()
+        result = _call_resolver(
+            module.resolve_key,
+            create=create,
+            existing_store=existing_store,
+        )
     except (ImportError, OSError, ValueError, RuntimeError):
         return None
     if result is None:
         return None
     key = getattr(result, 'key', result)
-    return KeystoreVerdict(backend=KeystoreBackend.OS_KEYCHAIN, key=bytes(key))
+    return KeystoreVerdict(
+        backend=KeystoreBackend.OS_KEYCHAIN,
+        key=bytes(key),
+        legacy_source=bool(getattr(result, 'legacy', False)),
+    )
 
 
 def _platform_module_name(prefix: str) -> str | None:

@@ -190,7 +190,12 @@ def _resolve_encrypted_master_key(config) -> bytes:
     from daecore.security.sqlcipher_keystore import resolve_key
 
     try:
-        verdict = resolve_key(config=config, encryption_required=True)
+        verdict = resolve_key(
+            config=config,
+            encryption_required=True,
+            create=False,
+            existing_store=True,
+        )
     except Exception as exc:
         raise BackupRestoreError(
             f'could not resolve encrypted-store key for backup/restore: {exc}'
@@ -222,7 +227,18 @@ def _snapshot_encrypted_memory_store(config, target: Path) -> bool:
 
 
 def _snapshot_memory_store(config, target: Path) -> bool:
-    store = MemoryStore(config)
+    from daecore.storage.fs_safety import StoreFsUnsafeError
+
+    try:
+        store = MemoryStore(config)
+    except StoreFsUnsafeError:
+        # Store home refused for active use. A JSONL store is a pure-read
+        # snapshot (no WAL), so a read-only construction can still back it up
+        # in place. An encrypted store's snapshot below performs a WAL
+        # checkpoint -- a write the unsafe filesystem is exactly what the guard
+        # blocks -- so backup_encrypted_store re-raises there and cmd_backup
+        # directs the operator to relocate to a local path first.
+        store = MemoryStore(config, recovery_ro=True)
     if getattr(store, 'backend_kind', None) == 'sqlcipher':
         return _snapshot_encrypted_memory_store(config, target)
     with store._locked():
@@ -764,6 +780,7 @@ def backup_encrypted_store(
     verification.
     """
     from daecore.storage.encrypted import open_encrypted_db, verify_page_integrity
+    from daecore.storage.fs_safety import StoreFsUnsafeError
 
     source_path = Path(source_path)
     dest_path = Path(dest_path)
@@ -781,6 +798,12 @@ def backup_encrypted_store(
             conn_chk.execute('PRAGMA wal_checkpoint(TRUNCATE)')
         finally:
             conn_chk.close()
+    except StoreFsUnsafeError as exc:
+        raise BackupRestoreError(
+            'source store filesystem is unsafe; relocate with '
+            '`daecore store relocate` before backing up: '
+            f'{exc}'
+        ) from exc
     except Exception as exc:
         raise BackupRestoreError(
             f'WAL checkpoint on {source_path} failed: {exc}'
@@ -804,7 +827,7 @@ def backup_encrypted_store(
 
     # Step 3: verify the partial copy is intact before committing.
     try:
-        conn_verify = open_encrypted_db(partial_path, key)
+        conn_verify = open_encrypted_db(partial_path, key, mode='recovery-ro')
         try:
             if not verify_page_integrity(conn_verify):
                 raise BackupRestoreError(
@@ -851,7 +874,13 @@ def restore_encrypted_store(
     Raises :class:`BackupRestoreError` if the backup file does not exist or the
     restored copy fails integrity verification.
     """
-    from daecore.storage.encrypted import open_encrypted_db, verify_page_integrity
+    from daecore.setup.fs_probe import read_virtualization_ack
+    from daecore.storage.encrypted import (
+        open_encrypted_db,
+        store_home_for_db,
+        verify_page_integrity,
+    )
+    from daecore.storage.fs_safety import ensure_active_store_fs
 
     backup_path = Path(backup_path)
     dest_path = Path(dest_path)
@@ -859,6 +888,10 @@ def restore_encrypted_store(
     if not backup_path.exists():
         raise BackupRestoreError(f'backup file not found: {backup_path}')
 
+    ensure_active_store_fs(
+        store_home_for_db(dest_path),
+        ack_present=read_virtualization_ack() is not None,
+    )
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     partial_path = dest_path.with_suffix(dest_path.suffix + '.partial')
     partial_wal = Path(str(partial_path) + '-wal')
@@ -876,7 +909,7 @@ def restore_encrypted_store(
         ) from exc
 
     try:
-        conn_verify = open_encrypted_db(partial_path, key)
+        conn_verify = open_encrypted_db(partial_path, key, mode='recovery-ro')
         try:
             if not verify_page_integrity(conn_verify):
                 raise BackupRestoreError(
@@ -928,6 +961,17 @@ def restore_full_backup(
             '--confirm-key-migration after migrating local encryption keys'
     )
     _preflight_restore_inputs(config, backup_dir, manifest)
+    from daecore.paths import effective_home
+    from daecore.paths import home as system_home
+    from daecore.setup.fs_probe import read_virtualization_ack
+    from daecore.storage.fs_safety import ensure_active_store_fs
+
+    ack_present = read_virtualization_ack() is not None
+    guarded_homes: list[Path] = []
+    for candidate in (system_home(), effective_home(config)):
+        if candidate not in guarded_homes:
+            guarded_homes.append(candidate)
+            ensure_active_store_fs(candidate, ack_present=ack_present)
     rollback_dir = _restore_rollback_dir(config)
     try:
         _snapshot_restore_targets(config, rollback_dir)

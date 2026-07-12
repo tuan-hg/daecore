@@ -247,6 +247,70 @@ class SqlcipherBackendTests(unittest.TestCase):
         finally:
             backend.close()
 
+    # ------------------------------------------------------------------
+    # mode='recovery-ro' plumbing (F5: recovery-read-only wiring)
+    # ------------------------------------------------------------------
+
+    def test_mode_defaults_to_active(self) -> None:
+        backend = self._backend()
+        try:
+            self.assertEqual(backend._mode, 'active')
+        finally:
+            backend.close()
+
+    def test_constructor_does_not_create_directory_before_guarded_open(self) -> None:
+        from daecore.memory.sqlcipher_backend import SqlcipherBackend
+
+        memory_dir = self._tmp / 'not-opened'
+        backend = SqlcipherBackend(memory_dir, b'k' * 32)
+        try:
+            self.assertFalse(memory_dir.exists())
+        finally:
+            backend.close()
+
+    def test_mode_recovery_ro_reads_existing_store_and_rejects_writes(self) -> None:
+        from daecore.memory.sqlcipher_backend import SqlcipherBackend
+        from daecore.storage import encrypted as _encrypted
+
+        memory_dir = self._tmp / 'memory'
+        primer = SqlcipherBackend(memory_dir, b'k' * 32)
+        try:
+            primer.write_records(
+                {f'mem_test_{i:04d}': _make_record(i) for i in range(3)}
+            )
+        finally:
+            primer.close()
+
+        backend = SqlcipherBackend(memory_dir, b'k' * 32, mode='recovery-ro')
+        try:
+            self.assertEqual(backend._mode, 'recovery-ro')
+            loaded = backend.read_records()
+            self.assertEqual(len(loaded), 3, 'recovery-ro must still read existing data')
+            with self.assertRaises(_encrypted._sqlcipher.DatabaseError):
+                backend.write_records({})
+        finally:
+            backend.close()
+
+    def test_mode_recovery_ro_never_creates_a_missing_store(self) -> None:
+        from daecore.memory.sqlcipher_backend import SqlcipherBackend
+        from daecore.storage.encrypted import EncryptedDbUnavailable
+
+        memory_dir = self._tmp / 'never-created'
+        backend = SqlcipherBackend(memory_dir, b'k' * 32, mode='recovery-ro')
+        try:
+            with self.assertRaises(EncryptedDbUnavailable):
+                backend.read_records()
+        finally:
+            backend.close()
+        self.assertFalse(
+            backend.store_path.exists(),
+            'recovery-ro must never create the store file it did not find',
+        )
+        self.assertFalse(
+            memory_dir.exists(),
+            'recovery-ro must not create the missing parent directory',
+        )
+
     def test_memory_store_dispatches_to_sqlcipher_backend(self) -> None:
         """End-to-end smoke: MemoryStore(backend='sqlcipher', key=...) round-trips.
 

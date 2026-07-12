@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
@@ -69,6 +70,25 @@ class MetaStoreTests(unittest.TestCase):
             )
         finally:
             store.close()
+
+    def test_fs_refusal_stays_typed_and_does_not_create_meta_home(self) -> None:
+        from daecore.storage import meta_store
+        from daecore.storage.fs_safety import StoreFsUnsafeError
+
+        unsafe_home = self._tmp / 'unsafe-meta-home'
+        with patch.object(
+            meta_store,
+            'open_encrypted_db',
+            side_effect=StoreFsUnsafeError('rule=drive-remote'),
+        ):
+            store = meta_store.MetaStore(unsafe_home, b'k' * 32)
+            with self.assertRaisesRegex(
+                StoreFsUnsafeError,
+                'meta-store.*rule=drive-remote',
+            ):
+                store.read_archon_global()
+
+        self.assertFalse(unsafe_home.exists())
 
     # ------------------------------------------------------------------
     # archon_global round-trip

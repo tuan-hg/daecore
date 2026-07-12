@@ -1,4 +1,4 @@
-"""Tests for the `daecore migrate-to-encrypted` command.
+"""Tests for the `daecore store encrypt` command.
 
 Verifies the migrate state machine:
 
@@ -29,6 +29,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
@@ -136,8 +137,10 @@ class MigrateVerbTestsBase(unittest.TestCase):
             KeystoreVerdict,
         )
         self._sentinel_master = b'\xaa' * 32
+        self._resolve_calls: list[dict] = []
 
         def fake_resolve(**kwargs):
+            self._resolve_calls.append(kwargs)
             return KeystoreVerdict(
                 backend=KeystoreBackend.TPM, key=self._sentinel_master,
             )
@@ -216,6 +219,20 @@ class MigrateDryRunDefaultTests(MigrateVerbTestsBase):
             (self._home / ECS_MARKER_FILENAME).exists(),
             'dry-run must not write the ECS marker',
         )
+
+    def test_fresh_migration_explicitly_allows_key_creation(self) -> None:
+        self._seed_plaintext(n_records=1, n_events=0)
+        from daecore.cli.migrate_commands import cmd_migrate_to_encrypted
+
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            rc = cmd_migrate_to_encrypted(
+                self._build_args(no_dry_run=True),
+            )
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(self._resolve_calls), 1)
+        self.assertTrue(self._resolve_calls[0]['create'])
+        self.assertFalse(self._resolve_calls[0]['existing_store'])
 
 
 class MigrateMutateTests(MigrateVerbTestsBase):
@@ -603,6 +620,41 @@ class MigrateVirtualizedFsTests(MigrateVerbTestsBase):
         finally:
             _mod._detect_virtualized = original
         self.assertEqual(rc2, 0, '--force-virtualized-fs must override guard')
+
+    def test_force_cannot_bypass_hard_fs_rule_or_delete_existing_store(self) -> None:
+        self._seed_plaintext(n_records=1, n_events=0)
+        from daecore.cli import migrate_commands as _mod
+        from daecore.storage.fs_safety import FsSafetyVerdict
+
+        project_dir = self._home / 'projects' / 'default'
+        project_dir.mkdir(parents=True)
+        existing = project_dir / 'store.enc'
+        existing.write_bytes(b'existing-encrypted-store')
+        verdict = FsSafetyVerdict(
+            status='unsafe',
+            rule='cloud-tag',
+            detail='cloud-backed reparse tag',
+            final_path=self._home,
+            overridable=False,
+        )
+
+        with patch(
+            'daecore.storage.fs_safety.probe_path_safety',
+            return_value=verdict,
+        ):
+            err = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                rc = _mod.cmd_migrate_to_encrypted(
+                    self._build_args(
+                        no_dry_run=True,
+                        force_virtualized_fs=True,
+                    ),
+                )
+
+        self.assertEqual(rc, 2)
+        self.assertIn('cloud-tag', err.getvalue())
+        self.assertEqual(existing.read_bytes(), b'existing-encrypted-store')
+        self.assertEqual(self._resolve_calls, [])
 
 
 class MigrateIdempotentTests(MigrateVerbTestsBase):

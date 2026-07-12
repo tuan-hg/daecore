@@ -7,8 +7,12 @@ The live move sequence is:
     Windows) and wait ``_DAEMON_STOP_TIMEOUT`` seconds for graceful exit.
     Force-kill (``SIGKILL`` / ``taskkill /F``) on timeout.
 2.  Copy ``<source>`` to ``<source>.backup-<ts>`` so the operator has a
-    rollback while the move is in flight. The default-safe path keeps
-    the backup in place after the move so the operator chooses when to
+    rollback while the move is in flight. The backup directory is
+    created and its ``daecore.retired.json`` marker is published
+    atomically BEFORE any content is copied in, so a crash mid-copy
+    always leaves an inert (marker-present) backup rather than an
+    active-looking duplicate store. The default-safe path keeps the
+    backup in place after the move so the operator chooses when to
     reclaim disk.
 3.  ``shutil.move(source, target)`` — atomic on the same volume, copy +
     delete across volumes.
@@ -34,6 +38,7 @@ import signal
 import subprocess
 import sys
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -41,7 +46,7 @@ from pathlib import Path
 
 from daecore import term
 from daecore.paths import home as daecore_home
-from daecore.setup.fs_probe import detect_virtualized_path
+from daecore.storage.fs_safety import invalidate_path, probe_path_safety
 
 _DAEMON_STOP_TIMEOUT = 5.0
 _DAEMON_POLL_INTERVAL = 0.1
@@ -87,15 +92,18 @@ class RelocateResult:
 def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
     source = source.expanduser()
     target = target.expanduser()
-    finding = detect_virtualized_path(target)
-    if finding is not None:
+    verdict = probe_path_safety(target)
+    if verdict.status != "safe":
         return RelocatePlan(
             source=source,
             target=target,
             allowed=False,
-            reason=finding.detail,
+            reason=(
+                f"target filesystem refused ({verdict.rule}): {verdict.detail}; "
+                f"final path: {verdict.final_path}"
+            ),
             action_hint=(
-                "Choose a local-only target and rerun `daecore relocate-home "
+                "Choose a local-only target and rerun `daecore store relocate "
                 f"--to {target}` with the corrected path."
             ),
         )
@@ -279,6 +287,47 @@ def _write_marker(target: Path, source: Path, set_env: bool) -> Path:
     return marker
 
 
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` via temp-file + fsync + os.replace.
+
+    A crash mid-write leaves only the (unreferenced) temp file behind —
+    ``path`` itself is either absent or the fully-written content, never
+    a torn partial write.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+    try:
+        with tmp.open("w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _write_retired_marker(backup: Path, source: Path) -> Path:
+    """Publish the inert-backup marker.
+
+    Called against a freshly-created, still-empty ``backup`` directory —
+    the marker is published atomically (temp file + fsync + os.replace)
+    so a crash at any point during this write leaves ``backup`` either
+    absent or already carrying a fully-formed marker. Combined with the
+    retire-then-copy ordering in ``relocate_home``, the backup can never
+    be observed as an active-looking duplicate store missing its marker.
+    """
+    marker = backup / "daecore.retired.json"
+    payload = {
+        "retired": True,
+        "reason": "relocate-backup",
+        "source": str(source),
+        "retired_at": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+    }
+    _atomic_write_text(marker, json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    invalidate_path(backup)
+    return marker
+
+
 def _update_shell_profile(target: Path) -> bool:
     """Write DAECORE_HOME=<target> into the operator's shell profile.
 
@@ -354,13 +403,22 @@ def relocate_home(
     # in ``source`` when the directory moves.
     daemon_stopped = bool(stop_daemon_fn(plan.source))
 
-    # Step 2: backup source. shutil.copytree is the default-safe choice:
-    # disk peak doubles, but the operator gets a
-    # rollback artefact for free. Skipped when source has no payload.
+    # Step 2: backup source. The backup dir is made inert from its FIRST
+    # byte — create it and publish the retired marker BEFORE any source
+    # content is copied in, so a crash mid-copy always leaves a
+    # marker-present (inert) backup rather than an active-looking
+    # duplicate store. `mkdir` (exist_ok=False) preserves the prior
+    # fail-loudly-on-name-collision behavior that `copytree(...,
+    # dirs_exist_ok=False)` used to provide. shutil.copytree is the
+    # default-safe choice for the content copy: disk peak doubles, but
+    # the operator gets a rollback artefact for free. Skipped when source
+    # has no payload.
     backup: Path | None = None
     if plan.source.exists() and any(plan.source.iterdir()):
         backup = _backup_path(plan.source)
-        shutil.copytree(plan.source, backup, symlinks=True, dirs_exist_ok=False)
+        backup.mkdir(parents=True)
+        _write_retired_marker(backup, plan.source)
+        shutil.copytree(plan.source, backup, symlinks=True, dirs_exist_ok=True)
 
     # Step 3: move source → target. shutil.move handles cross-volume by
     # copying then deleting source; same-volume is an atomic rename.
@@ -426,7 +484,7 @@ def cmd_relocate_home(args) -> int:
     # Header before the work so the operator sees the target before the
     # (potentially long) daemon-stop + full-tree copy + move + restart begins.
     subtitle = "dry-run" if dry_run else None
-    term.header("daecore relocate-home", subtitle, stream=sys.stdout)
+    term.header("daecore store relocate", subtitle, stream=sys.stdout)
 
     # A live move stops the daemon, copies the whole DAECORE_HOME to a backup,
     # moves it, and restarts the daemon — indeterminate blocking work, so it

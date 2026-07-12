@@ -10,6 +10,40 @@ only; nothing here writes key material to disk.
 """
 from __future__ import annotations
 
+from pathlib import Path
+
+
+def encrypted_artifacts_present(home: Path | None = None) -> bool:
+    """Return whether the home already contains encrypted key/store artifacts.
+
+    Fail-closed on enumeration errors: if a probe root cannot be scanned
+    (permissions, a transient I/O error, a path segment that is a file
+    instead of a directory, ...) this returns True rather than treating
+    the probe as empty. The caller uses this bool to gate whether it is
+    safe to mint a fresh key (``create=True``); an inconclusive probe
+    that reads as "nothing here" risks minting a new key over a store
+    this function simply failed to see, which makes that store
+    permanently unreadable. A false-positive refusal-to-mint is
+    recoverable (retry once the filesystem issue clears); minting over
+    a live store is not.
+    """
+    if home is None:
+        from daecore.paths import home as system_home
+
+        home = system_home()
+    probes = (
+        (home / '.keystore', '*.sealed'),
+        (home, '*.enc'),
+        (home / 'projects', '*/store.enc'),
+    )
+    for root, pattern in probes:
+        try:
+            if next(root.glob(pattern), None) is not None:
+                return True
+        except OSError:
+            return True
+    return False
+
 
 def bootstrap_master_key(config) -> bytes | None:
     """Resolve the operator master key at daemon startup.
@@ -41,16 +75,49 @@ def bootstrap_master_key(config) -> bytes | None:
         # key. JSONL backend remains the default; no SqlcipherBackend
         # is constructed.
         return None
-    verdict = _keystore.resolve_key(
-        config=config, encryption_required=required,
-    )
+    # Probe both the system home (`paths.home()`) and the effective store
+    # home (`paths.effective_home(config)`), which differs once the store
+    # is relocated via `DAECORE_MEMORY_HOME` / `config.memory_root`.
+    # Checking only the system home would miss a relocated store, so
+    # `resolve_key` below would be called with `create=True` and mint a
+    # fresh key over a store it never saw — permanently unreadable.
+    from daecore.paths import effective_home
+    from daecore.paths import home as system_home_fn
+
+    existing_store = encrypted_artifacts_present(
+        system_home_fn()
+    ) or encrypted_artifacts_present(effective_home(config))
+    try:
+        verdict = _keystore.resolve_key(
+            config=config,
+            encryption_required=required,
+            create=not existing_store,
+            existing_store=existing_store,
+        )
+    except _keystore.KeystoreUnavailableError as exc:
+        if not existing_store:
+            raise
+        raise _keystore.KeystoreUnavailableError(
+            'an existing encrypted store was found but no keystore tier '
+            'returned its key; refusing to mint a new key over an existing '
+            'store because that would make it permanently unreadable. Check '
+            'the OS keychain, the .keystore sealed files, and the home '
+            'identity file, then run `daecore doctor`.'
+        ) from exc
     # resolve_key raises KeystoreUnavailableError on the machine-derived
     # tier when encryption is required and the operator has not enabled
     # the explicit weak override; let it propagate so cmd_serve fails
     # fast with the operator-visible message.
     if verdict.key is None:
-        from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
-        raise KeystoreUnavailableError(
+        if existing_store:
+            raise _keystore.KeystoreUnavailableError(
+                'an existing encrypted store was found but no keystore tier '
+                'returned its key; refusing to mint a new key over an existing '
+                'store because that would make it permanently unreadable. '
+                'Check the OS keychain, the .keystore sealed files, and the '
+                'home identity file, then run `daecore doctor`.'
+            )
+        raise _keystore.KeystoreUnavailableError(
             'daemon refuses to start: keystore returned no key. '
             f'verdict.backend={verdict.backend.value}; '
             f'warning={verdict.warning!r}'

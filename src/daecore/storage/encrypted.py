@@ -73,23 +73,26 @@ def _format_key_pragma(key: bytes) -> str:
     return "x'" + bytes(key).hex() + "'"
 
 
-def _apply_pragma_chain(conn: Any, key: bytes) -> None:
+def _apply_pragma_chain(conn: Any, key: bytes, *, writable: bool = True) -> None:
     """Apply the standard PRAGMA chain to an open connection.
 
     Key pragma MUST run first — any other statement against an encrypted
     database before ``PRAGMA key`` raises ``file is not a database``.
-    A wrong-key open succeeds at ``connect()`` but the first PRAGMA that
-    touches a database page (``journal_mode``) surfaces the
-    ``DatabaseError`` here; wrap it so callers see
-    :class:`EncryptedDbUnavailable` uniformly.
+    In writable mode a wrong key can surface when ``journal_mode`` first
+    touches a page. Recovery mode defers that page read to
+    :func:`_verify_key_works`. Driver errors raised here are wrapped so callers
+    see :class:`EncryptedDbUnavailable` uniformly.
     """
     key_pragma = _format_key_pragma(key)
     try:
         conn.execute(f'PRAGMA key = "{key_pragma}"')
         conn.execute('PRAGMA cipher_compatibility = 4')
-        conn.execute('PRAGMA journal_mode=WAL')
-        conn.execute('PRAGMA synchronous=NORMAL')
-        conn.execute('PRAGMA wal_autocheckpoint=1000')
+        if writable:
+            conn.execute('PRAGMA journal_mode=WAL')
+            conn.execute('PRAGMA synchronous=NORMAL')
+            conn.execute('PRAGMA wal_autocheckpoint=1000')
+        else:
+            conn.execute('PRAGMA query_only=ON')
     except _sqlcipher.DatabaseError as exc:
         raise EncryptedDbUnavailable(
             f'PRAGMA chain failed after PRAGMA key — the supplied key '
@@ -116,14 +119,24 @@ def _verify_key_works(conn: Any) -> None:
         ) from exc
 
 
-def open_encrypted_db(path: Path, key: bytes) -> Any:
-    """Open (or create) a SQLCipher database at ``path`` with the given key.
+def store_home_for_db(path: Path) -> Path:
+    """Derive the guarded home from a database path.
 
-    Returns a ``sqlcipher3.Connection`` configured with the standard PRAGMA
-    chain and ``check_same_thread=False`` so the daemon can reuse the
-    connection across asyncio worker threads (matching the unencrypted
-    ``storage.open_db`` contract). ``row_factory`` is set to
-    ``sqlite3.Row`` for consistent column-name access.
+    Canonical ``<home>/projects/<project>/store.enc`` paths guard ``<home>``.
+    Other encrypted database paths guard their immediate parent directory.
+    """
+    if path.name == 'store.enc' and path.parent.parent.name == 'projects':
+        return path.parent.parent.parent
+    return path.parent
+
+
+def open_encrypted_db(path: Path, key: bytes, *, mode: str = 'active') -> Any:
+    """Open a SQLCipher database at ``path`` with the given key and access mode.
+
+    ``active`` mode creates the parent when needed, enforces filesystem safety,
+    and configures the standard writable WAL PRAGMA chain. ``recovery-ro``
+    bypasses the active-use guard, never creates a path, opens via SQLite's
+    read-only URI mode, and enables ``query_only`` without changing the journal.
 
     Raises :class:`EncryptedDbUnavailable` when the driver is missing,
     the parent directory is unwritable, the key has the wrong length, or
@@ -131,9 +144,27 @@ def open_encrypted_db(path: Path, key: bytes) -> Any:
     """
     _ensure_driver_loaded()
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if mode not in {'active', 'recovery-ro'}:
+        raise ValueError(
+            f"encrypted database mode must be 'active' or 'recovery-ro'; got {mode!r}"
+        )
+
+    writable = mode == 'active'
+    if writable:
+        from daecore.setup.fs_probe import read_virtualization_ack
+        from daecore.storage.fs_safety import ensure_active_store_fs
+
+        store_home = store_home_for_db(path)
+        ack_present = read_virtualization_ack() is not None
+        ensure_active_store_fs(store_home, ack_present=ack_present)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        connect_target = str(path)
+        connect_kwargs = {'check_same_thread': False}
+    else:
+        connect_target = path.resolve().as_uri() + '?mode=ro'
+        connect_kwargs = {'check_same_thread': False, 'uri': True}
     try:
-        conn = _sqlcipher.connect(str(path), check_same_thread=False)
+        conn = _sqlcipher.connect(connect_target, **connect_kwargs)
     except _sqlcipher.OperationalError as exc:
         raise EncryptedDbUnavailable(
             f'cannot open encrypted database at {path}: {exc}'
@@ -142,7 +173,7 @@ def open_encrypted_db(path: Path, key: bytes) -> Any:
     # with sqlcipher3.dbapi2 cursors and raises TypeError on coercion.
     conn.row_factory = _sqlcipher.Row
     try:
-        _apply_pragma_chain(conn, key)
+        _apply_pragma_chain(conn, key, writable=writable)
         _verify_key_works(conn)
     except Exception:
         conn.close()
@@ -212,5 +243,6 @@ __all__ = [
     'EncryptedDbUnavailable',
     'open_encrypted_db',
     'rekey',
+    'store_home_for_db',
     'verify_page_integrity',
 ]

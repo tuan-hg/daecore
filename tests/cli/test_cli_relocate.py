@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
+
+import pytest
 
 
 def test_relocate_home_refuses_virtualized_target(tmp_path):
@@ -14,7 +17,58 @@ def test_relocate_home_refuses_virtualized_target(tmp_path):
     plan = plan_relocate_home(current, target)
 
     assert plan.allowed is False
-    assert "relocate-home" in plan.action_hint
+    assert "store relocate" in plan.action_hint
+
+
+def test_relocate_plan_refuses_property_unsafe_target_with_rule(monkeypatch, tmp_path):
+    from daecore.cli import relocate_commands
+    from daecore.storage.fs_safety import FsSafetyVerdict
+
+    current = tmp_path / "current"
+    current.mkdir()
+    target = tmp_path / "mapped" / "daecore"
+    monkeypatch.setattr(
+        relocate_commands,
+        "probe_path_safety",
+        lambda path: FsSafetyVerdict(
+            "unsafe",
+            "drive-remote",
+            "injected remote volume",
+            path,
+            False,
+        ),
+    )
+
+    plan = relocate_commands.plan_relocate_home(current, target)
+
+    assert plan.allowed is False
+    assert "drive-remote" in plan.reason
+    assert "injected remote volume" in plan.reason
+
+
+def test_relocate_plan_refuses_indeterminate_target(monkeypatch, tmp_path):
+    from daecore.cli import relocate_commands
+    from daecore.storage.fs_safety import FsSafetyVerdict
+
+    current = tmp_path / "current"
+    current.mkdir()
+    target = tmp_path / "unknown" / "daecore"
+    monkeypatch.setattr(
+        relocate_commands,
+        "probe_path_safety",
+        lambda path: FsSafetyVerdict(
+            "indeterminate",
+            "resolve-failed",
+            "injected resolution failure",
+            path,
+            False,
+        ),
+    )
+
+    plan = relocate_commands.plan_relocate_home(current, target)
+
+    assert plan.allowed is False
+    assert "resolve-failed" in plan.reason
 
 
 def test_relocate_home_dry_run_still_plans(tmp_path):
@@ -91,6 +145,41 @@ def test_relocate_home_live_move_stops_and_restarts_daemon(tmp_path):
     assert result.backup.exists()
     assert result.backup.name.startswith("source-home.backup-")
     assert (result.backup / "memory" / "records.jsonl").exists()
+    retired = json.loads(
+        (result.backup / "daecore.retired.json").read_text(encoding="utf-8")
+    )
+    assert retired["retired"] is True
+    assert retired["reason"] == "relocate-backup"
+    assert retired["source"] == str(source)
+    assert retired["retired_at"].endswith("Z")
+
+
+def test_relocate_moves_source_from_unsafe_named_path(monkeypatch, tmp_path):
+    from daecore.cli import relocate_commands
+    from daecore.storage.fs_safety import FsSafetyVerdict
+
+    source = tmp_path / "OneDrive" / "source-home"
+    source.mkdir(parents=True)
+    (source / "records.jsonl").write_text("{}\n", encoding="utf-8")
+    target = tmp_path / "local" / "daecore"
+    probed: list[Path] = []
+
+    def safe_target(path):
+        probed.append(path)
+        return FsSafetyVerdict("safe", "ok", "local", path, False)
+
+    monkeypatch.setattr(relocate_commands, "probe_path_safety", safe_target)
+
+    result = relocate_commands.relocate_home(
+        source,
+        target,
+        stop_daemon_fn=lambda _source: False,
+        restart_daemon_fn=lambda _target: False,
+    )
+
+    assert result.moved is True
+    assert probed == [target]
+    assert (target / "records.jsonl").exists()
 
 
 def test_relocate_home_default_does_not_mutate_shell_profile(tmp_path, monkeypatch):
@@ -191,3 +280,74 @@ def test_stop_daemon_returns_false_on_dead_pidfile(tmp_path):
     (source / "daemon.pid").write_text("0", encoding="utf-8")
 
     assert stop_daemon(source) is False
+
+
+# --- A relocation backup must be inert from its first byte ---
+
+
+def test_relocate_backup_survives_crash_mid_copy_as_inert(monkeypatch, tmp_path):
+    """A crash mid-copytree must still leave the backup dir INERT (its
+    retired marker present and valid) even though the payload copy never
+    finished — proving the marker-before-copy ordering, not just the
+    happy-path end state.
+    """
+    from daecore.cli import relocate_commands
+    from daecore.storage import fs_safety
+
+    source = tmp_path / "source-home"
+    source.mkdir()
+    (source / "records.jsonl").write_text("{}\n", encoding="utf-8")
+    target = tmp_path / "local" / "daecore"
+
+    def crashing_copytree(_src, _dst, **_kwargs):
+        raise OSError("simulated crash mid-copy")
+
+    monkeypatch.setattr(shutil, "copytree", crashing_copytree)
+
+    with pytest.raises(OSError, match="simulated crash"):
+        relocate_commands.relocate_home(
+            source,
+            target,
+            stop_daemon_fn=lambda _src: False,
+            restart_daemon_fn=lambda _tgt: False,
+        )
+
+    backups = list(tmp_path.glob("source-home.backup-*"))
+    assert len(backups) == 1
+    backup = backups[0]
+
+    # Marker is present + valid despite the content copy never finishing.
+    assert fs_safety.is_retired(backup) is True
+    verdict = fs_safety.probe_path_safety(backup)
+    assert verdict.status == "unsafe"
+    assert verdict.rule == "retired-marker"
+
+    # The payload itself never made it in — proving the marker really was
+    # written BEFORE, not after, the (crashed) content copy.
+    assert not (backup / "records.jsonl").exists()
+
+    # Source is untouched — the crash happened before the move step.
+    assert source.exists()
+    assert (source / "records.jsonl").exists()
+
+
+def test_relocate_backup_with_corrupted_marker_refused_for_active_use(tmp_path):
+    """A backup whose marker is present but corrupted (e.g. an
+    interrupted write under the OLD non-atomic code) must still be
+    refused for active use, not silently re-admitted.
+    """
+    from daecore.storage import fs_safety
+
+    backup = tmp_path / "source-home.backup-20260101T000000Z"
+    backup.mkdir()
+    (backup / "records.jsonl").write_text("{}\n", encoding="utf-8")
+    fs_safety.retired_marker_path(backup).write_text(
+        '{"retired": tr', encoding="utf-8",
+    )
+
+    verdict = fs_safety.probe_path_safety(backup)
+
+    assert verdict.status == "unsafe"
+    assert verdict.rule == "retired-marker"
+    with pytest.raises(fs_safety.StoreFsUnsafeError, match="retired-marker"):
+        fs_safety.ensure_active_store_fs(backup)

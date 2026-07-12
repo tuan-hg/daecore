@@ -92,6 +92,25 @@ def test_warm_enabled_fires_and_returns_shape(monkeypatch):
     assert started == [], 'the warm path must not start another warmup'
 
 
+def test_fs_refusal_degrades_to_explicit_skip_instead_of_http_failure(monkeypatch):
+    from daecore.storage.fs_safety import StoreFsUnsafeError
+
+    monkeypatch.setattr(server, '_get_config', lambda: _cfg(enabled=True))
+    monkeypatch.setattr(
+        'daecore.storage.fs_safety.ensure_active_config_filesystems',
+        lambda _config: (_ for _ in ()).throw(
+            StoreFsUnsafeError('rule=cloud-tag; relocate first'),
+        ),
+        raising=False,
+    )
+
+    out = server_daemon._salience_evaluate_sync({'prompt': 'x'})
+
+    assert out['skipped'] is True
+    assert out['skip_reason'] == 'store_fs_unsafe'
+    assert 'cloud-tag' in out['reasons'][0]
+
+
 def test_audit_row_records_fired_ids_and_duration(monkeypatch):
     monkeypatch.setattr(server, '_get_config', lambda: _cfg(enabled=True))
     monkeypatch.setattr(server, '_recall_path_is_warm', lambda: True)

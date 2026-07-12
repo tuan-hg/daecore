@@ -609,6 +609,18 @@ def _salience_evaluate_sync(payload: dict) -> dict:
     config = mod._get_config()
     if not config.salience.enabled:
         return {**_SALIENCE_EMPTY, 'skip_reason': 'disabled'}
+    from daecore.storage.fs_safety import (
+        StoreFsUnsafeError,
+        ensure_active_config_filesystems,
+    )
+    try:
+        ensure_active_config_filesystems(config)
+    except StoreFsUnsafeError as exc:
+        return {
+            **_SALIENCE_EMPTY,
+            'skip_reason': 'store_fs_unsafe',
+            'reasons': [str(exc)],
+        }
     if not mod._recall_path_is_warm():
         mod._start_salience_warm()
         return {**_SALIENCE_EMPTY, 'skip_reason': 'daemon_cold'}

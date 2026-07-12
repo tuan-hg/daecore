@@ -85,7 +85,6 @@ class MetaStore:
 
     def __init__(self, home_dir: Path | str, meta_key: bytes):
         self.home_dir = Path(home_dir)
-        self.home_dir.mkdir(parents=True, exist_ok=True)
         self.store_path = self.home_dir / META_STORE_FILENAME
         self._key = bytes(meta_key)
         self._conn_lock = threading.RLock()
@@ -97,7 +96,14 @@ class MetaStore:
         with self._conn_lock:
             if self._conn is not None:
                 return self._conn
-            conn = open_encrypted_db(self.store_path, self._key)
+            from daecore.storage.fs_safety import StoreFsUnsafeError
+
+            try:
+                conn = open_encrypted_db(self.store_path, self._key)
+            except StoreFsUnsafeError as exc:
+                raise StoreFsUnsafeError(
+                    f'Daecore meta-store write refused: {exc}'
+                ) from exc
             try:
                 init_encrypted_meta_schema(conn)
             except Exception:

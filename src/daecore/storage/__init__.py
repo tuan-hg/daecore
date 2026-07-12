@@ -302,13 +302,13 @@ def open_db(
     from daecore.storage.index_generations import resolve_index_path
 
     db_path = resolve_index_path(Path(db_path))
-    db_path.parent.mkdir(parents=True, exist_ok=True)
     if encryption_key is not None:
         # Lazy import to avoid forcing every storage consumer to load
         # sqlcipher3 — encryption is still opt-in for the index layer.
         from daecore.storage.encrypted import open_encrypted_db
         conn = open_encrypted_db(db_path, encryption_key)
     else:
+        db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(db_path), check_same_thread=False)
         conn.row_factory = sqlite3.Row
     conn.enable_load_extension(True)

@@ -1,13 +1,13 @@
 """Transparency-log CLI verbs.
 
-  - ``daecore verify-chain`` — walk the SHA chain across global +
+  - ``daecore verify chain`` — walk the SHA chain across global +
     per-project streams; report breaks.
-  - ``daecore verify-inclusion --decision-id <id>`` — emit / verify a
+  - ``daecore verify inclusion --decision-id <id>`` — emit / verify a
     Merkle inclusion proof for one chain leaf.
-  - ``daecore verify-checkpoint`` — verify every persisted checkpoint's
+  - ``daecore verify checkpoint`` — verify every persisted checkpoint's
     ed25519 signature (and optionally re-verify against an exported
     offline anchor).
-  - ``daecore anchor export --to file|usb|gpg --output <path>`` —
+  - ``daecore verify anchor --to file|usb|gpg --output <path>`` —
     write the most-recent checkpoint to an operator-controlled offline
     medium.
 
@@ -37,13 +37,17 @@ def _resolve_home(args) -> Path:
     return _home()
 
 
-def _resolve_master_key():
+def _resolve_master_key(home: Path):
     """Resolve the master key via the keystore.
 
     Returns the 32-byte master or raises with a clear operator message.
     """
     from daecore.security import sqlcipher_keystore as _keystore
-    verdict = _keystore.resolve_key(encryption_required=True)
+    verdict = _keystore.resolve_key(
+        encryption_required=True,
+        create=False,
+        existing_store=True,
+    )
     if verdict.key is None:
         from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
         raise KeystoreUnavailableError(
@@ -83,7 +87,7 @@ def cmd_verify_chain(args) -> int:
         })
         return 0
     try:
-        master = _resolve_master_key()
+        master = _resolve_master_key(home)
     except Exception as exc:
         _emit_error(args, str(exc))
         return 2
@@ -197,14 +201,14 @@ def cmd_verify_inclusion(args) -> int:
     """
     decision_id = args.decision_id
     if not decision_id:
-        _emit_error(args, '--decision-id is required for verify-inclusion')
+        _emit_error(args, '--decision-id is required for verify inclusion')
         return 2
     home = _resolve_home(args)
     if not (home / 'meta.enc').exists():
         _emit_error(args, f'meta.enc not found under {home}; nothing to prove')
         return 2
     try:
-        master = _resolve_master_key()
+        master = _resolve_master_key(home)
     except Exception as exc:
         _emit_error(args, str(exc))
         return 2
@@ -433,7 +437,7 @@ def cmd_verify_checkpoint(args) -> int:
         })
         return 0
     try:
-        master = _resolve_master_key()
+        master = _resolve_master_key(home)
     except Exception as exc:
         _emit_error(args, str(exc))
         return 2
@@ -549,14 +553,14 @@ def cmd_anchor_export(args) -> int:
         _emit_error(args, f'meta.enc not found under {home}; nothing to export')
         return 2
     if not getattr(args, 'output', None):
-        _emit_error(args, '--output is required for anchor export')
+        _emit_error(args, '--output is required for verify anchor')
         return 2
     media = getattr(args, 'to', None) or 'file'
     if media not in {'file', 'usb', 'gpg'}:
         _emit_error(args, f'--to must be one of file|usb|gpg; got {media!r}')
         return 2
     try:
-        master = _resolve_master_key()
+        master = _resolve_master_key(home)
     except Exception as exc:
         _emit_error(args, str(exc))
         return 2

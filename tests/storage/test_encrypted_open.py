@@ -11,6 +11,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
@@ -165,3 +167,86 @@ class OpenEncryptedDbTests(unittest.TestCase):
 
 if __name__ == '__main__':  # pragma: no cover
     unittest.main()
+
+
+def test_active_open_refuses_unsafe_home_before_creating_parent(monkeypatch, tmp_path):
+    from daecore.setup import fs_probe
+    from daecore.storage import fs_safety
+    from daecore.storage.encrypted import open_encrypted_db
+
+    home = tmp_path / 'unsafe-home'
+    path = home / 'projects' / 'p' / 'store.enc'
+    guarded: list[Path] = []
+
+    def refuse(candidate, *, ack_present=False):
+        guarded.append(candidate)
+        raise fs_safety.StoreFsUnsafeError('injected unsafe filesystem')
+
+    monkeypatch.setattr(fs_safety, 'ensure_active_store_fs', refuse)
+    monkeypatch.setattr(fs_probe, 'read_virtualization_ack', lambda: None)
+
+    with pytest.raises(fs_safety.StoreFsUnsafeError, match='injected unsafe'):
+        open_encrypted_db(path, b'k' * 32)
+
+    assert guarded == [home]
+    assert not path.parent.exists()
+
+
+def test_encrypted_index_refuses_before_creating_parent(monkeypatch, tmp_path):
+    from daecore import storage
+    from daecore.storage import fs_safety
+
+    path = tmp_path / 'unsafe-index' / 'index.db'
+
+    def refuse(_home, *, ack_present=False):  # noqa: ARG001
+        raise fs_safety.StoreFsUnsafeError('rule=cloud-tag')
+
+    monkeypatch.setattr(fs_safety, 'ensure_active_store_fs', refuse)
+
+    with pytest.raises(fs_safety.StoreFsUnsafeError, match='cloud-tag'):
+        storage.open_db(path, encryption_key=b'k' * 32)
+
+    assert not path.parent.exists()
+
+
+def test_recovery_ro_opens_without_wal_and_rejects_writes(tmp_path):
+    from daecore.storage import encrypted
+
+    path = tmp_path / 'recovery.enc'
+    key = b'k' * 32
+    conn = encrypted.open_encrypted_db(path, key)
+    try:
+        conn.execute('CREATE TABLE t(x INTEGER)')
+        conn.execute('INSERT INTO t VALUES (1)')
+        conn.commit()
+        mode = conn.execute('PRAGMA journal_mode=DELETE').fetchone()[0]
+        assert mode.lower() == 'delete'
+    finally:
+        conn.close()
+
+    conn = encrypted.open_encrypted_db(path, key, mode='recovery-ro')
+    try:
+        assert int(conn.execute('PRAGMA query_only').fetchone()[0]) == 1
+        assert conn.execute('PRAGMA journal_mode').fetchone()[0].lower() == 'delete'
+        assert conn.execute('SELECT x FROM t').fetchone()[0] == 1
+        with pytest.raises(encrypted._sqlcipher.DatabaseError):
+            conn.execute('INSERT INTO t VALUES (2)')
+    finally:
+        conn.close()
+
+
+def test_recovery_ro_missing_file_never_creates(monkeypatch, tmp_path):
+    from daecore.storage import fs_safety
+    from daecore.storage.encrypted import EncryptedDbUnavailable, open_encrypted_db
+
+    path = tmp_path / 'missing-parent' / 'missing.enc'
+    monkeypatch.setattr(
+        fs_safety,
+        'ensure_active_store_fs',
+        lambda *_args, **_kwargs: pytest.fail('recovery mode must bypass the active guard'),
+    )
+
+    with pytest.raises(EncryptedDbUnavailable, match='cannot open encrypted database'):
+        open_encrypted_db(path, b'k' * 32, mode='recovery-ro')
+
+    assert not path.parent.exists()

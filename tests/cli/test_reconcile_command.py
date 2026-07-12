@@ -8,7 +8,7 @@ from unittest import mock
 import pytest
 
 from daecore.cli import reconcile_commands as rc
-from daecore.cli.update_reconcile import ReconcileRule
+from daecore.cli.update_reconcile import ReconcileRule, plan_reconciliations
 
 
 def _args(**kw):
@@ -31,9 +31,22 @@ def test_no_diff_runs_nothing():
     run_rule.assert_not_called()
 
 
-def test_check_prints_plan_without_running():
+def test_check_prints_plan_without_running_and_exits_drift():
+    # Exit-code contract: --check with work planned reports the drift as
+    # exit 3 (DRIFT) — detected but deliberately not fixed — so callers can
+    # key on the code without parsing output.
+    from daecore.cli import exit_codes
     plan = [_rule('schema', ['refresh', '--all'])]
     with mock.patch.object(rc, 'plan_reconciliations', return_value=plan), \
+         mock.patch.object(rc, '_run_rule') as run_rule:
+        assert rc.cmd_reconcile(_args(check=True)) == exit_codes.DRIFT
+    run_rule.assert_not_called()
+
+
+def test_check_with_empty_plan_exits_zero():
+    # The no-drift half of the --check contract: nothing planned is exit 0,
+    # distinct from DRIFT — `update` skips its nested reconcile on this code.
+    with mock.patch.object(rc, 'plan_reconciliations', return_value=[]), \
          mock.patch.object(rc, '_run_rule') as run_rule:
         assert rc.cmd_reconcile(_args(check=True)) == 0
     run_rule.assert_not_called()
@@ -142,6 +155,34 @@ def test_stored_fingerprints_no_index_yields_none_fingerprints(tmp_path, monkeyp
     args = _fp_args(tmp_path, monkeypatch)
     fp = rc._stored_fingerprints(args)
     assert fp == {'schema_version': None, 'embedder_model': None, 'classifier_version': None}
+    # Zero-state pin: reading fingerprints on a never-installed home is a pure
+    # probe — it must not lazily provision a memory store to answer.
+    assert not (tmp_path / 'mem').exists()
+    assert not (tmp_path / 'index.db').exists()
+
+
+def test_stored_fingerprints_degrades_when_store_filesystem_is_unsafe(
+    tmp_path,
+    monkeypatch,
+):
+    from daecore import memory, paths
+    from daecore.storage.fs_safety import StoreFsUnsafeError
+
+    args = _fp_args(tmp_path, monkeypatch)
+    monkeypatch.setattr(paths, 'store_on_disk', lambda _config: True)
+
+    def refuse(*_args, **_kwargs):
+        raise StoreFsUnsafeError('rule=drive-remote')
+
+    monkeypatch.setattr(memory, 'MemoryStore', refuse)
+
+    fingerprints = rc._stored_fingerprints(args)
+
+    assert fingerprints == {
+        'schema_version': None,
+        'embedder_model': None,
+        'classifier_version': None,
+    }
 
 
 def test_stored_fingerprints_reads_agreeing_classifier_version(tmp_path, monkeypatch):
@@ -227,6 +268,87 @@ def test_stored_fingerprints_no_index_trusts_store_classifier_anchor(tmp_path, m
     # via the index `refresh` builds; only the classifier axis could get stuck.
     assert fp['schema_version'] is None
     assert fp['embedder_model'] is None
+
+
+# --- eligibility: absence is not drift ---------------------------------------
+
+
+def test_eligible_rules_empty_home_plans_nothing(tmp_path, monkeypatch):
+    """A never-installed home (no index, no store) is eligible for NO rules:
+    there is nothing to converge, so a fresh system must not read as drifted
+    (the pre-fix behavior planned refresh + reclassify on an empty home)."""
+    from daecore.cli.common import _load_config
+
+    args = _fp_args(tmp_path, monkeypatch)
+    config = _load_config(args)
+    assert rc._eligible_rules(config) == ()
+
+
+def test_eligible_rules_index_only_excludes_classifier(tmp_path, monkeypatch):
+    from daecore import storage
+    from daecore.cli.common import _load_config
+
+    args = _fp_args(tmp_path, monkeypatch)
+    config = _load_config(args)
+    conn = storage.open_db(config.index_path)
+    try:
+        storage.init_schema(conn)
+        conn.commit()
+    finally:
+        conn.close()
+    names = [r.name for r in rc._eligible_rules(config)]
+    assert names == ['schema', 'embedder']
+
+
+def test_eligible_rules_store_only_excludes_index_rules(tmp_path, monkeypatch):
+    from daecore.cli.common import _load_config
+    from daecore.memory import MemoryStore
+    from daecore.memory.migrations.content_migration import write_store_meta
+
+    args = _fp_args(tmp_path, monkeypatch)
+    config = _load_config(args)
+    write_store_meta(MemoryStore(config), 'classifier_version', 'clf-v1')
+    names = [r.name for r in rc._eligible_rules(config)]
+    assert names == ['classifier']
+
+
+def test_eligible_rules_split_brain_failsafe_still_fires(tmp_path, monkeypatch):
+    """Eligibility must not weaken the None-anchor fail-safe: when the subject
+    EXISTS but its anchor is missing/mismatched, the rule still plans."""
+    from daecore import storage
+    from daecore.cli.common import _load_config
+
+    args = _fp_args(tmp_path, monkeypatch)
+    config = _load_config(args)
+    conn = storage.open_db(config.index_path)
+    try:
+        storage.init_schema(conn)
+        conn.commit()
+    finally:
+        conn.close()
+    rules = rc._eligible_rules(config)
+    stored = rc._stored_fingerprints(args)
+    package = rc._package_fingerprints(rules)
+    plan = plan_reconciliations(stored, package, rules=rules)
+    # init_schema stamps schema_version (matches the package), but the
+    # embedder anchor is absent — the None-mismatch fail-safe still plans it.
+    assert [r.name for r in plan] == ['embedder']
+
+
+def test_cmd_reconcile_empty_home_plans_nothing_and_creates_nothing(
+    tmp_path, monkeypatch, capsys,
+):
+    """The end-to-end zero-state contract: `daecore reconcile` on a
+    never-installed home plans nothing, exits 0, and writes NOTHING —
+    planning is a read-only probe, never a provisioning event."""
+    args = _fp_args(tmp_path, monkeypatch)
+    before = {str(p) for p in tmp_path.rglob('*')}
+    rc_code = rc.cmd_reconcile(Namespace(config=args.config, check=False))
+    after = {str(p) for p in tmp_path.rglob('*')}
+    assert rc_code == 0
+    assert after == before
+    out = capsys.readouterr().out
+    assert 'nothing to reconcile' in out
 
 
 def test_cli_wiring_reconcile_check_dispatches_through_parser():

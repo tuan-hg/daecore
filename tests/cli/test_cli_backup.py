@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from daecore.backup import BackupRestoreError, FullBackupResult, FullRestoreResult
 from daecore.cli import backup_commands
 
@@ -30,6 +32,151 @@ def test_cmd_backup_creates_full_backup(monkeypatch, tmp_path, capsys):
     assert backup_commands.cmd_backup(args) == 0
     assert calls['create'] == (config, backup_dir, True)
     assert 'index=yes' in capsys.readouterr().out
+
+
+def test_cmd_backup_reports_fs_unsafe_error_cleanly(monkeypatch, tmp_path, capsys):
+    from daecore.storage.fs_safety import StoreFsUnsafeError
+
+    def _create(_config, _path, *, force):
+        raise StoreFsUnsafeError('rule=cloud-tag; remediation: relocate first')
+
+    monkeypatch.setattr(backup_commands, '_load_config', lambda _args: SimpleNamespace())
+    monkeypatch.setattr(backup_commands, 'create_full_backup', _create)
+    args = SimpleNamespace(config=None, path=str(tmp_path / 'b'), force=False)
+
+    # A guard-refused home surfaces a clean error + exit 1, never a traceback.
+    assert backup_commands.cmd_backup(args) == 1
+    err = capsys.readouterr().err
+    assert 'ERROR' in err and 'relocate first' in err
+
+
+def test_cmd_restore_reports_fs_unsafe_error_cleanly(monkeypatch, tmp_path, capsys):
+    from daecore.storage.fs_safety import StoreFsUnsafeError
+
+    def _restore(_config, _path, *, force, confirm_key_migration):
+        raise StoreFsUnsafeError('rule=unc; remediation: relocate first')
+
+    monkeypatch.setattr(backup_commands, '_load_config', lambda _args: SimpleNamespace())
+    monkeypatch.setattr(backup_commands, 'restore_full_backup', _restore)
+    args = SimpleNamespace(
+        config=None, path=str(tmp_path / 'b'), force=False, confirm_key_migration=False,
+    )
+
+    assert backup_commands.cmd_restore(args) == 1
+    assert 'relocate first' in capsys.readouterr().err
+
+
+def test_snapshot_memory_store_falls_back_to_recovery_ro_for_jsonl(monkeypatch, tmp_path):
+    import contextlib
+
+    from daecore.backup import core
+    from daecore.storage.fs_safety import StoreFsUnsafeError
+
+    recovery_flags: list[bool] = []
+
+    class _FakeStore:
+        backend_kind = 'jsonl'
+
+        def __init__(self, _config, *, recovery_ro=False):
+            recovery_flags.append(recovery_ro)
+            if not recovery_ro:
+                raise StoreFsUnsafeError('active refused')
+            self.records_path = tmp_path / 'records.jsonl'
+            self.events_path = tmp_path / 'events.jsonl'
+            self.edges_path = tmp_path / 'edges.jsonl'
+            self.records_path.write_text('{"id": "r1"}\n', encoding='utf-8')
+            self.events_path.write_text('', encoding='utf-8')
+            self.edges_path.write_text('', encoding='utf-8')
+
+        def _locked(self):
+            return contextlib.nullcontext()
+
+    monkeypatch.setattr(core, 'MemoryStore', _FakeStore)
+    target = tmp_path / 'out'
+    target.mkdir()
+
+    # A JSONL store on a guard-refused home still backs up: active construction
+    # is tried first, then the read-only fallback (pure read, no WAL).
+    assert core._snapshot_memory_store(SimpleNamespace(), target) is True
+    assert recovery_flags == [False, True]
+    assert (target / 'records.jsonl').read_text(encoding='utf-8') == '{"id": "r1"}\n'
+
+
+def test_encrypted_backup_verifies_partial_in_recovery_ro(monkeypatch, tmp_path):
+    from daecore.backup import core
+    from daecore.storage import encrypted
+
+    source = tmp_path / 'source.enc'
+    destination = tmp_path / 'backup.enc'
+    source.write_bytes(b'encrypted-store')
+    opens: list[tuple[object, str]] = []
+
+    class _FakeConn:
+        def execute(self, sql):
+            assert 'wal_checkpoint' in sql
+
+        def close(self):
+            pass
+
+    def fake_open(path, _key, *, mode='active'):
+        opens.append((path, mode))
+        return _FakeConn()
+
+    monkeypatch.setattr(encrypted, 'open_encrypted_db', fake_open)
+    monkeypatch.setattr(encrypted, 'verify_page_integrity', lambda _conn: True)
+
+    assert core.backup_encrypted_store(source, destination, b'k' * 32) == destination
+    assert opens == [
+        (source, 'active'),
+        (destination.with_suffix('.enc.partial'), 'recovery-ro'),
+    ]
+
+
+def test_encrypted_restore_verifies_partial_in_recovery_ro(monkeypatch, tmp_path):
+    from daecore.backup import core
+    from daecore.storage import encrypted
+
+    backup = tmp_path / 'backup.enc'
+    destination = tmp_path / 'restored.enc'
+    backup.write_bytes(b'encrypted-store')
+    opens: list[tuple[object, str]] = []
+
+    class _FakeConn:
+        def close(self):
+            pass
+
+    def fake_open(path, _key, *, mode='active'):
+        opens.append((path, mode))
+        return _FakeConn()
+
+    monkeypatch.setattr(encrypted, 'open_encrypted_db', fake_open)
+    monkeypatch.setattr(encrypted, 'verify_page_integrity', lambda _conn: True)
+
+    assert core.restore_encrypted_store(backup, destination, b'k' * 32) == destination
+    assert opens == [(destination.with_suffix('.enc.partial'), 'recovery-ro')]
+
+
+def test_encrypted_backup_reports_unsafe_source_before_checkpoint(
+    monkeypatch,
+    tmp_path,
+):
+    from daecore.backup import core
+    from daecore.storage import encrypted
+    from daecore.storage.fs_safety import StoreFsUnsafeError
+
+    source = tmp_path / 'source.enc'
+    source.write_bytes(b'encrypted-store')
+
+    def refuse(_path, _key, *, mode='active'):
+        raise StoreFsUnsafeError('rule=cloud-tag; final_path=unsafe')
+
+    monkeypatch.setattr(encrypted, 'open_encrypted_db', refuse)
+
+    with pytest.raises(
+        BackupRestoreError,
+        match='source store filesystem is unsafe.*daecore store relocate',
+    ):
+        core.backup_encrypted_store(source, tmp_path / 'backup.enc', b'k' * 32)
 
 
 def test_cmd_restore_passes_force_and_key_migration_confirmation(

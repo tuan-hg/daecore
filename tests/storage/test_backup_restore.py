@@ -183,6 +183,59 @@ def test_restore_round_trips_index_memory_and_app_wal(tmp_path):
     ) == 'flushed-2\n'
 
 
+def test_restore_refuses_unsafe_destination_before_creating_rollback(
+    monkeypatch,
+    tmp_path,
+):
+    from daecore.storage.fs_safety import StoreFsUnsafeError
+
+    source = _config(tmp_path / 'source')
+    MemoryStore(source).remember('source memory')
+    backup = create_full_backup(source, tmp_path / 'backup').path
+    dest = _config(tmp_path / 'dest')
+    system_home = tmp_path / 'dest-system-home'
+    calls = []
+
+    monkeypatch.setattr('daecore.paths.home', lambda: system_home)
+
+    def refuse(path, *, ack_present=False):
+        calls.append((path, ack_present))
+        raise StoreFsUnsafeError('rule=cloud-tag; relocate first')
+
+    monkeypatch.setattr('daecore.storage.fs_safety.ensure_active_store_fs', refuse)
+
+    with pytest.raises(StoreFsUnsafeError, match='cloud-tag'):
+        restore_full_backup(dest, backup)
+
+    assert calls
+    assert not system_home.exists()
+    assert not dest.memory_root.parent.exists()
+    assert not (dest.memory_root.parent / 'restore').exists()
+
+
+def test_direct_encrypted_restore_refuses_before_creating_destination_parent(
+    monkeypatch,
+    tmp_path,
+):
+    from daecore.backup import core
+    from daecore.storage.fs_safety import StoreFsUnsafeError
+
+    backup = tmp_path / 'source' / 'backup.enc'
+    backup.parent.mkdir()
+    backup.write_bytes(b'encrypted')
+    destination = tmp_path / 'unsafe-dest' / 'store.enc'
+
+    def refuse(_path, *, ack_present=False):
+        raise StoreFsUnsafeError('rule=drive-remote')
+
+    monkeypatch.setattr('daecore.storage.fs_safety.ensure_active_store_fs', refuse)
+
+    with pytest.raises(StoreFsUnsafeError, match='drive-remote'):
+        core.restore_encrypted_store(backup, destination, b'k' * 32)
+
+    assert not destination.parent.exists()
+
+
 def test_restore_refuses_non_empty_memory_without_force(tmp_path):
     source = _config(tmp_path / 'source')
     dest = _config(tmp_path / 'dest')

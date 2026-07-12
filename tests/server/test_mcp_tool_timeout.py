@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -119,3 +120,80 @@ def test_guard_converts_embedder_mismatch_to_actionable_mcp_error(monkeypatch, t
     assert err.data['error_type'] == 'EmbedderMismatchError'
     assert 'daecore refresh' in err.data['action_hint']
     assert any(ev['kind'] == 'mcp_tool_config_error' for ev in _events(tmp_path))
+
+
+def test_guard_converts_store_fs_refusal_when_timeout_is_disabled(monkeypatch, tmp_path):
+    from daecore.storage.fs_safety import StoreFsUnsafeError
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0')
+    tool_runtime._reset_tool_runtime_for_tests()
+
+    def _unsafe(_ctx=None):
+        raise StoreFsUnsafeError(
+            'rule=drive-remote; remediation: move it with '
+            '`daecore store relocate --to <local path>`',
+        )
+
+    wrapped = tool_runtime.mcp_tool_guard('remember')(_unsafe)
+
+    with pytest.raises(tool_runtime.McpError) as exc_info:
+        wrapped()
+
+    err = exc_info.value.error
+    assert err.code == tool_runtime.MCP_TOOL_CONFIG_ERROR_CODE
+    assert err.data['error_type'] == 'StoreFsUnsafeError'
+    assert 'drive-remote' in err.message
+    assert 'daecore store relocate' in err.data['action_hint']
+
+
+def test_guard_rechecks_active_filesystems_on_every_tool_operation(
+    monkeypatch,
+    tmp_path,
+):
+    from daecore import server
+    from daecore.storage.fs_safety import StoreFsUnsafeError
+
+    system_home = tmp_path / 'system'
+    store_home = tmp_path / 'store'
+    config = SimpleNamespace(memory_root=store_home / 'memory')
+    probes = []
+    calls = []
+
+    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0')
+    monkeypatch.setattr(server, '_get_config', lambda: config)
+    monkeypatch.setattr('daecore.paths.home', lambda: system_home)
+    monkeypatch.setattr(tool_runtime, '_dispatch_autonomous_forget_sweep', lambda: None)
+
+    def guard(path, *, ack_present=False):
+        probes.append(path)
+        if len(probes) > 2:
+            raise StoreFsUnsafeError('rule=drive-remote; relocate first')
+
+    monkeypatch.setattr('daecore.storage.fs_safety.ensure_active_store_fs', guard)
+    wrapped = tool_runtime.mcp_tool_guard('remember')(
+        lambda ctx=None: calls.append('called') or 'ok',
+    )
+
+    assert wrapped() == 'ok'
+    with pytest.raises(tool_runtime.McpError) as exc_info:
+        wrapped()
+
+    assert calls == ['called']
+    assert probes[:2] == [system_home, store_home]
+    assert 'drive-remote' in exc_info.value.error.message
+
+
+def test_health_tool_remains_available_without_active_store_preflight(
+    monkeypatch,
+):
+    monkeypatch.setenv('DAECORE_MCP_TOOL_TIMEOUT_SEC', '0')
+    monkeypatch.setattr(tool_runtime, '_dispatch_autonomous_forget_sweep', lambda: None)
+    monkeypatch.setattr(
+        'daecore.storage.fs_safety.ensure_active_store_fs',
+        lambda *_args, **_kwargs: pytest.fail('health must remain diagnostic'),
+    )
+
+    wrapped = tool_runtime.mcp_tool_guard('health')(lambda ctx=None: 'healthy')
+
+    assert wrapped() == 'healthy'

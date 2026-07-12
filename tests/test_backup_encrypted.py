@@ -22,6 +22,8 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / 'src'
@@ -86,6 +88,25 @@ class BackupEncryptedTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = _make_tmp()
         self.addCleanup(shutil.rmtree, self._tmp, True)
+
+    def test_existing_store_master_key_resolution_is_get_only(self) -> None:
+        """Backup/restore must never mint a replacement key for encrypted bytes."""
+        from daecore.backup import core
+
+        config = SimpleNamespace(memory_root=self._tmp / 'memory')
+        verdict = SimpleNamespace(key=b'\x91' * 32)
+        with patch(
+            'daecore.security.sqlcipher_keystore.resolve_key',
+            return_value=verdict,
+        ) as resolve:
+            assert core._resolve_encrypted_master_key(config) == verdict.key
+
+        resolve.assert_called_once_with(
+            config=config,
+            encryption_required=True,
+            create=False,
+            existing_store=True,
+        )
 
     # ------------------------------------------------------------------
     # test 1: decrypt-equivalent encrypted copy

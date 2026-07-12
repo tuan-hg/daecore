@@ -1,14 +1,14 @@
 """Archon CLI verbs.
 
 Operator-only verbs:
- - ``daecore archon archon-log`` — browse the cross-project Archon
+ - ``daecore archon log`` — browse the cross-project Archon
  decision log.
- - ``daecore breach status`` — show the current breach state.
- - ``daecore breach acknowledge`` — clear an active breach (TTY +
+ - ``daecore archon breach`` — show the current breach state.
+ - ``daecore archon acknowledge`` — clear an active breach (TTY +
  confirmation sentence + ``--acknowledge-breach --reason "."``
  flag pair).
- - ``daecore feedback submit`` — submit feedback through the intake.
- - ``daecore feedback list`` — list recent feedback (operator review).
+ - ``daecore archon feedback submit`` — submit feedback through the intake.
+ - ``daecore archon feedback list`` — list recent feedback (operator review).
 """
 from __future__ import annotations
 
@@ -39,9 +39,16 @@ def _resolve_home(args) -> Path:
     return _home()
 
 
-def _resolve_master_key():
+def _resolve_master_key(home: Path):
     from daecore.security import sqlcipher_keystore as _keystore
-    verdict = _keystore.resolve_key(encryption_required=True)
+    from daecore.security.keys import encrypted_artifacts_present
+
+    existing_store = encrypted_artifacts_present(home)
+    verdict = _keystore.resolve_key(
+        encryption_required=True,
+        create=not existing_store,
+        existing_store=existing_store,
+    )
     if verdict.key is None:
         from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
         raise KeystoreUnavailableError(
@@ -93,7 +100,7 @@ def cmd_archon_log(args) -> int:
         _emit(args, {'ok': True, 'rows': [], 'detail': 'meta.enc absent'})
         return 0
     try:
-        master = _resolve_master_key()
+        master = _resolve_master_key(home)
     except Exception as exc:
         _emit_error(args, str(exc))
         return 2
@@ -195,7 +202,7 @@ def cmd_breach_acknowledge(args) -> int:
         return 2
     watcher = BreachWatcher(home)
     try:
-        master = _resolve_master_key()
+        master = _resolve_master_key(home)
     except Exception as exc:
         _emit_error(args, str(exc))
         return 2
@@ -230,7 +237,7 @@ def cmd_feedback_submit(args) -> int:
         _emit_error(args, f'meta.enc not found under {home}; daemon not initialized')
         return 2
     try:
-        master = _resolve_master_key()
+        master = _resolve_master_key(home)
     except Exception as exc:
         _emit_error(args, str(exc))
         return 2
@@ -254,7 +261,6 @@ def cmd_feedback_submit(args) -> int:
         if project_id in project_backends:
             return project_backends[project_id]
         project_dir = home / 'projects' / project_id
-        project_dir.mkdir(parents=True, exist_ok=True)
         pkey = derive_project_key(master, project_id)
         backend = SqlcipherBackend(project_dir, pkey)
         project_backends[project_id] = backend
@@ -330,7 +336,7 @@ def cmd_feedback_list(args) -> int:
         _emit(args, {'ok': True, 'global': [], 'projects': {}, 'detail': 'no audit stores found'})
         return 0
     try:
-        master = _resolve_master_key()
+        master = _resolve_master_key(home)
     except Exception as exc:
         _emit_error(args, str(exc))
         return 2

@@ -11,6 +11,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
@@ -31,6 +32,9 @@ class BootstrapMasterKeyTests(unittest.TestCase):
         # from the operator's live ~/.daecore.
         self._tmp = Path(tempfile.mkdtemp(prefix='daecore-ecs-test-'))
         self.addCleanup(self._cleanup)
+        home_patch = mock.patch('daecore.paths.home', return_value=self._tmp)
+        home_patch.start()
+        self.addCleanup(home_patch.stop)
         # Reset the module-level project key cache so a previous test
         # cannot poison this one.
         from daecore.cli.daemon_commands import _PROJECT_KEY_CACHE
@@ -49,8 +53,10 @@ class BootstrapMasterKeyTests(unittest.TestCase):
             KeystoreVerdict,
         )
         sentinel_key = bytes(range(32))
+        captured = {}
 
         def fake_resolve(**kwargs):
+            captured.update(kwargs)
             return KeystoreVerdict(
                 backend=KeystoreBackend.TPM, key=sentinel_key,
             )
@@ -63,8 +69,183 @@ class BootstrapMasterKeyTests(unittest.TestCase):
         try:
             key = daemon_commands.bootstrap_master_key(_config_with(True))
             self.assertEqual(key, sentinel_key)
+            self.assertIs(captured.get('create'), True)
+            self.assertIs(captured.get('existing_store'), False)
         finally:
             sqlcipher_keystore.resolve_key = original
+
+    def test_existing_encrypted_store_refuses_to_mint_replacement_key(self) -> None:
+        from daecore.cli import daemon_commands
+        from daecore.security import sqlcipher_keystore
+        from daecore.security.home_identity import home_id_path
+        from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
+
+        store = self._tmp / 'projects' / 'p' / 'store.enc'
+        store.parent.mkdir(parents=True)
+        store.write_bytes(b'encrypted-store-placeholder')
+        set_calls = []
+        fake_keyring = types.SimpleNamespace(
+            get_password=lambda _service, _account: None,
+            set_password=lambda *args: set_calls.append(args),
+        )
+
+        with mock.patch.dict(sys.modules, {'keyring': fake_keyring}), mock.patch.object(
+            sqlcipher_keystore, '_try_tpm_backend', return_value=None,
+        ):
+            with self.assertRaisesRegex(
+                KeystoreUnavailableError,
+                'existing encrypted store was found',
+            ):
+                daemon_commands.bootstrap_master_key(_config_with(True))
+
+        self.assertEqual(set_calls, [])
+        self.assertFalse(home_id_path().exists())
+        self.assertFalse(any(self._tmp.glob('.keystore/*.sealed')))
+
+    def test_relocated_store_blocks_mint_even_when_system_home_is_empty(self) -> None:
+        # Regression test: the artifact probe used to check only
+        # paths.home() (the system home). A store relocated via
+        # DAECORE_MEMORY_HOME / config.memory_root lives under
+        # effective_home(config) instead, which can be a different
+        # directory. Checking only the system home made a relocated
+        # store invisible, so bootstrap saw "no artifacts", passed
+        # create=True, and would mint a fresh key over the relocated
+        # store -- making it permanently unreadable. Here self._tmp (the
+        # patched system home) stays completely empty; the store exists
+        # only under a separate directory reachable through
+        # config.memory_root.
+        from daecore.cli import daemon_commands
+        from daecore.security import sqlcipher_keystore
+        from daecore.security.home_identity import home_id_path
+        from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
+
+        with tempfile.TemporaryDirectory(prefix='daecore-ecs-relocated-') as relocated_dir:
+            relocated = Path(relocated_dir)
+            store = relocated / 'projects' / 'p' / 'store.enc'
+            store.parent.mkdir(parents=True)
+            store.write_bytes(b'encrypted-store-placeholder')
+
+            config = types.SimpleNamespace(
+                security=types.SimpleNamespace(encrypt_at_rest=True),
+                # Mirrors the loader's own convention (memory_root =
+                # <home>/memory), so effective_home(config) resolves back
+                # to `relocated` -- the directory that actually holds
+                # `projects/p/store.enc`.
+                memory_root=relocated / 'memory',
+            )
+            set_calls = []
+            fake_keyring = types.SimpleNamespace(
+                get_password=lambda _service, _account: None,
+                set_password=lambda *args: set_calls.append(args),
+            )
+
+            with mock.patch.dict(sys.modules, {'keyring': fake_keyring}), mock.patch.object(
+                sqlcipher_keystore, '_try_tpm_backend', return_value=None,
+            ):
+                with self.assertRaisesRegex(
+                    KeystoreUnavailableError,
+                    'existing encrypted store was found',
+                ):
+                    daemon_commands.bootstrap_master_key(config)
+
+            # No mint side effect anywhere -- the relocated store's
+            # presence must block minting, not just be logged.
+            self.assertEqual(set_calls, [])
+            self.assertFalse(home_id_path().exists())
+            self.assertFalse(any(self._tmp.glob('.keystore/*.sealed')))
+
+    def test_encrypted_artifacts_present_fails_closed_on_enumeration_error(self) -> None:
+        # An OSError while globbing a probe root (permissions, transient
+        # I/O, a path segment that is a file instead of a directory, ...)
+        # must be treated as "artifacts present", never as "continue to
+        # the next probe" -- refusing to mint over a store this function
+        # could not positively rule out is the safe default.
+        from daecore.security.keys import encrypted_artifacts_present
+
+        class _ExplodingHome:
+            """Path-like stand-in whose glob() always raises, regardless
+            of which probe root/pattern combination is tried."""
+
+            def __truediv__(self, _other):
+                return self
+
+            def glob(self, _pattern):
+                raise OSError('simulated enumeration failure')
+
+        self.assertTrue(encrypted_artifacts_present(_ExplodingHome()))
+
+    def test_fresh_encrypted_home_mints_key_and_identity(self) -> None:
+        from daecore.cli import daemon_commands
+        from daecore.security import sqlcipher_keystore
+        from daecore.security.home_identity import home_id_path
+
+        values = {}
+        set_calls = []
+
+        def get_password(service, account):
+            return values.get((service, account))
+
+        def set_password(service, account, password):
+            set_calls.append((service, account, password))
+            values[(service, account)] = password
+
+        fake_keyring = types.SimpleNamespace(
+            get_password=get_password,
+            set_password=set_password,
+        )
+
+        with mock.patch.dict(sys.modules, {'keyring': fake_keyring}), mock.patch.object(
+            sqlcipher_keystore, '_try_tpm_backend', return_value=None,
+        ):
+            key = daemon_commands.bootstrap_master_key(_config_with(True))
+
+        self.assertIsNotNone(key)
+        self.assertEqual(len(key), 32)
+        self.assertEqual(len(set_calls), 1)
+        self.assertTrue(home_id_path().exists())
+
+    def test_fresh_home_mints_when_relocated_memory_root_is_also_empty(self) -> None:
+        # Complement to test_relocated_store_blocks_mint_even_when_system_
+        # home_is_empty: the system home (self._tmp) and the relocated
+        # effective home are two genuinely DIFFERENT directories, both
+        # empty. The dual-home probe must OR two absences into an
+        # absence, not a false "existing store" positive -- a normal
+        # fresh install pointed at a relocated memory root must still be
+        # able to mint its first key.
+        from daecore.cli import daemon_commands
+        from daecore.security import sqlcipher_keystore
+        from daecore.security.home_identity import home_id_path
+
+        with tempfile.TemporaryDirectory(prefix='daecore-ecs-fresh-relocated-') as relocated_dir:
+            relocated = Path(relocated_dir)
+            config = types.SimpleNamespace(
+                security=types.SimpleNamespace(encrypt_at_rest=True),
+                memory_root=relocated / 'memory',
+            )
+            values = {}
+            set_calls = []
+
+            def get_password(service, account):
+                return values.get((service, account))
+
+            def set_password(service, account, password):
+                set_calls.append((service, account, password))
+                values[(service, account)] = password
+
+            fake_keyring = types.SimpleNamespace(
+                get_password=get_password,
+                set_password=set_password,
+            )
+
+            with mock.patch.dict(sys.modules, {'keyring': fake_keyring}), mock.patch.object(
+                sqlcipher_keystore, '_try_tpm_backend', return_value=None,
+            ):
+                key = daemon_commands.bootstrap_master_key(config)
+
+            self.assertIsNotNone(key)
+            self.assertEqual(len(key), 32)
+            self.assertEqual(len(set_calls), 1)
+            self.assertTrue(home_id_path().exists())
 
     def test_bootstrap_refuses_on_keystore_unavailable(self) -> None:
         from daecore.cli import daemon_commands

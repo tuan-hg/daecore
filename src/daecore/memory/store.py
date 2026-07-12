@@ -1,6 +1,7 @@
 """Local generated-memory store for Daecore — public facade."""
 from __future__ import annotations
 
+import logging
 import os
 import threading
 import time
@@ -43,6 +44,8 @@ from daecore.memory.schema import (
     MemoryTier,
 )
 from daecore.memory.sqlcipher_backend import SqlcipherBackend
+
+_LOG = logging.getLogger(__name__)
 
 if os.name == 'nt':
     import msvcrt
@@ -88,8 +91,22 @@ class EcsRequiredButUnavailableError(RuntimeError):
     """
 
 
+class StoreNotProvisionedError(RuntimeError):
+    """Read-only construction found no store to open (``create=False``).
+
+    Raised by :func:`_load_ecs_marker_and_resolve_key` when a caller constructs
+    ``MemoryStore(config, create=False)`` and the routed project's ``store.enc``
+    does not yet exist. Read-only / probe callers (reconcile planning, doctor,
+    ``update --check``) catch this and treat the store as absent, so a probe on a
+    home whose routed project is unprovisioned never seals a key or creates a
+    fresh encrypted store — closing the gap where a home-scoped presence probe
+    read "present" while the project-scoped constructor would have provisioned a
+    DIFFERENT (routed) project.
+    """
+
+
 ECS_MARKER_FILENAME = '.daecore_ecs_enabled'
-"""Per-home sentinel file written by ``daecore migrate-to-encrypted``.
+"""Per-home sentinel file written by ``daecore store encrypt``.
 
 Mere presence is the signal — file contents are not consulted. The
 constructor below inspects this when called with default arguments
@@ -136,6 +153,19 @@ def _ecs_home_for(config_or_root) -> Path | None:
     # operator's live ~/.daecore. Auto-routing only activates on
     # configs that explicitly carry a memory_root.
     return None
+
+
+def _active_store_home_for(config_or_root) -> Path | None:
+    """Derive the home guarded before either memory backend is constructed."""
+    memory_root = getattr(config_or_root, 'memory_root', None)
+    if memory_root is not None:
+        return Path(memory_root).parent
+    repo_root = getattr(config_or_root, 'repo_root', None)
+    if repo_root is None and not hasattr(config_or_root, 'memory_root'):
+        repo_root = config_or_root
+    if repo_root is None:
+        return None
+    return Path(repo_root) / '.daecore'
 
 
 def _resolve_project_dir_for_auto_route(home: Path, config_or_root) -> Path:
@@ -196,8 +226,8 @@ def _resolve_project_dir_for_auto_route(home: Path, config_or_root) -> Path:
 
 
 def _load_ecs_marker_and_resolve_key(
-    config_or_root,
-) -> tuple[Path, bytes] | None:
+    config_or_root, *, create: bool = True,
+) -> tuple[Path, bytes, bool] | None:
     """Return ``(project_dir, project_key)`` when ECS encryption is required.
 
     Returns ``None`` ONLY when the soft-fallback conditions hold:
@@ -248,17 +278,44 @@ def _load_ecs_marker_and_resolve_key(
         raise EcsRequiredButUnavailableError(
             f"Encrypted memory is enabled for {home}, but plaintext "
             f"canonical JSONL files already exist under {home / 'memory'}. "
-            f"Run `daecore migrate-to-encrypted --no-dry-run` to preserve "
+            f"Run `daecore store encrypt --no-dry-run` to preserve "
             f"and migrate the existing store; refusing to append more "
             f"plaintext residue."
         )
 
     # Marker present or config-default encryption enabled — every failure
-    # path is fail-closed from here on.
+    # path is fail-closed from here on. Resolve the routed project dir FIRST
+    # (pure path logic, no key material) so a read-only construction can bail
+    # before touching the keystore.
+    project_dir = _resolve_project_dir_for_auto_route(home, config_or_root)
+    store_exists = (project_dir / 'store.enc').exists()
+    if not create and not store_exists:
+        # Read-only construction against a not-yet-provisioned project: do NOT
+        # resolve a key (which seals/mints material) and do NOT create the
+        # store. Signal "nothing to open" so the caller reads it as absent.
+        raise StoreNotProvisionedError(str(project_dir))
     from daecore.security.keys import derive_project_key
     try:
+        # Never mint a key over an EXISTING store, regardless of what the
+        # caller passed for `create`. A bare `MemoryStore(config)` defaults
+        # create=True, which is correct for fresh provisioning
+        # (store_exists=False) but would otherwise let a higher-priority
+        # tier that only became available AFTER the store was sealed (e.g.
+        # TPM appearing on a store first keyed via the OS keychain) MINT a
+        # fresh key, win the tier order, and render the existing store.enc
+        # PERMANENTLY unreadable. Forcing get-only whenever the store
+        # already exists closes this gap for every caller, not only
+        # explicit create=False probes -- fresh provisioning
+        # (store_exists=False) still mints normally, and the
+        # legacy-adoption / promote_legacy_key() path below is unaffected
+        # since it only runs after the resolved key validates against the
+        # existing store.
+        effective_create = create and not store_exists
         verdict = _keystore.resolve_key(
-            config=config_or_root, encryption_required=True,
+            config=config_or_root,
+            encryption_required=True,
+            create=effective_create,
+            existing_store=store_exists,
         )
     except Exception as exc:
         reason = f"ECS marker present at {marker}" if marker_present else (
@@ -279,9 +336,8 @@ def _load_ecs_marker_and_resolve_key(
             f"warning={verdict.warning!r}). Refusing fallback to "
             f"plaintext JsonlBackend (would create split-state)."
         )
-    project_dir = _resolve_project_dir_for_auto_route(home, config_or_root)
     project_key = derive_project_key(verdict.key, project_dir.name)
-    return project_dir, project_key
+    return project_dir, project_key, bool(getattr(verdict, 'legacy_source', False))
 
 
 def _plaintext_canonical_residue_exists(home: Path) -> bool:
@@ -317,8 +373,30 @@ class MemoryStore:
         *,
         backend: Literal['jsonl', 'sqlcipher'] = 'jsonl',
         encryption_key: bytes | None = None,
+        create: bool = True,
+        recovery_ro: bool = False,
     ):
         """Construct a MemoryStore over the requested backend.
+
+        ``create=False`` is an OPEN-EXISTING mode for read-only / probe callers:
+        if the auto-routed project's encrypted store is not yet provisioned,
+        construction raises :class:`StoreNotProvisionedError` instead of sealing
+        a key and creating a fresh ``store.enc`` (JSONL is lazy and provisions
+        nothing on construction regardless).
+
+        ``recovery_ro=True`` is a stronger, orthogonal read-only mode for
+        callers (export, backup verification) that must be able to READ a
+        store whose home has been refused for ACTIVE use by
+        :func:`daecore.storage.fs_safety.ensure_active_store_fs` (e.g. a
+        cloud-synced or network path). When set: the active filesystem
+        guard is skipped entirely, key resolution is forced GET-ONLY
+        (never mints, regardless of ``create``), the legacy-key keychain
+        promotion side effect is skipped (a read-only open must never
+        write to the keychain), and — when routing lands on
+        ``SqlcipherBackend`` — the connection opens with
+        ``mode='recovery-ro'`` (read-only URI, ``query_only=ON``, no WAL,
+        never creates). Default ``False`` leaves every existing call site
+        byte-identical.
 
         Default dispatch: when the caller passes neither ``backend`` nor
         ``encryption_key`` (the bare ``MemoryStore(config)`` pattern used
@@ -329,7 +407,7 @@ class MemoryStore:
         derive a project key via HKDF, route to ``SqlcipherBackend``.
         Marker absent → fall through to ``JsonlBackend`` exactly as the
         2226 pre-ECS baseline did. The marker is written by
-        ``daecore migrate-to-encrypted --no-dry-run`` and only after the
+        ``daecore store encrypt --no-dry-run`` and only after the
         migration verifies clean, so no live home enters sqlcipher mode
         without an operator-driven migration.
 
@@ -345,6 +423,14 @@ class MemoryStore:
         sub-statement serialization but never replaces the store-level
         lock.
         """
+        active_home = _active_store_home_for(config_or_root)
+        if active_home is not None and not recovery_ro:
+            from daecore.setup.fs_probe import read_virtualization_ack
+            from daecore.storage.fs_safety import ensure_active_store_fs
+
+            ack_present = read_virtualization_ack() is not None
+            ensure_active_store_fs(active_home, ack_present=ack_present)
+
         # Auto-routing gate — kicks in ONLY on the bare-default call
         # shape (backend='jsonl' AND encryption_key=None). Tests and any
         # explicit caller that passes either argument bypass this path
@@ -354,10 +440,19 @@ class MemoryStore:
         # present but the keystore cannot deliver a key — see its
         # docstring for the fail-closed rationale.
         auto_project_dir: Path | None = None
+        auto_legacy_source = False
         if backend == 'jsonl' and encryption_key is None:
-            auto = _load_ecs_marker_and_resolve_key(config_or_root)
+            # recovery_ro is read-only by construction (there is nothing to
+            # provision): force get-only resolution unconditionally rather
+            # than relying solely on the store_exists-based guard inside
+            # the helper, so a recovery_ro call against an unexpectedly
+            # absent store still fails closed instead of minting.
+            resolve_create = False if recovery_ro else create
+            auto = _load_ecs_marker_and_resolve_key(
+                config_or_root, create=resolve_create,
+            )
             if auto is not None:
-                auto_project_dir, encryption_key = auto
+                auto_project_dir, encryption_key, auto_legacy_source = auto
                 backend = 'sqlcipher'
 
         if backend == 'sqlcipher':
@@ -382,8 +477,32 @@ class MemoryStore:
                 if auto_project_dir is not None
                 else jsonl_helper.memory_dir
             )
-            self._backend = SqlcipherBackend(backend_root, encryption_key)
+            self._backend = SqlcipherBackend(
+                backend_root, encryption_key,
+                mode='recovery-ro' if recovery_ro else 'active',
+            )
             self._backend.repo_root = jsonl_helper.repo_root  # type: ignore[attr-defined]
+            if auto_legacy_source and not recovery_ro:
+                # Opening performs the SQLCipher page read that proves this
+                # legacy key belongs to the existing store. Promotion is
+                # intentionally after that cryptographic validation. Skipped
+                # under recovery_ro: a read-only open must never write to
+                # the keychain.
+                self._backend._connection()
+                try:
+                    from daecore.security.keychain_common import promote_legacy_key
+
+                    promoted = promote_legacy_key()
+                except Exception as exc:  # noqa: BLE001 — open must still succeed
+                    _LOG.warning(
+                        'legacy key validated but keychain promotion failed: %s',
+                        exc,
+                    )
+                else:
+                    if not promoted:
+                        _LOG.warning(
+                            'legacy key validated but keychain promotion did not complete'
+                        )
             self.backend_kind: str = 'sqlcipher'
         elif backend == 'jsonl':
             self._backend = JsonlBackend(config_or_root)

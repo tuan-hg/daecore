@@ -89,8 +89,12 @@ def unseal_key(sealed_handle: bytes) -> bytes | None:
         return None
 
 
-def resolve_key() -> bytes | None:
+def resolve_key(*, create: bool = True) -> bytes | None:
     """Resolve the Windows DPAPI-sealed master key (get-or-create).
+
+    ``create=False`` is a GET-ONLY probe: an existing sealed file is unsealed,
+    but a missing one yields ``None`` WITHOUT sealing a fresh key — so a
+    read-only / diagnostic caller never provisions key material on disk.
 
     First call on a host creates a fresh sealed file; subsequent calls
     return the same unsealed key. On any failure (pywin32 missing,
@@ -123,6 +127,9 @@ def resolve_key() -> bytes | None:
             )
             return None
         return key
+
+    if not create:
+        return None  # get-only probe: do not seal a fresh key on read
 
     # First-call path: generate, seal, atomic-write.
     try:

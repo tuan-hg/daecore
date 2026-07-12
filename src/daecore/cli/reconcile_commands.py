@@ -80,7 +80,28 @@ def _stored_fingerprints(args) -> dict[str, str | None]:
         finally:
             conn.close()
 
-    store_classifier_version = read_store_meta(MemoryStore(config)).get('classifier_version')
+    from daecore.memory.store import StoreNotProvisionedError
+    from daecore.paths import store_on_disk
+    from daecore.storage.fs_safety import StoreFsUnsafeError
+    if store_on_disk(config):
+        # create=False (open-existing): the presence probe above is home-scoped,
+        # but MemoryStore routes PROJECT-scoped (DAECORE_PROJECT_ID). If the
+        # routed project is not the one that satisfied the probe and has no
+        # store yet, open-existing raises rather than provisioning a fresh
+        # encrypted store + sealing a key inside what must stay a read-only
+        # probe. Either way, absence reads as no anchor.
+        try:
+            store_classifier_version = read_store_meta(
+                MemoryStore(config, create=False)
+            ).get('classifier_version')
+        except (StoreNotProvisionedError, StoreFsUnsafeError):
+            store_classifier_version = None
+    else:
+        # No store on disk: reading through MemoryStore would lazily provision
+        # one (encrypted store + sealed key material) inside what must stay a
+        # read-only probe. Absence reads as no anchor; whether that plans a
+        # reclassify is the eligibility filter's call, not this reader's.
+        store_classifier_version = None
     if has_index:
         fingerprints['classifier_version'] = (
             index_classifier_version
@@ -94,6 +115,30 @@ def _stored_fingerprints(args) -> dict[str, str | None]:
 
 def _package_fingerprints(rules: tuple[ReconcileRule, ...]) -> dict[str, str | None]:
     return {rule.meta_key: rule.package_fp() for rule in rules}
+
+
+def _eligible_rules(
+    config, rules: tuple[ReconcileRule, ...] = RECONCILE_RULES,
+) -> tuple[ReconcileRule, ...]:
+    """Filter the registry to rules whose subject exists on disk.
+
+    Absence is not drift: a home with no index gives the schema/embedder
+    rules nothing to converge, and a home with no store gives the classifier
+    rule nothing to reclassify. Planning those rules anyway reports drift on
+    a system that was never installed — and their commands would provision
+    state as a side effect of what the caller meant as a read-only probe.
+    The None-anchor fail-safe in `plan_reconciliations` (a missing anchor
+    always mismatches) still applies whenever the subject DOES exist, so a
+    crashed half-reconcile keeps re-firing. Both probes are pure path checks.
+    """
+    from daecore.paths import store_on_disk
+    from daecore.storage.index_generations import index_exists
+
+    present = {
+        'index': index_exists(config.index_path),
+        'store': store_on_disk(config),
+    }
+    return tuple(rule for rule in rules if present.get(rule.subject, True))
 
 
 def _args_for(args, **overrides) -> argparse.Namespace:
@@ -150,7 +195,7 @@ def cmd_reconcile(args) -> int:
     its cost tag; ``--check`` prints the plan and exits without running
     anything. A no-diff run plans and runs nothing.
     """
-    rules = RECONCILE_RULES
+    rules = _eligible_rules(_load_config(args))
     stored = _stored_fingerprints(args)
     package = _package_fingerprints(rules)
     plan = plan_reconciliations(stored, package, rules=rules)
@@ -172,7 +217,12 @@ def cmd_reconcile(args) -> int:
             f'{len(plan)} reconcile(s) planned -- --check, nothing run',
             ok=True, stream=sys.stdout,
         )
-        return 0
+        # Exit-code contract: --check reports detected-but-unfixed drift as
+        # exit 3 (DRIFT) -- distinct from 0 (nothing planned) and 1 (failure)
+        # -- so callers (`update`'s post-install probe, CI) can key on it
+        # without parsing output.
+        from daecore.cli import exit_codes
+        return exit_codes.DRIFT
 
     overall_rc = 0
     for rule in plan:
