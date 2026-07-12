@@ -9,7 +9,7 @@ from daecore.cli.common import _load_config
 
 
 def cmd_ui(args):
-    """`daecore ui` — open Daecore Console in the browser.
+    """`daecore console` — open Daecore Console in the browser.
 
     Serves the FastAPI backend on `127.0.0.1:7423` and (when a frontend
     bundle is present at `src/daecore/ui/static/dist/`) opens it in the
@@ -44,7 +44,7 @@ def cmd_ui(args):
             result = seed_demo_queries(config.index_path, query_log.log_path())
             if result.status == 'seeded':
                 print(
-                    f'daecore ui --demo: seeded {result.written} synthetic queries '
+                    f'daecore console --demo: seeded {result.written} synthetic queries '
                     f'{result.detail}',
                     file=sys.stderr,
                 )
@@ -65,7 +65,7 @@ def cmd_ui(args):
         from daecore.ui import create_app
     except ImportError:
         print(
-            "ERROR: `daecore ui` requires the [ui] extras.\n"
+            "ERROR: `daecore console` requires the [ui] extras.\n"
             "  pip install 'daecore[ui]'",
             file=sys.stderr,
         )
@@ -103,7 +103,7 @@ def cmd_ui(args):
             "  Fix one of:\n"
             "    pip install --upgrade daecore\n"
             "    pnpm --prefix ui/console install && pnpm --prefix ui/console build\n"
-            "    daecore ui --dev   (HMR; spawns Vite alongside the backend)",
+            "    daecore console --dev   (HMR; spawns Vite alongside the backend)",
             file=sys.stderr,
         )
         # Don't open the browser to a 503 page — uvicorn still runs the
@@ -113,12 +113,12 @@ def cmd_ui(args):
     app = create_app()
     if args.dev:
         print(
-            f"daecore ui --dev: backend on http://{host}:{port}/, "
+            f"daecore console --dev: backend on http://{host}:{port}/, "
             "Vite on http://127.0.0.1:5173/ (proxies /api → backend)",
             file=sys.stderr,
         )
     else:
-        print(f"daecore ui: serving Console on http://{host}:{port}/", file=sys.stderr)
+        print(f"daecore console: serving Console on http://{host}:{port}/", file=sys.stderr)
     if not args.no_open:
         import webbrowser
         if args.dev:
@@ -177,7 +177,7 @@ def _spawn_vite_dev_server():
     if pnpm is None:
         print(
             "ERROR: `--dev` needs `pnpm` on PATH. Install Node.js + pnpm,\n"
-            "or run `pnpm dev` and `daecore ui` in separate terminals.",
+            "or run `pnpm dev` and `daecore console` in separate terminals.",
             file=sys.stderr,
         )
         return None
@@ -191,7 +191,7 @@ def _spawn_vite_dev_server():
     else:
         kwargs['start_new_session'] = True
 
-    print(f"daecore ui --dev: spawning `pnpm dev` in {ui_source}", file=sys.stderr)
+    print(f"daecore console --dev: spawning `pnpm dev` in {ui_source}", file=sys.stderr)
     return subprocess.Popen([pnpm, 'dev'], **kwargs)
 
 

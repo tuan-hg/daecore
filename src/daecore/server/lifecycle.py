@@ -1095,7 +1095,7 @@ def _background_rebuild_and_swap() -> bool:
                 "daecore: background rebuild produced 0 chunks against a "
                 "populated index — refusing to swap. Likely cause: a typo "
                 "in ``[[sources]]``, a too-restrictive glob, or a moved "
-                "corpus directory. Run `daecore stats` to inspect the "
+                "corpus directory. Run `daecore report stats` to inspect the "
                 "current index. Set DAECORE_ALLOW_EMPTY_REBUILD=1 to force.",
                 file=sys.stderr,
             )

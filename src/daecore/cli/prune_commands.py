@@ -1,4 +1,4 @@
-"""`daecore prune` — reclaim superseded backup/staging artifacts.
+"""`daecore store prune` — reclaim superseded backup/staging artifacts.
 
 Dry-run by default: prints the plan (path, class, age rationale, size) and
 touches nothing. `--apply` executes the plan; every deletion is appended to
@@ -18,7 +18,7 @@ from daecore.storage.janitor import execute_prune, plan_prune
 def cmd_prune(args) -> int:
     apply = bool(getattr(args, 'apply', False))
     actions = plan_prune(home())
-    term.header('daecore prune', 'apply' if apply else 'dry-run', stream=sys.stdout)
+    term.header('daecore store prune', 'apply' if apply else 'dry-run', stream=sys.stdout)
     if not actions:
         term.summary('nothing to prune', ok=True, stream=sys.stdout)
         return 0

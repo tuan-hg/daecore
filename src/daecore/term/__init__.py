@@ -37,6 +37,7 @@ _TRUTHY = {'1', 'true', 'yes', 'on'}
 _ASCII = {
     '✓': '+', '✗': 'x', '‒': '-', '◆': '*', '✔': '*', '·': '-', '→': '->',
     '…': '...', '▲': '!', '⟳': '~', '⌛': '~', '—': '--', '▍': '|', '○': 'O',
+    '│': '|',
 }
 
 _CODES = {
@@ -143,17 +144,40 @@ _STATUS = {
 }
 
 
-def header(title: str, subtitle: str | None = None, *, stream=None) -> None:
-    """A blank line then ``▍ title  subtitle`` (subtitle dimmed).
+# The flat-minimal register aligns elapsed/context to a row edge: the real
+# terminal width, capped so ultra-wide terminals don't strand the right column
+# far from its line, floored so a garbage width never collapses the gap.
+_DESIGN_WIDTH = 80
 
-    A thin accent bar, not a logo stamp — the brand mark belongs to
-    ``brand_banner`` (rare moments); everyday verbs stay typographic.
+
+def _row_width(stream) -> int:
+    return max(40, min(term_width(stream), _DESIGN_WIDTH))
+
+
+def _visible_len(text: str) -> int:
+    """Column count of ``text`` with SGR escape codes stripped."""
+    return len(_ANSI_RE.sub('', text))
+
+
+def _align_right(left: str, right_part: str, stream) -> str:
+    """``left`` + spaces + ``right_part`` pinned at the row edge (≥2-space gap)."""
+    gap = _row_width(stream) - _visible_len(left) - _visible_len(right_part)
+    return f'{left}{" " * max(2, gap)}{right_part}'
+
+
+def header(title: str, subtitle: str | None = None, *, stream=None) -> None:
+    """A blank line then a bold ``title`` with ``subtitle`` right-aligned dim.
+
+    Flat-minimal register: hierarchy comes from weight and dimming alone — no
+    accent mark, no border. The brand mark belongs to ``brand_banner`` (rare
+    moments); everyday verbs stay typographic.
     """
     s = _resolve(stream)
-    mark = style(glyph('▍', s), 'cyan', 'bold', stream=s)
-    line = f'{mark} {style(title, "bold", stream=s)}'
+    left = style(title, 'bold', stream=s)
     if subtitle:
-        line += '  ' + style(subtitle, 'dim', stream=s)
+        line = _align_right(left, style(subtitle, 'dim', stream=s), s)
+    else:
+        line = left
     s.write('\n' + line + '\n')
     s.flush()
 
@@ -164,66 +188,41 @@ def step(
     *,
     detail: str | None = None,
     elapsed: str | None = None,
-    label_width: int = 30,
     stream=None,
 ) -> None:
-    """One status line: ``  ✓ label            elapsed  detail``.
+    """One step line: success is quiet, anomalies carry a glyph.
 
-    ``status`` is ok | fail | skip | info. ``label`` is padded to
-    ``label_width`` so elapsed/detail line up into columns across steps.
+    ``status`` is ok | fail | warn | skip | info. An ``ok`` line renders as
+    plain text with no glyph — the verb's terminal verdict (``summary``)
+    carries the one success mark. Every other status prefixes its mark.
+    ``detail`` renders as a dim ``— reason`` after the label; ``elapsed``
+    right-aligns dim at the row edge.
     """
     s = _resolve(stream)
-    mark_ch, codes = _STATUS.get(status, ('·', ()))
-    mark = style(glyph(mark_ch, s), *codes, stream=s)
-    padded = label.ljust(label_width) if (elapsed or detail) else label
-    line = f'  {mark} {padded}'
-    if elapsed:
-        line += '  ' + style(elapsed.rjust(7), 'dim', stream=s)
+    if status == 'ok':
+        body = f'  {label}'
+    else:
+        mark_ch, codes = _STATUS.get(status, ('·', ()))
+        mark = style(glyph(mark_ch, s), *codes, stream=s)
+        body = f'  {mark} {label}'
     if detail:
-        line += '  ' + style(detail, 'dim', stream=s)
+        body += ' ' + style(f'{glyph("—", s)} {detail}', 'dim', stream=s)
+    line = _align_right(body, style(elapsed, 'dim', stream=s), s) if elapsed else body
     s.write(line.rstrip() + '\n')
     s.flush()
 
 
-class _StepBlock:
-    """Block-scoped step alignment: one label column width per block.
+def fix_hint(command: str, *, stream=None) -> None:
+    """The next-action line: ``    fix: <command>`` — accent label, dim command.
 
-    Replaces the fixed ``label_width=30`` for multi-step passes — the block
-    sizes its column to ITS labels, so short-label blocks stop paying 30
-    columns of air and long labels stop overflowing the column. Register the
-    labels up front for perfect alignment with immediate rendering; a label
-    seen later only widens the column for the lines after it.
+    The one convention every ``✗``/``▲`` with a remedy follows: the error
+    itself names the exact command, so dependency ordering and repair are
+    taught by the output rather than by documentation.
     """
-
-    def __init__(self, *labels: str, stream=None, floor: int = 12) -> None:
-        self._s = _resolve(stream)
-        self._width = max([floor, *(len(str(label)) for label in labels)])
-
-    def step(self, status: str, label: str, *, detail: str | None = None,
-             elapsed: str | None = None) -> None:
-        self._width = max(self._width, len(label))
-        step(status, label, detail=detail, elapsed=elapsed,
-             label_width=self._width, stream=self._s)
-
-    def task(self, label: str) -> _Task:
-        """A live spinner whose result line aligns with the block's column."""
-        self._width = max(self._width, len(label))
-        return _Task(label, stream=self._s, label_width=self._width)
-
-    def __enter__(self) -> _StepBlock:
-        return self
-
-    def __exit__(self, exc_type, exc, tb) -> None:
-        return None
-
-
-def step_block(*labels: str, stream=None, floor: int = 12) -> _StepBlock:
-    """Context manager grouping steps under one block-scoped label column.
-
-    ``with term.step_block('stop daemon', 'build wheel', stream=s) as block:
-    block.step('ok', 'stop daemon'); with block.task('build wheel'): ...``
-    """
-    return _StepBlock(*labels, stream=stream, floor=floor)
+    s = _resolve(stream)
+    s.write('    ' + style('fix:', 'cyan', stream=s) + ' '
+            + style(command, 'dim', stream=s) + '\n')
+    s.flush()
 
 
 def _wrap_text(text: str, width: int) -> list[str]:
@@ -255,21 +254,18 @@ def _wrap_text(text: str, width: int) -> list[str]:
 
 
 def report(rows, *, stream=None) -> None:
-    """Render aligned status rows as a table — ``  ✓ label ········· value``.
+    """Aligned status rows — ``  ✓ label   detail`` — the checklist shape.
 
-    A dim dot leader bridges each label to its value so the eye tracks the
-    pairing horizontally across the gap; the value column is fixed to the widest
-    label so the leaders all end at the same place. A value too long for the line
-    wraps with a hanging indent: continuation lines align under the value column,
-    never back under the label.
+    Unlike step lines, every row keeps its status glyph: in a checklist the
+    per-row state IS the data. Labels pad to one column; details render dim
+    beside them. A detail too long for the line wraps with a hanging indent
+    on an interactive terminal; a captured/redirected stream gets one
+    un-wrapped line per row, so piped and CI output stays stable and
+    grep-able. On a terminal too narrow for the aligned column the detail
+    stacks beneath its label instead.
 
-    Wrapping applies only on an interactive terminal (where the line would
-    otherwise soft-wrap under the label). A captured/redirected stream gets one
-    un-wrapped line per row, so piped and CI output stays stable and grep-able.
-
-    ``rows`` is a sequence of ``(status, label, detail)``; ``status`` keys into
-    the shared glyph/color map (ok | fail | warn | skip | info). A row whose
-    detail is empty renders as a bare ``  ✓ label`` with no leader.
+    ``rows`` is a sequence of ``(status, label, detail)``; ``status`` keys
+    into the shared glyph/color map (ok | fail | warn | skip | info).
     """
     s = _resolve(stream)
     norm = [
@@ -279,20 +275,17 @@ def report(rows, *, stream=None) -> None:
     if not norm:
         return
     label_w = max(len(label) for _, label, _ in norm)
-    dot = '·' if use_unicode(s) else '.'
     try:
         is_tty = bool(s.isatty())
     except Exception:  # noqa: BLE001 — a stream without isatty is non-interactive
         is_tty = False
-    # Geometry: '  ' + mark + ' ' + label + ' ' + leader + ' ' before the value,
-    # with the value column fixed at label_w + 7 so every leader ends together.
-    value_col = label_w + 7
+    # Geometry: '  ' + mark + ' ' + padded label + '  ' before the detail.
+    value_col = label_w + 6
     cont_indent = ' ' * value_col
     tw = term_width(s)
-    # Below this much room for the right-hand value, the aligned two-column
-    # layout would crush the value into a few-char ribbon (long labels eat the
-    # width on a narrow terminal). Fall back to a stacked layout instead so the
-    # value stays readable at ANY width.
+    # Below this much room for the detail, the aligned two-column layout would
+    # crush it into a few-char ribbon (long labels eat the width on a narrow
+    # terminal). Fall back to a stacked layout so it stays readable at ANY width.
     _MIN_VALUE_W = 24
     stacked = is_tty and (tw - value_col) < _MIN_VALUE_W
     out: list[str] = []
@@ -306,33 +299,32 @@ def report(rows, *, stream=None) -> None:
             out.append(f'  {mark} {lbl}')
             continue
         if stacked:
-            # Status + label on one line; the value wraps onto indented
+            # Status + label on one line; the detail wraps onto indented
             # continuation lines below — no crushed right column.
             out.append(f'  {mark} {lbl}')
             indent = '      '
             vw = max(8, tw - len(indent))
-            out.extend(indent + c for c in _wrap_text(detail, vw))
+            out.extend(indent + style(c, 'dim', stream=s) for c in _wrap_text(detail, vw))
             continue
-        # Wide: aligned two-column with a dim dot leader bridging label -> value.
-        leader = style(dot * (label_w + 1 - len(label)), 'dim', stream=s)
-        head = f'  {mark} {label} {leader} '
+        head = f'  {mark} {label.ljust(label_w)}  '
         value_w = max(16, tw - value_col) if is_tty else 0
         chunks = _wrap_text(detail, value_w) if value_w else [detail]
-        out.append(head + chunks[0])
-        out.extend(cont_indent + c for c in chunks[1:])
+        out.append(head + style(chunks[0], 'dim', stream=s))
+        out.extend(cont_indent + style(c, 'dim', stream=s) for c in chunks[1:])
     s.write('\n'.join(out) + '\n')
     s.flush()
 
 
 def summary(text: str, *, elapsed: str | None = None, ok: bool = True, stream=None) -> None:
-    """A blank line then a bold ``✔ text  elapsed`` footer (✗ when not ok)."""
+    """A blank line then the terminal verdict: bold ``✔ text`` (``✗`` when not
+    ok) with the elapsed right-aligned dim — the one success glyph of a verb
+    run in the quiet-success register."""
     s = _resolve(stream)
     mark = glyph('✔' if ok else '✗', s)
     codes = ('green', 'bold') if ok else ('red', 'bold')
-    line = '\n' + style(f'{mark} {text}', *codes, stream=s)
-    if elapsed:
-        line += '  ' + style(elapsed, 'dim', stream=s)
-    s.write(line + '\n')
+    body = style(f'{mark} {text}', *codes, stream=s)
+    line = _align_right(body, style(elapsed, 'dim', stream=s), s) if elapsed else body
+    s.write('\n' + line + '\n')
     s.flush()
 
 
@@ -400,14 +392,13 @@ class _Task:
     and the spinner's repaints would fight it.
     """
 
-    def __init__(self, label: str, *, stream=None, label_width: int | None = None) -> None:
+    def __init__(self, label: str, *, stream=None) -> None:
         self.label = label
         self._s = _resolve(stream)
         self._t0 = 0.0
         self._done = False
         self._animate = use_color(self._s)  # a color-capable TTY drives animation
         self._rich = None
-        self._label_width = label_width  # block-scoped column; None = step() default
 
     def __enter__(self) -> _Task:
         self._t0 = time.monotonic()
@@ -437,9 +428,8 @@ class _Task:
             finally:
                 _release_live(self._s)
                 self._rich = None
-        extra = {'label_width': self._label_width} if self._label_width else {}
         step(status, self.label, detail=detail,
-             elapsed=(elapsed if status != 'skip' else None), stream=self._s, **extra)
+             elapsed=(elapsed if status != 'skip' else None), stream=self._s)
 
     def __exit__(self, exc_type, exc, tb) -> None:
         self.stop('fail' if exc_type is not None else 'ok',
@@ -448,14 +438,218 @@ class _Task:
 
 def task(label: str, *, stream=None) -> _Task:
     """Context manager: a live loading spinner while the body runs, then a
-    ``✓/✗`` result line. ``with term.task('reinstall daecore') as t: ...;
+    quiet result line. ``with term.task('reinstall daecore') as t: ...;
     t.stop(detail='deps unchanged')``. An unhandled exception renders
     ``✗ … failed``. See :class:`_Task` for when to use it (blocking, captured work)."""
     return _Task(label, stream=stream)
 
 
-_BOX = {'tl': '╭', 'tr': '╮', 'bl': '╰', 'br': '╯', 'h': '─', 'v': '│', 'ml': '├', 'mr': '┤'}
-_BOX_ASCII = {'tl': '+', 'tr': '+', 'bl': '+', 'br': '+', 'h': '-', 'v': '|', 'ml': '+', 'mr': '+'}
+def _start_state_line(stream):
+    """The shared morphing state row: ``⠋ <state>…  3.2s``.
+
+    One live row for a whole phase group — the description and the per-state
+    clock (``t0`` task field) are updated as states change, so operations
+    flow through a single terminal line instead of stacking settled lines.
+    """
+    from rich.progress import Progress as _RichProgress
+    from rich.progress import ProgressColumn, SpinnerColumn
+    from rich.text import Text
+
+    from ._console import console_for
+
+    class _Desc(ProgressColumn):
+        def render(self, task):  # plain Text: labels may contain '[' (paths)
+            return Text(str(task.description))
+
+    class _StateElapsed(ProgressColumn):
+        def render(self, task):
+            t0 = task.fields.get('t0')
+            return Text(_fmt_secs(time.monotonic() - t0) if t0 else '', style='dim')
+
+    rp = _RichProgress(
+        SpinnerColumn('dots' if use_unicode(stream) else 'line', style='cyan'),
+        _Desc(),
+        _StateElapsed(),
+        console=console_for(stream),
+        transient=True,
+        refresh_per_second=10,
+    )
+    rp.start()
+    task_id = rp.add_task('', total=None, t0=time.monotonic())
+    return rp, task_id
+
+
+class _Phase:
+    """One phase inside a :func:`phases` stream.
+
+    Default on a capable TTY: the group's ONE live line morphs to this
+    phase's label (spinner + per-state elapsed) and, on success, leaves no
+    settled line — the verb's terminal verdict closes the group. With
+    ``verbose`` each phase gets its own spinner and settles to a quiet line
+    (plus queued ``detail`` lines). Captured/legacy streams always render
+    the announce + settle record. On failure every tier expands: ``✗`` line
+    with the reason, dim ``│``-prefixed captured tail, and a ``fix:`` next
+    action.
+    """
+
+    def __init__(self, owner: _PhaseStream, label: str, settled: str | None) -> None:
+        self._o = owner
+        self.label = label
+        self._settled = settled or label
+        self._t0 = 0.0
+        self._rich = None
+        self._mode = 'plain'
+        self._failed: tuple[str, list[str], str | None] | None = None
+        self._details: list[str] = []
+
+    def detail(self, text: str) -> None:
+        """Queue a sub-step detail line — rendered dim under the settled line,
+        and only with the stream's ``verbose`` flag on."""
+        self._details.append(str(text))
+
+    def fail(self, reason: str = '', *, tail=(), fix: str | None = None) -> None:
+        """Mark this phase failed: ``reason`` on the ✗ line, ``tail`` as the
+        dim captured output excerpt, ``fix`` as the next-action command."""
+        self._failed = (reason, [str(t) for t in tail], fix)
+
+    def __enter__(self) -> _Phase:
+        self._t0 = time.monotonic()
+        o, s = self._o, self._o._s
+        self._mode = 'plain'
+        if o._animate and not o._verbose:
+            o._set_state(self.label)
+            if o._live is not None:
+                self._mode = 'shared'
+        elif o._animate and _acquire_live(s):
+            try:
+                self._rich = _start_rich_spinner(s, f'{self.label}{glyph("…", s)}')
+                self._mode = 'spinner'
+            except Exception:  # noqa: BLE001 — a broken spinner must never break the work
+                _release_live(s)
+                self._rich = None
+        if self._mode == 'plain':
+            s.write(f'  {self.label} {glyph("…", s)}\n')
+            s.flush()
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        o, s = self._o, self._o._s
+        elapsed = _fmt_secs(time.monotonic() - self._t0)
+        if self._rich is not None:
+            rp, _ = self._rich
+            try:
+                rp.stop()  # transient=True clears the spinner line in place
+            except Exception:  # noqa: BLE001 — teardown hiccups must not eat the result
+                pass
+            finally:
+                _release_live(s)
+                self._rich = None
+        if exc_type is not None and self._failed is None:
+            msg = str(exc) if exc is not None else ''
+            reason = f'{exc_type.__name__}: {msg}' if msg else exc_type.__name__
+            self._failed = (reason, [], None)
+        if self._failed is not None:
+            o._clear_live()  # nothing may render beneath an active live row
+            reason, tail, fix = self._failed
+            step('fail', self.label, detail=(reason or None), elapsed=elapsed, stream=s)
+            bar = glyph('│', s)
+            for t in tail:
+                s.write('    ' + style(f'{bar} {t}', 'dim', stream=s) + '\n')
+            if fix:
+                fix_hint(fix, stream=s)
+            s.flush()
+            return False
+        if self._mode == 'shared':
+            # Quiet single-line mode: the shared row simply morphs to the
+            # next state; the terminal verdict carries the total.
+            return False
+        step('ok', self._settled, elapsed=elapsed, stream=s)
+        if o._verbose:
+            for d in self._details:
+                s.write('    ' + style(d, 'dim', stream=s) + '\n')
+        s.flush()
+        return False
+
+
+class _PhaseStream:
+    """Grouped live phase lines for a mutating verb.
+
+    Default on a capable TTY: ONE live line that morphs through the group's
+    states and leaves no per-state record. ``verbose`` settles each state to
+    its own line. Captured/legacy streams keep the full announce + settle
+    record — logs need what the eye only glimpsed.
+    """
+
+    def __init__(self, *, stream=None, verbose: bool = False) -> None:
+        self._s = _resolve(stream)
+        self._verbose = verbose
+        self._animate = use_color(self._s)
+        self._live = None  # the shared morphing row: (progress, task_id)
+
+    def _set_state(self, label: str) -> None:
+        """Morph the shared row to ``label`` (starting it on first use);
+        degrade to the plain announce tier when the stream is contended or
+        the row breaks — never let rendering break the work."""
+        if self._live is None:
+            if not _acquire_live(self._s):
+                self._animate = False
+                return
+            try:
+                self._live = _start_state_line(self._s)
+            except Exception:  # noqa: BLE001
+                _release_live(self._s)
+                self._live = None
+                self._animate = False
+                return
+        rp, tid = self._live
+        try:
+            rp.update(tid, description=f'{label}{glyph("…", self._s)}',
+                      t0=time.monotonic())
+        except Exception:  # noqa: BLE001 — a broken update must never break the work
+            pass
+
+    def _clear_live(self) -> None:
+        if self._live is None:
+            return
+        rp, _ = self._live
+        try:
+            rp.stop()  # transient=True clears the row in place
+        except Exception:  # noqa: BLE001 — teardown must not eat what follows
+            pass
+        finally:
+            _release_live(self._s)
+            self._live = None
+
+    def phase(self, label: str, settled: str | None = None) -> _Phase:
+        """Open one phase: ``with ph.phase('fetching latest version',
+        settled='fetched latest version'): ...``. Conditional phases simply
+        aren't opened — nothing renders for work that doesn't run."""
+        return _Phase(self, label, settled)
+
+    def __enter__(self) -> _PhaseStream:
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self._clear_live()
+        return None
+
+
+def phases(*, stream=None, verbose: bool = False) -> _PhaseStream:
+    """The grouped live phase stream for a mutating verb.
+
+    On a capable TTY the group owns ONE live line: each state morphs through
+    it in place (spinner + per-state elapsed) and settles nothing — the
+    verb's terminal verdict closes the group with the total. ``verbose``
+    settles each state to its own quiet line with ``detail`` sub-lines.
+    A failure expands on every tier: the failing state's ``✗`` line, its dim
+    captured tail, and a ``fix:`` next action. Captured streams always get
+    the announce + settle record — no escapes, no repaints.
+
+    While the group's row is live, do not write directly to the stream
+    between phases (same caveat as :class:`_Task`): route interstitial lines
+    through ``detail`` or render them after the group settles.
+    """
+    return _PhaseStream(stream=stream, verbose=verbose)
 
 
 def _truncate(text: str, width: int, ell: str = '…') -> str:
@@ -473,53 +667,35 @@ def panel(
     title: str,
     rows,
     *,
-    title_styles=('cyan', 'bold'),
-    border_styles=('dim',),
+    title_styles=('bold',),
     label_styles=('dim',),
     stream=None,
 ) -> None:
-    """A rounded box with a styled title and aligned ``label  value`` rows.
+    """A flat titled block: a bold title, then aligned ``label  value`` rows.
 
-    Each row is ``(label, value)`` or ``(label, value, value_styles)``; the third
-    element colors just that value (e.g. green ``ready`` / red ``down``), applied
-    AFTER width measurement so the box stays aligned. Labels render dim for
-    hierarchy; the title and border carry color. The box clamps to the terminal
-    width — values truncate with ``…`` before the border would overflow — and
-    downgrades to an ASCII box with no color on a legacy/captured stream.
+    The box border is retired (flat-minimal register) — hierarchy comes from
+    weight and dimming. Each row is ``(label, value)`` or ``(label, value,
+    value_styles)``; the third element colors just that value (e.g. green
+    ``ready`` / red ``down``). Labels render dim and right-align to one
+    column; values clamp to the terminal width with ``…``.
     """
     s = _resolve(stream)
-    box = _BOX if use_unicode(s) else _BOX_ASCII
     ell = '…' if use_unicode(s) else '...'
     norm = [
         (str(r[0]), str(r[1]), tuple(r[2]) if len(r) >= 3 and r[2] else ())
         for r in rows
     ]
     label_w = max((len(k) for k, _, _ in norm), default=0)
-    plain_rows = [f'{k.rjust(label_w)}  {v}' for k, v, _ in norm]
-    content_w = max([len(title), *(len(p) for p in plain_rows), 0])
-    inner = min(content_w + 2, max(8, term_width(s) - 2))
-
-    def edge(left, right):
-        return style(left + box['h'] * inner + right, *border_styles, stream=s)
-
-    def line(plain_text, styled_text):
-        pad = ' ' * max(0, (inner - 1) - len(plain_text))
-        v = style(box['v'], *border_styles, stream=s)
-        return f'{v} {styled_text}{pad}{v}'
-
-    t = _truncate(title, inner - 1, ell)
-    out = [edge(box['tl'], box['tr']), line(t, style(t, *title_styles, stream=s))]
-    if norm:
-        out.append(edge(box['ml'], box['mr']))
-        for k, v, vstyles in norm:
-            prefix = f'{k.rjust(label_w)}  '
-            v_clipped = _truncate(v, max(0, (inner - 1) - len(prefix)), ell)
-            styled = (
-                style(prefix, *label_styles, stream=s)
-                + (style(v_clipped, *vstyles, stream=s) if vstyles else v_clipped)
-            )
-            out.append(line(prefix + v_clipped, styled))
-    out.append(edge(box['bl'], box['br']))
+    tw = term_width(s)
+    t = _truncate(str(title), max(8, tw - 1), ell)
+    out = ['', style(t, *title_styles, stream=s)]
+    for k, v, vstyles in norm:
+        prefix = f'  {k.rjust(label_w)}  '
+        v_clipped = _truncate(v, max(0, tw - len(prefix)), ell)
+        out.append(
+            style(prefix, *label_styles, stream=s)
+            + (style(v_clipped, *vstyles, stream=s) if vstyles else v_clipped)
+        )
     s.write('\n'.join(out) + '\n')
     s.flush()
 
@@ -598,53 +774,45 @@ def confirm(
 def render_panel(title: str, rows, *, stream=None) -> None:
     """Legacy alias for :func:`panel` with the historical **stderr** default.
 
-    Folded into ``panel`` (one box shape for the whole CLI): same rounded box,
-    dim labels, width clamp, and ASCII degradation. Kept as a name because the
-    stderr default differs from ``panel``'s stdout default.
+    Same flat titled block (one shape for the whole CLI): dim labels, width
+    clamp, degradation. Kept as a name because the stderr default differs
+    from ``panel``'s stdout default.
     """
     panel(title, rows, stream=(stream if stream is not None else sys.stderr))
 
 
-# Progress-bar glyphs. The leading partial cell gives eighth-of-a-cell
-# resolution so the bar advances smoothly instead of in whole-block jumps.
-_BAR_FULL = '█'
-_BAR_EMPTY = '░'
-_BAR_EIGHTHS = ' ▏▎▍▌▋▊▉'  # index 1..7 = 1/8..7/8 of a cell (0 = none)
+# Progress-bar cells — statusline-matched: binary ▮/▯ cells, no partials,
+# no caps. Fill carries the cyan accent (green is outcomes-only); the
+# remainder is dim.
+_BAR_FILLED = '▮'
+_BAR_EMPTY = '▯'
 _ANSI_RE = re.compile('\x1b\\[[0-9;]*m')  # strip SGR codes when measuring width
 
 
 def _bar(done: int, total: int, width: int, *, stream=None) -> str:
     """A proportional bar of visible width ``width``.
 
-    Capable UTF-8 terminals get block glyphs with eighth-cell resolution —
-    green fill, dim remainder, inside thin ``▕ ▏`` caps. Everything else
-    (legacy code page, pipe, captured stream) degrades to ``[####....]`` with
-    no color, so the width is stable and nothing leaks escape codes."""
+    Capable UTF-8 terminals get statusline-style cells — accent-tinted ``▮``
+    fill, dim ``▯`` remainder. Everything else (legacy code page, pipe,
+    captured stream) degrades to ``[####....]`` with no color, so the width
+    is stable and nothing leaks escape codes."""
     frac = max(0.0, min(1.0, (done / total) if total > 0 else 0.0))
     if use_unicode(stream):
-        cells = frac * width
-        whole = int(cells)
-        eighths = int(round((cells - whole) * 8))
-        if eighths == 8:
-            whole, eighths = whole + 1, 0
-        whole = min(whole, width)
-        lead = _BAR_EIGHTHS[eighths] if (eighths and whole < width) else ''
-        empties = width - whole - (1 if lead else 0)
-        filled = style(_BAR_FULL * whole + lead, 'green', stream=stream)
-        rest = style(_BAR_EMPTY * max(0, empties), 'dim', stream=stream)
-        return f'▕{filled}{rest}▏'
+        whole = min(width, int(round(frac * width)))
+        filled = style(_BAR_FILLED * whole, 'cyan', stream=stream)
+        rest = style(_BAR_EMPTY * (width - whole), 'dim', stream=stream)
+        return f'{filled}{rest}'
     filled = int(frac * width)
     return f"[{'#' * filled}{'.' * (width - filled)}]"
 
 
 def _start_rich_bar(stream, label: str, total: int, width: int):
-    """A transient Rich bar row: ``⠹ label ▕████░░▏ 62% ~2 min note``.
+    """A transient Rich bar row: ``⠹ label ▮▮▮▯▯▯ 62% ~2 min note``.
 
     The spinner column keeps the line visibly alive at ~10 fps even when the
     work rate stalls a phase — a frozen line reads as "done". Returns
     ``(progress, task_id)``; the caller feeds real progress via ``update``.
     """
-    from rich.progress import BarColumn
     from rich.progress import Progress as _RichProgress
     from rich.progress import ProgressColumn, SpinnerColumn
     from rich.text import Text
@@ -678,11 +846,20 @@ def _start_rich_bar(stream, label: str, total: int, width: int):
             return Text(str(task.fields.get('note') or ''), style='yellow',
                         no_wrap=True, overflow='ellipsis')
 
+    class _Cells(ProgressColumn):
+        # Statusline-matched ▮/▯ cells (this tier is UTF-8 by construction);
+        # accent fill, dim remainder — green stays reserved for outcomes.
+        def render(self, task):
+            frac = (task.completed / task.total) if task.total else 0.0
+            whole = min(width, int(round(max(0.0, min(1.0, frac)) * width)))
+            cells = Text(_BAR_FILLED * whole, style='cyan')
+            cells.append(_BAR_EMPTY * (width - whole), style='dim')
+            return cells
+
     rp = _RichProgress(
         SpinnerColumn('dots' if use_unicode(stream) else 'line', style='cyan'),
         _Desc(),
-        BarColumn(bar_width=width, style='dim', complete_style='green',
-                  finished_style='green'),
+        _Cells(),
         _Pct(),
         _CoarseEta(),
         _Note(),
@@ -699,7 +876,7 @@ class Progress:
     """Render a live progress bar on ``stream``.
 
     A color-capable UTF-8 TTY gets a continuously-animated single line —
-    ``⠹ label ▕████░░░▏ 62%  ~2 min`` — a transient Rich region whose spinner
+    ``⠹ label ▮▮▮▯▯▯ 62%  ~2 min`` — a transient Rich region whose spinner
     keeps the bar visibly alive even when a phase stalls (a frozen line reads
     as "done"). Bar and ETA reflect real progress fed through ``update``.
     A plain TTY gets an in-place bar refreshed on change (throttled by
@@ -904,6 +1081,11 @@ class Progress:
 
 # Submodule surfaces re-exported at the bottom: they import primitives from
 # this package, so they must load after every primitive above is defined.
-from ._brand import brand_banner  # noqa: E402
-from ._errors import aborted, crash_frame, degraded, precondition  # noqa: E402
-from ._prompt import ask, choose, typed_confirm  # noqa: E402
+from ._brand import brand_banner as brand_banner  # noqa: E402
+from ._errors import aborted as aborted  # noqa: E402
+from ._errors import crash_frame as crash_frame  # noqa: E402
+from ._errors import degraded as degraded  # noqa: E402
+from ._errors import precondition as precondition  # noqa: E402
+from ._prompt import ask as ask  # noqa: E402
+from ._prompt import choose as choose  # noqa: E402
+from ._prompt import typed_confirm as typed_confirm  # noqa: E402

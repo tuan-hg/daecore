@@ -90,7 +90,9 @@ class TtyTests(unittest.TestCase):
         self.assertNotIn('4/4', text)
         self.assertNotIn('/s', text)
         self.assertTrue(text.endswith('\n'))
-        self.assertIn('+ embedding', text)
+        # B′ register: the settled result line is quiet (no ok-glyph) — the
+        # cleared bar is replaced by the indented step line.
+        self.assertIn('\r  embedding', text)
 
     def test_done_never_exceeds_total(self):
         out = _Stream(tty=True)
@@ -100,7 +102,7 @@ class TtyTests(unittest.TestCase):
             p.close()
         text = out.getvalue()
         self.assertIn('100%', text)
-        self.assertIn('+ x', text)
+        self.assertIn('\r  x', text)  # B′: quiet settled line, no ok-glyph
 
     def test_update_after_close_is_ignored(self):
         out = _Stream(tty=True)
@@ -149,7 +151,12 @@ class TtyTests(unittest.TestCase):
             p.close()
         text = out.getvalue()
         clean = _ANSI_RE.sub('', text).replace('\x1b[?25l', '').replace('\x1b[?25h', '')
-        self.assertIn('✓ classifying', clean)  # the transient bar left a result line
+        # The transient bar left a settled result line. B′: the two-space
+        # indent marks it (bar frames render '⠙ classifying' — one space);
+        # no newline anchor, because Rich's non-SGR erase codes survive the
+        # SGR-only strip and sit glued before the line.
+        self.assertIn('  classifying', clean)
+        self.assertNotIn('✓ classifying', clean)  # quiet success, no ok-glyph
         self.assertTrue(text.endswith('\n'))
 
     def test_color_tty_line_keeps_moving_while_percent_is_static(self):
@@ -209,18 +216,18 @@ class EtaCoarseTests(unittest.TestCase):
 
 
 class UnicodeBarTests(unittest.TestCase):
-    def test_block_glyphs_and_caps_on_utf8(self):
+    def test_statusline_cells_on_utf8(self):
+        # Statusline-matched binary cells: ▮ fill, ▯ remainder, no caps.
         plain = _ANSI_RE.sub('', _bar(1, 2, 10, stream=_Utf8Tty()))  # 50%
-        self.assertTrue(plain.startswith('▕') and plain.endswith('▏'))
-        self.assertIn('█', plain)
-        self.assertIn('░', plain)
-        self.assertEqual(len(plain), 12)  # 10 cells + 2 caps
+        self.assertEqual(plain, '▮▮▮▮▮▯▯▯▯▯')
+        for retired in '▕▏█░':
+            self.assertNotIn(retired, plain)
 
-    def test_eighth_cell_resolution(self):
-        # ~5% of a single cell -> a partial leading block, not a full one.
-        plain = _ANSI_RE.sub('', _bar(1, 20, 1, stream=_Utf8Tty()))
-        self.assertNotIn('█', plain)
-        self.assertTrue(any(g in plain for g in '▏▎▍▌▋▊▉'))
+    def test_cells_clamp_at_empty_and_full(self):
+        self.assertEqual(_ANSI_RE.sub('', _bar(0, 5, 4, stream=_Utf8Tty())), '▯▯▯▯')
+        self.assertEqual(_ANSI_RE.sub('', _bar(5, 5, 4, stream=_Utf8Tty())), '▮▮▮▮')
+        # Over-reporting never overflows the width.
+        self.assertEqual(_ANSI_RE.sub('', _bar(99, 5, 4, stream=_Utf8Tty())), '▮▮▮▮')
 
     def test_ascii_fallback_is_plain_and_colorless(self):
         bar = _bar(1, 2, 10, stream=_Stream(tty=True))  # StringIO -> no UTF-8

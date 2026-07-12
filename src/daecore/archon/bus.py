@@ -20,7 +20,7 @@ Backpressure :
  surface ``archon_bus_overflow`` when the rate is sustained.
  - Critical events (BREACH_SIGNAL / LAYER_CRASH / severity=critical)
  bypass the bounded deque and land in an uncapped overflow lane —
- these are never dropped per the canon healthy-silent invariant.
+ these are never dropped, honoring the healthy-silent invariant.
 """
 from __future__ import annotations
 

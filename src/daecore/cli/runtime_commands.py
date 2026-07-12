@@ -24,7 +24,7 @@ from daecore.daemon.auto_update import default_runtime_root, read_update_history
 def cmd_runtime(args) -> int:
     """Top-level `daecore runtime ...` dispatch -- delegates to runtime_func.
 
-    Mirrors the cmd_migrate/cmd_memory pattern: the inner sub-subcommand
+    Mirrors the cmd_memory pattern: the inner sub-subcommand
     stamps `set_defaults(runtime_func=...)` during parser construction and
     this router calls it by attribute, so a new `runtime` sub-subcommand
     never has to touch this function.
@@ -106,7 +106,7 @@ def cmd_runtime_versions(args) -> int:
     unknown rather than failing the whole listing. Recent update/rollback
     history from the daemon event log is rendered below the inventory for
     at-a-glance context on how the current state was reached. A machine
-    (`--json`) mode is deferred to a later slot.
+    (`--json`) mode is planned for a future release.
     """
     root = default_runtime_root()
     candidates = sorted(

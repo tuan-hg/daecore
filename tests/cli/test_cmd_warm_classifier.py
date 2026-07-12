@@ -1,7 +1,7 @@
-"""`daecore warm` stages the comprehension classifier (D21 review follow-up).
+"""`daecore runtime warm` stages the comprehension classifier.
 
 The classifier is part of `warm` now (the doctor remediation points users at
-`daecore warm`), so it must stage even when the embedder/reranker are already
+`daecore runtime warm`), so it must stage even when the embedder/reranker are already
 cached, and a staging failure is a visible WARN — never a hard warm failure,
 since the classifier is fail-soft (degrades to deterministic stamping)."""
 from __future__ import annotations

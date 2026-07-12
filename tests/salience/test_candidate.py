@@ -64,7 +64,7 @@ def test_epistemic_class_for_authority_bridge():
     assert epistemic_class_for_authority('canonical') == 'canonical'
     assert epistemic_class_for_authority('local') == 'imported'
     assert epistemic_class_for_authority('imported') == 'imported'
-    assert epistemic_class_for_authority(None) == 'canonical'   # unstamped → pre-15.6 default
+    assert epistemic_class_for_authority(None) == 'canonical'   # unstamped defaults to canonical
     # Fail-closed: an unrecognized non-None authority stays OUT of the floor.
     assert epistemic_class_for_authority('bogus') == 'imported'
 

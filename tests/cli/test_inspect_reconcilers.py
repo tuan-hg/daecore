@@ -1,4 +1,4 @@
-"""Tests for the ``daecore inspect reconcilers`` CLI surface.
+"""Tests for the ``daecore report inspect reconcilers`` CLI surface.
 
 Operator visibility into live reconciler state via the snapshot file
 written by the daemon reconciler loop. The functions under test:

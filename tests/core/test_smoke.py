@@ -53,7 +53,7 @@ def _run(*args, timeout: int = 30, env_extra: dict | None = None) -> subprocess.
         env.update(env_extra)
     # The CLI reconfigures its stdout/stderr to UTF-8 (cli/__init__.py), so the
     # captured bytes must be decoded as UTF-8 too — the platform default
-    # (cp1252 on Windows) chokes on term glyphs like the '▍' header bar.
+    # (cp1252 on Windows) chokes on term glyphs like '✗ ▲ │ —'.
     return subprocess.run(
         [PYTHON, "-m", "daecore.cli", *args],
         capture_output=True,
@@ -88,11 +88,11 @@ class CliEntryPointSmokeTests(unittest.TestCase):
         )
 
     def test_help_exits_zero(self):
-        """--help exits 0 and lists the doctor subcommand."""
+        """--help exits 0 and renders the grouped reference with doctor listed."""
         result = _run("--help", timeout=15)
         self.assertEqual(result.returncode, 0)
         combined = result.stdout + result.stderr
-        self.assertIn("usage:", combined.lower())
+        self.assertIn("command groups", combined)
         self.assertIn("doctor", combined)
 
     def test_doctor_help_exits_zero(self):
@@ -101,8 +101,8 @@ class CliEntryPointSmokeTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
 
     def test_stats_help_exits_zero(self):
-        """stats --help exits 0."""
-        result = _run("stats", "--help", timeout=15)
+        """report stats --help exits 0 (grouped under the report noun)."""
+        result = _run("report", "stats", "--help", timeout=15)
         self.assertEqual(result.returncode, 0)
 
 

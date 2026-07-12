@@ -1,4 +1,4 @@
-"""Salience operator CLI — `daecore inspect salience`.
+"""Salience operator CLI — `daecore report inspect salience`.
 
 Renders recent fire/nudge/skip firing decisions from the salience audit log.
 Inference is the sole firing model (no explicit procedural rules), so the view

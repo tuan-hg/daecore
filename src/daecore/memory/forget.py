@@ -443,12 +443,12 @@ def cancel_forget(
         if operation.status == 'executed':
             raise ForgetError(
                 f'forget already executed at {format_time(operation.executed_at)}; '
-                'use daecore recover --from <snapshot> to restore'
+                'use daecore store recover --from <snapshot> to restore'
             )
         if operation.status == 'executing':
             raise ForgetError(
                 'forget execution has already started; wait for completion or '
-                'rerun daecore forget --execute-due to resume'
+                'rerun daecore store forget --execute-due to resume'
             )
         if operation.status == 'canceled':
             return operation

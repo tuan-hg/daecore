@@ -314,7 +314,7 @@ def cmd_reclassify(args) -> int:
         config, all_ws=all_ws, workspace_id=scope_workspace_id,
     )
 
-    term.header('daecore reclassify', scope_label, stream=sys.stdout)
+    term.header('daecore memory reclassify', scope_label, stream=sys.stdout)
     term.step('info', 'store', detail=str(store.memory_dir), stream=sys.stdout)
     stale = sum(1 for r in in_scope if needs_migration(r))
     term.step(
@@ -381,7 +381,7 @@ def cmd_reclassify(args) -> int:
             t.stop('fail', detail='unavailable')
             term.summary(
                 'comprehension classifier unavailable -- stage it first '
-                '(`daecore warm`) or set DAECORE_COMPREHENSION_CLASSIFIER_DIR',
+                '(`daecore runtime warm`) or set DAECORE_COMPREHENSION_CLASSIFIER_DIR',
                 ok=False, stream=sys.stdout,
             )
             return 1
@@ -934,7 +934,3 @@ def cmd_correction_revert(args):
     print('Note: run `daecore refresh` to restore semantic recall of the reverted record.',
           file=sys.stderr)
     return 0
-
-
-def cmd_correction(args):
-    return args.correction_func(args)

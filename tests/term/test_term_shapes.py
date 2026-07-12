@@ -1,10 +1,11 @@
-"""S2 design-system additions: error-class primitives, prompt suite, brand
+"""Design-system additions: error-class primitives, prompt suite, brand
 banner, block-scoped steps, the live-region guard, and the lazy-Rich pin.
 
 Shape-asserted through ``shape()``/``assert_clean()`` — structure, not bytes.
 """
 from __future__ import annotations
 
+import inspect
 import io
 import os
 import subprocess
@@ -20,19 +21,19 @@ if str(SRC) not in sys.path:
 
 from daecore import term  # noqa: E402
 
-from .shape import assert_clean, shape  # noqa: E402
+from .shape import assert_clean, shape, strip_ansi  # noqa: E402
 from .streams import ColorTTY, Plain  # noqa: E402
 
 
 class ErrorPrimitiveTests(unittest.TestCase):
-    """§ 4.1 error classes render one status line + one dim next-action hint."""
+    """Error classes render one status line + one dim next-action hint."""
 
     def test_precondition_names_the_prerequisite_verb(self):
         s = Plain()
         term.precondition('no rollback marker', 'update', stream=s)
         lines = shape(s.getvalue())
         self.assertEqual(lines[0], 'FAIL no rollback marker')
-        self.assertIn("run 'daecore update' first", lines[1])
+        self.assertIn('fix: daecore update', lines[1])
         assert_clean(s.getvalue(), tier='piped')
 
     def test_degraded_names_the_fix_command(self):
@@ -40,7 +41,7 @@ class ErrorPrimitiveTests(unittest.TestCase):
         term.degraded('index schema drift detected', stream=s)
         lines = shape(s.getvalue())
         self.assertEqual(lines[0], 'WARN index schema drift detected')
-        self.assertIn("run 'daecore reconcile'", lines[1])
+        self.assertIn('fix: daecore reconcile', lines[1])
         assert_clean(s.getvalue(), tier='piped')
 
     def test_aborted_renders_dash_line_with_optional_note(self):
@@ -147,7 +148,7 @@ class BrandBannerTests(unittest.TestCase):
     def test_silent_on_captured_stream(self):
         s = Plain()
         term.brand_banner(stream=s)
-        self.assertEqual(s.getvalue(), '')  # chrome never reaches pipes (C1)
+        self.assertEqual(s.getvalue(), '')  # chrome never reaches pipes
 
     def test_tty_renders_wordmark_version_and_tagline(self):
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
@@ -165,8 +166,11 @@ class BrandBannerTests(unittest.TestCase):
             s = ColorTTY()
             term.brand_banner(version='9.9.9', monogram=True, stream=s)
         text = s.getvalue()
+        # Left→right shading splits each row into per-third color spans, so the
+        # glyphs are pixel-exact only once the interleaved SGR codes are stripped.
+        plain = strip_ansi(text)
         for row in _MONOGRAM:
-            self.assertIn(row, text)       # pixel-exact rows, unaltered
+            self.assertIn(row, plain)      # pixel-exact rows, unaltered
         self.assertIn('D A E C ○ R E', text)
 
     def test_monogram_falls_back_to_ramp_off_utf8(self):
@@ -190,28 +194,172 @@ class BrandBannerTests(unittest.TestCase):
         term.brand_banner(stream=_Broken())  # must not raise
 
 
-class StepBlockTests(unittest.TestCase):
-    def test_block_scoped_alignment_uses_longest_registered_label(self):
-        s = Plain()
-        with term.step_block('stop daemon', 'a much longer stage label', stream=s) as block:
-            block.step('ok', 'stop daemon', detail='pid 4242')
-            block.step('ok', 'a much longer stage label', detail='done')
-        lines = s.getvalue().splitlines()
-        # Both details start at the same column: labels padded to the block max.
-        col0 = lines[0].index('pid 4242')
-        col1 = lines[1].index('done')
-        self.assertEqual(col0, col1)
+class StepShapeTests(unittest.TestCase):
+    """B′ register: success is quiet, anomalies carry the glyph, elapsed pins
+    at the row edge, and the verdict holds the one success mark."""
 
-    def test_unregistered_label_widens_forward(self):
+    def test_ok_step_renders_no_glyph(self):
         s = Plain()
-        with term.step_block(stream=s, floor=4) as block:
-            block.step('ok', 'ab', detail='x')
-            block.step('ok', 'a-longer-late-label', detail='y')
-        self.assertIn('a-longer-late-label', s.getvalue())
+        term.step('ok', 'installed runtime', elapsed='2.0s', stream=s)
+        line = s.getvalue().rstrip('\n')
+        self.assertTrue(line.startswith('  installed runtime'), repr(line))
+        self.assertNotIn('+', line)          # no ok-mark on any tier
+        self.assertTrue(line.endswith('2.0s'), repr(line))
+        assert_clean(s.getvalue(), tier='piped')
+
+    def test_ok_step_detail_joins_as_reason(self):
+        s = Plain()
+        term.step('ok', 'installed runtime', detail='deps unchanged', stream=s)
+        self.assertIn('installed runtime -- deps unchanged', s.getvalue())
+
+    def test_fail_step_carries_glyph_and_reason(self):
+        s = Plain()
+        term.step('fail', 'install runtime', detail='pip exited 1', stream=s)
+        lines = shape(s.getvalue())
+        self.assertEqual(lines[0], 'FAIL install runtime -- pip exited 1')
+
+    def test_header_is_flat_title_with_right_aligned_context(self):
+        s = Plain()
+        term.header('daecore update', '0.1.0 to 0.2.0', stream=s)
+        line = s.getvalue().strip('\n')
+        self.assertTrue(line.startswith('daecore update'), repr(line))
+        self.assertTrue(line.rstrip().endswith('0.1.0 to 0.2.0'), repr(line))
+        assert_clean(s.getvalue(), tier='piped')
+
+    def test_summary_verdict_keeps_the_one_success_glyph(self):
+        s = Plain()
+        term.summary('updated to 1.2.3', elapsed='2m 04s', ok=True, stream=s)
+        lines = shape(s.getvalue())
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith('PASS updated to 1.2.3'), lines[0])
+        self.assertIn('<ELAPSED>', lines[0])
+
+    def test_fix_hint_names_the_exact_command(self):
+        s = Plain()
+        term.fix_hint('daecore setup --refresh-templates', stream=s)
+        self.assertIn('fix: daecore setup --refresh-templates', s.getvalue())
+        assert_clean(s.getvalue(), tier='piped')
+
+    def test_dead_compatibility_surface_is_removed(self):
+        self.assertNotIn('label_width', inspect.signature(term.step).parameters)
+        self.assertNotIn('border_styles', inspect.signature(term.panel).parameters)
+        self.assertFalse(hasattr(term, 'step_block'))
+
+
+class PhaseStreamTests(unittest.TestCase):
+    """Grouped live phase lines — captured-tier shapes (the animated
+    tiers are pinned by :class:`SingleLineLiveTests`)."""
+
+    def test_phase_settles_quiet_with_elapsed(self):
+        s = Plain()
+        with term.phases(stream=s) as ph:
+            with ph.phase('fetching latest version', settled='fetched latest version'):
+                pass
+        lines = shape(s.getvalue())
+        self.assertEqual(lines[0], 'fetching latest version ...')
+        self.assertTrue(lines[1].startswith('fetched latest version'), lines[1])
+        self.assertIn('<ELAPSED>', lines[1])
+        assert_clean(s.getvalue(), tier='piped')
+
+    def test_failure_expands_reason_tail_and_fix(self):
+        s = Plain()
+        with term.phases(stream=s) as ph:
+            with ph.phase('install runtime') as p:
+                p.fail('pip exited 1',
+                       tail=['ERROR: no matching distribution'],
+                       fix='daecore update --verbose')
+        joined = '\n'.join(shape(s.getvalue()))
+        self.assertIn('FAIL install runtime -- pip exited 1', joined)
+        self.assertIn('| ERROR: no matching distribution', joined)
+        self.assertIn('fix: daecore update --verbose', joined)
+
+    def test_exception_inside_phase_renders_fail_and_propagates(self):
+        s = Plain()
+        with self.assertRaises(RuntimeError):
+            with term.phases(stream=s) as ph:
+                with ph.phase('reconciling workspace'):
+                    raise RuntimeError('boom')
+        joined = '\n'.join(shape(s.getvalue()))
+        self.assertIn('FAIL reconciling workspace -- RuntimeError: boom', joined)
+
+    def test_details_render_only_with_verbose(self):
+        s = Plain()
+        with term.phases(stream=s, verbose=True) as ph:
+            with ph.phase('reconciling workspace', settled='reconciled workspace') as p:
+                p.detail('reclassified 1,251 records')
+        self.assertIn('reclassified 1,251 records', s.getvalue())
+        quiet = Plain()
+        with term.phases(stream=quiet, verbose=False) as ph:
+            with ph.phase('x') as p:
+                p.detail('hidden sub-step')
+        self.assertNotIn('hidden sub-step', quiet.getvalue())
+
+
+class SingleLineLiveTests(unittest.TestCase):
+    """Default TTY mode: the group owns ONE morphing live line — states flow
+    through it, success settles nothing, the region is always released."""
+
+    def _color_env(self):
+        return mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''},
+                               clear=False)
+
+    def test_quiet_tty_leaves_no_settled_lines_and_releases_region(self):
+        with self._color_env():
+            s = ColorTTY()
+            with term.phases(stream=s) as ph:
+                with ph.phase('fetching latest version', settled='fetched latest version'):
+                    pass
+                with ph.phase('installing runtime', settled='installed runtime'):
+                    pass
+        joined = '\n'.join(shape(s.getvalue()))
+        self.assertNotIn('fetched latest version', joined)  # no per-state record
+        self.assertNotIn('installed runtime', joined)
+        self.assertNotIn(id(s), term._LIVE_STREAMS)         # region released
+
+    def test_quiet_tty_failure_clears_the_line_then_expands(self):
+        with self._color_env():
+            s = ColorTTY()
+            with term.phases(stream=s) as ph:
+                with ph.phase('install runtime') as p:
+                    p.fail('pip exited 1', tail=['ERROR: boom'],
+                           fix='daecore update --verbose')
+        joined = '\n'.join(shape(s.getvalue()))
+        self.assertIn('FAIL install runtime — pip exited 1', joined)
+        self.assertIn('│ ERROR: boom', joined)
+        self.assertIn('fix: daecore update --verbose', joined)
+        self.assertNotIn(id(s), term._LIVE_STREAMS)
+
+    def test_verbose_tty_settles_each_state(self):
+        with self._color_env():
+            s = ColorTTY()
+            with term.phases(stream=s, verbose=True) as ph:
+                with ph.phase('a-state', settled='a-settled') as p:
+                    p.detail('a-detail-line')
+        joined = '\n'.join(shape(s.getvalue()))
+        self.assertIn('a-settled', joined)
+        self.assertIn('a-detail-line', joined)
+        self.assertNotIn(id(s), term._LIVE_STREAMS)
+
+    def test_phase_under_active_progress_degrades_never_steals(self):
+        with self._color_env():
+            s = ColorTTY()
+            outer = term.Progress('outer', 10, stream=s)
+            try:
+                outer.update(1)
+                self.assertIsNotNone(outer._rich)  # outer owns the region
+                with term.phases(stream=s) as ph:
+                    with ph.phase('inner-state'):
+                        self.assertIsNone(ph._live)  # degraded, not stolen
+                self.assertIn(id(s), term._LIVE_STREAMS)  # outer still owns it
+            finally:
+                outer.close()
+        self.assertNotIn(id(s), term._LIVE_STREAMS)
+        # The degraded phase still announced itself on the plain tier.
+        self.assertIn('inner-state …', '\n'.join(shape(s.getvalue())))
 
 
 class LiveRegionGuardTests(unittest.TestCase):
-    """R7: one live region per stream — a second downgrades, never raises."""
+    """One live region per stream — a second downgrades, never raises."""
 
     def test_second_region_on_same_stream_downgrades(self):
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
@@ -237,7 +385,7 @@ class LiveRegionGuardTests(unittest.TestCase):
 
 
 class LazyRichTests(unittest.TestCase):
-    """R6: the plain tier must never pay the Rich import tax (C5)."""
+    """The plain tier must never pay the Rich import tax."""
 
     def test_plain_tier_never_imports_rich(self):
         code = (
@@ -252,6 +400,9 @@ class LazyRichTests(unittest.TestCase):
             "p = term.Progress('b', 3, stream=s)\n"
             'p.update(1)\n'
             'p.close()\n'
+            'with term.phases(stream=s) as ph:\n'
+            "    with ph.phase('w'):\n"
+            '        pass\n'
             "assert 'rich' not in sys.modules, 'rich imported on the plain tier'\n"
         )
         env = dict(os.environ, PYTHONPATH=str(SRC), NO_COLOR='1')

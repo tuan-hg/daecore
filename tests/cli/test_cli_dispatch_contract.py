@@ -80,29 +80,17 @@ class CliDispatchContractTests(unittest.TestCase):
                 os.environ['DAECORE_SHOW_DEV'] = prior
         self.assertEqual(operator_view, dev_view)
 
-    def test_nested_dispatchers_fail_closed_on_unknown_subcommand(self) -> None:
-        # The four nested dispatchers must raise (not silently return None) on
-        # an unregistered sub-subcommand. This branch never reaches daecore.cli,
-        # so it is exercised without mocking the command implementations.
-        from daecore.cli.parser import (
-            _cmd_anchor,
-            _cmd_archon,
-            _cmd_breach,
-            _cmd_feedback,
-            _cmd_observability,
-        )
+    def test_nested_groups_fail_closed_on_unknown_subcommand(self) -> None:
+        # A noun group invoked with an unknown sub-subcommand must fail closed,
+        # never a silent no-op. Group members stamp `set_defaults(<group>_func=)`
+        # so a parsed group always carries its handler; the only unknown-input
+        # path is the parser itself (required=True subparsers reject it), so the
+        # contract is exercised there.
+        from daecore.cli.parser import build_parser
 
-        cases = [
-            (_cmd_anchor, 'anchor_cmd'),
-            (_cmd_archon, 'archon_cmd'),
-            (_cmd_breach, 'breach_cmd'),
-            (_cmd_feedback, 'feedback_cmd'),
-            (_cmd_observability, 'observability_cmd'),
-        ]
-        for fn, attr in cases:
-            ns = argparse.Namespace(**{attr: '__nonexistent__'})
+        for group in ('store', 'report', 'runtime', 'memory', 'verify', 'archon'):
             with self.assertRaises(SystemExit):
-                fn(ns)
+                build_parser().parse_args([group, '__nonexistent__'])
 
 
 if __name__ == '__main__':

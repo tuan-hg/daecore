@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import sys
 
-from . import glyph, step, style
+from . import fix_hint, glyph, step, style
 
 
 def _err_stream(stream):
@@ -17,23 +17,21 @@ def _err_stream(stream):
 
 
 def precondition(missing: str, prereq_verb: str, *, stream=None) -> None:
-    """A dependency verb has not run yet: ``✗ <missing>`` + the prerequisite.
+    """A dependency verb has not run yet: ``✗ <missing>`` + a ``fix:`` line.
 
     The hint names the exact command, so dependency ordering is taught by
     the error itself rather than by documentation.
     """
     s = _err_stream(stream)
     step('fail', missing, stream=s)
-    s.write('    ' + style(f"run 'daecore {prereq_verb}' first", 'dim', stream=s) + '\n')
-    s.flush()
+    fix_hint(f'daecore {prereq_verb}', stream=s)
 
 
 def degraded(notice: str, fix_cmd: str = 'daecore reconcile', *, stream=None) -> None:
     """Reconcilable drift: ``▲ <notice>`` + the one command that fixes it."""
     s = _err_stream(stream)
     step('warn', notice, stream=s)
-    s.write('    ' + style(f"run '{fix_cmd}'", 'dim', stream=s) + '\n')
-    s.flush()
+    fix_hint(fix_cmd, stream=s)
 
 
 def aborted(state_note: str = '', *, stream=None) -> None:

@@ -90,7 +90,7 @@ def choose(
     """
     norm: list[tuple[str, str]] = []
     for opt in options:
-        if isinstance(opt, (tuple, list)):
+        if isinstance(opt, tuple | list):
             norm.append((str(opt[0]), str(opt[1]) if len(opt) > 1 else ''))
         else:
             norm.append((str(opt), ''))

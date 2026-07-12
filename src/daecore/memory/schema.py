@@ -76,9 +76,9 @@ class MemoryEventType(str, Enum):
     # intentional — migration events are not tied to a memory record.
     MIGRATION_TO_ENCRYPTED_SUCCEEDED = 'migration_to_encrypted_succeeded'
     MIGRATION_TO_ENCRYPTED_FAILED = 'migration_to_encrypted_failed'
-    # Emitted by the one-shot epistemic backfill (`daecore migrate
-    # epistemic-backfill`) when a mislabeled agent write is re-stamped
-    # imported -> agent_authored, so the trust-pedigree rewrite is audited.
+    # Emitted by the one-shot epistemic backfill migration when a mislabeled
+    # agent write is re-stamped imported -> agent_authored, so the
+    # trust-pedigree rewrite is audited.
     EPISTEMIC_RECLASSIFIED = 'epistemic_reclassified'
     # Emitted by the content migration when an original record is replaced
     # by its rewritten successor(s) — the original survives with
@@ -159,7 +159,7 @@ def _emit_read_coercion(record_id: str, coerced: list[str]) -> None:
         _READ_COERCION_LOGGED.add(key)
         _LOG.warning(
             'read-coercion: repaired legacy field(s) [%s] on stored record %s '
-            '(and others like it); run `daecore reclassify --all` to re-stamp. '
+            '(and others like it); run `daecore memory reclassify --all` to re-stamp. '
             'Same-kind repairs are not re-logged this process.',
             key, record_id,
         )

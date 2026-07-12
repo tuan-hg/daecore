@@ -3,8 +3,8 @@
 These tests exist because three separate suites
 (``test_cli_migrate.py``, ``test_portable_encrypted.py``,
 ``test_store_auto_routing.py``) each passed in isolation while the
-chained CLI flow ``daecore migrate-to-encrypted`` followed by
-``daecore export --format portable`` failed with
+chained CLI flow ``daecore store encrypt`` followed by
+``daecore store export --format portable`` failed with
 ``EncryptedDbUnavailable: PRAGMA chain failed; SQLCipher hmac check
 failed pgno=1`` — a salt-convention divergence the per-suite mocks
 never crossed.

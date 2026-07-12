@@ -30,7 +30,7 @@ def _selector_from_args(args) -> ForgetSelector:
 
 def _print_plan_warning(plan) -> None:
     selector_type = plan.selector['type']
-    term.header('daecore forget', 'scheduled destruction', stream=sys.stdout)
+    term.header('daecore store forget', 'scheduled destruction', stream=sys.stdout)
     if selector_type == 'all':
         term.step(
             'fail',
@@ -91,7 +91,7 @@ def _schedule(args) -> int:
         stream=sys.stdout,
     )
     print(
-        f'Run `daecore forget --cancel {result.forget_id}` '
+        f'Run `daecore store forget --cancel {result.forget_id}` '
         'to abort within the delay window.'
     )
     return 0
@@ -109,7 +109,7 @@ def _status(args) -> int:
     if not operations:
         term.step('info', 'No pending forget operations.', stream=sys.stdout)
         return 0
-    term.header('daecore forget', 'pending operations', stream=sys.stdout)
+    term.header('daecore store forget', 'pending operations', stream=sys.stdout)
     for operation in operations:
         term.step(
             'info',

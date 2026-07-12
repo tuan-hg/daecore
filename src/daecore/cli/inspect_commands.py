@@ -14,11 +14,11 @@ RECONCILER_SNAPSHOT_RELATIVE = '.archon/reconciler_state.json'
 def _record_memory_id(args) -> str:
     if args.inspect_target == 'record':
         if not args.memory_id:
-            raise MemoryInspectionError('usage: daecore inspect record <memory_id>')
+            raise MemoryInspectionError('usage: daecore report inspect record <memory_id>')
         return args.memory_id
     if args.memory_id:
         raise MemoryInspectionError(
-            'usage: daecore inspect record <memory_id> or daecore inspect <memory_id>'
+            'usage: daecore report inspect record <memory_id> or daecore report inspect <memory_id>'
         )
     return args.inspect_target
 

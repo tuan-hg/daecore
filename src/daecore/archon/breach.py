@@ -15,7 +15,7 @@ The four detection paths:
    knows (downgrade attempt) or table shape diverged from canon.
 
 When any path flags a breach, the daemon enters a refuse-recall state.
-``daecore breach acknowledge`` (TTY + sentence + flag pair gated by
+``daecore archon acknowledge`` (TTY + sentence + flag pair gated by
 :mod:`daecore.cli.archon_commands`) writes a chain_anchor_reset and
 clears the state.
 
@@ -322,7 +322,7 @@ class BreachWatcher:
         raise BreachRefusedError(
             f'recall refused: breach active (kind={state.kind!r}; '
             f'detected_at={state.detected_at}; detail={state.detail!r}). '
-            f'Operator must run `daecore breach acknowledge` to clear.',
+            f'Operator must run `daecore archon acknowledge` to clear.',
             state=state,
         )
 
@@ -353,7 +353,7 @@ class BreachWatcher:
         trail. Callers that pass ``meta_store=None`` and
         ``decision_log=None`` get the legacy clear-only behaviour for
         backward compatibility with test fixtures; production callers
-        (``daecore breach acknowledge``) MUST pass both.
+        (``daecore archon acknowledge``) MUST pass both.
 
         Idempotency: ``decision_id`` and ``anchor_id`` are derived
         deterministically from the breach state + operator reason. A

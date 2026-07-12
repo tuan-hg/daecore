@@ -40,7 +40,7 @@ def test_verify_events_cli_passes_for_valid_home(tmp_path) -> None:
         encoding='utf-8',
     )
 
-    result = _run_cli('verify-events', '--home', str(tmp_path), '--format', 'json')
+    result = _run_cli('verify', 'events', '--home', str(tmp_path), '--format', 'json')
 
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout)
@@ -58,7 +58,7 @@ def test_verify_events_cli_fails_for_unknown_event_name(tmp_path) -> None:
         encoding='utf-8',
     )
 
-    result = _run_cli('verify-events', '--home', str(tmp_path), '--format', 'json')
+    result = _run_cli('verify', 'events', '--home', str(tmp_path), '--format', 'json')
 
     assert result.returncode == 1
     payload = json.loads(result.stdout)

@@ -13,7 +13,7 @@ State enum + emission discipline:
     ``REPAIR_STARTED`` / ``REPAIR_SUCCEEDED`` /
     ``REPAIR_BLOCKED_EXTERNAL`` / ``BREACH_SIGNAL``.
   - Only ``BREACH_SIGNAL`` and ``REPAIR_BLOCKED_EXTERNAL`` surface in
-    doctor by default; operational states route to ``daecore inspect
+    doctor by default; operational states route to ``daecore report inspect
     reconcilers``.
 """
 from __future__ import annotations

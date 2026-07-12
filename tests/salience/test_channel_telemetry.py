@@ -1,4 +1,4 @@
-"""Per-lane salience telemetry (Phase 1 — observability only, no enforcement):
+"""Per-lane salience telemetry (observability only, no enforcement):
 the `channel_of` lane derivation, the audit-log `channel` field, and the CLI
 per-lane spend rollup.
 """

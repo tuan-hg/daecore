@@ -70,7 +70,7 @@ class ChainIntegrityReconciler(ReconcilerBase):
                 return self._evaluation(
                     ReconcilerState.BREACH_SIGNAL,
                     drift_evidence=state.to_payload(),
-                    detail=f'active breach: {state.kind!r} (acknowledge via daecore breach acknowledge)',
+                    detail=f'active breach: {state.kind!r} (acknowledge via daecore archon acknowledge)',
                 )
         # Walk global chain through BreachWatcher when available so the
         # sentinel is persisted; assert_recall_allowed() reads the
@@ -140,7 +140,8 @@ class ChainIntegrityReconciler(ReconcilerBase):
                 drift_evidence=evidence,
                 detail=(
                     'chain break detected — recall refused until '
-                    '`daecore breach acknowledge --reason "..."` runs'
+                    '`daecore archon acknowledge --acknowledge-breach '
+                    '--reason "..."` runs'
                 ),
             )
         if mtime_state is not None and mtime_state.active:

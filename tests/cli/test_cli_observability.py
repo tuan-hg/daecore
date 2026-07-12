@@ -1,4 +1,4 @@
-"""`daecore observability reset` — clears the query log via query_log.truncate().
+"""`daecore report observability reset` — clears the query log via query_log.truncate().
 
 Exercised against an ISOLATED query-log path (DAECORE_QUERY_LOG_PATH), never the
 live ~/.daecore store. Verifies the file is truncated, exit-0 on success, and a
@@ -54,12 +54,13 @@ def test_observability_reset_returns_nonzero_on_truncate_failure(monkeypatch) ->
 
 
 def test_observability_reset_dispatch_wired() -> None:
-    # The subparser <-> handler contract: `observability reset` parses and the
-    # nested dispatcher routes to cmd_observability_reset.
+    # The subparser <-> handler contract: `report observability reset` parses
+    # and the report group routes to cmd_observability_reset.
     from daecore.cli.parser import _build_command_handlers, build_parser
 
     parser = build_parser()
-    ns = parser.parse_args(['observability', 'reset'])
-    assert ns.cmd == 'observability'
+    ns = parser.parse_args(['report', 'observability', 'reset'])
+    assert ns.cmd == 'report'
+    assert ns.report_cmd == 'observability'
     assert ns.observability_cmd == 'reset'
-    assert 'observability' in _build_command_handlers()
+    assert 'report' in _build_command_handlers()

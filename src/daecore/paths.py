@@ -32,6 +32,49 @@ def home() -> Path:
     return Path.home() / ".daecore"
 
 
+def effective_home(config=None) -> Path:
+    """The home that actually holds the store, honoring a relocated memory root.
+
+    :func:`home` resolves ``DAECORE_HOME`` only. The store can be relocated via
+    ``DAECORE_MEMORY_HOME`` (→ ``config.memory_root``), and then it lives under
+    ``memory_root``'s parent, which can differ from :func:`home`. Resolution:
+
+      1. an explicit ``config.memory_root`` (when a loaded config is supplied) →
+         its parent — the caller already resolved the override, so it wins;
+      2. else the ``DAECORE_MEMORY_HOME`` env override → its parent — a caller
+         without a config still honors the relocation;
+      3. else :func:`home` — the default store lives under ``home()/projects``.
+
+    This is the single config-aware store-home resolver; surfaces that must act
+    on the REAL store home (the ``--purge`` sweep, the encrypted-store presence
+    probe) use it instead of re-deriving ``memory_root.parent`` inline. ``config``
+    is duck-typed (``memory_root`` attribute) so this leaf module never imports
+    the config package.
+    """
+    if config is not None:
+        memory_root = getattr(config, "memory_root", None)
+        if memory_root is not None:
+            return Path(memory_root).parent
+    override = os.environ.get("DAECORE_MEMORY_HOME", "").strip()
+    if override:
+        return Path(override).expanduser().parent
+    return home()
+
+
+def relay_script_path(daecore_home: Path | None = None) -> Path:
+    """Stable, version-independent path of the native-free MCP relay script.
+
+    The relay (``daecore.scripts.mcp_relay``) is stdlib-only by design so it can
+    be copied OUT of the versioned runtime and survive runtime GC. Host MCP
+    configs point their launcher here — ``<home>/relay/mcp_relay.py`` — never
+    into ``runtime/daecore-<ver>/…`` which the keep-2 GC sweeps, so a host wired
+    against a since-collected runtime never dangles. Setup writes this copy and
+    ``daecore update`` refreshes it after each flip.
+    """
+    root = daecore_home if daecore_home is not None else home()
+    return root / "relay" / "mcp_relay.py"
+
+
 def paths_equal(a: Path, b: Path) -> bool:
     """Platform-aware path equality.
 
@@ -49,29 +92,118 @@ def paths_equal(a: Path, b: Path) -> bool:
         return a == b
 
 
-def memory_store_present(home: Path) -> bool:
-    """True when a generated-memory store exists on disk under ``home``.
+def memory_store_dirs(home: Path) -> list[Path]:
+    """Every directory under ``home`` that holds a generated-memory store.
 
     Canonical layout is ``<home>/projects/<id>/store.enc`` (see
     ``daecore.memory.store`` — ``DEFAULT_PROJECT_ID`` and the auto-route
     resolver). A plaintext ``records.jsonl`` (pre-encryption) and the
     pre-per-project ``<home>/memory/*.jsonl`` layout are accepted as
-    fallbacks so a presence probe never false-reports "absent" for an
-    older on-disk store.
+    fallbacks so a store is never overlooked.
 
     Pure path probing — no decryption, key derivation, or store
     construction — so it is safe in the ``status`` hot path and cannot
     misread a key/backend error as absence.
+
+    This is the single source of truth for "what on disk counts as a
+    memory store". :func:`memory_store_present` is a thin bool over it,
+    and the memory-preserving uninstall reducer consumes the same list
+    so the presence probe and the destructive reducer cannot drift —
+    a reducer that recognised fewer layouts than this probe would
+    silently delete a store the probe calls present.
     """
+    dirs: list[Path] = []
     projects_root = home / "projects"
     if projects_root.is_dir():
         for child in projects_root.iterdir():
             if child.is_dir() and (
                 (child / "store.enc").exists() or (child / "records.jsonl").exists()
             ):
-                return True
+                dirs.append(child)
     legacy = home / "memory"
-    return legacy.is_dir() and any(legacy.glob("*.jsonl"))
+    if legacy.is_dir() and any(legacy.glob("*.jsonl")):
+        dirs.append(legacy)
+    return dirs
 
 
-__all__ = ["home", "paths_equal", "memory_store_present"]
+def memory_store_present(home: Path) -> bool:
+    """True when a generated-memory store exists on disk under ``home``.
+
+    Thin bool over :func:`memory_store_dirs` — see it for the recognised
+    layouts and why the set is shared.
+    """
+    return bool(memory_store_dirs(home))
+
+
+def store_presence(config=None) -> tuple[str, str | None]:
+    """``('present' | 'absent' | 'error', detail)`` for the generated-memory
+    store of ``config`` — a loaded Config object, a project-root str/Path,
+    or None for the global home.
+
+    Pure path probing — never constructs a ``MemoryStore``, whose
+    constructor lazily provisions the encrypted store and seals key
+    material. Every read-only surface (doctor checks, reconcile planning,
+    CLI preambles) gates on this before touching the store, so a probe on
+    a fresh home creates nothing.
+
+    ``error`` is a first-class state, not absence: a permissions or
+    filesystem failure while probing a REAL store must reach the operator
+    as something to diagnose — collapsing it into "no store" would make
+    every store-gated doctor check skip precisely when it is needed.
+    ``detail`` carries the failure for that surface.
+
+    Recognition is the :func:`memory_store_dirs` truth-set PLUS the JSONL
+    backend's ``meta.json`` sidecar: on that backend the reconcile anchor
+    can exist before any record does, and an anchored-but-empty store that
+    read as absent would re-plan a reclassify on every update. The reducer
+    keeps the narrower record-bearing set — sweeping an anchor-only dir
+    costs one re-anchoring reclassify, never data. (On the encrypted
+    default the anchor lives inside ``store.enc``, so the sets coincide.)
+
+    ``config`` is duck-typed (``memory_root`` attribute) so this leaf
+    module never imports the config package.
+    """
+    def _dir_holds_store(d: Path) -> bool:
+        return (
+            (d / "store.enc").exists()
+            or (d / "records.jsonl").exists()
+            or (d / "meta.json").exists()
+        )
+
+    try:
+        if isinstance(config, str | Path):
+            # MemoryStore also accepts a project-root Path: its memory dir
+            # lives at <root>/.daecore/memory (JSONL layout, lazily written).
+            found = _dir_holds_store(Path(config) / ".daecore" / "memory")
+        else:
+            memory_root = getattr(config, "memory_root", None)
+            if memory_root:
+                direct = Path(memory_root)
+                found = _dir_holds_store(direct) or memory_store_present(direct.parent)
+            else:
+                found = memory_store_present(home())
+    except OSError as exc:
+        return ("error", f"{type(exc).__name__}: {exc}")
+    return ("present", None) if found else ("absent", None)
+
+
+def store_on_disk(config=None) -> bool:
+    """Planner-facing bool over :func:`store_presence`: True only when a
+    store is provably present. A probe ``error`` reads as not-present here
+    because planners (reconcile eligibility, update currency) must never
+    act on a store they cannot read — surfacing the error is doctor's job,
+    via :func:`store_presence` directly.
+    """
+    return store_presence(config)[0] == "present"
+
+
+__all__ = [
+    "home",
+    "effective_home",
+    "relay_script_path",
+    "paths_equal",
+    "memory_store_present",
+    "memory_store_dirs",
+    "store_on_disk",
+    "store_presence",
+]

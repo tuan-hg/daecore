@@ -10,9 +10,9 @@ The module ships:
 
  - per-segment SHA256 + Merkle tree leaves;
  - signed checkpoint records (ed25519 over canonical message);
- - ``daecore verify-chain`` / ``verify-inclusion`` / ``verify-checkpoint``
+ - ``daecore verify chain`` / ``verify inclusion`` / ``verify checkpoint``
  CLI verbs (wired in :mod:`daecore.cli.verify_commands`);
- - ``daecore anchor export --to usb|file|gpg`` for operator-controlled
+ - ``daecore verify anchor --to usb|file|gpg`` for operator-controlled
  offline anchors.
 
 Merkle leaf strategy: each leaf is ``sha256(row_hash)`` so the proof
@@ -457,7 +457,7 @@ def export_anchor_to_file(
     """Write the anchor bundle to ``destination`` as JSON.
 
     Operator retains the file on physical media or hardware token; on
-    detected breach, ``daecore verify-checkpoint --against <file>`` can
+    detected breach, ``daecore verify checkpoint --against <file>`` can
     walk the persisted chain against this offline anchor to prove the
     breach happened AFTER the last anchored checkpoint.
     """

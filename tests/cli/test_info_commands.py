@@ -1,4 +1,4 @@
-"""`daecore info` — capability + feature-flag inventory."""
+"""`daecore report info` — capability + feature-flag inventory."""
 from __future__ import annotations
 
 import argparse
@@ -78,7 +78,7 @@ class CmdInfoTests(unittest.TestCase):
                 rc = info.cmd_info(argparse.Namespace(json=False, config=None))
         out = buf.getvalue()
         self.assertEqual(rc, 0)
-        for token in ('daecore info', 'models', 'retrieval', 'index',
+        for token in ('daecore report info', 'models', 'retrieval', 'index',
                       'bge-base', 'jina-reranker', '768', '13.1', 'facet'):
             self.assertIn(token, out)
 

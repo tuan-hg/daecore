@@ -27,9 +27,8 @@ def _corpus_authority_score(authority: str | None) -> float:
     discovery-admitted chunk with no authority signal ('unknown', the discovery
     floor) is NOT canonical: it was never vouched at that level and must not
     outrank operator-declared content, so it scores at the low corpus tier.
-    (Interim fix; the coordinate-system redesign replaces this whole function
-    with standing(), where origin=discovered.cascade -> provisional — see
-    specs/coordinate-system.md.)"""
+    (Interim fix; a planned coordinate-system redesign replaces this whole
+    function with standing(), where origin=discovered.cascade -> provisional.)"""
     if authority == "unknown":
         return GENERATED_MEMORY_AUTHORITY
     if authority in ("local", "imported"):

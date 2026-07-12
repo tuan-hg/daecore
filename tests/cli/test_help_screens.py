@@ -1,0 +1,101 @@
+"""Shape tests for the designed help and usage screens.
+
+Pins the screen contract: bare invocations render designed screens but keep
+the honest usage exit (2); ``--help`` renders the grouped reference and exits
+0; the argparse usage brace-wall appears on no path.
+"""
+from __future__ import annotations
+
+import io
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _run_cli(*args: str) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env.pop('DAECORE_SHOW_DEV', None)
+    src_path = str(ROOT / 'src')
+    existing = env.get('PYTHONPATH')
+    env['PYTHONPATH'] = src_path if not existing else src_path + os.pathsep + existing
+    return subprocess.run(
+        [sys.executable, '-m', 'daecore', *args],
+        cwd=ROOT, env=env, text=True, capture_output=True, check=False,
+    )
+
+
+class TestBareInvocations:
+    def test_bare_daecore_non_tty_is_one_usage_line_exit_2(self):
+        result = _run_cli()
+        assert result.returncode == 2
+        assert "usage: daecore <command>" in result.stderr
+        assert "'daecore --help' lists all commands" in result.stderr
+        assert len(result.stderr.strip().splitlines()) == 1
+
+    def test_bare_group_renders_member_screen_exit_2(self):
+        result = _run_cli('store')
+        assert result.returncode == 2
+        assert 'daecore store' in result.stderr
+        assert 'needs a subcommand' in result.stderr
+        for member in ('backup', 'restore', 'forget', 'relocate'):
+            assert member in result.stderr
+        assert "'daecore store <subcommand> --help' for details" in result.stderr
+        assert '{' not in result.stderr
+
+    def test_bare_front_door_tty_renders_brand_and_sections(self):
+        # The TTY branch is exercised in-process: subprocess capture is never
+        # a TTY, so the screen renderer is driven directly.
+        from daecore.cli import help_screens
+        from daecore.cli.parser import build_parser
+        buf = io.StringIO()
+        help_screens.render_front_door(build_parser(), stream=buf)
+        out = buf.getvalue()
+        assert out.startswith('daecore ')
+        assert 'local memory infrastructure' in out
+        assert 'getting started' in out
+        assert 'everyday' in out
+        assert "'daecore --help' lists all commands" in out
+        assert '{' not in out
+
+    def test_plain_verbs_are_not_intercepted(self):
+        from daecore.cli.parser import _designed_bare_screens, build_parser
+        parser = build_parser()
+        assert _designed_bare_screens(parser, ['status']) is None
+        assert _designed_bare_screens(parser, ['store', 'backup', 'D']) is None
+
+
+class TestHelpScreens:
+    def test_root_help_sections_and_group_pointer(self):
+        result = _run_cli('--help')
+        assert result.returncode == 0
+        for section in ('core', 'workspace', 'machine', 'command groups'):
+            assert section in result.stdout
+        assert "more via 'daecore <group> --help'" in result.stdout
+        assert '--debug' in result.stdout
+
+    def test_no_brace_wall_on_any_help_path(self):
+        for argv in (('--help',), ('store', '--help'), ('store', 'backup', '--help')):
+            result = _run_cli(*argv)
+            assert result.returncode == 0, argv
+            assert '{' not in result.stdout, argv
+
+    def test_group_help_matches_bare_screen_members(self):
+        helped = _run_cli('report', '--help')
+        bare = _run_cli('report')
+        assert helped.returncode == 0
+        assert bare.returncode == 2
+        for member in ('stats', 'explain', 'inspect', 'info'):
+            assert member in helped.stdout
+            assert member in bare.stderr
+
+
+class TestUsageErrors:
+    def test_flag_error_renders_shape_not_usage_dump(self):
+        result = _run_cli('store', 'relocate')  # --to is required
+        assert result.returncode == 2
+        assert 'usage:' not in result.stderr
+        assert 'required' in result.stderr
+        assert "see 'daecore store relocate --help'" in result.stderr

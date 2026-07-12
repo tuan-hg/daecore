@@ -43,26 +43,20 @@ class TestConfirm:
 
 
 class TestRenderPanel:
-    """render_panel folded into panel: one box shape, stderr default kept."""
+    """render_panel folded into panel: one flat titled block, stderr default kept."""
 
-    def test_renders_box_with_aligned_rows(self):
+    def test_renders_flat_titled_block_with_aligned_rows(self):
         out = io.StringIO()
         term.render_panel("Title", [("a", "1"), ("bb", "22")], stream=out)
         text = out.getvalue()
-        assert "Title" in text
-        assert "1" in text and "22" in text
-        assert "a" in text and "bb" in text
-        assert "+--" in text         # ASCII box borders on a plain stream
-        for line in text.splitlines():
-            assert line.startswith("+") or line.startswith("|")
+        # Borderless flat block: title line, then right-aligned dim labels.
+        assert text.splitlines() == ["", "Title", "   a  1", "  bb  22"]
         assert "\x1b[" not in text   # no escapes on a captured stream
 
-    def test_empty_rows_still_boxes_title(self):
+    def test_empty_rows_still_render_title(self):
         out = io.StringIO()
         term.render_panel("Hello", [], stream=out)
-        text = out.getvalue()
-        assert "Hello" in text
-        assert text.count("+") >= 4  # at least two full border bars
+        assert out.getvalue().splitlines() == ["", "Hello"]
 
 
 class TestCapabilityDetection:
@@ -97,12 +91,15 @@ class TestStatusHelpers:
         assert "daecore update" in text and "incremental" in text
         assert "\x1b[" not in text  # no ANSI on a non-tty stream
 
-    def test_step_marks_and_columns(self):
+    def test_step_ok_is_quiet_with_reason_and_elapsed(self):
         out = io.StringIO()
         term.step("ok", "did a thing", detail="note", elapsed="1.2s", stream=out)
         text = out.getvalue()
-        assert "+ did a thing" in text  # ✓ -> '+' on a plain stream
-        assert "1.2s" in text and "note" in text
+        # B′ register: settled success carries no glyph; the reason joins
+        # with an em-dash ('--' on a plain stream); elapsed sits at the edge.
+        assert "+ did a thing" not in text
+        assert "did a thing -- note" in text
+        assert text.rstrip().endswith("1.2s")
         assert "\x1b[" not in text
 
     def test_step_skip_glyph(self):
@@ -116,16 +113,17 @@ class TestStatusHelpers:
         text = out.getvalue()
         assert "done" in text and "3.2s" in text
 
-    def test_panel_rounded_box_degrades_to_ascii(self):
+    def test_panel_is_borderless_flat_block(self):
         out = io.StringIO()
         term.panel("ctx", [("version", "0.1.0"), ("index", "v13.1")], stream=out)
         text = out.getvalue()
         assert "ctx" in text and "version  0.1.0" in text and "index  v13.1" in text
-        assert "+" in text  # rounded corners -> '+' on a plain stream
+        for ch in "╭╮╰╯│+|":  # no border chars on any tier
+            assert ch not in text
 
 
 class TestReport:
-    def test_dot_leaders_align_value_column_off_tty(self):
+    def test_details_align_to_one_column_off_tty(self):
         rows = [
             ("ok", "python", "3.12.5"),
             ("warn", "source-quality", "9 low-confidence shapes flagged"),
@@ -136,18 +134,19 @@ class TestReport:
         text = out.getvalue()
         lines = [ln for ln in text.splitlines() if ln.strip()]
         assert len(lines) == 3  # off-tty: one un-wrapped line per row, no hanging indent
-        value_col = max(len(r[1]) for r in rows) + 7  # leaders end at a fixed column
+        value_col = max(len(r[1]) for r in rows) + 6  # padded labels + two-space gutter
         for ln, (_, _, val) in zip(lines, rows, strict=True):
-            assert ln[value_col:].startswith(val)  # value sits at the fixed column
-            assert ln[value_col - 2] == "."  # a dot leader sits just before the value
+            assert ln[value_col:].startswith(val)  # detail sits at the fixed column
+        # Checklist shape: every row keeps its status glyph (state IS the data).
         assert "+ python" in text and "! source-quality" in text
+        assert "·" not in text and ". " not in text  # dot leaders retired
         assert "\x1b[" not in text  # no ANSI off a non-tty stream
 
-    def test_empty_detail_renders_bare_no_leader(self):
+    def test_empty_detail_renders_bare_row(self):
         out = io.StringIO()
         term.report([("ok", "setup", "")], stream=out)
         line = out.getvalue().strip()
-        assert line == "+ setup"  # bare mark + label, no leader
+        assert line == "+ setup"  # bare mark + label, nothing else
         assert "." not in line and "·" not in line
 
     def test_wraps_with_hanging_indent_on_tty(self, monkeypatch):
@@ -165,8 +164,8 @@ class TestReport:
         term.report([("ok", "lbl", detail)], stream=out)
         lines = out.getvalue().splitlines()
         assert len(lines) > 1  # the long value wrapped
-        assert "·" in lines[0]  # dot leader on the first line
-        value_col = len("lbl") + 7
+        assert lines[0].startswith("  ✓ lbl  alpha")  # label, gutter, first chunk
+        value_col = len("lbl") + 6
         for cont in lines[1:]:
             # Continuation aligns under the value column, never under the label.
             assert cont.startswith(" " * value_col)
@@ -180,8 +179,8 @@ class TestTask:
             t.stop("ok", detail="ready")
         text = out.getvalue()
         assert "loading thing ..." in text  # off-tty announcement; '…' -> '...' on a plain stream
-        assert "+ loading thing" in text  # the result line
-        assert "ready" in text
+        assert "loading thing -- ready" in text  # the quiet B′ result line
+        assert "+ loading thing" not in text  # no ok-glyph on settled success
 
     def test_no_live_region_off_tty(self):
         # Off a TTY there must be no live region (no hang, no repaint spam).
@@ -202,4 +201,5 @@ class TestTask:
         t = term.task("y", stream=out).__enter__()
         t.stop("ok")
         t.stop("ok")  # second call is a no-op
-        assert out.getvalue().count("+ y") == 1
+        # Exactly two lines total: the announce and ONE settled result line.
+        assert len([ln for ln in out.getvalue().splitlines() if ln.strip()]) == 2

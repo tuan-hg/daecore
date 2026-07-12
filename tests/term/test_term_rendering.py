@@ -87,7 +87,7 @@ class StatusVocabTests(unittest.TestCase):
 
 
 class PanelTests(unittest.TestCase):
-    def test_value_color_applied_and_box_is_rounded(self):
+    def test_value_color_applied_and_borderless(self):
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
             s = _ColorTTY()
             term.panel(
@@ -98,16 +98,16 @@ class PanelTests(unittest.TestCase):
             out = s.getvalue()
         self.assertIn('\x1b[32m', out)                   # green value
         self.assertIn('running', out)
-        self.assertIn('╭', out)                          # rounded box on UTF-8
+        for ch in '╭╮╰╯─│├┤':                            # the box border is retired
+            self.assertNotIn(ch, out)
 
-    def test_ascii_degrade_no_escapes(self):
+    def test_captured_degrade_no_escapes_flat_rows(self):
         s = _Plain()
         with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False):
             term.panel('t', [('k', 'v')], stream=s)
             out = s.getvalue()
         self.assertNotIn('\x1b[', out)                   # no ANSI in a captured stream
-        self.assertIn('+', out)                          # ASCII box
-        self.assertNotIn('╭', out)
+        self.assertEqual(out.splitlines(), ['', 't', '  k  v'])
 
     def test_two_tuple_rows_still_supported(self):
         s = _Plain()

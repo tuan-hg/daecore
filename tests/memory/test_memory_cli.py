@@ -419,7 +419,7 @@ def test_cmd_reclassify_emits_tui_output(tmp_path, monkeypatch, capsys):
     assert cli.cmd_reclassify(args) == 0
 
     out = capsys.readouterr().out
-    assert "daecore reclassify" in out
+    assert "daecore memory reclassify" in out
     assert "reclassified" in out
 
 
@@ -574,8 +574,8 @@ def test_cmd_reclassify_all_restamps_corpus_without_reembedding(tmp_path, monkey
     assert after["classifier_version"] == "test-clf@fake"
     assert after["vec_embedding"] == embedding_before   # NO re-embed
 
-    from daecore.memory import MemoryStore
     from daecore.cli.common import _load_config
+    from daecore.memory import MemoryStore
     rec = MemoryStore(_load_config(args)).get("mem_with_corpus")
     assert rec.classifier_version == "test-clf@fake"    # memory side still re-stamps
 

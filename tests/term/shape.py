@@ -1,10 +1,10 @@
 """Shape-contract helpers: pin output STRUCTURE, never styling bytes.
 
 ``shape()`` canonicalizes a rendered chunk — ANSI stripped, status glyphs
-from BOTH tiers mapped to one token vocabulary, dot leaders collapsed,
-elapsed durations tokenized — so a test written against it survives palette,
-alignment, and tier changes while still failing when the structure lies
-(wrong status, missing hint, verdict without footer).
+from BOTH tiers mapped to one token vocabulary, elapsed durations
+tokenized — so a test written against it survives palette, alignment, and
+tier changes while still failing when the structure lies (wrong status,
+missing hint, verdict without footer).
 
 ``assert_clean()`` pins the tier invariants that must NEVER regress: a
 captured stream carries no escape codes; a non-UTF-8 stream carries no
@@ -25,15 +25,20 @@ _GLYPH_TOKENS = {
     '▲': 'WARN', '!': 'WARN',
     '‒': 'SKIP',
     '·': 'INFO',
-    '▍': 'HDR', '|': 'HDR',
     '✔': 'PASS', '*': 'PASS',
     '→': '->',
 }
 
 _ANSI_RE = re.compile('\x1b\\[[0-9;?]*[a-zA-Z]')
 _ELAPSED_RE = re.compile(r'\b\d+(?:\.\d+)?s\b|\b\d+m \d{2}s\b')
-_LEADER_RE = re.compile(r'(?:[·.]\s?){2,}')
 _SPACES_RE = re.compile(r'[ \t]{2,}')
+
+
+def strip_ansi(text: str) -> str:
+    """Drop SGR escape sequences, leaving the plain glyph stream — for tests
+    that assert glyphs survive coloring regardless of how many color spans a
+    line was split into."""
+    return _ANSI_RE.sub('', text)
 
 
 def shape(text: str) -> list[str]:
@@ -49,7 +54,6 @@ def shape(text: str) -> list[str]:
         if head in _GLYPH_TOKENS:
             line = _GLYPH_TOKENS[head] + (' ' + parts[1] if len(parts) > 1 else '')
         line = _ELAPSED_RE.sub('<ELAPSED>', line)
-        line = _LEADER_RE.sub(' :: ', line)
         line = _SPACES_RE.sub('  ', line)
         lines.append(line.strip())
     return lines

@@ -19,7 +19,7 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.cli.parser import build_parser, _SuggestiveParser, _parse_invalid_choice  # noqa: E402
+from daecore.cli.parser import _parse_invalid_choice, _SuggestiveParser, build_parser  # noqa: E402
 
 
 class ParseInvalidChoiceTests(unittest.TestCase):
@@ -69,13 +69,16 @@ class CommandSuggestionTests(unittest.TestCase):
     def test_valid_command_still_parses(self):
         self.assertEqual(build_parser().parse_args(['doctor']).cmd, 'doctor')
 
-    def test_missing_command_keeps_default_error(self):
-        # required=True with no command is NOT an invalid-choice error, so it
-        # must fall through to argparse's default usage output untouched.
+    def test_missing_command_renders_usage_error_shape(self):
+        # required=True with no command is NOT an invalid-choice error; it
+        # renders the designed usage-error shape (one fail line + a dim help
+        # pointer) instead of argparse's usage dump.
         code, out = self._err([])
         self.assertEqual(code, 2)
         self.assertNotIn('did you mean', out)
-        self.assertIn('usage:', out)
+        self.assertNotIn('usage:', out)
+        self.assertIn('required', out)
+        self.assertIn("see 'daecore --help'", out)
 
     def test_nested_typo_suggests_at_nested_level(self):
         code, out = self._err(['memory', 'lsit'])

@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from enum import Enum
 
 
@@ -13,66 +13,92 @@ class VisibilityClass(str, Enum):
     DEV_ONLY = 'dev_only'
 
 
+# Surface taxonomy: a small operator core stays top-level; the long tail nests
+# under noun groups. DEV_ONLY gates dev machinery out of default help (it still
+# runs; shown under DAECORE_SHOW_DEV). A missing name defaults to OPERATOR
+# (see `_is_visible`).
 _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
+    # Indexing & workspace intake
     'refresh': VisibilityClass.OPERATOR,
     'absorb': VisibilityClass.OPERATOR,
     'discover': VisibilityClass.OPERATOR,
     'use': VisibilityClass.OPERATOR,
-    'stats': VisibilityClass.OPERATOR,
-    'oci-report': VisibilityClass.OPERATOR,
-    'routing-report': VisibilityClass.OPERATOR,
-    'observability': VisibilityClass.OPERATOR,
-    'prune': VisibilityClass.OPERATOR,
-    'warm': VisibilityClass.OPERATOR,
-    'export': VisibilityClass.OPERATOR,
-    'import': VisibilityClass.OPERATOR,
-    'backup': VisibilityClass.OPERATOR,
-    'restore': VisibilityClass.OPERATOR,
-    'inspect': VisibilityClass.OPERATOR,
-    'forget': VisibilityClass.OPERATOR,
-    'recover': VisibilityClass.OPERATOR,
+    # Retrieval & memory core
+    'search': VisibilityClass.OPERATOR,
+    'brief': VisibilityClass.OPERATOR,
+    'remember': VisibilityClass.OPERATOR,
+    # Install lifecycle & kill-switch
     'setup': VisibilityClass.OPERATOR,
     'install': VisibilityClass.OPERATOR,
     'uninstall': VisibilityClass.OPERATOR,
+    'enable': VisibilityClass.OPERATOR,
     'disable': VisibilityClass.OPERATOR,
+    'console': VisibilityClass.OPERATOR,
+    # Versioning, update & daemon
     'version': VisibilityClass.OPERATOR,
     'update': VisibilityClass.OPERATOR,
     'reconcile': VisibilityClass.OPERATOR,
     'restart': VisibilityClass.OPERATOR,
-    'enable': VisibilityClass.OPERATOR,
+    # Diagnostics
     'status': VisibilityClass.OPERATOR,
     'doctor': VisibilityClass.OPERATOR,
-    'info': VisibilityClass.OPERATOR,
-    'migrate-to-encrypted': VisibilityClass.OPERATOR,
-    'migrate-schema': VisibilityClass.OPERATOR,
-    'verify-events': VisibilityClass.OPERATOR,
-    'verify-chain': VisibilityClass.OPERATOR,
-    'verify-inclusion': VisibilityClass.OPERATOR,
-    'verify-checkpoint': VisibilityClass.OPERATOR,
-    'anchor': VisibilityClass.OPERATOR,
-    'archon': VisibilityClass.OPERATOR,
-    'breach': VisibilityClass.OPERATOR,
-    'feedback': VisibilityClass.OPERATOR,
-    'serve': VisibilityClass.DEV_ONLY,
-    'ui': VisibilityClass.OPERATOR,
-    'search': VisibilityClass.OPERATOR,
-    'hosts': VisibilityClass.OPERATOR,
-    'relocate-home': VisibilityClass.OPERATOR,
-    'explain': VisibilityClass.OPERATOR,
-    'remember': VisibilityClass.OPERATOR,
-    'reclassify': VisibilityClass.OPERATOR,
-    'brief': VisibilityClass.OPERATOR,
+    # Noun groups
     'memory': VisibilityClass.OPERATOR,
-    'maintain': VisibilityClass.DEV_ONLY,
-    'migrate': VisibilityClass.OPERATOR,
+    'store': VisibilityClass.OPERATOR,
+    'report': VisibilityClass.OPERATOR,
     'runtime': VisibilityClass.OPERATOR,
+    # Hidden (DEV_ONLY): serve is launcher-spawned (name FROZEN); migrate-schema
+    # is the reconcile registry's escape hatch; verify/archon are governance
+    # groups an operator never drives directly.
+    'serve': VisibilityClass.DEV_ONLY,
+    'migrate-schema': VisibilityClass.DEV_ONLY,
+    'verify': VisibilityClass.DEV_ONLY,
+    'archon': VisibilityClass.DEV_ONLY,
 }
 
-_MIGRATE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
-    'epistemic-backfill': VisibilityClass.OPERATOR,
-    'schema-v2': VisibilityClass.OPERATOR,
-    'content-rekey': VisibilityClass.OPERATOR,
-    'drop-procedural-firing': VisibilityClass.OPERATOR,
+_STORE_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
+    'backup': VisibilityClass.OPERATOR,
+    'restore': VisibilityClass.OPERATOR,
+    'export': VisibilityClass.OPERATOR,
+    'import': VisibilityClass.OPERATOR,
+    'forget': VisibilityClass.OPERATOR,
+    'recover': VisibilityClass.OPERATOR,
+    'prune': VisibilityClass.OPERATOR,
+    'relocate': VisibilityClass.OPERATOR,
+    'encrypt': VisibilityClass.DEV_ONLY,
+    'rekey': VisibilityClass.DEV_ONLY,
+}
+
+_REPORT_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
+    'stats': VisibilityClass.OPERATOR,
+    'oci': VisibilityClass.OPERATOR,
+    'routing': VisibilityClass.OPERATOR,
+    'observability': VisibilityClass.OPERATOR,
+    'explain': VisibilityClass.OPERATOR,
+    'inspect': VisibilityClass.OPERATOR,
+    'info': VisibilityClass.OPERATOR,
+}
+
+_RUNTIME_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
+    'rollback': VisibilityClass.OPERATOR,
+    'versions': VisibilityClass.OPERATOR,
+    'warm': VisibilityClass.OPERATOR,
+    'hosts': VisibilityClass.OPERATOR,
+}
+
+_VERIFY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
+    'events': VisibilityClass.OPERATOR,
+    'chain': VisibilityClass.OPERATOR,
+    'inclusion': VisibilityClass.OPERATOR,
+    'checkpoint': VisibilityClass.OPERATOR,
+    'anchor': VisibilityClass.OPERATOR,
+}
+
+_ARCHON_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
+    'log': VisibilityClass.OPERATOR,
+    'breach': VisibilityClass.OPERATOR,
+    'acknowledge': VisibilityClass.OPERATOR,
+    'feedback': VisibilityClass.OPERATOR,
 }
 
 _MEMORY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
@@ -80,13 +106,17 @@ _MEMORY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'activate': VisibilityClass.OPERATOR,
     'decay': VisibilityClass.OPERATOR,
     'resolve-conflicts': VisibilityClass.OPERATOR,
-    'conflicts': VisibilityClass.OPERATOR,
-    'apply-resolution': VisibilityClass.OPERATOR,
-    'synthesize': VisibilityClass.DEV_ONLY,
+    'reclassify': VisibilityClass.OPERATOR,
     'budget': VisibilityClass.OPERATOR,
     'graph': VisibilityClass.OPERATOR,
     'compact': VisibilityClass.OPERATOR,
     'sync-native': VisibilityClass.OPERATOR,
+    # Agent-protocol + governance-internal surfaces (DEV_ONLY).
+    'conflicts': VisibilityClass.DEV_ONLY,
+    'apply-resolution': VisibilityClass.DEV_ONLY,
+    'revert-correction': VisibilityClass.DEV_ONLY,
+    'maintain': VisibilityClass.DEV_ONLY,
+    'synthesize': VisibilityClass.DEV_ONLY,
     'bootstrap-golden': VisibilityClass.DEV_ONLY,
     'eval': VisibilityClass.DEV_ONLY,
     'eval-context': VisibilityClass.DEV_ONLY,
@@ -109,18 +139,6 @@ def _is_visible(
     return show_dev or visibility.get(name, VisibilityClass.OPERATOR) is VisibilityClass.OPERATOR
 
 
-def _visible_command_metavar(
-    commands: Iterable[str],
-    show_dev: bool,
-    visibility: dict[str, VisibilityClass],
-) -> str:
-    visible = [
-        name for name in commands
-        if _is_visible(name, show_dev, visibility)
-    ]
-    return '{' + ','.join(visible) + '}'
-
-
 def _help_for(
     name: str,
     help_text: str,
@@ -137,7 +155,9 @@ def _finalize_help_surface(
     show_dev: bool,
     visibility: dict[str, VisibilityClass],
 ) -> None:
-    sub.metavar = _visible_command_metavar(sub.choices, show_dev, visibility)
+    # No brace-wall: usage lines name a placeholder; the command inventory
+    # lives in the designed help screens, grouped and aligned.
+    sub.metavar = '<command>'
     if show_dev:
         return
     sub._choices_actions = [  # noqa: SLF001 - argparse exposes no public hook for this.
@@ -160,7 +180,21 @@ class _SuggestiveParser(argparse.ArgumentParser):
             bad, choices = parsed
             _render_unknown_choice(self.prog, bad, choices)
             self.exit(2)
-        super().error(message)
+        # Every other usage error: one clean line + help pointer instead of
+        # argparse's usage dump.
+        from daecore.cli import help_screens
+        help_screens.render_usage_error(self.prog, message)
+        self.exit(2)
+
+    def print_help(self, file=None):
+        from daecore.cli import help_screens
+        role = getattr(self, '_dc_role', None)
+        if role == 'root':
+            help_screens.render_root_help(self, stream=file or sys.stdout)
+        elif isinstance(role, tuple):
+            help_screens.render_group_help(role[1], self, stream=file or sys.stdout)
+        else:
+            help_screens.restyled_verb_help(self, stream=file or sys.stdout)
 
 
 def _parse_invalid_choice(message: str):
@@ -228,6 +262,63 @@ def build_parser() -> argparse.ArgumentParser:
     # subparsers, so a nested typo (`daecore memory <typo>`) is handled too.
     sub = parser.add_subparsers(dest='cmd', required=True, parser_class=_SuggestiveParser)
 
+    # --- Noun-group parents ---------------------------------------------------
+    # Members attach to these `<group>_sub` handles throughout build_parser.
+    # Each group parent is itself a _SuggestiveParser (parser_class propagates
+    # from the top-level subparsers), so a grandchild typo (`daecore store
+    # bakup`) still routes through the suggestion-aware error(). rollback +
+    # versions land directly on `runtime` (from runtime_commands); the rest of
+    # each group is wired where its verb block lives below.
+    from daecore.cli.runtime_commands import (
+        cmd_runtime_rollback as _cmd_runtime_rollback,
+    )
+    from daecore.cli.runtime_commands import (
+        cmd_runtime_versions as _cmd_runtime_versions,
+    )
+    store_p = sub.add_parser(
+        'store',
+        help='Back up, restore, export/import, forget, and prune the memory store',
+    )
+    store_sub = store_p.add_subparsers(dest='store_cmd', required=True)
+    report_p = sub.add_parser(
+        'report',
+        help='Read-only reports: index health, retrieval provenance, and telemetry',
+    )
+    report_sub = report_p.add_subparsers(dest='report_cmd', required=True)
+    runtime_p = sub.add_parser(
+        'runtime',
+        help='Manage side-by-side runtime targets, warm models, and align MCP hosts',
+    )
+    runtime_sub = runtime_p.add_subparsers(dest='runtime_cmd', required=True)
+    runtime_rollback_p = runtime_sub.add_parser(
+        'rollback',
+        help='Flip the active runtime back to the previously-installed target',
+    )
+    runtime_rollback_p.set_defaults(runtime_func=_cmd_runtime_rollback)
+    runtime_versions_p = runtime_sub.add_parser(
+        'versions',
+        help='List installed side-by-side runtime targets and recent update history',
+    )
+    runtime_versions_p.set_defaults(runtime_func=_cmd_runtime_versions)
+    verify_p = sub.add_parser(
+        'verify',
+        help=_help_for(
+            'verify',
+            'Verify transparency-log integrity: events, chain, inclusion, '
+            'checkpoint, anchor',
+        ),
+    )
+    verify_sub = verify_p.add_subparsers(dest='verify_cmd', required=True)
+    archon_p = sub.add_parser(
+        'archon',
+        help=_help_for(
+            'archon',
+            'Browse the Archon decision log; inspect, acknowledge, and submit '
+            'feedback on breaches',
+        ),
+    )
+    archon_sub = archon_p.add_subparsers(dest='archon_cmd', required=True)
+
     # --- Indexing & workspace intake -----------------------------------------
     refresh_p = sub.add_parser('refresh', help='Re-index source files')
     refresh_mode = refresh_p.add_mutually_exclusive_group()
@@ -257,8 +348,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     absorb_p = sub.add_parser(
         'absorb',
-        help='Absorb another workspace into your global daecore index '
-             '(register + index a repo by path or cwd)',
+        help='Register and index another workspace into the global index',
     )
     absorb_p.add_argument(
         'path',
@@ -272,8 +362,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     discover_p = sub.add_parser(
         'discover',
-        help='Preview the admission cascade\'s decisions for a workspace '
-             '(read-only -- never registers or indexes)',
+        help='Preview what a workspace would admit, without registering or indexing',
     )
     discover_p.add_argument(
         'path',
@@ -291,15 +380,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     use_p = sub.add_parser(
         'use',
-        help='Set (or, with no argument, show) the active workspace for scoped recall',
+        help='Set or show the active workspace for scoped recall',
     )
     use_p.add_argument(
         'workspace',
         nargs='?',
         help='Workspace id or display name to make active (omit to show the current one)',
     )
-    sub.add_parser('stats', help='Index health and strategy advice')
-    prune_p = sub.add_parser(
+    stats_p = report_sub.add_parser('stats', help='Index health and strategy advice')
+    stats_p.set_defaults(report_func=_cli.cmd_stats)
+    prune_p = store_sub.add_parser(
         'prune',
         help='Reclaim superseded backup/staging artifacts (dry-run by default)',
     )
@@ -307,35 +397,43 @@ def build_parser() -> argparse.ArgumentParser:
         '--apply', action='store_true',
         help='Execute the plan (default only prints it)',
     )
+    prune_p.set_defaults(store_func=_cli.cmd_prune)
     # --- Observability reports -----------------------------------------------
-    oci_report_p = sub.add_parser(
-        'oci-report',
+    oci_report_p = report_sub.add_parser(
+        'oci',
         help='How coordinate ranking refined recent retrievals (from the query log)',
     )
     oci_report_p.add_argument('--days', type=int, default=7, help='Window in days (default 7)')
     oci_report_p.add_argument('--tool', help='Filter to one recall tool')
-    routing_report_p = sub.add_parser(
-        'routing-report',
+    oci_report_p.set_defaults(report_func=_cli.cmd_oci_report)
+    routing_report_p = report_sub.add_parser(
+        'routing',
         help='How agents route recalls — composer vs facet-specific (from the query log)',
     )
     routing_report_p.add_argument('--days', type=int, default=0, help='Window in days (0 = all)')
-    observability_p = sub.add_parser(
+    routing_report_p.set_defaults(report_func=_cli.cmd_routing_report)
+    observability_p = report_sub.add_parser(
         'observability',
         help='Inspect or reset query-log observability data',
     )
+    observability_p.set_defaults(report_func=_cmd_observability)
     observability_sub = observability_p.add_subparsers(
         dest='observability_cmd', required=True,
     )
+    # No brace-wall on this 3rd-level group either; the batch finalize below
+    # reaches only the top-level and its direct groups.
+    observability_sub.metavar = '<command>'
     observability_sub.add_parser(
         'reset',
         help='Clear the query log (telemetry reset)',
     )
-    sub.add_parser(
+    warm_p = runtime_sub.add_parser(
         'warm',
         help='Warm the local cache with the embedder + reranker model bundles',
     )
+    warm_p.set_defaults(runtime_func=_cli.cmd_warm)
     # --- Data portability & backup -------------------------------------------
-    export_p = sub.add_parser(
+    export_p = store_sub.add_parser(
         'export',
         help='Export generated memory as portable JSONL records',
     )
@@ -364,7 +462,8 @@ def build_parser() -> argparse.ArgumentParser:
         help='Acknowledge that the archive contains decrypted memory '
              'content; must be paired with --non-interactive',
     )
-    import_p = sub.add_parser(
+    export_p.set_defaults(store_func=_cli.cmd_export)
+    import_p = store_sub.add_parser(
         'import',
         help='Import portable generated-memory JSONL records and refresh',
     )
@@ -387,7 +486,8 @@ def build_parser() -> argparse.ArgumentParser:
              're-encrypt foreign content under the local master key; must '
              'be paired with --non-interactive',
     )
-    backup_p = sub.add_parser(
+    import_p.set_defaults(store_func=_cli.cmd_import)
+    backup_p = store_sub.add_parser(
         'backup',
         help='Create a WAL-safe same-host Daecore backup directory',
     )
@@ -397,7 +497,8 @@ def build_parser() -> argparse.ArgumentParser:
         help='Replace an existing non-empty backup directory',
     )
     backup_p.add_argument('path', help='Output backup directory path')
-    restore_p = sub.add_parser(
+    backup_p.set_defaults(store_func=_cli.cmd_backup)
+    restore_p = store_sub.add_parser(
         'restore',
         help='Restore a full same-host Daecore backup directory',
     )
@@ -412,8 +513,9 @@ def build_parser() -> argparse.ArgumentParser:
         action='store_true',
         help='Confirm local key migration for a backup created on another machine',
     )
+    restore_p.set_defaults(store_func=_cli.cmd_restore)
     # --- Memory inspection & lifecycle ---------------------------------------
-    inspect_p = sub.add_parser(
+    inspect_p = report_sub.add_parser(
         'inspect',
         help='Inspect operator-visible Daecore state',
     )
@@ -428,7 +530,7 @@ def build_parser() -> argparse.ArgumentParser:
     inspect_p.add_argument(
         'memory_id',
         nargs='?',
-        help='Memory id when using `daecore inspect record <memory_id>`',
+        help='Memory id when using `daecore report inspect record <memory_id>`',
     )
     inspect_p.add_argument(
         '--format',
@@ -457,7 +559,8 @@ def build_parser() -> argparse.ArgumentParser:
         '--relay-skips', action='store_true',
         help='inspect salience: host relay skips (empty in v1)',
     )
-    forget_p = sub.add_parser(
+    inspect_p.set_defaults(report_func=_cli.cmd_inspect)
+    forget_p = store_sub.add_parser(
         'forget',
         help='Schedule or manage generated-memory forget operations',
     )
@@ -487,7 +590,8 @@ def build_parser() -> argparse.ArgumentParser:
         default='created_at',
         help='Date field for --before (default: created_at)',
     )
-    recover_p = sub.add_parser(
+    forget_p.set_defaults(store_func=_cli.cmd_forget)
+    recover_p = store_sub.add_parser(
         'recover',
         help='Recover generated memory from a pre-forget snapshot',
     )
@@ -497,6 +601,7 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help='Path to a pre-forget recovery snapshot directory',
     )
+    recover_p.set_defaults(store_func=_cli.cmd_recover)
     # --- Install lifecycle & host wiring -------------------------------------
     sub.add_parser(
         'setup',
@@ -510,11 +615,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     uninstall_p = sub.add_parser(
         'uninstall',
-        help=(
-            'Remove Daecore-owned setup artifacts. Memory store is preserved '
-            'by default; use --purge to wipe `~/.daecore/`. daecore.toml '
-            'is never touched.'
-        ),
+        help='Remove daecore-owned setup artifacts, preserving the memory store',
     )
     uninstall_p.add_argument(
         '--scope',
@@ -544,10 +645,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     disable_p = sub.add_parser(
         'disable',
-        help=(
-            'Disable Daecore hooks + MCP server via a sentinel file. '
-            'Reversible (`daecore enable`). Memory store untouched.'
-        ),
+        help='Disable daecore hooks and the MCP server (reversible with daecore enable)',
     )
     disable_p.add_argument(
         '--scope',
@@ -572,7 +670,7 @@ def build_parser() -> argparse.ArgumentParser:
     # --- Versioning, update & maintenance ------------------------------------
     version_p = sub.add_parser(
         'version',
-        help='Print daecore version and recent hot-swap update history.',
+        help='Print the installed version and recent update history',
     )
     version_p.add_argument(
         '--limit',
@@ -583,9 +681,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     update_p = sub.add_parser(
         'update',
-        help='Update daecore now (code + deps + host templates + a cheap in-place '
-             'schema migration; hints `daecore refresh` when a full index rebuild '
-             'is needed) — or toggle auto-update with --enable/--disable',
+        help='Update daecore to the latest version (--auto on|off toggles auto-update)',
     )
     update_p.add_argument(
         '--source',
@@ -626,28 +722,25 @@ def build_parser() -> argparse.ArgumentParser:
              'warms them so the first reconcile does not ambush a cold '
              'classifier; models otherwise warm on first use.',
     )
-    update_p_group = update_p.add_mutually_exclusive_group()
-    update_p_group.add_argument(
-        '--enable',
-        action='store_true',
-        help='Enable background auto-update and exit.',
+    update_p.add_argument(
+        '--verbose', action='store_true',
+        help='Settle each install phase to its own line with sub-step detail. '
+             'The default flows the phases through one live line and closes '
+             'with the receipt.',
     )
-    update_p_group.add_argument(
-        '--disable',
-        action='store_true',
-        help='Disable background auto-update and exit.',
+    update_p.add_argument(
+        '--auto',
+        choices=['on', 'off'],
+        help='Turn background auto-update on or off, then exit.',
     )
     update_p.add_argument(
         '--project-root',
-        help='Project root holding daecore.toml (defaults to CWD; '
-             'used by --enable/--disable).',
+        help='Project root holding daecore.toml (defaults to CWD; used by --auto).',
     )
 
     reconcile_p = sub.add_parser(
         'reconcile',
-        help='Derive which reconciliations a schema/embedder/classifier '
-             'fingerprint change requires and run them (refresh/reclassify, as '
-             'needed) -- what `daecore update` runs post-install',
+        help='Run the reconciliations a version change requires',
     )
     reconcile_p.add_argument(
         '--check', action='store_true',
@@ -663,13 +756,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser(
         'restart',
-        help='Restart the daemon in place — connected hosts reattach through '
-             'their relay on the next tool call',
+        help='Restart the daemon in place',
     )
 
     enable_p = sub.add_parser(
         'enable',
-        help='Re-enable Daecore hooks + MCP server (inverse of `daecore disable`).',
+        help='Re-enable daecore hooks and the MCP server',
     )
     enable_p.add_argument(
         '--scope',
@@ -689,7 +781,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     status_p = sub.add_parser(
         'status',
-        help='Report Daecore enabled/disabled state per scope + memory-store presence.',
+        help='Report enabled/disabled state per scope and memory-store presence',
     )
     status_p.add_argument(
         '--project-root',
@@ -729,6 +821,18 @@ def build_parser() -> argparse.ArgumentParser:
         help='Emit a machine-readable doctor report',
     )
     doctor_p.add_argument(
+        '--all',
+        action='store_true',
+        help='Show every check, not just problems (the default lists only '
+             'findings that need attention).',
+    )
+    doctor_p.add_argument(
+        '--verbose',
+        action='store_true',
+        help='Expand summarized findings to their full lists (long source '
+             'enumerations are collapsed to counts by default).',
+    )
+    doctor_p.add_argument(
         '--fix',
         action='store_true',
         help=(
@@ -749,7 +853,7 @@ def build_parser() -> argparse.ArgumentParser:
         help='Report what --fix would do without touching disk.',
     )
 
-    info_p = sub.add_parser(
+    info_p = report_sub.add_parser(
         'info',
         help='Show version, resolved models, index state, and active retrieval '
              'feature flags (oci rank, rerank, paraphrase route)',
@@ -763,6 +867,7 @@ def build_parser() -> argparse.ArgumentParser:
         '--config',
         help='Path to daecore.toml (defaults to ./daecore.toml).',
     )
+    info_p.set_defaults(report_func=_cli.cmd_info)
     doctor_p.add_argument(
         '--project-root',
         help='Project root for setup-layer remediations (defaults to CWD).',
@@ -778,19 +883,19 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
-    # --- Encryption & event-integrity verification ---------------------------
-    migrate_enc_p = sub.add_parser(
-        'migrate-to-encrypted',
-        help=_help_for(
-            'migrate-to-encrypted',
-            (
-                'Migrate plaintext JSONL memory artifacts to the encrypted '
-                'canonical store (store.enc). Default dry-run; --no-dry-run '
-                'mutates. Plaintext preserved for 7d under .migrated_plaintext/.'
-            ),
+    # --- store encrypt: plaintext JSONL -> encrypted store.enc ---------------
+    from daecore.cli.migrate_commands import (
+        cmd_migrate_to_encrypted as _cmd_migrate_to_encrypted,
+    )
+    encrypt_p = store_sub.add_parser(
+        'encrypt',
+        help=(
+            'Migrate plaintext JSONL memory artifacts to the encrypted '
+            'canonical store (store.enc). Default dry-run; --no-dry-run '
+            'mutates. Plaintext preserved for 7d under .migrated_plaintext/.'
         ),
     )
-    migrate_enc_p.add_argument(
+    encrypt_p.add_argument(
         '--project',
         help=(
             'Restrict migration to one project id. Reserved for the future '
@@ -798,21 +903,21 @@ def build_parser() -> argparse.ArgumentParser:
             'ignored and the verb operates on the single per-home project.'
         ),
     )
-    migrate_enc_p.add_argument(
+    encrypt_p.add_argument(
         '--all', action='store_true',
         help=(
             'Migrate every project under the home. In the current flat '
             'layout equivalent to no flag (one project per home).'
         ),
     )
-    migrate_enc_p.add_argument(
+    encrypt_p.add_argument(
         '--no-dry-run', action='store_true',
         help=(
             'Mutate. Without this flag the verb prints the plan + counts '
             'and exits without touching disk; dry-run is the default.'
         ),
     )
-    migrate_enc_p.add_argument(
+    encrypt_p.add_argument(
         '--confirm-cleanup', action='store_true',
         help=(
             'Separate verb mode: remove .migrated_plaintext/ after the '
@@ -820,16 +925,19 @@ def build_parser() -> argparse.ArgumentParser:
             'message.'
         ),
     )
-    migrate_enc_p.add_argument(
+    encrypt_p.add_argument(
         '--force-virtualized-fs', action='store_true',
         help=(
-            'Bypass the OneDrive/Dropbox/GDrive sync-FS guard. Use only '
-            'if you accept the at-rest atomic-replace + mmap risk.'
+            'Override only the name-based OneDrive/Dropbox/GDrive advisory. '
+            'Does not override network, cloud-tagged, unknown, or indeterminate '
+            'filesystems.'
         ),
     )
+    encrypt_p.set_defaults(store_func=_cmd_migrate_to_encrypted)
 
-    verify_events_p = sub.add_parser(
-        'verify-events',
+    # --- verify: transparency-log integrity ----------------------------------
+    verify_events_p = verify_sub.add_parser(
+        'events',
         help='Lint Daecore event logs against semantic conventions',
     )
     verify_events_p.add_argument(
@@ -842,9 +950,10 @@ def build_parser() -> argparse.ArgumentParser:
         default='markdown',
         help='Output format (default: markdown)',
     )
+    verify_events_p.set_defaults(verify_func=_cli.cmd_verify_events)
 
-    verify_chain_p = sub.add_parser(
-        'verify-chain',
+    verify_chain_p = verify_sub.add_parser(
+        'chain',
         help='Walk the Archon SHA chain; report breaks',
     )
     verify_chain_p.add_argument('--home', help='Daecore home directory (default: DAECORE_HOME or ~/.daecore)')
@@ -852,9 +961,10 @@ def build_parser() -> argparse.ArgumentParser:
         '--format', choices=['markdown', 'json'], default='markdown',
         help='Output format (default: markdown)',
     )
+    verify_chain_p.set_defaults(verify_func=_cli.cmd_verify_chain)
 
-    verify_inclusion_p = sub.add_parser(
-        'verify-inclusion',
+    verify_inclusion_p = verify_sub.add_parser(
+        'inclusion',
         help='Build + verify a Merkle inclusion proof for one decision_id',
     )
     verify_inclusion_p.add_argument('--decision-id', required=True, help='Decision id (AD-<uuid>)')
@@ -871,9 +981,10 @@ def build_parser() -> argparse.ArgumentParser:
         '--format', choices=['markdown', 'json'], default='markdown',
         help='Output format (default: markdown)',
     )
+    verify_inclusion_p.set_defaults(verify_func=_cli.cmd_verify_inclusion)
 
-    verify_checkpoint_p = sub.add_parser(
-        'verify-checkpoint',
+    verify_checkpoint_p = verify_sub.add_parser(
+        'checkpoint',
         help='Verify persisted checkpoint signatures (and optionally an offline anchor)',
     )
     verify_checkpoint_p.add_argument('--home', help='Daecore home directory')
@@ -884,43 +995,25 @@ def build_parser() -> argparse.ArgumentParser:
         '--format', choices=['markdown', 'json'], default='markdown',
         help='Output format (default: markdown)',
     )
+    verify_checkpoint_p.set_defaults(verify_func=_cli.cmd_verify_checkpoint)
 
-    anchor_p = sub.add_parser(
+    verify_anchor_p = verify_sub.add_parser(
         'anchor',
-        help='Operator-controlled offline anchor management for the transparency log',
-    )
-    anchor_sub = anchor_p.add_subparsers(dest='anchor_cmd', required=True)
-    anchor_export_p = anchor_sub.add_parser(
-        'export',
         help='Export the latest checkpoint to an offline anchor file',
     )
-    anchor_export_p.add_argument(
+    verify_anchor_p.add_argument(
         '--to', choices=['file', 'usb', 'gpg'], default='file',
         help='Export medium (default: file)',
     )
-    anchor_export_p.add_argument('--output', required=True, help='Destination path for the anchor bundle')
-    anchor_export_p.add_argument('--home', help='Daecore home directory')
-    anchor_export_p.add_argument(
+    verify_anchor_p.add_argument('--output', required=True, help='Destination path for the anchor bundle')
+    verify_anchor_p.add_argument('--home', help='Daecore home directory')
+    verify_anchor_p.add_argument(
         '--format', choices=['markdown', 'json'], default='markdown',
         help='Output format (default: markdown)',
     )
+    verify_anchor_p.set_defaults(verify_func=_cli.cmd_anchor_export)
 
-    # --- Governance: corrections, Archon, breach, feedback -------------------
-    correction_p = sub.add_parser(
-        'correction',
-        help='Revert a supersession correction (operator parity for the MCP tool)',
-    )
-    correction_sub = correction_p.add_subparsers(dest='correction_cmd', required=True)
-    correction_revert_p = correction_sub.add_parser(
-        'revert',
-        help='Undo a supersession (restore the corrected memory)',
-    )
-    correction_revert_p.add_argument('correction_id', help='The correction id to revert')
-    correction_revert_p.add_argument('--reason', help='Optional reason recorded on the authorship chain')
-    correction_revert_p.set_defaults(correction_func=_cli.cmd_correction_revert)
-
-    archon_p = sub.add_parser('archon', help='Browse the Archon decision log')
-    archon_sub = archon_p.add_subparsers(dest='archon_cmd', required=True)
+    # --- archon: decision log, breach handling, feedback ---------------------
     archon_log_p = archon_sub.add_parser('log', help='Browse the cross-project Archon decision log')
     archon_log_p.add_argument('--home', help='Daecore home directory')
     archon_log_p.add_argument('--kind', help='Filter by decision kind')
@@ -930,41 +1023,43 @@ def build_parser() -> argparse.ArgumentParser:
         '--format', choices=['markdown', 'json'], default='markdown',
         help='Output format (default: markdown)',
     )
+    archon_log_p.set_defaults(archon_func=_cli.cmd_archon_log)
 
-    breach_p = sub.add_parser('breach', help='Inspect or acknowledge breach state')
-    breach_sub = breach_p.add_subparsers(dest='breach_cmd', required=True)
-    breach_status_p = breach_sub.add_parser('status', help='Show current breach state')
-    breach_status_p.add_argument('--home', help='Daecore home directory')
-    breach_status_p.add_argument(
+    archon_breach_p = archon_sub.add_parser('breach', help='Show current breach state')
+    archon_breach_p.add_argument('--home', help='Daecore home directory')
+    archon_breach_p.add_argument(
         '--format', choices=['markdown', 'json'], default='markdown',
         help='Output format (default: markdown)',
     )
-    breach_ack_p = breach_sub.add_parser(
+    archon_breach_p.set_defaults(archon_func=_cli.cmd_breach_status)
+
+    archon_ack_p = archon_sub.add_parser(
         'acknowledge',
         help='Acknowledge an active breach (TTY + sentence + flag pair gated)',
     )
-    breach_ack_p.add_argument('--home', help='Daecore home directory')
-    breach_ack_p.add_argument('--reason', required=True, help='Operator-supplied reason (non-empty)')
-    breach_ack_p.add_argument(
+    archon_ack_p.add_argument('--home', help='Daecore home directory')
+    archon_ack_p.add_argument('--reason', required=True, help='Operator-supplied reason (non-empty)')
+    archon_ack_p.add_argument(
         '--acknowledge-breach', dest='acknowledge_breach', action='store_true',
         help='Mandatory flag confirming intent to acknowledge breach',
     )
-    breach_ack_p.add_argument(
+    archon_ack_p.add_argument(
         '--non-interactive', dest='non_interactive', action='store_true',
         help='Skip TTY check; --confirm-sentence MUST match the locked sentence',
     )
-    breach_ack_p.add_argument(
+    archon_ack_p.add_argument(
         '--confirm-sentence', dest='confirm_sentence',
         help='Confirmation sentence (required when --non-interactive is set)',
     )
-    breach_ack_p.add_argument(
+    archon_ack_p.add_argument(
         '--format', choices=['markdown', 'json'], default='markdown',
         help='Output format (default: markdown)',
     )
+    archon_ack_p.set_defaults(archon_func=_cli.cmd_breach_acknowledge)
 
-    feedback_p = sub.add_parser('feedback', help='Submit or list Archon feedback')
-    feedback_sub = feedback_p.add_subparsers(dest='feedback_cmd', required=True)
-    feedback_submit_p = feedback_sub.add_parser('submit', help='Submit feedback through the intake')
+    archon_feedback_p = archon_sub.add_parser('feedback', help='Submit or list Archon feedback')
+    archon_feedback_sub = archon_feedback_p.add_subparsers(dest='feedback_cmd', required=True)
+    feedback_submit_p = archon_feedback_sub.add_parser('submit', help='Submit feedback through the intake')
     feedback_submit_p.add_argument('--home', help='Daecore home directory')
     feedback_submit_p.add_argument('--kind', required=True, help='Feedback kind')
     feedback_submit_p.add_argument('--source', required=True, help='Submitter id (operator or agent)')
@@ -975,7 +1070,8 @@ def build_parser() -> argparse.ArgumentParser:
         '--format', choices=['markdown', 'json'], default='markdown',
         help='Output format (default: markdown)',
     )
-    feedback_list_p = feedback_sub.add_parser('list', help='List recent feedback rows')
+    feedback_submit_p.set_defaults(archon_func=_cli.cmd_feedback_submit)
+    feedback_list_p = archon_feedback_sub.add_parser('list', help='List recent feedback rows')
     feedback_list_p.add_argument('--home', help='Daecore home directory')
     feedback_list_p.add_argument('--limit', type=int, default=50, help='Cap rows returned (default 50)')
     feedback_list_p.add_argument(
@@ -990,6 +1086,7 @@ def build_parser() -> argparse.ArgumentParser:
         '--format', choices=['markdown', 'json'], default='markdown',
         help='Output format (default: markdown)',
     )
+    feedback_list_p.set_defaults(archon_func=_cli.cmd_feedback_list)
 
     # --- Daemon & console -----------------------------------------------------
     serve_p = sub.add_parser(
@@ -1045,15 +1142,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
-    ui_p = sub.add_parser('ui', help='Open Daecore Console (localhost UI) in the browser')
-    ui_p.add_argument('--host', default='127.0.0.1', help='Bind host (default: 127.0.0.1)')
-    ui_p.add_argument(
+    console_p = sub.add_parser('console', help='Open Daecore Console (localhost UI) in the browser')
+    console_p.add_argument('--host', default='127.0.0.1', help='Bind host (default: 127.0.0.1)')
+    console_p.add_argument(
         '--allow-remote',
         action='store_true',
         help='Allow --host outside localhost; unsafe on untrusted networks because Console has no auth/CSRF',
     )
-    ui_p.add_argument('--port', type=int, default=7423, help='Bind port (default: 7423)')
-    ui_p.add_argument(
+    console_p.add_argument('--port', type=int, default=7423, help='Bind port (default: 7423)')
+    console_p.add_argument(
         '--demo',
         action='store_true',
         help=(
@@ -1062,8 +1159,8 @@ def build_parser() -> argparse.ArgumentParser:
             'For animation GIFs run live recalls instead.'
         ),
     )
-    ui_p.add_argument('--no-open', action='store_true', help="Don't auto-open the browser")
-    ui_p.add_argument(
+    console_p.add_argument('--no-open', action='store_true', help="Don't auto-open the browser")
+    console_p.add_argument(
         '--dev',
         action='store_true',
         help=(
@@ -1081,14 +1178,13 @@ def build_parser() -> argparse.ArgumentParser:
     search_p.add_argument('--top-k', type=int, default=5)
     search_p.add_argument('--threshold', type=float, default=0.30)
 
-    hosts_p = sub.add_parser('hosts', help='Manage MCP host config alignment')
-    hosts_sub = hosts_p.add_subparsers(dest='hosts_cmd', required=True)
-    hosts_align_p = hosts_sub.add_parser('align', help='Detect or repair Daecore MCP host config drift')
-    hosts_align_p.add_argument('--config', action='append', default=[], help='Host config path to inspect')
-    hosts_align_p.add_argument('--apply', action='store_true', help='Rewrite supported drifted host configs')
-    hosts_align_p.add_argument('--format', choices=['text', 'json'], default='text')
+    hosts_p = runtime_sub.add_parser('hosts', help='Detect or repair Daecore MCP host config drift')
+    hosts_p.add_argument('--config', action='append', default=[], help='Host config path to inspect')
+    hosts_p.add_argument('--apply', action='store_true', help='Rewrite supported drifted host configs')
+    hosts_p.add_argument('--format', choices=['text', 'json'], default='text')
+    hosts_p.set_defaults(runtime_func=_cli.cmd_hosts)
 
-    relocate_p = sub.add_parser('relocate-home', help='Move DAECORE_HOME to a local-only path')
+    relocate_p = store_sub.add_parser('relocate', help='Move DAECORE_HOME to a local-only path')
     relocate_p.add_argument('--to', required=True, help='New DAECORE_HOME path')
     relocate_p.add_argument('--from-path', help='Override current Daecore home path')
     relocate_p.add_argument('--dry-run', action='store_true')
@@ -1102,9 +1198,10 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     relocate_p.add_argument('--format', choices=['text', 'json'], default='text')
+    relocate_p.set_defaults(store_func=_cli.cmd_relocate_home)
 
     # --- Memory & retrieval verbs ---------------------------------------------
-    explain_p = sub.add_parser(
+    explain_p = report_sub.add_parser(
         'explain',
         help='Show retrieval provenance and evidence contract for a query',
     )
@@ -1114,6 +1211,7 @@ def build_parser() -> argparse.ArgumentParser:
     explain_p.add_argument('--top-k', type=int, default=5)
     explain_p.add_argument('--threshold', type=float, default=0.30)
     explain_p.add_argument('--format', choices=['markdown', 'json'], default='markdown')
+    explain_p.set_defaults(report_func=_cli.cmd_explain)
 
     remember_p = sub.add_parser(
         'remember',
@@ -1124,23 +1222,6 @@ def build_parser() -> argparse.ArgumentParser:
     remember_p.add_argument('--source', default='agent')
     remember_p.add_argument('--scope')
     remember_p.add_argument('--format', choices=['markdown', 'json'], default='markdown')
-
-    reclassify_p = sub.add_parser(
-        'reclassify',
-        help='Re-stamp memory records through the comprehension classifier '
-             '(scoped to the current workspace by default; --all for every workspace)',
-    )
-    reclassify_p.add_argument(
-        '--dry-run', action='store_true',
-        help='Report the records that would be re-stamped without mutating the store',
-    )
-    reclassify_p.add_argument(
-        '--all', '--global',
-        dest='all_workspaces',
-        action='store_true',
-        help='re-stamp records in EVERY workspace (incl. unattributed); '
-             'default scopes to the current workspace, like `refresh`',
-    )
 
     brief_p = sub.add_parser(
         'brief',
@@ -1300,182 +1381,132 @@ def build_parser() -> argparse.ArgumentParser:
     memory_train_p.add_argument('--holdout-fraction', type=float, default=0.20)
     memory_train_p.set_defaults(memory_func=_cli.cmd_memory_export_training)
 
-    _finalize_help_surface(memory_sub, show_dev, _MEMORY_COMMAND_VISIBILITY)
-
-    # `migrate` is a top-level verb with sub-subcommands. Mirrors the
-    # `memory` group's set_defaults(memory_func=...) dispatch indirection
-    # so cmd_migrate routes to the right verb by attribute lookup.
-    from daecore.cli.migration_v2_commands import (
-        cmd_migrate_content_rekey as _cmd_migrate_content_rekey,
+    memory_reclassify_p = memory_sub.add_parser(
+        'reclassify',
+        help='Re-stamp memory records through the comprehension classifier '
+             '(scoped to the current workspace by default; --all for every workspace)',
     )
-    from daecore.cli.migration_v2_commands import (
-        cmd_migrate_drop_procedural_firing as _cmd_migrate_drop_procedural_firing,
+    memory_reclassify_p.add_argument(
+        '--dry-run', action='store_true',
+        help='Report the records that would be re-stamped without mutating the store',
     )
-    from daecore.cli.migration_v2_commands import (
-        cmd_migrate_epistemic_backfill as _cmd_migrate_epistemic_backfill,
-    )
-    from daecore.cli.migration_v2_commands import (
-        cmd_migrate_schema_v2 as _cmd_migrate_schema_v2,
-    )
-    migrate_p = sub.add_parser(
-        'migrate',
-        help='Schema and data migrations.',
-    )
-    migrate_sub = migrate_p.add_subparsers(dest='migrate_cmd', required=True)
-    migrate_schema_v2_p = migrate_sub.add_parser(
-        'schema-v2',
-        help='Migrate records.jsonl to MEMORY_SCHEMA_VERSION=2 (idempotent).',
-    )
-    migrate_schema_v2_p.add_argument(
-        '--home',
-        default='~/.daecore',
-        help='Daecore home directory (default: ~/.daecore).',
-    )
-    migrate_schema_v2_p.set_defaults(migrate_func=_cmd_migrate_schema_v2)
-    migrate_epistemic_p = migrate_sub.add_parser(
-        'epistemic-backfill',
-        help='Re-stamp mislabeled agent-authored records (idempotent; dry-run by default).',
-    )
-    migrate_epistemic_p.add_argument(
-        '--apply',
+    memory_reclassify_p.add_argument(
+        '--all', '--global',
+        dest='all_workspaces',
         action='store_true',
-        help='Write changes (default: dry-run that only reports counts).',
+        help='re-stamp records in EVERY workspace (incl. unattributed); '
+             'default scopes to the current workspace, like `refresh`',
     )
-    migrate_epistemic_p.set_defaults(migrate_func=_cmd_migrate_epistemic_backfill)
-    migrate_content_rekey_p = migrate_sub.add_parser(
-        'content-rekey',
-        help='Collapse same-content records onto a content-only id (idempotent; dry-run by default).',
-    )
-    migrate_content_rekey_p.add_argument(
-        '--apply',
-        action='store_true',
-        help='Write changes (default: dry-run census of would-merge groups).',
-    )
-    migrate_content_rekey_p.set_defaults(migrate_func=_cmd_migrate_content_rekey)
-    migrate_drop_firing_p = migrate_sub.add_parser(
-        'drop-procedural-firing',
-        help='Retire explicit-rule firing residue: drop procedural_rule_stats + '
-             'strip trigger_condition (idempotent; dry-run by default).',
-    )
-    migrate_drop_firing_p.add_argument(
-        '--apply',
-        action='store_true',
-        help='Write changes (default: dry-run census).',
-    )
-    migrate_drop_firing_p.set_defaults(migrate_func=_cmd_migrate_drop_procedural_firing)
-    _finalize_help_surface(migrate_sub, show_dev, _MIGRATE_COMMAND_VISIBILITY)
+    memory_reclassify_p.set_defaults(memory_func=_cli.cmd_reclassify)
 
-    # `runtime` is a top-level verb with sub-subcommands, mirroring `migrate`'s
-    # set_defaults(migrate_func=...) dispatch indirection via
-    # set_defaults(runtime_func=...). Direct-imported from runtime_commands
-    # (not routed through cli/__init__.py) so building this parser never
-    # touches the shared cli package init sequence.
-    from daecore.cli.runtime_commands import (
-        cmd_runtime_rollback as _cmd_runtime_rollback,
+    memory_revert_p = memory_sub.add_parser(
+        'revert-correction',
+        help='Undo a supersession (restore the corrected memory)',
     )
-    from daecore.cli.runtime_commands import (
-        cmd_runtime_versions as _cmd_runtime_versions,
-    )
-    runtime_p = sub.add_parser(
-        'runtime',
-        help='Inspect or roll back side-by-side runtime targets '
-             '(the versions `daecore update` installs under ~/.daecore/runtime/)',
-    )
-    runtime_sub = runtime_p.add_subparsers(dest='runtime_cmd', required=True)
-    runtime_rollback_p = runtime_sub.add_parser(
-        'rollback',
-        help='Flip the active runtime back to the previously-installed target',
-    )
-    runtime_rollback_p.set_defaults(runtime_func=_cmd_runtime_rollback)
-    runtime_versions_p = runtime_sub.add_parser(
-        'versions',
-        help='List installed side-by-side runtime targets and recent update history',
-    )
-    runtime_versions_p.set_defaults(runtime_func=_cmd_runtime_versions)
+    memory_revert_p.add_argument('correction_id', help='The correction id to revert')
+    memory_revert_p.add_argument('--reason', help='Optional reason recorded on the authorship chain')
+    memory_revert_p.set_defaults(memory_func=_cli.cmd_correction_revert)
 
-    maintain_p = sub.add_parser(
+    memory_maintain_p = memory_sub.add_parser(
         'maintain',
-        help=_help_for(
-            'maintain',
-            'Agent-facing memory maintenance report; safe writes require --apply-safe',
-        ),
+        help='Agent-facing memory maintenance report; safe writes require --apply-safe',
     )
-    maintain_p.add_argument('--format', choices=['markdown', 'json'], default='markdown')
-    maintain_p.add_argument(
+    memory_maintain_p.add_argument('--format', choices=['markdown', 'json'], default='markdown')
+    memory_maintain_p.add_argument(
         '--apply-safe',
         action='store_true',
         help='Write generated maintenance artifacts only; never edits source docs',
     )
-    maintain_p.add_argument(
+    memory_maintain_p.add_argument(
         '--candidate-limit',
         type=int,
         default=20,
         help='Max golden-set candidates to append when --apply-safe is used',
     )
-    maintain_p.add_argument(
+    memory_maintain_p.add_argument(
         '--query-limit',
         type=int,
         default=500,
         help='Recent query-log entries to inspect for usage-driven maintenance',
     )
-    maintain_p.add_argument(
+    memory_maintain_p.add_argument(
         '--candidate-stale-days',
         type=int,
         default=30,
         help='Expire candidate rows older than this when confidence is low',
     )
-    maintain_p.add_argument(
+    memory_maintain_p.add_argument(
         '--candidate-min-keep-confidence',
         type=float,
         default=0.5,
         help='Keep repeated candidates at or above this confidence',
     )
-    maintain_p.add_argument(
+    memory_maintain_p.add_argument(
         '--candidate-hygiene-limit',
         type=int,
         default=5000,
         help='Max eval-candidate rows to inspect for hygiene',
     )
-    maintain_p.add_argument(
+    memory_maintain_p.add_argument(
         '--fail-on-error',
         action='store_true',
         help='Exit 2 when report contains error-severity issues',
     )
+    memory_maintain_p.set_defaults(memory_func=_cli.cmd_maintain)
 
+    _finalize_help_surface(memory_sub, show_dev, _MEMORY_COMMAND_VISIBILITY)
+
+    # store rekey: collapse same-content memory records onto a content-only id.
+    from daecore.cli.migration_v2_commands import (
+        cmd_migrate_content_rekey as _cmd_migrate_content_rekey,
+    )
+    rekey_p = store_sub.add_parser(
+        'rekey',
+        help='Collapse same-content records onto a content-only id (idempotent; dry-run by default).',
+    )
+    rekey_p.add_argument(
+        '--apply',
+        action='store_true',
+        help='Write changes (default: dry-run census of would-merge groups).',
+    )
+    rekey_p.set_defaults(store_func=_cmd_migrate_content_rekey)
+
+    _finalize_help_surface(store_sub, show_dev, _STORE_COMMAND_VISIBILITY)
+    _finalize_help_surface(report_sub, show_dev, _REPORT_COMMAND_VISIBILITY)
+    _finalize_help_surface(runtime_sub, show_dev, _RUNTIME_COMMAND_VISIBILITY)
+    _finalize_help_surface(verify_sub, show_dev, _VERIFY_COMMAND_VISIBILITY)
+    _finalize_help_surface(archon_sub, show_dev, _ARCHON_COMMAND_VISIBILITY)
     _finalize_help_surface(sub, show_dev, _TOP_LEVEL_VISIBILITY)
+
+    # Screen routing: print_help() and the bare-invocation intercept pick a
+    # designed screen by parser role — root reference, per-group screen, or
+    # restyled verb help for everything untagged.
+    parser._dc_role = 'root'  # noqa: SLF001
+    from daecore.cli.help_screens import _GROUP_ORDER
+    for group_name in _GROUP_ORDER:
+        group_parser = sub.choices.get(group_name)
+        if group_parser is not None:
+            group_parser._dc_role = ('group', group_name)  # noqa: SLF001
     return parser
 
 
-def _cmd_anchor(args) -> int:
-    from daecore import cli as _cli
-    if args.anchor_cmd == 'export':
-        return _cli.cmd_anchor_export(args)
-    raise SystemExit(f'unknown anchor subcommand: {args.anchor_cmd}')
+# Noun-group dispatch: each group member stamps `set_defaults(<group>_func=…)`
+# during parser construction, so the group handler routes by attribute lookup
+# (same indirection as `cmd_memory` / `cmd_runtime`).
+def _cmd_store(args) -> int:
+    return args.store_func(args)
+
+
+def _cmd_report(args) -> int:
+    return args.report_func(args)
+
+
+def _cmd_verify(args) -> int:
+    return args.verify_func(args)
 
 
 def _cmd_archon(args) -> int:
-    from daecore import cli as _cli
-    if args.archon_cmd == 'log':
-        return _cli.cmd_archon_log(args)
-    raise SystemExit(f'unknown archon subcommand: {args.archon_cmd}')
-
-
-def _cmd_breach(args) -> int:
-    from daecore import cli as _cli
-    if args.breach_cmd == 'status':
-        return _cli.cmd_breach_status(args)
-    if args.breach_cmd == 'acknowledge':
-        return _cli.cmd_breach_acknowledge(args)
-    raise SystemExit(f'unknown breach subcommand: {args.breach_cmd}')
-
-
-def _cmd_feedback(args) -> int:
-    from daecore import cli as _cli
-    if args.feedback_cmd == 'submit':
-        return _cli.cmd_feedback_submit(args)
-    if args.feedback_cmd == 'list':
-        return _cli.cmd_feedback_list(args)
-    raise SystemExit(f'unknown feedback subcommand: {args.feedback_cmd}')
+    return args.archon_func(args)
 
 
 def _cmd_observability(args) -> int:
@@ -1495,75 +1526,51 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
     """
     from daecore import cli as _cli
 
-    # `migrate`/`migrate-to-encrypted` bind by direct module reference (not
-    # re-exported via daecore.cli). `migrate-to-encrypted` flips a home onto the
-    # SQLCipher backend by writing the per-home marker MemoryStore consults;
-    # distinct from the nested `migrate schema-v2` record-level bump.
-    from daecore.cli.migrate_commands import (
-        cmd_migrate_to_encrypted as _cmd_migrate_to_encrypted,
-    )
-    from daecore.cli.migration_v2_commands import cmd_migrate as _cmd_migrate
+    # `runtime` + `migrate-schema` bind by direct module reference (not
+    # re-exported via daecore.cli). `migrate-schema` is the reconcile registry's
+    # in-place index-schema escape hatch, kept top-level but hidden.
     from daecore.cli.runtime_commands import cmd_runtime as _cmd_runtime
     from daecore.cli.schema_commands import cmd_migrate_schema as _cmd_migrate_schema
     return {
+        # Indexing & workspace intake
         'refresh': _cli.cmd_refresh,
         'absorb': _cli.cmd_absorb,
         'discover': _cli.cmd_discover,
         'use': _cli.cmd_use,
+        # Retrieval & memory core
         'search': _cli.cmd_search,
-        'hosts': _cli.cmd_hosts,
-        'relocate-home': _cli.cmd_relocate_home,
-        'stats': _cli.cmd_stats,
-        'oci-report': _cli.cmd_oci_report,
-        'routing-report': _cli.cmd_routing_report,
-        'observability': _cmd_observability,
-        'prune': _cli.cmd_prune,
-        'warm': _cli.cmd_warm,
-        'export': _cli.cmd_export,
-        'import': _cli.cmd_import,
-        'backup': _cli.cmd_backup,
-        'restore': _cli.cmd_restore,
-        'inspect': _cli.cmd_inspect,
-        'forget': _cli.cmd_forget,
-        'recover': _cli.cmd_recover,
+        'brief': _cli.cmd_brief,
+        'remember': _cli.cmd_remember,
+        # Install lifecycle & kill-switch
         'setup': _cli.cmd_setup,
         'install': _cli.cmd_install,
         'uninstall': _cli.cmd_uninstall,
-        'disable': _cli.cmd_disable,
         'enable': _cli.cmd_enable,
+        'disable': _cli.cmd_disable,
+        'console': _cli.cmd_ui,
+        # Versioning, update & daemon
         'version': _cli.cmd_version,
         'update': _cli.cmd_update,
         'reconcile': _cli.cmd_reconcile,
         'restart': _cli.cmd_restart,
+        # Diagnostics
         'status': _cli.cmd_status,
         'doctor': _cli.cmd_doctor,
-        'info': _cli.cmd_info,
-        'verify-events': _cli.cmd_verify_events,
-        'verify-chain': _cli.cmd_verify_chain,
-        'verify-inclusion': _cli.cmd_verify_inclusion,
-        'verify-checkpoint': _cli.cmd_verify_checkpoint,
-        'anchor': _cmd_anchor,
-        'archon': _cmd_archon,
-        'breach': _cmd_breach,
-        'feedback': _cmd_feedback,
-        'serve': _cli.cmd_serve,
-        'ui': _cli.cmd_ui,
-        'explain': _cli.cmd_explain,
-        'remember': _cli.cmd_remember,
-        'reclassify': _cli.cmd_reclassify,
-        'brief': _cli.cmd_brief,
+        # Noun groups
         'memory': _cli.cmd_memory,
-        'correction': _cli.cmd_correction,
-        'maintain': _cli.cmd_maintain,
-        'migrate': _cmd_migrate,
-        'migrate-to-encrypted': _cmd_migrate_to_encrypted,
-        'migrate-schema': _cmd_migrate_schema,
+        'store': _cmd_store,
+        'report': _cmd_report,
         'runtime': _cmd_runtime,
+        # Hidden (DEV_ONLY)
+        'serve': _cli.cmd_serve,
+        'migrate-schema': _cmd_migrate_schema,
+        'verify': _cmd_verify,
+        'archon': _cmd_archon,
     }
 
 
 def main():
-    """CLI entry: the global exception boundary around dispatch (C8).
+    """CLI entry: the global exception boundary around dispatch.
 
     A raw traceback reaching an operator is a defect: unexpected exceptions
     render one crash frame (type + message + log pointer) with the full
@@ -1572,6 +1579,7 @@ def main():
     argparse usage errors (2) and verb return codes own their meaning.
     """
     from daecore.cli import exit_codes
+    from daecore.storage.fs_safety import StoreFsUnsafeError
     debug = _debug_enabled()
     if '--debug' in sys.argv[1:]:
         # Consumed here, pre-parse, so the flag also works on the delegated
@@ -1585,6 +1593,15 @@ def main():
         rc = exit_codes.INTERRUPTED
     except SystemExit:
         raise
+    except StoreFsUnsafeError as exc:
+        from daecore import term
+        term.step(
+            'fail',
+            'store filesystem unsafe',
+            detail=str(exc),
+            stream=sys.stderr,
+        )
+        rc = exit_codes.FAILED
     except Exception as exc:  # noqa: BLE001 — the boundary this exists to be
         from daecore import term
         term.crash_frame(exc, log_pointer=_write_crash_log(exc), stream=sys.stderr)
@@ -1639,10 +1656,36 @@ def _dispatch() -> int:
             return _cli.cmd_setup(delegated_args)
         return _cli.cmd_install(delegated_args)
     parser = build_parser()
+    bare_rc = _designed_bare_screens(parser, sys.argv[1:])
+    if bare_rc is not None:
+        return bare_rc
     args = parser.parse_args()
     _maybe_autonomous_forget_sweep(args)
     handler = _build_command_handlers()[args.cmd]
     return handler(args)
+
+
+def _designed_bare_screens(parser, argv) -> int | None:
+    """Bare ``daecore`` and bare ``daecore <group>`` get designed screens.
+
+    Both keep the honest usage exit (2): a bare invocation asked for nothing
+    runnable, however good the screen looks. Every other argv shape returns
+    None and parses normally.
+    """
+    from daecore.cli import exit_codes, help_screens
+    if not argv:
+        if sys.stdout.isatty():
+            help_screens.render_front_door(parser)
+        else:
+            help_screens.render_bare_usage()
+        return exit_codes.USAGE
+    if len(argv) == 1:
+        sub = help_screens._subparsers_action(parser)  # noqa: SLF001
+        candidate = sub.choices.get(argv[0]) if sub is not None else None
+        if candidate is not None and isinstance(getattr(candidate, '_dc_role', None), tuple):
+            help_screens.render_group_help(argv[0], candidate, bare=True)
+            return exit_codes.USAGE
+    return None
 
 
 def _maybe_autonomous_forget_sweep(args) -> None:
@@ -1655,13 +1698,14 @@ def _maybe_autonomous_forget_sweep(args) -> None:
     the gate, and ``maybe_sweep_due`` skips the store open entirely when
     nothing is due.
 
-    Skipped for the ``forget`` subcommand itself: ``forget --execute-due``
-    already runs the sweep as an operator action, and the other forget
-    subcommands (status/cancel/schedule) should not trigger a surprise
+    Skipped for the ``store forget`` subcommand itself: ``store forget
+    --execute-due`` already runs the sweep as an operator action, and the other
+    forget subcommands (status/cancel/schedule) should not trigger a surprise
     autonomous deletion in the same breath. Never raises into command
     dispatch.
     """
-    if getattr(args, 'cmd', None) == 'forget':
+    if (getattr(args, 'cmd', None) == 'store'
+            and getattr(args, 'store_cmd', None) == 'forget'):
         return
     try:
         from daecore.cli.common import _load_config
@@ -1670,4 +1714,3 @@ def _maybe_autonomous_forget_sweep(args) -> None:
         maybe_sweep_due(_load_config(args), trigger='autonomous')
     except Exception:  # noqa: BLE001 — CLI dispatch must survive a forget hiccup
         pass
-

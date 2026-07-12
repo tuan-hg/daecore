@@ -1,4 +1,4 @@
-"""`daecore info` — capability + feature inventory.
+"""`daecore report info` — capability + feature inventory.
 
 A read-only snapshot of what THIS install is and how retrieval is configured to
 behave: version, resolved models, index state, and the active retrieval feature
@@ -110,7 +110,7 @@ def cmd_info(args) -> int:
         print(_json.dumps(info, indent=2))
         return 0
 
-    term.header('daecore info', info['version'], stream=sys.stdout)
+    term.header('daecore report info', info['version'], stream=sys.stdout)
 
     dim = info['index'].get('embedder_dim') if info['index'] else None
     embedder = info['embedder'] or 'unknown (config error)'

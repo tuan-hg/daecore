@@ -1,7 +1,7 @@
 """Shared stream fakes for term-tier tests.
 
 One fake per degradation tier, so every suite (term unit tests, dispatch
-boundary, S7 verb shape tests) exercises the same three capability points:
+boundary, verb shape tests) exercises the same three capability points:
 
   - ``ColorTTY``  — interactive + UTF-8: glyphs, ANSI (with FORCE_COLOR), live regions
   - ``PlainTTY``  — interactive, no UTF-8: ASCII glyphs, in-place refresh, no color

@@ -230,7 +230,7 @@ def cmd_refresh(args):
             print(
                 f"\n  [!] {stale_memory} memory record(s) need reclassify "
                 "(posterior-less; refresh does not re-classify memory).\n"
-                "      run: daecore reclassify"
+                "      run: daecore memory reclassify"
             )
     except Exception:  # noqa: BLE001 — the reclassify hint is advisory
         pass
@@ -259,8 +259,8 @@ def cmd_refresh(args):
         ok=chunk_count > 0,
         stream=sys.stdout,
     )
-    # Artifact-hygiene sweep (design-canon invariant: every temp/backup file
-    # is reusable or auto-pruned). Best-effort — a sweep failure must never
+    # Artifact-hygiene sweep: every temp/backup file is reusable or
+    # auto-pruned. Best-effort — a sweep failure must never
     # fail a refresh that already succeeded. Honors DAECORE_ARTIFACT_PRUNE_DISABLED
     # (the same kill-switch as the daemon scheduler task) so the documented
     # off-switch covers this common CLI path too, not only the scheduler.
@@ -436,7 +436,7 @@ def cmd_stats(args):
             meta_rows.append(('indexed', human))
         meta_rows.append(('last index', _format_duration_ms(last_index_duration_ms)))
 
-        term.header("daecore stats", str(db_path), stream=sys.stdout)
+        term.header("daecore report stats", str(db_path), stream=sys.stdout)
         term.panel("index", meta_rows, stream=sys.stdout)
 
         rows = conn.execute(
@@ -486,7 +486,7 @@ def cmd_warm(args):
     config = _load_config(args)
     embedder = config.embedder_model
     reranker = config.reranker_model
-    term.header('daecore warm', 'pre-download model bundles', stream=sys.stdout)
+    term.header('daecore runtime warm', 'pre-download model bundles', stream=sys.stdout)
     # `cmd_setup` runs the same allow-list check that `make_embedder` /
     # `make_reranker` enforce at runtime. Without it, a user with
     # `DAECORE_EMBED_MODEL=evil/typosquat` would download a malicious
@@ -562,7 +562,7 @@ def cmd_warm(args):
             else:
                 t.stop('fail', detail='staging failed (facet stamping degraded)')
                 print("  classifier staging failed -- facet stamping will be "
-                      "degraded until `daecore warm` succeeds with network access",
+                      "degraded until `daecore runtime warm` succeeds with network access",
                       file=sys.stderr)
     term.summary('models cached -- first query will be fast',
                  elapsed=term._fmt_secs(time.perf_counter() - t0), stream=sys.stdout)

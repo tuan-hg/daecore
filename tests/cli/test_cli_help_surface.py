@@ -30,22 +30,31 @@ def _run_cli(*args: str, env: dict[str, str] | None = None) -> subprocess.Comple
     )
 
 
-def _usage_commands(stdout: str) -> set[str]:
-    flattened = ' '.join(stdout.splitlines())
-    match = re.search(r'\{([^}]+)\}', flattened)
-    assert match is not None
-    return set(match.group(1).split(','))
+def _screen_commands(stdout: str) -> set[str]:
+    """First token of each aligned member row on a designed help screen.
+
+    The argparse brace-wall is dead; the command inventory lives in the
+    screens' two-space-indented ``name  description`` rows.
+    """
+    commands = set()
+    for line in stdout.splitlines():
+        match = re.match(r'^  (\S+)\s{2,}\S', line)
+        if match:
+            commands.add(match.group(1))
+    return commands
 
 
 def test_default_help_hides_dev_only_commands() -> None:
     result = _run_cli('--help')
 
     assert result.returncode == 0
-    commands = _usage_commands(result.stdout)
+    commands = _screen_commands(result.stdout)
     assert {'install', 'setup', 'doctor', 'runtime'} <= commands
     for hidden in (
         'serve',
-        'maintain',
+        'migrate-schema',
+        'verify',
+        'archon',
     ):
         assert hidden not in commands
         assert f'    {hidden}' not in result.stdout
@@ -55,7 +64,7 @@ def test_runtime_help_lists_rollback_and_versions() -> None:
     result = _run_cli('runtime', '--help')
 
     assert result.returncode == 0
-    commands = _usage_commands(result.stdout)
+    commands = _screen_commands(result.stdout)
     assert {'rollback', 'versions'} <= commands
 
 
@@ -63,10 +72,12 @@ def test_show_dev_reveals_dev_only_commands() -> None:
     result = _run_cli('--help', env={'DAECORE_SHOW_DEV': '1'})
 
     assert result.returncode == 0
-    commands = _usage_commands(result.stdout)
+    commands = _screen_commands(result.stdout)
     for visible in (
         'serve',
-        'maintain',
+        'migrate-schema',
+        'verify',
+        'archon',
     ):
         assert visible in commands
 
@@ -75,9 +86,13 @@ def test_default_memory_help_hides_dev_only_subcommands() -> None:
     result = _run_cli('memory', '--help')
 
     assert result.returncode == 0
-    commands = _usage_commands(result.stdout)
-    assert {'search', 'conflicts', 'budget', 'graph', 'compact'} <= commands
+    commands = _screen_commands(result.stdout)
+    assert {'search', 'reclassify', 'budget', 'graph', 'compact'} <= commands
     for hidden in (
+        'conflicts',
+        'apply-resolution',
+        'revert-correction',
+        'maintain',
         'synthesize',
         'bootstrap-golden',
         'eval',
@@ -94,7 +109,7 @@ def test_show_dev_reveals_memory_dev_only_subcommands() -> None:
     result = _run_cli('memory', '--help', env={'DAECORE_SHOW_DEV': '1'})
 
     assert result.returncode == 0
-    commands = _usage_commands(result.stdout)
+    commands = _screen_commands(result.stdout)
     for visible in (
         'synthesize',
         'bootstrap-golden',
@@ -105,6 +120,14 @@ def test_show_dev_reveals_memory_dev_only_subcommands() -> None:
         'export-training',
     ):
         assert visible in commands
+
+
+def test_store_encrypt_help_limits_virtualized_fs_override() -> None:
+    result = _run_cli('store', 'encrypt', '--help')
+
+    assert result.returncode == 0
+    assert 'name-based' in result.stdout
+    assert 'does not override network' in result.stdout.lower()
 
 
 def test_hidden_memory_subcommands_still_work_by_name() -> None:

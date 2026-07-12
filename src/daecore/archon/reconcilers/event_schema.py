@@ -1,7 +1,7 @@
 """EventSchemaReconciler wrapper over the SemConv event verifier.
 
 The semconv layer ships :mod:`daecore.observability.semconv` (event-name
-registry + payload checks) + ``daecore verify-events`` (CI lint +
+registry + payload checks) + ``daecore verify events`` (CI lint +
 runtime drop-on-unknown). This reconciler is the thin wrapper: read the
 event-verifier report and emit a typed :class:`ReconcilerEvaluation`.
 

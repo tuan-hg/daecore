@@ -1,45 +1,11 @@
-"""CLI wrappers for `daecore migrate ...` schema migrations."""
+"""CLI wrapper for `daecore store rekey` (content-only memory-id rekey)."""
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
-
-from daecore.memory.migrations.migration_v2 import migrate_records_to_v2
-
-
-def cmd_migrate_schema_v2(args: argparse.Namespace) -> int:
-    """Handler for `daecore migrate schema-v2 --home <path>`."""
-    home = Path(args.home).expanduser()
-    records = home / 'memory' / 'records.jsonl'
-    if not records.exists():
-        print(f'No records.jsonl at {records}; nothing to migrate.')
-        return 0
-    counters = migrate_records_to_v2(records)
-    print(f"migrated={counters['migrated']} already_v2={counters['already_v2']}")
-    return 0
-
-
-def cmd_migrate_epistemic_backfill(args: argparse.Namespace) -> int:
-    """Handler for `daecore migrate epistemic-backfill [--apply]`.
-
-    Dry run by default; pass --apply to write. Reversible via `daecore restore`.
-    """
-    from daecore.cli.common import _load_config
-    from daecore.memory import MemoryStore
-    from daecore.memory.migrations.epistemic_backfill import backfill_agent_authored
-
-    store = MemoryStore(_load_config(args))
-    result = backfill_agent_authored(store, apply=args.apply)
-    mode = 'applied' if result['applied'] else 'dry-run (use --apply to write)'
-    print(
-        f"epistemic-backfill {mode}: scanned={result['scanned']} "
-        f"rebackfilled={result['rebackfilled']}"
-    )
-    return 0
 
 
 def cmd_migrate_content_rekey(args: argparse.Namespace) -> int:
-    """Handler for `daecore migrate content-rekey [--apply]`.
+    """Handler for `daecore store rekey [--apply]`.
 
     Re-keys the store onto the content-only `memory_id`: same-content records
     written under different scopes/workspaces collapse onto one corroborated
@@ -84,44 +50,4 @@ def cmd_migrate_content_rekey(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_migrate_drop_procedural_firing(args: argparse.Namespace) -> int:
-    """Handler for `daecore migrate drop-procedural-firing [--apply]`.
-
-    Retires the explicit-rule firing residue from a pre-inference store: drops
-    the `procedural_rule_stats` table (encrypted backend only) and strips any
-    stale `trigger_condition` payload key. Dry run by default (census only);
-    --apply mutates under the store lock. Idempotent.
-    """
-    from daecore.cli.common import _load_config
-    from daecore.memory import MemoryStore
-    from daecore.memory.migrations.drop_procedural_firing import drop_procedural_firing
-
-    store = MemoryStore(_load_config(args))
-    result = drop_procedural_firing(store, apply=args.apply)
-    mode = 'applied' if result['applied'] else 'dry-run (use --apply to write)'
-    print(
-        f"drop-procedural-firing {mode}: records_scanned={result['records_scanned']} "
-        f"records_stripped={result['records_stripped']} "
-        f"table_present={result['table_present']} "
-        f"table_dropped={result['table_dropped']}"
-    )
-    return 0
-
-
-def cmd_migrate(args: argparse.Namespace) -> int:
-    """Top-level `daecore migrate ...` dispatch -- delegates to migrate_func.
-
-    Mirrors the cmd_memory pattern (memory_commands.py:cmd_memory) where the
-    inner sub-subcommand stamps `set_defaults(migrate_func=...)` and the
-    top-level handler routes via that attribute.
-    """
-    return args.migrate_func(args)
-
-
-__all__ = [
-    'cmd_migrate',
-    'cmd_migrate_content_rekey',
-    'cmd_migrate_drop_procedural_firing',
-    'cmd_migrate_epistemic_backfill',
-    'cmd_migrate_schema_v2',
-]
+__all__ = ['cmd_migrate_content_rekey']
