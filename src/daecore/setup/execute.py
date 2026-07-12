@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from daecore._atomic_file import atomic_copy_file
+
 from .merge import MergeAction, SetupError
 from .plan import HostPlan, PlanItem
 
@@ -166,3 +168,55 @@ def _is_writable(path: Path) -> bool:
             return True
     except OSError:
         return False
+
+
+def provision_stable_relay(*, source: Path | None = None) -> Path | None:
+    """Copy the active runtime's ``mcp_relay.py`` to the stable, GC-immune path.
+
+    Host MCP configs render the relay-script arg as
+    ``daecore.paths.relay_script_path()`` -- ``<home>/relay/mcp_relay.py`` --
+    never the versioned runtime copy the side-by-side updater's keep-2 GC can
+    later sweep (see ``relay_script_path``'s own docstring for the full
+    rationale). ``daecore setup`` calls this on every real (non-check,
+    non-dry-run) run so the copy exists before any host tries to launch it;
+    ``daecore.daemon.auto_update`` re-provisions it after every runtime flip
+    so a relay-code change ships.
+
+    ``source`` is the file to copy; defaults to the CURRENTLY IMPORTABLE
+    ``daecore.scripts.mcp_relay`` module's own file. Setup always runs INSIDE
+    the runtime whose relay should be published, so importing it here is
+    safe -- unlike the relay module itself, which must stay import-free of
+    ``daecore`` (see its own docstring).
+
+    Best-effort: any failure to locate or copy the source returns None rather
+    than raising -- the stable relay path is a robustness enhancement, not an
+    install prerequisite (mirrors ``render._resolve_relay_path``'s own
+    None-on-miss contract). Returns the destination path on success.
+
+    The copy itself is atomic (see :func:`atomic_copy_file`): every host MCP
+    config that resolves points at this one stable path, so a reader must
+    never observe a half-written file here, and a failed copy must never
+    corrupt whatever relay was already serving those hosts.
+    """
+    if source is None:
+        try:
+            import daecore.scripts.mcp_relay as _relay_module
+        except ImportError:
+            return None
+        module_file = getattr(_relay_module, '__file__', None)
+        if not module_file:
+            return None
+        source = Path(module_file)
+
+    if not source.is_file():
+        return None
+
+    from daecore.paths import relay_script_path
+    dest = relay_script_path()
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+    if not atomic_copy_file(source, dest):
+        return None
+    return dest

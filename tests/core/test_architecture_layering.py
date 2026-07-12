@@ -23,7 +23,15 @@ SRC = Path(__file__).resolve().parents[2] / 'src' / 'daecore'
 
 # Root modules with zero daecore imports of their own. Importing a leaf
 # creates no layering risk, so leaves are excluded from the edge table.
-ROOT_LEAVES = {'paths', 'envconf', 'time_utils', '_version', '_branding', 'term'}
+ROOT_LEAVES = {
+    '_atomic_file',
+    '_branding',
+    '_version',
+    'envconf',
+    'paths',
+    'term',
+    'time_utils',
+}
 
 # package -> non-leaf packages it may import at module level. Every entry is
 # justified by a live edge (the reverse check enforces it); the comment names

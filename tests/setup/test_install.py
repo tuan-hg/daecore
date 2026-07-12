@@ -40,6 +40,16 @@ class CliParserTests:
         args = build_parser().parse_args(['--force-virtualized-fs'])
         assert args.force_virtualized_fs is True
 
+    def test_force_virtualized_fs_help_limits_override_to_name_advisory(
+            self, capsys):
+        from daecore.setup.install import build_parser
+        parser = build_parser()
+        with pytest.raises(SystemExit):
+            parser.parse_args(['--help'])
+        out = capsys.readouterr().out
+        assert 'name-based' in out
+        assert 'does not override network' in out
+
     def test_confirm_detected_flag_is_exposed(self):
         from daecore.setup.install import build_parser
         args = build_parser().parse_args(['--confirm-detected'])
@@ -87,13 +97,14 @@ class OrchestratorTests:
         out = capsys.readouterr().out
         assert rc == 0
         assert 'language: English-focused retrieval by default' in out
-        # _print_summary now emits one term.step line per step (glyph + label).
-        # Assert semantic content, not the glyph tier: skipped steps carry the
-        # `--skip flag` detail; the step that ran (setup) appears without it.
+        # _print_summary emits one term.step line per step (B′ register):
+        # skipped steps carry the glyph + a dim `— --skip flag` reason; the
+        # step that ran (setup) renders as quiet plain text, no glyph.
         import re
         for step_name in ('init', 'warm', 'refresh', 'doctor'):
-            assert re.search(rf'{step_name}\s+--skip flag', out), step_name
-        assert re.search(r'(^|\n)\s*\S+ setup(\n|$)', out), out
+            # '—' on a UTF-8 stream, '--' on the ASCII tier.
+            assert re.search(rf'{step_name} (—|--) --skip flag', out), step_name
+        assert re.search(r'(^|\n)  setup(\n|$)', out), out
 
     def test_install_confirm_detected_imports_native_codex_memory(
         self, tmp_path, monkeypatch,
@@ -283,9 +294,10 @@ class OrchestratorTests:
         out2 = capsys.readouterr().out
         assert rc2 == 0
         # _print_summary emits a term.step line for the step that returned 0;
-        # `setup` is not skipped so it carries no `--skip flag` detail.
+        # `setup` is not skipped so it carries no `--skip flag` detail (B′:
+        # a quiet plain-text line, no glyph).
         import re
-        assert re.search(r'(^|\n)\s*\S+ setup(\n|$)', out2), out2
+        assert re.search(r'(^|\n)  setup(\n|$)', out2), out2
         # setup/cli.py emits this line when it detects no pending writes.
         assert 'nothing to do' in out2
 
@@ -1024,19 +1036,21 @@ class FsVirtualizationInstallTests:
         self, tmp_path, monkeypatch, capsys,
     ):
         from daecore.setup import install
-        from daecore.setup.fs_probe import FsVirtualizationFinding
+        from daecore.storage.fs_safety import FsSafetyVerdict
 
-        finding = FsVirtualizationFinding(
-            kind='onedrive-cldflt',
-            path=tmp_path / 'OneDrive' / '.daecore',
-            detail='OneDrive-backed path',
-            action_hint='Move DAECORE_HOME to a local-only path.',
+        virtualized_home = tmp_path / 'OneDrive' / '.daecore'
+        verdict = FsSafetyVerdict(
+            'unsafe',
+            'name-advisory',
+            'OneDrive-backed path',
+            virtualized_home,
+            True,
         )
-        monkeypatch.setattr(install, 'probe_daecore_home', lambda: finding)
+        monkeypatch.setattr(install, 'probe_path_safety', lambda _path: verdict)
         monkeypatch.setattr(
             install,
             '_detect_and_report_memory_store',
-            lambda: pytest.fail('memory-store detection must not run after hard refuse'),
+            lambda **_kw: pytest.fail('memory-store detection must not run after hard refuse'),
         )
         monkeypatch.setattr(
             install,
@@ -1057,29 +1071,89 @@ class FsVirtualizationInstallTests:
     ):
         from daecore.setup import install
         from daecore.setup.fs_probe import FsVirtualizationFinding
+        from daecore.storage.fs_safety import FsSafetyVerdict
 
-        finding = FsVirtualizationFinding(
-            kind='dropbox-fs',
-            path=tmp_path / 'Dropbox' / '.daecore',
-            detail='Dropbox-backed path',
-            action_hint='Move DAECORE_HOME to a local-only path.',
+        virtualized_home = tmp_path / 'Dropbox' / '.daecore'
+        verdict = FsSafetyVerdict(
+            'unsafe',
+            'name-advisory',
+            'Dropbox-backed path',
+            virtualized_home,
+            True,
         )
         acknowledgements: list[FsVirtualizationFinding] = []
-        monkeypatch.setattr(install, 'probe_daecore_home', lambda: finding)
+        monkeypatch.setattr(install, 'probe_path_safety', lambda _path: verdict)
         monkeypatch.setattr(
             install,
             'write_virtualization_ack',
             lambda found: acknowledgements.append(found) or (found.path / 'fs_virtualization_acknowledged.json'),
         )
-        monkeypatch.setattr(install, '_detect_and_report_memory_store', lambda: None)
+        monkeypatch.setattr(install, '_detect_and_report_memory_store', lambda **_kw: None)
         monkeypatch.setattr(install, '_drift_audit', lambda _project_root: None)
 
         rc = install.run_install(self._opts(tmp_path, force=True))
 
         captured = capsys.readouterr()
         assert rc == 0
-        assert acknowledgements == [finding]
+        assert len(acknowledgements) == 1
+        assert acknowledgements[0].kind == 'dropbox-fs'
+        assert acknowledgements[0].path == virtualized_home
         assert 'virtualized filesystem risk acknowledged' in captured.out
+
+    def test_hard_rule_refusal_ignores_force_virtualized_fs(
+        self, tmp_path, monkeypatch, capsys,
+    ):
+        from daecore.setup import install
+        from daecore.storage.fs_safety import FsSafetyVerdict
+
+        verdict = FsSafetyVerdict(
+            'unsafe',
+            'drive-remote',
+            'injected remote drive',
+            tmp_path / '.daecore',
+            False,
+        )
+        monkeypatch.setattr(install, 'probe_path_safety', lambda _path: verdict)
+        monkeypatch.setattr(
+            install,
+            'write_virtualization_ack',
+            lambda _finding: pytest.fail('hard rules must never write an acknowledgement'),
+        )
+        monkeypatch.setattr(
+            install,
+            '_detect_and_report_memory_store',
+            lambda **_kw: pytest.fail('install work must not run after hard refusal'),
+        )
+
+        rc = install.run_install(self._opts(tmp_path, force=True))
+
+        captured = capsys.readouterr()
+        assert rc == 1
+        assert 'drive-remote' in captured.err
+        assert 'override does not apply' in captured.err
+        assert 'network/cloud-backed' in captured.err
+
+    def test_indeterminate_filesystem_refuses_without_override(
+        self, tmp_path, monkeypatch, capsys,
+    ):
+        from daecore.setup import install
+        from daecore.storage.fs_safety import FsSafetyVerdict
+
+        verdict = FsSafetyVerdict(
+            'indeterminate',
+            'resolve-failed',
+            'injected probe failure',
+            tmp_path / '.daecore',
+            False,
+        )
+        monkeypatch.setattr(install, 'probe_path_safety', lambda _path: verdict)
+
+        rc = install.run_install(self._opts(tmp_path, force=True))
+
+        captured = capsys.readouterr()
+        assert rc == 1
+        assert 'could not verify' in captured.err
+        assert 'resolve-failed' in captured.err
 
 
 class DriftAuditTests:

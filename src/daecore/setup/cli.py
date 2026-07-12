@@ -21,11 +21,11 @@ from .auto_repair import (
 )
 from .config import load_setup_config
 from .detection import detect_all, detect_project_scope_artefacts
-from .execute import apply_plans
+from .execute import ApplyOutcome, apply_plans, provision_stable_relay
 from .merge import MergeAction
 from .plan import HostPlan, PlanItem, build_plan
 from .plan_file import SAMPLE_PLAN_YAML, load_plan_file
-from .render import build_render_params, runtime_project_location
+from .render import build_render_params, references_stable_relay, runtime_project_location
 
 HOST_NAMES = ('agents_md', 'claude_md', 'claude', 'codex', 'cursor', 'copilot')
 
@@ -229,6 +229,7 @@ def _run(opts: CliOptions) -> int:
         daemon_port=setup_config.daemon_port,
         daemon_bind_host=setup_config.daemon_bind_host,
         config_path=config_path,
+        codex_approval_mode=setup_config.codex_approval_mode,
     )
 
     host_scopes: dict[str, str] | None = dict(plan_file_scopes) if plan_file_scopes else None
@@ -255,6 +256,47 @@ def _run(opts: CliOptions) -> int:
 
     if opts.check:
         return _do_check(plans, project_root=opts.project_root)
+
+    # Provision the stable relay copy host MCP configs point at
+    # (`daecore.paths.relay_script_path`). Unconditional on every real run --
+    # independent of which hosts are enabled or whether any host CONFIG file
+    # actually needs writing -- so the copy is never left to coincide with an
+    # unrelated template change. `--check` already returned above; `--dry-run`
+    # must not touch disk (and so never needs the relay to be on disk either).
+    #
+    # A failed copy is a soft warning ONLY when nothing on this run would
+    # actually reference the stable path. When a planned write's rendered
+    # content DOES reference it (`references_stable_relay`, the precise,
+    # render.py-derived signal -- not a guess based on host name), applying
+    # that write anyway would commit an MCP client to a launch target that
+    # does not exist on disk. `relay_blocked_items` collects exactly those
+    # (host, item) pairs so the apply step below can withhold them instead
+    # of writing them, and the run can fail instead of warning.
+    relay_failed = not opts.dry_run and provision_stable_relay() is None
+    relay_blocked_items: list[tuple[HostPlan, PlanItem]] = []
+    if relay_failed:
+        relay_blocked_items = [
+            (host_plan, item)
+            for host_plan in plans
+            if host_plan.enabled
+            for item in host_plan.items
+            if item.merge_plan.is_writable and references_stable_relay(item.template_text)
+        ]
+        if relay_blocked_items:
+            hosts = ', '.join(sorted({hp.host for hp, _ in relay_blocked_items}))
+            term.step(
+                'fail', 'relay path',
+                detail='could not provision the stable MCP relay copy -- refusing '
+                       f'to write relay-referencing config for: {hosts}',
+                stream=sys.stdout,
+            )
+        else:
+            term.step(
+                'warn', 'relay path',
+                detail='could not provision the stable MCP relay copy -- host '
+                       'configs may reference a path a future `daecore update` GCs',
+                stream=sys.stdout,
+            )
 
     project_artefacts = detect_project_scope_artefacts(opts.project_root)
     if project_artefacts and not opts.migrate:
@@ -339,17 +381,48 @@ def _run(opts: CliOptions) -> int:
     sidecar_customized = (
         opts.refresh_templates and not opts.force and not opts.prompt_on_tty
     )
+    # Withhold any relay-blocked items from what actually reaches disk --
+    # `apply_plans` never learns they existed, so it cannot write them by
+    # falling through some other branch. Everything else in `plans` is
+    # unaffected: a failed relay copy blocks only the writes that would
+    # reference it.
+    plans_to_apply = plans
+    if relay_blocked_items:
+        blocked_ids = {id(item) for _host_plan, item in relay_blocked_items}
+        plans_to_apply = [
+            HostPlan(
+                host=host_plan.host,
+                enabled=host_plan.enabled,
+                items=[it for it in host_plan.items if id(it) not in blocked_ids],
+                skip_reason=host_plan.skip_reason,
+            )
+            if any(id(it) in blocked_ids for it in host_plan.items)
+            else host_plan
+            for host_plan in plans
+        ]
+
     # Disk writes (or dry-run accounting) for every planned host action. The
     # interactive refresh/confirm prompts already ran above, so this region is
     # prompt-free and the spinner is guaranteed to reach .stop().
     apply_label = 'compute writes (dry-run)' if opts.dry_run else 'apply host configs'
     with term.task(apply_label, stream=sys.stdout) as _t:
         report = apply_plans(
-            plans,
+            plans_to_apply,
             dry_run=opts.dry_run,
             skip_customized=skip_customized,
             sidecar_customized=sidecar_customized,
         )
+        for _host_plan, item in relay_blocked_items:
+            report.outcomes.append(
+                ApplyOutcome(
+                    item=item,
+                    status='failed',
+                    error=(
+                        'stable MCP relay copy is missing on disk; refusing to '
+                        'write a config that would reference it'
+                    ),
+                )
+            )
         _t.stop(
             'fail' if report.failed else 'ok',
             detail=f'written={report.written} noop={report.noop} failed={report.failed}',

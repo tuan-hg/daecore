@@ -48,8 +48,9 @@ tpm_unavailable_after_opt_in:
   template: |
     Daecore reports the TPM-bound master key is unreachable. This usually
     means hardware changed (motherboard / TPM reset / disk move) since the
-    operator opted in via `daecore install --enable-tpm`. Help me run the
-    escrow-recovery flow to restore access after this hardware change.
+    operator opted in to the TPM-bound master-key tier during install. Help
+    me run the escrow-recovery flow to restore access after this hardware
+    change.
   fields_required: []
 
 disk_full_after_archival:
@@ -78,7 +79,7 @@ breach_chain_break:
     operator activity (post-restore, post-forget-recover) OR active
     tampering. Help me determine which by inspecting recent activity
     under ~/.daecore/, then run either:
-      - `daecore breach acknowledge --reason "..." --acknowledge-breach`
+      - `daecore archon acknowledge --reason "..." --acknowledge-breach`
         (when the divergence is legitimate); or
       - investigate further and contact the maintainer if tampering is
         suspected.

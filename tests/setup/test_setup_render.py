@@ -294,9 +294,12 @@ def test_runtime_project_location_detects_source_tree_import(monkeypatch):
 
 def test_mcp_invocation_prefers_non_venv_relay(monkeypatch, tmp_path):
     """When a base (non-venv) interpreter and the relay script both resolve, the
-    rendered MCP command must be `<base_python> <relay_script_path>` -- NOT the
+    rendered MCP command must be `<base_python> <stable_relay_path>` -- NOT the
     venv `daecore-mcp` console script (which the update sweep would kill and
-    which file-locks a native .pyd)."""
+    which file-locks a native .pyd) and NOT the versioned runtime's own relay
+    copy `_resolve_relay_path` located (the side-by-side updater's keep-2 GC
+    can sweep that path after two version flips, dangling a wired host)."""
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'dhome'))
     base_python = (tmp_path / 'base-python.exe').as_posix()
     relay_script = (tmp_path / 'mcp_relay.py').as_posix()
     monkeypatch.setattr(render_mod, '_base_python_executable', lambda: base_python)
@@ -310,7 +313,8 @@ def test_mcp_invocation_prefers_non_venv_relay(monkeypatch, tmp_path):
 
     command, args = render_mod._mcp_invocation('ignored')
     assert command == base_python
-    assert args == [relay_script]
+    assert args == [str(render_mod.relay_script_path())]
+    assert args != [relay_script], 'must not bake the versioned-runtime relay path'
 
 
 def test_mcp_invocation_falls_back_to_console_script_without_base_python(monkeypatch, tmp_path):
@@ -345,8 +349,9 @@ def test_resolve_relay_path_finds_source_tree_relay():
 
 def test_claude_mcp_template_renders_relay_and_daecore_cli(monkeypatch, tmp_path):
     """The full Claude template, with the relay resolvers active, must render the
-    non-venv relay command + the DAECORE_CLI env so the relay can cold-start the
-    daemon."""
+    non-venv relay command against the STABLE relay path + the DAECORE_CLI env
+    so the relay can cold-start the daemon."""
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'dhome'))
     base_python = (tmp_path / 'base-python.exe').as_posix()
     relay_script = (tmp_path / 'mcp_relay.py').as_posix()
     daecore_cli = (tmp_path / 'daecore.exe').as_posix()
@@ -363,6 +368,7 @@ def test_claude_mcp_template_renders_relay_and_daecore_cli(monkeypatch, tmp_path
     value = data['patches'][0]['value']
 
     assert value['command'] == base_python
-    assert value['args'] == [relay_script]
+    assert value['args'] == [str(render_mod.relay_script_path())]
+    assert value['args'] != [relay_script], 'must not bake the versioned-runtime relay path'
     assert value['env']['DAECORE_CLI'] == daecore_cli
     assert value['env']['DAECORE_CONFIG'] == str(config_path).replace('\\', '/')

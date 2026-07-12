@@ -25,24 +25,26 @@ DAECORE_CLI = '{{daecore_command}}'
 DAECORE_DAEMON_PORT = '{{daemon_port}}'
 DAECORE_MCP_RATE_LIMIT_PER_MIN = '180'
 
-# Daecore tools default to interactive approval. Adopters who trust the
-# Daecore tool surface can flip these to "auto" — recall_* tools are
-# read-only over the local corpus; remember is local-only with
-# lifecycle gating. Setup leaves these on "approve" so the adopter
-# opts in explicitly.
+# Tool approval mode is rendered from Daecore config, not hand-edited here:
+# a direct edit inside this owned block is discarded the next time
+# `daecore setup` or `daecore update` re-renders it. Set
+# `[setup.codex] approval_mode = "auto"` in daecore.toml (default
+# "approve") to flip every tool below in one place — recall_* tools are
+# read-only over the local corpus and remember is local-only with
+# lifecycle gating, so both are safe candidates for "auto".
 
 # _daecore_owned: codex.mcp_servers.daecore.tools.recall_risks@1
 [mcp_servers.daecore.tools.recall_risks]
-approval_mode = "approve"
+approval_mode = "{{codex_approval_mode}}"
 
 # _daecore_owned: codex.mcp_servers.daecore.tools.recall_decisions@1
 [mcp_servers.daecore.tools.recall_decisions]
-approval_mode = "approve"
+approval_mode = "{{codex_approval_mode}}"
 
 # _daecore_owned: codex.mcp_servers.daecore.tools.brief@1
 [mcp_servers.daecore.tools.brief]
-approval_mode = "approve"
+approval_mode = "{{codex_approval_mode}}"
 
 # _daecore_owned: codex.mcp_servers.daecore.tools.remember@1
 [mcp_servers.daecore.tools.remember]
-approval_mode = "approve"
+approval_mode = "{{codex_approval_mode}}"

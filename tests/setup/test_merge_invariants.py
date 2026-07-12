@@ -68,11 +68,18 @@ _HASH = st.text(
 
 # TOML string values: no single-quotes, double-quotes, newlines, backslashes,
 # or TOML structural chars — Codex TOML template uses single-quoted strings.
+# Non-blank by construction: a whitespace-only `command` is transport-less, which
+# the host-safety guard rejects BY DESIGN — stricter than Codex's literal
+# key-absence "invalid transport" brick, it refuses to emit a non-launchable
+# Daecore server (see test_heals_present_but_transportless_base_table). These
+# merge-invariant properties are scoped to VALID owned blocks, so a blank command
+# is outside their precondition, not a merge bug — the filter states that
+# precondition rather than working around it.
 _TOML_VALUE = st.text(
     alphabet=string.ascii_letters + string.digits + '-_ ',
     min_size=1,
     max_size=20,
-)
+).filter(lambda s: s.strip())
 
 # Markdown inner content: no <!-- / --> sequences and no newlines that could
 # inject a stale marker comment into the section body.

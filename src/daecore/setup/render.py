@@ -9,6 +9,7 @@ See the setup rendering contract for parameter classes and authorities.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import sys
@@ -19,6 +20,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 from daecore.config.schema import DEFAULT_EMBED_MODEL, DEFAULT_RERANKER_MODEL
+from daecore.paths import relay_script_path
 
 
 @dataclass(frozen=True)
@@ -41,6 +43,7 @@ class RenderParams:
     lora_reranker_dir: str
     codex_command: str
     codex_args: str
+    codex_approval_mode: str
     mcp_command: str
     mcp_json_args: str
     daecore_command: str
@@ -70,6 +73,7 @@ class RenderParams:
             'lora_reranker_dir': _fwd(self.lora_reranker_dir),
             'codex_command': _fwd(self.codex_command),
             'codex_args': self.codex_args,
+            'codex_approval_mode': self.codex_approval_mode,
             'mcp_command': _fwd(self.mcp_command),
             'mcp_json_args': self.mcp_json_args,
             'daecore_command': _fwd(self.daecore_command),
@@ -88,8 +92,18 @@ def build_render_params(
     lora_reranker_dir: str = '',
     config_path: str = '',
     daecore_root: str = '',
+    codex_approval_mode: str = 'approve',
 ) -> RenderParams:
-    """Resolve render-time parameters from runtime + caller-provided values."""
+    """Resolve render-time parameters from runtime + caller-provided values.
+
+    `codex_approval_mode` is the Daecore-config value (`SetupConfig.
+    codex_approval_mode`, `[setup.codex] approval_mode` in daecore.toml)
+    rendered into every Daecore tool block in the Codex config.toml
+    template. The default here mirrors `SetupConfig`'s own default so a
+    caller that omits it (e.g. a test building params directly) still
+    renders Codex's own interactive-approval default rather than an
+    unrelated placeholder value.
+    """
     python = _mcp_python_executable(sys.executable)
     launcher = _resolve_launcher_path()
     mcp_command, mcp_args = _mcp_invocation(python)
@@ -108,6 +122,7 @@ def build_render_params(
         lora_reranker_dir=lora_reranker_dir,
         codex_command=mcp_command,
         codex_args=codex_args,
+        codex_approval_mode=codex_approval_mode,
         mcp_command=mcp_command,
         mcp_json_args=mcp_json_args,
         daecore_command=_daecore_cli_command(),
@@ -179,7 +194,18 @@ def _mcp_invocation(python_executable: str) -> tuple[str, list[str]]:
 
     The relay is invoked by SCRIPT PATH (not ``-m daecore...``) precisely because
     the non-venv interpreter cannot import ``daecore`` -- the standalone script
-    needs no package on the path.
+    needs no package on the path. That path is the STABLE, version-independent
+    ``relay_script_path()`` (``<home>/relay/mcp_relay.py``) -- NEVER the
+    versioned runtime copy ``_resolve_relay_path`` locates, which the
+    side-by-side updater's keep-2 GC can sweep after two version flips, leaving
+    a wired host with a dangling script path ("cannot connect to Daecore MCP
+    server"). ``_resolve_relay_path`` still decides WHETHER a relay ships in
+    this runtime at all (the feature-detection gate below); once it says yes,
+    the arg baked into the config is always the stable path. ``daecore setup``
+    provisions that stable copy (``daecore.setup.execute.provision_stable_relay``)
+    and ``daecore update`` re-provisions it after every runtime flip
+    (``daecore.daemon.auto_update._refresh_stable_relay``), so the file is in
+    place before any host actually launches the relay.
 
     Fallback (non-venv install, or base interpreter unresolvable): the installed
     ``daecore-mcp`` console script, then the Python-module launcher. Those re-lock
@@ -188,7 +214,7 @@ def _mcp_invocation(python_executable: str) -> tuple[str, list[str]]:
     relay = _resolve_relay_path()
     base_python = _base_python_executable()
     if relay is not None and base_python is not None:
-        return base_python, [relay]
+        return base_python, [str(relay_script_path())]
 
     command = _console_script('daecore-mcp')
     if command:
@@ -203,8 +229,56 @@ def _codex_mcp_invocation(python_executable: str) -> tuple[str, str]:
 
 
 def _daecore_cli_command() -> str:
-    """Return the installed Daecore CLI command rendered into daemon hooks."""
-    return _console_script('daecore') or 'daecore'
+    """Return the installed Daecore CLI command rendered into daemon hooks
+    (``DAECORE_CLI``).
+
+    Prefers the pipx seed venv's own ``daecore`` console script over the
+    active runtime's when this process is running INSIDE a versioned
+    ``runtime/daecore-<ver>/`` venv -- the plain venv-relative lookup
+    (``_console_script``) would otherwise bake exactly that versioned path
+    into host configs, which the side-by-side updater's keep-2 GC can later
+    sweep. The seed's own script re-resolves ``runtime/current`` on every
+    invocation (see ``_daecore_entry.py``), so it survives every future flip.
+    See ``_stable_daecore_console_script`` for how the seed is found; falls
+    back to the existing venv-relative resolution when it can't be (fresh
+    pre-migration installs, dev/editable runtimes).
+    """
+    return _stable_daecore_console_script() or _console_script('daecore') or 'daecore'
+
+
+def _stable_daecore_console_script() -> str | None:
+    """Resolve ``DAECORE_CLI`` to the pipx seed's ``daecore`` script, if resolvable.
+
+    ``DAECORE_SEED_VENV`` is set by the pipx entry stub (``_daecore_entry.py``)
+    only when it re-execs into a DIFFERENT, versioned runtime -- its mere
+    presence proves this process is running under exactly the kind of
+    versioned, GC-able venv ``_daecore_cli_command`` must not bake into host
+    configs (mirrors how ``daecore.daemon.auto_update.detect_seed_drift``
+    trusts the same env var for a related purpose). Absent (fresh installs
+    that predate the first ``daecore update``, dev/editable runs) or
+    unresolvable (the seed lacks its own console script), returns None so the
+    caller falls back to the existing behavior.
+    """
+    seed = os.environ.get('DAECORE_SEED_VENV', '').strip()
+    if not seed:
+        return None
+    return _console_script_at(Path(seed), 'daecore')
+
+
+def _console_script_at(venv_root: Path, name: str) -> str | None:
+    """Resolve an installed console script under an EXPLICIT venv root.
+
+    Sibling of ``_console_script`` (which always derives its root from
+    ``sys.executable``) -- needed because the stable pipx seed is a
+    DIFFERENT venv than the one this process is currently running under.
+    """
+    suffixes = ['.exe', '.cmd', '.bat', ''] if sys.platform == 'win32' else ['']
+    scripts_dir = venv_root / ('Scripts' if sys.platform == 'win32' else 'bin')
+    for suffix in suffixes:
+        candidate = scripts_dir / f'{name}{suffix}'
+        if candidate.is_file():
+            return str(candidate)
+    return None
 
 
 def _console_script(name: str) -> str | None:
@@ -254,6 +328,27 @@ def _resolve_launcher_path() -> str:
     raise FileNotFoundError(
         'Could not locate mcp_launcher.py — not in package data, not in source tree.',
     )
+
+
+def references_stable_relay(rendered_text: str) -> bool:
+    """True when `rendered_text` -- an already-rendered template body -- launches
+    the MCP relay via the stable path (`relay_script_path()`).
+
+    `_mcp_invocation` bakes `relay_script_path()` into `mcp_json_args` /
+    `codex_args` only on the relay branch (a packaged relay script AND a
+    resolvable non-venv base interpreter -- see its own docstring);
+    otherwise it falls back to the console script or the `-m` launcher and
+    the stable path never appears in rendered output. Building the needle
+    with the same `json.dumps` escaping `_args_literal` uses means this
+    matches byte-for-byte what got rendered, on both platforms, without
+    re-deriving the branch condition from scratch. Lets a caller holding one
+    already-built `PlanItem.template_text` ask "does this item's config
+    launch the relay" precisely, without assuming which hosts happen to
+    embed it -- `daecore.setup.cli` uses this to decide which planned writes
+    a failed relay provisioning must block.
+    """
+    needle = json.dumps(str(relay_script_path()))
+    return needle in rendered_text
 
 
 def _resolve_relay_path() -> str | None:

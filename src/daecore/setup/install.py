@@ -26,7 +26,7 @@ from daecore import envconf
 from daecore.observability.rotate import append_with_rotation as _rotate_append
 from daecore.paths import home
 from daecore.setup.fs_probe import (
-    probe_daecore_home,
+    detect_virtualized_path,
     write_virtualization_ack,
 )
 
@@ -49,6 +49,13 @@ _CMD_REFRESH_REQUIRED_ATTRS = (
     'sources',
 )
 _CMD_DOCTOR_REQUIRED_ATTRS = ('json', 'config')
+
+
+def probe_path_safety(path: Path):
+    """Lazy test seam for the active-store filesystem probe."""
+    from daecore.storage.fs_safety import probe_path_safety as _probe
+
+    return _probe(path)
 
 
 @dataclass(frozen=True)
@@ -131,9 +138,9 @@ def build_parser() -> argparse.ArgumentParser:
         '--force-virtualized-fs',
         action='store_true',
         help=(
-            'Allow install when DAECORE_HOME is under OneDrive, Dropbox, or '
-            'Google Drive. Writes a permanent doctor warning acknowledging '
-            'data-integrity risk.'
+            'Override only the name-based OneDrive/Dropbox/Google Drive '
+            'advisory. Writes a permanent doctor warning; does not override network, '
+            'cloud-tagged, unknown, or indeterminate filesystems.'
         ),
     )
     p.add_argument(
@@ -278,16 +285,24 @@ def main(argv: list[str] | None = None) -> int:
 def run_install(opts: InstallOptions) -> int:
     """Walk the six steps in order; return non-zero if any required step failed.
 
-    Before walking the steps, run the memory-store schema auto-detect
-    so a `daecore uninstall && daecore install` round-trip is lossless and
-    a newer-schema store fails install up-front (not after partial
-    state mutation).
+    Before walking the steps, adopt an orphaned memory bundle (from a prior
+    `daecore uninstall`) and run the memory-store schema auto-detect so a
+    `daecore uninstall && daecore install` round-trip is lossless. The detect
+    step refuses a newer-schema *plaintext* store up-front (before any partial
+    state mutation); an encrypted bundle is adopted in place and its store's own
+    load path fail-closes on a schema it cannot read, so a newer-schema
+    encrypted store degrades loudly at first use rather than at install.
     """
     _print_banner(opts)
     fs_rc = _run_fs_virtualization_preflight(opts)
     if fs_rc is not None:
         return fs_rc
-    detected = _detect_and_report_memory_store()
+    # Adopt an orphaned memory bundle (from a prior `daecore uninstall`) BEFORE
+    # provisioning. The legacy plaintext detector below is blind to the
+    # encrypted store, so suppress its "no store" banner once we've adopted —
+    # the two lines would otherwise contradict each other.
+    adopted = _adopt_orphaned_bundle()
+    detected = _detect_and_report_memory_store(quiet=adopted)
     # Scope default auto-detect — disclose chosen default + opt-out.
     try:
         from pathlib import Path as _Path
@@ -349,13 +364,16 @@ def run_install(opts: InstallOptions) -> int:
     return 0 if all(r.status != 'failed' for r in results) else 1
 
 
-def _detect_and_report_memory_store():
+def _detect_and_report_memory_store(*, quiet: bool = False):
     """Run the memory-store schema detect step; print the install banner line.
 
     Returns the DetectedStore on success (so `run_install` can branch
     on `install_should_refuse`), or None when the detector itself
     raised — in that case log and continue rather than block install
-    on an internal probe failure.
+    on an internal probe failure. ``quiet`` suppresses the banner (used
+    after an encrypted-bundle adoption already announced the restore;
+    this detector only sees the legacy plaintext layout and would
+    otherwise print a contradictory "no store" line).
     """
     try:
         from daecore.storage.detect import (
@@ -363,7 +381,8 @@ def _detect_and_report_memory_store():
             render_install_notice,
         )
         detected = detect_existing_store()
-        print(f'  {render_install_notice(detected)}')
+        if not quiet:
+            print(f'  {render_install_notice(detected)}')
         return detected
     except Exception as exc:  # noqa: BLE001
         print(
@@ -372,6 +391,42 @@ def _detect_and_report_memory_store():
             file=sys.stderr,
         )
         return None
+
+
+def _adopt_orphaned_bundle() -> bool:
+    """Adopt an orphaned memory bundle left by `daecore uninstall`, if present.
+
+    Uninstall reduces the home to the encrypted store + sealed key + an
+    `orphaned.json` manifest; install probes that manifest BEFORE
+    provisioning, announces the restore loudly, and deletes the manifest.
+    Returns True when a bundle was adopted.
+
+    The store is adopted STRUCTURALLY — the provisioning steps build a fresh
+    index/config/runtime around the surviving store and never delete it — so a
+    missing or malformed manifest degrades only the announcement, never the
+    data. Best-effort: any failure is logged and install proceeds.
+    """
+    try:
+        from daecore.setup.uninstall import (
+            delete_orphaned_manifest,
+            read_orphaned_manifest,
+        )
+        manifest = read_orphaned_manifest()
+        if manifest is None:
+            return False
+        count = manifest.get('record_count')
+        saved = manifest.get('created_at')
+        saved_txt = f', saved {saved[:10]}' if isinstance(saved, str) and saved else ''
+        count_txt = f'{count} records' if isinstance(count, int) else 'prior memory'
+        print(f'  restored memory store — {count_txt}{saved_txt}')
+        delete_orphaned_manifest()
+        return True
+    except Exception as exc:  # noqa: BLE001 — adoption is best-effort, never blocks install
+        print(
+            f'  [daecore install] orphaned-bundle adoption skipped ({exc})',
+            file=sys.stderr,
+        )
+        return False
 
 
 def _run_native_memory_import(opts: InstallOptions) -> None:
@@ -866,10 +921,42 @@ def _print_summary(results: list[StepResult]) -> None:
 
 
 def _run_fs_virtualization_preflight(opts: InstallOptions) -> int | None:
-    """Refuse install when Daecore home is under known virtualized storage."""
-    finding = probe_daecore_home()
-    if finding is None:
+    """Refuse install when Daecore home cannot safely host an active store."""
+    verdict = probe_path_safety(home())
+    if verdict.status == 'safe':
         return None
+
+    if verdict.status == 'indeterminate':
+        print(
+            '  Refusing install: could not verify the Daecore home filesystem. '
+            f'rule={verdict.rule}; {verdict.detail}; final path: {verdict.final_path}. '
+            '--force-virtualized-fs does not override an indeterminate probe. '
+            'Move it with `daecore store relocate --to <local path>`.',
+            file=sys.stderr,
+        )
+        return 1
+
+    if not verdict.overridable:
+        print(
+            '  Refusing install: Daecore home is on a network/cloud-backed or '
+            'otherwise hard-refused filesystem. '
+            f'rule={verdict.rule}; {verdict.detail}; final path: {verdict.final_path}. '
+            'The --force-virtualized-fs override does not apply to '
+            'network/cloud-backed locations. Move it with '
+            '`daecore store relocate --to <local path>`.',
+            file=sys.stderr,
+        )
+        return 1
+
+    finding = detect_virtualized_path(verdict.final_path)
+    if finding is None:
+        print(
+            '  Refusing install: filesystem probe returned an overridable '
+            f'{verdict.rule} verdict without a matching advisory finding. '
+            f'{verdict.detail}',
+            file=sys.stderr,
+        )
+        return 1
     if opts.force_virtualized_fs:
         ack_path = write_virtualization_ack(finding)
         print(

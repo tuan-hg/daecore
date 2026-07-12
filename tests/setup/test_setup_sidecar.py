@@ -2,6 +2,8 @@
 
 Covers the apply_plans sidecar contract:
   - sidecar_customized=False, skip_customized=True → CUSTOMIZED skipped (legacy)
+  - sidecar_customized=False, skip_customized=False → CUSTOMIZED overwritten
+    (`--force` convergence — the path `daecore update` uses)
   - sidecar_customized=True → CUSTOMIZED writes <target>.new, target untouched
   - sidecar overrides skip when both flags set
   - missing payload on CUSTOMIZED plan → failed outcome (defensive)
@@ -118,6 +120,29 @@ class SidecarBehaviorTests:
         outcome = report.outcomes[0]
         assert outcome.status == 'skipped'
         assert 'customised' in (outcome.error or '').lower()
+
+    def test_force_overwrites_customized_when_skip_disabled(self, tmp_path):
+        # `daecore update` runs `setup --host all --yes --force`, which sets
+        # skip_customized=False + sidecar_customized=False so a CUSTOMIZED
+        # Daecore-owned block is CONVERGED (overwritten to the template) rather
+        # than skipped or sidecar'd. This is the apply-layer behavior that makes
+        # `update` self-heal template drift instead of deferring to a manual
+        # `--refresh-templates`.
+        target = tmp_path / 'config.json'
+        target.write_text('old user-diverged block', encoding='utf-8')
+        item = _customized_item(target, 'daecore template block')
+
+        report = apply_plans(
+            _host_plan([item]),
+            skip_customized=False,
+            sidecar_customized=False,
+        )
+        assert report.failed == 0
+        assert report.sidecars == 0
+        # No sidecar; the target itself is converged to the template payload.
+        assert not (target.with_name(target.name + '.new')).exists()
+        assert target.read_text(encoding='utf-8') == 'daecore template block'
+        assert report.outcomes[0].status == 'written'
 
     def test_dry_run_records_sidecar_without_touching_disk(self, tmp_path):
         target = tmp_path / 'config.json'

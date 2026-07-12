@@ -679,6 +679,17 @@ TOML_TEMPLATE = (
     "args = ['x.py']\n"
 )
 
+TOML_TEMPLATE_MULTI = (
+    '# _daecore_owned: codex.mcp_servers.daecore@1\n'
+    '[mcp_servers.daecore]\n'
+    "command = 'py'\n"
+    "args = ['relay.py']\n"
+    '\n'
+    '# _daecore_owned: codex.mcp_servers.daecore.env@1\n'
+    '[mcp_servers.daecore.env]\n'
+    "DAECORE_DAEMON_PORT = '7424'\n"
+)
+
 
 class TomlBlockTests:
     """Sentinel-anchored block upsert; literal-string paths survive Windows."""
@@ -757,6 +768,192 @@ class TomlBlockTests:
         plan2 = eng.plan(target.read_text(encoding='utf-8'),
                          TOML_TEMPLATE, '1.0.1', template_hash='NEWHASH1')
         assert plan2.action == MergeAction.STALE_REFRESH
+
+    def test_heals_transportless_config_missing_base_table(self):
+        """Regression for the Codex-brick defect: a config whose base
+        ``[mcp_servers.daecore]`` table (the transport) went missing while the
+        ``.env`` sub-table remains is DAMAGE, not user customization. It must
+        HEAL via an action that applies under ``--yes`` (STALE_REFRESH), never
+        the CUSTOMIZED-skip that left the host unable to launch."""
+        broken = (
+            '# daecore-setup-template: v1.0.0 sha:aa11bb22 content_hash:deadbeef\n'
+            '\n'
+            '# _daecore_owned: codex.mcp_servers.daecore.env@1\n'
+            '[mcp_servers.daecore.env]\n'
+            "DAECORE_DAEMON_PORT = '7424'\n"
+        )
+        plan = TomlBlockEngine().plan(
+            broken, TOML_TEMPLATE_MULTI, '1.0.0', template_hash='aa11bb22',
+        )
+        assert plan.action == MergeAction.STALE_REFRESH
+        assert plan.action != MergeAction.CUSTOMIZED
+        assert '[mcp_servers.daecore]' in plan.payload
+        assert "command = 'py'" in plan.payload
+        assert 'no transport' in plan.rationale
+
+    def test_refuses_payload_that_would_strand_server_without_transport(self):
+        """Host-safety guard: a malformed template that would produce a Daecore
+        MCP server with no transport (only the ``.env`` sub-table, no base table
+        carrying ``command``) must fail LOUD — setup never writes a config that
+        bricks the host's parse."""
+        bad_template = (
+            '# _daecore_owned: codex.mcp_servers.daecore.env@1\n'
+            '[mcp_servers.daecore.env]\n'
+            "DAECORE_DAEMON_PORT = '7424'\n"
+        )
+        with pytest.raises(SetupError, match='without a transport'):
+            TomlBlockEngine().plan(
+                None, bad_template, '1.0.0', template_hash='aa11bb22',
+            )
+
+    def test_customized_still_respected_when_transport_intact(self, tmp_path):
+        """The heal path must NOT over-reach: when the base table (transport) is
+        present and only owned CONTENT was edited, that is genuine customization
+        — still CUSTOMIZED (respected), not force-healed."""
+        eng = TomlBlockEngine()
+        plan = eng.plan(None, TOML_TEMPLATE_MULTI, '1.0.0', template_hash='aa11bb22')
+        target = tmp_path / 'config.toml'
+        eng.apply(target, plan)
+        edited = target.read_text(encoding='utf-8').replace("'7424'", "'9999'")
+        plan2 = eng.plan(edited, TOML_TEMPLATE_MULTI, '1.0.0', template_hash='aa11bb22')
+        assert plan2.action == MergeAction.CUSTOMIZED
+
+    def test_prunes_retired_sentinel_marked_tool_blocks_only(self):
+        """A SENTINEL-MARKED per-tool table an older template shipped but the
+        current one dropped is a palimpsest and is pruned on refresh. A
+        sentinel-LESS table is NOT pruned: in Codex, `.tools.*` approval is USER
+        policy about Daecore's tools (the template invites adopters to manage
+        it), so an unmarked one is left untouched rather than silently reset."""
+        existing = (
+            '# _daecore_owned: codex.mcp_servers.daecore@1\n'
+            '[mcp_servers.daecore]\n'
+            "command = 'py'\n"
+            "args = ['relay.py']\n"
+            '\n'
+            '# _daecore_owned: codex.mcp_servers.daecore.env@1\n'
+            '[mcp_servers.daecore.env]\n'
+            "DAECORE_DAEMON_PORT = '7424'\n"
+            '\n'
+            '# _daecore_owned: codex.mcp_servers.daecore.tools.recall_lessons@1\n'
+            '[mcp_servers.daecore.tools.recall_lessons]\n'
+            'approval_mode = "approve"\n'
+            '\n'
+            '[mcp_servers.daecore.tools.user_added]\n'
+            'approval_mode = "auto"\n'
+            '\n'
+            "[mcp_servers.other]\n"
+            "command = 'keep-me'\n"
+        )
+        plan = TomlBlockEngine().plan(
+            existing, TOML_TEMPLATE_MULTI, '1.0.0', template_hash='NEWHASH1',
+        )
+        assert plan.action == MergeAction.STALE_REFRESH
+        # Sentinel-marked retired tool block pruned...
+        assert 'tools.recall_lessons]' not in plan.payload
+        # ...but the sentinel-LESS user-authored approval table is PRESERVED...
+        assert 'tools.user_added]' in plan.payload
+        assert 'approval_mode = "auto"' in plan.payload
+        # ...template blocks retained, unrelated user table untouched.
+        assert '[mcp_servers.daecore]' in plan.payload
+        assert '[mcp_servers.daecore.env]' in plan.payload
+        assert "command = 'keep-me'" in plan.payload
+
+    def test_prune_of_retired_block_above_a_shipped_one_does_not_corrupt(self):
+        """Regression guard: a retired sentinel-marked tool table ORDERED ABOVE
+        a still-shipped one must prune cleanly — the sentinel-marked prune's
+        block boundaries stop at the blank line / next sentinel, so it can never
+        eat the following block's `# _daecore_owned:` comment and produce a
+        duplicate table that fails TOML validation."""
+        template = (
+            '# _daecore_owned: codex.mcp_servers.daecore@1\n'
+            '[mcp_servers.daecore]\n'
+            "command = 'py'\n"
+            "args = ['relay.py']\n"
+            '\n'
+            '# _daecore_owned: codex.mcp_servers.daecore.tools.recall_risks@1\n'
+            '[mcp_servers.daecore.tools.recall_risks]\n'
+            'approval_mode = "approve"\n'
+        )
+        existing = (
+            '# _daecore_owned: codex.mcp_servers.daecore@1\n'
+            '[mcp_servers.daecore]\n'
+            "command = 'py'\n"
+            "args = ['relay.py']\n"
+            '\n'
+            '# _daecore_owned: codex.mcp_servers.daecore.tools.recall_lessons@1\n'
+            '[mcp_servers.daecore.tools.recall_lessons]\n'
+            'approval_mode = "approve"\n'
+            '\n'
+            '# _daecore_owned: codex.mcp_servers.daecore.tools.recall_risks@1\n'
+            '[mcp_servers.daecore.tools.recall_risks]\n'
+            'approval_mode = "approve"\n'
+        )
+        # Must NOT raise SetupError (duplicate table) and must converge cleanly.
+        plan = TomlBlockEngine().plan(existing, template, '1.0.0', template_hash='NEWHASH1')
+        assert plan.action == MergeAction.STALE_REFRESH
+        assert plan.payload.count('[mcp_servers.daecore.tools.recall_risks]') == 1
+        assert 'tools.recall_lessons]' not in plan.payload
+
+    def test_heal_preserves_user_edited_sibling_block(self):
+        """Minimal heal: when the base transport table is missing (damage) but a
+        SURVIVING owned block carries a user edit, healing restores the missing
+        transport WITHOUT reverting the edited sibling — the fix must not fight
+        the user to repair the damage."""
+        broken = (
+            '# _daecore_owned: codex.mcp_servers.daecore.env@1\n'
+            '[mcp_servers.daecore.env]\n'
+            "DAECORE_DAEMON_PORT = '9999'\n"  # user-edited (template ships 7424)
+        )
+        plan = TomlBlockEngine().plan(
+            broken, TOML_TEMPLATE_MULTI, '1.0.0', template_hash='aa11bb22',
+        )
+        assert plan.action == MergeAction.STALE_REFRESH
+        # Transport restored...
+        assert '[mcp_servers.daecore]' in plan.payload
+        assert "command = 'py'" in plan.payload
+        # ...and the user's edit to the surviving sibling is PRESERVED.
+        assert "DAECORE_DAEMON_PORT = '9999'" in plan.payload
+        assert "DAECORE_DAEMON_PORT = '7424'" not in plan.payload
+
+    def test_remove_strips_whole_owned_subtree_never_stranding_transport(self):
+        """Uninstall passes only the BASE sentinel, but the base table carries
+        the transport while `.env` / `.tools.*` are SEPARATE owned blocks.
+        Removing only the base would orphan them transport-less and brick Codex.
+        `remove` must strip the whole `mcp_servers.daecore` subtree so nothing
+        dangles — and leave unrelated user tables intact."""
+        import tomllib
+        existing = "model = 'gpt'\n\n" + TOML_TEMPLATE_MULTI + '\n[user.keep]\nvalue = 1\n'
+        result, removed = TomlBlockEngine().remove(existing, ['codex.mcp_servers.daecore@1'])
+        assert removed is True
+        doc = tomllib.loads(result)  # valid TOML, never an "invalid transport" brick
+        assert 'daecore' not in doc.get('mcp_servers', {})  # whole subtree gone
+        assert doc['user']['keep']['value'] == 1  # unrelated user table preserved
+
+    def test_remove_sweeps_non_sentinel_orphan_subtable(self):
+        """A user hand-added `[mcp_servers.daecore.tools.custom]` (no sentinel)
+        must not survive the server's removal transport-less — the structural
+        sweep drops any residual `mcp_servers.daecore*` table."""
+        import tomllib
+        existing = (
+            TOML_TEMPLATE_MULTI
+            + '\n[mcp_servers.daecore.tools.custom]\napproval_mode = "auto"\n'
+        )
+        result, _ = TomlBlockEngine().remove(existing, ['codex.mcp_servers.daecore@1'])
+        doc = tomllib.loads(result)
+        assert 'daecore' not in doc.get('mcp_servers', {})
+
+    def test_heals_present_but_transportless_base_table(self):
+        """A base table PRESENT but transport-less (its `command` rendered to '')
+        cannot be healed by appending — it must be REPLACED. `plan` must return a
+        STALE_REFRESH whose payload restores the transport, never raise."""
+        import tomllib
+        broken = TOML_TEMPLATE_MULTI.replace("command = 'py'", "command = ''")
+        plan = TomlBlockEngine().plan(
+            broken, TOML_TEMPLATE_MULTI, '1.0.0', template_hash='aa11bb22',
+        )
+        assert plan.action == MergeAction.STALE_REFRESH
+        doc = tomllib.loads(plan.payload)
+        assert doc['mcp_servers']['daecore']['command'] == 'py'  # transport restored
 
 
 MDC_TEMPLATE = (
