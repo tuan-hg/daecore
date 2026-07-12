@@ -1,6 +1,6 @@
 """Tests for :mod:`daecore.storage.dev_queries`.
 
-The demo-seed helper drives ``daecore ui --demo``. Pin three contracts:
+The demo-seed helper drives ``daecore console --demo``. Pin three contracts:
 
   - Refusal modes when the index is absent or empty.
   - Deterministic output for a given ``seed`` so screenshot reproducibility

@@ -53,17 +53,35 @@ to basic strings — `\U`, `\b`, `\t` would be interpreted as escapes.
 
 ## Tool approval
 
-Setup writes every tool block at `approval_mode = "approve"` (Codex's
-default). Flip to `"auto"` per-tool once you trust the surface:
+Every Daecore tool block renders the same `approval_mode`, sourced from
+Daecore config rather than hand-edited in this file. A direct edit inside
+an owned block is overwritten the next time `daecore setup` or
+`daecore update` re-renders it (`daecore update` runs setup's
+force-converge on every invocation). Set the value in the recommended
+user-global `~/.daecore/daecore.toml` so updates launched from any directory
+preserve it:
+
+```toml
+[setup.codex]
+approval_mode = "auto"   # default "approve" (Codex's own interactive default)
+```
+
+An optional workspace `./daecore.toml` overlays the global file per leaf key.
+A workspace can override this value deliberately; unrelated workspace setup
+keys continue to inherit the global approval mode.
+
+Then re-run `daecore setup --host codex --refresh-templates` (or let the
+next `daecore update` pick it up) to render it into every tool block:
 
 ```toml
 [mcp_servers.daecore.tools.recall_risks]
 approval_mode = "auto"
 ```
 
-`recall_*` tools are read-only over the local corpus; `remember`
-is local-only with lifecycle gating — both are safe candidates for
-`auto`.
+The setting applies uniformly to all four tool blocks — there is no
+per-tool override. `recall_*` tools are read-only over the local corpus;
+`remember` is local-only with lifecycle gating — both are safe candidates
+for `auto`.
 
 ## Handling an existing non-sentinel block
 

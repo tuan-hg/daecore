@@ -188,7 +188,7 @@ class WatcherPipelineTests(unittest.TestCase):
 class IndexWatcherTests(unittest.TestCase):
     """Verifies the second poll path: index DB rebuild_nonce → index_rebuilt.
 
-    `daecore refresh` runs out-of-process from `daecore ui`, so the only
+    `daecore refresh` runs out-of-process from `daecore console`, so the only
     way the UI knows is by polling the index DB metadata. These tests
     exercise that the watcher reads `rebuild_nonce` from `daecore_meta`
     and broadcasts `index_rebuilt` only when it actually changes.

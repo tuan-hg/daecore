@@ -154,7 +154,7 @@ eval = [
 live = [
     "watchdog>=4.0",
 ]
-# Daecore UI (`daecore ui`) — localhost FastAPI server + static
+# Daecore UI (`daecore console`) — localhost FastAPI server + static
 # React bundle. Optional extra; no runtime dependency from the wheel
 # core. `uvicorn[standard]` adds h11 + httptools + watchfiles +
 # websockets for production-grade ASGI. `networkx` powers Louvain

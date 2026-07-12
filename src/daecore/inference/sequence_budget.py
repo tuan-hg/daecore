@@ -23,12 +23,11 @@ TIER-1 BLAST RADIUS: this value re-geometries the entire dense embedding
 space -- every index built after a change to it differs from indexes built
 before.
 
-ADOPTED 2026-07-05: the deep+mid-stratified A/B CI (n=352, hybrid_rerank
-pipeline) came back CI-greenlit -- deep-tail hit@5 0.258->0.532 and
-MRR@20 0.189->0.410, both bootstrap CIs excluding zero, with zero mid-tier
-regression. That supersedes this module's earlier 3-arm/hit@10 result
-(above) as the adoption-gating evidence. Full record:
-docs/daecore/plan-phase-15.11-admission-chunking.md (slot 15.11 closeout).
+A later deep+mid-stratified A/B CI (n=352, hybrid_rerank pipeline) confirmed
+the tradeoff holds up: deep-tail hit@5 0.258->0.532 and MRR@20 0.189->0.410,
+both bootstrap CIs excluding zero, with zero mid-tier regression. That
+supersedes this module's earlier 3-arm/hit@10 result (above) as the
+adoption-gating evidence.
 Not covered by that CI: index-time re-embed latency at 1024 specifically
 has not been re-measured (see `inference.providers.rerank_providers` --
 "not re-measured at the current budget"); that is an operational-cost

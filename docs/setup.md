@@ -155,10 +155,19 @@ template rename across versions doesn't duplicate entries.
 
 ## Adopter configuration — `daecore.toml`
 
+The recommended user-global location is `~/.daecore/daecore.toml`. Settings
+there survive `daecore update` regardless of the directory from which it runs.
+An optional workspace `./daecore.toml` overlays the global file per leaf key;
+for example, a workspace daemon-port override does not mask a global Codex
+approval mode.
+
 ```toml
 [setup.daemon]
 port = 7424                   # changes propagate to Codex config.toml
 bind_host = "127.0.0.1"       # do not expose remotely without auth
+
+[setup.codex]
+approval_mode = "approve"     # or "auto"; rendered into every Codex tool block
 ```
 
 Prompt-time Claude behavior has two independent environment opt-outs:
@@ -247,20 +256,40 @@ The hooks always reference tools by their full `mcp__daecore__<name>` FQN
 so the agent can locate them via `ToolSearch(query="select:mcp__daecore__remember")`,
 but the extra round-trip is real friction. No host-side workaround
 exists today; Claude Code does not expose a `eagerLoad` / `toolPriority`
-knob in `settings.json`. Adopters using Codex CLI can flip per-tool
-`approval_mode = "auto"` to remove the approval-prompt friction (the
-Daecore Codex template comments document this).
+knob in `settings.json`. Adopters using Codex CLI can set
+`[setup.codex] approval_mode = "auto"` in `~/.daecore/daecore.toml` (then re-run
+`daecore setup`) to remove the approval-prompt friction across every
+Daecore tool block — see [`integration/codex.md`](integration/codex.md#tool-approval).
 
-## Removing Daecore from a project
+## Removing Daecore
 
-Use `daecore uninstall` to remove sentinel-owned Daecore setup
-artifacts while preserving the memory store by default:
+`daecore uninstall` removes the whole Daecore system by default, keeping ONLY
+the encrypted memory bundle — the store, its sealed key material, and an
+`orphaned.json` manifest — so a later `daecore install` can adopt it:
 
 ```bash
-daecore uninstall --scope all
+daecore uninstall          # remove the system; preserve the memory bundle
 ```
 
-Manual removal is also safe when you preserve sibling user entries:
+This stops the daemon, unwires host integration, and removes the side-by-side
+runtime, index, model caches, config/registry, and backups. The OS keychain is
+left intact so the bundle stays decryptable.
+
+To unwire host integration for one scope ONLY — leaving the Daecore system and
+memory data installed — pass `--scope`:
+
+```bash
+daecore uninstall --scope user      # or: --scope project
+```
+
+To remove everything, including the memory bundle and its OS-keychain entries
+(nothing survives; not reversible):
+
+```bash
+daecore uninstall --purge
+```
+
+Manual removal of host wiring is also safe when you preserve sibling user entries:
 
 | Artefact | Removal |
 |---|---|
@@ -336,15 +365,18 @@ Both should succeed.
 ### `daecore install` refuses OneDrive / Dropbox / Google Drive home
 
 Daecore's generated-memory store and daemon runtime state need local file
-semantics. If `DAECORE_HOME` or the default `~/.daecore` path is under a
-virtualized filesystem, `daecore install` exits before mutating install
-state.
+semantics. If `DAECORE_HOME` or the default `~/.daecore` path is on a
+network filesystem, has a cloud-backed reparse tag, or cannot be verified,
+`daecore install` exits before mutating install state. Folder names associated
+with OneDrive, Dropbox, or Google Drive provide a secondary advisory.
 
 Move `DAECORE_HOME` to a local-only path and rerun install. On Windows,
 use a path outside OneDrive, such as `%LOCALAPPDATA%\daecore`. Existing
-state can be moved with `daecore relocate-home --to %LOCALAPPDATA%\daecore`.
-The escape hatch is `daecore install --force-virtualized-fs`, which writes
-a persistent `fs_virtualization_acknowledged` doctor warning for that home.
+state can be moved with `daecore store relocate --to %LOCALAPPDATA%\daecore`.
+`daecore install --force-virtualized-fs` acknowledges only the folder-name
+advisory and writes a persistent `fs_virtualization_acknowledged` doctor
+warning. It cannot override network, cloud-tagged, unknown, or indeterminate
+filesystem findings.
 
 ### Other platforms
 

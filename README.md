@@ -33,19 +33,19 @@ search box.
 
 - **Hybrid retrieval pipeline** — BM25 (FTS5) + dense (sqlite-vec) + RRF / TM2C2 fusion, with optional cross-encoder rerank via `DAECORE_RERANK_MODE`, all local. SQLite single-file index. Refreshes reuse unchanged embeddings through a content-hash cache (a refresh with no source changes re-embeds nothing); a bare `daecore refresh` re-indexes the current workspace, `--all`/`--global` rebuilds every registered workspace, and the live file-watcher applies per-file deltas in the background. No cloud, no API keys, no recurring cost at query time.
 - **Fixed, hand-built MCP recall surface** — `recall_risks`, `recall_decisions`, `recall_constraints`, `recall_mechanism`, `recall_procedure` (facet-routed over stamped content), `recall_timeline` (date-ordered topic evolution: corpus + generated memory), `recall_history` (parameter-less recency: most-recently-modified across corpus and written + imported memory, derived excluded), and `recall_memory` (semantic search over generated adaptive memory). The recall surface is deliberately fixed; adding a `[[sources]]` entry feeds ingestion, not the tool list. The agent calls the tool whose intent matches the question's shape, not a generic `search()`.
-- **Daecore Console** — localhost FastAPI + React UI. 3D graph visualization of the corpus, recent activations as the agent retrieves, drag-to-pin layout, UMAP-3D embedding-space toggle, and read-only operational stats. Launch with `daecore ui`.
+- **Daecore Console** — localhost FastAPI + React UI. 3D graph visualization of the corpus, recent activations as the agent retrieves, drag-to-pin layout, UMAP-3D embedding-space toggle, and read-only operational stats. Launch with `daecore console`.
 - **Latency layer** — vocabulary preflight short-circuits short queries with no corpus-term overlap (saves the full ~100-250ms pipeline); reranker early-exit skips the cross-encoder when no candidate has reasonable dense affinity. Both fail open.
-- **Agentic maintenance + evidence** — `daecore maintain` gives MCP-aware agents a report-only memory health check; it is dev-only in default help and `--apply-safe` writes generated artifacts only. `daecore explain` returns retrieval provenance for queries and W3C PROV-style generated-memory provenance for `mem_*` ids, so agents and operators can verify context before relying on it.
+- **Agentic maintenance + evidence** — `daecore memory maintain` gives MCP-aware agents a report-only memory health check; it is dev-only in default help and `--apply-safe` writes generated artifacts only. `daecore report explain` returns retrieval provenance for queries and W3C PROV-style generated-memory provenance for `mem_*` ids, so agents and operators can verify context before relying on it.
 - **Adaptive generated memory** — MCP `remember`, CLI `daecore remember`, `daecore brief`, and `daecore memory ...` add short / long memory records under the Daecore home. Legacy plaintext homes use `~/.daecore/memory/`; encrypted homes use per-project SQLCipher `store.enc` files. Memories decay over time, useful recalls reinforce strength and half-life, burst intake enters overload probation, coactivation writes durable graph edges, generated-memory conflicts can emit agent reasoning packets for any MCP-aware agent to resolve, deterministic auto-resolution remains available, and repeated graph clusters can synthesize long-term candidates without mutating canonical source docs.
 - **Cross-runtime native memory import** — `daecore install` discovers dedicated Claude Code and Codex native-memory directories, asks for consent, and imports known memory files as lower-confidence Daecore generated memory with provenance metadata. The importer skips tables of contents, rollout summaries, skills, extensions, binaries, unknown filenames, and oversized files. Imported files are normalized through the universal parser, then stored as generated-memory records with parser/chunk metadata, generated-memory byte budgets, and Layer 4 scanner labels. `daecore memory sync-native` manually resynchronizes consented sources; when live reindex is enabled, the daemon also watches consented native-memory dirs, runs a daily native sync, and syncs new, changed, or removed native chunks. Removed native chunks are archived immediately and hard-pruned after three days unless the native source reappears first. Native imports are consumed through generated-memory recall; they are not embedded into the SQLite corpus index during import.
-- **Portable memory export/import** — `daecore export --format portable FILE` is the cross-machine generated-memory path. Plaintext homes export records-only JSONL with local paths tokenized; encrypted homes export an inspectable tar.gz with per-project records, events, edges, bindings, and conversations after TTY confirmation and keychain re-authentication. `daecore import FILE` restores and refreshes the index; `--force` is required before replacing a non-empty memory store, and encrypted force-import replaces stale destination projects that are absent from the archive.
-- **Full same-host backup/restore** — `daecore backup DIR` snapshots the SQLite index with SQLite's online backup API, copies plaintext generated-memory JSONL under the memory-store lock or encrypted per-project `store.enc` files without decrypting them, and includes the app-level write-ahead log so acknowledged pending writes survive restore. `daecore restore DIR` refuses to replace non-empty memory without `--force`, rolls back destination files if any restore step fails, and requires explicit key-migration confirmation for cross-machine full restore.
-- **Operator memory inspection** — `daecore inspect record MEMORY_ID` displays a generated-memory record, metadata, linked records, coactivation edges, and lifecycle events. The shortcut `daecore inspect MEMORY_ID` is also accepted. Inspection is CLI-only, not exposed through MCP, and writes an `inspect_invoked` audit event under the Daecore home.
-- **Recoverable forget** — `daecore forget --scope SCOPE`, `--before DATE`, and `--all` schedule generated-memory deletion after a 24-hour delay with exact typed confirmation. `daecore forget --status` lists pending operations, `--cancel ID` aborts during the delay window, and `daecore recover --from SNAPSHOT` restores an executed pre-forget snapshot within the 30-day recovery window. Forget is CLI-only and not exposed through MCP.
+- **Portable memory export/import** — `daecore store export --format portable FILE` is the cross-machine generated-memory path. Plaintext homes export records-only JSONL with local paths tokenized; encrypted homes export an inspectable tar.gz with per-project records, events, edges, bindings, and conversations after TTY confirmation and keychain re-authentication. `daecore store import FILE` restores and refreshes the index; `--force` is required before replacing a non-empty memory store, and encrypted force-import replaces stale destination projects that are absent from the archive.
+- **Full same-host backup/restore** — `daecore store backup DIR` snapshots the SQLite index with SQLite's online backup API, copies plaintext generated-memory JSONL under the memory-store lock or encrypted per-project `store.enc` files without decrypting them, and includes the app-level write-ahead log so acknowledged pending writes survive restore. `daecore store restore DIR` refuses to replace non-empty memory without `--force`, rolls back destination files if any restore step fails, and requires explicit key-migration confirmation for cross-machine full restore.
+- **Operator memory inspection** — `daecore report inspect record MEMORY_ID` displays a generated-memory record, metadata, linked records, coactivation edges, and lifecycle events. The shortcut `daecore report inspect MEMORY_ID` is also accepted. Inspection is CLI-only, not exposed through MCP, and writes an `inspect_invoked` audit event under the Daecore home.
+- **Recoverable forget** — `daecore store forget --scope SCOPE`, `--before DATE`, and `--all` schedule generated-memory deletion after a 24-hour delay with exact typed confirmation. `daecore store forget --status` lists pending operations, `--cancel ID` aborts during the delay window, and `daecore store recover --from SNAPSHOT` restores an executed pre-forget snapshot within the 30-day recovery window. Forget is CLI-only and not exposed through MCP.
 - **Security defaults** — model id allow-list, `[[sources]]` repo-root containment, MCP write-tool guard (`refresh_archive` requires `DAECORE_MCP_ALLOW_REFRESH=1`), native MCP tool deadlines (`DAECORE_MCP_TOOL_TIMEOUT_SEC`, default 30s), schema-mismatch errors with non-destructive readers, atomic build + Windows EBUSY recovery, control-char + length / threshold / `max_results` clamps on every MCP input.
-- **Local query log** — MCP recalls and `brief` calls append local NDJSON to `~/.daecore/queries.jsonl` by default so Console can show recent activations and coverage. Nothing is sent to a service. Disable writes with `DAECORE_QUERY_LOG=0`, override the path with `DAECORE_QUERY_LOG_PATH`, and clear from Console settings or `daecore observability reset` when needed.
-- **Event semantic conventions** — `mcp_events.jsonl`, `daemon_events.jsonl`, `reindex_events.jsonl`, `queries.jsonl`, the Archon audit log, and `adoption-ledger.jsonl` share a checked event-name registry and lightweight payload validation. Runtime writers drop unknown event names for known Daecore logs, and `daecore verify-events --home ~/.daecore` lints existing logs for CI or operator checks.
-- **Operational repair helpers** — `daecore hosts align` detects MCP host config drift, `daecore relocate-home --to PATH` moves Daecore state off virtualized filesystems, and the launcher enforces an overall daemon spawn budget so broken auto-spawns fail with an explicit action hint.
+- **Local query log** — MCP recalls and `brief` calls append local NDJSON to `~/.daecore/queries.jsonl` by default so Console can show recent activations and coverage. Nothing is sent to a service. Disable writes with `DAECORE_QUERY_LOG=0`, override the path with `DAECORE_QUERY_LOG_PATH`, and clear from Console settings or `daecore report observability reset` when needed.
+- **Event semantic conventions** — `mcp_events.jsonl`, `daemon_events.jsonl`, `reindex_events.jsonl`, `queries.jsonl`, the Archon audit log, and `adoption-ledger.jsonl` share a checked event-name registry and lightweight payload validation. Runtime writers drop unknown event names for known Daecore logs, and `daecore verify events --home ~/.daecore` lints existing logs for CI or operator checks.
+- **Operational repair helpers** — `daecore runtime hosts` detects MCP host config drift by default (`--apply` rewrites supported drifted configs), `daecore store relocate --to PATH` moves Daecore state off virtualized filesystems, and the launcher enforces an overall daemon spawn budget so broken auto-spawns fail with an explicit action hint.
 
 ## Why this exists
 
@@ -106,22 +106,24 @@ python -m pip install --force-reinstall --no-deps onnxruntime-directml
 <summary>Local-only Daecore home</summary>
 
 Daecore stores generated memory and daemon/runtime state under
-`~/.daecore` by default. `daecore install` refuses to run when that home
-is under a known virtualized filesystem such as OneDrive, Dropbox, or
-Google Drive because those layers can break the file consistency
-guarantees Daecore relies on.
+`~/.daecore` by default. `daecore install` refuses network filesystems,
+cloud-backed reparse points, and paths whose safety cannot be verified.
+It also flags names associated with sync providers such as OneDrive,
+Dropbox, or Google Drive because those layers can break the file
+consistency guarantees Daecore relies on.
 
-Move `DAECORE_HOME` to a local-only path before install. If you
-deliberately accept the data-integrity risk, pass
-`--force-virtualized-fs`; doctor will keep reporting the persistent
-`fs_virtualization_acknowledged` warning for that home.
+Move `DAECORE_HOME` to a local-only path before install. The
+`--force-virtualized-fs` option overrides only the folder-name advisory;
+it never overrides a network, cloud-tagged, unknown, or indeterminate
+filesystem. Doctor keeps reporting the persistent
+`fs_virtualization_acknowledged` warning after an advisory override.
 
 </details>
 
 <details>
 <summary>Backups: portable memory and same-host full restore</summary>
 
-Use `daecore export --format portable memory-archive` as the supported
+Use `daecore store export --format portable memory-archive` as the supported
 cross-machine backup for generated memory. Plaintext homes write
 records-only JSONL and replace local absolute paths with portable
 tokens. Encrypted homes write a tar.gz archive containing per-project
@@ -133,7 +135,7 @@ sidecars.
 Restore with:
 
 ```bash
-daecore import memory-archive
+daecore store import memory-archive
 ```
 
 Import refuses to replace a non-empty memory store unless you pass
@@ -143,13 +145,13 @@ cannot replay into the imported store. After a successful import,
 Daecore runs `daecore refresh` so the local index is rebuilt under
 the destination config.
 
-Use `daecore backup daecore-backup/` when you need a same-host full
+Use `daecore store backup daecore-backup/` when you need a same-host full
 snapshot, including the SQLite index, generated memory, and pending
 app-WAL writes. On encrypted homes the backup copies encrypted
 `store.enc` files without decrypting them. Restore with:
 
 ```bash
-daecore restore daecore-backup/
+daecore store restore daecore-backup/
 ```
 
 Restore refuses to replace existing generated memory unless you pass
@@ -171,7 +173,7 @@ cd your-project/
 pipx install daecore         # once per machine
 daecore install --yes        # config + warm + setup + refresh + doctor
 daecore search "how to handle webhook signatures"
-daecore ui                   # open Daecore Console in the browser
+daecore console               # open Daecore Console in the browser
 ```
 
 `daecore install` runs the normal bootstrap path. It autodetects the
@@ -205,24 +207,23 @@ The MCP write surface is intentionally narrow. `remember` writes generated memor
 | Command | Purpose |
 |---|---|
 | `daecore install [--yes]` | Happy-path bootstrap: config, model warm, host setup, refresh, and doctor |
-| `daecore warm` | Warm local cache with embedder + reranker bundles (~150 MB) |
+| `daecore runtime warm` | Warm local cache with embedder + reranker bundles (~150 MB) |
 | `daecore setup` | Wire Daecore into agent hosts — user-scope by default (`~/.claude`, `~/.codex`, `~/.cursor`); `--scope project` for an in-repo install |
 | `daecore refresh [--all]` | Re-index the current workspace (full rebuild with content-hash embedding reuse); `--all`/`--global` rebuilds every registered workspace |
-| `daecore export --format portable FILE` | Export a portable generated-memory archive |
-| `daecore import FILE [--force]` | Restore a portable generated-memory archive and refresh the index |
-| `daecore backup DIR [--force]` | Create a WAL-safe same-host backup directory |
-| `daecore restore DIR [--force] [--confirm-key-migration]` | Restore a full backup directory |
-| `daecore migrate schema-v2 [--home DIR]` | Normalize generated-memory JSONL records to the current v2 schema |
-| `daecore inspect record MEMORY_ID [--format json]` | Inspect a generated-memory record with metadata, related records, edges, events, and an audit trail |
+| `daecore store export --format portable FILE` | Export a portable generated-memory archive |
+| `daecore store import FILE [--force]` | Restore a portable generated-memory archive and refresh the index |
+| `daecore store backup DIR [--force]` | Create a WAL-safe same-host backup directory |
+| `daecore store restore DIR [--force] [--confirm-key-migration]` | Restore a full backup directory |
+| `daecore report inspect record MEMORY_ID [--format json]` | Inspect a generated-memory record with metadata, related records, edges, events, and an audit trail |
 | `daecore memory sync-native [--confirm-detected]` | Resynchronize consented Claude/Codex native-memory files into generated memory |
-| `daecore forget --scope SCOPE \| --before DATE \| --all` | Schedule generated-memory deletion after exact typed confirmation and a 24-hour delay |
-| `daecore forget --status [ID]` / `daecore forget --cancel ID` | List or cancel pending forget operations |
-| `daecore recover --from SNAPSHOT` | Restore an executed pre-forget snapshot within the recovery window |
+| `daecore store forget --scope SCOPE \| --before DATE \| --all` | Schedule generated-memory deletion after exact typed confirmation and a 24-hour delay |
+| `daecore store forget --status [ID]` / `daecore store forget --cancel ID` | List or cancel pending forget operations |
+| `daecore store recover --from SNAPSHOT` | Restore an executed pre-forget snapshot within the recovery window |
 | `daecore search QUERY` | Ad-hoc retrieval against the index |
-| `daecore stats` | Index health snapshot |
+| `daecore report stats` | Index health snapshot |
 | `daecore doctor` | Run health checks, including install/runtime, filesystem, MCP, index, and memory-store state; exits 1 on any FAIL |
-| `daecore ui` | Launch Daecore Console (localhost FastAPI + React UI) |
-| `daecore explain QUERY` | Show retrieval provenance and the evidence contract for each hit |
+| `daecore console` | Launch Daecore Console (localhost FastAPI + React UI) |
+| `daecore report explain QUERY` | Show retrieval provenance and the evidence contract for each hit |
 | MCP `brief(QUERY)` | Compose canonical corpus hits plus lifecycle-gated generated memory for agents |
 | `daecore remember TEXT` | Write or reinforce generated short / long memory |
 | `daecore brief QUERY` | Build an agent memory brief and reinforce included memories |
@@ -241,7 +242,7 @@ The MCP write surface is intentionally narrow. `remember` writes generated memor
 | `daecore memory capture-context --golden FILE --output FILE` | Capture live `brief`-equivalent JSON bundles; hidden from default memory help |
 | `daecore memory eval-context --golden FILE --bundle FILE` | Score saved `brief(..., format="json")` bundles for canonical-precedence and memory-noise failures; hidden from default memory help |
 | `daecore memory export-training [--dataset] [--output FILE]` | Export validated memory lifecycle labels, deterministic splits, and an optional manifest for future retriever/reranker tuning; hidden from default memory help |
-| `daecore maintain --json` | Agent-facing memory health report; hidden from default `--help`; `--apply-safe` writes generated artifacts only |
+| `daecore memory maintain --format json` | Agent-facing memory health report; hidden from default `--help`; `--apply-safe` writes generated artifacts only |
 
 Set `DAECORE_SHOW_DEV=1` to include hidden developer/diagnostic verbs in
 top-level help and hidden eval/curation verbs in `daecore memory --help`.
@@ -294,7 +295,7 @@ Full details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## At-rest encryption
 
-Encrypted canonical storage is bundled in the default install: SQLCipher is a base runtime dependency, and loaded configs default `security.encrypt_at_rest` to `true` for fresh homes. Existing plaintext homes are not silently migrated; run `daecore migrate-to-encrypted --no-dry-run` to preserve and move their JSONL memory into per-project SQLCipher databases under `<home>/projects/<id>/store.enc`. Stores are keyed via per-project HKDF derivation from an operator master key in the OS keychain. Daemon operational state stays plaintext for transparency. Operators retain control via `daecore export --format portable` (decrypted inspectable archive with TTY confirmation and keychain re-authentication) and `daecore backup` (same-host encrypted backup that never decrypts `store.enc`). No data leaves the machine; the operator's keychain is the trust root.
+Encrypted canonical storage is bundled in the default install: SQLCipher is a base runtime dependency, and loaded configs default `security.encrypt_at_rest` to `true` for fresh homes. Existing plaintext homes are not silently migrated; run `daecore store encrypt --no-dry-run` to preserve and move their JSONL memory into per-project SQLCipher databases under `<home>/projects/<id>/store.enc`. Stores are keyed via per-project HKDF derivation from an operator master key in the OS keychain. Daemon operational state stays plaintext for transparency. Operators retain control via `daecore store export --format portable` (decrypted inspectable archive with TTY confirmation and keychain re-authentication) and `daecore store backup` (same-host encrypted backup that never decrypts `store.enc`). No data leaves the machine; the operator's keychain is the trust root.
 
 ## License
 

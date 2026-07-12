@@ -6,6 +6,69 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: `daecore update` force-converges Daecore-owned host-config blocks
+  (2026-07-10).** The update flow now refreshes every Daecore-owned block to the
+  shipped template even when it has drifted or been edited, instead of skipping it
+  and asking the operator to run `setup --refresh-templates`. Owned blocks are
+  Daecore's operational surface; the merge is block-scoped, so surrounding user
+  content — and any file carrying no Daecore marker — is never touched. Manual
+  `daecore setup` / `setup --refresh-templates` still preserve customization (skip,
+  or a `.new` sidecar). This ends the recurring "host configs stale" signal that a
+  plain update could not clear.
+
+- **Changed: platform keychain entries are namespaced per Daecore home
+  (2026-07-10).** Each install's master, recovery, and audit-vault keys are
+  stored under an account tagged with that home's immutable UUID identity, so
+  relocating a home does not change its key address and two Daecore homes on
+  one machine never share a namespaced account. An existing store keyed under
+  the older un-namespaced account is read without promotion, validated against
+  the encrypted store, and only then copied into the namespaced account. A
+  purge deletes only this home's namespaced accounts and retains any legacy
+  shared account with an explicit receipt notice.
+
+- **Changed: `daecore doctor` no longer polls for updates unless auto-update is
+  enabled (2026-07-10).** The `update-available` check is gated on the same
+  opt-in the daemon's background updater uses; with update polling off (the
+  default), the check skips without making any network call, so a plain
+  `daecore doctor` stays fully local.
+
+- **Changed: the CLI command surface is regrouped under noun groups
+  (2026-07-09).** A small operator core stays top-level; the long tail nests
+  under `store`, `report`, `runtime`, `memory`, `verify`, and `archon`. This
+  is a breaking rename with no aliases — old spellings no longer parse, and
+  no compatibility shims are provided. Full mapping:
+
+  | Before | Now |
+  |---|---|
+  | `daecore backup` / `restore` / `export` / `import` / `forget` / `recover` / `prune` | `daecore store <same>` |
+  | `daecore relocate-home` | `daecore store relocate` |
+  | `daecore migrate-to-encrypted` | `daecore store encrypt` |
+  | `daecore migrate content-rekey` | `daecore store rekey` |
+  | `daecore stats` | `daecore report stats` |
+  | `daecore oci-report` | `daecore report oci` |
+  | `daecore routing-report` | `daecore report routing` |
+  | `daecore observability ...` | `daecore report observability ...` |
+  | `daecore explain` | `daecore report explain` |
+  | `daecore inspect ...` | `daecore report inspect ...` |
+  | `daecore info` | `daecore report info` |
+  | `daecore warm` | `daecore runtime warm` |
+  | `daecore hosts align` | `daecore runtime hosts` |
+  | `daecore reclassify` | `daecore memory reclassify` |
+  | `daecore correction revert` | `daecore memory revert-correction` |
+  | `daecore maintain` | `daecore memory maintain` |
+  | `daecore verify-events` / `verify-chain` / `verify-inclusion` / `verify-checkpoint` | `daecore verify events` / `chain` / `inclusion` / `checkpoint` |
+  | `daecore anchor export` | `daecore verify anchor` |
+  | `daecore breach status` | `daecore archon breach` |
+  | `daecore breach acknowledge` | `daecore archon acknowledge` |
+  | `daecore feedback submit` / `list` | `daecore archon feedback submit` / `list` |
+  | `daecore ui` | `daecore console` |
+  | `daecore update --enable` / `--disable` | `daecore update --auto on` / `--auto off` |
+
+  Removed outright: `daecore migrate schema-v2`, `daecore migrate
+  epistemic-backfill`, `daecore migrate drop-procedural-firing`, and the
+  `migrate` group container (its one remaining member is now
+  `daecore store rekey`).
+
 - **Changed: the corpus index is served from side-by-side generation files
   installed by an atomic pointer flip (2026-07-08).** A build writes
   `index.db.gen-NNNN` and installs it by rewriting `index.db.pointer.json`;

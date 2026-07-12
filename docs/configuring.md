@@ -199,7 +199,7 @@ value.
 
 | Var | Purpose |
 |---|---|
-| `DAECORE_HOME` | Override the default Daecore runtime/memory home (`~/.daecore`). Must be local-only; install refuses OneDrive, Dropbox, and Google Drive paths unless `--force-virtualized-fs` is passed. |
+| `DAECORE_HOME` | Override the default Daecore runtime/memory home (`~/.daecore`). Must be local-only. `--force-virtualized-fs` overrides only the folder-name advisory, not network, cloud-tagged, unknown, or indeterminate filesystems. |
 | `DAECORE_CONFIG` | Absolute path to the `daecore.toml` to load. |
 | `DAECORE_INDEX` | Override `[index] path`. |
 | `DAECORE_EMBED_MODEL` | Override `[embedder] model`. |
@@ -228,7 +228,7 @@ described above.
 ## Common config pitfalls
 
 - **Source path resolves outside the repo.** Daecore refuses by default. The error message tells you the resolved path. Either move the source inside the repo, or (carefully) set `DAECORE_ALLOW_OUTSIDE_REPO=1`.
-- **Daecore home is under a virtualized filesystem.** Move `DAECORE_HOME` / `~/.daecore` out of OneDrive, Dropbox, or Google Drive. `--force-virtualized-fs` exists only for operators who explicitly accept data-integrity risk, and leaves a persistent doctor warning.
+- **Daecore home is under an unsafe or virtualized filesystem.** Move `DAECORE_HOME` / `~/.daecore` to verified local storage. `--force-virtualized-fs` can acknowledge only a folder-name advisory for OneDrive, Dropbox, or Google Drive; property-based network, cloud-tagged, unknown, and indeterminate findings cannot be overridden. An advisory override leaves a persistent doctor warning.
 - **`recursive = false` + no `glob`.** `path = "docs"` with no glob and no recursive flag indexes only files directly under `docs/` — nested files are skipped silently. Add `recursive = true` and `glob = "*.md"`.
 - **`name` regex rejection.** `name = "How-To"` fails because of the uppercase + hyphen. Use `name = "how_to"`.
 - **Two sources writing to the same file.** Allowed but produces duplicate chunks. Daecore does not deduplicate across `[[sources]]` blocks.

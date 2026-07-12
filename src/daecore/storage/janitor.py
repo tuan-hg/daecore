@@ -15,10 +15,10 @@ that want a dry run just never call ``execute_prune``.
 Policies (kind -> what is pruned and when):
 
   reclassify_backup / content_rekey_backup
-      Family retention over the backup sets ``daecore reclassify``
+      Family retention over the backup sets ``daecore memory reclassify``
       (memory/migrations/content_migration.py:backup_store, called from
-      cli/memory_commands.py:cmd_reclassify) and ``daecore migrate
-      content-rekey --apply`` (cli/migration_v2_commands.py) leave behind.
+      cli/memory_commands.py:cmd_reclassify) and ``daecore store rekey
+      --apply`` (cli/migration_v2_commands.py) leave behind.
       A reclassify run gets its own ``reclassify-<UTC stamp>`` directory
       under ``<home>/backups/``; a content-rekey run instead reuses one
       persistent ``backups/content-rekey/`` directory and stamps every
@@ -32,7 +32,7 @@ Policies (kind -> what is pruned and when):
       mtime, not the moment the backup was taken.
 
   pre_forget_snapshot
-      Recovery snapshots ``daecore forget`` writes before a delayed
+      Recovery snapshots ``daecore store forget`` writes before a delayed
       deletion executes (memory/forget.py:_create_snapshot, under
       ``<home>/.../quarantine/pre-forget-<stamp>-<forget_id>/``). Pruned
       only once the snapshot's own recovery window has closed -- the same

@@ -33,11 +33,13 @@ then installs the GPU runtime last so the active ONNX provider becomes
 DirectML on Windows or CUDA on Linux/NVIDIA. Existing installs can run the
 same remediation with `daecore doctor --fix --yes`.
 
-Keep Daecore's home on local storage. `daecore install` refuses
-`DAECORE_HOME` / `~/.daecore` paths under OneDrive, Dropbox, or Google
-Drive unless you explicitly pass `--force-virtualized-fs`; forced installs
-leave a persistent `fs_virtualization_acknowledged` doctor warning. To move
-an existing home, run `daecore relocate-home --to <local-path>`.
+Keep Daecore's home on local storage. `daecore install` refuses network,
+cloud-tagged, unknown, and indeterminate filesystems. It also applies a
+folder-name advisory to paths under OneDrive, Dropbox, or Google Drive;
+only that advisory can be acknowledged with `--force-virtualized-fs`.
+The acknowledgement leaves a persistent `fs_virtualization_acknowledged`
+doctor warning. To move an existing home, run
+`daecore store relocate --to <local-path>`.
 
 ## The one command
 
@@ -71,7 +73,7 @@ daecore install --yes --host all
 you want to drive them individually:
 
 ```bash
-daecore warm            # 1. Pull embedder + reranker bundles (~150 MB, one-time).
+daecore runtime warm    # 1. Pull embedder + reranker bundles (~150 MB, one-time).
 daecore setup           # 2. Wire .claude/ .codex/ .cursor/ AGENTS.md hosts.
 daecore refresh         # 3. Index your markdown corpus.
 daecore doctor          # 4. Health checks; exits 1 on any [FAIL].
@@ -227,13 +229,13 @@ Two diagnostics first:
 
 ```bash
 daecore doctor
-daecore stats
+daecore report stats
 ```
 
 Common fixes:
 
 - `daecore doctor` reports `[FAIL] schema` → run `daecore refresh` to rebuild against the current schema.
-- `daecore stats` shows `chunks: 0` → your `[[sources]]` paths in `daecore.toml` don't match anything. The CLI prints the resolved paths + globs; review them.
+- `daecore report stats` shows `chunks: 0` → your `[[sources]]` paths in `daecore.toml` don't match anything. The CLI prints the resolved paths + globs; review them.
 - `daecore search` returns "(no matches above threshold)" → try `--threshold 0.20` (the default 0.30 is conservative) or `--pipeline dense` to skip BM25 fusion.
 
 If those don't help, [`troubleshooting.md`](troubleshooting.md) has

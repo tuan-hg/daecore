@@ -54,7 +54,7 @@ python -m pip install --force-reinstall --no-deps onnxruntime-directml
 Verify with `daecore doctor` → the `gpu` line should report a non-CPU
 provider.
 
-### `daecore warm` fails: `ERROR: model 'foo/bar' is not in the allow-list`
+### `daecore runtime warm` fails: `ERROR: model 'foo/bar' is not in the allow-list`
 
 **Cause:** allow-list of permitted embedder/reranker model names rejected
 your config.
@@ -152,7 +152,7 @@ processes first, back up the empty `index.db`, then copy the populated
 **Cause:** model download in progress. fastembed/HF lazy-fetch on first
 use, so the process can look idle while the model downloads.
 
-**Fix:** wait. If you want determinism, run `daecore warm` first
+**Fix:** wait. If you want determinism, run `daecore runtime warm` first
 (it pre-downloads). For repeated indexing without re-download, `HF_HOME`
 or `HUGGINGFACE_HUB_CACHE` should point at a persistent location.
 
@@ -185,7 +185,7 @@ penalize over-specific dense matches.
 **Cause:** the cross-encoder reranker failed to load. Daecore falls back
 to fusion-only ranking and logs the failure once per process.
 
-**Fix:** `daecore warm` re-caches the reranker. If the warning persists,
+**Fix:** `daecore runtime warm` re-caches the reranker. If the warning persists,
 check the reranker model name in `daecore.toml` is in the allow-list.
 After ~60 s daecore retries automatically (`_RERANKER_RETRY_SECONDS`).
 
@@ -320,12 +320,12 @@ for the common case.
 In rough order of effectiveness for typical corpora:
 
 1. **Use `daecore search`** for quick spot-checks. Run `daecore doctor`
-   and `daecore stats` to confirm the index is healthy and chunks are
+   and `daecore report stats` to confirm the index is healthy and chunks are
    indexed from every source.
 2. **Try `mode = "tm2c2"` with `alpha = 0.7-0.8`.** If the corpus has
    well-titled chunks, dense-leaning fusion often outperforms RRF.
 3. **Audit parser traces and source layout.** The shape detector emits trace metadata for every indexed file. Run `daecore doctor` — it surfaces low-confidence or misclassified files. If a file is being assigned the wrong shape, the doctor output shows the detected shape and the evidence that drove the classification; adjusting the file's structure (e.g. ensuring dated-entry bullets follow the expected `- TYPE (YYYY-MM-DD): body` format) is the recommended fix.
-4. **Run `daecore stats`** and check the per-source chunk count. If one
+4. **Run `daecore report stats`** and check the per-source chunk count. If one
    source dominates 10:1 over others, queries get crowded out by the
    dominant source.
 

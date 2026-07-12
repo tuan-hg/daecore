@@ -14,11 +14,12 @@ on-disk surface; bumps to one do NOT imply bumps to the others.
   records of an unsupported version
 - **Writer:** `daecore.memory.engine` stamps the current version on
   every record written
-- **Forward migration:** `daecore migrate schema-v2 [--home DIR]`
-  normalizes existing `memory/records.jsonl` rows through the current
-  `MemoryRecord` reader/writer. Older rows are migrated, current-version
-  rows are rewritten in canonical v2 form, and future versions are
-  rejected instead of being passed through.
+- **Forward migration:** the one-shot v2 normalization (older rows
+  migrated through the current `MemoryRecord` reader/writer,
+  current-version rows rewritten in canonical v2 form) has been applied
+  and its CLI verb removed. Future versions are rejected instead of
+  being passed through; the next format bump ships with its own
+  migration path.
 
 ## `SCHEMA_VERSION` (SQLite)
 

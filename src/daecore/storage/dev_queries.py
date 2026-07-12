@@ -6,7 +6,7 @@ import *`` in production code does not accidentally pull dev-only entry
 points into the public surface.
 
 The single public entry point is :func:`seed_demo_queries`, called by
-``daecore ui --demo`` to populate a query log with synthetic entries that
+``daecore console --demo`` to populate a query log with synthetic entries that
 exercise the UI's Queries panel renderer (file-path discriminator for
 ``brief`` rows, 7d Coverage heatmap taper, tool variety).
 
