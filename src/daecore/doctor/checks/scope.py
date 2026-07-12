@@ -11,6 +11,7 @@ from daecore.doctor.checks._common import (
     _is_current_actionable_event,
     _parse_event_datetime,
     _path_mtime_utc,
+    _store_presence,
 )
 
 
@@ -47,6 +48,20 @@ def _check_scope_default(config) -> DoctorFinding:
     scope = getattr(config, 'scope', None)
     if scope is None:
         return DoctorFinding('scope-default', 'SKIP', 'no scope config')
+    # No store yet: nothing to latch, and doctor must not write state into a
+    # zero-state home. Latching starts with the store — the relaxed baseline
+    # persists on the first run after it exists, so the one-shot transition
+    # INFO still fires for real installs. A probe ERROR skips too, but names
+    # the failure (the memory-store check owns the FAIL for it).
+    presence, presence_err = _store_presence(config)
+    if presence == 'error':
+        return DoctorFinding(
+            'scope-default', 'SKIP',
+            f'store presence could not be determined ({presence_err}); '
+            'see the memory-store finding',
+        )
+    if presence == 'absent':
+        return DoctorFinding('scope-default', 'SKIP', 'no memory store yet')
     mode = getattr(scope, 'mode', 'relaxed')
     auto = getattr(scope, '_auto_detected', False)
 

@@ -84,6 +84,8 @@ SignalName = Literal[
     'tpm-unavailable-after-opt-in',
     'machine-derived-tier-refused',
     'migration-verify-fail',
+    'update-available',
+    'seed-drift',
     'read-audit-rate',
     'salience-fire-unverified',
     'salience-relay',
@@ -105,6 +107,11 @@ class DoctorFinding:
     status: DoctorStatus
     message: str
     payload: object | None = None  # Reconciler-consumed structured data
+    # Full-length expansion of a summarized message (e.g. a long source
+    # enumeration collapsed to counts on the default screen). Rendered by
+    # `doctor --verbose`; always present in `--json`. None when the message
+    # already carries everything.
+    detail: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

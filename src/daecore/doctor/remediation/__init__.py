@@ -316,7 +316,7 @@ def _remediate_daemon_health_stale_fp(ctx: RemediationContext) -> RemediationOut
             status='fixed',
             detail=(
                 'dry-run: would stop any stale daemon listener, run '
-                '`daecore hosts align --apply`, and refresh the fingerprint marker'
+                '`daecore runtime hosts --apply`, and refresh the fingerprint marker'
             ),
         )
     try:
@@ -570,7 +570,7 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         fn=_remediate_daemon_health_stale_fp,
         description=(
             'Auto-clear stale daemon fingerprint via a host-align marker check; '
-            'when no marker is present, run `daecore hosts align --apply` first.'
+            'when no marker is present, run `daecore runtime hosts --apply` first.'
         ),
     ),
     'codex-cli-config-home': RemediationEntry(
@@ -593,7 +593,7 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
     'embedder': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='Run daecore warm or daecore setup to install the configured embedder bundle.',
+        description='Run daecore runtime warm or daecore setup to install the configured embedder bundle.',
     ),
     'setup-split-scope': RemediationEntry(
         tier=SafetyTier.AUTO,
@@ -677,6 +677,19 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
                     'in daecore.toml to index only declared [[sources]], add paths to '
                     '.daecoreignore, or set [discovery] cascade = true to accept and silence '
                     'this notice.',
+    ),
+    'update-available': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Run `daecore update` to install the newer release; doctor '
+                    'never self-updates as part of --fix.',
+    ),
+    'seed-drift': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Run `daecore update` to converge the active runtime with '
+                    'the pipx-installed version; doctor never self-updates as '
+                    'part of --fix.',
     ),
     'ingest-perf': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
@@ -786,14 +799,14 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
     'reconciler-readback': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='Run `daecore inspect reconcilers` to review the reconciler drift / '
-                    'breach evidence; for a BREACH, run `daecore breach acknowledge` after '
+        description='Run `daecore report inspect reconcilers` to review the reconciler drift / '
+                    'breach evidence; for a BREACH, run `daecore archon acknowledge` after '
                     'investigating the integrity break.',
     ),
     'content-rekey-pending': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='Back up the store, then run `daecore migrate content-rekey --apply` to '
+        description='Back up the store, then run `daecore store rekey --apply` to '
                     're-key legacy records onto their content-only id so exact-repeat writes '
                     'reinforce instead of duplicating; --fix has no safe automated path here.',
     ),
@@ -801,7 +814,7 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
         description='A previous content-rekey migration was interrupted -- a crash-recovery '
-                    'journal remains; re-run `daecore migrate content-rekey --apply` to finish '
+                    'journal remains; re-run `daecore store rekey --apply` to finish '
                     'repairing record-reference integrity from the journal; --fix has no safe '
                     'automated path here.',
     ),
@@ -828,12 +841,12 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
     'project-key-decrypt-fail': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='Inspect each affected project_key.enc; restore from `daecore backup` or re-derive via `daecore master rotate-key` when the rotate verb ships.',
+        description='Inspect each affected project_key.enc; restore from `daecore store backup` or re-derive via `daecore master rotate-key` when the rotate verb ships.',
     ),
     'page-checksum-mismatch': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='BREACH signal — stop writes to the affected project; restore from `daecore backup` or re-import a `daecore export` archive; review the host for media failure before re-enabling.',
+        description='BREACH signal — stop writes to the affected project; restore a known-good backup with `daecore store restore <backup-dir>` or `daecore store import <archive>`; review the host for media failure before re-enabling.',
     ),
     'tpm-unavailable-after-opt-in': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
@@ -848,7 +861,7 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
     'migration-verify-fail': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,
-        description='Inspect the migration_to_encrypted_failed event payload; plaintext source is preserved at `<home>/projects/<id>/.migrated_plaintext/` — investigate the root cause before retrying `daecore migrate-to-encrypted`.',
+        description='Inspect the migration_to_encrypted_failed event payload; plaintext source is preserved at `<home>/projects/<id>/.migrated_plaintext/` — investigate the root cause before retrying `daecore store encrypt`.',
     ),
     # Internal smoke entry — exercises the INTERACTIVE dispatch path so
     # the tier remains covered even when no real INTERACTIVE check is

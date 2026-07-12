@@ -172,6 +172,19 @@ def _check_env_shadow(config) -> DoctorFinding:
     return DoctorFinding('env-shadow', 'WARN', '; '.join(shadows) + ' (env overrides toml)')
 
 
+def _summarize_names(count_label: str, entries: list[str], *, max_inline: int = 4) -> tuple[str, str | None]:
+    """Compact one enumeration for the default doctor screen.
+
+    Up to ``max_inline`` entries render inline after the label; a longer
+    list renders as the label alone, with the full enumeration returned
+    separately for the ``--verbose`` / ``--json`` surfaces. Keeps a finding
+    to one readable line no matter how many sources it names.
+    """
+    if len(entries) <= max_inline:
+        return f"{count_label}: {', '.join(entries)}", None
+    return count_label, f"{count_label}: {', '.join(entries)}"
+
+
 def _check_source_quality(config) -> DoctorFinding:
     """Per-source post-refresh quality audit.
 
@@ -298,31 +311,46 @@ def _check_source_quality(config) -> DoctorFinding:
             if short_n / n > 0.80:
                 short_dominant.append(f'{src.name} ({100 * short_n // n}% short)')
 
+        # Each arm renders compact on the default screen (names inline only
+        # while the list stays short) and hands the full enumeration to
+        # `detail` — a workspace with hundreds of flagged sources must not
+        # bury every other finding under one wall of names.
         problems: list[str] = []
+        details: list[str] = []
+
+        def _arm(count_label: str, entries: list[str]) -> None:
+            compact, full = _summarize_names(count_label, entries)
+            problems.append(compact)
+            if full is not None:
+                details.append(full)
+
         if zero_chunks:
-            problems.append(f"{len(zero_chunks)} zero-chunk: {', '.join(zero_chunks)}")
+            _arm(f'{len(zero_chunks)} zero-chunk', zero_chunks)
         if single_chunk:
-            problems.append(f"{len(single_chunk)} single-chunk: {', '.join(single_chunk)}")
+            _arm(f'{len(single_chunk)} single-chunk', single_chunk)
         if short_dominant:
-            problems.append(f"{len(short_dominant)} short-dominant: {', '.join(short_dominant)}")
+            _arm(f'{len(short_dominant)} short-dominant', short_dominant)
         if low_abstain:
             flagged = [
                 f'{name} ({cnt} file{"" if cnt == 1 else "s"})'
                 for name, cnt in sorted(low_abstain.items())
             ]
-            problems.append(
-                f"{len(low_abstain)} low-confidence shape detection: "
-                f"{', '.join(flagged)}"
+            n_flagged_files = sum(low_abstain.values())
+            _arm(
+                f'low-confidence shape detection in {len(low_abstain)} '
+                f'source(s) / {n_flagged_files} file(s)',
+                flagged,
             )
         if stranded:
             flagged_s = [
                 f'{name} ({n} chunk{"" if n == 1 else "s"})'
                 for name, n in sorted(stranded.items())
             ]
-            problems.append(
-                f"{len(stranded)} facet-suppressed source(s) with unreachable "
-                f"unstamped chunks (classifier missing? add [[overrides]] pins "
-                f"or `type:` frontmatter): {', '.join(flagged_s)}"
+            _arm(
+                f'{len(stranded)} facet-suppressed source(s) with unreachable '
+                f'unstamped chunks (classifier missing? add [[overrides]] pins '
+                f'or `type:` frontmatter)',
+                flagged_s,
             )
         blob_dominant = [
             f'{name} ({100 * n_blob // per_source[name][0]}% oversized)'
@@ -331,16 +359,21 @@ def _check_source_quality(config) -> DoctorFinding:
             and n_blob / per_source[name][0] > 0.10
         ]
         if blob_dominant:
-            problems.append(
-                f"{len(blob_dominant)} oversized-unsplit "
-                f"(>{MAX_SECTION_CHARS}-char chunks, not split): "
-                f"{', '.join(blob_dominant)}"
+            _arm(
+                f'{len(blob_dominant)} oversized-unsplit '
+                f'(>{MAX_SECTION_CHARS}-char chunks, not split)',
+                blob_dominant,
             )
 
+        detail = '; '.join(details) if details else None
         if zero_chunks:
-            return DoctorFinding('source-quality', 'FAIL', '; '.join(problems))
+            return DoctorFinding(
+                'source-quality', 'FAIL', '; '.join(problems), detail=detail,
+            )
         if problems:
-            return DoctorFinding('source-quality', 'WARN', '; '.join(problems))
+            return DoctorFinding(
+                'source-quality', 'WARN', '; '.join(problems), detail=detail,
+            )
         return DoctorFinding(
             'source-quality', 'OK',
             f'{len(config.sources)} source(s) producing chunks',
@@ -501,15 +534,24 @@ def _check_discovery_cascade_notice(config) -> DoctorFinding:
                 'cascade has not broadened the corpus beyond declared [[sources]]',
             )
         n_files = sum(cascade_sources.values())
-        names = ', '.join(sorted(cascade_sources))
+        n_sources = len(cascade_sources)
+        # Counts only on the default screen — a broad workspace can cascade
+        # into hundreds of sources, and dumping every name buries the rest of
+        # the doctor run. The full per-source list rides on `detail`.
+        named = ', '.join(
+            f'{name} ({n} file{"" if n == 1 else "s"})'
+            for name, n in sorted(cascade_sources.items())
+        )
         return DoctorFinding(
             'discovery-cascade-notice', 'INFO',
             f'Discovery cascade is on by default and has indexed {n_files} '
-            f'file{"" if n_files == 1 else "s"} beyond your declared [[sources]] '
-            f'(non-declared source(s): {names}). If you scoped [[sources]] '
-            f'deliberately: set `[discovery] cascade = false` to index only '
-            f'declared sources, add paths to `.daecoreignore`, or set '
-            f'`[discovery] cascade = true` to accept and silence this notice.',
+            f'file{"" if n_files == 1 else "s"} across {n_sources} '
+            f'source{"" if n_sources == 1 else "s"} beyond your declared '
+            f'[[sources]]. If you scoped [[sources]] deliberately: set '
+            f'`[discovery] cascade = false` to index only declared sources, '
+            f'add paths to `.daecoreignore`, or set `[discovery] cascade = '
+            f'true` to accept and silence this notice.',
+            detail=f'non-declared source(s): {named}',
         )
     finally:
         conn.close()

@@ -101,7 +101,10 @@ def test_nothing_broadened_is_ok(tmp_path):
 def test_broadened_beyond_declared_fires_info(tmp_path):
     # Declared-sources-present + cascade-not-explicit + a non-declared
     # 'scratch' source with real corpus chunks -- all three firing
-    # conditions hold.
+    # conditions hold. The message carries COUNTS only; the source names
+    # ride on `detail` (a broad workspace can cascade into hundreds of
+    # sources, and a name dump on the default screen buries every other
+    # finding).
     from daecore.doctor import checks
 
     db = _make_index(tmp_path, [
@@ -112,11 +115,34 @@ def test_broadened_beyond_declared_fires_info(tmp_path):
     f = checks._check_discovery_cascade_notice(_cfg(db, "docs"))
     assert f.status == "INFO"
     assert "Discovery cascade is on by default" in f.message
-    assert "scratch" in f.message
     assert "2 file" in f.message  # 2 distinct source_paths under 'scratch'
+    assert "across 1 source" in f.message
+    assert "scratch" not in f.message
     assert "[discovery] cascade = false" in f.message
     assert "[discovery] cascade = true" in f.message
     assert ".daecoreignore" in f.message
+    assert f.detail is not None
+    assert "scratch (2 files)" in f.detail
+
+
+def test_broadened_many_sources_stays_one_line(tmp_path):
+    # 40 cascade sources: the message must stay a counts-only line — never
+    # an inline enumeration — while detail names every source with its
+    # file count.
+    from daecore.doctor import checks
+
+    rows = [("docs", "docs/a.md", "corpus")]
+    for i in range(40):
+        rows.append((f"stray_{i:02d}", f"stray_{i:02d}/f.md", "corpus"))
+    db = _make_index(tmp_path, rows)
+    f = checks._check_discovery_cascade_notice(_cfg(db, "docs"))
+    assert f.status == "INFO"
+    assert "40 file" in f.message
+    assert "across 40 sources" in f.message
+    assert "stray_00" not in f.message
+    assert f.detail is not None
+    assert "stray_00 (1 file)" in f.detail
+    assert "stray_39 (1 file)" in f.detail
 
 
 def test_memory_rows_excluded_from_broadening(tmp_path):

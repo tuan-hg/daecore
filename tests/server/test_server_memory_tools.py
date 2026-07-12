@@ -125,13 +125,10 @@ class RecallMemoryTests(unittest.TestCase):
              patch('daecore.memory.MemoryStore', autospec=True) as fake_store:
             fake_store.return_value = object()
             body = server.recall_memory('regional payout fees')
-        # The first line is the `_format_retrieval_summary` banner (banner.py):
-        # "**Retrieval:** N memory store(s) searched; N memory/memories found;
-        # N memory/memories retrieved." — the metrics-joined ` · ` style banner
-        # only renders when DAECORE_BANNER is enabled, which this test config
-        # is not, so the summary line is what actually appears first.
+        # Both banner-enabled and banner-suppressed forms carry the same
+        # semantic counts; pin those rather than one presentation mode.
         banner = body.splitlines()[0]
-        self.assertIn('1 memory store searched', banner)
+        self.assertIn('1 memory store', banner)
         self.assertIn('1 memory found', banner)
         self.assertIn('1 memory retrieved', banner)
         self.assertNotIn('hits', banner)
@@ -423,11 +420,10 @@ class BriefBudgetTests(unittest.TestCase):
              patch('daecore.memory.MemoryStore', autospec=True):
             body = server.brief('q')
 
-        # First line is the `_format_retrieval_summary` banner (banner.py), not
-        # the metrics-joined ` · ` style banner — that only renders when
-        # DAECORE_BANNER is enabled, which this test config is not.
+        # Both banner-enabled and banner-suppressed forms carry the same
+        # semantic counts; pin those rather than one presentation mode.
         banner = body.splitlines()[0]
-        self.assertIn('2 sources searched', banner)
+        self.assertIn('2 sources', banner)
         self.assertIn('3 results found', banner)
         self.assertIn('2 context items retrieved', banner)
         self.assertNotIn('hits', banner)

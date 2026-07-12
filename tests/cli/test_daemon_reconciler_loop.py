@@ -2,7 +2,7 @@
 
 Covers the daemon main-task wiring that dispatches every registered
 reconciler periodically AND the snapshot mechanism that makes
-``daecore inspect reconcilers`` work from operator-shell context
+``daecore report inspect reconcilers`` work from operator-shell context
 without crossing a process boundary into the daemon.
 The functions under test:
 

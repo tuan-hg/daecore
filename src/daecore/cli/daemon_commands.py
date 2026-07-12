@@ -10,6 +10,7 @@ from daecore import envconf, term
 from daecore.cli.common import _load_config, _load_daemon_config
 from daecore.daemon.identity import runtime_fingerprint
 from daecore.security.keys import bootstrap_master_key, derive_project_key
+from daecore.setup.fs_probe import read_virtualization_ack
 
 _LIFECYCLE_STATUS = {
     'created': 'ok',
@@ -189,20 +190,23 @@ def cmd_status(args):
     else:
         term.step('skip', 'daemon', detail='not running', stream=sys.stdout)
 
-    term.panel('environment', [
+    # One aligned block; a deliberately disabled scope is an operator choice,
+    # not a failure — it renders as plain state, with the re-enable action as
+    # a single hint below. Sentinel paths stay in --json (diagnostic detail).
+    env_rows = [
         ('home', str(report.daecore_home)),
         ('memory store', 'present' if report.memory_store_present else 'absent'),
-    ], stream=sys.stdout)
-
-    # A deliberately disabled scope is an operator choice, not a failure:
-    # `skip` (muted ‒) per the house vocabulary, never `fail` (red ✗).
-    user_state = 'disabled' if report.user_disabled else 'enabled'
-    term.step('skip' if report.user_disabled else 'ok', f'user scope  {user_state}',
-              detail=str(report.user_sentinel), stream=sys.stdout)
+        ('user scope', 'disabled' if report.user_disabled else 'enabled'),
+    ]
+    project_disabled = report.project_disabled and report.project_sentinel is not None
     if report.project_sentinel is not None:
-        project_state = 'disabled' if report.project_disabled else 'enabled'
-        term.step('skip' if report.project_disabled else 'ok', f'project scope  {project_state}',
-                  detail=str(report.project_sentinel), stream=sys.stdout)
+        env_rows.append(('project scope', 'disabled' if project_disabled else 'enabled'))
+    term.panel('environment', env_rows, stream=sys.stdout)
+    disabled_scopes = [name for name, off in (
+        ('user', report.user_disabled), ('project', project_disabled)) if off]
+    if disabled_scopes:
+        term.step('info', f"{' and '.join(disabled_scopes)} scope disabled",
+                  detail='re-enable with `daecore enable`', stream=sys.stdout)
 
     for note in report.notes:
         term.step('info', note, stream=sys.stdout)
@@ -327,6 +331,20 @@ def _preflight_warmup() -> None:
         )
 
 
+def _ensure_daemon_store_filesystems(config) -> None:
+    """Guard the system and effective store homes before daemon store use."""
+    from daecore.paths import effective_home, home
+    from daecore.storage.fs_safety import ensure_active_store_fs
+
+    homes: list[Path] = []
+    for candidate in (home(), effective_home(config)):
+        if candidate not in homes:
+            homes.append(candidate)
+    ack_present = read_virtualization_ack() is not None
+    for candidate in homes:
+        ensure_active_store_fs(candidate, ack_present=ack_present)
+
+
 def cmd_serve(args):
     """`daecore serve` — run the MCP server as a singleton HTTP daemon.
 
@@ -395,6 +413,15 @@ def cmd_serve(args):
                     file=sys.stderr,
                 )
                 _daemon_cfg = None
+            from daecore.storage.fs_safety import StoreFsUnsafeError
+            try:
+                _ensure_daemon_store_filesystems(_daemon_cfg)
+            except StoreFsUnsafeError as exc:
+                print(
+                    f"ERROR: daecore daemon refuses to start - {exc}",
+                    file=sys.stderr,
+                )
+                raise SystemExit(2) from None
             _bootstrap_cfg = _daemon_cfg
             from daecore.security.sqlcipher_keystore import KeystoreUnavailableError
             try:
@@ -851,8 +878,8 @@ def _start_scheduler(
         def _decay_task():
             from daecore.memory import MemoryStore
             from daecore.memory.decay import apply_decay
-            store = MemoryStore(config)
             try:
+                store = MemoryStore(config)
                 result = apply_decay(store, apply=True)
                 _log.info(
                     "daecore maintenance [memory_decay]: checked=%d decayed=%d applied=%s",
@@ -893,8 +920,8 @@ def _start_scheduler(
         def _synthesis_task():
             from daecore.memory import MemoryStore
             from daecore.memory.synthesis import synthesize_coactivations
-            store = MemoryStore(config)
             try:
+                store = MemoryStore(config)
                 created = synthesize_coactivations(store, apply=True)
                 _log.info(
                     "daecore maintenance [coactivation_synthesis]: created=%d",
@@ -950,7 +977,7 @@ once per minute under steady state. Tests override via the
 RECONCILER_STATE_SNAPSHOT_FILENAME: str = 'reconciler_state.json'
 """Per-iteration snapshot file written under ``<home>/.archon/``.
 
-``daecore inspect reconcilers`` reads this file to surface the live
+``daecore report inspect reconcilers`` reads this file to surface the live
 state of every registered reconciler without crossing a process
 boundary. The file is rewritten atomically each iteration.
 """
@@ -1364,12 +1391,29 @@ def cmd_doctor(args):
         return 1
 
     project_root = Path(getattr(args, 'project_root', None) or Path.cwd()).resolve()
-    # Live spinners while the slow probes (daemon socket/HTTP, codex
+    # One live phase line while the slow probes (daemon socket/HTTP, codex
     # subprocess, encrypted-store integrity) run — but only on the human
     # paths. --json keeps stdout a clean machine payload, so it runs the
     # batch silently. term auto-degrades on captured/non-TTY streams, so a
     # piped human run still emits bounded, escape-free progress lines.
     emit_progress = not bool(getattr(args, 'json', False))
+    show_all = bool(getattr(args, 'all', False))
+    # The flat human screen is decidable before the checks run (json/fix are
+    # flags; the Archon surface keys on meta.enc) — render its header FIRST so
+    # the live probe line runs beneath it and the verb keeps one shape:
+    # header, then probes, then findings, then the tally.
+    _home_pre = _resolve_doctor_home(config)
+    _flat_human = not (
+        bool(getattr(args, 'json', False))
+        or bool(getattr(args, 'fix', False))
+        or bool(getattr(args, 'three_state', False))
+        or (_home_pre is not None and (_home_pre / 'meta.enc').exists())
+    )
+    if _flat_human:
+        term.header('daecore doctor', 'full checklist' if show_all else None,
+                    stream=sys.stdout)
+    import time as _time
+    doctor_t0 = _time.monotonic()
     checks, memory_stats = run_all_checks(
         config, project_root, progress=emit_progress,
     )
@@ -1453,27 +1497,70 @@ def cmd_doctor(args):
     # reads distinctly from INFO (cyan ·) and the muted SKIP (‒). OK -> 'ok',
     # FAIL -> 'fail', SKIP -> 'skip', ACTIVATION -> 'fail' (loud: applicable-but-inactive).
     _step_status = {'OK': 'ok', 'FAIL': 'fail', 'SKIP': 'skip', 'WARN': 'warn', 'ACTIVATION': 'fail'}
-    term.header("daecore doctor", stream=sys.stdout)
-    term.report(
-        [
-            (_step_status.get(finding.status, 'info'), finding.name, finding.message)
-            for finding in checks
-        ],
-        stream=sys.stdout,
-    )
-    if fails or activations:
-        term.summary(
-            f'{activations} ACTIVATION, {fails} FAIL, {warns} WARN — '
-            'activate inactive features and fix FAIL items before continuing',
-            ok=False,
+    passed = summary['ok']
+    # SKIP is not applicable and INFO is an out-of-band notice, so neither
+    # belongs in the pass ratio. The denominator therefore always reconciles
+    # as OK + WARN + FAIL/ACTIVATION.
+    total = sum(1 for c in checks if c.status not in ('SKIP', 'INFO'))
+    problems = fails + activations
+    # Everything the operator might act on. SKIP is not-applicable and OK is
+    # silent in the default view — their counts fold into the tally line rather
+    # than stacking a row apiece.
+    surfaced = [c for c in checks if c.status not in ('OK', 'SKIP')]
+    elapsed = term._fmt_secs(_time.monotonic() - doctor_t0)
+
+    verbose = bool(getattr(args, 'verbose', False))
+    if show_all:
+        # Every row keeps its status glyph — in a checklist the per-row state
+        # IS the data.
+        term.report(
+            [
+                (_step_status.get(finding.status, 'info'), finding.name, finding.message)
+                for finding in checks
+            ],
             stream=sys.stdout,
         )
-        return 1
-    if warns:
-        term.summary(f'{warns} WARN — non-blocking; address as needed', stream=sys.stdout)
+        if verbose:
+            for finding in checks:
+                if finding.detail:
+                    print(term.style(f'      {finding.name}: {finding.detail}',
+                                     'dim', stream=sys.stdout))
     else:
-        term.summary('all checks passed', stream=sys.stdout)
-    return 0
+        # Problems-first: only the findings that need attention, each with its
+        # own message (which carries any per-finding remediation). A clean run
+        # renders nothing here — just the verdict below. Long enumerations are
+        # summarized in the message; --verbose expands the full list beneath
+        # its finding.
+        for finding in surfaced:
+            term.step(
+                _step_status.get(finding.status, 'info'),
+                finding.name,
+                detail=finding.message,
+                stream=sys.stdout,
+            )
+            if verbose and finding.detail:
+                print(term.style('      ' + finding.detail, 'dim', stream=sys.stdout))
+
+    if not surfaced:
+        # Truly clean — the one bold verdict, carrying the passed count.
+        term.summary(f'all {passed} checks passed', elapsed=elapsed, stream=sys.stdout)
+        return 0
+
+    # Problems and/or advisories surfaced: a quiet dim tally rather than a bold
+    # verdict (the per-row glyphs already carry state), then the repair + `--all`
+    # pointers.
+    _render_doctor_tally(passed, total, warns, problems, elapsed=elapsed, stream=sys.stdout)
+    if problems or warns:
+        term.fix_hint('daecore doctor --fix', stream=sys.stdout)
+    if not verbose and any(
+        f.detail for f in (checks if show_all else surfaced)
+    ):
+        print(term.style("  full lists with `daecore doctor --verbose`",
+                         'dim', stream=sys.stdout))
+    if not show_all:
+        print(term.style("  see every check with `daecore doctor --all`",
+                         'dim', stream=sys.stdout))
+    return 1 if problems else 0
 
 
 def _resolve_doctor_home(config) -> Path | None:
@@ -1486,3 +1573,25 @@ def _resolve_doctor_home(config) -> Path | None:
         return _home()
     except Exception:
         return None
+
+
+def _render_doctor_tally(
+    passed: int, total: int, warns: int, problems: int, *, elapsed: str, stream,
+) -> None:
+    """Render doctor's closing tally: a dim ``N of M checks passed [· W
+    warnings] [· P problems]`` line with the elapsed right-aligned dim.
+
+    A quiet summary, never a bold verdict — the per-row ``✗``/``▲``/``·``
+    glyphs above already carry the state. The bold ``✔ all N checks passed``
+    verdict is reserved for the all-clean case, which never reaches here.
+    """
+    sep = f' {term.glyph("·", stream)} '
+    parts = [f'{passed} of {total} checks passed']
+    if warns:
+        parts.append(f'{warns} warning' if warns == 1 else f'{warns} warnings')
+    if problems:
+        parts.append(f'{problems} problem' if problems == 1 else f'{problems} problems')
+    body = '  ' + term.style(sep.join(parts), 'dim', stream=stream)
+    line = term._align_right(body, term.style(elapsed, 'dim', stream=stream), stream)
+    stream.write('\n' + line + '\n')
+    stream.flush()

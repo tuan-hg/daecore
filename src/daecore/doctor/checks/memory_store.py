@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from daecore.doctor.checks._common import DoctorFinding
+from daecore.doctor.checks._common import DoctorFinding, _store_presence
 
 # === Memory store helpers + checks ===
 
@@ -60,9 +60,34 @@ def _memory_stats(config) -> dict:
         'files': {},
         'issues': [],
     }
+    # Probe before constructing: MemoryStore lazily provisions the encrypted
+    # store (and seals key material) when none exists, and a health check must
+    # never leave a zero-state home having written state. No store on disk is
+    # a valid, healthy pre-first-memory condition — but a probe ERROR is not:
+    # a permissions/filesystem failure on a real store must surface as a
+    # problem, never masquerade as a healthy zero-state home.
+    presence, presence_err = _store_presence(config)
+    if presence == 'error':
+        stats['status'] = 'FAIL'
+        stats['issues'].append(
+            f'store presence could not be determined ({presence_err}); '
+            'check permissions on the Daecore home'
+        )
+        return stats
+    if presence == 'absent':
+        return stats
+
     try:
-        from daecore.memory import MemoryStore
-        store = MemoryStore(config)
+        from daecore.memory.store import MemoryStore, StoreNotProvisionedError
+        store = MemoryStore(config, create=False)
+    except StoreNotProvisionedError:
+        # The presence guard above is home-scoped, but MemoryStore routes
+        # PROJECT-scoped (DAECORE_PROJECT_ID). A home that has SOME
+        # provisioned project can still route to a DIFFERENT, unprovisioned
+        # one; create=False raises here rather than provisioning that ghost
+        # project just to answer a health check. Read it exactly like the
+        # home-wide absent case.
+        return stats
     except Exception as exc:  # noqa: BLE001 — doctor should report, not crash.
         stats['status'] = 'FAIL'
         stats['issues'].append(f'memory store unavailable: {type(exc).__name__}: {exc}')
@@ -161,6 +186,13 @@ def _format_count_map(counts: dict) -> str:
 
 
 def _check_memory_store_from_stats(stats: dict) -> DoctorFinding:
+    if (stats.get('path') is None and not stats.get('issues')
+            and stats.get('status') == 'OK'):
+        # The pre-first-memory state: nothing on disk yet, nothing wrong.
+        return DoctorFinding(
+            'memory-store', 'OK',
+            'no store yet — the first `daecore remember` creates it',
+        )
     path = stats.get('path') or 'unavailable'
     msg = (
         f"{path} ({stats['records']} records, {stats['active_records']} active; "

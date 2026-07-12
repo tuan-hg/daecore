@@ -18,6 +18,7 @@ synthesize_coactivations) via monkeypatch so no real store is opened.
 """
 from __future__ import annotations
 
+import logging
 import sys
 import threading
 from pathlib import Path
@@ -63,6 +64,36 @@ class DefaultConfigTests:
         cfg = _make_cfg()
         daemon_commands._start_scheduler(config=cfg)
         assert not (tmp_path / 'scheduler_state.json').exists()
+
+
+def test_maintenance_store_fs_refusal_logs_full_reason(
+    monkeypatch,
+    tmp_path,
+    caplog,
+):
+    import daecore.memory as memory_package
+    from daecore.storage.fs_safety import StoreFsUnsafeError
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setattr(
+        memory_package,
+        'MemoryStore',
+        lambda _config: (_ for _ in ()).throw(
+            StoreFsUnsafeError('rule=cloud-tag; relocate first'),
+        ),
+    )
+    stop = threading.Event()
+
+    with caplog.at_level(logging.ERROR):
+        scheduler = daemon_commands._start_scheduler(
+            config=_make_cfg(decay_enabled=True),
+            stop_event=stop,
+            wake_sec=9999.0,
+        )
+    stop.set()
+
+    assert scheduler is not None
+    assert 'StoreFsUnsafeError: rule=cloud-tag; relocate first' in caplog.text
 
 
 class DecayOnlyTests:

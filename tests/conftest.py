@@ -211,6 +211,7 @@ def _daecore_env_isolation(tmp_path):
         'DAECORE_ROOT',
         'DAECORE_PROFILE_LOG_PATH',
         'DAECORE_HOOK_DATA_DIR',
+        'DAECORE_SEED_VENV',
         'CODEX_HOME',
         'CLAUDE_CONFIG_DIR',
     ):

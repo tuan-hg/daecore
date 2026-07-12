@@ -96,7 +96,7 @@ def test_action_hint_round_trip(tmp_path, monkeypatch):
             "timestamp": _now_iso(),
             "kind": "update.install_failed",
             "level": "error",
-            "action_hint": "run daecore doctor --fix and retry daecore update --enable",
+            "action_hint": "run daecore doctor --fix and retry daecore update",
         },
     ])
 

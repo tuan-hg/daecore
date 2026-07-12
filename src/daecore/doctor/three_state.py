@@ -223,7 +223,7 @@ def render_three_state(
         lines.append(f'BREACH SIGNAL ({len(view.breach_signals)}) — immediate operator action:')
         for f in view.breach_signals:
             lines.append(f' ✗ {f.name:30s} {f.message}')
-        lines.append(' Action: run `daecore breach acknowledge --reason "."`')
+        lines.append(' Action: run `daecore archon acknowledge --acknowledge-breach --reason "."`')
     if view.internal_handling:
         lines.append('')
         lines.append(f'INTERNAL — Archon handling ({len(view.internal_handling)}):')
@@ -234,7 +234,7 @@ def render_three_state(
         lines.append(f'ESCALATION — upstream patch required ({len(view.upstream_patch_required)}):')
         for f in view.upstream_patch_required:
             lines.append(f' ⌛ {f.name:30s} {f.message}')
-        lines.append(' Action: pull next Daecore update when available (Q15-B channel)')
+        lines.append(' Action: pull the next Daecore update when available')
     if view.operator_hardware_action:
         lines.append('')
         lines.append(f'ESCALATION — operator hardware action ({len(view.operator_hardware_action)}):')

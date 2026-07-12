@@ -113,6 +113,48 @@ class CmdServeLockWiringTests:
         # startup race as a real failure.
         assert rc == 0, f"expected rc=0 on LockHeldError, got rc={rc}"
 
+    def test_cmd_serve_refuses_unsafe_effective_store_before_key_bootstrap(
+        self,
+        monkeypatch,
+        tmp_path,
+        capsys,
+    ):
+        """System and effective store homes are guarded before stores can open."""
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+
+        from daecore import cli
+        from daecore import server as srv_mod
+        from daecore.cli import daemon_commands as cli_daemon
+        from daecore.storage import fs_safety
+
+        effective = tmp_path / 'relocated-store'
+        config = types.SimpleNamespace(memory_root=effective / 'memory')
+        monkeypatch.setattr(cli_daemon, '_load_daemon_config', lambda: config)
+        guarded: list[Path] = []
+
+        def guard(candidate, *, ack_present=False):
+            guarded.append(candidate)
+            if candidate == effective:
+                raise fs_safety.StoreFsUnsafeError(
+                    'rule=drive-remote; injected unsafe effective store'
+                )
+
+        monkeypatch.setattr(fs_safety, 'ensure_active_store_fs', guard)
+        monkeypatch.setattr(cli_daemon, 'read_virtualization_ack', lambda: None)
+        monkeypatch.setattr(
+            cli_daemon,
+            'bootstrap_master_key',
+            lambda _config: pytest.fail('key bootstrap must run after filesystem guards'),
+        )
+        _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, srv_mod)
+
+        with pytest.raises(SystemExit) as exc_info:
+            cli.cmd_serve(_make_args(tmp_path))
+
+        assert exc_info.value.code == 2
+        assert guarded == [tmp_path, effective]
+        assert 'injected unsafe effective store' in capsys.readouterr().err
+
 
 class LockContractIntegrationTests:
     """Semantic contract test — uses REAL acquire_exclusive, not a tracker.

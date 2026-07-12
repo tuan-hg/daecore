@@ -151,6 +151,15 @@ EXPECTED_BUCKET: dict[str, str] = {
     'content-rekey-pending': 'upstream_patch_required',
     'content-rekey-integrity': 'upstream_patch_required',
     'setup-template-drift': 'upstream_patch_required',
+    # update-available emits INFO / OK / SKIP in production (never FAIL) — the
+    # synthetic FAIL this contract constructs exercises only the NAME route,
+    # which (not being in any name set) correctly falls to the upstream
+    # catch-all, same shape as discovery-cascade-notice above.
+    'update-available':     'upstream_patch_required',
+    # seed-drift emits WARN / OK / SKIP; its fix is the operator running
+    # `daecore update`, so like update-available it has no name-set home and
+    # the synthetic FAIL falls to the upstream catch-all.
+    'seed-drift':           'upstream_patch_required',
 }
 
 

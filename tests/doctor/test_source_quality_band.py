@@ -70,9 +70,30 @@ def test_abstain_band_warns(tmp_path):
     f = checks._check_source_quality(_cfg(db, "docs", "mystery"))
     assert f.status == "WARN"
     assert "low-confidence shape detection" in f.message
-    assert "mystery" in f.message  # the abstaining source is named
+    assert "mystery" in f.message  # a short list stays inline
     # one distinct source_path abstained, even though it has 2 chunks
     assert "mystery (1 file)" in f.message
+
+
+def test_many_abstaining_sources_summarize_to_counts(tmp_path):
+    # A long flagged-source list collapses to counts on the default screen —
+    # the full enumeration rides on `detail` for --verbose / --json. Without
+    # this, one broad workspace turns the finding into a wall of names that
+    # buries every other doctor row.
+    from daecore.doctor import checks
+
+    names = [f"stray{i:02d}" for i in range(8)]
+    rows = [("docs", "docs/a.md", _LONG, None)]
+    for n in names:
+        rows.append((n, f"{n}/x.md", _LONG, _abstain()))
+    db = _make_index(tmp_path, rows)
+    f = checks._check_source_quality(_cfg(db, "docs", *names))
+    assert f.status == "WARN"
+    assert "low-confidence shape detection in 8 source(s) / 8 file(s)" in f.message
+    assert "stray00" not in f.message
+    assert f.detail is not None
+    assert "stray00 (1 file)" in f.detail
+    assert "stray07 (1 file)" in f.detail
 
 
 def test_low_band_also_warns(tmp_path):

@@ -363,7 +363,9 @@ class SetupTemplateDriftExemptionTests:
         from daecore.setup.cli import HOST_NAMES
         monkeypatch.setattr(
             'daecore.setup.config.load_setup_config',
-            lambda *a, **k: SimpleNamespace(daemon_port=7424, daemon_bind_host='127.0.0.1'),
+            lambda *a, **k: SimpleNamespace(
+                daemon_port=7424, daemon_bind_host='127.0.0.1', codex_approval_mode='approve',
+            ),
         )
         monkeypatch.setattr(
             'daecore.setup.detection.detect_all',

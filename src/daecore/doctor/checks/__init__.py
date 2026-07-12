@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import sys
 import time
 from collections.abc import Callable
@@ -131,8 +132,9 @@ from daecore.inference.accelerator import (
     detect_accelerator_status,
     format_runtime_install_hint,
 )
-from daecore.paths import home
-from daecore.setup.fs_probe import probe_daecore_home, read_virtualization_ack
+from daecore.paths import effective_home, home
+from daecore.setup.fs_probe import read_virtualization_ack
+from daecore.storage.fs_safety import probe_path_safety
 
 try:
     import watchdog as _watchdog  # noqa: F401
@@ -240,11 +242,71 @@ def _check_gpu() -> DoctorFinding:
     )
 
 
-def _check_fs_virtualization() -> DoctorFinding:
-    """Surface virtualized-filesystem risk and permanent acknowledgements."""
+def _check_fs_virtualization(config) -> DoctorFinding:
+    """Render the active-store filesystem verdict and acknowledgement scope."""
+    from daecore.paths import home
+
     acknowledgement = read_virtualization_ack()
-    finding = probe_daecore_home()
-    if acknowledgement is not None:
+    targets = [('system_home', home())]
+    store_home = effective_home(config)
+    if store_home != targets[0][1]:
+        targets.append(('effective_store_home', store_home))
+    verdicts = [
+        (scope, probe_path_safety(path))
+        for scope, path in targets
+    ]
+
+    def _priority(item) -> int:
+        _scope, candidate = item
+        if candidate.rule == 'retired-marker':
+            return 5
+        if candidate.status == 'indeterminate':
+            return 4
+        if candidate.status == 'unsafe' and not candidate.overridable:
+            return 3
+        if candidate.status == 'unsafe':
+            return 2
+        return 1
+
+    scope, verdict = max(verdicts, key=_priority)
+    scope_text = f'scope={scope}; ' if len(targets) > 1 else ''
+    prefix = (
+        f'Filesystem safety {scope_text}rule={verdict.rule}; '
+        f'final_path={verdict.final_path}; '
+    )
+
+    if verdict.rule == 'retired-marker':
+        return DoctorFinding(
+            'fs-virtualization',
+            'FAIL',
+            prefix
+            + 'override_ack=does not apply. '
+            + verdict.detail
+            + ' This is a retained backup copy; restore or adopt it explicitly '
+            'instead of serving from it.',
+        )
+
+    if verdict.status == 'indeterminate':
+        return DoctorFinding(
+            'fs-virtualization',
+            'FAIL',
+            prefix
+            + 'override_ack=does not apply. Could not verify filesystem safety: '
+            + verdict.detail
+            + ' Move it with `daecore store relocate --to <local path>`.',
+        )
+
+    if verdict.status == 'unsafe' and not verdict.overridable:
+        return DoctorFinding(
+            'fs-virtualization',
+            'FAIL',
+            prefix
+            + 'override_ack=does not apply. '
+            + verdict.detail
+            + ' Move it with `daecore store relocate --to <local path>`.',
+        )
+
+    if verdict.status == 'unsafe' and acknowledgement is not None:
         kind = str(acknowledgement.get('kind') or 'unknown')
         path = str(acknowledgement.get('path') or 'unknown path')
         action_hint = str(
@@ -254,22 +316,39 @@ def _check_fs_virtualization() -> DoctorFinding:
         return DoctorFinding(
             'fs-virtualization',
             'WARN',
+            prefix
+            + 'override_ack=applies and is present. '
             'fs_virtualization_acknowledged: install was forced under '
             f'{kind} at {path}. {action_hint}',
         )
-    if finding is not None:
+
+    if verdict.status == 'unsafe':
         return DoctorFinding(
             'fs-virtualization',
             'FAIL',
-            'Daecore home is under a known virtualized filesystem. '
-            f'{finding.detail} Re-run install after moving DAECORE_HOME, '
+            prefix
+            + 'override_ack=available but not present. '
+            + verdict.detail
+            + ' Re-run install after moving DAECORE_HOME, '
             'or pass --force-virtualized-fs to acknowledge data-integrity risk. '
-            f'{finding.action_hint}',
+            'Move DAECORE_HOME to a local-only path.',
         )
+
+    if acknowledgement is not None:
+        kind = str(acknowledgement.get('kind') or 'unknown')
+        path = str(acknowledgement.get('path') or 'unknown path')
+        return DoctorFinding(
+            'fs-virtualization',
+            'WARN',
+            prefix
+            + 'override_ack=present but not applicable to the current safe path. '
+            f'fs_virtualization_acknowledged remains recorded for {kind} at {path}.',
+        )
+
     return DoctorFinding(
         'fs-virtualization',
         'OK',
-        'Daecore home is not under a known virtualized filesystem.',
+        prefix + 'override_ack=not applicable. ' + verdict.detail,
     )
 
 
@@ -470,9 +549,11 @@ def _check_event_log_errors() -> DoctorFinding:
     errors = _event_log_errors()
     if not errors:
         return DoctorFinding('event-log-errors', 'OK', 'no errors currently in event logs')
-    # Render a compact summary.
+    # Compact summary: three samples inline; the remainder count reflects
+    # exactly what is NOT shown, and the fuller list (capped at 10) rides on
+    # `detail` for --verbose / --json.
     lines = []
-    for rec in errors[:10]:  # cap display at 10 to keep doctor readable
+    for rec in errors[:10]:
         kind = rec.get('kind', '?')
         ts = rec.get('timestamp') or rec.get('ts', '?')
         hint = rec.get('action_hint', '')
@@ -481,11 +562,18 @@ def _check_event_log_errors() -> DoctorFinding:
             msg += f" — {hint}"
         lines.append(msg)
     total = len(errors)
-    tail = f" (+{total - 10} more)" if total > 10 else ""
+    inline = lines[:3]
+    tail = f" (+{total - len(inline)} more)" if total > len(inline) else ""
+    detail = None
+    if total > len(inline):
+        detail = '; '.join(lines)
+        if total > len(lines):
+            detail += f' (+{total - len(lines)} more)'
     return DoctorFinding(
         'event-log-errors',
         'WARN',
-        f"{total} error event(s){tail}: {'; '.join(lines[:3])}",
+        f"{total} error event(s){tail}: {'; '.join(inline)}",
+        detail=detail,
     )
 
 
@@ -640,7 +728,7 @@ _HOST_ALIGN_MARKER_TTL_SEC = 24 * 3600  # 24h — generous enough to survive
 
 
 def _host_align_marker_fresh(current_fingerprint: str) -> bool:
-    """Return True when ``daecore hosts align --apply`` ran recently.
+    """Return True when ``daecore runtime hosts --apply`` ran recently.
 
     Used by ``daemon-health`` to auto-clear the stale-fingerprint WARN
     once the operator has aligned host configs. Stays conservative:
@@ -749,6 +837,16 @@ def _check_codex_cli_config_home(project_root: Path) -> DoctorFinding:
     if not has_daecore_config:
         return DoctorFinding('codex-cli-config-home', 'SKIP', 'no Daecore Codex config found')
 
+    # Static host-safety validation FIRST — no subprocess, and no CODEX_HOME
+    # short-circuit. A Daecore MCP server with no transport, or an unparseable
+    # config, makes Codex reject the WHOLE file ("invalid transport") so the CLI
+    # will not launch at all. That is a hard FAIL an operator must heal, and it
+    # must surface even when CODEX_HOME is set or the `codex` binary is absent.
+    for _cfg_path in (codex_config, project_config):
+        _verdict = _codex_config_transport_finding(_cfg_path)
+        if _verdict is not None:
+            return _verdict
+
     if codex_home_env:
         return DoctorFinding(
             'codex-cli-config-home',
@@ -820,6 +918,73 @@ def _codex_config_mentions_daecore(path: Path) -> bool:
         '[mcp_servers.daecore' in text
         or '_daecore_owned: codex.mcp_servers.daecore' in text
     )
+
+
+def _codex_config_transport_finding(path: Path) -> DoctorFinding | None:
+    """Static host-safety verdict for the Daecore block in a Codex config.
+
+    Returns a FAIL when the config is unparseable or the Daecore MCP server has
+    no transport (no ``command``/``url``) — either state makes Codex reject the
+    whole file and refuse to launch — a WARN when the relay script the block
+    points at no longer exists (stale runtime after an update), or None when the
+    file has no Daecore block or the block is healthy. Pure parse; runs no
+    subprocess and never mutates.
+    """
+    import tomllib
+
+    try:
+        raw = path.read_text(encoding='utf-8')
+    except OSError:
+        return None
+    if (
+        'mcp_servers.daecore' not in raw
+        and '_daecore_owned: codex.mcp_servers.daecore' not in raw
+    ):
+        return None
+    heal = 'Run `daecore setup --host codex --yes` to heal.'
+    try:
+        doc = tomllib.loads(raw)
+    except tomllib.TOMLDecodeError as exc:
+        # `daecore setup` cannot repair unparseable TOML — its own parser rejects
+        # the file before the heal path — so do NOT prescribe the heal here.
+        return DoctorFinding(
+            'codex-cli-config-home',
+            'FAIL',
+            f'Codex config at {path} is not valid TOML ({exc}); the Codex CLI '
+            f'cannot load it and will not launch. Hand-fix the TOML syntax error '
+            f'(or remove the file and re-run `daecore setup --host codex --yes`).',
+        )
+    servers = doc.get('mcp_servers')
+    server = servers.get('daecore') if isinstance(servers, dict) else None
+    if not isinstance(server, dict):
+        return None  # mentioned but no resolvable server table — leave to live check
+    cmd = server.get('command')
+    url = server.get('url')
+    if not (str(cmd or '').strip() or str(url or '').strip()):
+        # Missing OR empty (e.g. a template var rendered to '') — no transport.
+        return DoctorFinding(
+            'codex-cli-config-home',
+            'FAIL',
+            f'Codex config at {path} has a Daecore MCP server with no transport '
+            f'(no command / url); Codex rejects the whole config and will not '
+            f'launch. {heal}',
+        )
+    args = server.get('args')
+    if isinstance(args, list):
+        for arg in args:
+            if (
+                isinstance(arg, str)
+                and arg.lower().endswith('.py')
+                and not Path(arg).exists()
+            ):
+                return DoctorFinding(
+                    'codex-cli-config-home',
+                    'WARN',
+                    f'Codex config at {path} points at a Daecore relay script '
+                    f'that no longer exists ({arg}) — likely a stale runtime '
+                    f'after an update. {heal}',
+                )
+    return None
 
 
 def _run_codex_mcp_list(env: dict[str, str] | None = None) -> tuple[int | None, str, str]:
@@ -1025,6 +1190,133 @@ def _check_daecore_on_path() -> DoctorFinding:
     )
 
 
+# doctor runs foreground/interactively, so its PyPI poll uses a tighter timeout
+# than the daemon-bootstrap default (auto_update.POLL_TIMEOUT_SEC): a slow or
+# black-holed network must never stall a health run for the full bootstrap budget.
+# (urlopen's timeout does not bound DNS resolution, so a DNS black-hole is a
+# residual worst case — the check is fail-soft to SKIP regardless.)
+_DOCTOR_UPDATE_POLL_TIMEOUT_SEC = 3.0
+
+
+def _check_update_available(config) -> DoctorFinding:
+    """INFO when a newer daecore release is published on PyPI.
+
+    Gated on the same opt-in the daemon's background updater uses
+    (``auto_update.auto_update_enabled``): a plain ``daecore doctor`` run must
+    stay local by default, so with update polling disabled — the out-of-the-box
+    state — this returns SKIP before touching the network at all. Enabling
+    polling (``daecore update --auto on``, ``[update] auto = true`` in
+    daecore.toml, or the ``DAECORE_AUTO_UPDATE`` operator override) restores
+    the poll below.
+
+    Pure version comparison — NEVER the currency/template-drift probe that
+    ``update --check`` runs: that probe's host-template-drift arm reports
+    "update available" forever once any host config drifts, independent of the
+    published version. This check compares only the installed version against
+    the PyPI latest, so it is quiet unless a genuinely newer package exists.
+
+    One major policy, shared with the updater: a newer SAME-MAJOR release is
+    "available" with the plain ``daecore update`` next-action (which installs
+    it); a newer MAJOR is reported as a new major release with the explicit
+    ``--source daecore==X`` next-action, because the bare verb refuses to
+    cross majors on its own — never silently claimed "current", never a
+    next-action that would not work. The network poll is fail-soft with a
+    short timeout: offline, an unreachable index, or an unparseable version
+    all resolve to SKIP. The status is only ever INFO / SKIP / OK, so this
+    check can never move the doctor exit code either way.
+    """
+    from daecore.daemon import auto_update
+
+    if not auto_update.auto_update_enabled(config=config):
+        return DoctorFinding(
+            'update-available', 'SKIP',
+            'update polling disabled (enable with `daecore update --auto on`)',
+        )
+
+    installed = auto_update._current_package_version()
+    try:
+        poll = auto_update.poll_pypi_latest(timeout_sec=_DOCTOR_UPDATE_POLL_TIMEOUT_SEC)
+    except Exception as exc:  # noqa: BLE001 — a network poll is best-effort
+        return DoctorFinding(
+            'update-available', 'SKIP',
+            f'could not reach PyPI ({type(exc).__name__})',
+        )
+    if poll.error or not poll.latest_version:
+        return DoctorFinding(
+            'update-available', 'SKIP',
+            f'could not resolve the latest version ({poll.error or "no version returned"})',
+        )
+    latest = poll.latest_version
+    try:
+        newer = (
+            auto_update.parse_version_tuple(latest)
+            > auto_update.parse_version_tuple(installed)
+        )
+        same_major = auto_update.is_same_major(latest, installed)
+    except Exception:  # noqa: BLE001 — an unparseable version is not a failure
+        return DoctorFinding(
+            'update-available', 'SKIP',
+            f'could not compare versions (installed {installed}, latest {latest})',
+        )
+    if newer and same_major:
+        return DoctorFinding(
+            'update-available', 'INFO',
+            f'daecore {latest} is available (installed {installed}); run `daecore update`',
+        )
+    if newer:
+        return DoctorFinding(
+            'update-available', 'INFO',
+            f'daecore {latest} is a new major release (installed {installed}); '
+            'review the changelog, then update explicitly with '
+            f'`daecore update --source daecore=={latest}`',
+        )
+    return DoctorFinding(
+        'update-available', 'OK', f'daecore {installed} is current',
+    )
+
+
+def _check_seed_drift() -> DoctorFinding:
+    """WARN when the pipx seed that redirected this invocation carries a
+    NEWER base version than the active runtime.
+
+    The entry stub redirects every invocation to ``runtime/current`` and
+    exports its own venv path; an external ``pipx upgrade``/reinstall changes
+    the seed but not the pointer, so without this check the newly installed
+    code never runs AND nothing reports it. ``daecore update`` converges
+    (installs side-by-side and flips as usual). A seed that is the same
+    release or OLDER is the designed steady state — the managed updater
+    advances the runtime, never the seed — so it reads OK, not drift. SKIP
+    when the process was not launched through the pipx entry — direct venv
+    runs, ``python -m daecore``, tests — where no seed identity exists. Pure
+    filesystem probe: the seed's version is read from its dist-info directory
+    name, never by importing from the foreign venv, and no network is touched.
+    """
+    from daecore.daemon import auto_update
+
+    seed_path = (os.environ.get(auto_update.SEED_ENV_VAR) or '').strip()
+    if not seed_path:
+        return DoctorFinding(
+            'seed-drift', 'SKIP',
+            'not launched through the pipx entry; seed unknown',
+        )
+    drift = auto_update.detect_seed_drift()
+    if drift is not None:
+        return DoctorFinding(
+            'seed-drift', 'WARN',
+            f'the pipx-installed daecore {drift.seed_version} is newer than '
+            f'the active runtime {drift.active_version} — an external install '
+            'changed the seed; run `daecore update` to converge',
+        )
+    if auto_update._seed_dist_version(Path(seed_path)) is None:
+        return DoctorFinding(
+            'seed-drift', 'SKIP',
+            f'could not read the seed version at {seed_path}',
+        )
+    return DoctorFinding(
+        'seed-drift', 'OK', 'the active runtime is current with the pipx seed',
+    )
+
+
 # === Reporting helpers ===
 
 
@@ -1051,6 +1343,8 @@ def _serialize_finding(finding: DoctorFinding) -> dict:
         'status': finding.status,
         'message': finding.message,
     }
+    if finding.detail is not None:
+        row['detail'] = finding.detail
     if finding.payload is None:
         return row
     if dataclasses.is_dataclass(finding.payload) and not isinstance(finding.payload, type):
@@ -1097,8 +1391,19 @@ def safe_run_check(check_fn, *args) -> DoctorFinding:
         name = name[len('_check_'):]
     elif name.startswith('_doctor_check_'):
         name = name[len('_doctor_check_'):]
+    from daecore.storage.fs_safety import StoreFsUnsafeError
+
     try:
         return check_fn(*args)
+    except StoreFsUnsafeError as exc:
+        return DoctorFinding(
+            name=name,
+            status='SKIP',
+            message=(
+                f'store filesystem refused this active probe: {exc}; '
+                'see the fs-virtualization finding'
+            ),
+        )
     except Exception as exc:  # noqa: BLE001 — broad by design
         return DoctorFinding(
             name=name,
@@ -1119,7 +1424,7 @@ CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
     ('runtime-install', _check_runtime_install_isolation, ARG_NONE),
     ('sqlite-vec', _check_sqlite_vec, ARG_NONE),
     ('runtime-current', _check_runtime_current, ARG_NONE),
-    ('fs-virtualization', _check_fs_virtualization, ARG_NONE),
+    ('fs-virtualization', _check_fs_virtualization, ARG_CONFIG),
     ('daemon-pidfile', _check_daemon_pidfile, ARG_NONE),
     ('daemon-health', _check_daemon_http_health, ARG_NONE),
     ('mcp-json-paths', _check_mcp_json_paths, ARG_PROJECT_ROOT),
@@ -1157,11 +1462,11 @@ CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
     # Encrypted Canonical Storage — surface F-encstore-* failure modes.
     # Slotted before read-audit-rate so the order pin in
     # test_doctor_checks_registry.py keeps holding.
-    ('keychain-unreachable-at-startup', _check_keychain_unreachable_at_startup, ARG_NONE),
+    ('keychain-unreachable-at-startup', _check_keychain_unreachable_at_startup, ARG_CONFIG),
     ('project-key-decrypt-fail', _check_project_key_decrypt_fail, ARG_CONFIG),
     ('page-checksum-mismatch', _check_page_checksum_mismatch, ARG_NONE),
     ('tpm-unavailable-after-opt-in', _check_tpm_unavailable_after_opt_in, ARG_NONE),
-    ('machine-derived-tier-refused', _check_machine_derived_tier_refused, ARG_NONE),
+    ('machine-derived-tier-refused', _check_machine_derived_tier_refused, ARG_CONFIG),
     ('migration-verify-fail', _check_migration_verify_fail, ARG_NONE),
     ('salience-fire-unverified', _check_salience_fire_unverified, ARG_CONFIG),
     # ACTIVATION-tier checks: surface applicable-but-inactive features loud.
@@ -1173,6 +1478,8 @@ CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
     ('content-rekey-integrity', _check_content_rekey_integrity, ARG_CONFIG),
     # Slotted before read-audit-rate so the registry order pin keeps holding.
     ('setup-template-drift', _check_setup_template_drift, ARG_PROJECT_ROOT),
+    ('update-available', _check_update_available, ARG_CONFIG),
+    ('seed-drift', _check_seed_drift, ARG_NONE),
     ('read-audit-rate', _check_read_audit_rate, ARG_NONE),
 )
 
@@ -1194,7 +1501,7 @@ def find_check(name: str) -> Callable | None:
 # socket/HTTP probe (daemon-pidfile / daemon-health), a `codex mcp list`
 # subprocess (codex-cli-config-home), or a full open-and-integrity-check of
 # every encrypted store (page-checksum-mismatch). When ``run_all_checks`` is
-# asked for progress these get a live ``term.task`` spinner so a slow probe
+# asked for progress these run inside one live phase group so a slow probe
 # never reads as a hang; the per-check OK/WARN/FAIL row is still rendered
 # afterwards by the caller. Sub-perceptible disk-read checks stay plain.
 _SLOW_CHECK_SPINNERS: dict[str, str] = {
@@ -1202,6 +1509,7 @@ _SLOW_CHECK_SPINNERS: dict[str, str] = {
     'daemon-health': 'probing daemon /health',
     'codex-cli-config-home': 'checking codex MCP config',
     'page-checksum-mismatch': 'verifying encrypted-store integrity',
+    'update-available': 'checking for a newer release',
 }
 
 
@@ -1220,66 +1528,46 @@ def run_all_checks(
     name-keyed if-else block.
 
     ``progress`` (set by the human-rendered ``daecore doctor`` path, never
-    by ``--json``) shows a live :func:`daecore.term.task` spinner while the
-    memory-store read and each network/subprocess/integrity probe runs —
-    those are the only perceptible-duration steps, and without a spinner
-    the whole batch runs silently before the first result row prints. term
-    auto-degrades off a TTY, so captured/piped output stays clean; control
-    flow and the returned findings are identical with or without it.
+    by ``--json``) runs the memory-store read and each network/subprocess/
+    integrity probe inside ONE live phase group: on a capable terminal a
+    single line morphs through the slow probes and settles nothing, while
+    captured/piped streams keep the announce/settle record so logs still
+    show what ran. Control flow and the returned findings are identical
+    with or without it.
     """
-    memory_stats = _run_with_optional_spinner(
-        'reading memory store', progress, _memory_stats, config,
-    )
+    import contextlib
 
-    checks: list[DoctorFinding] = []
-    for name, fn, arg_kind in CHECK_REGISTRY:
-        spinner_label = _SLOW_CHECK_SPINNERS.get(name) if progress else None
-        if arg_kind == ARG_NONE:
-            checks.append(_safe_run_check_maybe_spin(spinner_label, fn))
-        elif arg_kind == ARG_CONFIG:
-            checks.append(_safe_run_check_maybe_spin(spinner_label, fn, config))
-        elif arg_kind == ARG_PROJECT_ROOT:
-            checks.append(_safe_run_check_maybe_spin(spinner_label, fn, project_root))
-        elif arg_kind == ARG_MEMORY_STATS:
-            # Reuse the precomputed snapshot rather than re-reading the store.
-            checks.append(fn(memory_stats))
-        else:
-            raise ValueError(
-                f"check {name!r} has unknown arg_kind {arg_kind!r}; "
-                f"expected one of {sorted(_VALID_ARG_KINDS)}"
-            )
+    with (term.phases(stream=sys.stdout) if progress
+          else contextlib.nullcontext()) as ph:
+        def _probe(label: str | None):
+            """The probe's live phase, or a no-op scope for fast/quiet checks."""
+            if ph is None or label is None:
+                return contextlib.nullcontext()
+            return ph.phase(label)
+
+        with _probe('reading memory store'):
+            memory_stats = _memory_stats(config)
+
+        checks: list[DoctorFinding] = []
+        for name, fn, arg_kind in CHECK_REGISTRY:
+            label = _SLOW_CHECK_SPINNERS.get(name) if progress else None
+            with _probe(label):
+                if arg_kind == ARG_NONE:
+                    checks.append(safe_run_check(fn))
+                elif arg_kind == ARG_CONFIG:
+                    checks.append(safe_run_check(fn, config))
+                elif arg_kind == ARG_PROJECT_ROOT:
+                    checks.append(safe_run_check(fn, project_root))
+                elif arg_kind == ARG_MEMORY_STATS:
+                    # Reuse the precomputed snapshot rather than re-reading the store.
+                    checks.append(fn(memory_stats))
+                else:
+                    raise ValueError(
+                        f"check {name!r} has unknown arg_kind {arg_kind!r}; "
+                        f"expected one of {sorted(_VALID_ARG_KINDS)}"
+                    )
 
     return checks, memory_stats
-
-
-def _run_with_optional_spinner(label: str, progress: bool, fn, *args):
-    """Run ``fn(*args)`` under a ``term.task`` spinner when ``progress`` is set.
-
-    The spinner is purely cosmetic — the result and any raised exception
-    propagate unchanged. Used for the memory-store read, which is not a
-    registry check (so it never produces its own term.step row).
-    """
-    if not progress:
-        return fn(*args)
-    with term.task(label, stream=sys.stdout):
-        return fn(*args)
-
-
-def _safe_run_check_maybe_spin(spinner_label: str | None, check_fn, *args) -> DoctorFinding:
-    """:func:`safe_run_check`, optionally under a ``term.task`` spinner.
-
-    ``spinner_label`` is ``None`` for sub-perceptible checks (run plain) and
-    a short progress label for the slow network/subprocess/integrity probes.
-    The spinner resolves to a neutral ``✓``/``✗`` *progress* line; the
-    diagnostic OK/WARN/FAIL row for the check is still rendered separately by
-    the caller. ``safe_run_check`` already converts a raising check into a
-    FAIL finding, so the spinner only sees an exception on a genuine
-    interpreter-level failure — in which case ``✗`` is the right indicator.
-    """
-    if spinner_label is None:
-        return safe_run_check(check_fn, *args)
-    with term.task(spinner_label, stream=sys.stdout):
-        return safe_run_check(check_fn, *args)
 
 
 def run_fix(

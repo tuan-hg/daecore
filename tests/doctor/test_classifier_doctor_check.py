@@ -4,7 +4,6 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
@@ -31,7 +30,7 @@ class ClassifierCacheCheckTests:
         assert finding.name == 'classifier'
         assert finding.status == 'ACTIVATION'
         assert 'not staged' in finding.message
-        assert 'daecore warm' in finding.message
+        assert 'daecore runtime warm' in finding.message
         assert 'degraded' in finding.message
 
     def test_skip_when_unstaged_and_no_index(self, monkeypatch, tmp_path):
@@ -106,7 +105,7 @@ class RerankerNoFalseWarnTests:
         cfg = SimpleNamespace(reranker_model=name)
         finding = _check_reranker_cache(cfg)
         assert finding.status == 'WARN'
-        assert 'daecore warm' in finding.message
+        assert 'daecore runtime warm' in finding.message
 
     def test_explicit_env_dir_still_honored(self, monkeypatch, tmp_path):
         bundle = tmp_path / 'byo-bundle'

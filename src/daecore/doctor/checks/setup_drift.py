@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from daecore.doctor.checks._common import DoctorFinding
+from daecore.doctor.checks._common import DoctorFinding, _store_presence
 from daecore.doctor.setup_drift import HOOK_TARGETS, collect_setup_sentinel_issues
 from daecore.doctor.signals import EncStoreFailure
 from daecore.paths import home
@@ -186,6 +186,7 @@ def _ecs_schema_version_probe(home_root: Path) -> DoctorFinding | None:
             open_encrypted_db,
         )
         from daecore.storage.encrypted_schema import ENCRYPTED_SCHEMA_VERSION
+        from daecore.storage.fs_safety import StoreFsUnsafeError
     except ImportError as exc:
         return DoctorFinding(
             'setup-schema-version', 'SKIP',
@@ -218,8 +219,17 @@ def _ecs_schema_version_probe(home_root: Path) -> DoctorFinding | None:
         project_id = store_path.parent.name
         try:
             project_key = derive_project_key(master_key, project_id)
-            conn = open_encrypted_db(store_path, project_key)
-        except (EncryptedDbUnavailable, ValueError, TypeError) as exc:
+            conn = open_encrypted_db(
+                store_path,
+                project_key,
+                mode='recovery-ro',
+            )
+        except (
+            EncryptedDbUnavailable,
+            StoreFsUnsafeError,
+            ValueError,
+            TypeError,
+        ) as exc:
             probe_errors.append(f'{project_id} ({type(exc).__name__})')
             continue
         try:
@@ -380,6 +390,21 @@ def _check_bi_temporal_skew(config) -> DoctorFinding:
     kebab-case naming convention; the matching ``REMEDIATION_REGISTRY``
     key already follows the same convention.
     """
+    # Pure path probe BEFORE construction — MemoryStore lazily provisions a
+    # missing store, and doctor must diagnose, not provision. A probe error
+    # skips naming the failure (memory-store owns the FAIL for it).
+    presence, presence_err = _store_presence(config)
+    if presence == 'error':
+        return DoctorFinding(
+            'bi_temporal_skew_detected', 'SKIP',
+            f'store presence could not be determined ({presence_err}); '
+            'see the memory-store finding',
+        )
+    if presence == 'absent':
+        return DoctorFinding(
+            'bi_temporal_skew_detected', 'SKIP',
+            'no memory store on disk -- nothing to check',
+        )
     try:
         from daecore.memory import MemoryStore
         store = MemoryStore(config)
@@ -460,6 +485,7 @@ def _check_setup_template_drift(project_root: Path) -> DoctorFinding:
             daemon_port=setup_config.daemon_port,
             daemon_bind_host=setup_config.daemon_bind_host,
             config_path=str(_toml) if _toml.exists() else '',
+            codex_approval_mode=setup_config.codex_approval_mode,
         )
         plans = build_plan(
             signals=signals,

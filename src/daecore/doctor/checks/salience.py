@@ -188,7 +188,7 @@ def _check_reconciler_readback(config) -> DoctorFinding:
             'reconciler-readback', 'ACTIVATION',
             f'reconciler needs operator action: {", ".join(sorted(loud))} — '
             'BREACH_SIGNAL or REPAIR_BLOCKED_EXTERNAL detected; investigate, then '
-            'run `daecore inspect reconcilers` for evidence (and `daecore breach '
+            'run `daecore report inspect reconcilers` for evidence (and `daecore archon '
             'acknowledge` on a confirmed breach).',
         )
     if drifted:
@@ -197,7 +197,7 @@ def _check_reconciler_readback(config) -> DoctorFinding:
         return DoctorFinding(
             'reconciler-readback', 'WARN',
             f'reconciler DRIFT_DETECTED: {", ".join(sorted(drifted))} — '
-            'a reconciler reports drift; run `daecore inspect reconcilers` to review.',
+            'a reconciler reports drift; run `daecore report inspect reconcilers` to review.',
         )
     return DoctorFinding(
         'reconciler-readback', 'OK',

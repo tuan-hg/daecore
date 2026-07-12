@@ -514,5 +514,135 @@ class RenderSnapshotVisibilityTests(unittest.TestCase):
         self.assertEqual(self._row_value(out, 'idle shutdown in'), '—')
 
 
+class DoctorProblemsFirstTests(unittest.TestCase):
+    """The flat (non-Archon) default is problems-first; --all shows every check.
+
+    Only the non-three-state path changed: with no meta.enc and no
+    --three-state, the default lists only findings that need attention and
+    closes with a dim tally, while --all renders the full checklist. A clean
+    run collapses to a single bold verdict.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = Path(tempfile.mkdtemp(prefix='daecore-pf-test-'))
+        self.addCleanup(shutil.rmtree, self._tmp, True)
+        (self._tmp / 'memory').mkdir(parents=True, exist_ok=True)
+
+    def _args(self, *, show_all: bool = False) -> argparse.Namespace:
+        return argparse.Namespace(
+            json=False, fix=False, yes=False, dry_run=False,
+            project_root=str(self._tmp), three_state=False, all=show_all,
+        )
+
+    def _run(self, checks, *, show_all: bool = False):
+        from daecore.cli import daemon_commands as dc
+        buf = io.StringIO()
+        with patch.object(sys, 'stdout', buf), \
+             patch.object(dc, '_load_config', return_value=_StubConfig(self._tmp)), \
+             patch('daecore.doctor.checks.run_all_checks', return_value=(checks, {})):
+            rc = dc.cmd_doctor(self._args(show_all=show_all))
+        return rc, buf.getvalue()
+
+    def _mixed_checks(self):
+        from daecore.doctor.signals import DoctorFinding
+        return [
+            DoctorFinding(name='python', status='OK', message='ok'),
+            DoctorFinding(name='index', status='OK', message='ok'),
+            DoctorFinding(name='gpu', status='WARN', message='CPU-only ONNX'),
+            DoctorFinding(name='schema', status='FAIL', message='schema drift'),
+        ]
+
+    def test_default_hides_ok_rows_shows_problems(self) -> None:
+        rc, out = self._run(self._mixed_checks())
+        self.assertEqual(rc, 1)  # a FAIL is present
+        self.assertIn('schema', out)
+        self.assertIn('gpu', out)
+        # OK rows are silent in the default problems-first view.
+        self.assertNotIn('index', out)
+
+    def test_default_tally_and_pointers(self) -> None:
+        _rc, out = self._run(self._mixed_checks())
+        self.assertIn('2 of 4 checks passed', out)
+        self.assertIn('1 warning', out)
+        self.assertIn('1 problem', out)
+        self.assertIn('doctor --fix', out)
+        self.assertIn('doctor --all', out)
+
+    def test_all_shows_every_row_and_no_all_pointer(self) -> None:
+        rc, out = self._run(self._mixed_checks(), show_all=True)
+        self.assertEqual(rc, 1)
+        for name in ('python', 'index', 'gpu', 'schema'):
+            self.assertIn(name, out)
+        # No `--all` pointer when the full checklist is already showing.
+        self.assertNotIn('doctor --all', out)
+
+    def test_all_clean_renders_single_bold_verdict(self) -> None:
+        from daecore.doctor.signals import DoctorFinding
+        rc, out = self._run([
+            DoctorFinding(name='python', status='OK', message='ok'),
+            DoctorFinding(name='index', status='OK', message='ok'),
+        ])
+        self.assertEqual(rc, 0)
+        self.assertIn('all 2 checks passed', out)
+        self.assertNotIn('doctor --fix', out)
+
+    def test_info_only_exits_0_without_collective_fix(self) -> None:
+        from daecore.doctor.signals import DoctorFinding
+        rc, out = self._run([
+            DoctorFinding(name='python', status='OK', message='ok'),
+            DoctorFinding(name='update-available', status='INFO',
+                          message='daecore 1.3.0 is available; run `daecore update`'),
+        ])
+        self.assertEqual(rc, 0)
+        self.assertIn('update-available', out)
+        self.assertIn('1 of 1 checks passed', out)
+        # INFO carries its own remediation; no collective doctor --fix pointer.
+        self.assertNotIn('doctor --fix', out)
+
+    def test_warn_only_exits_0_and_renders_tally(self) -> None:
+        # WARN is a caution, not a failure: it surfaces a row and the fix hint
+        # but keeps the exit code at 0 (byte-for-byte the old flat rule).
+        from daecore.doctor.signals import DoctorFinding
+        rc, out = self._run([
+            DoctorFinding(name='python', status='OK', message='ok'),
+            DoctorFinding(name='gpu', status='WARN', message='CPU-only ONNX'),
+        ])
+        self.assertEqual(rc, 0)
+        self.assertIn('gpu', out)
+        self.assertIn('1 warning', out)
+        self.assertIn('doctor --fix', out)
+
+    def test_activation_only_exits_1_and_renders_problem(self) -> None:
+        # ACTIVATION (applicable-but-inactive) is loud: it counts as a problem
+        # and fails the run, matching the JSON and three-state paths.
+        from daecore.doctor.signals import DoctorFinding
+        rc, out = self._run([
+            DoctorFinding(name='setup', status='OK', message='ok'),
+            DoctorFinding(name='classifier', status='ACTIVATION',
+                          message='not staged; run warm'),
+        ])
+        self.assertEqual(rc, 1)
+        self.assertIn('classifier', out)
+        self.assertIn('1 problem', out)
+        self.assertIn('doctor --fix', out)
+
+    def test_skip_stays_out_of_the_tally_denominator(self) -> None:
+        # A SKIP is not-applicable, not a check that passed or failed — it must
+        # not inflate the denominator, so the tally reconciles.
+        from daecore.doctor.signals import DoctorFinding
+        rc, out = self._run([
+            DoctorFinding(name='python', status='OK', message='ok'),
+            DoctorFinding(name='index', status='OK', message='ok'),
+            DoctorFinding(name='gpu', status='WARN', message='CPU-only ONNX'),
+            DoctorFinding(name='encryption', status='SKIP', message='store not encrypted'),
+        ])
+        self.assertEqual(rc, 0)
+        # 2 OK + 1 WARN = 3 applicable checks; the SKIP is excluded.
+        self.assertIn('2 of 3 checks passed', out)
+        self.assertIn('1 warning', out)
+        # The not-applicable SKIP is silent in the problems-first view.
+        self.assertNotIn('encryption', out)
+
+
 if __name__ == '__main__':  # pragma: no cover
     unittest.main()

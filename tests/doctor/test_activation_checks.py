@@ -2,7 +2,9 @@
 
   - ``_check_salience_relay``       — configured-but-unwired UserPromptSubmit relay
   - ``_check_reconciler_readback``  — reads reconciler_state.json, maps BREACH/DRIFT
-  - ``_check_mcp_json_template_hash`` activation predicate (host configured, no .mcp.json)
+  - ``_check_mcp_json_template_hash`` — host configured, no .mcp.json is a
+    healthy user-scope-wired state, NOT an activation gap (regression
+    coverage for the retired false-positive)
   - ``_check_content_rekey_pending`` — store on a stale legacy memory id (unmigrated)
 """
 from __future__ import annotations
@@ -212,12 +214,17 @@ class TestReconcilerReadback:
 
 
 class TestMcpWiringActivation:
-    def test_activation_when_host_configured_but_no_mcp_json(self, tmp_path):
+    def test_ok_when_host_configured_but_no_mcp_json(self, tmp_path):
+        # A .claude/ host with no project .mcp.json is the NORMAL
+        # user-scope-wired state (daecore setup wires the Claude MCP server
+        # at USER scope by default; a project .mcp.json only exists under
+        # --scope project), not an activation gap. This was previously a
+        # false-positive ACTIVATION finding.
         (tmp_path / '.claude').mkdir()
         finding = _check_mcp_json_template_hash(tmp_path)
         assert finding.name == 'mcp-json-template-hash'
-        assert finding.status == 'ACTIVATION'
-        assert 'MCP server is not wired' in finding.message
+        assert finding.status == 'OK'
+        assert 'user scope' in finding.message
 
     def test_ok_when_no_host_and_no_mcp_json(self, tmp_path):
         # Bare directory, no .claude host -> nothing to activate -> OK.
@@ -278,7 +285,7 @@ class TestContentRekeyPending:
         finding = _check_content_rekey_pending(store_dir)
         assert finding.name == 'content-rekey-pending'
         assert finding.status == 'ACTIVATION'
-        assert 'migrate content-rekey' in finding.message
+        assert 'daecore store rekey' in finding.message
         # Exit-gate fidelity: ACTIVATION findings land in the activation band,
         # which drives the doctor non-zero exit across all render paths.
         view = partition_findings([finding])

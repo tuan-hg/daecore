@@ -66,18 +66,15 @@ def _check_mcp_json_template_hash(project_root: Path) -> DoctorFinding:
     """
     mcp_json = project_root / '.mcp.json'
     if not mcp_json.exists():
-        # Applicability predicate: a missing .mcp.json is only an inactive-
-        # applicable feature when a Claude-Code host is actually configured at
-        # this root (a ``.claude`` dir is present). A bare directory with no
-        # host wired has no MCP server to be absent — that stays OK.
-        if (project_root / '.claude').is_dir():
-            return DoctorFinding(
-                'mcp-json-template-hash', 'ACTIVATION',
-                'a Claude-Code host is configured here (.claude/) but no .mcp.json '
-                'is present — the Daecore MCP server is not wired, so recall/remember '
-                'tools are unavailable. Run `daecore install` to wire the MCP server.',
-            )
-        return DoctorFinding('mcp-json-template-hash', 'OK', 'no .mcp.json at project root')
+        # daecore setup wires the Claude MCP server at USER scope
+        # (~/.claude.json -> mcpServers.daecore) by default; a project
+        # .mcp.json only exists under --scope project. A missing project
+        # .mcp.json is therefore the normal, healthy state regardless of
+        # whether a .claude/ dir is present here — never an activation gap.
+        return DoctorFinding(
+            'mcp-json-template-hash', 'OK',
+            'no .mcp.json at project root (Claude MCP wired at user scope)',
+        )
 
     try:
         data = json.loads(mcp_json.read_text(encoding='utf-8'))

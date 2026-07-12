@@ -13,7 +13,7 @@ def _remediate_warm_reranker(ctx: RemediationContext) -> RemediationOutcome:
     if ctx.dry_run:
         return RemediationOutcome(
             status='fixed',
-            detail='dry-run: would run `daecore warm` to refresh reranker bundle',
+            detail='dry-run: would run `daecore runtime warm` to refresh reranker bundle',
         )
     try:
         from daecore.doctor.checks import _check_reranker_cache
@@ -44,7 +44,7 @@ def _remediate_warm_classifier(ctx: RemediationContext) -> RemediationOutcome:
     if ctx.dry_run:
         return RemediationOutcome(
             status='fixed',
-            detail='dry-run: would run `daecore warm` to stage classifier bundle',
+            detail='dry-run: would run `daecore runtime warm` to stage classifier bundle',
         )
     try:
         from daecore.doctor.checks import _check_classifier_cache

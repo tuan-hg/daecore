@@ -48,7 +48,7 @@ class PartitionTests(unittest.TestCase):
         rendered = render_three_state(view)
         self.assertIn('BREACH SIGNAL', rendered)
         self.assertIn('page_checksum_mismatch', rendered)
-        self.assertIn('daecore breach acknowledge', rendered)
+        self.assertIn('daecore archon acknowledge', rendered)
 
     def test_operator_hardware_signal_routes_to_hardware_section(self) -> None:
         from daecore.doctor.signals import DoctorFinding

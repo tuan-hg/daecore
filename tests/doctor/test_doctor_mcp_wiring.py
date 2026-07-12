@@ -408,6 +408,20 @@ class CheckMcpJsonTemplateHashTests(unittest.TestCase):
         self.assertEqual(status, 'OK')
         self.assertIn('no .mcp.json', msg)
 
+    def test_claude_host_present_no_mcp_json_returns_ok(self):
+        """A .claude/ dir with no .mcp.json is the NORMAL user-scope-wired
+        state, not an activation gap: daecore setup wires the Claude MCP
+        server at USER scope (~/.claude.json) by default, and a project
+        .mcp.json only exists under --scope project. This used to be a
+        false-positive ACTIVATION finding telling the operator to run
+        `daecore install` on a perfectly healthy setup."""
+        (self.tmp / '.claude').mkdir()
+        _finding = _check_mcp_json_template_hash(self.tmp)
+        name, status, msg = _finding.name, _finding.status, _finding.message
+        self.assertEqual(name, 'mcp-json-template-hash')
+        self.assertEqual(status, 'OK')
+        self.assertIn('user scope', msg)
+
     def test_no_hash_recorded_returns_skip(self):
         """File exists but has no _daecore_setup_template_hash → SKIP."""
         data = {'mcpServers': {'other': {'command': 'python', 'args': []}}}
@@ -524,6 +538,50 @@ class CheckCodexCliConfigHomeTests(unittest.TestCase):
         self.assertEqual(name, 'codex-cli-config-home')
         self.assertEqual(status, 'OK')
         self.assertIn('CODEX_HOME', msg)
+
+    def test_transportless_daecore_server_returns_fail_even_with_codex_home(self):
+        """Regression for the Codex-brick defect: the base [mcp_servers.daecore]
+        table (the transport) gone, only the .env sub-table left. Even with
+        CODEX_HOME set — the path that used to short-circuit to OK — this must be
+        a hard FAIL naming the heal command, because Codex will not launch."""
+        cfg = self.home / '.codex' / 'config.toml'
+        cfg.write_text(
+            '[mcp_servers.daecore.env]\n'
+            "DAECORE_DAEMON_PORT = '7424'\n",
+            encoding='utf-8',
+        )
+        with patch.dict('os.environ', {'CODEX_HOME': str(self.home / '.codex')}, clear=True):
+            f = _check_codex_cli_config_home(self.project)
+        self.assertEqual(f.name, 'codex-cli-config-home')
+        self.assertEqual(f.status, 'FAIL')
+        self.assertIn('no transport', f.message)
+        self.assertIn('daecore setup --host codex', f.message)
+
+    def test_unparseable_codex_config_returns_fail(self):
+        cfg = self.home / '.codex' / 'config.toml'
+        cfg.write_text(
+            '[mcp_servers.daecore]\n'
+            'command = "unterminated\n',  # invalid TOML: unterminated string
+            encoding='utf-8',
+        )
+        with patch.dict('os.environ', {'CODEX_HOME': str(self.home / '.codex')}, clear=True):
+            f = _check_codex_cli_config_home(self.project)
+        self.assertEqual(f.status, 'FAIL')
+        self.assertIn('not valid TOML', f.message)
+
+    def test_stale_relay_path_returns_warn(self):
+        cfg = self.home / '.codex' / 'config.toml'
+        missing = self.tmp / 'gone' / 'mcp_relay.py'
+        cfg.write_text(
+            '[mcp_servers.daecore]\n'
+            "command = 'python'\n"
+            f"args = ['{missing.as_posix()}']\n",
+            encoding='utf-8',
+        )
+        with patch.dict('os.environ', {'CODEX_HOME': str(self.home / '.codex')}, clear=True):
+            f = _check_codex_cli_config_home(self.project)
+        self.assertEqual(f.status, 'WARN')
+        self.assertIn('no longer exists', f.message)
 
 
 if __name__ == '__main__':

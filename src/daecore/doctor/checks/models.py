@@ -74,7 +74,7 @@ def _check_reranker_cache(config) -> DoctorFinding:
             )
         return DoctorFinding(
             'reranker', 'WARN',
-            f'{name} not staged at {staged_dir} — run `daecore warm`',
+            f'{name} not staged at {staged_dir} — run `daecore runtime warm`',
         )
     for candidate in _model_cache_candidates(name):
         if candidate.exists():
@@ -98,7 +98,7 @@ def _check_classifier_cache(config) -> DoctorFinding:
       - ACTIVATION — the feature is APPLICABLE (an index exists, so facet
                      stamping is meaningful) but the bundle is not staged. Loud
                      (exit-1) so an install that never warmed the classifier
-                     cannot read as success. Run ``daecore warm``.
+                     cannot read as success. Run ``daecore runtime warm``.
       - WARN       — applicable but mis-configured (env override points at a
                      non-directory): a config error, not plain inactivity.
       - SKIP       — not applicable yet (no index built), so stamping has
@@ -138,7 +138,7 @@ def _check_classifier_cache(config) -> DoctorFinding:
     return DoctorFinding(
         'classifier', 'ACTIVATION',
         'comprehension classifier not staged — facet stamping degraded to '
-        'deterministic/observation; run `daecore warm` to activate it',
+        'deterministic/observation; run `daecore runtime warm` to activate it',
     )
 
 

@@ -6,7 +6,11 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from daecore.doctor.checks._common import DoctorFinding, _parse_event_datetime
+from daecore.doctor.checks._common import (
+    DoctorFinding,
+    _parse_event_datetime,
+    _store_presence,
+)
 from daecore.doctor.signals import EncStoreFailure
 from daecore.paths import home
 
@@ -20,21 +24,66 @@ from daecore.paths import home
 # synthetic failure injection via tempfile.mkdtemp DAECORE_HOME.
 
 
-def _check_keychain_unreachable_at_startup() -> DoctorFinding:
+def _encrypted_store_presence(config=None) -> tuple[str, str | None]:
+    """``('present'|'absent'|'error', detail)`` for a ``store.enc`` under the
+    home — pure path probing.
+
+    Resolving the keystore chain on a home with no encrypted store would
+    CREATE and seal a master key as a side effect (first-use provisioning);
+    a health check must never mint key material, so keystore-probing checks
+    gate on this before touching the chain. A probe ``error`` is not
+    absence — a permissions failure on a real store needs the operator, so
+    the caller skips naming it instead of reading the home as zero-state.
+
+    Scans :func:`daecore.paths.effective_home` rather than bare :func:`home`
+    so a store routed via ``config.memory_root`` (``DAECORE_MEMORY_HOME``) is
+    not missed just because it lives outside the plain ``DAECORE_HOME`` root.
+    """
+    try:
+        from daecore.paths import effective_home, memory_store_dirs
+        found = any(
+            (d / 'store.enc').exists()
+            for d in memory_store_dirs(effective_home(config))
+        )
+    except OSError as exc:
+        return ('error', f'{type(exc).__name__}: {exc}')
+    return ('present', None) if found else ('absent', None)
+
+
+def _check_keychain_unreachable_at_startup(config=None) -> DoctorFinding:
     """WARN when the keystore chain cannot deliver a master key.
 
     Probes :func:`daecore.security.sqlcipher_keystore.resolve_key` with
-    ``encryption_required=False`` so the chain returns its verdict instead
-    of raising :class:`KeystoreUnavailableError` on the MACHINE_DERIVED
-    branch (that branch is surfaced separately by
-    ``machine-derived-tier-refused``). An ``UNAVAILABLE`` verdict means no
-    backend in the chain returned a key — the daemon would refuse to start
-    in encrypt-at-rest mode (F-encstore-keychain-unreachable-at-startup).
+    ``encryption_required=False`` and ``create=False`` so the chain returns
+    its verdict instead of raising :class:`KeystoreUnavailableError` on the
+    MACHINE_DERIVED branch (that branch is surfaced separately by
+    ``machine-derived-tier-refused``) and never seals/mints a fresh key just
+    to answer this diagnostic. An ``UNAVAILABLE`` verdict means no backend in
+    the chain returned a key — the daemon would refuse to start in
+    encrypt-at-rest mode (F-encstore-keychain-unreachable-at-startup).
+
+    Skips (never probes) when no encrypted store exists yet: on first use
+    the chain provisions and seals a master key, and doctor must diagnose,
+    not provision — the verdict starts mattering once there is a store to
+    open. The optional ``config`` threads through to the presence probe so a
+    store routed via ``config.memory_root`` is not read as absent.
     """
+    enc_presence, enc_err = _encrypted_store_presence(config)
+    if enc_presence == 'error':
+        return DoctorFinding(
+            'keychain-unreachable-at-startup', 'SKIP',
+            f'store presence could not be determined ({enc_err}); '
+            'see the memory-store finding',
+        )
+    if enc_presence == 'absent':
+        return DoctorFinding(
+            'keychain-unreachable-at-startup', 'SKIP',
+            'no encrypted store yet — the keystore chain is exercised when one exists',
+        )
     try:
         from daecore.security import sqlcipher_keystore as _keystore
         verdict = _keystore.resolve_key(
-            config=None, encryption_required=False,
+            config=None, encryption_required=False, create=False,
         )
     except Exception as exc:  # noqa: BLE001 — keystore probe never crashes doctor
         return DoctorFinding(
@@ -177,8 +226,15 @@ def _check_page_checksum_mismatch() -> DoctorFinding:
             f'encrypted-store dependency unavailable: {exc}',
         )
     try:
+        # create=False: a read-only health check must never MINT key material.
+        # Under the default create=True, a store whose sealed key file went
+        # missing (while store.enc survives) would seal a FRESH master here,
+        # derive a mismatched project key, fail the open, and misclassify it as
+        # a page-checksum BREACH — writing the breach sentinel and refusing the
+        # project from a diagnostic. Get-only resolution returns the existing
+        # key or None (→ SKIP below), never a new one.
         verdict = _keystore.resolve_key(
-            config=None, encryption_required=False,
+            config=None, encryption_required=False, create=False,
         )
     except Exception as exc:  # noqa: BLE001
         return DoctorFinding(
@@ -254,7 +310,11 @@ def _check_page_checksum_mismatch() -> DoctorFinding:
         #   * transient: file locked / generic sqlite error / unknown
         try:
             project_key = derive_project_key(master_key, project_id)
-            conn = open_encrypted_db(store_path, project_key)
+            conn = open_encrypted_db(
+                store_path,
+                project_key,
+                mode='recovery-ro',
+            )
         except EncryptedDbUnavailable as exc:
             kind = _classify_exception(exc)
             if kind == 'breach':
@@ -312,8 +372,9 @@ def _check_page_checksum_mismatch() -> DoctorFinding:
             'page-checksum-mismatch', 'FAIL',
             f'BREACH: {len(breach)} encrypted store(s) failed page-integrity '
             f'check: {", ".join(breach[:10])}. Stop using the affected '
-            f'project(s) and restore from `daecore backup` or `daecore '
-            f'export`. F-encstore-sqlcipher-page-checksum-mismatch.',
+            'project(s) and restore a known-good backup with '
+            '`daecore store restore <backup-dir>` or `daecore store import '
+            '<archive>`. F-encstore-sqlcipher-page-checksum-mismatch.',
             payload=EncStoreFailure(
                 failure_mode='page_checksum_mismatch',
                 project_id=affected_ids[0] if len(affected_ids) == 1 else None,
@@ -348,14 +409,34 @@ def _check_tpm_unavailable_after_opt_in() -> DoctorFinding:
     ``resolve_key`` verdict's backend is not TPM. This catches hardware
     rotation, TPM clearing, and TPM-SDK regressions —
     F-encstore-tpm-unavailable-after-opt-in.
+
+    Never mint key material during a diagnostic: only probe the tier when an
+    encrypted store already exists (its key was sealed at creation, so a
+    GET-ONLY resolve reads it without minting) — on Windows, resolving the
+    chain with the default ``create=True`` would otherwise seal a fresh DPAPI
+    key on a store-less home. A store-less home has nothing to protect yet,
+    so SKIP; the sibling keystore checks gate on this same probe for the
+    same reason.
     """
     marker = home() / '.tpm_opted_in'
     if not marker.exists():
         return DoctorFinding('tpm-unavailable-after-opt-in', 'OK', 'TPM not opted in')
+    presence, presence_err = _encrypted_store_presence()
+    if presence == 'error':
+        return DoctorFinding(
+            'tpm-unavailable-after-opt-in', 'SKIP',
+            f'store presence could not be determined ({presence_err}); '
+            'see the memory-store finding',
+        )
+    if presence == 'absent':
+        return DoctorFinding(
+            'tpm-unavailable-after-opt-in', 'SKIP',
+            'no encrypted store yet — the keystore chain is exercised when one exists',
+        )
     try:
         from daecore.security import sqlcipher_keystore as _keystore
         verdict = _keystore.resolve_key(
-            config=None, encryption_required=False,
+            config=None, encryption_required=False, create=False,
         )
     except Exception as exc:  # noqa: BLE001
         return DoctorFinding(
@@ -385,14 +466,16 @@ def _check_tpm_unavailable_after_opt_in() -> DoctorFinding:
     )
 
 
-def _check_machine_derived_tier_refused() -> DoctorFinding:
+def _check_machine_derived_tier_refused(config=None) -> DoctorFinding:
     """ERROR when encryption is on, only machine-derived is available, no override.
 
     ``DAECORE_ENCRYPT_AT_REST=1`` AND the verdict tier is MACHINE_DERIVED
     AND ``DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK`` is NOT set is the exact
     branch that ``sqlcipher_keystore.resolve_key`` refuses by raising
     :class:`KeystoreUnavailableError` (F-encstore-machine-derived-tier-
-    refused). Surface as FAIL because the daemon will not start.
+    refused). Surface as FAIL because the daemon will not start. The optional
+    ``config`` threads through to the presence probe so a store routed via
+    ``config.memory_root`` is not read as absent.
     """
     import os as _os
     env_truthy = {'1', 'true', 'yes', 'on'}
@@ -410,10 +493,21 @@ def _check_machine_derived_tier_refused() -> DoctorFinding:
             'machine-derived-tier-refused', 'OK',
             'machine-derived tier explicitly allowed via _ALLOW_WEAK override',
         )
+    # Never mint key material during a diagnostic: only probe the tier when an
+    # encrypted store already exists (its key was sealed at creation, so a
+    # GET-ONLY resolve reads it without minting). A store-less home has nothing
+    # to protect yet — the daemon seals on first encrypted write — so SKIP; the
+    # sibling keystore checks gate on this same probe for the same reason.
+    presence, _presence_detail = _encrypted_store_presence(config)
+    if presence != 'present':
+        return DoctorFinding(
+            'machine-derived-tier-refused', 'SKIP',
+            'no encrypted store on disk — key tier is sealed at first encrypted write',
+        )
     try:
         from daecore.security import sqlcipher_keystore as _keystore
         verdict = _keystore.resolve_key(
-            config=None, encryption_required=False,
+            config=None, encryption_required=False, create=False,
         )
     except Exception as exc:  # noqa: BLE001
         return DoctorFinding(
@@ -539,7 +633,7 @@ def _check_migration_verify_fail() -> DoctorFinding:
         affected_ids = tuple(p for p, _t in failures)
         return DoctorFinding(
             'migration-verify-fail', 'WARN',
-            f'{len(failures)} migrate-to-encrypted failure(s) in the last 7 days: '
+            f'{len(failures)} store-encryption migration failure(s) in the last 7 days: '
             f'{"; ".join(f"{p}@{t}" for p, t in first)}'
             f'{" (+more)" if len(failures) > 3 else ""}. Investigate the '
             f'failure log; F-encstore-migration-verify-fail.',
@@ -567,7 +661,7 @@ def _check_content_rekey_pending(config) -> DoctorFinding:
     operator deliberately removed the write-path probe), so a later exact-repeat
     ``remember`` of the same content MISSES the stranded legacy record and
     INSERTS a second one instead of reinforcing. Nothing auto-heals this: the
-    only fix is the manual ``daecore migrate content-rekey --apply``.
+    only fix is the manual ``daecore store rekey --apply``.
 
     This is a read-only diagnostic -- it never mutates the store. It REUSES the
     migration's own dry-run census (``content_rekey(apply=False)``) so the
@@ -581,9 +675,30 @@ def _check_content_rekey_pending(config) -> DoctorFinding:
     operator runs the migration the census returns 0/0 and this reads OK,
     idempotently.
     """
+    # Pure path probe BEFORE construction: MemoryStore lazily provisions a
+    # missing store (and seals key material), so the exists() branch below
+    # could never fire on its own — the constructor had already created what
+    # it was about to call absent. Doctor must diagnose, not provision. A
+    # probe error skips naming the failure (memory-store owns the FAIL).
+    presence, presence_err = _store_presence(config)
+    if presence == 'error':
+        return DoctorFinding(
+            'content-rekey-pending', 'SKIP',
+            f'store presence could not be determined ({presence_err}); '
+            'see the memory-store finding',
+        )
+    if presence == 'absent':
+        return DoctorFinding(
+            'content-rekey-pending', 'SKIP',
+            'no memory store on disk -- nothing to content-rekey',
+        )
     try:
         from daecore.memory import MemoryStore
-        store = MemoryStore(config)
+        # create=False: a read-only census never provisions or re-keys. The
+        # presence gate above already SKIPs an absent store; on a PRESENT store
+        # whose key tier shifted, get-only resolution surfaces the existing key
+        # or raises (caught below → SKIP), never mints a replacement.
+        store = MemoryStore(config, create=False)
     except Exception as exc:  # noqa: BLE001 -- doctor should report, not crash.
         return DoctorFinding(
             'content-rekey-pending', 'SKIP',
@@ -610,7 +725,7 @@ def _check_content_rekey_pending(config) -> DoctorFinding:
             f"memory store not content-rekeyed: {result['records_rekeyed']} record(s) "
             f"on a stale legacy id, {result['merge_groups']} content-collision group(s) "
             "-- exact repeats will DUPLICATE instead of reinforce. Run "
-            "`daecore migrate content-rekey --apply` (back up first).",
+            "`daecore store rekey --apply` (back up first).",
         )
     return DoctorFinding(
         'content-rekey-pending', 'OK',
@@ -647,9 +762,26 @@ def _check_content_rekey_integrity(config) -> DoctorFinding:
     missing/unresolved store is SKIP; a read error is WARN, never a crash. A
     clean store reads OK.
     """
+    # Same pre-construction probe as the pending census: never provision a
+    # store while checking one; a probe error skips naming the failure.
+    presence, presence_err = _store_presence(config)
+    if presence == 'error':
+        return DoctorFinding(
+            'content-rekey-integrity', 'SKIP',
+            f'store presence could not be determined ({presence_err}); '
+            'see the memory-store finding',
+        )
+    if presence == 'absent':
+        return DoctorFinding(
+            'content-rekey-integrity', 'SKIP',
+            'no memory store on disk -- nothing to check',
+        )
     try:
         from daecore.memory import MemoryStore
-        store = MemoryStore(config)
+        # create=False: read-only integrity check never provisions or re-keys
+        # (see the pending census for the full rationale) — get-only resolution
+        # surfaces the existing key or raises (caught below → SKIP).
+        store = MemoryStore(config, create=False)
     except Exception as exc:  # noqa: BLE001 -- doctor should report, not crash.
         return DoctorFinding(
             'content-rekey-integrity', 'SKIP',
@@ -676,7 +808,7 @@ def _check_content_rekey_integrity(config) -> DoctorFinding:
             'content-rekey-integrity', 'ACTIVATION',
             'a content-rekey crash-recovery journal is present '
             f'({journal_path.name}) -- a migration was interrupted mid-write. '
-            'Re-run `daecore migrate content-rekey --apply` (it replays the '
+            'Re-run `daecore store rekey --apply` (it replays the '
             'recovery journal); restore the pre-apply backup only if the replay '
             'fails.',
         )

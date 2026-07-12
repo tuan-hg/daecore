@@ -10,6 +10,32 @@ from daecore.doctor.signals import DoctorFinding as DoctorFinding
 _EVENT_HISTORY_ACTIONABLE_WINDOW = timedelta(minutes=30)
 
 
+def _store_presence(config) -> tuple[str, str | None]:
+    """Tri-state store presence for doctor gate sites —
+    ``('present' | 'absent' | 'error', detail)``.
+
+    Thin delegate over the shared probe ``daecore.paths.store_presence`` (one
+    truth-set for every read-only surface). Doctor must diagnose, not
+    provision: constructing a ``MemoryStore`` on a home with none lazily
+    creates the encrypted store and seals key material, so a zero-state home
+    would leave a *health check* having written state. A probe ``error`` is
+    NOT absence — a permissions failure on a real store needs diagnosis, so
+    the memory-store check FAILs with the detail and every other store-gated
+    check SKIPs naming it (one diagnosis, never a pile-on of findings for a
+    single root cause).
+    """
+    from daecore.paths import store_presence
+
+    return store_presence(config)
+
+
+def _store_on_disk(config) -> bool:
+    """Bool convenience over :func:`_store_presence`: True only on
+    ``present``. Gate sites that must react to probe errors use
+    ``_store_presence`` directly."""
+    return _store_presence(config)[0] == 'present'
+
+
 def _path_mtime_utc(path: Path) -> datetime | None:
     try:
         return datetime.fromtimestamp(path.stat().st_mtime, UTC)

@@ -21,6 +21,14 @@ Checks covered:
   - The clean-store no-findings baseline asserts that none of the six
     ECS checks emit a WARN/FAIL when the home is healthy and the
     keystore returns a strong verdict.
+  - ``keychain-unreachable-at-startup`` / ``tpm-unavailable-after-opt-in``
+    — a store.enc present but no keystore artifact must probe with
+    ``create=False`` and never mint/seal a fresh key as a side effect of
+    the read-only diagnostic; the TPM check must also SKIP (never even
+    calling ``resolve_key``) on a store-less home.
+  - ``_encrypted_store_presence`` must honor ``config.memory_root`` so a
+    store routed via ``DAECORE_MEMORY_HOME`` outside ``DAECORE_HOME`` is
+    still read as present.
 
 The TPM-opt-in check rides on the same monkeypatch surface as the
 keychain check and is exercised implicitly via the no-findings test
@@ -85,6 +93,25 @@ def _make_record_dict(idx: int) -> dict:
     return rec.to_dict()
 
 
+def _make_mint_tracking_resolver(home: Path, calls: list, verdict):
+    """Fake ``resolve_key`` that mints a sentinel keystore file whenever
+    ``create`` is not explicitly ``False`` — models the real DPAPI first-call
+    seal (``tpm_windows.resolve_key``: no sealed file yet -> generate + seal
+    + write to disk) without touching the host's actual TPM/OS keychain, so
+    the test stays deterministic and never mutates real OS credential
+    storage. ``calls`` collects every kwargs dict the fake was invoked with,
+    so a test can assert exactly what the caller passed.
+    """
+    def fake(**kwargs):
+        calls.append(kwargs)
+        if kwargs.get('create', True):
+            keystore_dir = home / '.keystore'
+            keystore_dir.mkdir(parents=True, exist_ok=True)
+            (keystore_dir / 'tpm-windows.sealed').write_bytes(b'\x00' * 16)
+        return verdict
+    return fake
+
+
 class _EncstoreSignalsBase(unittest.TestCase):
     """Shared fixture: tempfile.mkdtemp DAECORE_HOME + keystore monkeypatch.
 
@@ -144,6 +171,13 @@ class _EncstoreSignalsBase(unittest.TestCase):
 class KeychainUnreachableTests(_EncstoreSignalsBase):
     def test_keychain_unreachable_check_fires(self) -> None:
         """UNAVAILABLE verdict from resolve_key → WARN signal."""
+        # An encrypted store must exist for the probe to run at all: on a
+        # store-less home the check skips (resolving the chain there would
+        # mint and seal a master key — a health check must not provision).
+        store_dir = os.path.join(self._home, 'projects', 'default')
+        os.makedirs(store_dir, exist_ok=True)
+        with open(os.path.join(store_dir, 'store.enc'), 'wb') as fh:
+            fh.write(b'')
         self._set_verdict(self._keystore.KeystoreVerdict(
             backend=self._keystore.KeystoreBackend.UNAVAILABLE,
             key=None,
@@ -162,6 +196,43 @@ class KeychainUnreachableTests(_EncstoreSignalsBase):
         # English message.
         self.assertIsInstance(finding.payload, EncStoreFailure)
         self.assertEqual(finding.payload.failure_mode, 'keychain_unreachable_at_startup')
+
+    def test_never_mints_when_store_present_but_keystore_absent(self) -> None:
+        """store.enc present, no keystore artifact -> probe must pass
+        create=False and must never seal/mint a fresh key as a side effect
+        of a read-only diagnostic.
+
+        Regression for the gap where the check called resolve_key with the
+        default create=True. The fake mints into <home>/.keystore/ whenever
+        `create` is not explicitly False, mirroring tpm_windows.resolve_key's
+        real first-call seal path without touching any real OS keychain."""
+        store_dir = self._home / 'projects' / 'default'
+        store_dir.mkdir(parents=True, exist_ok=True)
+        (store_dir / 'store.enc').write_bytes(b'')
+        self.assertFalse((self._home / '.keystore').exists())
+
+        calls: list[dict] = []
+        self._keystore.resolve_key = _make_mint_tracking_resolver(
+            self._home, calls,
+            self._keystore.KeystoreVerdict(
+                backend=self._keystore.KeystoreBackend.UNAVAILABLE, key=None,
+                warning='synthetic: nothing provisioned yet',
+            ),
+        )
+
+        from daecore.doctor.checks import _check_keychain_unreachable_at_startup
+        finding = _check_keychain_unreachable_at_startup()
+
+        self.assertTrue(calls, 'resolve_key must still be probed once a store exists')
+        self.assertIs(
+            calls[0].get('create'), False,
+            'keychain-unreachable-at-startup must probe with create=False (get-only)',
+        )
+        self.assertFalse(
+            (self._home / '.keystore').exists(),
+            'a read-only diagnostic must never mint/seal key material as a side effect',
+        )
+        self.assertIn(finding.status, ('SKIP', 'WARN'))
 
 
 class ProjectKeyDecryptFailTests(_EncstoreSignalsBase):
@@ -238,6 +309,42 @@ class PageChecksumMismatchTests(_EncstoreSignalsBase):
         self.assertIsInstance(finding.payload, EncStoreFailure)
         self.assertEqual(finding.payload.failure_mode, 'page_checksum_mismatch')
         self.assertIn(project_id, finding.payload.affected_projects)
+
+    def test_never_mints_when_store_present_but_keystore_absent(self) -> None:
+        """store.enc present, no keystore artifact -> the default-path
+        page-checksum probe must pass create=False and never seal/mint a fresh
+        master as a side effect. Regression: under the default create=True, a
+        store whose sealed file went missing would seal a WRONG key here, fail
+        the open, and be MISCLASSIFIED as a page-checksum BREACH — writing the
+        breach sentinel and refusing the project — all from a read-only health
+        check. Sibling coverage to the keychain/tpm never-mints tests."""
+        store_dir = self._home / 'projects' / 'default'
+        store_dir.mkdir(parents=True, exist_ok=True)
+        (store_dir / 'store.enc').write_bytes(b'')
+        self.assertFalse((self._home / '.keystore').exists())
+
+        calls: list[dict] = []
+        self._keystore.resolve_key = _make_mint_tracking_resolver(
+            self._home, calls,
+            self._keystore.KeystoreVerdict(
+                backend=self._keystore.KeystoreBackend.UNAVAILABLE, key=None,
+                warning='synthetic: nothing provisioned yet',
+            ),
+        )
+
+        from daecore.doctor.checks import _check_page_checksum_mismatch
+        finding = _check_page_checksum_mismatch()
+
+        self.assertTrue(calls, 'resolve_key must be probed once a store exists')
+        self.assertIs(
+            calls[0].get('create'), False,
+            'page-checksum-mismatch must probe with create=False (get-only)',
+        )
+        self.assertFalse(
+            (self._home / '.keystore').exists(),
+            'a read-only diagnostic must never mint/seal key material',
+        )
+        self.assertEqual(finding.status, 'SKIP')
 
 
 class PageChecksumWeakKeystoreTests(_EncstoreSignalsBase):
@@ -326,8 +433,10 @@ class PageChecksumWeakKeystoreTests(_EncstoreSignalsBase):
         # the check. The check does a local import from
         # ``daecore.storage.encrypted``, so patch the module attr.
         from daecore.storage import encrypted as _encrypted_mod
+        modes: list[str] = []
 
-        def raise_locked(path, key):  # noqa: ARG001
+        def raise_locked(path, key, *, mode='active'):  # noqa: ARG001
+            modes.append(mode)
             raise _encrypted_mod.EncryptedDbUnavailable(
                 'cannot open encrypted database: database is locked',
             )
@@ -348,6 +457,7 @@ class PageChecksumWeakKeystoreTests(_EncstoreSignalsBase):
             finding.payload.failure_mode,
             'page_checksum_probe_failed_transient',
         )
+        self.assertEqual(modes, ['recovery-ro'])
         from daecore.archon.breach import BREACH_SENTINEL_FILENAME
         self.assertFalse(
             (self._home / BREACH_SENTINEL_FILENAME).exists(),
@@ -477,11 +587,52 @@ class SetupSchemaVersionECSTests(_EncstoreSignalsBase):
             repo_root=self._home,
         )
 
-        from daecore.doctor.checks import _check_setup_schema_version
-        finding = _check_setup_schema_version(config)
+        from daecore.storage import encrypted as _encrypted_mod
+        modes: list[str] = []
+        original_open = _encrypted_mod.open_encrypted_db
+
+        def tracking_open(path, key, *, mode='active'):
+            modes.append(mode)
+            return original_open(path, key, mode=mode)
+
+        _encrypted_mod.open_encrypted_db = tracking_open
+        try:
+            from daecore.doctor.checks import _check_setup_schema_version
+            finding = _check_setup_schema_version(config)
+        finally:
+            _encrypted_mod.open_encrypted_db = original_open
         self.assertEqual(finding.name, 'setup-schema-version')
         self.assertEqual(finding.status, 'OK')
         self.assertIn('encrypted_schema_version', finding.message)
+        self.assertEqual(modes, ['recovery-ro'])
+
+    def test_setup_schema_version_reports_guard_refusal_without_crashing(self) -> None:
+        self._seed_ecs_store('proj-schema-unsafe')
+
+        import types as _types
+        config = _types.SimpleNamespace(
+            memory_root=self._home / 'memory',
+            repo_root=self._home,
+        )
+
+        from daecore.storage import encrypted as _encrypted_mod
+        from daecore.storage.fs_safety import StoreFsUnsafeError
+
+        original_open = _encrypted_mod.open_encrypted_db
+
+        def refuse(_path, _key, *, mode='active'):
+            raise StoreFsUnsafeError(f'mode={mode}; rule=cloud-tag')
+
+        _encrypted_mod.open_encrypted_db = refuse
+        try:
+            from daecore.doctor.checks import _check_setup_schema_version
+            finding = _check_setup_schema_version(config)
+        finally:
+            _encrypted_mod.open_encrypted_db = original_open
+
+        self.assertEqual(finding.name, 'setup-schema-version')
+        self.assertEqual(finding.status, 'WARN')
+        self.assertIn('StoreFsUnsafeError', finding.message)
 
 
 class ProjectKeyDecryptFailConfigTests(_EncstoreSignalsBase):
@@ -523,8 +674,15 @@ class ProjectKeyDecryptFailConfigTests(_EncstoreSignalsBase):
 
 class MachineDerivedTierRefusedTests(_EncstoreSignalsBase):
     def test_machine_derived_tier_refused_check_fires(self) -> None:
-        """ENCRYPT_AT_REST=1 + MACHINE_DERIVED verdict + no override → FAIL."""
+        """ENCRYPT_AT_REST=1 + MACHINE_DERIVED verdict + no override → FAIL.
+
+        Gated on an encrypted store being present: the check reads the EXISTING
+        store's key tier (which was sealed at creation, so resolving is a get,
+        not a mint), so seed a store.enc first."""
         os.environ['DAECORE_ENCRYPT_AT_REST'] = '1'
+        proj = self._home / 'projects' / 'default'
+        proj.mkdir(parents=True, exist_ok=True)
+        (proj / 'store.enc').touch()
         self._set_verdict(self._keystore.KeystoreVerdict(
             backend=self._keystore.KeystoreBackend.MACHINE_DERIVED,
             key=self._sentinel_master,
@@ -538,6 +696,144 @@ class MachineDerivedTierRefusedTests(_EncstoreSignalsBase):
         self.assertIn('DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK', finding.message)
         self.assertIsInstance(finding.payload, EncStoreFailure)
         self.assertEqual(finding.payload.failure_mode, 'machine_derived_tier_refused')
+
+    def test_check_skips_on_store_less_home_never_minting(self) -> None:
+        """On a store-less home the check must SKIP — there is no store to
+        protect yet, so it must not seal/mint key material just to answer a
+        diagnostic (the sibling keystore checks gate on the same probe)."""
+        os.environ['DAECORE_ENCRYPT_AT_REST'] = '1'
+        # No store.enc seeded.
+        from daecore.doctor.checks import _check_machine_derived_tier_refused
+        finding = _check_machine_derived_tier_refused()
+        self.assertEqual(finding.status, 'SKIP')
+        # And no key material was sealed under the home as a side effect.
+        self.assertFalse((self._home / '.keystore').exists())
+
+
+class TpmUnavailableAfterOptInTests(_EncstoreSignalsBase):
+    """``tpm-unavailable-after-opt-in`` must gate on store presence and probe
+    with ``create=False`` — like the sibling keystore checks, a read-only
+    diagnostic must never mint/seal key material as a side effect."""
+
+    def test_skips_without_probing_when_store_absent(self) -> None:
+        """Marker present but no encrypted store anywhere -> SKIP, and
+        resolve_key must never even be called (mirrors the store-less-home
+        guard on machine-derived-tier-refused)."""
+        (self._home / '.tpm_opted_in').touch()
+        # No store.enc anywhere under self._home.
+
+        calls: list[dict] = []
+
+        def tracking_fake(**kwargs):
+            calls.append(kwargs)
+            return self._healthy_verdict
+        self._keystore.resolve_key = tracking_fake
+
+        from daecore.doctor.checks import _check_tpm_unavailable_after_opt_in
+        finding = _check_tpm_unavailable_after_opt_in()
+
+        self.assertEqual(finding.status, 'SKIP')
+        self.assertEqual(
+            calls, [],
+            'a store-less home must SKIP before ever probing the keystore chain',
+        )
+        self.assertFalse((self._home / '.keystore').exists())
+
+    def test_never_mints_when_store_present_but_keystore_absent(self) -> None:
+        """Marker + store.enc present, no keystore artifact -> probe must
+        pass create=False and must not seal a fresh key.
+
+        On the unfixed check (no presence gate, default create=True) this
+        would hit the Windows DPAPI branch's first-call seal; the fake mints
+        into <home>/.keystore/ whenever `create` is not explicitly False so
+        the test pins the invariant without touching a real OS keychain."""
+        (self._home / '.tpm_opted_in').touch()
+        store_dir = self._home / 'projects' / 'default'
+        store_dir.mkdir(parents=True, exist_ok=True)
+        (store_dir / 'store.enc').write_bytes(b'')
+        self.assertFalse((self._home / '.keystore').exists())
+
+        calls: list[dict] = []
+        self._keystore.resolve_key = _make_mint_tracking_resolver(
+            self._home, calls,
+            self._keystore.KeystoreVerdict(
+                backend=self._keystore.KeystoreBackend.UNAVAILABLE, key=None,
+                warning='synthetic: nothing provisioned yet',
+            ),
+        )
+
+        from daecore.doctor.checks import _check_tpm_unavailable_after_opt_in
+        finding = _check_tpm_unavailable_after_opt_in()
+
+        self.assertTrue(calls, 'resolve_key must still be probed once a store exists')
+        self.assertIs(
+            calls[0].get('create'), False,
+            'tpm-unavailable-after-opt-in must probe with create=False (get-only)',
+        )
+        self.assertFalse(
+            (self._home / '.keystore').exists(),
+            'a read-only diagnostic must never mint/seal key material as a side effect',
+        )
+        self.assertIn(finding.status, ('SKIP', 'WARN'))
+
+
+class EncryptedStorePresenceHonorsConfigTests(_EncstoreSignalsBase):
+    """``_encrypted_store_presence`` must honor ``config.memory_root``.
+
+    Without this, a store routed via ``DAECORE_MEMORY_HOME`` (config.memory_root
+    pointing outside DAECORE_HOME) is invisible to the presence probe, and the
+    keychain/machine-derived checks wrongly SKIP a store that is actually there.
+    """
+
+    def test_presence_honors_memory_root_outside_daecore_home(self) -> None:
+        import tempfile
+        import types as _types
+
+        # A store routed OUTSIDE the plain DAECORE_HOME via config.memory_root.
+        # No DAECORE_MEMORY_HOME env is set here: the point is that an explicit
+        # config.memory_root alone routes the probe, independent of the env.
+        other_root = Path(tempfile.mkdtemp(prefix='daecore-ecs-test-memroot-'))
+        try:
+            project_dir = other_root / 'projects' / 'proj-elsewhere'
+            project_dir.mkdir(parents=True, exist_ok=True)
+            (project_dir / 'store.enc').write_bytes(b'')
+
+            config = _types.SimpleNamespace(memory_root=other_root / 'memory')
+
+            from daecore.doctor.checks.encryption import _encrypted_store_presence
+            # A home()-only probe (config=None, no env override) must NOT see the
+            # store -- proves the fixture is genuinely elsewhere.
+            self.assertEqual(_encrypted_store_presence()[0], 'absent')
+            self.assertEqual(
+                _encrypted_store_presence(config), ('present', None),
+                'presence probe must honor config.memory_root instead of '
+                'always reading home()',
+            )
+        finally:
+            shutil.rmtree(other_root, ignore_errors=True)
+
+    def test_keychain_check_does_not_skip_when_store_routed_elsewhere(self) -> None:
+        """End-to-end: the caller must thread config through to the presence
+        probe -- the exact regression the ARG_CONFIG registry flip fixes."""
+        import tempfile
+        import types as _types
+
+        other_root = Path(tempfile.mkdtemp(prefix='daecore-ecs-test-memroot-'))
+        try:
+            project_dir = other_root / 'projects' / 'proj-elsewhere'
+            project_dir.mkdir(parents=True, exist_ok=True)
+            (project_dir / 'store.enc').write_bytes(b'')
+            config = _types.SimpleNamespace(memory_root=other_root / 'memory')
+
+            from daecore.doctor.checks import _check_keychain_unreachable_at_startup
+            finding = _check_keychain_unreachable_at_startup(config)
+            self.assertNotEqual(
+                finding.status, 'SKIP',
+                'a store routed via config.memory_root must not read as '
+                'absent just because DAECORE_HOME points elsewhere',
+            )
+        finally:
+            shutil.rmtree(other_root, ignore_errors=True)
 
 
 class MigrationVerifyFailTests(_EncstoreSignalsBase):
@@ -558,7 +854,7 @@ class MigrationVerifyFailTests(_EncstoreSignalsBase):
             'record_id': '__migration_to_encrypted__',
             'event_type': MemoryEventType.MIGRATION_TO_ENCRYPTED_FAILED.value,
             'created_at': ts.isoformat().replace('+00:00', 'Z'),
-            'reason': 'daecore migrate-to-encrypted',
+            'reason': 'daecore store encrypt',
             'metadata': {
                 'project_id': 'proj-failed-migrate',
                 'detail': 'row count mismatch: wrote 5 read 3',
@@ -574,7 +870,7 @@ class MigrationVerifyFailTests(_EncstoreSignalsBase):
         finding = _check_migration_verify_fail()
         self.assertEqual(finding.name, 'migration-verify-fail')
         self.assertEqual(finding.status, 'WARN')
-        self.assertIn('migrate-to-encrypted failure', finding.message)
+        self.assertIn('store-encryption migration failure', finding.message)
         # Assert the real project_id appears in the message, not 'memory'.
         self.assertIn('proj-failed-migrate', finding.message)
         self.assertNotIn('memory@', finding.message)
@@ -621,7 +917,7 @@ class MigrationVerifyFailTests(_EncstoreSignalsBase):
         self.assertEqual(finding.name, 'migration-verify-fail')
         self.assertEqual(finding.status, 'WARN',
             'legacy migration_kind event must still produce WARN')
-        self.assertIn('migrate-to-encrypted failure', finding.message)
+        self.assertIn('store-encryption migration failure', finding.message)
 
 
 class NoFindingsOnHealthyStoreTests(_EncstoreSignalsBase):
@@ -710,6 +1006,44 @@ class MemoryStoreStatsEncryptedBackendTests(_EncstoreSignalsBase):
         self.assertEqual(stats['states'], {'active': 1})
         self.assertEqual(stats['tiers'], {'long': 1})
         self.assertIn('1 records, 1 active', finding.message)
+
+
+class ContentRekeyChecksGetOnlyTests(_EncstoreSignalsBase):
+    """The read-only content-rekey census + integrity checks must open the
+    store GET-ONLY (create=False) once one is present — a diagnostic never
+    provisions or re-keys. Regression: they constructed MemoryStore(config)
+    with the default create=True, the same mint-on-read window Finding #1
+    closed for the hot path."""
+
+    def test_rekey_checks_construct_store_get_only(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from daecore.doctor.checks import (
+            _check_content_rekey_integrity,
+            _check_content_rekey_pending,
+        )
+
+        config = SimpleNamespace(memory_root=self._home / 'memory')
+        for check in (_check_content_rekey_pending, _check_content_rekey_integrity):
+            captured: dict = {}
+
+            def fake_store(_cfg, **kwargs):
+                captured.update(kwargs)  # noqa: B023 — fresh `captured` per iteration
+                raise RuntimeError('synthetic: get-only miss, nothing to open')
+
+            with patch(
+                'daecore.doctor.checks.encryption._store_presence',
+                return_value=('present', None),
+            ), patch('daecore.memory.MemoryStore', side_effect=fake_store):
+                finding = check(config)
+
+            self.assertIs(
+                captured.get('create'), False,
+                f'{check.__name__} must open the store get-only (create=False), '
+                'never provisioning/re-keying from a read-only diagnostic',
+            )
+            self.assertEqual(finding.status, 'SKIP')
 
 
 if __name__ == '__main__':  # pragma: no cover — direct-run convenience
