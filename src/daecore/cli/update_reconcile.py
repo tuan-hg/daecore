@@ -37,37 +37,43 @@ class ReconcileRule:
 
     name: str
     meta_key: str
-    package_fp: Callable[[], str | None]
+    package_fp: Callable[..., str | None]
     command: list[str]
     cost: str  # 'cheap' | 'expensive'
     order: int
     subject: str = 'index'  # 'index' | 'store'
 
 
-def _schema_package_fp() -> str:
+def _schema_package_fp(config=None) -> str:
     from daecore import storage
     return str(storage.SCHEMA_VERSION)
 
 
-def _embedder_package_fp() -> str:
+def _embedder_package_fp(config=None) -> str:
     # Composite fingerprint: the resolved model id AND its dense clamp
     # (`max_seq_len`). Two indexes built at the SAME model id but different
     # clamps are different dense geometries (the composite-fingerprint pattern --
     # the `|maxseq=` component busts a stale-geometry reuse), so the embedder reconcile
     # fingerprint pairs geometry with embedder identity rather than the bare id.
-    # The stored side (`reconcile_commands._stored_fingerprints`) mirrors this
+    # The stored side (`reconcile_commands._stored_fingerprints_for`) mirrors this
     # format from the index's `embedder_model` meta, so a steady-state index
     # matches and no reconcile is planned. The PRIMARY clamp-drift detector is
     # `config.Config.index_signature()` (folded into `daecore_meta.config_hash`
     # -> `_index_is_stale`), because the index's stored embedder anchor is
     # written per-build by the indexer as the bare model id.
+    #
+    # `config`, when passed (the daemon convergence pass), pins the model to the
+    # SAME resolved config the stored side read -- so a workspace-launch env
+    # cannot make the package side disagree with the stored side and loop a
+    # false embedder-rebuild every pass. Absent (operator / update), the ambient
+    # config is resolved as before.
     from daecore.config import load_config
     from daecore.config.schema import _effective_embedder_max_seq
-    model = load_config().embedder_model
+    model = (config if config is not None else load_config()).embedder_model
     return f'{model}|maxseq={_effective_embedder_max_seq(model)}'
 
 
-def _classifier_package_fp() -> str:
+def _classifier_package_fp(config=None) -> str:
     from daecore.inference.comprehension_classifier import CLASSIFIER_BUNDLE
     return CLASSIFIER_BUNDLE.classifier_version
 

@@ -211,6 +211,31 @@ _DAEMON_EVENTS = {
     }, {
         'prior_dir': NULLABLE_STR,
     }),
+    'reconcile.drift_detected': _schema({
+        'source': STR,
+        'drifted_rules': LIST,
+    }, {
+        'seed_newer_version': NULLABLE_STR,
+    }),
+    'reconcile.deferred': _schema({
+        'reason': STR,
+        'rules': LIST,
+    }),
+    'reconcile.rule_failed': _schema({
+        'rule': STR,
+        'attempts': INT,
+        'error': STR,
+    }),
+    'reconcile.state_write_failed': _schema({
+        'rule': STR,
+        'detail': STR,
+    }),
+    'reconcile.snapshot_write_failed': _schema({
+        'source': STR,
+        'drifted_rules': LIST,
+    }, {
+        'seed_newer_version': NULLABLE_STR,
+    }),
 }
 
 _REINDEX_FILE_EVENT = _schema({

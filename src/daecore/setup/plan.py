@@ -100,6 +100,8 @@ def build_plan(
         plans.append(safely('agents_md', lambda: _plan_agents_md(
             signals['agents_md'], render_params, project_root, strategy=agents_md_strategy,
         )))
+    else:
+        plans.append(HostPlan(host='agents_md', enabled=False, skip_reason='not selected'))
 
     if enabled_hosts.get('claude_md', False):
         plans.append(safely('claude_md', lambda: _plan_claude_md(
@@ -149,18 +151,17 @@ def _plan_agents_md(
     strategy: str,
 ) -> HostPlan:
     template_path = template_root() / 'AGENTS.md.tmpl'
-    template_text = render(template_path.read_text(encoding='utf-8'), params)
-    template_hash = compute_content_hash(normalise_newlines(template_path.read_text(encoding='utf-8')))
+    raw_template = template_path.read_text(encoding='utf-8')
+    template_text = render(raw_template, params)
+    template_hash = compute_content_hash(normalise_newlines(raw_template))
 
-    target = _resolve_agents_md_target(signal, project_root, strategy=strategy)
-    existing = target.read_text(encoding='utf-8') if target.exists() else None
-    engine = MarkdownSectionEngine()
-    merge_plan = engine.plan(existing, template_text, params.daecore_version, template_hash=template_hash)
-    merge_plan.target_path = target
-    return HostPlan(
-        host='agents_md',
-        enabled=True,
-        items=[
+    items: list[PlanItem] = []
+    for target in _resolve_agents_md_targets(signal, project_root, strategy=strategy):
+        existing = target.read_text(encoding='utf-8') if target.exists() else None
+        engine = MarkdownSectionEngine()
+        merge_plan = engine.plan(existing, template_text, params.daecore_version, template_hash=template_hash)
+        merge_plan.target_path = target
+        items.append(
             PlanItem(
                 target_path=target,
                 engine=engine,
@@ -169,8 +170,26 @@ def _plan_agents_md(
                 merge_plan=merge_plan,
                 scope='project',
             )
-        ],
-    )
+        )
+    return HostPlan(host='agents_md', enabled=True, items=items)
+
+
+def _resolve_agents_md_targets(
+    signal: HostSignal,
+    project_root: Path,
+    *,
+    strategy: str,
+) -> list[Path]:
+    """Target file(s) to receive the managed AGENTS.md section, per strategy.
+
+    `all`: every existing AGENT(s).md file (create `AGENTS.md` when none exist),
+    so a repo carrying both spellings gets the section in both. Every other
+    strategy resolves to a single target (see `_resolve_agents_md_target`).
+    """
+    if strategy == 'all':
+        existing = [p for p in signal.project_paths if p.exists()]
+        return existing or [project_root / 'AGENTS.md']
+    return [_resolve_agents_md_target(signal, project_root, strategy=strategy)]
 
 
 def _resolve_agents_md_target(

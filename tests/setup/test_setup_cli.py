@@ -597,6 +597,72 @@ class PlanFileTests:
         parsed = load_plan_file(plan)
         assert parsed.enabled_hosts.get('claude') is True
 
+    def test_daemon_section_now_rejected(self, tmp_path):
+        # Daemon address is owned solely by `daecore.toml [setup.daemon]`; a
+        # plan-file `daemon:` block was parsed then ignored, so it is no longer
+        # a known key and must fail loud rather than silently do nothing.
+        from daecore.setup.plan_file import load_plan_file
+        plan = tmp_path / 'plan.yaml'
+        plan.write_text('version: 1\ndaemon:\n  port: 9999\n', encoding='utf-8')
+        with pytest.raises(ValueError):
+            load_plan_file(plan)
+
+    def test_agents_md_all_strategy_loads(self, tmp_path):
+        # `all` is implemented as a multi-target strategy (writes the managed
+        # section to every existing AGENT(s).md file), so it must parse.
+        from daecore.setup.plan_file import load_plan_file
+        plan = tmp_path / 'plan.yaml'
+        plan.write_text(
+            'version: 1\nagents_md:\n  on_singular_conflict: all\n',
+            encoding='utf-8',
+        )
+        parsed = load_plan_file(plan)
+        assert parsed.agents_md_strategy == 'all'
+
+    def test_agents_md_mtime_strategy_loads(self, tmp_path):
+        # mtime IS implemented, so it must still parse.
+        from daecore.setup.plan_file import load_plan_file
+        plan = tmp_path / 'plan.yaml'
+        plan.write_text(
+            'version: 1\nagents_md:\n  on_singular_conflict: mtime\n',
+            encoding='utf-8',
+        )
+        parsed = load_plan_file(plan)
+        assert parsed.agents_md_strategy == 'mtime'
+
+    def test_plan_agents_md_block_enables_planning(self, tmp_path):
+        # The block enables agents_md (parity with `hosts:`), so the strategy
+        # is reachable end-to-end; `enabled: false` opts out.
+        from daecore.setup.plan_file import load_plan_file
+        plan = tmp_path / 'plan.yaml'
+        plan.write_text(
+            'version: 1\nagents_md:\n  on_singular_conflict: all\n', encoding='utf-8'
+        )
+        assert load_plan_file(plan).enabled_hosts.get('agents_md') is True
+
+        plan.write_text(
+            'version: 1\nagents_md:\n  enabled: false\n  on_singular_conflict: all\n',
+            encoding='utf-8',
+        )
+        assert load_plan_file(plan).enabled_hosts.get('agents_md') is False
+
+    def test_emitted_sample_plan_round_trips(self, tmp_path):
+        # The plan `--emit-plan` prints MUST itself parse cleanly: emit and parse
+        # are one contract. A reshaped v1 schema is fine (no external plan corpus
+        # to preserve), but the emitted sample and the strict parser must never
+        # disagree -- otherwise the documented `--emit-plan > setup.yaml` workflow
+        # hands the operator a file their own `--plan` rejects. This guards the
+        # sample against drifting away from the known-key set (e.g. re-growing a
+        # since-removed `daemon:`/`post_install:` block the parser now refuses).
+        from daecore.setup.plan_file import SAMPLE_PLAN_YAML, load_plan_file
+        plan = tmp_path / 'setup.yaml'
+        plan.write_text(SAMPLE_PLAN_YAML, encoding='utf-8')
+        parsed = load_plan_file(plan)  # would raise if the sample carried a stale key
+        assert parsed.enabled_hosts.get('claude') is True
+        assert parsed.enabled_hosts.get('agents_md') is True
+        assert parsed.agents_md_strategy == 'prefer-plural'
+
+
 class ScopeAndDelegationRegressionTests:
     """Pin behaviours that regressed under the user-scope flip + install rollup.
 
@@ -851,6 +917,73 @@ class ScopeAndDelegationRegressionTests:
         rc = cli.main(['--dry-run', '--host', 'claude', '--yes',
                        '--project-root', str(scaffolded)])
         assert rc == 0
+
+    def test_agents_md_all_strategy_plans_every_existing_file(self, scaffolded):
+        # `on_singular_conflict: all` writes the managed section to BOTH
+        # AGENT.md and AGENTS.md when both exist — one PlanItem per file.
+        import daecore
+        from daecore.setup.config import SetupConfig
+        from daecore.setup.detection import detect_all
+        from daecore.setup.plan import build_plan
+        from daecore.setup.render import build_render_params
+
+        (scaffolded / 'AGENT.md').write_text('singular\n', encoding='utf-8')
+        # AGENTS.md is already created by the `scaffolded` fixture.
+        signals = detect_all(scaffolded)
+        params = build_render_params(daecore_version=daecore.__version__)
+        plans = build_plan(
+            signals=signals,
+            enabled_hosts={'agents_md': True, 'claude': False, 'claude_md': False,
+                           'codex': False, 'cursor': False, 'copilot': False},
+            setup_config=SetupConfig(),
+            render_params=params,
+            project_root=scaffolded,
+            agents_md_strategy='all',
+        )
+        agents = next(p for p in plans if p.host == 'agents_md')
+        names = {Path(item.target_path).name for item in agents.items}
+        assert names == {'AGENT.md', 'AGENTS.md'}
+
+    def test_disabled_agents_md_appears_as_skipped_plan(self, scaffolded):
+        # build_plan's contract: a disabled host still appears in the list so
+        # the CLI can render its "skipping" line. agents_md previously lacked
+        # the disabled placeholder its sibling hosts have.
+        import daecore
+        from daecore.setup.config import SetupConfig
+        from daecore.setup.detection import detect_all
+        from daecore.setup.plan import build_plan
+        from daecore.setup.render import build_render_params
+
+        signals = detect_all(scaffolded)
+        params = build_render_params(daecore_version=daecore.__version__)
+        plans = build_plan(
+            signals=signals,
+            enabled_hosts={'agents_md': False, 'claude': False, 'claude_md': False,
+                           'codex': False, 'cursor': False, 'copilot': False},
+            setup_config=SetupConfig(),
+            render_params=params,
+            project_root=scaffolded,
+        )
+        agents = next((p for p in plans if p.host == 'agents_md'), None)
+        assert agents is not None
+        assert agents.enabled is False
+
+    def test_plan_all_strategy_writes_section_to_every_agents_md(self, scaffolded):
+        # End-to-end: a plan enabling agents_md with `all` writes the managed
+        # section into BOTH AGENT.md and AGENTS.md.
+        from daecore.setup import cli
+        (scaffolded / 'AGENT.md').write_text('# singular\n', encoding='utf-8')
+        # AGENTS.md exists from the scaffolded fixture.
+        plan = scaffolded / 'plan.yaml'
+        plan.write_text(
+            'version: 1\nagents_md:\n  enabled: true\n  on_singular_conflict: all\n',
+            encoding='utf-8',
+        )
+        rc = cli.main(['--plan', str(plan), '--yes', '--project-root', str(scaffolded)])
+        assert rc == 0
+        for name in ('AGENT.md', 'AGENTS.md'):
+            body = (scaffolded / name).read_text(encoding='utf-8')
+            assert 'daecore-memory-layer' in body, f'{name} missing managed section'
 
     def test_launcher_resolves_from_package_data(self):
         from importlib import resources

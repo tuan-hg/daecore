@@ -14,6 +14,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+from daecore.cli import exit_codes
 from daecore.paths import home
 
 _NOISE_DIRS = {'.git', 'node_modules', '.daecore', '__pycache__', '.venv', 'venv'}
@@ -50,7 +51,7 @@ def cmd_absorb(args) -> int:
             f"`daecore absorb <path>` against an existing workspace directory.",
             file=sys.stderr,
         )
-        return 1
+        return exit_codes.FAILED
 
     ident = identify_workspace(root)
 
@@ -94,7 +95,7 @@ def cmd_absorb(args) -> int:
                     f"ERROR: {toml_path} is present but invalid: {e}",
                     file=sys.stderr,
                 )
-                return 1
+                return exit_codes.FAILED
             indexable = n_sources > 0 and n_resolved > 0
         else:
             sources_origin = 'autodetect'
@@ -112,7 +113,7 @@ def cmd_absorb(args) -> int:
             except Exception as e:  # noqa: BLE001
                 t.stop('fail', detail='autodetect failed')
                 print(f"ERROR: autodetect failed for {root}: {e}", file=sys.stderr)
-                return 1
+                return exit_codes.FAILED
         n_docs = _count_docs(root)
         if not indexable:
             t.stop('fail', detail='nothing to index')
@@ -131,7 +132,7 @@ def cmd_absorb(args) -> int:
                 "  Nothing was registered.",
                 file=sys.stderr,
             )
-            return 1
+            return exit_codes.FAILED
         t.stop(detail=f'{n_sources} source(s) ({sources_origin}) · {n_docs} docs')
 
     identified_by = ident.derivation
@@ -175,10 +176,10 @@ def cmd_absorb(args) -> int:
         )
     except RuntimeError as e:
         print(f"ERROR: {e}", file=sys.stderr)
-        return 1
+        return exit_codes.FAILED
     if not ok:
         print("Aborted.")
-        return 1
+        return exit_codes.FAILED
 
     entry = WorkspaceEntry(
         workspace_id=ident.workspace_id,
@@ -228,7 +229,7 @@ def cmd_absorb(args) -> int:
             f"rolled back.",
             file=sys.stderr,
         )
-        return 1
+        return exit_codes.FAILED
     n_ws = stats.get('workspaces', 1)
     if stats.get('scoped'):
         detail = (
@@ -240,7 +241,7 @@ def cmd_absorb(args) -> int:
             f"{stats['chunk_count']} chunks across {n_ws} workspace(s) -> {target_index}"
         )
     term.step('ok', 'index updated', detail=detail, stream=sys.stderr)
-    return 0
+    return exit_codes.OK
 
 
 __all__ = ['cmd_absorb']

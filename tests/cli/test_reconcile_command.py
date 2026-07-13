@@ -11,6 +11,18 @@ from daecore.cli import reconcile_commands as rc
 from daecore.cli.update_reconcile import ReconcileRule, plan_reconciliations
 
 
+@pytest.fixture(autouse=True)
+def _isolate_home(tmp_path, monkeypatch):
+    """Keep the shared `reconcile.lock` out of the operator's real ~/.daecore.
+
+    The executing path now acquires that lock, and `acquire_held_lock` would
+    otherwise `mkdir` + touch the real home during unit runs. Index/store I/O
+    tests below set DAECORE_INDEX / DAECORE_MEMORY_HOME explicitly, so a
+    home override never collides with them.
+    """
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+
+
 def _args(**kw):
     base = {'config': None, 'check': False}
     base.update(kw)
@@ -19,7 +31,7 @@ def _args(**kw):
 
 def _rule(name, command, order=0, cost='cheap'):
     return ReconcileRule(
-        name=name, meta_key=f'{name}_key', package_fp=lambda: 'pkg',
+        name=name, meta_key=f'{name}_key', package_fp=lambda config=None: 'pkg',
         command=command, cost=cost, order=order,
     )
 
@@ -59,6 +71,30 @@ def test_planned_rules_run_in_order_and_return_0_on_success():
          mock.patch.object(rc, '_run_rule', side_effect=lambda rule, args: calls.append(rule.name) or 0):
         assert rc.cmd_reconcile(_args()) == 0
     assert calls == ['schema', 'classifier']
+
+
+def test_execution_defers_when_reconcile_lock_is_held():
+    # S4c dedup: the shared `reconcile.lock` serializes the operator verb
+    # against the daemon's auto-reconcile (and `update`'s post-install
+    # subprocess). A second entrant defers and never runs a rule -- it never
+    # queues, and never double-builds a generational index. It reports DRIFT
+    # (drift still pending, converging elsewhere), NOT a false OK, so automation
+    # never records a convergence this invocation did not perform.
+    from daecore.cli import exit_codes
+    from daecore.daemon.convergence import reconcile_lock_path
+    from daecore.daemon.filelock import acquire_held_lock
+
+    plan = [_rule('schema', ['refresh', '--all'])]
+    held = acquire_held_lock(reconcile_lock_path())  # a peer holds it
+    assert held is not None
+    try:
+        with mock.patch.object(rc, 'plan_reconciliations', return_value=plan), \
+             mock.patch.object(rc, '_run_rule') as run_rule:
+            rc_code = rc.cmd_reconcile(_args())
+    finally:
+        held.release()
+    assert rc_code == exit_codes.DRIFT
+    run_rule.assert_not_called()
 
 
 def test_a_failing_rule_does_not_abort_remaining_rules_and_returns_nonzero():
@@ -362,3 +398,96 @@ def test_cli_wiring_reconcile_check_dispatches_through_parser():
     assert args.check is True
     handlers = _build_command_handlers()
     assert handlers['reconcile'] is rc.cmd_reconcile
+
+
+# --- operator reconcile clears the daemon's retry/backoff state on success ---
+
+
+def test_manual_reconcile_clears_recorded_backoff_on_success():
+    """Doctor's reconcile-drift FAIL tells the operator to run `daecore
+    reconcile` because "it clears the backoff and retries". A successful
+    operator reconcile must therefore erase the rule's daemon-recorded
+    retry/cap state so auto-convergence can act on the rule's next drift."""
+    from daecore.daemon.drift_state import (
+        RULE_FAILURE_ATTEMPTS_CAP,
+        read_rule_failures,
+        rule_failures_path,
+        write_rule_failures,
+    )
+
+    rule_failures_path().parent.mkdir(parents=True, exist_ok=True)
+    write_rule_failures({'schema': {
+        'attempts': RULE_FAILURE_ATTEMPTS_CAP, 'last_error': 'boom',
+        'next_eligible_at': '2000-01-01T00:00:00+00:00',
+    }})
+    plan = [_rule('schema', ['refresh', '--all'])]
+    with mock.patch.object(rc, 'plan_reconciliations', return_value=plan), \
+         mock.patch.object(rc, '_run_rule', return_value=0):
+        assert rc.cmd_reconcile(_args()) == 0
+    assert read_rule_failures() == {}  # cap cleared — the doctor promise honored
+
+
+def test_manual_reconcile_keeps_backoff_when_the_rule_still_fails():
+    """A reconcile that does NOT fix the rule must not clear its backoff — the
+    retry cap still protects auto-convergence from re-firing a broken rebuild."""
+    from daecore.daemon.drift_state import (
+        RULE_FAILURE_ATTEMPTS_CAP,
+        read_rule_failures,
+        rule_failures_path,
+        write_rule_failures,
+    )
+
+    rule_failures_path().parent.mkdir(parents=True, exist_ok=True)
+    write_rule_failures({'schema': {
+        'attempts': RULE_FAILURE_ATTEMPTS_CAP, 'last_error': 'boom',
+        'next_eligible_at': '2000-01-01T00:00:00+00:00',
+    }})
+    plan = [_rule('schema', ['refresh', '--all'])]
+    with mock.patch.object(rc, 'plan_reconciliations', return_value=plan), \
+         mock.patch.object(rc, '_run_rule', return_value=1):  # still failing
+        assert rc.cmd_reconcile(_args()) == 1
+    assert read_rule_failures().get('schema', {}).get('attempts') == RULE_FAILURE_ATTEMPTS_CAP
+
+
+# --- config-identity: package fingerprints resolve from the PASSED config -----
+
+
+def test_package_fingerprints_threads_config_to_embedder():
+    """The daemon convergence pass passes its resolved config to
+    `_package_fingerprints`; the embedder rule's package fingerprint must then
+    read THAT config's embedder, not re-resolve the ambient workspace env --
+    otherwise a workspace-launched daemon loops a false embedder-rebuild."""
+    from types import SimpleNamespace
+
+    from daecore.cli.update_reconcile import RECONCILE_RULES
+    from daecore.config.schema import _effective_embedder_max_seq
+
+    embedder_rule = next(r for r in RECONCILE_RULES if r.name == 'embedder')
+    cfg = SimpleNamespace(embedder_model='explicit-model-xyz')
+    fps = rc._package_fingerprints((embedder_rule,), cfg)
+    expected = f'explicit-model-xyz|maxseq={_effective_embedder_max_seq("explicit-model-xyz")}'
+    assert fps['embedder_model'] == expected
+
+
+def test_store_classifier_probe_opens_read_only(monkeypatch):
+    """The classifier fingerprint probe (doctor / boot detection / `reconcile
+    --check`) must open the store in the STRONGER read-only mode so it never
+    mutates security or storage state (create=False alone still opens writable)."""
+    from daecore import memory
+    from daecore.memory.migrations import content_migration
+
+    captured = {}
+
+    class _FakeStore:
+        def __init__(self, config, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setattr('daecore.paths.store_on_disk', lambda _c: True)
+    monkeypatch.setattr(memory, 'MemoryStore', _FakeStore)
+    monkeypatch.setattr(
+        content_migration, 'read_store_meta', lambda _s: {'classifier_version': 'v1'},
+    )
+    result = rc._store_classifier_version(object())
+    assert result == 'v1'
+    assert captured.get('create') is False
+    assert captured.get('recovery_ro') is True

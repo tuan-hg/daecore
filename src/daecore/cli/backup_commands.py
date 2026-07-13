@@ -10,6 +10,7 @@ from daecore.backup import (
     create_full_backup,
     restore_full_backup,
 )
+from daecore.cli import exit_codes
 from daecore.cli.common import _load_config
 
 
@@ -50,15 +51,15 @@ def cmd_backup(args) -> int:
         # operator at the relocate rescue path (file-level, works on an unsafe
         # source) instead of crashing with a traceback.
         print(f'ERROR: {exc}', file=sys.stderr)
-        return 1
+        return exit_codes.FAILED
     except BackupRestoreError as exc:
         print(f'ERROR: {exc}', file=sys.stderr)
-        return 1
+        return exit_codes.FAILED
     _component_step('index', result.index_included)
     _component_step('memory', result.memory_included)
     _component_step('app_wal', result.app_wal_included)
     term.summary(f'backup written to {result.path}', stream=sys.stdout)
-    return 0
+    return exit_codes.OK
 
 
 def cmd_restore(args) -> int:
@@ -83,14 +84,14 @@ def cmd_restore(args) -> int:
         # WAL-corruption reason; surface a clean error pointing at relocate
         # rather than a traceback.
         print(f'ERROR: {exc}', file=sys.stderr)
-        return 1
+        return exit_codes.FAILED
     except BackupRestoreError as exc:
         print(f'ERROR: {exc}', file=sys.stderr)
-        return 1
+        return exit_codes.FAILED
     _component_step('index', result.index_restored)
     _component_step('memory', result.memory_restored)
     _component_step('app_wal', result.app_wal_restored)
     if result.key_migration_required:
         term.step('info', 'key migration confirmation recorded', stream=sys.stdout)
     term.summary(f'restored from {result.path}', stream=sys.stdout)
-    return 0
+    return exit_codes.OK

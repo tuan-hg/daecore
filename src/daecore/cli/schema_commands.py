@@ -21,9 +21,14 @@ import time
 from pathlib import Path
 
 from daecore import term
+from daecore.cli import exit_codes
 from daecore.cli.common import _load_config
 
-NEEDS_REBUILD = 3
+#: The updater parses this exit code (see ``cli/update_commands.py``): schema
+#: differs and no in-place path exists, so the caller must rebuild. It is the
+#: DRIFT class of the machine-contract exit vocabulary, named here for the one
+#: consumer that branches on it (``cli/reconcile_commands._run_rule``).
+NEEDS_REBUILD = exit_codes.DRIFT
 
 
 def _chunk_count(conn) -> int | None:
@@ -45,7 +50,7 @@ def _emit(status: str, label: str, *, detail: str | None = None,
         print(plain if plain is not None else label)
 
 
-def cmd_migrate_schema(args) -> int:
+def cmd_migrate_schema(args, *, config_override=None) -> int:
     from daecore import storage
     from daecore.storage.corpus_migrations import (
         NoMigrationPathError,
@@ -54,7 +59,7 @@ def cmd_migrate_schema(args) -> int:
     from daecore.storage.index_generations import resolve_index_path
     from daecore.storage.migrations import MigrationError
 
-    config = _load_config(args)
+    config = config_override if config_override is not None else _load_config(args)
     index_path = resolve_index_path(Path(config.index_path))
     target = str(storage.SCHEMA_VERSION)
     arrow = term.arrow(sys.stdout)
@@ -75,7 +80,7 @@ def cmd_migrate_schema(args) -> int:
         if stored == target:
             _emit("ok", f"already current  v{target}",
                   plain=f"index already at v{target}")
-            return 0
+            return exit_codes.OK
 
         n = _chunk_count(conn)
         chunks = f"{n:,} chunks · " if n is not None else ""
@@ -96,14 +101,14 @@ def cmd_migrate_schema(args) -> int:
         except MigrationError as exc:
             _emit("fail", "migration failed", detail=str(exc), plain=f"migration failed: {exc}")
             print(f"daecore migrate-schema: {exc}", file=sys.stderr)
-            return 1
+            return exit_codes.FAILED
         ms = (time.perf_counter() - t0) * 1000
         _emit("ok", f"migrated  v{stored} {arrow} v{target}",
               detail=f"{chunks}embeddings preserved · no re-embed",
               elapsed=f"{ms:.0f}ms",
               plain=(f"migrated v{stored} -> v{target} in place "
                      f"({chunks}embeddings preserved, no re-embed)"))
-        return 0
+        return exit_codes.OK
     finally:
         conn.close()
 

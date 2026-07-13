@@ -54,6 +54,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from daecore.cli import exit_codes
 from daecore.cli.common import _load_config
 
 if TYPE_CHECKING:
@@ -579,7 +580,7 @@ def cmd_migrate_to_encrypted(args) -> int:
                 f"daecore store encrypt: marker present at "
                 f"{marker}; no migration needed (idempotent)."
             )
-        return 0
+        return exit_codes.OK
 
     if dry_run:
         from daecore.memory.store import DEFAULT_PROJECT_ID
@@ -607,7 +608,7 @@ def cmd_migrate_to_encrypted(args) -> int:
             f"{home / ECS_MARKER_FILENAME}"
         )
         print("  rerun with --no-dry-run to mutate.")
-        return 0
+        return exit_codes.OK
 
     # ------------------------------------------------------------------
     # Mutate path — fail-fast on key resolution, then build encrypted
@@ -631,14 +632,14 @@ def cmd_migrate_to_encrypted(args) -> int:
             f"ERROR: daecore store encrypt: keystore unavailable: {exc}",
             file=sys.stderr,
         )
-        return 2
+        return exit_codes.USAGE
     if verdict.key is None:
         print(
             "ERROR: daecore store encrypt: keystore returned no key; "
             f"verdict.backend={verdict.backend.value} warning={verdict.warning!r}",
             file=sys.stderr,
         )
-        return 2
+        return exit_codes.USAGE
     master_key = verdict.key
 
     # Project id resolution. The canonical layout is
@@ -732,7 +733,7 @@ def cmd_migrate_to_encrypted(args) -> int:
                 f"store removed.",
                 file=sys.stderr,
             )
-            return 1
+            return exit_codes.FAILED
 
         # Verify-passed. Move plaintext aside, record metadata,
         # encrypt archon, then write the marker LAST.
@@ -771,7 +772,7 @@ def cmd_migrate_to_encrypted(args) -> int:
                 f"reopening the home.",
                 file=sys.stderr,
             )
-            return 1
+            return exit_codes.FAILED
         if restored:
             print(
                 f"ERROR: daecore store encrypt: unexpected failure "
@@ -787,7 +788,7 @@ def cmd_migrate_to_encrypted(args) -> int:
                 f"failure occurred before any move).",
                 file=sys.stderr,
             )
-        return 1
+        return exit_codes.FAILED
     finally:
         try:
             enc_backend.close()
@@ -803,7 +804,7 @@ def cmd_migrate_to_encrypted(args) -> int:
         f"for {CLEANUP_GRACE_DAYS}d; rerun with --confirm-cleanup after "
         f"that window to remove."
     )
-    return 0
+    return exit_codes.OK
 
 
 __all__ = [

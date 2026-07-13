@@ -23,6 +23,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from daecore.cli import exit_codes
+
 logger = logging.getLogger(__name__)
 
 
@@ -85,12 +87,12 @@ def cmd_verify_chain(args) -> int:
             'streams_checked': 0,
             'detail': 'no Archon chains found to verify',
         })
-        return 0
+        return exit_codes.OK
     try:
         master = _resolve_master_key(home)
     except Exception as exc:
         _emit_error(args, str(exc))
-        return 2
+        return exit_codes.USAGE
     from daecore.archon.breach import BreachWatcher
     from daecore.archon.chain import (
         read_global_chain,
@@ -176,7 +178,7 @@ def cmd_verify_chain(args) -> int:
             'streams_checked': len(streams),
             'streams': streams,
         })
-        return 0 if overall_ok else 1
+        return exit_codes.OK if overall_ok else exit_codes.FAILED
     finally:
         for backend in project_backends:
             try:
@@ -202,16 +204,16 @@ def cmd_verify_inclusion(args) -> int:
     decision_id = args.decision_id
     if not decision_id:
         _emit_error(args, '--decision-id is required for verify inclusion')
-        return 2
+        return exit_codes.USAGE
     home = _resolve_home(args)
     if not (home / 'meta.enc').exists():
         _emit_error(args, f'meta.enc not found under {home}; nothing to prove')
-        return 2
+        return exit_codes.USAGE
     try:
         master = _resolve_master_key(home)
     except Exception as exc:
         _emit_error(args, str(exc))
-        return 2
+        return exit_codes.USAGE
     from daecore.archon.chain import chain_anchor_walk, read_global_chain
     from daecore.archon.transparency import build_inclusion_proof, verify_inclusion_proof
     from daecore.storage.meta_store import open_meta_store
@@ -220,7 +222,7 @@ def cmd_verify_inclusion(args) -> int:
         rows = read_global_chain(meta)
         if not rows:
             _emit_error(args, 'archon_global is empty; nothing to prove')
-            return 1
+            return exit_codes.FAILED
         # Split the global stream into segments at each chain_anchor
         # reset. A proof must be built over only the rows in the
         # targeted segment — otherwise an anchored root captured for
@@ -246,7 +248,7 @@ def cmd_verify_inclusion(args) -> int:
         )
         if global_idx is None:
             _emit_error(args, f'decision_id={decision_id!r} not found in archon_global')
-            return 1
+            return exit_codes.FAILED
         target_global_idx = global_idx
         # chain_anchor_walk returns bare segment ids (``seg-001``) while
         # callers of ``write_checkpoint_over_streams`` (and the
@@ -277,7 +279,7 @@ def cmd_verify_inclusion(args) -> int:
                     f'segment {explicit_segment!r} not found among '
                     f'{[s for s, _ in segments]}',
                 )
-                return 1
+                return exit_codes.FAILED
         else:
             # Locate the segment whose row range contains the target
             # decision. chain_anchor_walk emits rows in chain order, so
@@ -310,7 +312,7 @@ def cmd_verify_inclusion(args) -> int:
                 args,
                 f'segment {target_segment_id!r} has no hashed rows yet',
             )
-            return 1
+            return exit_codes.FAILED
         try:
             segment_local_idx = next(
                 i for i, r in enumerate(target_segment_rows)
@@ -323,7 +325,7 @@ def cmd_verify_inclusion(args) -> int:
                 f'the decision lives in another segment — pass `--segment <id>` '
                 f'to override.',
             )
-            return 1
+            return exit_codes.FAILED
         proof = build_inclusion_proof(segment_row_hashes, segment_local_idx)
         proof_self_consistent = verify_inclusion_proof(proof)
         # Tautology-detection guard: the proof must verify against the
@@ -409,10 +411,10 @@ def cmd_verify_inclusion(args) -> int:
         #       installs before the first checkpoint and on systems that
         #       haven't exported an offline --against bundle yet)
         if overall_ok:
-            return 0
+            return exit_codes.OK
         if ok_reason == 'no_anchor_available':
-            return 2
-        return 1
+            return exit_codes.USAGE
+        return exit_codes.FAILED
     finally:
         meta.close()
 
@@ -435,12 +437,12 @@ def cmd_verify_checkpoint(args) -> int:
             'checkpoints_checked': 0,
             'detail': 'meta.enc absent; no checkpoints to verify',
         })
-        return 0
+        return exit_codes.OK
     try:
         master = _resolve_master_key(home)
     except Exception as exc:
         _emit_error(args, str(exc))
-        return 2
+        return exit_codes.USAGE
     from daecore.archon.transparency import (
         canonical_checkpoint_digest,
         derive_signing_seed,
@@ -536,7 +538,7 @@ def cmd_verify_checkpoint(args) -> int:
             'checkpoints': results,
             'against': against_result,
         })
-        return 0 if all_ok else 1
+        return exit_codes.OK if all_ok else exit_codes.FAILED
     finally:
         meta.close()
 
@@ -551,19 +553,19 @@ def cmd_anchor_export(args) -> int:
     home = _resolve_home(args)
     if not (home / 'meta.enc').exists():
         _emit_error(args, f'meta.enc not found under {home}; nothing to export')
-        return 2
+        return exit_codes.USAGE
     if not getattr(args, 'output', None):
         _emit_error(args, '--output is required for verify anchor')
-        return 2
+        return exit_codes.USAGE
     media = getattr(args, 'to', None) or 'file'
     if media not in {'file', 'usb', 'gpg'}:
         _emit_error(args, f'--to must be one of file|usb|gpg; got {media!r}')
-        return 2
+        return exit_codes.USAGE
     try:
         master = _resolve_master_key(home)
     except Exception as exc:
         _emit_error(args, str(exc))
-        return 2
+        return exit_codes.USAGE
     from daecore.archon.transparency import (
         derive_signing_seed,
         export_anchor_to_file,
@@ -578,7 +580,7 @@ def cmd_anchor_export(args) -> int:
         ckpt = meta.latest_checkpoint()
         if ckpt is None:
             _emit_error(args, 'no checkpoints persisted yet; run a checkpoint write first')
-            return 1
+            return exit_codes.FAILED
         anchor = export_anchor_to_file(
             checkpoint=ckpt,
             public_key_hex=public_hex,
@@ -593,7 +595,7 @@ def cmd_anchor_export(args) -> int:
             'exported_at': anchor.exported_at,
             'public_key_hex': public_hex,
         })
-        return 0
+        return exit_codes.OK
     finally:
         meta.close()
 

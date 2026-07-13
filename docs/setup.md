@@ -33,7 +33,7 @@ daecore setup --refresh-templates
 ## Native memory import during `daecore install`
 
 `daecore install` also performs external-memory discovery before
-the normal init/warm/setup/refresh/doctor step loop. This is separate from
+the normal init/warm/setup/absorb/refresh/doctor step loop. This is separate from
 `daecore setup`: setup only wires host adapters, while install can import
 prior native memories.
 

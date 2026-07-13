@@ -24,6 +24,8 @@ import argparse
 import sys
 import textwrap
 
+from daecore.cli import exit_codes
+
 _TAGLINE = 'local context infrastructure for AI agents'
 
 # Root-help layout: section heading -> ordered top-level verbs. Membership is
@@ -59,7 +61,7 @@ class DesignedVerbParser(argparse.ArgumentParser):
 
     def error(self, message):
         render_usage_error(self.prog, message)
-        self.exit(2)
+        self.exit(exit_codes.USAGE)
 
     def print_help(self, file=None):
         restyled_verb_help(self, stream=file or sys.stdout)

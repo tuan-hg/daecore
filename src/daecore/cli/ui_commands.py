@@ -5,6 +5,7 @@ import sys
 import time
 from pathlib import Path
 
+from daecore.cli import exit_codes
 from daecore.cli.common import _load_config
 
 
@@ -28,7 +29,7 @@ def cmd_ui(args):
                 f"only on a trusted network.",
                 file=sys.stderr,
             )
-            raise SystemExit(2)
+            raise SystemExit(exit_codes.USAGE)
         print(
             f"WARNING: binding outside localhost ({host}) is not supported. "
             f"Daecore Console is single-user; auth and CSRF are intentionally absent.",
@@ -69,7 +70,7 @@ def cmd_ui(args):
             "  pip install 'daecore[ui]'",
             file=sys.stderr,
         )
-        return 1
+        return exit_codes.FAILED
 
     # `--dev` spawns Vite alongside the backend so HMR + API come up in
     # one command. Browser opens to Vite (`:5173`), which proxies /api
@@ -79,7 +80,7 @@ def cmd_ui(args):
     if args.dev:
         vite_proc = _spawn_vite_dev_server()
         if vite_proc is None:
-            return 1
+            return exit_codes.FAILED
         if not _wait_for_port('127.0.0.1', 5173, timeout=20.0):
             print(
                 "WARN: Vite didn't bind :5173 within 20s. The backend will still "
@@ -147,7 +148,7 @@ def cmd_ui(args):
         # Ctrl+C. atexit alone is unreliable across platforms here.
         if vite_proc is not None:
             _kill_process_tree(vite_proc)
-    return 0
+    return exit_codes.OK
 
 
 def _spawn_vite_dev_server():

@@ -45,7 +45,7 @@ doctor warning. To move an existing home, run
 
 ```bash
 cd your-project/
-daecore install --yes   # config + warm + setup + refresh + doctor
+daecore install --yes   # config + warm + setup + absorb + refresh + doctor
 ```
 
 That's it — `daecore install --yes` walks the full bootstrap. Re-run any time;

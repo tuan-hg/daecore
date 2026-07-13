@@ -1275,6 +1275,67 @@ def _check_update_available(config) -> DoctorFinding:
     )
 
 
+def _check_reconcile_drift(config) -> DoctorFinding:
+    """WARN on unconverged fingerprint drift; FAIL when auto-reconcile gave up.
+
+    Computes the same reconcile plan ``daecore reconcile --check`` would (schema
+    / embedder / classifier anchors vs what the installed package expects), so
+    an update that landed new code but has not reconciled the index/store
+    surfaces here with a converge action. Escalates to FAIL when the daemon's
+    auto-reconcile has failed a drifted rule ``RULE_FAILURE_ATTEMPTS_CAP`` times
+    and stopped retrying it (recorded in ``reconcile-failures.json``): drift
+    that auto-convergence can no longer clear needs an operator ``reconcile``,
+    which also clears the backoff. SKIP on a fresh home — no eligible rule
+    means nothing is installed to converge; the readers are get-only and never
+    provision a store.
+    """
+    from daecore.cli.reconcile_commands import (
+        _eligible_rules,
+        _index_fingerprints,
+        _package_fingerprints,
+        _resolve_classifier_fingerprint,
+        _store_classifier_version,
+    )
+    from daecore.cli.update_reconcile import plan_reconciliations
+    from daecore.daemon.drift_state import RULE_FAILURE_ATTEMPTS_CAP, read_rule_failures
+
+    eligible = _eligible_rules(config)
+    if not eligible:
+        return DoctorFinding(
+            'reconcile-drift', 'SKIP', 'nothing installed to converge',
+        )
+    index_axes, index_classifier, has_index = _index_fingerprints(config)
+    stored = dict(index_axes)
+    stored['classifier_version'] = _resolve_classifier_fingerprint(
+        index_classifier, _store_classifier_version(config), has_index,
+    )
+    drifted = plan_reconciliations(
+        stored, _package_fingerprints(eligible, config), rules=eligible,
+    )
+    if not drifted:
+        return DoctorFinding(
+            'reconcile-drift', 'OK', 'stored fingerprints match the installed package',
+        )
+    names = ', '.join(rule.name for rule in drifted)
+    failures = read_rule_failures()
+    capped = [
+        rule.name for rule in drifted
+        if failures.get(rule.name, {}).get('attempts', 0) >= RULE_FAILURE_ATTEMPTS_CAP
+    ]
+    if capped:
+        return DoctorFinding(
+            'reconcile-drift', 'FAIL',
+            f'auto-reconcile gave up on {", ".join(capped)} after '
+            f'{RULE_FAILURE_ATTEMPTS_CAP} failed attempts — run `daecore reconcile` '
+            '(it clears the backoff and retries)',
+        )
+    return DoctorFinding(
+        'reconcile-drift', 'WARN',
+        f'stored fingerprints drifted from the installed package ({names}) '
+        '— run `daecore reconcile` to converge',
+    )
+
+
 def _check_seed_drift() -> DoctorFinding:
     """WARN when the pipx seed that redirected this invocation carries a
     NEWER base version than the active runtime.
@@ -1480,6 +1541,7 @@ CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
     ('setup-template-drift', _check_setup_template_drift, ARG_PROJECT_ROOT),
     ('update-available', _check_update_available, ARG_CONFIG),
     ('seed-drift', _check_seed_drift, ARG_NONE),
+    ('reconcile-drift', _check_reconcile_drift, ARG_CONFIG),
     ('read-audit-rate', _check_read_audit_rate, ARG_NONE),
 )
 

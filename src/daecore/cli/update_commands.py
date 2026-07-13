@@ -325,12 +325,22 @@ def _reconcile_pending(args) -> bool:
         from daecore.cli.reconcile_commands import (
             _eligible_rules,
             _package_fingerprints,
-            _stored_fingerprints,
+            _stored_fingerprints_for,
         )
         from daecore.cli.update_reconcile import plan_reconciliations
-        rules = _eligible_rules(_load_config(args))
+        # Resolve the config ONCE and thread it to every leg. The stored anchors,
+        # the eligible-rule filter, and the package fingerprints must all read the
+        # SAME config: a config-dependent rule's package fingerprint (the embedder)
+        # otherwise resolves from the ambient workspace-launch env while the stored
+        # side read the resolved config -- a spurious mismatch that reports a
+        # reconcile that isn't pending (or, symmetrically, masks a real one). The
+        # detection pass (`drift_state.capture`) threads config the same way.
+        config = _load_config(args)
+        rules = _eligible_rules(config)
         return bool(plan_reconciliations(
-            _stored_fingerprints(args), _package_fingerprints(rules), rules=rules,
+            _stored_fingerprints_for(config),
+            _package_fingerprints(rules, config),
+            rules=rules,
         ))
     except Exception:  # noqa: BLE001 — a currency probe must never wedge update
         return False
@@ -582,13 +592,20 @@ def _update_receipt(
     host_rc: int,
     restarted: bool,
     ok: bool,
+    reconcile_deferred: bool = False,
 ) -> None:
     """One closing summary: version transition, reconcile outcome
     (only when a reconcile actually ran — ``None`` means none was planned),
     daemon state. Quiet-instrument shape; the update moment closes with the
     DC-monogram brand banner (interactive TTY only — silent when piped, so
-    machine consumers see only data)."""
-    if not ok:
+    machine consumers see only data).
+
+    ``reconcile_deferred`` is the install-succeeded-but-reconcile-pending story:
+    the code landed, but the post-install reconcile was held off (another lock
+    holder) and is still owed. That is NOT an error (so it does not print the
+    error tail), but it is NOT fully converged either — the verb exits DRIFT and
+    the receipt says a `daecore reconcile` is pending."""
+    if not ok and not reconcile_deferred:
         term.summary('update finished with errors', elapsed=elapsed, ok=False, stream=sys.stdout)
         if host_rc:
             print(term.style('  host config refresh failed — re-run `daecore setup` '
@@ -603,14 +620,74 @@ def _update_receipt(
     else:
         ver = version_after or version_before or 'unknown'
     rows = [('version', ver)]
-    if reconcile_rc is not None:
+    if reconcile_deferred:
+        rows.append(('reconcile', 'pending — run `daecore reconcile`'))
+    elif reconcile_rc is not None:
         rows.append(('reconcile', 'ok' if reconcile_rc == 0 else 'see output above'))
     rows.append(('daemon',
                  'restarted on new runtime' if restarted else 'relaunches on next tool call'))
     term.panel('changed', rows, stream=sys.stdout)
-    term.summary('update complete', elapsed=elapsed, stream=sys.stdout)
+    term.summary(
+        'update complete — reconcile pending' if reconcile_deferred else 'update complete',
+        elapsed=elapsed, stream=sys.stdout,
+    )
     from daecore.term import brand_banner
     brand_banner(version=version_after, tagline='updated', monogram=True, stream=sys.stdout)
+
+
+_UPDATE_JSON_SCHEMA = 1
+
+
+def _emit_update_json(
+    *,
+    code_current: bool,
+    templates_stale: bool,
+    reconcile_pending: bool,
+    seed_drift,
+) -> int:
+    """Machine-contract surface: the update-check assessment as a versioned
+    JSON object (``update --check --json`` -- mirrors the ``reconcile --check
+    --json`` pilot's shape and drift mapping).
+
+    Reports pending work without ever installing (``--json`` implies
+    ``--check``); exit mirrors the styled ``--check`` branch's findings so a
+    consumer can key on either the code or the payload fields. Payload
+    (additive-only from here):
+
+    - ``code_current`` (bool): the active runtime already carries the
+      resolved source tree.
+    - ``templates_stale`` (bool): host templates need `daecore setup`.
+      Always ``False`` when ``code_current`` is ``False`` -- the probe only
+      runs on a code-current tree (mirrors the styled ``--check`` branch).
+    - ``reconcile_pending`` (bool): a fingerprint reconcile (schema /
+      embedder / classifier) is pending for the workspace. Always ``False``
+      when ``code_current`` is ``False``, for the same reason -- and when no
+      workspace is registered.
+    - ``update_pending`` (bool): ``not code_current`` -- a bare
+      ``daecore update`` would install something.
+    - ``seed_drift`` (``{"seed_version": str, "active_version": str}`` or
+      ``None``): non-null only when an external ``pipx upgrade`` put a newer
+      base version in the pipx seed than the active runtime.
+
+    Exit is ``DRIFT`` (3) when anything above is pending (an update,
+    templates, a reconcile, or seed drift); ``OK`` (0) only when every field
+    reads current/clear.
+    """
+    from daecore.cli import exit_codes, machine
+
+    update_pending = not code_current
+    drift = update_pending or templates_stale or reconcile_pending or seed_drift is not None
+    machine.emit_success({
+        'code_current': code_current,
+        'templates_stale': templates_stale,
+        'reconcile_pending': reconcile_pending,
+        'update_pending': update_pending,
+        'seed_drift': (
+            {'seed_version': seed_drift.seed_version, 'active_version': seed_drift.active_version}
+            if seed_drift is not None else None
+        ),
+    }, schema_version=_UPDATE_JSON_SCHEMA)
+    return exit_codes.DRIFT if drift else exit_codes.OK
 
 
 def cmd_update(args) -> int:
@@ -630,13 +707,25 @@ def cmd_update(args) -> int:
     Exit codes: OK on a clean install (a schema change that needs a full rebuild
     is not an error — it exits OK with a ``daecore refresh`` hint); FAILED when
     the install, host-config, or reconcile step fails; USAGE for a bad
-    ``--source``.
+    ``--source``. ``--json`` emits the update-check assessment as a versioned
+    JSON object and exits (implies ``--check``, never installs); see
+    :func:`_emit_update_json` for the payload and its DRIFT/OK exit mapping.
     """
     from daecore.cli import exit_codes
+
+    as_json = getattr(args, 'json', False)
 
     # --- Auto-update policy toggle (no install). ---
     auto = getattr(args, 'auto', None)
     if auto is not None:
+        if as_json:
+            from daecore.cli import machine
+            machine.emit_error(
+                '--auto cannot be combined with --json; the policy toggle writes '
+                'config while --json must emit a read-only report.',
+                schema_version=_UPDATE_JSON_SCHEMA,
+            )
+            return exit_codes.USAGE
         if getattr(args, 'check', False):
             print(
                 'ERROR: --auto cannot be combined with --check; the policy '
@@ -655,8 +744,25 @@ def cmd_update(args) -> int:
     try:
         plan = build_plan(args)
     except ValueError as e:
+        if as_json:
+            from daecore.cli import machine
+            machine.emit_error(str(e), schema_version=_UPDATE_JSON_SCHEMA)
+            return exit_codes.USAGE
         print(f'ERROR: {e}', file=sys.stderr)
         return exit_codes.USAGE
+    except Exception as e:  # noqa: BLE001 — json contract: one envelope on ANY fault
+        # `build_plan` touches the filesystem (source resolution, the update
+        # marker, the workspace registry), so a PermissionError/OSError is
+        # realistic. In `--json` mode it must still emit ONE parseable envelope —
+        # unhandled, it would escape to the styled human boundary and hand a
+        # machine consumer prose on stderr with empty stdout. A non-usage fault
+        # is FAILED, not USAGE. The non-json path re-raises exactly as before
+        # (no prior catch existed for a non-ValueError here).
+        if as_json:
+            from daecore.cli import machine
+            machine.emit_error(str(e), schema_version=_UPDATE_JSON_SCHEMA)
+            return exit_codes.FAILED
+        raise
 
     from daecore.daemon import auto_update, runtime
 
@@ -667,13 +773,20 @@ def cmd_update(args) -> int:
     pre_venv = current_rt if current_rt is not None else plan.venv_root
     daecore_exe_pre = str(_exe(pre_venv, 'daecore'))
 
-    mode = 'from source' if os.path.isdir(plan.install_spec) else 'from PyPI'
-    term.header('daecore update', mode, stream=sys.stdout)
-    if not getattr(args, 'source', None) and os.path.isdir(plan.install_spec):
-        # A bare run recalled the tree from the last update's marker — implicit
-        # behavior worth one visible line (an explicit --source needs none).
-        term.step('info', 'using recorded source', detail=plan.install_spec,
-                  stream=sys.stdout)
+    # `--json` implies `--check` and never installs (the machine-readable
+    # contract) -- every human-facing print from here through the currency probes
+    # below is gated on it, so a `--json` run's stdout carries the versioned
+    # envelope and NOTHING else (see `daecore.cli.machine`). The guard only
+    # SKIPS these prints for `--json`; it never reorders them, so the styled
+    # path keeps its exact output and timing.
+    if not as_json:
+        mode = 'from source' if os.path.isdir(plan.install_spec) else 'from PyPI'
+        term.header('daecore update', mode, stream=sys.stdout)
+        if not getattr(args, 'source', None) and os.path.isdir(plan.install_spec):
+            # A bare run recalled the tree from the last update's marker — implicit
+            # behavior worth one visible line (an explicit --source needs none).
+            term.step('info', 'using recorded source', detail=plan.install_spec,
+                      stream=sys.stdout)
 
     # Workspace presence gates the reconcile steps. The registry label covers the
     # zero-config case (absorbed directory, no local daecore.toml) — gating on the
@@ -686,31 +799,50 @@ def cmd_update(args) -> int:
     # whether to install; stale host templates and pending fingerprint
     # reconciles converge through their own verbs (setup / reconcile) below —
     # reinstalling identical code never fixed either, it only looped installs.
-    source_hash = _source_tree_hash(plan.install_spec)
-    full = bool(getattr(args, 'full', False))
-    code_current = (not full) and _code_current(source_hash, current_rt)
-    seed_drift = None
+    # The whole block is wrapped so a `--json` run reports a probe crash as a
+    # versioned error envelope instead of a raw traceback; a non-json run
+    # re-raises exactly as before (`raise` with no argument preserves it).
     try:
-        from daecore.daemon.auto_update import detect_seed_drift
-        seed_drift = detect_seed_drift()
-    except Exception:  # noqa: BLE001 — a currency probe must never wedge update
+        source_hash = _source_tree_hash(plan.install_spec)
+        full = bool(getattr(args, 'full', False))
+        code_current = (not full) and _code_current(source_hash, current_rt)
         seed_drift = None
-    if seed_drift is not None:
-        # An external `pipx upgrade` put newer code in the seed (drift is
-        # newer-only by contract); the marker still matches the old runtime,
-        # so the marker-based currency check cannot see it. A newer seed
-        # means the code is NOT current — the normal install path converges
-        # (side-by-side install + flip).
-        code_current = False
-    templates_stale = False
-    reconcile_pending = False
-    if code_current:
-        # Host templates are global — probe regardless of a workspace toml,
-        # falling back to cwd (`setup --check` does not require one).
-        probe_cwd = plan.workspace if plan.workspace is not None else Path.cwd()
-        templates_stale = not _templates_current(daecore_exe_pre, probe_cwd)
-        if has_workspace and not getattr(args, 'no_reconcile', False):
-            reconcile_pending = _reconcile_pending(args)
+        try:
+            from daecore.daemon.auto_update import detect_seed_drift
+            seed_drift = detect_seed_drift()
+        except Exception:  # noqa: BLE001 — a currency probe must never wedge update
+            seed_drift = None
+        if seed_drift is not None:
+            # An external `pipx upgrade` put newer code in the seed (drift is
+            # newer-only by contract); the marker still matches the old runtime,
+            # so the marker-based currency check cannot see it. A newer seed
+            # means the code is NOT current — the normal install path converges
+            # (side-by-side install + flip).
+            code_current = False
+        templates_stale = False
+        reconcile_pending = False
+        if code_current:
+            # Host templates are global — probe regardless of a workspace toml,
+            # falling back to cwd (`setup --check` does not require one).
+            probe_cwd = plan.workspace if plan.workspace is not None else Path.cwd()
+            templates_stale = not _templates_current(daecore_exe_pre, probe_cwd)
+            if has_workspace and not getattr(args, 'no_reconcile', False):
+                reconcile_pending = _reconcile_pending(args)
+    except Exception as exc:  # noqa: BLE001 — a --json probe must fail as JSON,
+        # not as a traceback, so a machine consumer always parses an envelope.
+        if as_json:
+            from daecore.cli import exit_codes, machine
+            machine.emit_error(str(exc), schema_version=_UPDATE_JSON_SCHEMA)
+            return exit_codes.FAILED
+        raise
+
+    if as_json:
+        return _emit_update_json(
+            code_current=code_current,
+            templates_stale=templates_stale,
+            reconcile_pending=reconcile_pending,
+            seed_drift=seed_drift,
+        )
 
     if getattr(args, 'check', False):
         if seed_drift is not None:
@@ -732,7 +864,11 @@ def cmd_update(args) -> int:
                           stream=sys.stdout)
             if not templates_stale and not reconcile_pending and seed_drift is None:
                 term.summary('already up to date', stream=sys.stdout)
-        return exit_codes.OK
+        drift = (
+            (not code_current) or templates_stale or reconcile_pending
+            or seed_drift is not None
+        )
+        return exit_codes.DRIFT if drift else exit_codes.OK
 
     if code_current:
         # Nothing to install. Converge whatever else went stale — templates
@@ -761,10 +897,26 @@ def cmd_update(args) -> int:
                 reconcile_cmd += ['--config', str(args.config)]
             reconcile_cmd.append('reconcile')
             rec_rc = _run(reconcile_cmd, check=False, quiet=False, cwd=reconcile_cwd)
-        ok = setup_rc == 0 and rec_rc == 0
-        term.summary('already up to date' if ok else 'update finished with errors',
-                     ok=ok, stream=sys.stdout)
-        return exit_codes.OK if ok else exit_codes.FAILED
+            if rec_rc == exit_codes.DRIFT:
+                # Deferred, NOT converged: another holder has reconcile.lock, and
+                # the daemon will not auto-heal an expensive rebuild. This is an
+                # owed action, so it exits DRIFT below rather than reading as done.
+                term.step('warn', 'reconcile pending',
+                          detail='another process holds the reconcile lock; '
+                                 'run `daecore reconcile` to converge',
+                          stream=sys.stdout)
+        if setup_rc != 0:
+            term.summary('update finished with errors', ok=False, stream=sys.stdout)
+            return exit_codes.FAILED
+        if rec_rc == exit_codes.DRIFT:
+            term.summary('reconcile pending — run `daecore reconcile`',
+                         ok=True, stream=sys.stdout)
+            return exit_codes.DRIFT
+        if rec_rc != 0:
+            term.summary('update finished with errors', ok=False, stream=sys.stdout)
+            return exit_codes.FAILED
+        term.summary('already up to date', ok=True, stream=sys.stdout)
+        return exit_codes.OK
 
     if migrating:
         term.step('info', 'one-time migration',
@@ -956,6 +1108,14 @@ def cmd_update(args) -> int:
                     reconcile_cmd += ['--config', str(args.config)]
                 reconcile_cmd.append('reconcile')
                 reconcile_rc = _run(reconcile_cmd, check=False, quiet=False, cwd=reconcile_cwd)
+                if reconcile_rc == exit_codes.DRIFT:
+                    # Deferred, NOT converged: another holder has reconcile.lock
+                    # and the daemon won't auto-heal an expensive rebuild, so
+                    # this is an owed action. `final_rc` becomes DRIFT below.
+                    term.step('warn', 'reconcile pending',
+                              detail='another process holds the reconcile lock; '
+                                     'run `daecore reconcile` to converge the new runtime',
+                              stream=sys.stdout)
                 _touch_lock(lock)
 
         # 7. GC old runtimes, keeping whatever `current` and `rollback` point
@@ -985,12 +1145,24 @@ def cmd_update(args) -> int:
             source=plan.install_spec,
         )
 
-    final_rc = (exit_codes.OK if (host_rc == 0 and reconcile_rc in (None, 0))
-                else exit_codes.FAILED)
+    # A post-install reconcile that returned DRIFT is DEFERRED, not converged:
+    # another holder had reconcile.lock, so the new runtime's (possibly
+    # expensive) schema/embedder drift is still pending — and the daemon will
+    # NOT silently converge an expensive rebuild. Surface that as DRIFT (exit
+    # 3 -- "detected but not fixed") instead of folding it into OK; the
+    # install itself still succeeded, so it is not FAILED either.
+    if host_rc != 0:
+        final_rc = exit_codes.FAILED
+    elif reconcile_rc == exit_codes.DRIFT:
+        final_rc = exit_codes.DRIFT
+    elif reconcile_rc in (None, 0):
+        final_rc = exit_codes.OK
+    else:
+        final_rc = exit_codes.FAILED
 
     # 8. Restart the daemon on the new runtime (unless opted out) — best-effort.
     restarted = False
-    if final_rc == exit_codes.OK and not getattr(args, 'no_restart', False) and new_venv is not None:
+    if final_rc in (exit_codes.OK, exit_codes.DRIFT) and not getattr(args, 'no_restart', False) and new_venv is not None:
         with term.phases(stream=sys.stdout, verbose=verbose) as ph:
             with ph.phase('restarting the daemon', settled='restarted the daemon') as p:
                 if _run([new_exe, 'restart'], check=False, quiet=True) == 0:
@@ -1003,6 +1175,7 @@ def cmd_update(args) -> int:
         plan.current_version, version_after, total,
         reconcile_rc=reconcile_rc, host_rc=host_rc,
         restarted=restarted, ok=(final_rc == exit_codes.OK),
+        reconcile_deferred=(final_rc == exit_codes.DRIFT),
     )
     return final_rc
 

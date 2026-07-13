@@ -7,6 +7,7 @@ from datetime import UTC
 from pathlib import Path
 
 from daecore import envconf
+from daecore.cli import exit_codes
 from daecore.cli.common import _load_config
 from daecore.cli.retrieval_commands import _query_variant_pairs
 
@@ -46,13 +47,13 @@ def cmd_maintain(args):
             for path in artifact_result['written']:
                 print(f"- {path}")
     has_error = any(i.get('severity') == 'error' for i in report.get('issues', []))
-    return 2 if has_error and args.fail_on_error else 0
+    return exit_codes.USAGE if has_error and args.fail_on_error else exit_codes.OK
 
 
-def _memory_store(args):
+def _memory_store(args, config=None):
     from daecore.memory import MemoryStore
 
-    return MemoryStore(_load_config(args))
+    return MemoryStore(config if config is not None else _load_config(args))
 
 
 def _record_json(record) -> dict:
@@ -74,7 +75,7 @@ def cmd_remember(args):
         print(json.dumps(_record_json(record), indent=2, sort_keys=True))
     else:
         print(f"remembered {record.id} [{record.tier.value}] strength={record.strength:.3f}")
-    return 0
+    return exit_codes.OK
 
 
 def _corpus_reclassify_scope(
@@ -248,7 +249,7 @@ def _anchor_classifier_version(config, store) -> None:
     write_store_meta(store, 'classifier_version', version)
 
 
-def cmd_reclassify(args) -> int:
+def cmd_reclassify(args, *, config_override=None) -> int:
     """Re-stamp memory records AND corpus chunks in scope through the
     comprehension classifier, then (on an `--all` run) anchor the classifier
     version so `daecore update`'s reconcile registry can detect a future
@@ -287,8 +288,11 @@ def cmd_reclassify(args) -> int:
     from daecore.storage.index_generations import index_exists
 
     all_ws = getattr(args, 'all_workspaces', False)
-    store = _memory_store(args)
-    config = _load_config(args)
+    # `config_override` (the daemon convergence pass) pins reclassification to
+    # the exact config the pass planned against; both the store and the corpus
+    # side must read it, so resolve once and thread it into `_memory_store`.
+    config = config_override if config_override is not None else _load_config(args)
+    store = _memory_store(args, config)
     records = store.list_records(include_inactive=True)
 
     # Scope by the record's origin workspace_id (mirrors `refresh`'s cwd
@@ -354,7 +358,7 @@ def cmd_reclassify(args) -> int:
             # classifier version. Anchor now so the reconcile registry does
             # not re-plan `reclassify --all` forever on an empty/new project.
             _anchor_classifier_version(config, store)
-        return 0
+        return exit_codes.OK
 
     if getattr(args, 'dry_run', False):
         # Compact preview: a single per-type breakdown line, not a
@@ -373,7 +377,7 @@ def cmd_reclassify(args) -> int:
             f're-stamped ({stale} posterior-less) -- dry-run, nothing mutated',
             ok=True, stream=sys.stdout,
         )
-        return 0
+        return exit_codes.OK
 
     with term.task('load classifier', stream=sys.stdout) as t:
         classifier = cc.load_default()
@@ -384,7 +388,7 @@ def cmd_reclassify(args) -> int:
                 '(`daecore runtime warm`) or set DAECORE_COMPREHENSION_CLASSIFIER_DIR',
                 ok=False, stream=sys.stdout,
             )
-            return 1
+            return exit_codes.FAILED
         t.stop(detail=getattr(classifier, 'version', None) or 'ready')
 
     stamp = datetime.now(tz=UTC).strftime('%Y%m%dT%H%M%SZ')
@@ -426,7 +430,7 @@ def cmd_reclassify(args) -> int:
         f'(backup: {backup_dir})',
         elapsed=term._fmt_secs(elapsed), ok=True, stream=sys.stdout,
     )
-    return 0
+    return exit_codes.OK
 
 
 def cmd_memory_search(args):
@@ -451,7 +455,7 @@ def cmd_memory_search(args):
             print(f"[{hit.score:.3f}] {hit.record.id} ({hit.record.tier.value}, {hit.record.state.value})")
             print(f"  {hit.record.content}")
             print(f"  reasons: {', '.join(hit.reasons)}")
-    return 0
+    return exit_codes.OK
 
 
 def cmd_brief(args):
@@ -491,7 +495,7 @@ def cmd_brief(args):
             print('')
             print(hit.record.content)
             print('')
-    return 0
+    return exit_codes.OK
 
 
 def cmd_memory_activate(args):
@@ -505,7 +509,7 @@ def cmd_memory_activate(args):
         coactivated_ids=args.coactivate or [],
     )
     print(json.dumps(record.to_dict(), indent=2, sort_keys=True))
-    return 0
+    return exit_codes.OK
 
 
 def cmd_memory_decay(args):
@@ -514,7 +518,7 @@ def cmd_memory_decay(args):
 
     report = apply_decay(_memory_store(args), apply=args.apply)
     print(json.dumps(report, indent=2, sort_keys=True))
-    return 0
+    return exit_codes.OK
 
 
 def cmd_memory_resolve(args):
@@ -523,7 +527,7 @@ def cmd_memory_resolve(args):
 
     decisions = resolve_conflicts(_memory_store(args), apply=args.apply)
     print(json.dumps([d.to_dict() for d in decisions], indent=2, sort_keys=True))
-    return 0
+    return exit_codes.OK
 
 
 def cmd_memory_conflicts(args):
@@ -533,10 +537,10 @@ def cmd_memory_conflicts(args):
     packets = build_conflict_packets(_memory_store(args))
     if args.format == 'json':
         print(json.dumps(packets, indent=2, sort_keys=True))
-        return 0
+        return exit_codes.OK
     if not packets:
         print('No generated-memory conflicts found.')
-        return 0
+        return exit_codes.OK
     for packet in packets:
         print(f"## {packet['conflict_id']}")
         print(f"- suggested_action: {packet['suggested_action']}")
@@ -547,7 +551,7 @@ def cmd_memory_conflicts(args):
         for record in packet['records']:
             print(f"  - {record['id']} [{record['tier']}/{record['state']}]: {record['content']}")
         print('')
-    return 0
+    return exit_codes.OK
 
 
 def cmd_memory_apply_resolution(args):
@@ -561,7 +565,7 @@ def cmd_memory_apply_resolution(args):
         min_confidence=args.min_confidence,
     )
     print(json.dumps(result, indent=2, sort_keys=True))
-    return 0
+    return exit_codes.OK
 
 
 def cmd_memory_synthesize(args):
@@ -578,7 +582,7 @@ def cmd_memory_synthesize(args):
         for r in records
     ]
     print(json.dumps(payload, indent=2, sort_keys=True))
-    return 0
+    return exit_codes.OK
 
 
 def cmd_memory_budget(args):
@@ -588,7 +592,7 @@ def cmd_memory_budget(args):
     report = memory_budget_report(_memory_store(args))
     if args.format == 'json':
         print(json.dumps(report, indent=2, sort_keys=True))
-        return 0
+        return exit_codes.OK
     print('# Memory budget')
     print(f"- total_records: {report['total_records']}")
     print(f"- active_records: {report['active_records']}")
@@ -599,7 +603,7 @@ def cmd_memory_budget(args):
             f"- {tier}: active={detail['active_count']}/{detail['active_cap']} "
             f"over={detail['over_active_cap']} bytes={detail['bytes']}"
         )
-    return 0
+    return exit_codes.OK
 
 
 def cmd_memory_graph(args):
@@ -609,12 +613,12 @@ def cmd_memory_graph(args):
     report = memory_graph_report(_memory_store(args))
     if args.format == 'json':
         print(json.dumps(report, indent=2, sort_keys=True))
-        return 0
+        return exit_codes.OK
     print('# Memory graph')
     print(f"- edge_count: {report['edge_count']}")
     for cluster in report['clusters']:
         print(f"- cluster size={cluster['size']} records={', '.join(cluster['record_ids'])}")
-    return 0
+    return exit_codes.OK
 
 
 def cmd_memory_compact(args):
@@ -624,13 +628,13 @@ def cmd_memory_compact(args):
     plan = memory_compaction_plan(_memory_store(args), apply=args.apply)
     if args.format == 'json':
         print(json.dumps(plan, indent=2, sort_keys=True))
-        return 0
+        return exit_codes.OK
     print('# Memory compaction')
     print(f"- applied: {plan['applied']}")
     print(f"- synthesis_candidates: {len(plan['synthesis_candidates'])}")
     print(f"- archive_candidates: {len(plan['archive_candidates'])}")
     print(f"- archived_ids: {len(plan['archived_ids'])}")
-    return 0
+    return exit_codes.OK
 
 
 def cmd_memory_sync_native(args):
@@ -659,7 +663,7 @@ def cmd_memory_sync_native(args):
     }
     if args.format == 'json':
         print(json.dumps(payload, indent=2, sort_keys=True))
-        return 0 if not report.errors else 1
+        return exit_codes.OK if not report.errors else exit_codes.FAILED
     print('# Native memory sync')
     print(f"- sources: {report.sources_selected}/{report.sources_detected} selected")
     print(f"- files_seen: {report.files_seen}")
@@ -681,8 +685,8 @@ def cmd_memory_sync_native(args):
         print(f"- errors: {len(report.errors)}", file=sys.stderr)
         for error in report.errors:
             print(f"  - {error}", file=sys.stderr)
-        return 1
-    return 0
+        return exit_codes.FAILED
+    return exit_codes.OK
 
 
 def cmd_memory_eval(args):
@@ -707,7 +711,7 @@ def cmd_memory_eval(args):
             f"for context-composition cases: {', '.join(map(str, context_only))}",
             file=sys.stderr,
         )
-        return 1
+        return exit_codes.FAILED
     gates = {
         'min_recall_at_k': args.min_recall_at_k,
         'max_forbidden_hit_rate': args.max_forbidden_hit_rate,
@@ -717,7 +721,7 @@ def cmd_memory_eval(args):
     }
     result = evaluate_memory_cases(_memory_store(args), cases, gates=gates)
     print(json.dumps(result, indent=2, sort_keys=True))
-    return 0 if result.get('passed') else 1
+    return exit_codes.OK if result.get('passed') else exit_codes.FAILED
 
 
 def cmd_memory_eval_context(args):
@@ -738,7 +742,7 @@ def cmd_memory_eval_context(args):
         bundles = payload
     result = evaluate_context_bundle_cases(cases, bundles)
     print(json.dumps(result, indent=2, sort_keys=True))
-    return 0 if result.get('passed') else 1
+    return exit_codes.OK if result.get('passed') else exit_codes.FAILED
 
 
 def cmd_memory_capture_context(args):
@@ -760,7 +764,7 @@ def cmd_memory_capture_context(args):
     config = _load_config(args)
     if not index_exists(config.index_path):
         print("ERROR: no index. Run `daecore refresh` first.", file=sys.stderr)
-        return 1
+        return exit_codes.FAILED
     if _index_is_stale(config):
         if bool(envconf.get('DAECORE_AUTO_REFRESH_ON_STALE')):
             print(
@@ -784,7 +788,7 @@ def cmd_memory_capture_context(args):
         )
     except storage.SchemaMismatchError as e:
         print(f"ERROR: {e}", file=sys.stderr)
-        return 1
+        return exit_codes.FAILED
     try:
         model = make_embedder(
             providers=query_path_providers(),
@@ -826,7 +830,7 @@ def cmd_memory_capture_context(args):
         print(f'daecore memory capture-context: wrote {output}')
     else:
         print(text, end='')
-    return 0
+    return exit_codes.OK
 
 
 def cmd_memory_bootstrap_golden(args):
@@ -838,17 +842,17 @@ def cmd_memory_bootstrap_golden(args):
     cases = build_memory_golden_cases(_memory_store(args), target_per_type=args.target_per_type)
     if not cases:
         print('ERROR: no generated-memory records available for memory golden-set bootstrap', file=sys.stderr)
-        return 1
+        return exit_codes.FAILED
     try:
         write_memory_golden_set(output, cases, overwrite=args.force)
     except FileExistsError as e:
         print(f'ERROR: {e}. Re-run with --force to overwrite.', file=sys.stderr)
-        return 1
+        return exit_codes.FAILED
     if args.format == 'json':
         print(json.dumps({'output': str(output), 'case_count': len(cases), 'cases': cases}, indent=2, sort_keys=True))
     else:
         print(f'daecore memory bootstrap-golden: wrote {len(cases)} case(s) to {output}')
-    return 0
+    return exit_codes.OK
 
 
 def cmd_memory_baseline(args):
@@ -879,7 +883,7 @@ def cmd_memory_baseline(args):
         print(f'daecore memory baseline: wrote {output}')
     else:
         print(text, end='')
-    return 1 if args.strict and not baseline['eval']['passed'] else 0
+    return exit_codes.FAILED if args.strict and not baseline['eval']['passed'] else exit_codes.OK
 
 
 def cmd_memory_export_training(args):
@@ -904,7 +908,7 @@ def cmd_memory_export_training(args):
         output.write_text(text, encoding='utf-8')
     else:
         print(text, end='')
-    return 0
+    return exit_codes.OK
 
 
 def cmd_memory(args):
@@ -926,11 +930,11 @@ def cmd_correction_revert(args):
         )
     except CorrectionError as exc:
         print(f'ERROR: {exc}', file=sys.stderr)
-        return 1
+        return exit_codes.FAILED
     print(json.dumps(result, indent=2, sort_keys=True))
     # The operator CLI has no daemon embedder, so it cannot re-embed the restored
     # record inline the way the agent-facing MCP revert does. Lexical recall works
     # immediately; dense/hybrid recall of the reverted record returns after a reindex.
     print('Note: run `daecore refresh` to restore semantic recall of the reverted record.',
           file=sys.stderr)
-    return 0
+    return exit_codes.OK

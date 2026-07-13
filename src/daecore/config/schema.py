@@ -175,8 +175,15 @@ class UpdateConfig:
     `auto = None` means unset in daecore.toml. The daemon then follows
     the default opt-in policy: no network poll or install unless either
     this value or `DAECORE_AUTO_UPDATE` is explicitly truthy.
+
+    `auto_reconcile` gates the daemon's boot-time convergence executor: when
+    True (default) it auto-runs only CHEAP reconciles (e.g. reclassify) in the
+    background; EXPENSIVE rebuilds (schema / embedder re-index) ALWAYS stay
+    operator-triggered regardless. False disables background convergence
+    entirely, so every drift waits for an explicit `daecore reconcile`.
     """
     auto: bool | None = None
+    auto_reconcile: bool = True
 
 
 @dataclass(frozen=True)

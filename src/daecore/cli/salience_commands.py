@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 
+from daecore.cli import exit_codes
 from daecore.observability import salience_audit
 
 _DEFAULT_LIMIT = 50
@@ -62,11 +63,11 @@ def cmd_inspect_salience(args) -> int:
                         ('relay_skips', '--relay-skips')):
         if getattr(args, flag, False):
             print(f'{label}: empty in v1 (proposer / relay-skip log land with Periodic Feedback).')
-            return 0
+            return exit_codes.OK
     limit = getattr(args, 'salience_limit', None) or _DEFAULT_LIMIT
     entries = salience_audit.read_entries(limit=limit)
     if getattr(args, 'format', None) == 'json':
         print(json.dumps({'decisions': entries}, indent=2, sort_keys=True))
-        return 0
+        return exit_codes.OK
     print(_render_salience_markdown(entries), end='')
-    return 0
+    return exit_codes.OK

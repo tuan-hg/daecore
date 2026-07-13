@@ -9,10 +9,10 @@ reflects effective behavior rather than raw environment strings.
 """
 from __future__ import annotations
 
-import json as _json
 import sys
 
 from daecore import term
+from daecore.cli import exit_codes
 from daecore.cli.common import _load_config
 
 
@@ -104,12 +104,28 @@ def _ago(indexed_at) -> str | None:
     return f'{int(delta / 86400)}d ago'
 
 
-def cmd_info(args) -> int:
-    info = _gather(args)
-    if getattr(args, 'json', False):
-        print(_json.dumps(info, indent=2))
-        return 0
+_INFO_JSON_SCHEMA = 1
 
+
+def cmd_info(args) -> int:
+    if getattr(args, 'json', False):
+        # `--json` must ALWAYS emit ONE parseable envelope (machine contract),
+        # including on failure. `_gather` turns its two EXPECTED fallible legs
+        # (config load, index read) into `config_error` / `index_error` fields,
+        # so those degrade into a success envelope; but an UNEXPECTED fault
+        # (e.g. a classifier-discovery PermissionError) would otherwise escape
+        # to the styled top-level boundary and print prose to a machine
+        # consumer. Wrap it so any such fault becomes a versioned error object.
+        from daecore.cli import machine
+        try:
+            info = _gather(args)
+        except Exception as e:  # noqa: BLE001 — envelope, never a raw traceback
+            machine.emit_error(str(e), schema_version=_INFO_JSON_SCHEMA)
+            return exit_codes.FAILED
+        machine.emit_success(info, schema_version=_INFO_JSON_SCHEMA)
+        return exit_codes.OK
+
+    info = _gather(args)
     term.header('daecore report info', info['version'], stream=sys.stdout)
 
     dim = info['index'].get('embedder_dim') if info['index'] else None
@@ -148,7 +164,7 @@ def cmd_info(args) -> int:
     if info.get('config_error'):
         term.step('info', 'config', detail=f"not loaded ({info['config_error']})",
                   stream=sys.stdout)
-    return 0
+    return exit_codes.OK
 
 
 __all__ = ['cmd_info']

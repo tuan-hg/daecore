@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 from daecore import term
+from daecore.cli import exit_codes
 from daecore.cli.common import _load_config
 from daecore.memory.forget import (
     ForgetError,
@@ -179,11 +180,11 @@ def cmd_recover(args) -> int:
             t.stop(detail=f'{result.records_recovered} record(s)')
     except (ForgetError, OSError) as exc:
         print(f'ERROR: {exc}', file=sys.stderr)
-        return 1
+        return exit_codes.FAILED
     term.step(
         'ok',
         f'recovered {result.records_recovered} record(s)',
         detail=f'from {result.snapshot_path}',
         stream=sys.stdout,
     )
-    return 0
+    return exit_codes.OK

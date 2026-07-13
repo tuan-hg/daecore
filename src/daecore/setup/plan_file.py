@@ -19,12 +19,10 @@ except ImportError as exc:  # pragma: no cover — package extra not installed
     ) from exc
 
 
-KNOWN_TOP_LEVEL = {'version', 'hosts', 'agents_md', 'daemon', 'post_install'}
+KNOWN_TOP_LEVEL = {'version', 'hosts', 'agents_md'}
 KNOWN_HOST_KEYS = {'enabled', 'scope'}
 KNOWN_HOSTS = {'claude', 'codex', 'cursor', 'copilot'}
-KNOWN_AGENTS_MD = {'preferred_filename', 'on_singular_conflict'}
-KNOWN_DAEMON = {'port', 'bind_host'}
-KNOWN_POST = {'start_daemon_check'}
+KNOWN_AGENTS_MD = {'enabled', 'on_singular_conflict'}
 
 
 @dataclass
@@ -35,9 +33,6 @@ class ParsedPlan:
     enabled_hosts: dict[str, bool] = field(default_factory=dict)
     host_scopes: dict[str, str] = field(default_factory=dict)
     agents_md_strategy: str = 'prefer-plural'
-    daemon_port: int = 7424
-    daemon_bind_host: str = '127.0.0.1'
-    start_daemon_check: bool = True
 
 
 SAMPLE_PLAN_YAML = """# daecore setup plan v1
@@ -57,15 +52,8 @@ hosts:
     enabled: true
 
 agents_md:
-  preferred_filename: AGENTS.md
+  enabled: true
   on_singular_conflict: prefer-plural
-
-daemon:
-  port: 7424
-  bind_host: 127.0.0.1
-
-post_install:
-  start_daemon_check: true
 """
 
 
@@ -109,6 +97,11 @@ def _parse_plan_text(text: str) -> ParsedPlan:
     agents_md = data.get('agents_md', {})
     if agents_md:
         _reject_unknown_keys(agents_md, KNOWN_AGENTS_MD, where='agents_md')
+        # Presence of the block enables agents_md planning (parity with the
+        # `hosts:` convention: listed → enabled unless `enabled: false`).
+        # Without this the strategy below is unreachable — agents_md cannot be
+        # turned on from a plan file otherwise.
+        plan.enabled_hosts['agents_md'] = bool(agents_md.get('enabled', True))
         strategy = str(agents_md.get('on_singular_conflict', 'prefer-plural'))
         if strategy not in {'prefer-plural', 'mtime', 'all'}:
             raise ValueError(
@@ -116,17 +109,6 @@ def _parse_plan_text(text: str) -> ParsedPlan:
                 f'prefer-plural | mtime | all; got {strategy!r}.'
             )
         plan.agents_md_strategy = strategy
-
-    daemon = data.get('daemon', {})
-    if daemon:
-        _reject_unknown_keys(daemon, KNOWN_DAEMON, where='daemon')
-        plan.daemon_port = int(daemon.get('port', 7424))
-        plan.daemon_bind_host = str(daemon.get('bind_host', '127.0.0.1'))
-
-    post = data.get('post_install', {})
-    if post:
-        _reject_unknown_keys(post, KNOWN_POST, where='post_install')
-        plan.start_daemon_check = bool(post.get('start_daemon_check', True))
 
     return plan
 

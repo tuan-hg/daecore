@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from daecore import term
+from daecore.cli import exit_codes
 from daecore.operations.host_align import align_hosts, default_host_config_paths
 
 
@@ -31,7 +32,7 @@ def cmd_hosts(args) -> int:
             ok=report.drifted == 0 or report.changed > 0,
             stream=sys.stdout,
         )
-    return 0 if report.changed or report.drifted == 0 or not args.apply else 1
+    return exit_codes.OK if report.changed or report.drifted == 0 or not args.apply else exit_codes.FAILED
 
 
 __all__ = ["cmd_hosts"]

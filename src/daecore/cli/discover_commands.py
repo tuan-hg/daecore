@@ -30,12 +30,12 @@ in-wheel) prototype set is repeated per run rather than reused.
 from __future__ import annotations
 
 import dataclasses
-import json
 import sys
 from pathlib import Path
 
 from daecore import storage, term
 from daecore.admission import classify_workspace
+from daecore.cli import exit_codes
 from daecore.cli.common import _load_config
 
 
@@ -73,23 +73,32 @@ def _resolve_embedder_model(args) -> str:
     return config.embedder_model
 
 
+_DISCOVER_JSON_SCHEMA = 1
+
+
 def cmd_discover(args) -> int:
     """Print the admission cascade's per-file decisions for a workspace root."""
+    from daecore.cli import machine
     from daecore.retrieval.indexer import (
         EMBED_BATCH_SIZE,
         make_embedder,
         query_path_providers,
     )
 
+    as_json = getattr(args, 'json', False)
+
     raw_path = getattr(args, 'path', None)
     root = Path(raw_path).resolve() if raw_path else Path.cwd().resolve()
     if not root.is_dir():
-        print(
-            f"ERROR: {root} is not a directory. Check the path, then re-run "
-            f"`daecore discover <path>` against an existing workspace directory.",
-            file=sys.stderr,
+        message = (
+            f"{root} is not a directory. Check the path, then re-run "
+            f"`daecore discover <path>` against an existing workspace directory."
         )
-        return 1
+        if as_json:
+            machine.emit_error(message, schema_version=_DISCOVER_JSON_SCHEMA)
+            return exit_codes.FAILED
+        print(f"ERROR: {message}", file=sys.stderr)
+        return exit_codes.FAILED
 
     embedder_model = _resolve_embedder_model(args)
 
@@ -115,14 +124,18 @@ def cmd_discover(args) -> int:
             # real Stage-2 scoring through the same `_embed_fn` above.
             report = classify_workspace(root, embed_fn=_embed_fn)
     except Exception as exc:  # noqa: BLE001 — a walk/config failure must not traceback
+        if as_json:
+            machine.emit_error(str(exc), schema_version=_DISCOVER_JSON_SCHEMA)
+            return exit_codes.FAILED
         print(f"ERROR: admission cascade failed for {root}: {exc}", file=sys.stderr)
-        return 1
+        return exit_codes.FAILED
 
-    if getattr(args, 'json', False):
-        print(json.dumps(_report_to_dict(report), indent=2))
-    else:
-        print(report.format_report())
-    return 0
+    if as_json:
+        machine.emit_success(_report_to_dict(report), schema_version=_DISCOVER_JSON_SCHEMA)
+        return exit_codes.OK
+
+    print(report.format_report())
+    return exit_codes.OK
 
 
 __all__ = ['cmd_discover']

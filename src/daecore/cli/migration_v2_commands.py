@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import argparse
 
+from daecore.cli import exit_codes
+
 
 def cmd_migrate_content_rekey(args: argparse.Namespace) -> int:
     """Handler for `daecore store rekey [--apply]`.
@@ -47,7 +49,7 @@ def cmd_migrate_content_rekey(args: argparse.Namespace) -> int:
     # so reproject whenever ANY record was merged OR re-keyed.
     if result['applied'] and (result['merge_groups'] or result['records_rekeyed']):
         print('NOTE: record ids changed -- run `daecore refresh` to reproject the corpus index.')
-    return 0
+    return exit_codes.OK
 
 
 __all__ = ['cmd_migrate_content_rekey']

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from daecore.cli import exit_codes
 from daecore.observability.semconv import EventVerificationReport, verify_event_logs
 
 
@@ -19,7 +20,7 @@ def cmd_verify_events(args) -> int:
         print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
     else:
         print(_render_report(report))
-    return 0 if report.ok else 1
+    return exit_codes.OK if report.ok else exit_codes.FAILED
 
 
 def _render_report(report: EventVerificationReport) -> str:

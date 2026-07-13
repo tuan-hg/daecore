@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import sys
 
+from daecore.cli import exit_codes
 from daecore.cli.common import _load_config
 
 
@@ -16,7 +17,7 @@ def cmd_explain_memory(args) -> int:
         payload = explain_memory_record(MemoryStore(config), args.query)
     except MemoryExplainError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
-        return 1
+        return exit_codes.FAILED
     if args.format == "json":
         print(json.dumps(payload, indent=2, sort_keys=True))
     else:
@@ -25,7 +26,7 @@ def cmd_explain_memory(args) -> int:
         print(f"- responsible_agent: {payload['responsible_agent']}")
         print(f"- project_id: {payload['project_id']}")
         print(f"- pssf_outcome: {payload['pssf_outcome']}")
-    return 0
+    return exit_codes.OK
 
 
 __all__ = ["cmd_explain_memory"]

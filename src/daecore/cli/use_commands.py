@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import sys
 
+from daecore.cli import exit_codes
+
 
 def cmd_use(args) -> int:
     """Set the active workspace (by id or display name), or show the current one."""
@@ -28,14 +30,14 @@ def cmd_use(args) -> int:
         registry = load_registry()
     except ValueError as e:
         print(f"ERROR: {e}", file=sys.stderr)
-        return 1
+        return exit_codes.FAILED
     if registry is None or not registry.workspaces:
         print(
             "No workspaces are registered. Run `daecore absorb <path>` first "
             "(single-repo installs have nothing to switch).",
             file=sys.stderr,
         )
-        return 1
+        return exit_codes.FAILED
 
     active = read_active_workspace()
     target = getattr(args, 'workspace', None)
@@ -60,7 +62,7 @@ def cmd_use(args) -> int:
                        'run `daecore use <id-or-name>` to scope the corpus',
                 stream=sys.stderr,
             )
-        return 0
+        return exit_codes.OK
 
     # Resolve by id first, then by display name. The available-set is read from
     # the live registry, never hardcoded.
@@ -77,7 +79,7 @@ def cmd_use(args) -> int:
             f"ERROR: unknown workspace {target!r}. Registered: {available}",
             file=sys.stderr,
         )
-        return 1
+        return exit_codes.FAILED
 
     write_active_workspace(entry.workspace_id)
     term.step(
@@ -86,7 +88,7 @@ def cmd_use(args) -> int:
         detail="scope='active' recalls now narrow the corpus to this workspace",
         stream=sys.stderr,
     )
-    return 0
+    return exit_codes.OK
 
 
 __all__ = ['cmd_use']

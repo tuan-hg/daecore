@@ -691,6 +691,13 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
                     'the pipx-installed version; doctor never self-updates as '
                     'part of --fix.',
     ),
+    'reconcile-drift': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description='Run `daecore reconcile` to converge the stored fingerprints '
+                    'with the installed package; doctor never reconciles as part '
+                    'of --fix.',
+    ),
     'ingest-perf': RemediationEntry(
         tier=SafetyTier.UNFIXABLE,
         fn=_remediate_unfixable,

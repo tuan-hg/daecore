@@ -16,7 +16,7 @@ from __future__ import annotations
 import sys
 
 from daecore import term
-from daecore.cli import exit_codes, update_commands
+from daecore.cli import exit_codes, machine, update_commands
 from daecore.daemon import runtime
 from daecore.daemon.auto_update import default_runtime_root, read_update_history
 
@@ -93,20 +93,18 @@ def cmd_runtime_rollback(args) -> int:
     return exit_codes.OK
 
 
-def cmd_runtime_versions(args) -> int:
-    """List every installed side-by-side runtime target with its provenance.
+def _collect_runtime_targets() -> list[dict]:
+    """Gather every installed side-by-side runtime target with its provenance.
 
-    Enumerates `~/.daecore/runtime/daecore-*` directories, newest first by
-    mtime, excluding the `.gc-tmp` rename-before-delete staging suffix
-    `daecore update`'s garbage collector uses (a `.gc-tmp` dir is mid-removal,
-    not an installed target). Whichever directory is currently active and
-    whichever one the next `daecore runtime rollback` would restore are
-    annotated inline. Each directory's installed version is probed
-    out-of-process, best-effort -- a broken or partial install renders as
-    unknown rather than failing the whole listing. Recent update/rollback
-    history from the daemon event log is rendered below the inventory for
-    at-a-glance context on how the current state was reached. A machine
-    (`--json`) mode is planned for a future release.
+    Shared by the styled listing and the `--json` payload so both read
+    identical data. Enumerates `~/.daecore/runtime/daecore-*` directories,
+    newest first by mtime, excluding the `.gc-tmp` rename-before-delete
+    staging suffix `daecore update`'s garbage collector uses (a `.gc-tmp` dir
+    is mid-removal, not an installed target). Each entry is tagged with
+    whether it is the currently active target and/or the target the next
+    `daecore runtime rollback` would restore. Each directory's installed
+    version is probed out-of-process, best-effort -- a broken or partial
+    install renders as 'unknown' rather than failing the whole listing.
     """
     root = default_runtime_root()
     candidates = sorted(
@@ -123,19 +121,79 @@ def cmd_runtime_versions(args) -> int:
     current_resolved = current.resolve() if current is not None else None
     rollback_resolved = rollback_target.resolve() if rollback_target is not None else None
 
-    term.header('daecore runtime versions', stream=sys.stdout)
-    if not candidates:
-        term.step('info', 'no installed runtime targets found', stream=sys.stdout)
+    targets = []
     for cand in candidates:
         version = update_commands._installed_version(cand) or 'unknown'
         cand_resolved = cand.resolve()
+        targets.append({
+            'path': cand,
+            'version': version,
+            'current': current_resolved is not None and cand_resolved == current_resolved,
+            'rollback': rollback_resolved is not None and cand_resolved == rollback_resolved,
+        })
+    return targets
+
+
+_RUNTIME_VERSIONS_JSON_SCHEMA = 1
+
+
+def _emit_runtime_versions_json() -> int:
+    """Machine-contract surface: installed runtime targets + update history.
+
+    Reads the same data the styled listing renders (`_collect_runtime_targets`
+    / `read_update_history`) into a versioned JSON envelope. Unlike `reconcile
+    --json`, there is no `drift` field -- an installed-runtime inventory has
+    no stored-vs-package fingerprint to diff against, only a point-in-time
+    listing of what is on disk.
+    """
+    try:
+        targets = _collect_runtime_targets()
+        history = read_update_history()
+    except Exception as exc:  # noqa: BLE001 -- a --json probe must fail as JSON,
+        # not as a traceback, so a machine consumer always parses an envelope.
+        machine.emit_error(str(exc), schema_version=_RUNTIME_VERSIONS_JSON_SCHEMA)
+        return exit_codes.FAILED
+
+    machine.emit_success({
+        'targets': [
+            {
+                'version': entry['version'],
+                'path': str(entry['path']),
+                'current': entry['current'],
+                'rollback': entry['rollback'],
+            }
+            for entry in targets
+        ],
+        'history': history,
+    }, schema_version=_RUNTIME_VERSIONS_JSON_SCHEMA)
+    return exit_codes.OK
+
+
+def cmd_runtime_versions(args) -> int:
+    """List every installed side-by-side runtime target with its provenance.
+
+    Styled listing: the inventory from `_collect_runtime_targets` (current /
+    rollback tags inline) followed by recent update/rollback history from the
+    daemon event log, for at-a-glance context on how the current state was
+    reached. `--json` emits the same inventory + history as a versioned
+    machine envelope instead of rendering styled output.
+    """
+    if getattr(args, 'json', False):
+        return _emit_runtime_versions_json()
+
+    targets = _collect_runtime_targets()
+
+    term.header('daecore runtime versions', stream=sys.stdout)
+    if not targets:
+        term.step('info', 'no installed runtime targets found', stream=sys.stdout)
+    for entry in targets:
         tags = []
-        if current_resolved is not None and cand_resolved == current_resolved:
+        if entry['current']:
             tags.append('current')
-        if rollback_resolved is not None and cand_resolved == rollback_resolved:
+        if entry['rollback']:
             tags.append('rollback')
-        detail = f'{version}  ({", ".join(tags)})' if tags else version
-        term.step('info', cand.name, detail=detail, stream=sys.stdout)
+        detail = f'{entry["version"]}  ({", ".join(tags)})' if tags else entry['version']
+        term.step('info', entry['path'].name, detail=detail, stream=sys.stdout)
 
     history = read_update_history()
     if history:

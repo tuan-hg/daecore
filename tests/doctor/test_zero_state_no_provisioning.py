@@ -144,3 +144,33 @@ class TestLatchingStartsWithTheStore:
         finding = _check_scope_default(strict)
         assert finding.status == 'INFO'
         assert 'strict' in finding.message
+
+
+class TestDriftDetectionProvisionsNothing:
+    """Boot-time drift detection diagnoses, never provisions. On a fresh /
+    uninstalled home there is nothing installed to have drifted, so a
+    detection pass must create no store, no key material, and not even the
+    snapshot file — the same zero-entries invariant doctor holds."""
+
+    def _fresh_config(self, tmp_path):
+        return SimpleNamespace(
+            index_path=tmp_path / 'index.db',
+            memory_root=None,
+            scope=SimpleNamespace(mode='relaxed', _auto_detected=False),
+        )
+
+    def test_cli_preamble_capture_writes_nothing_on_fresh_home(self, tmp_path, monkeypatch):
+        from daecore.daemon import drift_state
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        result = drift_state.capture_cli_preamble(self._fresh_config(tmp_path), environ={})
+        assert result is None
+        assert list(tmp_path.iterdir()) == []
+
+    def test_daemon_full_capture_writes_nothing_on_fresh_home(self, tmp_path, monkeypatch):
+        from daecore.daemon import drift_state
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        result = drift_state.capture(
+            self._fresh_config(tmp_path), source='daemon', include_store_axis=True, environ={},
+        )
+        assert result is None
+        assert list(tmp_path.iterdir()) == []

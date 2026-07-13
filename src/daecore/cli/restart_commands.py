@@ -15,6 +15,7 @@ from __future__ import annotations
 import sys
 
 from daecore import term
+from daecore.cli import exit_codes
 
 
 def _fingerprint_tag(payload: dict | None) -> str:
@@ -69,7 +70,7 @@ def cmd_restart(args) -> int:
                 f'DAECORE_DAEMON_PORT at a free port.',
                 file=sys.stderr,
             )
-            return 1
+            return exit_codes.FAILED
         with term.task('drain and stop daemon', stream=sys.stdout) as step:
             if claims_daecore:
                 _request_daemon_replace(host, port)
@@ -83,7 +84,7 @@ def cmd_restart(args) -> int:
             if pid is not None and not _terminate_pid(pid):
                 step.stop('fail', detail='did not terminate')
                 print(f'ERROR: daemon pid {pid} did not terminate.', file=sys.stderr)
-                return 1
+                return exit_codes.FAILED
             if not _wait_for_tcp_down(host, port):
                 step.stop('fail', detail='port still bound')
                 print(
@@ -91,7 +92,7 @@ def cmd_restart(args) -> int:
                     f'another process may own the port.',
                     file=sys.stderr,
                 )
-                return 1
+                return exit_codes.FAILED
             try:
                 _pidfile_path().unlink(missing_ok=True)
             except OSError:
@@ -110,7 +111,7 @@ def cmd_restart(args) -> int:
                 f'ERROR: a fresh daemon never became healthy on {host}:{port}.',
                 file=sys.stderr,
             )
-            return 1
+            return exit_codes.FAILED
         step.stop('ok')
 
     new_health = _read_daemon_health(host, port)
@@ -122,7 +123,7 @@ def cmd_restart(args) -> int:
         '  connected hosts reattach through their relay on the next tool call.'
     )
     print(term.style(_reattach_note, 'dim', stream=sys.stdout))
-    return 0
+    return exit_codes.OK
 
 
 __all__ = ['cmd_restart']

@@ -5,6 +5,7 @@ import json
 import sys
 from pathlib import Path
 
+from daecore.cli import exit_codes
 from daecore.cli.common import _load_config
 from daecore.memory.inspection import MemoryInspectionError, inspect_memory_record
 
@@ -159,12 +160,12 @@ def _cmd_inspect_reconcilers(args) -> int:
             print(json.dumps({'ok': False, 'error': msg}, indent=2, sort_keys=True))
         else:
             print(f'ERROR: {msg}', file=sys.stderr)
-        return 1
+        return exit_codes.FAILED
     if getattr(args, 'format', None) == 'json':
         print(json.dumps(snapshot, indent=2, sort_keys=True))
     else:
         print(_render_reconciler_markdown(snapshot), end='')
-    return 0
+    return exit_codes.OK
 
 
 def cmd_inspect(args) -> int:
@@ -178,9 +179,9 @@ def cmd_inspect(args) -> int:
         payload = inspect_memory_record(_load_config(args), memory_id)
     except MemoryInspectionError as exc:
         print(f'ERROR: {exc}', file=sys.stderr)
-        return 1
+        return exit_codes.FAILED
     if args.format == 'json':
         print(json.dumps(payload, indent=2, sort_keys=True))
     else:
         print(_render_record_markdown(payload), end='')
-    return 0
+    return exit_codes.OK

@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from daecore import term
+from daecore.cli import exit_codes
 from daecore.cli.common import _load_config
 from daecore.cli.retrieval_commands import cmd_refresh
 from daecore.memory.portable import (
@@ -111,7 +112,7 @@ def cmd_export(args) -> int:
             f"ERROR: unsupported export format {args.format!r}",
             file=sys.stderr,
         )
-        return 1
+        return exit_codes.FAILED
     config = _load_config(args)
     daecore_home = _daecore_home_dir(config)
     # Discriminate on home state, not on config flag alone. A migrated
@@ -127,7 +128,7 @@ def cmd_export(args) -> int:
         result = export_portable_archive(config, Path(args.archive))
         t.stop(detail=f'{result.records_exported} record(s)')
     term.summary(f'wrote {result.archive}', stream=sys.stdout)
-    return 0
+    return exit_codes.OK
 
 
 def _post_import_refresh(args) -> int:
@@ -175,7 +176,7 @@ def cmd_import(args) -> int:
             t.stop(detail=f'{result.records_imported} record(s)')
     except PortableImportError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
-        return 1
+        return exit_codes.FAILED
     term.summary(f'imported from {result.archive}', stream=sys.stdout)
     # Post-import projection of the global index, not an intake of cwd.
     return _post_import_refresh(args)
@@ -213,7 +214,7 @@ def _cmd_export_encrypted(args, config) -> int:
             'supplied together for non-interactive export.',
             file=sys.stderr,
         )
-        return 1
+        return exit_codes.FAILED
 
     # Gate 1: TTY presence. Both streams must be interactive; a piped
     # stdin confirmation is automation and must use the explicit flag pair.
@@ -224,7 +225,7 @@ def _cmd_export_encrypted(args, config) -> int:
             '--non-interactive --confirm-decrypt-export together for CI use.',
             file=sys.stderr,
         )
-        return 1
+        return exit_codes.FAILED
 
     # Gate 2: fresh resolve_key. The verdict ignores any prior cache
     # (the function is imported at module top and called via the
@@ -238,14 +239,14 @@ def _cmd_export_encrypted(args, config) -> int:
         )
     except KeystoreUnavailableError as exc:
         print(f'ERROR: {exc}', file=sys.stderr)
-        return 1
+        return exit_codes.FAILED
     if verdict.key is None:
         print(
             'ERROR: F-encstore-export-non-interactive-without-flag: '
             'keychain re-authentication produced no key. Refusing decrypt.',
             file=sys.stderr,
         )
-        return 1
+        return exit_codes.FAILED
     master_key = bytes(verdict.key)
 
     # Gate 3: confirmation sentence. Skipped only when the
@@ -263,7 +264,7 @@ def _cmd_export_encrypted(args, config) -> int:
                 'decrypt.',
                 file=sys.stderr,
             )
-            return 1
+            return exit_codes.FAILED
 
     # Gate cleared — assemble the archive.
     daecore_home = _daecore_home_dir(config)
@@ -286,7 +287,7 @@ def _cmd_export_encrypted(args, config) -> int:
         shutil.rmtree(staging, ignore_errors=True)
 
     term.summary(f'wrote {archive_path}', stream=sys.stdout)
-    return 0
+    return exit_codes.OK
 
 
 def _build_encrypted_archive(
@@ -694,7 +695,7 @@ def _cmd_import_encrypted(args, config) -> int:
             'supplied together for non-interactive import.',
             file=sys.stderr,
         )
-        return 1
+        return exit_codes.FAILED
 
     # Gate 1: TTY presence. Both streams must be interactive; a piped
     # stdin confirmation is automation and must use the explicit flag pair.
@@ -705,7 +706,7 @@ def _cmd_import_encrypted(args, config) -> int:
             '--non-interactive --confirm-decrypt-import together for CI use.',
             file=sys.stderr,
         )
-        return 1
+        return exit_codes.FAILED
 
     # Gate 2: confirmation sentence. Skipped only when the
     # non-interactive flag-pair is active (already validated above).
@@ -722,14 +723,14 @@ def _cmd_import_encrypted(args, config) -> int:
                 'import.',
                 file=sys.stderr,
             )
-            return 1
+            return exit_codes.FAILED
 
     if not archive_path.is_file():
         print(
             f'ERROR: portable archive not found: {archive_path}',
             file=sys.stderr,
         )
-        return 1
+        return exit_codes.FAILED
 
     daecore_home = _daecore_home_dir(config)
     if _has_existing_projects(daecore_home) and not force:
@@ -739,7 +740,7 @@ def _cmd_import_encrypted(args, config) -> int:
             'replace.',
             file=sys.stderr,
         )
-        return 1
+        return exit_codes.FAILED
 
     from daecore.setup.fs_probe import read_virtualization_ack
     from daecore.storage.fs_safety import (
@@ -753,7 +754,7 @@ def _cmd_import_encrypted(args, config) -> int:
         )
     except StoreFsUnsafeError as exc:
         print(f'ERROR: encrypted import refused: {exc}', file=sys.stderr)
-        return 1
+        return exit_codes.FAILED
 
     # Fresh keychain access for the destination home — same operator
     # invariant as export: a daemon RSS cached key is never used as
@@ -770,14 +771,14 @@ def _cmd_import_encrypted(args, config) -> int:
         )
     except KeystoreUnavailableError as exc:
         print(f'ERROR: {exc}', file=sys.stderr)
-        return 1
+        return exit_codes.FAILED
     if verdict.key is None:
         print(
             'ERROR: keychain returned no key for destination home; '
             'refusing import.',
             file=sys.stderr,
         )
-        return 1
+        return exit_codes.FAILED
     dest_master = bytes(verdict.key)
 
     term.header('daecore store import', 'encrypted portable archive', stream=sys.stdout)
@@ -810,15 +811,15 @@ def _cmd_import_encrypted(args, config) -> int:
     except PortableImportError as exc:
         _restore_import_targets(daecore_home, snapshot)
         print(f'ERROR: {exc}', file=sys.stderr)
-        return 1
+        return exit_codes.FAILED
     except OSError as exc:
         _restore_import_targets(daecore_home, snapshot)
         print(f'ERROR: import commit marker failed: {exc}', file=sys.stderr)
-        return 1
+        return exit_codes.FAILED
     except Exception as exc:
         _restore_import_targets(daecore_home, snapshot)
         print(f'ERROR: encrypted import failed: {exc}', file=sys.stderr)
-        return 1
+        return exit_codes.FAILED
     finally:
         shutil.rmtree(staging, ignore_errors=True)
         _cleanup_import_snapshot(snapshot)

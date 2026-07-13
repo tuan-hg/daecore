@@ -113,6 +113,52 @@ class ResolveSourceTests(unittest.TestCase):
                 self.assertEqual(up.resolve_source(None), 'daecore')
 
 
+class ReconcilePendingConfigThreadingTests(unittest.TestCase):
+    """`_reconcile_pending` must resolve the config ONCE and thread it to every
+    fingerprint leg. Reading the stored anchors from the resolved config while
+    computing the package anchors from the ambient env is a false comparison: a
+    config-dependent rule (the embedder) then mismatches on config identity
+    alone, so `update` skips a genuinely-pending reconcile (false negative) or
+    loops a needless one (false positive)."""
+
+    def test_resolved_config_is_threaded_to_every_fingerprint_leg(self):
+        sentinel_config = object()
+        rules = ('rule-a', 'rule-b')
+        seen: dict = {}
+
+        def _fake_eligible(config):
+            seen['eligible'] = config
+            return rules
+
+        def _fake_stored_for(config):
+            seen['stored'] = config
+            return {'embedder_model': 'stored'}
+
+        def _fake_package(rules_arg, config=None):
+            seen['package_rules'] = rules_arg
+            seen['package_config'] = config
+            return {'embedder_model': 'package'}
+
+        def _fake_plan(stored, package, *, rules):
+            return ('rule-a',)  # truthy -> pending, so the wiring is exercised
+
+        with mock.patch('daecore.cli.common._load_config', return_value=sentinel_config), \
+             mock.patch('daecore.cli.reconcile_commands._eligible_rules', _fake_eligible), \
+             mock.patch('daecore.cli.reconcile_commands._stored_fingerprints_for', _fake_stored_for), \
+             mock.patch('daecore.cli.reconcile_commands._package_fingerprints', _fake_package), \
+             mock.patch('daecore.cli.update_reconcile.plan_reconciliations', _fake_plan):
+            result = up._reconcile_pending(Namespace(config=None))
+
+        self.assertTrue(result)
+        # The ONE resolved config reached all three legs. The regression this
+        # pins: `_package_fingerprints` was called WITHOUT the config (defaulting
+        # to None -> ambient-env embedder fingerprint).
+        self.assertIs(seen['eligible'], sentinel_config)
+        self.assertIs(seen['stored'], sentinel_config)
+        self.assertIs(seen['package_config'], sentinel_config)
+        self.assertEqual(seen['package_rules'], rules)
+
+
 class StopDaemonPidfileTests(unittest.TestCase):
     """The daemon writes daemon.pid as JSON; a silently unparsed pidfile
     would leave the OLD daemon serving the OLD code after an update."""
@@ -179,8 +225,57 @@ class CmdUpdateFlowTests(unittest.TestCase):
             toggle.assert_not_called()  # --check must not change anything
             run.assert_not_called()
 
+    def test_json_with_invalid_source_emits_error_envelope_not_prose(self):
+        # Regression: build_plan(args) used to run BEFORE the --json failure
+        # boundary, so an invalid --source raised ValueError caught by a
+        # non-json branch that printed prose to stderr and left stdout empty
+        # -- a --json consumer got no parseable envelope exactly when it
+        # needed a structured error. Construct the invalid-source case the
+        # way resolve_source actually rejects it (see
+        # ResolveSourceTests.test_local_tree_without_pyproject_rejected).
+        import contextlib
+
+        from daecore.cli import exit_codes
+        buf = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:  # exists, but no pyproject.toml
+            with contextlib.redirect_stdout(buf):
+                rc = up.cmd_update(self._args(source=tmp, json=True))
+        self.assertEqual(rc, exit_codes.USAGE)
+        payload = json.loads(buf.getvalue())  # stdout is ONE parseable JSON object
+        self.assertFalse(payload['ok'])
+        self.assertIn('error', payload)
+        self.assertEqual(payload['schema_version'], up._UPDATE_JSON_SCHEMA)
+
+    def test_json_build_plan_non_value_error_emits_failed_envelope(self):
+        # C5 machine contract: --json emits ONE parseable envelope on ANY failure,
+        # not only the ValueError usage case. build_plan touches the filesystem
+        # (source resolution, the update marker, the workspace registry), so a
+        # PermissionError/OSError is realistic; it must surface as a FAILED
+        # envelope, never prose-on-stderr with an empty stdout. Only ValueError
+        # stayed handled before this -- a non-usage fault escaped to the human
+        # boundary.
+        import contextlib
+
+        from daecore.cli import exit_codes
+        buf = io.StringIO()
+        with mock.patch.object(
+            up, 'build_plan', side_effect=PermissionError('registry unreadable'),
+        ), contextlib.redirect_stdout(buf):
+            rc = up.cmd_update(self._args(json=True))
+        self.assertEqual(rc, exit_codes.FAILED)
+        payload = json.loads(buf.getvalue())  # ONE parseable object, not prose
+        self.assertFalse(payload['ok'])
+        self.assertIn('registry unreadable', payload['error'])
+        self.assertEqual(payload['schema_version'], up._UPDATE_JSON_SCHEMA)
+
     def test_check_mode_changes_nothing(self):
+        # A genuine no-op (code current, templates fresh, nothing to reconcile):
+        # --check neither mutates nor installs, and reports OK. The exit code is
+        # now drift-derived, so pin the currency probes to a true nothing-
+        # pending state rather than depend on the ambient runtime.
         with mock.patch.object(up, '_venv_root', return_value=Path('C:/u/pipx/venvs/daecore')), \
+             mock.patch.object(up, '_code_current', return_value=True), \
+             mock.patch.object(up, '_templates_current', return_value=True), \
              mock.patch.object(up, '_reconcile_pending', return_value=False), \
              mock.patch.object(up, '_run') as run, \
              mock.patch.object(up, '_stop_daemon') as stop:
@@ -452,6 +547,23 @@ class CmdUpdateFlowTests(unittest.TestCase):
         self.assertFalse(any(c[-1] == 'restart' for c in calls), calls)  # no restart over a failure
         self.assertEqual(self._marker_writes, 1)  # currency recorded despite the reconcile failure
 
+    def test_deferred_reconcile_drift_exits_drift_but_still_installs_and_restarts(self):
+        # The post-install reconcile subprocess returns exit_codes.DRIFT when it
+        # defers on a held reconcile.lock: the install landed but the new runtime
+        # is NOT converged, and the daemon will not auto-heal an expensive
+        # rebuild. So the verb exits DRIFT (exit 3 -- "detected but not
+        # fixed", distinct from a genuine reconcile FAILED at rc==1) rather than
+        # false-greening it as OK. The install itself still succeeded, so the
+        # currency marker is written and the daemon still restarts on the new
+        # code (a pending reconcile is orthogonal to which runtime the daemon
+        # runs).
+        from daecore.cli import exit_codes
+        rc, calls, _, _ = self._run_full(reconcile_rc=exit_codes.DRIFT)
+        self.assertEqual(rc, exit_codes.DRIFT)
+        self.assertTrue(any(c[-1] == 'reconcile' for c in calls), calls)
+        self.assertTrue(any(c[-1] == 'restart' for c in calls), calls)
+        self.assertEqual(self._marker_writes, 1)  # install currency recorded despite deferral
+
     def test_no_reconcile_flag_skips_reconcile_call(self):
         # --no-reconcile defers every reconciliation to a later manual
         # `daecore reconcile`; install + host templates still run.
@@ -573,7 +685,10 @@ class CmdUpdateFlowTests(unittest.TestCase):
              mock.patch.object(up, '_run') as run, \
              contextlib.redirect_stdout(buf):
             rc = up.cmd_update(self._args(check=True))
-        self.assertEqual(rc, 0)
+        from daecore.cli import exit_codes
+        # Stale host templates ARE pending work — `--check` exits DRIFT (not the
+        # false OK it used to return regardless of what it found).
+        self.assertEqual(rc, exit_codes.DRIFT)
         stop.assert_not_called()
         run.assert_not_called()
         self.assertIn('host configs stale', buf.getvalue())
@@ -598,7 +713,10 @@ class CmdUpdateFlowTests(unittest.TestCase):
              mock.patch.object(up, '_run') as run, \
              contextlib.redirect_stdout(buf):
             rc = up.cmd_update(self._args(check=True))
-        self.assertEqual(rc, 0)
+        from daecore.cli import exit_codes
+        # Seed drift IS pending work — `--check` exits DRIFT (the test's own name
+        # says "reports_drift"); the styled path used to false-green it as OK.
+        self.assertEqual(rc, exit_codes.DRIFT)
         stop.assert_not_called()
         run.assert_not_called()
         out = buf.getvalue()
@@ -793,6 +911,34 @@ class CmdUpdateFlowTests(unittest.TestCase):
         stop.assert_not_called()                                     # no daemon stop / install
         self.assertTrue(any(c[-1] == 'reconcile' for c in calls), calls)             # reconcile ran
         self.assertFalse(any('install' in c or 'runpip' in c for c in calls), calls)  # no reinstall
+
+    def test_reconcile_pending_current_code_deferred_exits_drift(self):
+        # Same code-current + reconcile-pending path as above, but the reconcile
+        # DEFERS (exit_codes.DRIFT -- another holder has reconcile.lock) instead
+        # of completing. Code and host are current, but the workspace is NOT
+        # converged and the daemon won't auto-heal it, so the verb exits DRIFT
+        # (an owed action) rather than false-greening it as OK.
+        from daecore.cli import exit_codes
+        calls = []
+
+        def _record(cmd, **_kw):
+            calls.append(cmd)
+            return exit_codes.DRIFT if cmd and cmd[-1] == 'reconcile' else 0
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            ws = Path(tmp)
+            (ws / 'daecore.toml').write_text('', encoding='utf-8')
+            with mock.patch.object(up, '_venv_root', return_value=Path('C:/u/pipx/venvs/daecore')), \
+                 mock.patch.object(up, '_code_current', return_value=True), \
+                 mock.patch.object(up, '_templates_current', return_value=True), \
+                 mock.patch.object(up, '_reconcile_pending', return_value=True), \
+                 mock.patch.object(up, '_stop_daemon') as stop, \
+                 mock.patch.object(up.Path, 'cwd', return_value=ws), \
+                 mock.patch.object(up, '_run', side_effect=_record):
+                rc = up.cmd_update(self._args())
+        self.assertEqual(rc, exit_codes.DRIFT)
+        stop.assert_not_called()
+        self.assertTrue(any(c[-1] == 'reconcile' for c in calls), calls)
 
     def test_no_reconcile_flag_suppresses_pending_reconcile_autorun(self):
         # --no-reconcile: an otherwise up-to-date install does NOT auto-run a

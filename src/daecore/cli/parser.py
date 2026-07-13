@@ -7,6 +7,8 @@ import sys
 from collections.abc import Callable
 from enum import Enum
 
+from daecore.cli import exit_codes
+
 
 class VisibilityClass(str, Enum):
     OPERATOR = 'operator'
@@ -179,12 +181,12 @@ class _SuggestiveParser(argparse.ArgumentParser):
         if parsed is not None:
             bad, choices = parsed
             _render_unknown_choice(self.prog, bad, choices)
-            self.exit(2)
+            self.exit(exit_codes.USAGE)
         # Every other usage error: one clean line + help pointer instead of
         # argparse's usage dump.
         from daecore.cli import help_screens
         help_screens.render_usage_error(self.prog, message)
-        self.exit(2)
+        self.exit(exit_codes.USAGE)
 
     def print_help(self, file=None):
         from daecore.cli import help_screens
@@ -298,6 +300,11 @@ def build_parser() -> argparse.ArgumentParser:
     runtime_versions_p = runtime_sub.add_parser(
         'versions',
         help='List installed side-by-side runtime targets and recent update history',
+    )
+    runtime_versions_p.add_argument(
+        '--json', action='store_true',
+        help='Emit the runtime target list and update history as a versioned '
+             'JSON object',
     )
     runtime_versions_p.set_defaults(runtime_func=_cmd_runtime_versions)
     verify_p = sub.add_parser(
@@ -536,7 +543,8 @@ def build_parser() -> argparse.ArgumentParser:
         '--format',
         choices=['markdown', 'json'],
         default='markdown',
-        help='Output format (default: markdown)',
+        help='Output format (default: markdown) JSON output is best-effort and not part of '
+             'the machine contract (shape may change).',
     )
     inspect_p.add_argument(
         '--home',
@@ -692,6 +700,12 @@ def build_parser() -> argparse.ArgumentParser:
         help='Report what an update would do without changing anything',
     )
     update_p.add_argument(
+        '--json', action='store_true',
+        help='With --check, emit the update assessment as a versioned JSON '
+             'object and exit (implies --check; never installs). Exit 0 when '
+             'up to date, 3 when an update or reconcile is pending.',
+    )
+    update_p.add_argument(
         '--no-refresh', action='store_true', dest='no_refresh',
         help="Deprecated no-op: `update` never rebuilds the index (a full rebuild "
              "is `daecore refresh`'s job). Accepted for compatibility; has no effect",
@@ -745,6 +759,12 @@ def build_parser() -> argparse.ArgumentParser:
     reconcile_p.add_argument(
         '--check', action='store_true',
         help='Print the reconcile plan without running anything',
+    )
+    reconcile_p.add_argument(
+        '--json', action='store_true',
+        help='Emit the reconcile plan as a versioned JSON object and exit '
+             '(implies --check; never runs a reconcile). Exit 0 when nothing '
+             'is planned, 3 when drift is planned.',
     )
 
     sub.add_parser(
@@ -948,7 +968,8 @@ def build_parser() -> argparse.ArgumentParser:
         '--format',
         choices=['markdown', 'json'],
         default='markdown',
-        help='Output format (default: markdown)',
+        help='Output format (default: markdown) JSON output is best-effort and not part of '
+             'the machine contract (shape may change).',
     )
     verify_events_p.set_defaults(verify_func=_cli.cmd_verify_events)
 
@@ -959,7 +980,8 @@ def build_parser() -> argparse.ArgumentParser:
     verify_chain_p.add_argument('--home', help='Daecore home directory (default: DAECORE_HOME or ~/.daecore)')
     verify_chain_p.add_argument(
         '--format', choices=['markdown', 'json'], default='markdown',
-        help='Output format (default: markdown)',
+        help='Output format (default: markdown) JSON output is best-effort and not part of '
+             'the machine contract (shape may change).',
     )
     verify_chain_p.set_defaults(verify_func=_cli.cmd_verify_chain)
 
@@ -979,7 +1001,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     verify_inclusion_p.add_argument(
         '--format', choices=['markdown', 'json'], default='markdown',
-        help='Output format (default: markdown)',
+        help='Output format (default: markdown) JSON output is best-effort and not part of '
+             'the machine contract (shape may change).',
     )
     verify_inclusion_p.set_defaults(verify_func=_cli.cmd_verify_inclusion)
 
@@ -993,7 +1016,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     verify_checkpoint_p.add_argument(
         '--format', choices=['markdown', 'json'], default='markdown',
-        help='Output format (default: markdown)',
+        help='Output format (default: markdown) JSON output is best-effort and not part of '
+             'the machine contract (shape may change).',
     )
     verify_checkpoint_p.set_defaults(verify_func=_cli.cmd_verify_checkpoint)
 
@@ -1009,7 +1033,8 @@ def build_parser() -> argparse.ArgumentParser:
     verify_anchor_p.add_argument('--home', help='Daecore home directory')
     verify_anchor_p.add_argument(
         '--format', choices=['markdown', 'json'], default='markdown',
-        help='Output format (default: markdown)',
+        help='Output format (default: markdown) JSON output is best-effort and not part of '
+             'the machine contract (shape may change).',
     )
     verify_anchor_p.set_defaults(verify_func=_cli.cmd_anchor_export)
 
@@ -1021,7 +1046,8 @@ def build_parser() -> argparse.ArgumentParser:
     archon_log_p.add_argument('--limit', type=int, help='Cap rows returned')
     archon_log_p.add_argument(
         '--format', choices=['markdown', 'json'], default='markdown',
-        help='Output format (default: markdown)',
+        help='Output format (default: markdown) JSON output is best-effort and not part of '
+             'the machine contract (shape may change).',
     )
     archon_log_p.set_defaults(archon_func=_cli.cmd_archon_log)
 
@@ -1029,7 +1055,8 @@ def build_parser() -> argparse.ArgumentParser:
     archon_breach_p.add_argument('--home', help='Daecore home directory')
     archon_breach_p.add_argument(
         '--format', choices=['markdown', 'json'], default='markdown',
-        help='Output format (default: markdown)',
+        help='Output format (default: markdown) JSON output is best-effort and not part of '
+             'the machine contract (shape may change).',
     )
     archon_breach_p.set_defaults(archon_func=_cli.cmd_breach_status)
 
@@ -1053,7 +1080,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     archon_ack_p.add_argument(
         '--format', choices=['markdown', 'json'], default='markdown',
-        help='Output format (default: markdown)',
+        help='Output format (default: markdown) JSON output is best-effort and not part of '
+             'the machine contract (shape may change).',
     )
     archon_ack_p.set_defaults(archon_func=_cli.cmd_breach_acknowledge)
 
@@ -1068,7 +1096,8 @@ def build_parser() -> argparse.ArgumentParser:
     feedback_submit_p.add_argument('--project-id', dest='project_id', help='Project scope (optional)')
     feedback_submit_p.add_argument(
         '--format', choices=['markdown', 'json'], default='markdown',
-        help='Output format (default: markdown)',
+        help='Output format (default: markdown) JSON output is best-effort and not part of '
+             'the machine contract (shape may change).',
     )
     feedback_submit_p.set_defaults(archon_func=_cli.cmd_feedback_submit)
     feedback_list_p = archon_feedback_sub.add_parser('list', help='List recent feedback rows')
@@ -1084,7 +1113,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     feedback_list_p.add_argument(
         '--format', choices=['markdown', 'json'], default='markdown',
-        help='Output format (default: markdown)',
+        help='Output format (default: markdown) JSON output is best-effort and not part of '
+             'the machine contract (shape may change).',
     )
     feedback_list_p.set_defaults(archon_func=_cli.cmd_feedback_list)
 
@@ -1181,7 +1211,11 @@ def build_parser() -> argparse.ArgumentParser:
     hosts_p = runtime_sub.add_parser('hosts', help='Detect or repair Daecore MCP host config drift')
     hosts_p.add_argument('--config', action='append', default=[], help='Host config path to inspect')
     hosts_p.add_argument('--apply', action='store_true', help='Rewrite supported drifted host configs')
-    hosts_p.add_argument('--format', choices=['text', 'json'], default='text')
+    hosts_p.add_argument(
+        '--format', choices=['text', 'json'], default='text',
+        help='Output format. JSON output is best-effort and not part of the '
+             'machine contract (shape may change).',
+    )
     hosts_p.set_defaults(runtime_func=_cli.cmd_hosts)
 
     relocate_p = store_sub.add_parser('relocate', help='Move DAECORE_HOME to a local-only path')
@@ -1197,7 +1231,11 @@ def build_parser() -> argparse.ArgumentParser:
             'use the marker file instructions instead.'
         ),
     )
-    relocate_p.add_argument('--format', choices=['text', 'json'], default='text')
+    relocate_p.add_argument(
+        '--format', choices=['text', 'json'], default='text',
+        help='Output format. JSON output is best-effort and not part of the '
+             'machine contract (shape may change).',
+    )
     relocate_p.set_defaults(store_func=_cli.cmd_relocate_home)
 
     # --- Memory & retrieval verbs ---------------------------------------------
@@ -1210,7 +1248,11 @@ def build_parser() -> argparse.ArgumentParser:
     explain_p.add_argument('--pipeline', choices=['dense', 'hybrid'], default='hybrid')
     explain_p.add_argument('--top-k', type=int, default=5)
     explain_p.add_argument('--threshold', type=float, default=0.30)
-    explain_p.add_argument('--format', choices=['markdown', 'json'], default='markdown')
+    explain_p.add_argument(
+        '--format', choices=['markdown', 'json'], default='markdown',
+        help='Output format. JSON output is best-effort and not part of the '
+             'machine contract (shape may change).',
+    )
     explain_p.set_defaults(report_func=_cli.cmd_explain)
 
     remember_p = sub.add_parser(
@@ -1221,7 +1263,11 @@ def build_parser() -> argparse.ArgumentParser:
     remember_p.add_argument('--tier', choices=['short', 'long'], default='short')
     remember_p.add_argument('--source', default='agent')
     remember_p.add_argument('--scope')
-    remember_p.add_argument('--format', choices=['markdown', 'json'], default='markdown')
+    remember_p.add_argument(
+        '--format', choices=['markdown', 'json'], default='markdown',
+        help='Output format. JSON output is best-effort and not part of the '
+             'machine contract (shape may change).',
+    )
 
     brief_p = sub.add_parser(
         'brief',
@@ -1229,7 +1275,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     brief_p.add_argument('query')
     brief_p.add_argument('--limit', type=int, default=8)
-    brief_p.add_argument('--format', choices=['markdown', 'json'], default='markdown')
+    brief_p.add_argument(
+        '--format', choices=['markdown', 'json'], default='markdown',
+        help='Output format. JSON output is best-effort and not part of the '
+             'machine contract (shape may change).',
+    )
 
     memory_p = sub.add_parser(
         'memory',
@@ -1241,7 +1291,11 @@ def build_parser() -> argparse.ArgumentParser:
     memory_search_p.add_argument('query')
     memory_search_p.add_argument('--tier', choices=['short', 'long'])
     memory_search_p.add_argument('--limit', type=int, default=10)
-    memory_search_p.add_argument('--format', choices=['markdown', 'json'], default='markdown')
+    memory_search_p.add_argument(
+        '--format', choices=['markdown', 'json'], default='markdown',
+        help='Output format. JSON output is best-effort and not part of the '
+             'machine contract (shape may change).',
+    )
     memory_search_p.set_defaults(memory_func=_cli.cmd_memory_search)
 
     memory_activate_p = memory_sub.add_parser('activate', help='Reinforce or weaken memory')
@@ -1270,7 +1324,11 @@ def build_parser() -> argparse.ArgumentParser:
         'conflicts',
         help='Emit generated-memory conflict packets for primary-agent reasoning',
     )
-    memory_conflicts_p.add_argument('--format', choices=['markdown', 'json'], default='markdown')
+    memory_conflicts_p.add_argument(
+        '--format', choices=['markdown', 'json'], default='markdown',
+        help='Output format. JSON output is best-effort and not part of the '
+             'machine contract (shape may change).',
+    )
     memory_conflicts_p.set_defaults(memory_func=_cli.cmd_memory_conflicts)
 
     memory_apply_resolution_p = memory_sub.add_parser(
@@ -1287,16 +1345,28 @@ def build_parser() -> argparse.ArgumentParser:
     memory_synth_p.set_defaults(memory_func=_cli.cmd_memory_synthesize)
 
     memory_budget_p = memory_sub.add_parser('budget', help='Report memory size and active cap pressure')
-    memory_budget_p.add_argument('--format', choices=['markdown', 'json'], default='markdown')
+    memory_budget_p.add_argument(
+        '--format', choices=['markdown', 'json'], default='markdown',
+        help='Output format. JSON output is best-effort and not part of the '
+             'machine contract (shape may change).',
+    )
     memory_budget_p.set_defaults(memory_func=_cli.cmd_memory_budget)
 
     memory_graph_p = memory_sub.add_parser('graph', help='Report durable coactivation edges and clusters')
-    memory_graph_p.add_argument('--format', choices=['markdown', 'json'], default='markdown')
+    memory_graph_p.add_argument(
+        '--format', choices=['markdown', 'json'], default='markdown',
+        help='Output format. JSON output is best-effort and not part of the '
+             'machine contract (shape may change).',
+    )
     memory_graph_p.set_defaults(memory_func=_cli.cmd_memory_graph)
 
     memory_compact_p = memory_sub.add_parser('compact', help='Dry-run or apply generated-memory compaction')
     memory_compact_p.add_argument('--apply', action='store_true')
-    memory_compact_p.add_argument('--format', choices=['markdown', 'json'], default='markdown')
+    memory_compact_p.add_argument(
+        '--format', choices=['markdown', 'json'], default='markdown',
+        help='Output format. JSON output is best-effort and not part of the '
+             'machine contract (shape may change).',
+    )
     memory_compact_p.set_defaults(memory_func=_cli.cmd_memory_compact)
 
     memory_sync_native_p = memory_sub.add_parser(
@@ -1312,6 +1382,8 @@ def build_parser() -> argparse.ArgumentParser:
         '--format',
         choices=['markdown', 'json'],
         default='markdown',
+        help='Output format. JSON output is best-effort and not part of the '
+             'machine contract (shape may change).',
     )
     memory_sync_native_p.set_defaults(memory_func=_cli.cmd_memory_sync_native)
 
@@ -1322,7 +1394,11 @@ def build_parser() -> argparse.ArgumentParser:
     memory_bootstrap_p.add_argument('--output', help='Output JSONL path (default: ./eval/memory_golden.jsonl)')
     memory_bootstrap_p.add_argument('--target-per-type', type=int, default=12)
     memory_bootstrap_p.add_argument('--force', action='store_true', help='Overwrite an existing output file')
-    memory_bootstrap_p.add_argument('--format', choices=['markdown', 'json'], default='markdown')
+    memory_bootstrap_p.add_argument(
+        '--format', choices=['markdown', 'json'], default='markdown',
+        help='Output format. JSON output is best-effort and not part of the '
+             'machine contract (shape may change).',
+    )
     memory_bootstrap_p.set_defaults(memory_func=_cli.cmd_memory_bootstrap_golden)
 
     memory_eval_p = memory_sub.add_parser('eval', help='Evaluate generated-memory retrieval')
@@ -1411,7 +1487,11 @@ def build_parser() -> argparse.ArgumentParser:
         'maintain',
         help='Agent-facing memory maintenance report; safe writes require --apply-safe',
     )
-    memory_maintain_p.add_argument('--format', choices=['markdown', 'json'], default='markdown')
+    memory_maintain_p.add_argument(
+        '--format', choices=['markdown', 'json'], default='markdown',
+        help='Output format. JSON output is best-effort and not part of the '
+             'machine contract (shape may change).',
+    )
     memory_maintain_p.add_argument(
         '--apply-safe',
         action='store_true',
@@ -1661,6 +1741,7 @@ def _dispatch() -> int:
         return bare_rc
     args = parser.parse_args()
     _maybe_autonomous_forget_sweep(args)
+    _maybe_capture_drift(args)
     handler = _build_command_handlers()[args.cmd]
     return handler(args)
 
@@ -1713,4 +1794,31 @@ def _maybe_autonomous_forget_sweep(args) -> None:
 
         maybe_sweep_due(_load_config(args), trigger='autonomous')
     except Exception:  # noqa: BLE001 — CLI dispatch must survive a forget hiccup
+        pass
+
+
+def _maybe_capture_drift(args) -> None:
+    """Record an index-only drift snapshot on CLI activation — gated, best-effort.
+
+    Mirrors the forget sweep: any CLI run is an activation opportunity, so a
+    drift that appeared while the daemon was down (an external pipx upgrade, a
+    manual index swap) is noticed on the next command of any kind. Index axes
+    only — reading the classifier would unseal the encrypted store on every
+    command; the daemon boot pass owns the full three-axis snapshot.
+    Watermark-gated (skips when a fresh snapshot exists) and never raises into
+    dispatch. Suppressed for verbs that own their own convergence flow —
+    `update`, `reconcile`, and `doctor --fix` (a bare `doctor` still detects:
+    surfacing drift is its whole job).
+    """
+    cmd = getattr(args, 'cmd', None)
+    if cmd in ('update', 'reconcile'):
+        return
+    if cmd == 'doctor' and getattr(args, 'fix', False):
+        return
+    try:
+        from daecore.cli.common import _load_config
+        from daecore.daemon.drift_state import capture_cli_preamble
+
+        capture_cli_preamble(_load_config(args))
+    except Exception:  # noqa: BLE001 — CLI dispatch must survive a drift hiccup
         pass

@@ -1017,8 +1017,14 @@ def _build_config(
         raise ConfigError(
             f"update.auto must be a boolean (got {raw_update_auto!r})"
         )
+    raw_auto_reconcile = update_section.get("auto_reconcile")
+    if raw_auto_reconcile is not None and not isinstance(raw_auto_reconcile, bool):
+        raise ConfigError(
+            f"update.auto_reconcile must be a boolean (got {raw_auto_reconcile!r})"
+        )
     update_cfg = UpdateConfig(
         auto=raw_update_auto if raw_update_auto is not None else None,
+        auto_reconcile=raw_auto_reconcile if raw_auto_reconcile is not None else True,
     )
 
     mcp_section = data.get("mcp") or {}

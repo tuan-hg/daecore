@@ -47,6 +47,7 @@ import json
 # else through fastembed.
 import sqlite3
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import sqlite_vec
@@ -482,6 +483,256 @@ def verify_schema(
                 f'active model, or set the active embedder to match the index, '
                 f'or set `DAECORE_ALLOW_EMBEDDER_MISMATCH=1` to bypass.'
             )
+
+
+@dataclass(frozen=True)
+class DriftReport:
+    """Typed result of a read-path schema check — what serves, and how loudly.
+
+    The typed sibling of :func:`verify_schema`'s raise-or-pass contract: a
+    :func:`check_version_drift` caller reads the per-lane verdicts directly and
+    never re-derives them. ``dense_usable`` / ``bm25_usable`` gate the two
+    retrieval lanes independently — a structural gap in one need not sink the
+    other — while ``refuse`` marks an index too broken to read at all (the
+    searcher must serve neither lane). ``severity`` is the doctor/exit signal
+    (``ok`` → 0, ``warn`` → 0 with a degraded tag, ``fail`` → refuse); ``kind``
+    names the branch for messages and per-row tests.
+    """
+
+    kind: str
+    severity: str  # 'ok' | 'warn' | 'fail'
+    dense_usable: bool
+    bm25_usable: bool
+    refuse: bool
+    message: str
+
+    @property
+    def is_ok(self) -> bool:
+        return self.kind == 'ok'
+
+    @property
+    def degraded(self) -> bool:
+        """Serving, but not at full fidelity — a WARN the searcher tags."""
+        return not self.is_ok and not self.refuse
+
+
+_OK_REPORT = DriftReport('ok', 'ok', True, True, False, 'schema current')
+
+# The chunks columns a current-schema index carries (mirrors the `init_schema`
+# DDL; pinned by `test_current_chunk_columns_matches_init_schema`). The read
+# path SELECTs / scopes on these, so an index missing any is a partial or older
+# layout that `check_version_drift` reports as degraded (not healthy) and the
+# searcher serves best-effort — a `no such column` fault is contained into an
+# empty degraded result rather than crashing recall (canon C4).
+CURRENT_CHUNK_COLUMNS = frozenset({
+    'id', 'source', 'source_path', 'section_path', 'content', 'date', 'type',
+    'title', 'metadata', 'content_type', 'content_types', 'lifecycle_state',
+    'authority', 'facet_confidence', 'action_vector', 'facet_posteriors',
+    'classifier_version', 'tau_version', 'memory_class', 'memory_id',
+    'workspace_id', 'zone', 'valid_at', 'invalid_at', 'corpus_date',
+    'created_at', 'updated_at',
+})
+# The minimum a retrievable row needs; absence is a hard refusal, not a degrade.
+_CORE_CHUNK_COLUMNS = frozenset({'id', 'content'})
+
+
+def _table_present(cur: sqlite3.Cursor, name: str) -> bool:
+    return bool(cur.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,),
+    ).fetchone())
+
+
+def _schema_is_future(existing_version: str | None) -> bool:
+    """True only when `existing_version` parses as a float strictly greater
+    than SCHEMA_VERSION — an index written by a newer daecore whose layout
+    this build cannot assume is safe to read. `None`, `'pre-versioned'`, and
+    any other non-numeric value are old-or-unknown, never future, and must
+    not refuse here; they fall through to the ordinary degrade path."""
+    if existing_version is None:
+        return False
+    try:
+        return float(existing_version) > float(SCHEMA_VERSION)
+    except (ValueError, TypeError):
+        return False
+
+
+def check_version_drift(
+    conn: sqlite3.Connection,
+    embed_dim: int = EMBED_DIM,
+    embedder_model: str | None = None,
+) -> DriftReport:
+    """Classify a read path's schema state into per-lane serving verdicts.
+
+    The non-raising, typed sibling of :func:`verify_schema`: returns a
+    :class:`DriftReport` naming which lanes still serve rather than raising an
+    all-or-nothing error.
+
+    ``refuse`` and ``severity`` are independent axes. REFUSE (both lanes off,
+    ``severity='fail'``) is reserved for the genuinely unreadable: a missing
+    ``chunks`` table, a schema NEWER than this daecore understands, a chunks
+    table missing a CORE column (``id`` / ``content``), and a compound drift
+    that leaves neither lane serviceable.
+
+    Everything else DEGRADES rather than refusing — canon C4: reconcilable
+    drift never takes recall down. A stale ``schema_version`` and a partial or
+    older column layout both serve best-effort at ``severity='warn'`` (the
+    doctor's "needs reconcile"). A column the reader needs but the layout lacks
+    raises ``OperationalError`` at query time, which the SEARCHER contains into
+    an empty degraded result — it does not crash and it does not refuse. The
+    structural lane predicates (vec/FTS presence, dim, model) are computed once
+    and the two lane flags derive from the COMPLETE set, so a compound drift
+    can never advertise a lane it cannot serve.
+    """
+    cur = conn.cursor()
+    if not _table_present(cur, 'chunks'):
+        return DriftReport(
+            'missing-chunks', 'fail', False, False, True,
+            'Index has no chunks table. Run `daecore refresh` to build the index.',
+        )
+
+    existing_version = get_meta(conn, 'schema_version')
+    if _schema_is_future(existing_version):
+        return DriftReport(
+            'schema-future', 'fail', False, False, True,
+            f'Index schema_version {existing_version} is newer than this daecore '
+            f'understands (v{SCHEMA_VERSION}); refusing to read it. Upgrade daecore, '
+            f'or rebuild with `daecore refresh`.',
+        )
+
+    # Every structural predicate is computed once, up front, with no early
+    # returns between them — the two lane flags below are derived from the
+    # COMPLETE set, never from just whichever condition happens to be
+    # checked first.
+    column_names = {row[1] for row in cur.execute('PRAGMA table_info(chunks)')}
+    legacy_cols = sorted(column_names & {'content_hash', 'context', 'context_status'})
+    has_vec = _table_present(cur, 'vec_chunks')
+    has_fts = _table_present(cur, 'chunks_fts')
+    schema_stale = existing_version != str(SCHEMA_VERSION)
+
+    dim_ok = True
+    dim_message = None
+    stored_dim_str = get_meta(conn, 'embedder_dim')
+    if stored_dim_str is not None:
+        try:
+            stored_dim = int(stored_dim_str)
+        except ValueError:
+            dim_ok = False
+            dim_message = (
+                f'Index meta `embedder_dim` is {stored_dim_str!r}, expected an '
+                f'integer; dense suppressed, serving BM25-only. Run `daecore '
+                f'refresh` to rebuild.'
+            )
+        else:
+            if stored_dim != embed_dim:
+                dim_ok = False
+                dim_message = (
+                    f'Index was built with embedder_dim={stored_dim} but the configured '
+                    f'embedder produces dim={embed_dim}; the vec_chunks rows are the wrong '
+                    f'shape, dense suppressed, serving BM25-only. Run `daecore refresh` to '
+                    f'rebuild.'
+                )
+
+    model_ok = True
+    model_message = None
+    if embedder_model is not None:
+        stored_model = get_meta(conn, 'embedder_model')
+        if (
+            stored_model is not None
+            and stored_model != embedder_model
+            and not envconf.get('DAECORE_ALLOW_EMBEDDER_MISMATCH')
+        ):
+            model_ok = False
+            model_message = (
+                f'Index was built with embedder_model={stored_model!r} but the active '
+                f'embedder is {embedder_model!r}; dense would return garbage, so it is '
+                f'suppressed and BM25 serves. Run `daecore refresh` to rebuild under the '
+                f'active model, or set `DAECORE_ALLOW_EMBEDDER_MISMATCH=1` to bypass.'
+            )
+
+    dense_usable = has_vec and not legacy_cols and dim_ok and model_ok
+    bm25_usable = has_fts
+
+    # Reader column contract. The searcher SELECTs and scopes on a fixed set of
+    # `chunks` columns; a partial, interrupted, or older-layout index missing
+    # one would raise `OperationalError: no such column` at query time. The
+    # searcher CONTAINS that into an empty degraded result (canon C4 — drift
+    # never takes recall down), but the classifier still reports the shortfall
+    # so the doctor names the fix rather than reading healthy.
+    missing_columns = sorted(CURRENT_CHUNK_COLUMNS - column_names)
+    core_missing = sorted(_CORE_CHUNK_COLUMNS - column_names)
+    if core_missing:
+        return DriftReport(
+            'unusable', 'fail', False, False, True,
+            f'Index chunks table is missing core column(s) {core_missing}; '
+            f'nothing is retrievable. Run `daecore refresh` to rebuild.',
+        )
+
+    if not dense_usable and not bm25_usable:
+        reasons = []
+        if legacy_cols:
+            reasons.append(f'legacy columns {legacy_cols}')
+        if not has_vec:
+            reasons.append('no vec_chunks table')
+        if not has_fts:
+            reasons.append('no chunks_fts table')
+        if not dim_ok:
+            reasons.append('embedder_dim mismatch')
+        if not model_ok:
+            reasons.append('embedder_model mismatch')
+        return DriftReport(
+            'unusable', 'fail', False, False, True,
+            f'Index is present but neither retrieval lane is serviceable '
+            f'({"; ".join(reasons)}). Run `daecore refresh` to rebuild.',
+        )
+
+    if (not schema_stale and not missing_columns and not legacy_cols
+            and has_vec and has_fts and dim_ok and model_ok):
+        return _OK_REPORT
+
+    # Degraded: at least one lane still serves. Canon C4 — reconcilable drift
+    # DEGRADES (both lanes best-effort, tagged), it does NOT refuse: a
+    # missing-column fault the reader hits at query time is contained into an
+    # empty degraded result there, not a hard failure here. This priority order
+    # picks the reported `kind` / message; the lane flags are ALWAYS the derived
+    # `dense_usable` / `bm25_usable` from above.
+    if schema_stale:
+        detail = ('both lanes degraded' if dense_usable and bm25_usable
+                  else 'dense-only' if dense_usable else 'lexical-only')
+        return DriftReport(
+            'schema-version', 'warn', dense_usable, bm25_usable, False,
+            f'Index schema_version is {existing_version or "pre-versioned"} but this '
+            f'daecore expects v{SCHEMA_VERSION}; serving {detail} (a column the reader '
+            f'needs but the old layout lacks degrades to empty). Run `daecore refresh` '
+            f'to rebuild.',
+        )
+    if missing_columns:
+        return DriftReport(
+            'partial-schema', 'warn', dense_usable, bm25_usable, False,
+            f'Index chunks table is missing column(s) {missing_columns} the reader '
+            f'needs (a partial or interrupted migration); affected queries degrade to '
+            f'empty results. Run `daecore refresh` to rebuild.',
+        )
+    if legacy_cols:
+        return DriftReport(
+            'legacy-columns', 'warn', dense_usable, bm25_usable, False,
+            f'Index has legacy columns {legacy_cols} from an older schema; serving '
+            f'lexical-only. Run `daecore refresh` to rebuild.',
+        )
+    if not has_vec:
+        return DriftReport(
+            'missing-vec', 'warn', dense_usable, bm25_usable, False,
+            'Index has chunks but no vec_chunks table; serving BM25-only. Run '
+            '`daecore refresh` to rebuild.',
+        )
+    if not has_fts:
+        return DriftReport(
+            'missing-fts', 'warn', dense_usable, bm25_usable, False,
+            'Index has chunks but no chunks_fts (FTS5) table; serving dense-only. '
+            'Run `daecore refresh` to rebuild.',
+        )
+    if not dim_ok:
+        return DriftReport('embedder-dim', 'warn', dense_usable, bm25_usable, False, dim_message)
+    return DriftReport('embedder-model', 'warn', dense_usable, bm25_usable, False, model_message)
 
 
 

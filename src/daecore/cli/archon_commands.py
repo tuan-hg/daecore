@@ -18,6 +18,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from daecore.cli import exit_codes
+
 logger = logging.getLogger(__name__)
 
 BREACH_ACKNOWLEDGE_SENTENCE = (
@@ -98,12 +100,12 @@ def cmd_archon_log(args) -> int:
     home = _resolve_home(args)
     if not (home / 'meta.enc').exists():
         _emit(args, {'ok': True, 'rows': [], 'detail': 'meta.enc absent'})
-        return 0
+        return exit_codes.OK
     try:
         master = _resolve_master_key(home)
     except Exception as exc:
         _emit_error(args, str(exc))
-        return 2
+        return exit_codes.USAGE
     from daecore.storage.meta_store import open_meta_store
     meta = open_meta_store(home, master)
     try:
@@ -113,7 +115,7 @@ def cmd_archon_log(args) -> int:
             limit=getattr(args, 'limit', None),
         )
         _emit(args, {'ok': True, 'row_count': len(rows), 'rows': rows})
-        return 0
+        return exit_codes.OK
     finally:
         meta.close()
 
@@ -130,7 +132,7 @@ def cmd_breach_status(args) -> int:
     watcher = BreachWatcher(home)
     state = watcher.current_state()
     _emit(args, {'ok': not state.active, **state.to_payload()})
-    return 0 if not state.active else 1
+    return exit_codes.OK if not state.active else exit_codes.FAILED
 
 
 def cmd_breach_acknowledge(args) -> int:
@@ -148,11 +150,11 @@ def cmd_breach_acknowledge(args) -> int:
     """
     if not getattr(args, 'acknowledge_breach', False):
         _emit_error(args, '--acknowledge-breach is required (defense against accidental invocation)')
-        return 2
+        return exit_codes.USAGE
     reason = getattr(args, 'reason', None) or ''
     if not reason.strip():
         _emit_error(args, '--reason "." is required (non-empty)')
-        return 2
+        return exit_codes.USAGE
     # Gate 3: TTY confirmation sentence
     is_tty = sys.stdin.isatty() if hasattr(sys.stdin, 'isatty') else False
     non_interactive = getattr(args, 'non_interactive', False)
@@ -164,7 +166,7 @@ def cmd_breach_acknowledge(args) -> int:
                 f'--non-interactive requires --confirm-sentence matching exactly:\n'
                 f' {BREACH_ACKNOWLEDGE_SENTENCE!r}',
             )
-            return 2
+            return exit_codes.USAGE
     else:
         if not is_tty:
             _emit_error(
@@ -172,7 +174,7 @@ def cmd_breach_acknowledge(args) -> int:
                 'stdin is not a TTY; pass --non-interactive + --confirm-sentence '
                 'to acknowledge breach from a script',
             )
-            return 2
+            return exit_codes.USAGE
         print(
             'Confirm breach acknowledgement by typing the following sentence EXACTLY:\n'
             f' {BREACH_ACKNOWLEDGE_SENTENCE}\n'
@@ -183,7 +185,7 @@ def cmd_breach_acknowledge(args) -> int:
         typed = sys.stdin.readline().rstrip('\n').strip()
         if typed != BREACH_ACKNOWLEDGE_SENTENCE:
             _emit_error(args, 'confirmation sentence did not match; breach NOT acknowledged')
-            return 2
+            return exit_codes.USAGE
     # All gates passed — clear the breach. The acknowledgement MUST
     # write a durable decision + chain_anchor_reset BEFORE the sentinel
     # is removed; that requires the master key + meta store. Refuse
@@ -199,13 +201,13 @@ def cmd_breach_acknowledge(args) -> int:
             f'breach without a durable audit trail. Run `daecore install` '
             f'or initialize the daemon meta-store first.',
         )
-        return 2
+        return exit_codes.USAGE
     watcher = BreachWatcher(home)
     try:
         master = _resolve_master_key(home)
     except Exception as exc:
         _emit_error(args, str(exc))
-        return 2
+        return exit_codes.USAGE
     from daecore.storage.meta_store import open_meta_store
     meta_store = open_meta_store(home, master)
     decision_log = DecisionLog(meta_store)
@@ -222,7 +224,7 @@ def cmd_breach_acknowledge(args) -> int:
         'acknowledged_at': new_state.acknowledged_at,
         'acknowledged_reason': new_state.acknowledged_reason,
     })
-    return 0
+    return exit_codes.OK
 
 
 # ----------------------------------------------------------------------
@@ -235,12 +237,12 @@ def cmd_feedback_submit(args) -> int:
     home = _resolve_home(args)
     if not (home / 'meta.enc').exists():
         _emit_error(args, f'meta.enc not found under {home}; daemon not initialized')
-        return 2
+        return exit_codes.USAGE
     try:
         master = _resolve_master_key(home)
     except Exception as exc:
         _emit_error(args, str(exc))
-        return 2
+        return exit_codes.USAGE
     from daecore.archon.bus import ArchonBus
     from daecore.archon.decisions import DecisionLog
     from daecore.archon.feedback import (
@@ -276,7 +278,7 @@ def cmd_feedback_submit(args) -> int:
             kind = FeedbackKind(kind_str)
         except ValueError:
             _emit_error(args, f'unknown feedback kind {kind_str!r}; valid: {[k.value for k in FeedbackKind]}')
-            return 2
+            return exit_codes.USAGE
         try:
             submission = intake.submit(
                 kind=kind,
@@ -287,14 +289,14 @@ def cmd_feedback_submit(args) -> int:
             )
         except FeedbackRateLimitExceeded as exc:
             _emit_error(args, str(exc))
-            return 1
+            return exit_codes.FAILED
         except RuntimeError as exc:
             # FeedbackIntake re-raises when the audit-write path fails
             # (e.g., no project_backend_factory for a project_id row).
             # Without this branch the operator sees a success row that
             # never persisted.
             _emit_error(args, f'feedback submit failed audit-log write: {exc}')
-            return 1
+            return exit_codes.FAILED
         _emit(args, {
             'ok': True,
             'feedback_id': submission.feedback_id,
@@ -302,7 +304,7 @@ def cmd_feedback_submit(args) -> int:
             'source': submission.source,
             'submitted_at': submission.submitted_at.isoformat(),
         })
-        return 0
+        return exit_codes.OK
     finally:
         for backend in project_backends.values():
             try:
@@ -334,12 +336,12 @@ def cmd_feedback_list(args) -> int:
     has_projects = projects_root.is_dir() and any(projects_root.iterdir())
     if not has_meta and not has_projects:
         _emit(args, {'ok': True, 'global': [], 'projects': {}, 'detail': 'no audit stores found'})
-        return 0
+        return exit_codes.OK
     try:
         master = _resolve_master_key(home)
     except Exception as exc:
         _emit_error(args, str(exc))
-        return 2
+        return exit_codes.USAGE
     from daecore.memory.sqlcipher_backend import SqlcipherBackend
     from daecore.security.keys import derive_project_key
     from daecore.storage.meta_store import open_meta_store
@@ -390,7 +392,7 @@ def cmd_feedback_list(args) -> int:
         )
         result['row_count'] = len(result['global']) + per_project_count
         _emit(args, result)
-        return 0 if result.get('ok', True) else 1
+        return exit_codes.OK if result.get('ok', True) else exit_codes.FAILED
     finally:
         for backend in project_backends:
             try:

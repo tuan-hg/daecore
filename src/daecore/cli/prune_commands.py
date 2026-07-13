@@ -11,6 +11,7 @@ from __future__ import annotations
 import sys
 
 from daecore import term
+from daecore.cli import exit_codes
 from daecore.paths import home
 from daecore.storage.janitor import execute_prune, plan_prune
 
@@ -21,7 +22,7 @@ def cmd_prune(args) -> int:
     term.header('daecore store prune', 'apply' if apply else 'dry-run', stream=sys.stdout)
     if not actions:
         term.summary('nothing to prune', ok=True, stream=sys.stdout)
-        return 0
+        return exit_codes.OK
     total = sum(a.bytes for a in actions)
     for a in actions:
         term.step(
@@ -35,11 +36,11 @@ def cmd_prune(args) -> int:
             "re-run with --apply to prune",
             ok=True, stream=sys.stdout,
         )
-        return 0
+        return exit_codes.OK
     report = execute_prune(actions)
     term.summary(
         f"pruned {report['deleted']} (skipped {report['skipped']}, "
         f"{report['bytes_reclaimed']:,} B reclaimed)",
         ok=True, stream=sys.stdout,
     )
-    return 0
+    return exit_codes.OK

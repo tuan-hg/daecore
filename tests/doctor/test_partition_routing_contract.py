@@ -160,6 +160,10 @@ EXPECTED_BUCKET: dict[str, str] = {
     # `daecore update`, so like update-available it has no name-set home and
     # the synthetic FAIL falls to the upstream catch-all.
     'seed-drift':           'upstream_patch_required',
+    # reconcile-drift emits WARN / OK / SKIP; its fix is the operator running
+    # `daecore reconcile`, so like seed-drift it has no name-set home and the
+    # synthetic FAIL falls to the upstream catch-all.
+    'reconcile-drift':      'upstream_patch_required',
 }
 
 

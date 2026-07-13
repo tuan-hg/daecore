@@ -86,6 +86,7 @@ SignalName = Literal[
     'migration-verify-fail',
     'update-available',
     'seed-drift',
+    'reconcile-drift',
     'read-audit-rate',
     'salience-fire-unverified',
     'salience-relay',

@@ -8,6 +8,7 @@ from datetime import UTC
 from pathlib import Path
 
 from daecore import envconf, term
+from daecore.cli import exit_codes
 from daecore.cli.common import _load_config
 from daecore.term import format_duration_ms_with_seconds
 
@@ -140,7 +141,7 @@ def _require_registered_workspace(args) -> bool:
     return False
 
 
-def cmd_refresh(args):
+def cmd_refresh(args, *, config_override=None):
     from daecore import term
     from daecore.inference.accelerator import accelerator_notice
     # `--rebuild-global` and `--reembed-only` are maintenance ops on the resolved
@@ -156,11 +157,14 @@ def cmd_refresh(args):
         reg = load_registry()
         if reg is None or not reg.workspaces:
             _print_no_workspace_registered(stream=sys.stderr)
-            return 1
+            return exit_codes.FAILED
     else:
         if not _require_registered_workspace(args):
-            return 1
-    config = _load_config(args)
+            return exit_codes.FAILED
+    # `config_override` (the daemon convergence pass) pins this rebuild to the
+    # exact config the pass planned against; the operator path passes None and
+    # resolves from `args` as before.
+    config = config_override if config_override is not None else _load_config(args)
     reembed_only = bool(getattr(args, 'reembed_only', False))
     refresh_all = bool(getattr(args, 'rebuild_global', False))
     # Default `refresh` re-indexes ONLY the current (cwd-resolved) workspace;
@@ -308,7 +312,7 @@ def cmd_refresh(args):
                     ),
                     stream=sys.stdout,
                 )
-    return 0
+    return exit_codes.OK
 
 
 def cmd_search(args):
@@ -325,7 +329,7 @@ def cmd_search(args):
     db_path = config.index_path
     if not db_path.exists():
         print("ERROR: no index. Run `daecore refresh` first.", file=sys.stderr)
-        return 1
+        return exit_codes.FAILED
 
     # Staleness check: source mtimes or config-hash drift since the last
     # build. Without this the CLI happily searches an out-of-date or
@@ -357,7 +361,7 @@ def cmd_search(args):
         )
     except storage.SchemaMismatchError as e:
         print(f"ERROR: {e}", file=sys.stderr)
-        return 1
+        return exit_codes.FAILED
     try:
         model = make_embedder(
             providers=query_path_providers(),
@@ -388,11 +392,11 @@ def cmd_search(args):
                 "  hint: try `--threshold 0.20` to relax the cut, "
                 "or `--pipeline dense` to skip the BM25-fusion floor"
             )
-            return 0
+            return exit_codes.OK
 
         for r in results:
             print(_format_search_hit(r))
-        return 0
+        return exit_codes.OK
     finally:
         searcher.close()
 
@@ -406,7 +410,7 @@ def cmd_stats(args):
     db_path = config.index_path
     if not db_path.exists():
         print("ERROR: no index. Run `daecore refresh` first.", file=sys.stderr)
-        return 1
+        return exit_codes.FAILED
 
     conn = storage.open_db(str(db_path))
     try:
@@ -461,7 +465,7 @@ def cmd_stats(args):
         strategy = select_index_strategy(n)
         term.header("strategy", str(strategy), stream=sys.stdout)
         term.step('info', describe_strategy(strategy), stream=sys.stdout)
-        return 0
+        return exit_codes.OK
     finally:
         conn.close()
 
@@ -501,7 +505,7 @@ def cmd_warm(args):
     except ValueError as e:
         term.step('fail', 'model not allowed', detail=str(e), stream=sys.stdout)
         print(f"ERROR: {e}", file=sys.stderr)
-        return 1
+        return exit_codes.FAILED
     def _classifier_staged() -> bool:
         try:
             return _classifier_staged_ok(_classifier_bundle_dir(), CLASSIFIER_BUNDLE)
@@ -521,7 +525,7 @@ def cmd_warm(args):
         term.step('skip', 'classifier',
                   detail='comprehension-classifier (cached)', stream=sys.stdout)
         term.summary('models already warm -- nothing to download', stream=sys.stdout)
-        return 0
+        return exit_codes.OK
     t0 = time.perf_counter()
     # A cold first warm downloads the model bundle over the network and then
     # cold-loads it — seconds to minutes with nothing to show. Spin a live
@@ -539,14 +543,14 @@ def cmd_warm(args):
             # term.task already rendered the ✗ line on the raised exception;
             # surface the actionable error detail on stderr.
             print(f"  embedder download failed: {e}", file=sys.stderr)
-            return 1
+            return exit_codes.FAILED
         try:
             with term.task('reranker', stream=sys.stdout) as t:
                 warm_reranker(reranker)
                 t.stop(detail=str(reranker))
         except Exception as e:
             print(f"  reranker download failed: {e}", file=sys.stderr)
-            return 1
+            return exit_codes.FAILED
         record_warm(embedder, reranker)
     # The classifier stages even when embedder/reranker were already cached, and
     # it is fail-soft (degrades to deterministic stamping) — a staging failure is
@@ -566,7 +570,7 @@ def cmd_warm(args):
                       file=sys.stderr)
     term.summary('models cached -- first query will be fast',
                  elapsed=term._fmt_secs(time.perf_counter() - t0), stream=sys.stdout)
-    return 0
+    return exit_codes.OK
 
 def cmd_explain(args):
     """Explain why Daecore retrieved each result for a query."""
@@ -588,7 +592,7 @@ def cmd_explain(args):
         )
     except ValueError as e:
         print(f"ERROR: {e}", file=sys.stderr)
-        return 1
+        return exit_codes.FAILED
     if args.format == 'json':
         print(json.dumps(report, indent=2, sort_keys=True))
     else:
@@ -652,7 +656,7 @@ def cmd_oci_report(args):
         out += "\n" + "\n".join(render_engagement(engagement))
 
     print(out)
-    return 0
+    return exit_codes.OK
 
 
 def cmd_routing_report(args):
@@ -673,7 +677,7 @@ def cmd_routing_report(args):
         label = f'last {days}d'
     entries, _total = read_entries(since=since)
     print(render_routing_report(build_routing_report(entries), window_label=label))
-    return 0
+    return exit_codes.OK
 
 
 def cmd_observability_reset(args):
@@ -683,7 +687,7 @@ def cmd_observability_reset(args):
     path = log_path()
     if truncate():
         print(f'daecore: query log cleared ({path})')
-        return 0
+        return exit_codes.OK
     # truncate() already printed the OSError detail to stderr.
     print(f'daecore: failed to clear query log ({path})', file=sys.stderr)
-    return 1
+    return exit_codes.FAILED

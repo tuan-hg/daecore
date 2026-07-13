@@ -122,6 +122,20 @@ def _common_boot() -> None:
             )
     except Exception as exc:  # noqa: BLE001 — boot must survive a forget hiccup
         print(f"daecore: startup forget sweep skipped ({exc})", file=sys.stderr)
+    # Boot-time drift snapshot (full three-axis + seed). The daemon has the
+    # master key bootstrapped by now, so the classifier axis is cheap. Records
+    # what drifted for doctor/reconcile to act on; execution is a separate,
+    # daemon-owned step, not run here. Best-effort like the sweep above — a
+    # swallowed error retries on the next boot, and detection never blocks it.
+    try:
+        from daecore.daemon.drift_state import capture as _capture_drift
+        from daecore.server import _get_config
+
+        t = time.perf_counter()
+        _capture_drift(_get_config(), source='daemon', include_store_axis=True)
+        _profile('drift_snapshot', (time.perf_counter() - t) * 1000)
+    except Exception as exc:  # noqa: BLE001 — boot must survive a detection hiccup
+        print(f"daecore: startup drift snapshot skipped ({exc})", file=sys.stderr)
 
 
 # ---------------------------------------------------------------------------

@@ -70,7 +70,7 @@ None of those rows alone is novel. The combination — local, structure-aware, i
 
 ```bash
 pipx install daecore
-daecore install --yes  # config + warm + setup + refresh + doctor
+daecore install --yes  # config + warm + setup + absorb + refresh + doctor
 ```
 
 Language note: v1 defaults are English-focused (`Alibaba-NLP/gte-modernbert-base`
@@ -171,7 +171,7 @@ files being written concurrently.
 ```bash
 cd your-project/
 pipx install daecore         # once per machine
-daecore install --yes        # config + warm + setup + refresh + doctor
+daecore install --yes        # config + warm + setup + absorb + refresh + doctor
 daecore search "how to handle webhook signatures"
 daecore console               # open Daecore Console in the browser
 ```
@@ -206,7 +206,7 @@ The MCP write surface is intentionally narrow. `remember` writes generated memor
 
 | Command | Purpose |
 |---|---|
-| `daecore install [--yes]` | Happy-path bootstrap: config, model warm, host setup, refresh, and doctor |
+| `daecore install [--yes]` | Happy-path bootstrap: config, model warm, host setup, workspace registration, refresh, and doctor |
 | `daecore runtime warm` | Warm local cache with embedder + reranker bundles (~150 MB) |
 | `daecore setup` | Wire Daecore into agent hosts — user-scope by default (`~/.claude`, `~/.codex`, `~/.cursor`); `--scope project` for an in-repo install |
 | `daecore refresh [--all]` | Re-index the current workspace (full rebuild with content-hash embedding reuse); `--all`/`--global` rebuilds every registered workspace |

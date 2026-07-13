@@ -218,6 +218,50 @@ def _classify_query_shape(query_text: str) -> str:
     return "keyword"
 
 
+def _degrade_note(searcher, detail: str) -> None:
+    """Announce a schema-shape degrade (a `no such column` fault on a partial
+    or older layout) ONCE per searcher, loudly, naming the fix — canon C4:
+    reconcilable drift degrades LOUDLY, it never goes silently empty.
+
+    Module-level (takes the searcher) so duck-typed callers — which supply only
+    `conn` + the rowid caches — route through it without needing the method on
+    their surface; `getattr`/`setattr` for the once-flag work on any object,
+    real searcher or test namespace alike."""
+    if getattr(searcher, '_schema_shape_noted', False):
+        return
+    searcher._schema_shape_noted = True
+    print(
+        f"daecore: index degraded — a query hit a missing column ({detail}); "
+        f"serving partial/empty results. Run `daecore refresh` to rebuild.",
+        file=sys.stderr,
+    )
+
+
+def _fetchall_or_degrade(searcher, sql: str, params=()):
+    """Execute a chunks-table read, containing a schema-shape fault — a column
+    the reader SELECTs that a partial or older index lacks — as an EMPTY result
+    plus a loud notice, rather than letting the `OperationalError` take recall
+    down (canon C4: reconcilable drift never raises-and-stays-down). Only 'no
+    such column' faults are contained; those are always a schema-shape
+    mismatch, never a logic bug — a real query typo on a HEALTHY index surfaces
+    as an empty result the healthy-path tests catch. Any other OperationalError
+    propagates.
+
+    Gated on the error SIGNATURE, never on the drift verdict: a current-version
+    index missing a column reads healthy to the classifier (see the
+    partial-schema branch) yet still faults here, so a drift-gated catch would
+    miss exactly that case. Module-level so duck-typed scoping callers
+    (`_rowids_for_workspace` et al., whose only `self` surface is `conn` + the
+    caches) are covered by construction."""
+    try:
+        return searcher.conn.execute(sql, params).fetchall()
+    except sqlite3.OperationalError as e:
+        if 'no such column' not in str(e).lower():
+            raise
+        _degrade_note(searcher, str(e))
+        return []
+
+
 class SemanticSearcher:
     """Hybrid retrieval over a Daecore SQLite index."""
 
@@ -250,6 +294,7 @@ class SemanticSearcher:
         self._reranker = None
         self._reranker_init_attempted = False
         self._reranker_failed_at: float | None = None
+        self._drift: storage.DriftReport | None = None
         self._rowids_cache: dict[str, set[int]] = {}
         self._facet_rowids_cache: dict[tuple, set[int]] = {}
         self._workspace_rowids_cache: dict[tuple, set[int]] = {}
@@ -263,6 +308,11 @@ class SemanticSearcher:
 
     def _effective_reranker_model(self) -> str:
         return self._reranker_model or storage.RERANKER_MODEL
+
+    @property
+    def drift_report(self):
+        """Read-path drift verdict from the last load (None if unloaded)."""
+        return self._drift
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -278,22 +328,26 @@ class SemanticSearcher:
             self.conn = None
             return
         self.conn = storage.open_db(self.db_path)
-        # `verify_schema` is read-only by design. An earlier version
-        # called `init_schema` here, which was destructive on schema
-        # drift — a plain `daecore search` against an older index could
-        # silently DROP populated tables. The dim passed in is derived
-        # from the effective (config-or-env) embedder model so the
-        # check matches the actual table shape.
-        try:
-            storage.verify_schema(
-                self.conn,
-                embed_dim=storage.infer_embed_dim(self._effective_embedder_model()),
-                embedder_model=self._effective_embedder_model(),
-            )
-        except (storage.SchemaMismatchError, storage.EmbedderMismatchError):
+        # Read-only drift classification (never mutates — an earlier version
+        # called the destructive `init_schema` here, so a plain `daecore search`
+        # against an older index could silently DROP populated tables). Only a
+        # truly unreadable index (no chunks table) refuses construction; every
+        # other drift degrades to the surviving lane(s) rather than blacking out
+        # retrieval a working lane could still answer. The dim + model come from
+        # the effective (config-or-env) embedder so the check matches the table.
+        report = storage.check_version_drift(
+            self.conn,
+            embed_dim=storage.infer_embed_dim(self._effective_embedder_model()),
+            embedder_model=self._effective_embedder_model(),
+        )
+        if report.refuse:
             self.conn.close()
             self.conn = None
-            raise
+            raise storage.SchemaMismatchError(report.message)
+        self._drift = report
+        if report.degraded:
+            # Loud like the reranker fallback — a degrade must never be silent.
+            print(f"daecore: index degraded — {report.message}", file=sys.stderr)
 
     def reload(self):
         """Re-open after an out-of-process reindex."""
@@ -416,11 +470,11 @@ class SemanticSearcher:
         """List of chunk dicts (eval harness consumer). Lazy: read once."""
         if self.conn is None:
             return []
-        rows = self.conn.execute(
+        rows = _fetchall_or_degrade(self,
             'SELECT rowid, id, source, source_path, section_path, content, '
             'date, type, title, content_type, lifecycle_state, authority, '
             'facet_confidence, action_vector, corpus_date FROM chunks ORDER BY rowid'
-        ).fetchall()
+        )
         return [
             {
                 'rowid': r['rowid'],
@@ -498,6 +552,8 @@ class SemanticSearcher:
         """Returns [(rowid, similarity), ...] sorted by descending similarity."""
         if self.conn is None or top_n <= 0:
             return []
+        if self._drift is not None and not self._drift.dense_usable:
+            return []  # dense suppressed by a drift verdict (wrong-shape/mismatched vectors)
         top_n = min(int(top_n), _SQLITE_VEC_KNN_LIMIT)
         blob = sqlite_vec.serialize_float32(list(query_embedding))
         rows = self.conn.execute(
@@ -516,6 +572,8 @@ class SemanticSearcher:
         """
         if self.conn is None or top_n <= 0 or not query_text.strip():
             return []
+        if self._drift is not None and not self._drift.bm25_usable:
+            return []  # BM25 suppressed by a drift verdict (missing FTS / unreadable layout)
         try:
             rows = self.conn.execute(
                 'SELECT rowid, bm25(chunks_fts) AS score FROM chunks_fts '
@@ -739,11 +797,11 @@ class SemanticSearcher:
         # already capped by chunk_references row count + the configured
         # per-query candidate ceiling, so a single IN-clause is safe.
         dst_placeholders = ','.join('?' * len(dst_paths))
-        count_rows = self.conn.execute(
+        count_rows = _fetchall_or_degrade(self,
             f"SELECT source_path, COUNT(*) AS n FROM chunks "
             f"WHERE source_path IN ({dst_placeholders}) GROUP BY source_path",
             tuple(dst_paths),
-        ).fetchall()
+        )
         n_by_path = {row['source_path']: int(row['n']) for row in count_rows}
 
         eligible_paths = [
@@ -753,11 +811,11 @@ class SemanticSearcher:
         rowids_by_path: dict[str, list[int]] = {p: [] for p in eligible_paths}
         if eligible_paths:
             elig_placeholders = ','.join('?' * len(eligible_paths))
-            row_rows = self.conn.execute(
+            row_rows = _fetchall_or_degrade(self,
                 f"SELECT rowid, source_path FROM chunks "
                 f"WHERE source_path IN ({elig_placeholders}) ORDER BY rowid",
                 tuple(eligible_paths),
-            ).fetchall()
+            )
             for r in row_rows:
                 rowids_by_path[r['source_path']].append(int(r['rowid']))
 
@@ -808,7 +866,7 @@ class SemanticSearcher:
             return []
         placeholders = ','.join('?' * len(rowids))
         ws_col = ', workspace_id' if self._chunks_has_workspace_id() else ''
-        rows = self.conn.execute(
+        rows = _fetchall_or_degrade(self,
             f'SELECT rowid, id, source, source_path, section_path, content, '
             f'date, type, title, metadata, content_type, content_types, lifecycle_state, '
             f'authority, facet_confidence, action_vector, facet_posteriors, '
@@ -816,7 +874,7 @@ class SemanticSearcher:
             f'{ws_col} '
             f'FROM chunks WHERE rowid IN ({placeholders})',
             tuple(int(r) for r in rowids),
-        ).fetchall()
+        )
         by_rowid = {int(r['rowid']): r for r in rows}
         return [by_rowid[int(r)] for r in rowids if int(r) in by_rowid]
 
@@ -1651,9 +1709,9 @@ class SemanticSearcher:
         cached = self._rowids_cache.get(source)
         if cached is not None:
             return cached
-        rows = self.conn.execute(
+        rows = _fetchall_or_degrade(self,
             'SELECT rowid FROM chunks WHERE source = ?', (source,),
-        ).fetchall()
+        )
         result = {int(r['rowid']) for r in rows}
         self._rowids_cache[source] = result
         return result
@@ -1711,7 +1769,7 @@ class SemanticSearcher:
         else:
             sql = f"SELECT rowid FROM chunks WHERE workspace_id IS NULL{mc}"
             params = []
-        rows = self.conn.execute(sql, params).fetchall()
+        rows = _fetchall_or_degrade(self, sql, params)
         result = {int(r['rowid']) for r in rows}
         self._workspace_rowids_cache[key] = result
         return result
@@ -1803,7 +1861,7 @@ class SemanticSearcher:
                 conditions.append('authority = ?')
                 params.append(authority)
         sql = 'SELECT rowid FROM chunks WHERE ' + ' AND '.join(conditions)
-        rows = self.conn.execute(sql, params).fetchall()
+        rows = _fetchall_or_degrade(self, sql, params)
         result = {int(r['rowid']) for r in rows}
         self._facet_rowids_cache[cache_key] = result
         return result

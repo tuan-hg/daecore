@@ -1,7 +1,7 @@
 """One-shot bootstrap: `daecore install` runs the full new-workspace flow.
 
-Orchestrates the five individual verbs (init → warm → setup → refresh →
-doctor) so a fresh adopter goes from `pip install daecore` to a working,
+Orchestrates the six individual verbs (init → warm → setup → absorb →
+refresh → doctor) so a fresh adopter goes from `pip install daecore` to a working,
 agent-wired, indexed workspace with a single command. Each step is
 delegated to the corresponding `cmd_*` handler so power users running
 the verbs individually see the same behaviour.

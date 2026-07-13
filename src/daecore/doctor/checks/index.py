@@ -35,7 +35,6 @@ def _check_schema(config) -> DoctorFinding:
             stored_version = storage.get_meta(conn, 'schema_version')
         except Exception as e:
             return DoctorFinding('schema', 'FAIL', f'meta read failed: {e}')
-        chunks = storage.get_chunk_count(conn)
         # Fail-closed: if daecore.storage stops exposing SCHEMA_VERSION as a
         # module-level constant the check has nothing to compare against.
         # Default-to-stored would silently always pass; surface the bug.
@@ -44,16 +43,29 @@ def _check_schema(config) -> DoctorFinding:
                 'schema', 'FAIL',
                 'daecore.storage missing SCHEMA_VERSION — package corruption?',
             )
-        expected = str(storage.SCHEMA_VERSION)
         if stored_version is None:
             return DoctorFinding('schema', 'FAIL', 'no schema_version recorded — corrupt index')
-        if stored_version != expected:
-            return DoctorFinding(
-                'schema', 'FAIL',
-                f'index schema_version={stored_version}, package expects {expected} '
-                f'— run `daecore refresh` to rebuild',
-            )
-        return DoctorFinding('schema', 'OK', f'v{stored_version} ({chunks} chunks)')
+        # Route ALL schema state — version drift included — through the typed
+        # read-path classifier, so doctor severity is single-sourced with the
+        # searcher's serving verdict rather than a parallel hardcoded branch.
+        # `check_version_drift` reports a stale schema_version as refuse=True
+        # (the searcher declines — the reader can crash on a renamed/added
+        # column) but severity='warn': routine post-upgrade drift a `daecore
+        # refresh` fixes (a "needs reconcile" drift, exit 3), NOT corruption
+        # (exit 1). Map severity → finding status so every state — including
+        # version drift, which an earlier hard-FAIL branch used to shadow — is
+        # reachable and consistent with the reconcile-drift check.
+        model = getattr(config, 'embedder_model', None) or storage.EMBED_MODEL
+        report = storage.check_version_drift(
+            conn, embed_dim=storage.infer_embed_dim(model), embedder_model=model,
+        )
+        if report.severity == 'fail':
+            return DoctorFinding('schema', 'FAIL', report.message)
+        if report.severity == 'warn':
+            return DoctorFinding('schema', 'WARN', report.message)
+        return DoctorFinding(
+            'schema', 'OK', f'v{stored_version} ({storage.get_chunk_count(conn)} chunks)',
+        )
     finally:
         conn.close()
 
