@@ -316,11 +316,15 @@ class LiveLoopTests:
                 console,
                 refresh_per_second,
                 screen,
+                redirect_stdout,
+                redirect_stderr,
             ):
                 self.initial_renderable = initial_renderable
                 self.console = console
                 self.refresh_per_second = refresh_per_second
                 self.screen = screen
+                self.redirect_stdout = redirect_stdout
+                self.redirect_stderr = redirect_stderr
                 self.updates: list[str] = []
                 live_instances.append(self)
 
@@ -357,6 +361,8 @@ class LiveLoopTests:
         assert live.initial_renderable == 'rendered-1'
         assert live.refresh_per_second == 4.0
         assert live.screen is False
+        assert live.redirect_stdout is False
+        assert live.redirect_stderr is False
         assert live.updates == ['rendered-2']
 
 

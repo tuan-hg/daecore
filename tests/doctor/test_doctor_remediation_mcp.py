@@ -143,7 +143,9 @@ class RemediateDaemonPidfileTests(unittest.TestCase):
                  ), \
                  mock.patch('daecore.paths.home', return_value=td_path), \
                  mock.patch.dict(os.environ, {'DAECORE_DAEMON_PORT': '7424'}), \
-                 mock.patch('pathlib.Path.write_text', side_effect=OSError('disk full')):
+                 mock.patch(
+                     'daecore._atomic_file.atomic_write_bytes', return_value=False,
+                 ):
                 outcome = _remediate_daemon_pidfile(_ctx(td_path))
 
         self.assertEqual(outcome.status, 'error')

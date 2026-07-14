@@ -9,6 +9,7 @@ nothing; once a store exists, both behave as before.
 """
 from __future__ import annotations
 
+import os
 from types import SimpleNamespace
 
 from daecore.doctor.checks._common import _store_on_disk
@@ -135,6 +136,18 @@ class TestLatchingStartsWithTheStore:
         finding = _check_scope_default(_config())
         assert finding.status == 'OK'
         assert _scope_state_path().exists()  # baseline recorded from now on
+
+    def test_scope_latch_does_not_rewrite_an_unchanged_baseline(self):
+        self._create_store_marker()
+        _check_scope_default(_config())
+        path = _scope_state_path()
+        old_ns = 1_600_000_000_000_000_000
+        os.utime(path, ns=(old_ns, old_ns))
+
+        finding = _check_scope_default(_config())
+
+        assert finding.status == 'OK'
+        assert path.stat().st_mtime_ns == old_ns
 
     def test_transition_info_still_fires_after_baseline(self):
         self._create_store_marker()

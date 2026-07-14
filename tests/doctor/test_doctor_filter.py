@@ -76,6 +76,60 @@ def test_stale_transient_error_is_silent(tmp_path, monkeypatch):
     assert "no errors currently" in finding.message.lower()
 
 
+def test_connection_closed_lifecycle_rows_never_surface_as_errors(tmp_path, monkeypatch):
+    """Relay reconnect bookkeeping is history, not an actionable doctor fault."""
+    _write_events(tmp_path / "mcp_events.jsonl", [
+        {
+            "timestamp": _now_iso(),
+            "kind": "mcp_connection_closed",
+            "level": "warn",
+            "connection_id": "c1",
+            "reason": "daemon_unreachable",
+            "error": "relay closed the old session before reconnecting",
+        },
+    ])
+
+    finding = _check(tmp_path, monkeypatch)
+    assert finding.status == "OK"
+    assert "no errors currently" in finding.message.lower()
+
+
+def test_stale_tool_hard_exit_ages_out_after_launcher_recovery(tmp_path, monkeypatch):
+    """A hard-exit event re-fires if current; old respawn history is not latched."""
+    _write_events(tmp_path / "mcp_events.jsonl", [
+        {
+            "timestamp": _old_iso(),
+            "kind": "mcp_tool_timeout_hard_exit",
+            "level": "error",
+            "tool": "brief",
+            "client_id": "c1",
+            "hard_exit_after_sec": 5.0,
+            "exit_code": 70,
+        },
+    ])
+
+    finding = _check(tmp_path, monkeypatch)
+    assert finding.status == "OK"
+
+
+def test_recent_tool_hard_exit_remains_actionable(tmp_path, monkeypatch):
+    _write_events(tmp_path / "mcp_events.jsonl", [
+        {
+            "timestamp": _now_iso(),
+            "kind": "mcp_tool_timeout_hard_exit",
+            "level": "error",
+            "tool": "brief",
+            "client_id": "c1",
+            "hard_exit_after_sec": 5.0,
+            "exit_code": 70,
+        },
+    ])
+
+    finding = _check(tmp_path, monkeypatch)
+    assert finding.status == "WARN"
+    assert "mcp_tool_timeout_hard_exit" in finding.message
+
+
 def test_undated_reindex_error_uses_file_mtime(tmp_path, monkeypatch):
     """Undated transient reindex error falls back to old file mtime → silent."""
     path = tmp_path / "reindex_events.jsonl"

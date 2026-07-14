@@ -1,4 +1,4 @@
-"""`reconcile-drift` doctor check — severity ladder (S4c).
+"""`reconcile-drift` doctor check — severity ladder.
 
 OK / SKIP / WARN (drift present) / FAIL (auto-reconcile hit the retry cap).
 The readers are mocked at their source modules so the severity logic is

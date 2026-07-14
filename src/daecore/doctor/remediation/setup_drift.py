@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+from dataclasses import dataclass
 from pathlib import Path
 
 from daecore.doctor.remediation._common import (
@@ -9,6 +11,47 @@ from daecore.doctor.remediation._common import (
     RemediationOutcome,
 )
 from daecore.doctor.setup_drift import SentinelFixAction, collect_setup_sentinel_issues
+
+
+@dataclass(frozen=True)
+class _OrphanBackupPlan:
+    target: Path
+    backup: Path
+    payload: bytes
+    target_hash: str
+
+
+def _resolve_setup_plan(
+    ctx: RemediationContext,
+    *,
+    hosts: tuple[str, ...] = (),
+    owned_only: bool = True,
+):
+    """Resolve doctor's setup repair through setup's public plan boundary."""
+    from daecore.setup.cli import CliOptions, resolve_setup_plan
+
+    options = CliOptions(
+        hosts=hosts,
+        plan_file=None,
+        dry_run=ctx.dry_run,
+        yes=True,
+        force=False,
+        refresh_templates=False,
+        check=False,
+        emit_plan=False,
+        scope=None,
+        project_root=ctx.project_root.resolve(),
+        config_path=None,
+        interactive=False,
+        prompt_on_tty=False,
+        migrate=True,
+        # A dry-run cannot publish source-backed wiring, so it is safe to show
+        # the exact plan from a development checkout. Real repairs retain the
+        # normal setup isolation gate.
+        allow_editable_runtime=ctx.dry_run,
+        owned_only=owned_only,
+    )
+    return resolve_setup_plan(options, connected=True)
 
 # Built-in remediation functions.
 # ----------------------------------------------------------------------
@@ -23,28 +66,36 @@ def _remediate_setup_drift(ctx: RemediationContext) -> RemediationOutcome:
 
     Covers ``setup-split-scope`` and ``setup-sentinel-orphans`` style
     findings whose root cause is a stale template + stale dispatcher
-    reference combo from a prior install.  The setup engine refuses to
-    overwrite CUSTOMIZED files so the AUTO tier here is safe: a
-    customized file surfaces as a sidecar in the per-host plan, not as
-    a destructive overwrite.
+    reference combo from a prior install. This deliberately uses normal setup
+    semantics, not ``--refresh-templates`` or ``--force``: AUTO may create,
+    merge, or refresh sentinel-owned non-customized content, but CUSTOMIZED
+    regions remain untouched for an operator-directed repair.
     """
-    if ctx.dry_run:
+    from daecore.setup.cli import apply_setup_plan
+
+    try:
+        plan = _resolve_setup_plan(ctx)
+    except Exception as exc:  # noqa: BLE001 - remediation planning fails closed
+        return RemediationOutcome(
+            status='error',
+            detail=f'setup repair planning failed: {type(exc).__name__}: {exc}',
+        )
+    if isinstance(plan, int):
+        return RemediationOutcome(
+            status='error',
+            detail=f'setup repair planning exited with code {plan}',
+        )
+    rc = apply_setup_plan(plan)
+    if rc == 0:
         return RemediationOutcome(
             status='fixed',
-            detail='dry-run: would refresh setup and remove stale project-scope Daecore hook refs',
+            detail=(
+                'dry-run: would refresh setup and remove stale project-scope '
+                'Daecore hook refs'
+                if ctx.dry_run
+                else 'setup re-render succeeded'
+            ),
         )
-    from daecore.setup import cli as setup_cli
-
-    argv = [
-        '--host', 'all',
-        '--refresh-templates',
-        '--migrate',
-        '--yes',
-        '--project-root', str(ctx.project_root),
-    ]
-    rc = setup_cli.main(argv)
-    if rc == 0:
-        return RemediationOutcome(status='fixed', detail='setup re-render succeeded')
     return RemediationOutcome(
         status='error',
         detail=f'setup re-render exited with code {rc}',
@@ -75,42 +126,115 @@ def _remediate_setup_sentinel_orphans(ctx: RemediationContext) -> RemediationOut
     to_backup = [issue for issue in issues if issue.action is SentinelFixAction.BACKUP_THEN_SETUP]
     setup_only = [issue for issue in issues if issue.action is SentinelFixAction.SETUP_ONLY]
 
-    if ctx.dry_run:
-        parts: list[str] = []
-        if to_backup:
-            parts.append(f'would back up {len(to_backup)} orphan hook file(s)')
-        if setup_only:
-            parts.append(f'would repair {len(setup_only)} partial sentinel file(s)')
-        parts.append('would refresh setup and remove stale project-scope Daecore hook refs')
-        return RemediationOutcome(status='fixed', detail='dry-run: ' + '; '.join(parts))
-
-    backups: list[tuple[Path, Path]] = []
+    backups: list[_OrphanBackupPlan] = []
     try:
         for issue in to_backup:
             backup = _next_orphan_backup_path(issue.path)
-            issue.path.replace(backup)
-            backups.append((issue.path, backup))
-
-        outcome = _remediate_setup_drift(ctx)
-        if outcome.status == 'fixed':
-            detail = outcome.detail
-            if backups:
-                detail += f'; backed up {len(backups)} orphan hook file(s)'
-            if setup_only:
-                detail += f'; repaired {len(setup_only)} partial sentinel file(s)'
-            return RemediationOutcome(status='fixed', detail=detail)
-
-        restored = _restore_backups(backups)
-        return RemediationOutcome(
-            status='error',
-            detail=f'{outcome.detail}; restored {restored} backed-up orphan hook file(s)',
-        )
+            payload = issue.path.read_bytes()
+            backups.append(_OrphanBackupPlan(
+                target=issue.path,
+                backup=backup,
+                payload=payload,
+                target_hash=hashlib.sha256(payload).hexdigest(),
+            ))
     except OSError as exc:
-        restored = _restore_backups(backups)
         return RemediationOutcome(
             status='error',
-            detail=f'orphan backup failed: {exc}; restored {restored} file(s)',
+            detail=f'orphan backup planning failed: {exc}',
         )
+
+    try:
+        # The doctor already classified these exact canonical Claude hook
+        # paths as safe legacy orphans. Freeze the owning host explicitly;
+        # after backup there is intentionally no sentinel left for the generic
+        # ownership-derived selector to rediscover.
+        setup_plan = _resolve_setup_plan(
+            ctx,
+            hosts=('claude',),
+            owned_only=False,
+        )
+    except Exception as exc:  # noqa: BLE001 - remediation planning fails closed
+        return RemediationOutcome(
+            status='error',
+            detail=f'setup repair planning failed: {type(exc).__name__}: {exc}',
+        )
+    if isinstance(setup_plan, int):
+        return RemediationOutcome(
+            status='error',
+            detail=f'setup repair planning exited with code {setup_plan}',
+        )
+
+    # Setup correctly refuses sentinel-less files. Doctor has independently
+    # classified these exact paths as safe to back up, so freeze the same
+    # absent-file CREATE payload while retaining the current target CAS.
+    from daecore import _version
+
+    backup_paths = {backup.target for backup in backups}
+    for host_plan in setup_plan.host_plans:
+        for item in host_plan.items:
+            if item.target_path not in backup_paths:
+                continue
+            create_plan = item.engine.plan(
+                None,
+                item.template_text,
+                _version.__version__,
+                template_hash=item.template_hash,
+            )
+            create_plan.target_path = item.target_path
+            item.merge_plan = create_plan
+
+    from daecore.setup.cli import apply_setup_plan, validate_setup_plan
+
+    stale = validate_setup_plan(setup_plan)
+    if stale:
+        return RemediationOutcome(status='error', detail=f'setup repair plan is stale: {stale}')
+    for backup in backups:
+        try:
+            current = backup.target.read_bytes()
+        except OSError as exc:
+            return RemediationOutcome(status='error', detail=f'orphan target changed: {exc}')
+        if hashlib.sha256(current).hexdigest() != backup.target_hash:
+            return RemediationOutcome(
+                status='error', detail=f'orphan target changed: {backup.target}',
+            )
+        if backup.backup.exists():
+            return RemediationOutcome(
+                status='error', detail=f'orphan backup path is no longer free: {backup.backup}',
+            )
+
+    if not ctx.dry_run:
+        from daecore._atomic_file import atomic_write_bytes
+
+        for backup in backups:
+            if not atomic_write_bytes(backup.backup, backup.payload):
+                return RemediationOutcome(
+                    status='error', detail=f'could not publish orphan backup: {backup.backup}',
+                )
+
+    rc = apply_setup_plan(setup_plan)
+    if rc != 0:
+        return RemediationOutcome(
+            status='error', detail=f'setup re-render exited with code {rc}',
+        )
+    parts: list[str] = []
+    if backups:
+        parts.append(
+            f'{"would back up" if ctx.dry_run else "backed up"} '
+            f'{len(backups)} orphan hook file(s)'
+        )
+    if setup_only:
+        parts.append(
+            f'{"would repair" if ctx.dry_run else "repaired"} '
+            f'{len(setup_only)} partial sentinel file(s)'
+        )
+    parts.append(
+        'would refresh setup and remove stale project-scope Daecore hook refs'
+        if ctx.dry_run else 'setup re-render succeeded'
+    )
+    return RemediationOutcome(
+        status='fixed',
+        detail=('dry-run: ' if ctx.dry_run else '') + '; '.join(parts),
+    )
 
 
 def _next_orphan_backup_path(path: Path) -> Path:

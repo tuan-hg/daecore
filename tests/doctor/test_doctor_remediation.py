@@ -162,33 +162,38 @@ class DispatcherTests:
 
 
 class SetupDriftRemediationTests:
-    def test_setup_drift_reruns_refresh_templates_migrate_for_project(self, monkeypatch, tmp_path):
+    def test_setup_drift_applies_only_safe_non_customized_setup_actions(
+        self, monkeypatch, tmp_path,
+    ):
         from daecore.setup import cli as setup_cli
 
-        calls: list[list[str]] = []
-
-        def fake_main(argv):
-            calls.append(argv)
-            return 0
-
-        monkeypatch.setattr(setup_cli, 'main', fake_main)
+        frozen_plan = object()
+        applied = []
+        monkeypatch.setattr(
+            'daecore.doctor.remediation.setup_drift._resolve_setup_plan',
+            lambda _ctx: frozen_plan,
+        )
+        monkeypatch.setattr(
+            setup_cli,
+            'apply_setup_plan',
+            lambda plan: applied.append(plan) or 0,
+        )
 
         outcome = _remediate_setup_drift(RemediationContext(project_root=tmp_path))
 
         assert outcome.status == 'fixed'
         assert outcome.detail == 'setup re-render succeeded'
-        assert calls == [[
-            '--host', 'all',
-            '--refresh-templates',
-            '--migrate',
-            '--yes',
-            '--project-root', str(tmp_path),
-        ]]
+        assert applied == [frozen_plan]
 
     def test_setup_drift_reports_nonzero_setup_exit(self, monkeypatch, tmp_path):
         from daecore.setup import cli as setup_cli
 
-        monkeypatch.setattr(setup_cli, 'main', lambda _argv: 17)
+        frozen_plan = object()
+        monkeypatch.setattr(
+            'daecore.doctor.remediation.setup_drift._resolve_setup_plan',
+            lambda _ctx: frozen_plan,
+        )
+        monkeypatch.setattr(setup_cli, 'apply_setup_plan', lambda plan: 17)
 
         outcome = _remediate_setup_drift(RemediationContext(project_root=tmp_path))
 
@@ -214,51 +219,39 @@ class SetupSentinelOrphanRemediationTests:
         assert stop_hook.exists()
 
     def test_backups_orphan_then_reruns_setup(self, fake_home, monkeypatch, tmp_path):
-        from daecore.setup import cli as setup_cli
-
         stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
         stop_hook.parent.mkdir(parents=True)
         stop_hook.write_text(
             "#!/usr/bin/env node\n'use strict';\nconsole.log('legacy');\n",
             encoding='utf-8',
         )
-        calls: list[list[str]] = []
-
-        def fake_main(argv):
-            calls.append(argv)
-            return 0
-
-        monkeypatch.setattr(setup_cli, 'main', fake_main)
+        monkeypatch.setenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', '1')
 
         outcome = _remediate_setup_sentinel_orphans(RemediationContext(project_root=tmp_path))
 
         assert outcome.status == 'fixed'
         assert 'backed up 1 orphan hook file' in outcome.detail
-        assert not stop_hook.exists()
+        assert stop_hook.exists()
+        assert '_daecore_owned:' in stop_hook.read_text(encoding='utf-8')
         backup = stop_hook.with_name(stop_hook.name + '.daecore-orphan-backup')
         assert backup.read_text(encoding='utf-8').startswith('#!/usr/bin/env node')
-        assert calls == [[
-            '--host', 'all',
-            '--refresh-templates',
-            '--migrate',
-            '--yes',
-            '--project-root', str(tmp_path),
-        ]]
 
     def test_restores_orphan_when_setup_fails(self, fake_home, monkeypatch, tmp_path):
-        from daecore.setup import cli as setup_cli
-
         stop_hook = fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
         stop_hook.parent.mkdir(parents=True)
         original = "#!/usr/bin/env node\n'use strict';\nconsole.log('legacy');\n"
         stop_hook.write_text(original, encoding='utf-8')
-        monkeypatch.setattr(setup_cli, 'main', lambda _argv: 7)
+        monkeypatch.setenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', '1')
+        monkeypatch.setattr('daecore.setup.cli.apply_setup_plan', lambda _plan: 7)
 
         outcome = _remediate_setup_sentinel_orphans(RemediationContext(project_root=tmp_path))
 
         assert outcome.status == 'error'
         assert 'setup re-render exited with code 7' in outcome.detail
         assert stop_hook.read_text(encoding='utf-8') == original
+        assert stop_hook.with_name(
+            stop_hook.name + '.daecore-orphan-backup',
+        ).read_text(encoding='utf-8') == original
 
     def test_blocks_wrong_owner_without_running_setup(self, fake_home, monkeypatch, tmp_path):
         from daecore.setup import cli as setup_cli

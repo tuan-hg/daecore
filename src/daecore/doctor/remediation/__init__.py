@@ -19,11 +19,14 @@ unsentinel'd file at a Daecore-owned path is never touched.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import signal
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
+from typing import Any
 
 from daecore.doctor.remediation._common import (  # noqa: F401
     RemediationContext,
@@ -61,6 +64,27 @@ class StaleDaemonPidUnavailable(RuntimeError):
     """A stale daemon is listening, but doctor could not map it to a PID."""
 
 
+@dataclass(frozen=True)
+class _DaemonPidfilePlan:
+    host: str
+    port: int
+    pidfile: Any
+    owning_pid: int | None
+    payload: bytes | None
+    outcome: RemediationOutcome | None = None
+
+
+@dataclass(frozen=True)
+class _DaemonHealthPlan:
+    current_fingerprint: str | None
+    stale_pid: int | None
+    config_paths: tuple[Any, ...]
+    preimages: tuple[tuple[Any, bool, str | None], ...]
+    canonical_command: str | None
+    canonical_args: tuple[str, ...]
+    outcome: RemediationOutcome | None = None
+
+
 def _remediate_gpu_runtime(ctx: RemediationContext) -> RemediationOutcome:
     """Replace CPU-only ONNX Runtime with the recommended GPU runtime.
 
@@ -82,6 +106,41 @@ def _remediate_gpu_runtime(ctx: RemediationContext) -> RemediationOutcome:
         return RemediationOutcome(
             status='skipped',
             detail='no compatible GPU runtime plan detected for this machine',
+        )
+    return _apply_gpu_runtime_plan(ctx, plan, status=status)
+
+
+def _apply_gpu_runtime_plan(
+    ctx: RemediationContext,
+    plan,
+    *,
+    status=None,
+) -> RemediationOutcome:
+    """Apply one already-selected provider plan after applicability revalidation.
+
+    This boundary deliberately never calls ``choose_runtime_install``. Composite
+    callers such as ``install`` can therefore approve a concrete package and
+    consume that same object without a second material selection during apply.
+    """
+    status = status or detect_accelerator_status()
+    if status.accelerated_providers:
+        return RemediationOutcome(
+            status='noop',
+            detail=f'accelerated provider already available: {list(status.accelerated_providers)}',
+        )
+    if not status.gpu_hardware_detected:
+        return RemediationOutcome(
+            status='skipped',
+            detail='the approved GPU runtime is no longer applicable on this machine',
+        )
+    allowed = {
+        ('onnxruntime-directml', 'dml'),
+        ('onnxruntime-gpu', 'cuda'),
+    }
+    if (getattr(plan, 'package', None), getattr(plan, 'provider_mode', None)) not in allowed:
+        return RemediationOutcome(
+            status='error',
+            detail='the approved GPU runtime plan is not a supported provider package',
         )
     hint = format_runtime_install_hint(plan, python_executable=sys.executable)
     if ctx.dry_run:
@@ -319,74 +378,150 @@ def _remediate_daemon_health_stale_fp(ctx: RemediationContext) -> RemediationOut
                 '`daecore runtime hosts --apply`, and refresh the fingerprint marker'
             ),
         )
+    return _apply_daemon_health_plan(ctx, _resolve_daemon_health_plan(ctx))
+
+
+def _resolve_daemon_health_plan(ctx: RemediationContext) -> _DaemonHealthPlan:
+    """Freeze the stale PID, canonical invocation, and every host preimage."""
     try:
         from daecore.daemon.identity import runtime_fingerprint
         from daecore.operations.host_align import (
-            _write_align_marker,
-            align_hosts,
+            _canonical_mcp_invocation,
             default_host_config_paths,
             read_align_marker,
         )
     except Exception as exc:  # noqa: BLE001
-        return RemediationOutcome(
-            status='error',
-            detail=f'host_align import failed: {type(exc).__name__}: {exc}',
+        return _DaemonHealthPlan(
+            None, None, (), (), None, (),
+            RemediationOutcome(
+                'error', f'host_align import failed: {type(exc).__name__}: {exc}',
+            ),
         )
     current_fp = runtime_fingerprint()
-    stopped_pid: int | None = None
     try:
         stale_pid = _current_stale_daemon_pid()
     except StaleDaemonPidUnavailable as exc:
-        return RemediationOutcome(
-            status='prompt-required',
-            detail=str(exc),
+        return _DaemonHealthPlan(
+            current_fp, None, (), (), None, (),
+            RemediationOutcome('prompt-required', str(exc)),
         )
     except Exception as exc:  # noqa: BLE001
-        return RemediationOutcome(
-            status='error',
-            detail=f'stale daemon probe failed: {type(exc).__name__}: {exc}',
+        return _DaemonHealthPlan(
+            current_fp, None, (), (), None, (),
+            RemediationOutcome(
+                'error', f'stale daemon probe failed: {type(exc).__name__}: {exc}',
+            ),
         )
-    if stale_pid is not None:
+    marker = read_align_marker()
+    if stale_pid is None and isinstance(marker, dict) and marker.get('fingerprint') == current_fp:
+        return _DaemonHealthPlan(
+            current_fp, None, (), (), None, (),
+            RemediationOutcome(
+                'noop', 'host-align marker already pinned to current fingerprint',
+            ),
+        )
+    paths = tuple(default_host_config_paths(ctx.project_root))
+    try:
+        command, args = _canonical_mcp_invocation()
+        preimages: list[tuple[Any, bool, str | None]] = []
+        for path in paths:
+            try:
+                payload = path.read_bytes()
+            except FileNotFoundError:
+                preimages.append((path, False, None))
+            else:
+                preimages.append((path, True, hashlib.sha256(payload).hexdigest()))
+    except Exception as exc:  # noqa: BLE001 - planning fails closed
+        return _DaemonHealthPlan(
+            current_fp, stale_pid, paths, (), None, (),
+            RemediationOutcome(
+                'error', f'host alignment planning failed: {type(exc).__name__}: {exc}',
+            ),
+        )
+    return _DaemonHealthPlan(
+        current_fp,
+        stale_pid,
+        paths,
+        tuple(preimages),
+        command,
+        tuple(args),
+    )
+
+
+def _apply_daemon_health_plan(
+    ctx: RemediationContext,
+    plan: _DaemonHealthPlan,
+) -> RemediationOutcome:
+    """Validate and apply the frozen stale-daemon/host-alignment plan."""
+    if plan.outcome is not None:
+        return plan.outcome
+    for path, expected_exists, expected_hash in plan.preimages:
         try:
-            _terminate_pid(stale_pid)
+            payload = path.read_bytes()
+        except FileNotFoundError:
+            payload = None
+        except OSError as exc:
+            return RemediationOutcome(
+                'error', f'host config preimage validation failed: {path}: {exc}',
+            )
+        if (payload is not None) != expected_exists:
+            return RemediationOutcome(
+                'error', f'host config existence changed after planning: {path}',
+            )
+        actual_hash = hashlib.sha256(payload).hexdigest() if payload is not None else None
+        if actual_hash != expected_hash:
+            return RemediationOutcome(
+                'error', f'host config content changed after planning: {path}',
+            )
+    try:
+        observed_pid = _current_stale_daemon_pid()
+    except StaleDaemonPidUnavailable as exc:
+        return RemediationOutcome('prompt-required', str(exc))
+    except Exception as exc:  # noqa: BLE001 - applicability validation fails closed
+        return RemediationOutcome(
+            'error', f'stale daemon revalidation failed: {type(exc).__name__}: {exc}',
+        )
+    if observed_pid not in {None, plan.stale_pid}:
+        return RemediationOutcome(
+            'error', 'stale daemon owner changed after remediation planning',
+        )
+    stopped_pid: int | None = None
+    if observed_pid is not None:
+        try:
+            _terminate_pid(observed_pid)
         except Exception as exc:  # noqa: BLE001
             return RemediationOutcome(
-                status='error',
-                detail=f'failed to stop stale daemon PID {stale_pid}: {type(exc).__name__}: {exc}',
+                'error',
+                f'failed to stop stale daemon PID {observed_pid}: '
+                f'{type(exc).__name__}: {exc}',
             )
-        stopped_pid = stale_pid
+        stopped_pid = observed_pid
 
-    marker = read_align_marker()
-    if stopped_pid is None and isinstance(marker, dict) and marker.get('fingerprint') == current_fp:
-        return RemediationOutcome(
-            status='noop',
-            detail='host-align marker already pinned to current fingerprint',
-        )
-    paths = default_host_config_paths(ctx.project_root)
     try:
-        report = align_hosts(paths, apply=True)
-    except Exception as exc:  # noqa: BLE001
+        from daecore.operations.host_align import _write_align_marker, align_hosts
+
+        report = align_hosts(
+            list(plan.config_paths),
+            canonical_command=plan.canonical_command,
+            canonical_args=list(plan.canonical_args),
+            apply=True,
+            restart_daemon_fn=lambda: False,
+            write_marker_fn=lambda _changed, _fingerprint: None,
+        )
+        _write_align_marker(report.changed, plan.current_fingerprint)
+    except Exception as exc:  # noqa: BLE001 - alignment failure is explicit
         return RemediationOutcome(
-            status='error',
-            detail=f'align_hosts failed: {type(exc).__name__}: {exc}',
+            'error', f'host alignment failed: {type(exc).__name__}: {exc}',
         )
     if report.changed == 0:
-        # Drop the marker manually so subsequent doctor passes converge.
-        _write_align_marker(0, current_fp)
         detail = 'no host config changes were needed; marker refreshed for fingerprint pin'
         if stopped_pid is not None:
             detail = f'stopped stale daemon PID {stopped_pid}; {detail}'
-        return RemediationOutcome(
-            status='fixed',
-            detail=detail,
-        )
+        return RemediationOutcome('fixed', detail)
     detail = f'aligned {report.changed} host config(s); fingerprint marker refreshed'
     if stopped_pid is not None:
         detail = f'stopped stale daemon PID {stopped_pid}; {detail}'
-    return RemediationOutcome(
-        status='fixed',
-        detail=detail,
-    )
+    return RemediationOutcome('fixed', detail)
 
 
 def _find_pid_owning_port(host: str, port: int) -> int | None:
@@ -446,58 +581,47 @@ def _remediate_daemon_pidfile(ctx: RemediationContext) -> RemediationOutcome:
     interpreter field as unrecorded (match-all). If PID discovery fails,
     surfaces operator instructions rather than writing an empty file.
     """
+    return _apply_daemon_pidfile_plan(ctx, _resolve_daemon_pidfile_plan())
+
+
+def _resolve_daemon_pidfile_plan() -> _DaemonPidfilePlan:
+    """Freeze the observed listener PID and exact pidfile payload."""
     import json
-    import socket
 
     from daecore.envconf import get as envconf_get
     from daecore.paths import home
 
     port = int(envconf_get('DAECORE_DAEMON_PORT'))
     host = '127.0.0.1'
-
-    # Confirm a daemon is actually bound; otherwise this check shouldn't
-    # have fired and there's nothing to write.
-    try:
-        with socket.create_connection((host, port), timeout=1.0):
-            pass
-    except OSError:
-        return RemediationOutcome(
-            status='skipped',
-            detail='daemon no longer bound; pidfile irrelevant',
-        )
-
     pidfile = home() / 'daemon.pid'
-    if pidfile.exists():
-        return RemediationOutcome(
-            status='skipped',
-            detail=f'{pidfile} reappeared between check and fix',
+    if not _daemon_port_bound(host, port):
+        return _DaemonPidfilePlan(
+            host, port, pidfile, None, None,
+            RemediationOutcome('skipped', 'daemon no longer bound; pidfile irrelevant'),
         )
-
+    if pidfile.exists():
+        return _DaemonPidfilePlan(
+            host, port, pidfile, None, None,
+            RemediationOutcome(
+                'skipped', f'{pidfile} reappeared between check and fix',
+            ),
+        )
     try:
         owning_pid = _find_pid_owning_port(host, port)
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - PID discovery fails closed below
         owning_pid = None
-
     if owning_pid is None:
-        return RemediationOutcome(
-            status='prompt-required',
-            detail=(
+        return _DaemonPidfilePlan(
+            host, port, pidfile, None, None,
+            RemediationOutcome(
+                'prompt-required',
                 f'Cannot determine PID owning {host}:{port} automatically. '
                 f'Run `Get-NetTCPConnection -LocalPort {port}` (Windows) or '
                 f'`lsof -i:{port}` (POSIX), then stop the daemon so the '
-                f'launcher can respawn cleanly with a fresh pidfile.'
+                f'launcher can respawn cleanly with a fresh pidfile.',
             ),
         )
-
-    if ctx.dry_run:
-        return RemediationOutcome(
-            status='fixed',
-            detail=f'[dry-run] would write {pidfile} with pid={owning_pid}',
-        )
-
-    # Fields mirror daecore.cli.daemon_commands:_write_pidfile_after_bind; python_executable=None
-    # so _pidfile_claims_daemon treats interpreter as unrecorded (match-all).
-    data = {
+    payload = json.dumps({
         'pid': owning_pid,
         'host': host,
         'port': port,
@@ -508,21 +632,48 @@ def _remediate_daemon_pidfile(ctx: RemediationContext) -> RemediationOutcome:
         'config': None,
         '_recovered': True,
         '_recovered_at': time.time(),
-    }
+    }, indent=2, default=str).encode('utf-8')
+    return _DaemonPidfilePlan(host, port, pidfile, owning_pid, payload)
+
+
+def _apply_daemon_pidfile_plan(
+    ctx: RemediationContext,
+    plan: _DaemonPidfilePlan,
+) -> RemediationOutcome:
+    """Validate and publish the frozen daemon pidfile plan."""
+    if plan.outcome is not None:
+        return plan.outcome
+    if plan.pidfile.exists():
+        return RemediationOutcome(
+            'error', f'{plan.pidfile} appeared after remediation planning',
+        )
+    if not _daemon_port_bound(plan.host, plan.port):
+        return RemediationOutcome('skipped', 'daemon no longer bound; pidfile irrelevant')
     try:
-        pidfile.parent.mkdir(parents=True, exist_ok=True)
-        tmp = pidfile.with_suffix('.tmp')
-        tmp.write_text(json.dumps(data, indent=2, default=str))
-        tmp.replace(pidfile)
+        current_pid = _find_pid_owning_port(plan.host, plan.port)
+    except Exception:  # noqa: BLE001 - applicability validation fails closed
+        current_pid = None
+    if current_pid != plan.owning_pid:
         return RemediationOutcome(
-            status='fixed',
-            detail=f'wrote {pidfile} from observed PID {owning_pid}',
+            'error',
+            'daemon listener ownership changed after remediation planning',
         )
+    if ctx.dry_run:
+        return RemediationOutcome(
+            'fixed',
+            f'[dry-run] would write {plan.pidfile} with pid={plan.owning_pid}',
+        )
+    from daecore._atomic_file import atomic_write_bytes
+
+    try:
+        plan.pidfile.parent.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        return RemediationOutcome(
-            status='error',
-            detail=f'failed to write {pidfile}: {exc}',
-        )
+        return RemediationOutcome('error', f'failed to create pidfile directory: {exc}')
+    if plan.payload is None or not atomic_write_bytes(plan.pidfile, plan.payload):
+        return RemediationOutcome('error', f'failed to write {plan.pidfile}')
+    return RemediationOutcome(
+        'fixed', f'wrote {plan.pidfile} from observed PID {plan.owning_pid}',
+    )
 
 
 # Registry — check name → entry.
@@ -545,6 +696,15 @@ REMEDIATION_REGISTRY: dict[str, RemediationEntry] = {
         description=(
             'Install a non-editable Daecore runtime for normal MCP daemon use; '
             'use editable/source-backed runtimes only for deliberate development.'
+        ),
+    ),
+    'uninstall-recovery': RemediationEntry(
+        tier=SafetyTier.UNFIXABLE,
+        fn=_remediate_unfixable,
+        description=(
+            'Rerun the exact daecore uninstall or daecore install operation so '
+            'the committed transaction can recover; never delete the external '
+            'journal as a generic stale lock.'
         ),
     ),
     'sqlite-vec': RemediationEntry(
@@ -938,6 +1098,220 @@ def dispatch(
     return entry.fn(ctx)
 
 
+@dataclass(frozen=True)
+class ResolvedRemediation:
+    """One finding's tier, callable, and any material selection frozen up front."""
+
+    check_name: str
+    finding_status: str
+    entry: RemediationEntry
+    fn: RemediationFn | None
+    kind: str = 'callable'
+    payload: Any = None
+    planning_error: str | None = None
+    execution_key: str | None = None
+
+
+def resolve_remediation(
+    check_name: str,
+    status: str,
+    *,
+    ctx: RemediationContext,
+    cache: dict[str, Any] | None = None,
+) -> ResolvedRemediation:
+    """Resolve one doctor action without applying it or asking for approval."""
+    entry = classify(check_name)
+    if status == 'OK' or entry.tier in {SafetyTier.UNFIXABLE, SafetyTier.INTERACTIVE}:
+        return ResolvedRemediation(check_name, status, entry, entry.fn)
+    if entry.fn is None:
+        return ResolvedRemediation(check_name, status, entry, None)
+    if check_name == 'gpu':
+        try:
+            accelerator_status = detect_accelerator_status()
+            runtime_plan = (
+                None
+                if accelerator_status.accelerated_providers
+                else choose_runtime_install(accelerator_status)
+            )
+        except Exception as exc:  # noqa: BLE001 - planning fails closed
+            return ResolvedRemediation(
+                check_name,
+                status,
+                entry,
+                entry.fn,
+                kind='gpu',
+                planning_error=f'GPU remediation planning failed: {type(exc).__name__}: {exc}',
+            )
+        return ResolvedRemediation(
+            check_name,
+            status,
+            entry,
+            entry.fn,
+            kind='gpu',
+            payload=(accelerator_status, runtime_plan),
+        )
+    if check_name == 'daemon-pidfile':
+        try:
+            pidfile_plan = _resolve_daemon_pidfile_plan()
+        except Exception as exc:  # noqa: BLE001 - planning fails closed
+            return ResolvedRemediation(
+                check_name,
+                status,
+                entry,
+                entry.fn,
+                kind='daemon-pidfile',
+                planning_error=(
+                    'daemon pidfile remediation planning failed: '
+                    f'{type(exc).__name__}: {exc}'
+                ),
+            )
+        return ResolvedRemediation(
+            check_name,
+            status,
+            entry,
+            entry.fn,
+            kind='daemon-pidfile',
+            payload=pidfile_plan,
+        )
+    if check_name == 'daemon-health' and not ctx.dry_run:
+        try:
+            daemon_health_plan = _resolve_daemon_health_plan(ctx)
+        except Exception as exc:  # noqa: BLE001 - planning fails closed
+            return ResolvedRemediation(
+                check_name,
+                status,
+                entry,
+                entry.fn,
+                kind='daemon-health',
+                planning_error=(
+                    'daemon health remediation planning failed: '
+                    f'{type(exc).__name__}: {exc}'
+                ),
+            )
+        return ResolvedRemediation(
+            check_name,
+            status,
+            entry,
+            entry.fn,
+            kind='daemon-health',
+            payload=daemon_health_plan,
+        )
+    if check_name in {
+        'setup-split-scope',
+        'setup-ledger-writer',
+        'setup-schema-version',
+    }:
+        try:
+            cache = cache if cache is not None else {}
+            if 'setup-drift' not in cache:
+                from daecore.doctor.remediation.setup_drift import _resolve_setup_plan
+
+                cache['setup-drift'] = _resolve_setup_plan(ctx)
+            setup_plan = cache['setup-drift']
+            if isinstance(setup_plan, int):
+                raise RuntimeError(f'setup planning exited with code {setup_plan}')
+        except Exception as exc:  # noqa: BLE001 - planning fails closed
+            return ResolvedRemediation(
+                check_name,
+                status,
+                entry,
+                entry.fn,
+                kind='setup-drift',
+                planning_error=(
+                    'setup remediation planning failed: '
+                    f'{type(exc).__name__}: {exc}'
+                ),
+                execution_key='setup-drift',
+            )
+        return ResolvedRemediation(
+            check_name,
+            status,
+            entry,
+            entry.fn,
+            kind='setup-drift',
+            payload=setup_plan,
+            execution_key='setup-drift',
+        )
+    # Freeze the actual callable. A registry edit during an interactive prompt
+    # cannot redirect the approved action to a different implementation.
+    return ResolvedRemediation(check_name, status, entry, entry.fn)
+
+
+def apply_resolved_remediation(
+    plan: ResolvedRemediation,
+    *,
+    ctx: RemediationContext,
+) -> RemediationOutcome:
+    """Apply one resolved doctor action without reclassification or reselection."""
+    if plan.finding_status == 'OK':
+        return RemediationOutcome(status='noop', detail='check passed; no action')
+    if plan.planning_error:
+        return RemediationOutcome(status='error', detail=plan.planning_error)
+    if plan.entry.tier == SafetyTier.UNFIXABLE:
+        return RemediationOutcome(
+            status='skipped',
+            detail=(
+                f'{plan.entry.description} Requires operator action; '
+                '--fix cannot resolve automatically.'
+            ),
+        )
+    if plan.entry.tier == SafetyTier.INTERACTIVE:
+        return RemediationOutcome(
+            status='sidecar',
+            detail=(
+                f'{plan.entry.description} CUSTOMIZED file detected; '
+                'sidecar `.new` written. Resolve by hand, then re-run.'
+            ),
+        )
+    if plan.fn is None:
+        return RemediationOutcome(
+            status='skipped',
+            detail=f'no remediation registered for {plan.check_name!r}',
+        )
+    if plan.entry.tier == SafetyTier.PROMPT and not ctx.yes:
+        return RemediationOutcome(
+            status='prompt-required',
+            detail=f'{plan.entry.description} Re-run with --yes to proceed.',
+        )
+    if plan.kind == 'gpu':
+        accelerator_status, runtime_plan = plan.payload
+        if accelerator_status.accelerated_providers:
+            return RemediationOutcome(
+                status='noop',
+                detail=(
+                    'accelerated provider already available: '
+                    f'{list(accelerator_status.accelerated_providers)}'
+                ),
+            )
+        if runtime_plan is None:
+            return RemediationOutcome(
+                status='skipped',
+                detail='no compatible GPU runtime plan detected for this machine',
+            )
+        return _apply_gpu_runtime_plan(
+            ctx,
+            runtime_plan,
+            status=accelerator_status,
+        )
+    if plan.kind == 'daemon-pidfile':
+        return _apply_daemon_pidfile_plan(ctx, plan.payload)
+    if plan.kind == 'daemon-health':
+        return _apply_daemon_health_plan(ctx, plan.payload)
+    if plan.kind == 'setup-drift':
+        from daecore.setup.cli import apply_setup_plan
+
+        rc = apply_setup_plan(plan.payload)
+        if rc == 0:
+            return RemediationOutcome(
+                'fixed',
+                'dry-run: would refresh setup and remove stale project-scope '
+                'Daecore hook refs'
+                if ctx.dry_run else 'setup re-render succeeded',
+            )
+        return RemediationOutcome('error', f'setup re-render exited with code {rc}')
+    return plan.fn(ctx)
+
+
 def has_bi_temporal_skew_detected(store) -> bool:
     """Return True when any record in ``store`` carries a skew-detected signal.
 
@@ -969,7 +1343,10 @@ __all__ = [
     'RemediationFn',
     'RemediationOutcome',
     'SafetyTier',
+    'ResolvedRemediation',
+    'apply_resolved_remediation',
     'classify',
     'dispatch',
+    'resolve_remediation',
     'has_bi_temporal_skew_detected',
 ]

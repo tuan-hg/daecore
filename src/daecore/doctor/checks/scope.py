@@ -31,9 +31,19 @@ def _load_scope_state() -> dict:
 
 def _save_scope_state(state: dict) -> None:
     p = _scope_state_path()
+    payload = json.dumps(state).encode('utf-8')
     try:
+        if p.read_bytes() == payload:
+            return
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return
+    try:
+        from daecore._atomic_file import atomic_write_bytes
+
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(state), encoding='utf-8')
+        atomic_write_bytes(p, payload)
     except OSError:
         pass
 

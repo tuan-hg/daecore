@@ -50,7 +50,7 @@ def _check_schema(config) -> DoctorFinding:
         # searcher's serving verdict rather than a parallel hardcoded branch.
         # `check_version_drift` reports a stale schema_version as refuse=True
         # (the searcher declines — the reader can crash on a renamed/added
-        # column) but severity='warn': routine post-upgrade drift a `daecore
+        # column) but severity='warn': routine post-update drift a `daecore
         # refresh` fixes (a "needs reconcile" drift, exit 3), NOT corruption
         # (exit 1). Map severity → finding status so every state — including
         # version drift, which an earlier hard-FAIL branch used to shadow — is

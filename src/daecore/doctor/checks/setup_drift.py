@@ -433,13 +433,11 @@ def _check_setup_template_drift(project_root: Path) -> DoctorFinding:
     """WARN when installed host files differ from the current templates.
 
     Uses the same plan engine and host-resolution logic as
-    ``daecore setup --check`` so the two surfaces agree: all hosts with a
-    positive detection signal or existing artifacts are in scope, and the
-    same stale-action set (CREATE, STALE_REFRESH, MERGE_SECTION,
-    MERGE_KEYS, CUSTOMIZED) determines drift. Keeping both surfaces in
-    sync prevents a class of silent failures where ``daecore doctor``
-    reports clean while ``setup --check`` would flag stale Claude hooks or
-    Codex config blocks.
+    ``daecore setup --check`` so the two surfaces agree: every adapter is
+    planned read-only, then only hosts with Daecore-owned artifacts remain in
+    scope. Mere host detection does not imply selection or ownership. The same
+    stale-action set (CREATE, STALE_REFRESH, MERGE_SECTION, MERGE_KEYS,
+    CUSTOMIZED) then determines drift within an owned host.
 
     Advisory-only (no --fix) because ``--refresh-templates`` may prompt
     for CUSTOMIZED files and is safer driven interactively.
@@ -448,7 +446,7 @@ def _check_setup_template_drift(project_root: Path) -> DoctorFinding:
     # (doctor -> setup is a layering inversion that is safe when deferred).
     try:
         from daecore import _version
-        from daecore.setup.cli import HOST_NAMES
+        from daecore.setup.cli import HOST_NAMES, _owned_hosts_from_plans
         from daecore.setup.config import load_setup_config
         from daecore.setup.detection import detect_all
         from daecore.setup.merge import MergeAction
@@ -471,10 +469,10 @@ def _check_setup_template_drift(project_root: Path) -> DoctorFinding:
     try:
         setup_config = load_setup_config(None)
         signals = detect_all(project_root)
-        # Mirror the host-resolution used by ``setup --check``: include every
-        # host that has a positive detection signal or existing artifacts so
-        # doctor and setup --check agree on what is in scope.
-        enabled: dict[str, bool] = {h: signals[h].detected for h in HOST_NAMES}
+        # Mirror ``setup --check`` exactly: inspect every adapter without
+        # mutating, then derive host scope from frozen merge actions. Detection
+        # proves only that a host is available; it is not consent or ownership.
+        enabled: dict[str, bool] = dict.fromkeys(HOST_NAMES, True)
         # Mirror the bake rule: only a real, existing daecore.toml is baked
         # into the rendered config; a convention-only workspace has none, and an
         # empty value is tolerated by templates + loader. This keeps the drift
@@ -495,6 +493,11 @@ def _check_setup_template_drift(project_root: Path) -> DoctorFinding:
             project_root=project_root,
             agents_md_strategy='prefer-plural',
         )
+        owned_hosts = _owned_hosts_from_plans(plans)
+        for host_plan in plans:
+            if host_plan.host not in owned_hosts:
+                host_plan.enabled = False
+                host_plan.skip_reason = 'no Daecore-owned host artifact found'
     except Exception as exc:  # noqa: BLE001 -- plan error -> WARN, not crash
         return DoctorFinding(
             'setup-template-drift', 'WARN',

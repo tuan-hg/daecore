@@ -413,10 +413,18 @@ _RECOVERY_KINDS: frozenset[str] = frozenset(
 _LATCHING_SCAN_TOKENS: tuple[str, ...] = tuple(set(_LATCHING_RECOVERY) | _RECOVERY_KINDS)
 _TRANSIENT_ERROR_KINDS: frozenset[str] = frozenset({
     'mcp_tool_timed_out',
+    'mcp_tool_timeout_hard_exit',
     'mcp_tool_config_error',
     'mcp_tool_busy',
     'mcp_connection_failed',
     'error',  # per-file reindex failure: re-fires on the next edit of the file
+})
+_TELEMETRY_ONLY_KINDS: frozenset[str] = frozenset({
+    # A relay records this while intentionally replacing an old MCP session.
+    # The row may carry warn-level detail about the transport that ended, but
+    # it does not prove the reconnect failed.  Connection continuity belongs
+    # to live/status telemetry until a recovery-aware SLO owns that verdict.
+    'mcp_connection_closed',
 })
 
 
@@ -524,6 +532,8 @@ def _unresolved_transient(
         if not isinstance(row, dict) or not _is_error_row(row):
             continue
         kind = row.get('kind') if isinstance(row.get('kind'), str) else None
+        if kind in _TELEMETRY_ONLY_KINDS:
+            continue
         if kind in _LATCHING_RECOVERY:
             continue
         row['_file'] = fname
@@ -1378,6 +1388,60 @@ def _check_seed_drift() -> DoctorFinding:
     )
 
 
+def _check_uninstall_recovery() -> DoctorFinding:
+    """Inspect the external uninstall journal even when the home is absent."""
+    from daecore.daemon.uninstall_transaction import (
+        TransactionIntegrityError,
+        read_uninstall_transaction,
+    )
+
+    try:
+        record = read_uninstall_transaction()
+    except TransactionIntegrityError as exc:
+        return DoctorFinding(
+            'uninstall-recovery',
+            'FAIL',
+            f'uninstall recovery journal is invalid: {exc}; rerun the exact '
+            '`daecore uninstall` or `daecore install` operation to recover; '
+            'do not delete the journal as a stale lock',
+        )
+    if record is None:
+        return DoctorFinding(
+            'uninstall-recovery',
+            'OK',
+            'no uninstall transaction requires recovery',
+        )
+    if record.phase == 'complete':
+        if record.disposition in {'uninstalled', 'purged'}:
+            return DoctorFinding(
+                'uninstall-recovery',
+                'SKIP',
+                f'Daecore is {record.disposition}; `daecore install` clears the '
+                'startup fence only after rebuilding the home',
+            )
+        return DoctorFinding(
+            'uninstall-recovery',
+            'OK',
+            f'uninstall transaction completed ({record.disposition})',
+        )
+    if record.phase == 'prepared':
+        return DoctorFinding(
+            'uninstall-recovery',
+            'WARN',
+            'an uninstall was prepared but not committed; the next guarded '
+            'Daecore command will roll staging back automatically',
+        )
+    detail = f'; last error: {record.last_error}' if record.last_error else ''
+    return DoctorFinding(
+        'uninstall-recovery',
+        'FAIL',
+        f'a committed uninstall requires automatic roll-forward '
+        f'(phase={record.phase}, scope={record.intent.get("scope")}){detail}; '
+        'rerun `daecore uninstall` or `daecore install`; do not delete the '
+        'journal as a stale lock',
+    )
+
+
 # === Reporting helpers ===
 
 
@@ -1484,6 +1548,7 @@ CHECK_REGISTRY: tuple[tuple[str, Callable, str], ...] = (
     ('python', _check_python, ARG_NONE),
     ('runtime-install', _check_runtime_install_isolation, ARG_NONE),
     ('sqlite-vec', _check_sqlite_vec, ARG_NONE),
+    ('uninstall-recovery', _check_uninstall_recovery, ARG_NONE),
     ('runtime-current', _check_runtime_current, ARG_NONE),
     ('fs-virtualization', _check_fs_virtualization, ARG_CONFIG),
     ('daemon-pidfile', _check_daemon_pidfile, ARG_NONE),
@@ -1640,7 +1705,7 @@ def run_fix(
     project_root: Path,
     yes: bool,
     dry_run: bool,
-    emit_json: bool,
+    flow=None,
 ) -> int:
     """Drive the safety-tier remediation pass over ``checks``.
 
@@ -1648,11 +1713,15 @@ def run_fix(
     fixable findings); 1 when at least one remediation failed or
     required a prompt the operator didn't pass with --yes.
     """
+    from dataclasses import replace
+
+    from daecore.cli.approval import ApprovalDecision, approve_binary
     from daecore.doctor.remediation import (
         RemediationContext,
         RemediationOutcome,
-        classify,
-        dispatch,
+        SafetyTier,
+        apply_resolved_remediation,
+        resolve_remediation,
     )
 
     ctx = RemediationContext(
@@ -1662,9 +1731,69 @@ def run_fix(
         config=config,
     )
 
+    # Resolve tier/applicability for the complete pass before applying any
+    # repair. PROMPT approval then selects rows from this unchanged plan;
+    # AUTO remains approval-free and INTERACTIVE/UNFIXABLE never gains an
+    # apply path from --yes.
+    resolution_cache: dict[str, object] = {}
+    planned = [
+        (
+            finding,
+            resolve_remediation(
+                finding.name,
+                finding.status,
+                ctx=ctx,
+                cache=resolution_cache,
+            ),
+        )
+        for finding in checks
+    ]
+    if flow is not None:
+        flow.stage(
+            'resolved',
+            'Resolved remediation plan',
+            detail=f'{sum(1 for finding, _plan in planned if finding.status != "OK")} '
+                   'applicable finding(s)',
+        )
+    prompt_approvals: dict[int, ApprovalDecision] = {}
+    prompt_count = sum(
+        1
+        for finding, plan in planned
+        if finding.status != 'OK' and plan.entry.tier is SafetyTier.PROMPT
+    )
+    if flow is not None:
+        flow.stage(
+            'approval' if prompt_count and not dry_run else 'preflight',
+            'Repair approval',
+            detail=(
+                'dry-run; approval not required'
+                if dry_run
+                else f'{prompt_count} PROMPT repair(s) via '
+                     f'{"--yes" if yes else "interactive confirmation"}'
+                if prompt_count
+                else 'AUTO repairs require no approval; manual repairs remain manual'
+            ),
+        )
+    for index, (finding, plan) in enumerate(planned):
+        if finding.status == 'OK' or plan.entry.tier is not SafetyTier.PROMPT:
+            continue
+        prompt_approvals[index] = approve_binary(
+            prompt=f'{plan.entry.description} Apply this repair?',
+            assume_yes=yes,
+            dry_run=dry_run,
+            stream=sys.stderr,
+        )
+
+    if flow is not None:
+        flow.stage(
+            'apply',
+            'Preview remediation plan' if dry_run else 'Apply remediation plan',
+            detail='dry-run' if dry_run else 'tier-gated unchanged plan',
+        )
     fix_rows: list[dict] = []
     any_unresolved = False
-    for finding in checks:
+    applied_outcomes: dict[str, RemediationOutcome] = {}
+    for index, (finding, plan) in enumerate(planned):
         name = finding.name
         status = finding.status
         if status == 'OK':
@@ -1676,26 +1805,33 @@ def run_fix(
                 'detail': '',
             })
             continue
-        entry = classify(name)
-        outcome: RemediationOutcome = dispatch(name, status, ctx=ctx)
-        if outcome.status in ('error', 'prompt-required', 'skipped'):
+        approval = prompt_approvals.get(index)
+        if approval is not None and not approval.approved:
+            outcome = RemediationOutcome(
+                status='prompt-required',
+                detail=(
+                    f'{plan.entry.description} {approval.detail}'.strip()
+                    if approval.detail
+                    else f'{plan.entry.description} Repair was not approved.'
+                ),
+            )
+        else:
+            row_ctx = replace(ctx, yes=True) if approval is not None else ctx
+            if plan.execution_key and plan.execution_key in applied_outcomes:
+                outcome = applied_outcomes[plan.execution_key]
+            else:
+                outcome = apply_resolved_remediation(plan, ctx=row_ctx)
+                if plan.execution_key:
+                    applied_outcomes[plan.execution_key] = outcome
+        if outcome.status in ('error', 'prompt-required', 'skipped', 'sidecar'):
             any_unresolved = True
         fix_rows.append({
             'name': name,
             'status': status,
-            'tier': entry.tier.value,
+            'tier': plan.entry.tier.value,
             'remediation': outcome.status,
             'detail': outcome.detail,
         })
-
-    if emit_json:
-        print(json.dumps({
-            'mode': 'fix',
-            'dry_run': dry_run,
-            'rows': fix_rows,
-            'unresolved': any_unresolved,
-        }, indent=2))
-        return 1 if any_unresolved else 0
 
     # The step glyph reflects the REMEDIATION outcome, not the finding status:
     # a WARN that got fixed is a ✓, an OK left untouched is a ✓, an error or a
@@ -1710,27 +1846,70 @@ def run_fix(
         'skipped': 'skip',
         'sidecar': 'skip',
     }
-    term.header('daecore doctor', 'fix (dry-run)' if dry_run else 'fix', stream=sys.stdout)
+    if flow is None:
+        term.header('daecore doctor', 'fix (dry-run)' if dry_run else 'fix', stream=sys.stdout)
     for row in fix_rows:
         # Detail keeps the remediation + tier text the operator (and tests)
         # rely on: "(auto) fixed", "(prompt) prompt-required", etc., plus any
         # remediation note appended after a separator.
-        detail = f"({row['tier']}) {row['remediation']}"
+        displayed_remediation = (
+            'would fix'
+            if dry_run and row['remediation'] == 'fixed'
+            else row['remediation']
+        )
+        detail = f"({row['tier']}) {displayed_remediation}"
         if row['detail']:
             detail += f" — {row['detail']}"
         term.step(
-            _remediation_status.get(row['remediation'], 'info'),
+            'info'
+            if dry_run and row['remediation'] == 'fixed'
+            else _remediation_status.get(row['remediation'], 'info'),
             row['name'],
             detail=detail,
             stream=sys.stdout,
         )
     if any_unresolved:
-        term.summary(
-            'some findings need operator action; re-run with --yes for '
-            'PROMPT-tier items, or address UNFIXABLE rows manually',
-            ok=False,
-            stream=sys.stdout,
-        )
+        if flow is not None:
+            flow.stage(
+                'verify',
+                'Verify remediation preview' if dry_run else 'Verify remediation',
+                detail='unresolved findings remain',
+            )
+        if flow is not None:
+            flow.finish(
+                'failed',
+                detail=(
+                    'preview found actions that still require an operator'
+                    if dry_run
+                    else 'operator or manual action remains'
+                ),
+            )
+        else:
+            term.summary(
+                'some findings need operator action; re-run with --yes for '
+                'PROMPT-tier items, or address UNFIXABLE rows manually',
+                ok=False,
+                stream=sys.stdout,
+            )
         return 1
-    term.summary('all fixable findings resolved', stream=sys.stdout)
+    if flow is not None:
+        flow.stage(
+            'verify',
+            'Verify remediation preview' if dry_run else 'Verify remediation',
+            detail=(
+                'all fixable findings have an applicable plan'
+                if dry_run
+                else 'all fixable findings resolved'
+            ),
+        )
+        flow.finish(
+            'ready',
+            detail=(
+                    'applicable repair plan verified; no changes applied'
+                if dry_run
+                else 'all fixable findings resolved'
+            ),
+        )
+    else:
+        term.summary('all fixable findings resolved', stream=sys.stdout)
     return 0

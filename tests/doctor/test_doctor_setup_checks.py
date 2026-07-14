@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -398,9 +399,37 @@ class SetupTemplateDriftExemptionTests:
     def test_claude_json_missing_entry_still_flags(self, monkeypatch, tmp_path):
         from daecore.setup.merge import MergeAction
         self._patch_plan(monkeypatch, [
-            self._plan('claude', '.claude.json', MergeAction.MERGE_KEYS),
+            SimpleNamespace(
+                host='claude',
+                enabled=True,
+                items=[
+                    SimpleNamespace(
+                        target_path=Path.home() / '.claude.json',
+                        merge_plan=SimpleNamespace(action=MergeAction.MERGE_KEYS),
+                    ),
+                    SimpleNamespace(
+                        target_path=Path.home() / '.claude/CLAUDE.md',
+                        merge_plan=SimpleNamespace(action=MergeAction.NOOP),
+                    ),
+                ],
+            ),
         ])
         finding = _doctor_check_setup_template_drift(tmp_path)
         # A MISSING daecore entry (MERGE_KEYS, not CUSTOMIZED) is real → not exempt.
         assert finding.status == 'WARN'
         assert '.claude.json' in finding.message
+
+    def test_detected_but_unowned_host_is_out_of_scope(
+        self, monkeypatch, tmp_path,
+    ):
+        """Detection proves availability, not consent or Daecore ownership."""
+        from daecore.setup.merge import MergeAction
+
+        self._patch_plan(monkeypatch, [
+            self._plan('cursor', '.cursor/rules/daecore.mdc', MergeAction.CREATE),
+        ])
+
+        finding = _doctor_check_setup_template_drift(tmp_path)
+
+        assert finding.status == 'OK'
+        assert 'all installed host templates are current' in finding.message

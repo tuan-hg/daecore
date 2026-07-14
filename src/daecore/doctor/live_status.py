@@ -309,48 +309,52 @@ def render_snapshot(snapshot: dict) -> Any:
     Returns the Rich Table object; the caller decides whether to print
     it once or feed it into ``rich.live.Live`` for refresh.
     """
-    from rich.table import Table
-
-    table = Table(title='daecore status', show_header=True, header_style='bold')
-    table.add_column('Field', style='cyan', no_wrap=True)
-    table.add_column('Value')
+    from daecore import term
 
     alive = snapshot.get('alive')
     alive_label = '[green]alive[/green]' if alive else '[red]down[/red]'
-    table.add_row('state', alive_label)
-    table.add_row('version', _fmt_str(snapshot.get('version')))
-    table.add_row('runtime fingerprint', _fmt_str(snapshot.get('runtime_fingerprint')))
-    table.add_row('pid', _fmt_int(snapshot.get('pid')))
-    table.add_row('bind', _fmt_bind(snapshot.get('host'), snapshot.get('port')))
-    table.add_row('uptime', _fmt_duration(snapshot.get('uptime_sec')))
-    table.add_row('heartbeat age', _fmt_duration(snapshot.get('heartbeat_age_sec')))
-    table.add_row('in-flight', _fmt_int(snapshot.get('in_flight')))
-    table.add_row('drain', _fmt_str(snapshot.get('drain_state')))
-    table.add_row('last request', _fmt_str(snapshot.get('last_request_at')))
-    table.add_row('last index duration', _fmt_duration_ms(snapshot.get('last_index_duration_ms')))
+    rows = [
+        ('state', alive_label),
+        ('version', _fmt_str(snapshot.get('version'))),
+        ('runtime fingerprint', _fmt_str(snapshot.get('runtime_fingerprint'))),
+        ('pid', _fmt_int(snapshot.get('pid'))),
+        ('bind', _fmt_bind(snapshot.get('host'), snapshot.get('port'))),
+        ('uptime', _fmt_duration(snapshot.get('uptime_sec'))),
+        ('heartbeat age', _fmt_duration(snapshot.get('heartbeat_age_sec'))),
+        ('in-flight', _fmt_int(snapshot.get('in_flight'))),
+        ('drain', _fmt_str(snapshot.get('drain_state'))),
+        ('last request', _fmt_str(snapshot.get('last_request_at'))),
+        ('last index duration', _fmt_duration_ms(snapshot.get('last_index_duration_ms'))),
+    ]
 
     _mw = snapshot.get('models_warm')
-    table.add_row('models', 'warm' if _mw else ('cold' if _mw is not None else '-'))
-    table.add_row('accelerator', _fmt_accelerator(snapshot.get('accelerator')))
-    table.add_row('idle shutdown in', _fmt_duration(snapshot.get('idle_countdown_sec')))
+    rows.append(('models', 'warm' if _mw else ('cold' if _mw is not None else '-')))
+    rows.append(('accelerator', _fmt_accelerator(snapshot.get('accelerator'))))
+    rows.append(('idle shutdown in', _fmt_duration(snapshot.get('idle_countdown_sec'))))
 
     health_error = snapshot.get('health_error')
     if health_error:
-        from rich.markup import escape
-        table.add_row('health', f'[yellow]{escape(str(health_error))}[/yellow]')
+        rows.append(('health', f'[yellow]{term.escape_markup(health_error)}[/yellow]'))
 
     update = snapshot.get('last_update') or {}
-    table.add_row('last auto-update', _fmt_update(update))
+    rows.append(('last auto-update', _fmt_update(update)))
 
-    table.add_row('mcp clients', _fmt_mcp_connections(snapshot.get('mcp_connections')))
-    table.add_row('recent events', _fmt_event_summary(snapshot.get('event_summary')))
+    rows.append(('mcp clients', _fmt_mcp_connections(snapshot.get('mcp_connections'))))
+    rows.append(('recent events', _fmt_event_summary(snapshot.get('event_summary'))))
 
     scope_state = snapshot.get('scope_state') or {}
     mode = scope_state.get('mode') if isinstance(scope_state, dict) else None
-    table.add_row('scope mode', _fmt_str(mode))
+    rows.append(('scope mode', _fmt_str(mode)))
 
-    table.add_row('daecore_home', _fmt_str(snapshot.get('daecore_home')))
-    return table
+    rows.append(('daecore_home', _fmt_str(snapshot.get('daecore_home'))))
+    return term.rich_table(
+        title='daecore status',
+        columns=(
+            ('Field', {'style': 'cyan', 'no_wrap': True}),
+            ('Value', {}),
+        ),
+        rows=rows,
+    )
 
 
 def _fmt_str(value: Any) -> str:
@@ -456,22 +460,12 @@ def run_live(*, refresh_sec: float = 1.0, daecore_home: Path | None = None) -> i
     termination; any unexpected exception propagates so the operator
     sees the traceback.
     """
-    from rich.console import Console
-    from rich.live import Live
+    from daecore import term
 
-    console = Console()
-    try:
-        with Live(
-            render_snapshot(build_snapshot(daecore_home=daecore_home)),
-            console=console,
-            refresh_per_second=max(1.0, 1.0 / refresh_sec),
-            screen=False,
-        ) as live:
-            while True:
-                time.sleep(refresh_sec)
-                live.update(render_snapshot(build_snapshot(daecore_home=daecore_home)))
-    except KeyboardInterrupt:
-        return 0
+    return term.live_loop(
+        lambda: render_snapshot(build_snapshot(daecore_home=daecore_home)),
+        refresh_sec=refresh_sec,
+    )
 
 
 __all__ = [

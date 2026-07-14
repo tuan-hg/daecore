@@ -95,7 +95,6 @@ def test_info_when_workspace_not_registered(tmp_path):
     from daecore.workspace.registry import WorkspaceEntry, register_workspace
 
     cfg = _make_config(tmp_path, is_global=True)
-    repo_root = Path(cfg.repo_root)
 
     # Register a DIFFERENT workspace so the registry exists but cwd is absent.
     other_root = tmp_path / 'other'

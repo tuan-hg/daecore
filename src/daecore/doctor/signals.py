@@ -40,6 +40,7 @@ DoctorStatus = Literal['OK', 'WARN', 'FAIL', 'SKIP', 'INFO', 'ACTIVATION']
 SignalName = Literal[
     'python',
     'runtime-install',
+    'uninstall-recovery',
     'sqlite-vec',
     'runtime-current',
     'fs-virtualization',

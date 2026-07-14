@@ -193,7 +193,7 @@ class DaemonHealthRemediationTierTests:
             lambda project_root: [project_root / 'host.json'],
         )
 
-        def _align(paths, *, apply):  # noqa: A002
+        def _align(paths, *, apply, **_kwargs):  # noqa: A002
             align_calls.append((tuple(paths), apply))
             return HostAlignReport(hosts=[])
 
