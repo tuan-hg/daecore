@@ -69,9 +69,28 @@ None of those rows alone is novel. The combination — local, structure-aware, i
 ## Install
 
 ```bash
-pipx install daecore
-daecore install --yes  # config + warm + setup + absorb + refresh + doctor
+pipx upgrade --install daecore  # install the seed, or update it when present
+daecore update                   # converge the managed side-by-side runtime
+daecore install --host detected --yes  # resolve detected hosts, then bootstrap
 ```
+
+The three commands are safe to rerun as one bootstrap block. An unchanged
+published runtime makes `daecore update` a true no-op, and an already-ready
+workspace makes `daecore install` verify and skip current work. Keep the
+`daecore update` step: running `pipx upgrade --install` changes the seed environment, while the
+managed runtime used by Daecore hosts changes only through the side-by-side
+updater. If an in-place package refresh has already replaced the runtime files,
+install safely replaces an ownership-proven stale daemon before proving MCP
+readiness. Re-running the same installed artifact leaves the serving daemon and
+unchanged durable state alone. Bare updates stay within the installed major version; after reviewing
+a new major's changelog, select it explicitly with
+`daecore update --source daecore==<version>`.
+
+`--yes` approves the same already-resolved binary install plan as an
+interactive yes. It does not select newly detected Claude/Codex memory
+sources; use `--confirm-detected` only when every detected source should be
+imported. Install finishes as `ready`, `memory-ready`, or `partial` after a
+live daemon + MCP readiness check rather than treating exit alone as proof.
 
 Language note: v1 defaults are English-focused (`Alibaba-NLP/gte-modernbert-base`
 embedder and `daecore/gte-reranker-modernbert` reranker). Non-English
@@ -83,13 +102,14 @@ baseline; configure and evaluate a multilingual model before relying on it.
 
 ONNX Runtime CPU, DirectML, and CUDA wheels share the same import
 namespace. `fastembed` declares a dependency on the CPU package name, so
-Daecore keeps the base install CPU-safe. `daecore install --yes` switches
+Daecore keeps the base install CPU-safe. `daecore install --host detected --yes` switches
 GPU-capable machines before refresh starts; `doctor --fix --yes` runs the
 same remediation when you diagnose an existing install.
 
 ```bash
-pipx install daecore
-daecore install --yes                  # installs DirectML/CUDA before refresh
+pipx upgrade --install daecore
+daecore update
+daecore install --host detected --yes  # installs DirectML/CUDA before refresh
 ```
 
 Manual equivalent:
@@ -170,8 +190,9 @@ files being written concurrently.
 
 ```bash
 cd your-project/
-pipx install daecore         # once per machine
-daecore install --yes        # config + warm + setup + absorb + refresh + doctor
+pipx upgrade --install daecore  # safe for first install and later updates
+daecore update                  # no-op when the managed runtime is current
+daecore install --host detected --yes  # verifies and skips already-current work
 daecore search "how to handle webhook signatures"
 daecore console               # open Daecore Console in the browser
 ```
@@ -181,6 +202,11 @@ source layout when `daecore.toml` is missing; repos with a `docs/`
 folder are indexed automatically via the built-in default config.
 A `daecore.toml` can be added at any time to pin sources, parsers, or
 scope; see [`docs/configuring.md`](docs/configuring.md).
+
+`ready` means daemon, MCP, and a populated corpus index were verified.
+`memory-ready` means daemon, MCP, and generated memory are usable but no
+indexed corpus is available yet. `partial` names deliberate operator-selected
+skips; a required step or readiness-proof failure reports `failed` instead.
 
 See [`docs/quickstart.md`](docs/quickstart.md) for the longer walkthrough and [`docs/ai-workflow-template.md`](docs/ai-workflow-template.md) for optional source-layout patterns that make recall easier to maintain.
 
@@ -206,7 +232,7 @@ The MCP write surface is intentionally narrow. `remember` writes generated memor
 
 | Command | Purpose |
 |---|---|
-| `daecore install [--yes]` | Happy-path bootstrap: config, model warm, host setup, workspace registration, refresh, and doctor |
+| `daecore install (--host NAME ... \| --host detected \| --plan FILE) [--yes] [--confirm-detected]` | Bootstrap config, models, host setup, workspace intake (`absorb`), refresh, and doctor; verifies daemon + MCP before reporting readiness |
 | `daecore runtime warm` | Warm local cache with embedder + reranker bundles (~150 MB) |
 | `daecore setup` | Wire Daecore into agent hosts — user-scope by default (`~/.claude`, `~/.codex`, `~/.cursor`); `--scope project` for an in-repo install |
 | `daecore refresh [--all]` | Re-index the current workspace (full rebuild with content-hash embedding reuse); `--all`/`--global` rebuilds every registered workspace |
@@ -222,6 +248,7 @@ The MCP write surface is intentionally narrow. `remember` writes generated memor
 | `daecore search QUERY` | Ad-hoc retrieval against the index |
 | `daecore report stats` | Index health snapshot |
 | `daecore doctor` | Run health checks, including install/runtime, filesystem, MCP, index, and memory-store state; exits 1 on any FAIL |
+| `daecore uninstall [--yes] [--purge --confirm-purge PURGE]` | Remove host wiring and the system while preserving the encrypted memory bundle; purge requires typed intent |
 | `daecore console` | Launch Daecore Console (localhost FastAPI + React UI) |
 | `daecore report explain QUERY` | Show retrieval provenance and the evidence contract for each hit |
 | MCP `brief(QUERY)` | Compose canonical corpus hits plus lifecycle-gated generated memory for agents |
@@ -286,6 +313,7 @@ Full details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 | Doc | What it covers |
 |---|---|
 | [`docs/quickstart.md`](docs/quickstart.md) | Fastest path from zero to first useful query |
+| [`docs/cli-approvals.md`](docs/cli-approvals.md) | `--yes`, typed purge intent, dry-run, and install readiness contracts |
 | [`docs/why-daecore.md`](docs/why-daecore.md) | What problem this solves, who should care |
 | [`docs/ai-workflow-template.md`](docs/ai-workflow-template.md) | Optional source-layout patterns — four logical shapes, archive-rotation threshold |
 | [`docs/configuring.md`](docs/configuring.md) | Every `daecore.toml` field, every parser option, every env var |

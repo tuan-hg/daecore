@@ -6,15 +6,171 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: the recommended pipx bootstrap is repeatable and update-aware
+  (2026-07-13).** Public install examples now use
+  `pipx upgrade --install daecore`, followed by `daecore update` and
+  `daecore install --host detected --yes`. The pipx command installs or updates the seed;
+  the managed updater performs the one-time side-by-side migration or converges
+  seed drift. A bare published update now exits without acquiring mutation
+  locks, stopping the daemon, or reinstalling when the active managed runtime
+  already matches the current published version. Re-running the workspace
+  install independently verifies the frozen plan, skips an index refresh only
+  when the serving generation, exact source set, and build-persisted discovery
+  candidate paths and content hashes are current, and preserves
+  byte-identical native-import and filesystem acknowledgement receipts. An
+  index build now streams every discovery candidate once into a short-lived,
+  disk-backed snapshot. Admission, parsing (including declared files rejected
+  by the discovery lane), and frontmatter facet planning consume those exact
+  bytes. Each source also carries its exact resolved path membership, so a file
+  cannot enter through a live glob after approval and disappear before the
+  final check. The copy remains private through final pre-publication
+  revalidation, then is released immediately after commit or refusal; daemon
+  and watcher resolves never retain it. The build discards its candidate generation if
+  the content-addressed inventory changes before publication, and `absorb`
+  carries the same frozen plan through approval instead of rebuilding from a
+  receipt-free config. Consumed build configs fail closed on reuse. An
+  in-place wheel or pipx seed refresh is also safe: install replaces an
+  ownership-proven stale serving daemon before readiness checks, while a
+  byte-identical rerun leaves the daemon and durable install state untouched.
+  Runtime updates now distinguish an adopted existing side-by-side build from
+  a fresh install, include the restart step in reported elapsed time, and show
+  deferred rollback restarts instead of implying that the daemon relaunched.
+  Runtime history also renders an unchanged target/current version only once.
+
+- **Changed: destructive approval and `--yes` now share one resolved-plan
+  contract (2026-07-13).** `--yes` is only the unattended affirmative answer
+  to a binary prompt; it no longer changes template-refresh merge behavior or
+  selects among native-memory sources or setup hosts. Install uses
+  `--confirm-detected` for the explicit all-source selection, setup requires an
+  explicit host/plan in unattended runs, template refresh treats `--yes` like
+  interactive **all**, and doctor keeps AUTO, PROMPT, and manual remediation
+  tiers distinct. Major mutating verbs now render a connected lifecycle rail
+  across resolution, preflight, approval, apply, and verification while pipes
+  remain append-only and machine-readable output remains chrome-free. Routine
+  stages and success notices reuse one live row instead of accumulating in
+  scrollback; indeterminate work keeps a loader in that row and measurable work
+  temporarily replaces it with a progress bar. Warnings, failures, skips,
+  approval receipts, and final outcomes remain durable. Composed child commands
+  use the same transient-row contract without opening a second lifecycle rail.
+  Rich live renderers no longer replace process-wide stdout or stderr, so a
+  nested Windows progress bar keeps the original UTF-8 console stream and its
+  carriage-return frames remain one live row instead of becoming scrollback.
+  Setup
+  host selection and install's native-memory picker now share a background-free
+  checklist with symbol-based selection, aligned semantic columns, compact
+  group dividers, and explicit keyboard hints, avoiding low-contrast reverse
+  video across terminal themes. Install and update receipts now use the
+  tracked `D A E C ◉ R E` name in accent cyan, with no separate logo;
+  non-UTF-8 terminals replace `◉` with `O`. Lifecycle verdicts use natural outcome language
+  (`Success!`, `Ready`, `Memory ready`, `Needs attention`, `Cancelled`, and
+  `Failed`) while preserving the existing readiness states and exit codes.
+  Granted approvals, host-activation receipts, undo commands, and required
+  recovery guidance are explicitly durable even when routine events share the
+  live row. Persisted approval receipts now describe the accepted evidence
+  (`typed confirmation matched`, interactive approval, or recorded unattended
+  flags) instead of repeating the prospective prompt requirement. Long-lived daemon and console processes report startup as streaming
+  state and no longer claim a synthetic timed completion while still serving.
+
+- **Changed: command output now distinguishes plans, drift, and completed
+  mutations (2026-07-13).** Pending setup, update, reconcile, and host-alignment
+  work renders as a warning instead of a completed action. Dry-run receipts use
+  prospective wording such as `would_write`, `would remove`, and `would fix`,
+  and close by stating that no changes were applied. Setup check refusals now
+  use the normal designed error frame even when the source/editable-runtime
+  safety gate rejects the plan. Archon and verification Markdown reports use
+  consistent semantic headings and status fields, zero-result memory reads end
+  with timed verdicts, and source-tree `report info` resolves the packaged
+  version fallback instead of displaying `unknown`.
+
+- **Changed: purge requires intent-specific confirmation and excludes daemon
+  respawn during uninstall (2026-07-13).** Interactive
+  `daecore uninstall --purge` requires the exact typed token `PURGE`;
+  unattended purge requires both `--yes` and `--confirm-purge PURGE`. Dry-run
+  remains write-free without destructive confirmation. Full uninstall holds a
+  recoverable process-external maintenance lease from before daemon shutdown
+  through host unwiring, keychain/home work, and final verification; launcher,
+  relay, hook, and client spawn paths return a structured maintenance refusal
+  during that window. A non-secret external transaction journal rolls
+  interrupted pre-commit staging back and resumes committed removal
+  idempotently; a completed full removal remains tombstoned until install
+  rebuilds the home and proves live readiness. Install may restore its exact
+  approved host-wiring subplan behind that tombstone, but no standalone setup
+  or spawn path may bypass it. Launcher spawn coordination lives in a
+  dedicated sibling user-control namespace outside `DAECORE_HOME`, avoiding
+  a collision with the documented Windows `%LOCALAPPDATA%\daecore` home.
+  The approved system/store directory identities and destructive ownership
+  proofs are revalidated under both leases before the journal is committed or
+  any daemon/host mutation begins. Peer daemon startup ownership now remains a
+  bounded launcher wait state; destructive maintenance remains terminal.
+  Both automatic and explicitly in-process MCP modes therefore refuse a
+  completed purge without recreating the home.
+  A closed interactive input stream now becomes the same
+  no-mutation approval refusal as non-interactive input instead of escaping to
+  the crash logger.
+
+- **Changed: one-shot install reports evidence-backed readiness
+  (2026-07-13).** The install plan freezes source selection, host/scope
+  ceilings, workspace intake, automatic drift targets, and postconditions
+  before approval. Completion now starts a guarded daemon and proves a real
+  MCP initialize, tools list, and health call before reporting `ready` or
+  `memory-ready`; explicit operator-selected skips report `partial`, while a
+  required-stage or readiness failure reports `failed`. Recovered-memory
+  manifests remain in place until the live proof succeeds, and cleanup failure
+  downgrades the final state instead of overstating readiness. An already-ready
+  repeat install revalidates readiness without rebuilding a current workspace
+  index or rewriting unchanged consent and safety receipts; any source or
+  registry drift detected after approval fails closed instead of widening the
+  approved plan. Existing encrypted stores are recognized and preserved during
+  repeat install, and successful MCP transport probes no longer leak dependency
+  request logs into normal command output. Doctor template-drift checks now
+  assess only hosts with Daecore ownership evidence, matching `setup --check`.
+
+- **Fixed: uninstall recovery, install refresh, and workspace registration now
+  preserve their approved state across crashes and concurrency (2026-07-13).**
+  Purge journals retain every resolved physical store target, including the
+  target behind a removed symlink or junction, and cannot report `purged` until
+  each frozen target is absent. Recovery remains armed while residue survives
+  and converges after that exact target is removed. Daemon shutdown is
+  checkpointed only after the singleton is stopped or its absence is proven;
+  an unverifiable live owner aborts before host, keychain, home, or store
+  mutation. Install resolves exact source membership and immutable private
+  copies before approval, validates config and source preimages again before
+  index construction, consumes only those copies, and revalidates immediately
+  before generation publication. Workspace registry compare-and-swap now holds
+  a user-wide cross-process writer lock across read, comparison, merge, fsync,
+  and atomic replacement; unique same-directory temporary files prevent
+  publication collisions.
+
+- **Fixed: doctor no longer promotes recovered MCP lifecycle history into a
+  permanent warning (2026-07-13).** `mcp_connection_closed` remains available
+  in raw telemetry and `status --live` but is not an actionable
+  `event-log-errors` finding. Self-recovering
+  `mcp_tool_timeout_hard_exit` events use the existing recent-transient window,
+  while current failures and unresolved latching faults remain visible.
+
+- **Fixed: drift and machine-output recovery paths fail conservatively without
+  disabling service (2026-07-13).** Corrupt or non-UTF-8 drift/retry state is
+  treated as absent state, legacy timezone-naive retry deadlines are accepted
+  as UTC, and an early convergence configuration failure releases its mutex.
+  Searchers clear stale in-memory drift when an index disappears and continue
+  serving available results while returning exit `3` with a `daecore
+  reconcile` hint. Dotted schema versions are compared component-by-component
+  instead of as floats. Repeated JSON-report exception handling now uses one
+  envelope guard, unstable JSON help shares one grammatical notice, and the
+  unused doctor `--fix` JSON path was removed because `--fix --json` remains a
+  usage error.
+
 - **Changed: `daecore update` force-converges Daecore-owned host-config blocks
   (2026-07-10).** The update flow now refreshes every Daecore-owned block to the
   shipped template even when it has drifted or been edited, instead of skipping it
   and asking the operator to run `setup --refresh-templates`. Owned blocks are
   Daecore's operational surface; the merge is block-scoped, so surrounding user
   content — and any file carrying no Daecore marker — is never touched. Manual
-  `daecore setup` / `setup --refresh-templates` still preserve customization (skip,
-  or a `.new` sidecar). This ends the recurring "host configs stale" signal that a
-  plain update could not clear.
+  `daecore setup` / `setup --refresh-templates` surfaces customized owned
+  replacements for approval: a decline preserves the current block, while
+  interactive **all** and `--yes` apply the same displayed replacements. This
+  ends the recurring "host configs stale" signal that a plain update could not
+  clear.
 
 - **Changed: platform keychain entries are namespaced per Daecore home
   (2026-07-10).** Each install's master, recovery, and audit-vault keys are
@@ -1259,7 +1415,7 @@ Follow-up review hardened the encrypted-storage operator contract, daemon replac
   Claude Code setup now installs the daemon-backed prompt reflex hook,
   per-session dedup cache, local reflex telemetry, and SessionStart daemon
   auto-spawn hook from the Daecore package template. Fresh
-  `daecore install --yes` runs now get rich prompt-time context injection
+  `daecore install --host detected --yes` runs now get rich prompt-time context injection
   instead of only the lightweight hint path, and Claude setup is enabled
   even in projects with no pre-existing `.claude/` directory. The install
   plan also merges the Daecore primer into `~/.claude/CLAUDE.md` so the

@@ -20,8 +20,8 @@ primer.
 # Pick hosts interactively (Claude/AGENTS can be created on fresh projects)
 daecore setup
 
-# Non-interactive: install all detected hosts, no confirmation prompt
-daecore setup --host all --yes
+# Non-interactive: explicitly select detected hosts and approve their plan
+daecore setup --host detected --yes
 
 # Just check whether installed artefacts are current
 daecore setup --check         # exit 0 if current, 1 if stale
@@ -29,6 +29,33 @@ daecore setup --check         # exit 0 if current, 1 if stale
 # Refresh stale templates after `daecore update`
 daecore setup --refresh-templates
 ```
+
+For a repeatable package-and-workspace bootstrap, use:
+
+```bash
+pipx upgrade --install daecore
+daecore update
+daecore install --host detected --yes
+```
+
+The pipx command installs or updates the seed environment. `daecore update`
+then converges the managed side-by-side runtime and exits without mutation when
+that runtime is already current. `daecore install` independently resolves and
+verifies the workspace plan, skipping current artifacts instead of rewriting
+them. If the package files changed in place, install replaces an
+ownership-proven stale daemon before its readiness proof; an identical rerun
+keeps the current daemon and unchanged durable state. The `daecore update` step is required after an external
+`pipx upgrade --install` run;
+changing the seed alone does not switch the runtime used by configured hosts.
+Bare managed updates remain same-major; a new major stays inactive until its
+printed `daecore update --source daecore==<version>` command is run explicitly.
+
+When install needs to refresh the corpus, its approval covers the exact
+registered workspace set, resolved source membership, workspace configuration,
+and private content snapshots. A file or config added or changed while approval
+is open causes apply to refuse and request a new install run; it cannot enter the
+shared index through a later glob expansion. The same frozen inputs are checked
+again immediately before the new generation is published.
 
 ## Native memory import during `daecore install`
 
@@ -79,13 +106,14 @@ created/modified/deleted file events. The daemon also runs a daily native
 sync so expired native-delete archives are pruned even when no later file
 event arrives.
 
-Interactive installs prompt before importing newly detected sources.
-Local `daecore install --yes` accepts them. In CI, `--yes` does not accept
-newly detected external memory unless `--confirm-detected` is also passed.
-Non-interactive runs without `--yes` or `--confirm-detected` skip import
-and continue. Import tombstones live at `~/.daecore/import_tombstones.jsonl`
-so content intentionally dropped by decay or future drop-import commands is
-not re-imported unchanged.
+Interactive installs show a multi-select before importing newly detected
+sources. Generic `--yes` never answers that materially different selection,
+whether the command is local, scripted, or running in CI. Add
+`--confirm-detected` only when every newly detected source should be selected;
+otherwise new sources are shown and skipped while install continues.
+Previously consented sources remain selected. Import tombstones live at
+`~/.daecore/import_tombstones.jsonl` so content intentionally dropped by decay
+or future drop-import commands is not re-imported unchanged.
 
 For Codex, Claude Code, and Cursor MCP wiring, run setup from a
 non-editable Daecore install. Setup refuses to write those global MCP
@@ -187,6 +215,14 @@ $ daecore setup --plan setup.yaml --yes
 The plan file rejects unknown keys with an explicit error — typos can't
 silently disable a host.
 
+`--yes` approves the exact plan loaded from `setup.yaml`; it does not alter
+host selection or merge behavior. Without `--host` or `--plan`, a
+non-interactive setup refuses instead of guessing which hosts to install.
+Use `--host detected` to explicitly select the detection-backed defaults, which
+are also the preselected rows in the interactive host checklist. The retired
+`all` sentinel is rejected rather than treated as another spelling of this
+choice.
+
 ## Update flow
 
 1. `daecore update`
@@ -197,6 +233,11 @@ silently disable a host.
    - Walks every stale file.
    - For each, shows a diff and prompts `[y]es / [n]o / [a]ll / [q]uit`.
    - `[a]ll` accepts the rest without prompting; `[q]uit` stops cleanly.
+
+For unattended refresh, `--yes` has exactly the same replacement semantics as
+interactive `[a]ll`: every displayed customized replacement in the resolved
+plan is applied. It does not switch customized files to sidecars. A dry-run
+computes the same plan without writing and does not require approval.
 
 Customisation detection compares an on-disk content hash against the
 hash recorded at install. If you edited a Daecore-owned section, the
@@ -286,8 +327,36 @@ To remove everything, including the memory bundle and its OS-keychain entries
 (nothing survives; not reversible):
 
 ```bash
-daecore uninstall --purge
+daecore uninstall --purge                 # interactive: type PURGE
+daecore uninstall --purge --dry-run       # no destructive confirmation
+daecore uninstall --purge --yes --confirm-purge PURGE  # unattended
 ```
+
+For unattended purge, both flags and the exact token are required.
+`--yes` alone, `--confirm-purge PURGE` alone, a wrong token, or an unattended
+purge with neither flag refuses before mutation. Ordinary non-purge uninstall
+retains its yes/no approval contract and accepts `--yes` as that affirmative
+answer.
+
+Full uninstall and purge enter maintenance mode before stopping the daemon.
+Host hooks, relays, launchers, and clients defer daemon spawning until host
+unwiring, keychain work, home reduction, and final verification are complete.
+The process-external lease remains effective if the Daecore home is removed
+and safely recovers a stale owner after a crashed uninstaller. After a
+completed purge, automatic and explicitly in-process MCP launcher modes return
+the same structured uninstall result without recreating the home. Only a new
+approved install clears that durable barrier after rebuilding and verifying
+the system.
+
+The recovery journal also retains each resolved physical store target. If a
+store path was a link, removing the link does not hide the external target from
+recovery: purge stays incomplete until that frozen physical target is absent.
+Daemon shutdown is checkpointed only after the singleton is stopped or its
+absence is proven, so an unverifiable live daemon stops the operation before
+host files, keys, or homes are changed.
+
+See [CLI approvals and unattended operation](cli-approvals.md) for the full
+command-by-command contract.
 
 Manual removal of host wiring is also safe when you preserve sibling user entries:
 

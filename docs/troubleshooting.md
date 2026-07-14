@@ -16,6 +16,21 @@ with a fix hint.
 
 ## Install / setup
 
+### `daecore uninstall --purge --yes` refuses before removing anything
+
+**Cause:** purge needs a separate typed-intent token. Generic `--yes` is only
+the affirmative half of the unattended contract.
+
+**Fix:** preview without confirmation, or supply both unattended flags:
+
+```bash
+daecore uninstall --purge --dry-run
+daecore uninstall --purge --yes --confirm-purge PURGE
+```
+
+For an interactive purge, omit both flags and type `PURGE` when prompted.
+`--confirm-purge PURGE` alone does not bypass the normal interaction contract.
+
 ### `ModuleNotFoundError: No module named 'sqlite_vec'`
 
 **Cause:** install incomplete, or you're running the CLI from a different Python than the one daecore was installed into.
@@ -219,7 +234,8 @@ hyphens, or starts with a digit. Daecore names become MCP tool names
 **Cause:** your `daecore.toml` was written for a newer daecore
 than what's installed.
 
-**Fix:** either update daecore (`pip install -U daecore`) or
+**Fix:** either update Daecore (`pipx upgrade --install daecore`, then
+`daecore update`) or
 reset `schema_version = 1` in your toml. The schema rarely changes;
 this error usually means you copied a config from a future-version repo.
 
@@ -302,6 +318,12 @@ running after the hard-exit grace
 (`DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC`, default 5s), the daemon terminates so the
 launcher can respawn a clean process instead of leaving a runaway Python worker
 burning CPU/RAM.
+
+`mcp_connection_closed` is connection-lifecycle telemetry, including sessions
+that the stable relay deliberately replaces before reconnecting. It remains in
+the raw log and live-status history but does not by itself make doctor warn.
+Recent `mcp_connection_failed` and `mcp_tool_timeout_hard_exit` events remain
+actionable; recovered hard-exit history ages out of the default doctor view.
 
 For a live operator view, run:
 

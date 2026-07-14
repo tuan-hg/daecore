@@ -2,9 +2,10 @@
 
 Every `daecore.toml` field, every parser option, every environment variable.
 
-For a fast working setup, run `daecore install` and edit the generated
-file afterward. This doc is the reference for tuning, not the recommended
-starting point.
+For a fast working setup, run `daecore install`; convention discovery
+indexes Markdown under `docs/` and at the repository root without writing
+a config file. Create `daecore.toml` only when the built-in discovery rules
+need an explicit override. This doc is the reference for that tuning surface.
 
 ## Resolution order
 

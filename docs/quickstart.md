@@ -7,7 +7,8 @@ doesn't, [open an issue](https://github.com/tuan-hg/daecore/issues).
 ## Prerequisites
 
 - Python ≥ 3.12 (`python --version`)
-- `pipx` for the recommended isolated CLI install (`python -m pip install --user pipx`)
+- A current `pipx` for the recommended isolated CLI install
+  (`python -m pip install --user --upgrade pipx`)
 - A repository with at least one `.md` file you'd like indexed
 - ~150 MB of disk for the embedder + reranker (downloaded once)
 
@@ -17,15 +18,28 @@ on big corpora, but `daecore` works on CPU end-to-end.
 ## Install
 
 ```bash
-pipx install daecore
+pipx upgrade --install daecore
+daecore update
 ```
+
+This pair is safe for both first install and later updates. The pipx command
+installs or updates Daecore's seed environment; `daecore update` performs the
+one-time migration to the managed side-by-side runtime, converges a newer seed,
+or exits without mutation when the published runtime is already current. Do
+not omit the second command after `pipx upgrade --install`: hosts run the managed runtime,
+not the seed environment.
+
+Bare managed updates do not cross a major-version boundary. If pipx discovers
+a newer major, the current runtime remains active and `daecore update` prints
+the explicit pinned command to run after the changelog is reviewed.
 
 If you have a compatible GPU, `daecore install` detects CPU-only ONNX
 Runtime before refresh starts and offers to install the matching DirectML
-or CUDA runtime. For noninteractive installs, pass `--yes`:
+or CUDA runtime. For non-interactive installs, `--yes` gives the same
+affirmative answer to that resolved binary repair plan:
 
 ```bash
-daecore install --yes
+daecore install --host detected --yes
 ```
 
 The fixer keeps `fastembed`'s `onnxruntime` dependency metadata satisfied,
@@ -41,15 +55,28 @@ The acknowledgement leaves a persistent `fs_virtualization_acknowledged`
 doctor warning. To move an existing home, run
 `daecore store relocate --to <local-path>`.
 
-## The one command
+## Bootstrap the workspace
 
 ```bash
 cd your-project/
-daecore install --yes   # config + warm + setup + absorb + refresh + doctor
+daecore install --host detected --yes
 ```
 
-That's it — `daecore install --yes` walks the full bootstrap. Re-run any time;
-each step is idempotent (skips when already done).
+`daecore install --host detected --yes` walks the full workspace bootstrap. Re-run it any time;
+each step is idempotent, validates the current state, and skips mutations when
+the workspace is already ready. After an in-place package refresh it safely
+replaces an ownership-proven stale daemon; with the same installed artifact it
+keeps the current daemon and durable install state unchanged.
+
+The terminal verdict is evidence-based:
+
+- `ready` verifies the daemon, MCP initialize/tools/health, and a populated
+  ready corpus index.
+- `memory-ready` verifies the daemon, MCP, and generated-memory surface when
+  there is no indexed corpus yet.
+- `partial` identifies one or more explicit operator-selected skips and exits
+  `4` while remaining visibly partial.
+- `failed` identifies a required-stage or readiness-proof failure and exits `1`.
 
 For an interactive install, omit `--yes` and answer prompts directly:
 
@@ -61,11 +88,22 @@ Language note: v1 defaults to English-focused embedding and reranking
 models. Non-English corpora can be indexed, but configure and evaluate a
 multilingual model before relying on semantic recall quality.
 
-For CI / scripting, keep `--yes` to skip interactive prompts:
+For CI or scripting, select hosts explicitly and use `--yes` only as the
+affirmative answer to the displayed install plan:
 
 ```bash
-daecore install --yes --host all
+daecore install --host detected --yes
 ```
+
+`--host detected` explicitly resolves the detection-backed defaults that are
+preselected in the interactive checklist. `--yes` never chooses newly detected Claude/Codex native-memory
+sources. To select every detected source explicitly, add
+`--confirm-detected`; otherwise those new sources are shown and skipped while
+the rest of install continues. Previously consented sources remain eligible
+for import.
+
+See [CLI approvals and unattended operation](cli-approvals.md) for the
+complete parity, dry-run, and typed-purge contracts.
 
 ### The individual verbs (for power users)
 
@@ -75,8 +113,9 @@ you want to drive them individually:
 ```bash
 daecore runtime warm    # 1. Pull embedder + reranker bundles (~150 MB, one-time).
 daecore setup           # 2. Wire .claude/ .codex/ .cursor/ AGENTS.md hosts.
-daecore refresh         # 3. Index your markdown corpus.
-daecore doctor          # 4. Health checks; exits 1 on any [FAIL].
+daecore absorb          # 3. Register this workspace in the shared index.
+daecore refresh         # 4. Index your markdown corpus.
+daecore doctor          # 5. Health checks; exits 1 on any [FAIL].
 
 daecore search "how to handle webhook signatures"
 ```
@@ -197,19 +236,20 @@ Env overrides on the launcher side:
 
 | Env | Default | Effect |
 |---|---|---|
-| `DAECORE_DAEMON_MODE` | `auto` | `auto` (probe-then-spawn-then-proxy) / `off` (in-process stdio, pre-daemon) / `force` (proxy or fail) |
+| `DAECORE_DAEMON_MODE` | `auto` | `auto` (probe, spawn if needed, then proxy or refuse) / `off` (explicit in-process stdio) / `force` (proxy or fail) |
 | `DAECORE_DAEMON_URL` | (from pidfile) | Override target URL |
 | `DAECORE_DAEMON_PORT` | `7424` | Port hint when no pidfile exists yet |
-| `DAECORE_SPAWN_TIMEOUT` | `30` | Seconds to wait for spawn before falling back to in-process |
-| `DAECORE_HOME` | `~/.daecore` | Pidfile + spawn-lock directory |
+| `DAECORE_SPAWN_TIMEOUT` | `60` | Seconds to wait for daemon readiness before refusing; automatic mode never falls back to an uncoordinated in-process server |
+| `DAECORE_HOME` | `~/.daecore` | System state, including the daemon pidfile; launcher spawn coordination lives in a process-external user control directory so purge cannot remove its guard |
 
 ## What `daecore install` actually does
 
-`daecore install` writes a `daecore.toml` when none exists, using an
-internal zero-config default that indexes `docs/**/*.md` (plus any
-`*.md` at the repo root). It then wires AI-assistant hosts and indexes
-the corpus. A repo with a `docs/` folder works without any manual
-config.
+`daecore install` uses convention discovery when no `daecore.toml`
+exists: Markdown under `docs/` plus Markdown files at the repository
+root are indexed without writing configuration into the project. A
+valid existing `daecore.toml` remains the explicit power-user override.
+If that file is malformed, install preserves a timestamped backup and
+continues with convention discovery.
 
 To customise indexing, create or edit `daecore.toml` directly — see
 [`configuring.md`](configuring.md) for every field.

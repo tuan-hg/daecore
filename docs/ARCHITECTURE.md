@@ -203,7 +203,7 @@ normal full rebuild.
 
 | Command | Purpose |
 |---|---|
-| `daecore install [--yes]` | Happy-path bootstrap: config, model warm, host setup, workspace registration, refresh, and doctor |
+| `daecore install (--host NAME ... \| --host detected \| --plan FILE) [--yes] [--confirm-detected]` | Bootstrap config, model warm, host setup, workspace intake (`absorb`), refresh, and doctor; prove daemon + MCP readiness before the final state |
 | `daecore runtime warm` | Warm local cache with embedder + reranker bundles (~150 MB) |
 | `daecore setup` | Wire Daecore into agent hosts (.claude/, .codex/, .cursor/, AGENTS.md) |
 | `daecore refresh [--incremental]` | Re-index source files; default is a full metadata rebuild with content-hash embedding reuse, `--incremental` applies source-file deltas |
