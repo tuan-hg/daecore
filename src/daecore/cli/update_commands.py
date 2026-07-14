@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from daecore import term
+from daecore.cli import data
 
 # Terminal presentation rides `daecore.term` exclusively: the captured
 # install stages flow through one live phase group, with `term.step`/
@@ -153,10 +154,14 @@ def _cwd_workspace_label() -> str | None:
             return ident.display_name
         return None
     except Exception as exc:  # noqa: BLE001 — fail-soft: a broken probe must never block the update
-        print(term.style(
-            f'· workspace probe failed ({exc.__class__.__name__}) — treating cwd as not a '
-            f'workspace; reconcile will be skipped, run `daecore reconcile` manually',
-            'dim', stream=sys.stderr), file=sys.stderr)
+        term.step(
+            'warn', f'workspace probe failed ({exc.__class__.__name__})',
+            detail=(
+                'treating cwd as not a workspace; reconcile will be skipped. '
+                'Run `daecore reconcile` manually'
+            ),
+            stream=sys.stderr,
+        )
         return None
 
 
@@ -278,7 +283,7 @@ def _templates_current(daecore_exe: str, workspace: Path) -> bool:
     callers pass the workspace when present and cwd() otherwise.
     """
     proc = subprocess.run(
-        [daecore_exe, 'setup', '--host', 'all', '--check'],
+        [daecore_exe, 'setup', '--check'],
         cwd=str(workspace), capture_output=True, text=True,
         encoding='utf-8', errors='replace',  # daecore emits UTF-8 glyphs; never cp1252-decode
     )
@@ -307,6 +312,25 @@ def _code_current(source_hash: str | None, current_rt: Path | None) -> bool:
     if marker.get('source_hash') != source_hash:
         return False
     return marker.get('runtime_target') == (str(current_rt) if current_rt is not None else '')
+
+
+def _published_code_current(
+    target_version: str,
+    current_rt: Path | None,
+) -> bool:
+    """True when the active managed runtime is exactly the published target.
+
+    A matching package version in the pipx seed is insufficient: the first
+    managed update must still migrate that seed into ``runtime/current``.
+    Requiring both the runtime-directory identity and its out-of-process
+    distribution version also prevents a same-base local ``+src`` runtime from
+    being mistaken for the published artifact.
+    """
+    if current_rt is None:
+        return False
+    if current_rt.name != f'daecore-{target_version}':
+        return False
+    return _installed_version(current_rt) == target_version
 
 
 def _reconcile_pending(args) -> bool:
@@ -410,8 +434,8 @@ def _run(cmd: list[str], *, check: bool = True, quiet: bool = False,
         if proc.returncode != 0:
             tail = (proc.stdout or '') + (proc.stderr or '')
             if tail.strip():
-                sys.stderr.write(tail if tail.endswith('\n') else tail + '\n')
-                sys.stderr.flush()
+                rendered = tail if tail.endswith('\n') else tail + '\n'
+                data.emit(rendered, stream=sys.stderr, end='', flush=True)
     else:
         proc = subprocess.run(cmd, env=merged_env, cwd=cwd)
     if check and proc.returncode != 0:
@@ -428,7 +452,7 @@ def _refresh_host_configs(exe: str) -> int:
     exact command so their ownership semantics cannot drift.
     """
     return _run(
-        [exe, 'setup', '--host', 'all', '--yes', '--force'],
+        [exe, 'setup', '--refresh-templates', '--yes', '--force'],
         check=False,
         quiet=True,
     )
@@ -593,11 +617,12 @@ def _update_receipt(
     restarted: bool,
     ok: bool,
     reconcile_deferred: bool = False,
+    connected: bool = False,
 ) -> None:
     """One closing summary: version transition, reconcile outcome
     (only when a reconcile actually ran — ``None`` means none was planned),
     daemon state. Quiet-instrument shape; the update moment closes with the
-    DC-monogram brand banner (interactive TTY only — silent when piped, so
+    Daecore wordmark (interactive TTY only — silent when piped, so
     machine consumers see only data).
 
     ``reconcile_deferred`` is the install-succeeded-but-reconcile-pending story:
@@ -606,13 +631,17 @@ def _update_receipt(
     error tail), but it is NOT fully converged either — the verb exits DRIFT and
     the receipt says a `daecore reconcile` is pending."""
     if not ok and not reconcile_deferred:
-        term.summary('update finished with errors', elapsed=elapsed, ok=False, stream=sys.stdout)
         if host_rc:
-            print(term.style('  host config refresh failed — re-run `daecore setup` '
-                             '(see output above)', 'dim', stream=sys.stdout))
+            term.fix_hint('daecore setup', stream=sys.stdout)
         if reconcile_rc:
-            print(term.style('  re-run `daecore reconcile` to retry (see output above)',
-                             'dim', stream=sys.stdout))
+            term.fix_hint('daecore reconcile', stream=sys.stdout)
+        if not connected:
+            term.summary(
+                'update failed',
+                elapsed=elapsed,
+                ok=False,
+                stream=sys.stdout,
+            )
         return
 
     if version_before and version_after and version_before != version_after:
@@ -627,12 +656,20 @@ def _update_receipt(
     rows.append(('daemon',
                  'restarted on new runtime' if restarted else 'relaunches on next tool call'))
     term.panel('changed', rows, stream=sys.stdout)
-    term.summary(
-        'update complete — reconcile pending' if reconcile_deferred else 'update complete',
-        elapsed=elapsed, stream=sys.stdout,
-    )
     from daecore.term import brand_banner
-    brand_banner(version=version_after, tagline='updated', monogram=True, stream=sys.stdout)
+    with term.suspend_live_output(stream=sys.stdout):
+        brand_banner(
+            version=version_after,
+            tagline='runtime updated',
+            stream=sys.stdout,
+        )
+    if not connected:
+        term.summary(
+            'runtime updated — reconcile pending'
+            if reconcile_deferred
+            else 'runtime updated and current',
+            elapsed=elapsed, stream=sys.stdout,
+        )
 
 
 _UPDATE_JSON_SCHEMA = 1
@@ -691,6 +728,41 @@ def _emit_update_json(
 
 
 def cmd_update(args) -> int:
+    """Run a managed update, using a lifecycle rail for mutating convergence."""
+    from daecore.cli import exit_codes
+
+    read_only = bool(getattr(args, 'json', False) or getattr(args, 'check', False))
+    policy_toggle = getattr(args, 'auto', None) is not None
+    if read_only or policy_toggle:
+        return _cmd_update(args)
+
+    rail = None
+
+    def _activate_flow():
+        nonlocal rail
+        if rail is None:
+            rail = term.lifecycle('daecore update', stream=sys.stdout)
+            rail.__enter__()
+        return rail
+
+    try:
+        rc = _cmd_update(args, activate_flow=_activate_flow)
+        if rail is not None and not rail.finished:
+            rail.finish(
+                'complete'
+                if rc == exit_codes.OK
+                else 'partial'
+                if rc == exit_codes.DRIFT
+                else 'failed',
+                detail='update did not reach a verified receipt',
+            )
+        return rc
+    finally:
+        if rail is not None:
+            rail.__exit__(*sys.exc_info())
+
+
+def _cmd_update(args, *, activate_flow=None) -> int:
     """Update daecore side-by-side, then reconcile daemon, templates, and index.
 
     Two modes on one verb: ``--auto on``/``--auto off`` configure the daemon's
@@ -713,6 +785,7 @@ def cmd_update(args) -> int:
     """
     from daecore.cli import exit_codes
 
+    flow = None
     as_json = getattr(args, 'json', False)
 
     # --- Auto-update policy toggle (no install). ---
@@ -727,18 +800,20 @@ def cmd_update(args) -> int:
             )
             return exit_codes.USAGE
         if getattr(args, 'check', False):
-            print(
-                'ERROR: --auto cannot be combined with --check; the policy '
-                'toggle writes config while --check must not change anything.',
-                file=sys.stderr,
+            term.step(
+                'fail', '--auto cannot be combined with --check',
+                detail='the policy toggle writes config while --check is read-only',
+                stream=sys.stderr,
             )
+            term.fix_hint('daecore update --help', stream=sys.stderr)
+            term.summary('update request refused', ok=False, stream=sys.stderr)
             return exit_codes.USAGE
         from daecore.daemon.update_config import set_auto_update
         project_root = Path(getattr(args, 'project_root', None) or Path.cwd()).resolve()
         enabled = auto == 'on'
         changed_path = set_auto_update(project_root=project_root, enabled=enabled)
         state = 'enabled' if enabled else 'disabled'
-        print(f'daecore update: auto-update {state} ({changed_path})')
+        term.summary(f'auto-update {state} ({changed_path})', stream=sys.stdout)
         return exit_codes.OK
 
     try:
@@ -748,7 +823,9 @@ def cmd_update(args) -> int:
             from daecore.cli import machine
             machine.emit_error(str(e), schema_version=_UPDATE_JSON_SCHEMA)
             return exit_codes.USAGE
-        print(f'ERROR: {e}', file=sys.stderr)
+        term.step('fail', 'invalid update source', detail=str(e), stream=sys.stderr)
+        term.fix_hint('daecore update --help', stream=sys.stderr)
+        term.summary('update request refused', ok=False, stream=sys.stderr)
         return exit_codes.USAGE
     except Exception as e:  # noqa: BLE001 — json contract: one envelope on ANY fault
         # `build_plan` touches the filesystem (source resolution, the update
@@ -779,21 +856,17 @@ def cmd_update(args) -> int:
     # envelope and NOTHING else (see `daecore.cli.machine`). The guard only
     # SKIPS these prints for `--json`; it never reorders them, so the styled
     # path keeps its exact output and timing.
-    if not as_json:
-        mode = 'from source' if os.path.isdir(plan.install_spec) else 'from PyPI'
-        term.header('daecore update', mode, stream=sys.stdout)
-        if not getattr(args, 'source', None) and os.path.isdir(plan.install_spec):
-            # A bare run recalled the tree from the last update's marker — implicit
-            # behavior worth one visible line (an explicit --source needs none).
-            term.step('info', 'using recorded source', detail=plan.install_spec,
-                      stream=sys.stdout)
-
     # Workspace presence gates the reconcile steps. The registry label covers the
     # zero-config case (absorbed directory, no local daecore.toml) — gating on the
     # toml alone silently skipped reconcile on exactly the default setup.
     has_workspace = plan.workspace is not None or plan.workspace_label is not None
     reconcile_cwd = str(plan.workspace or Path.cwd())
-    verbose = bool(getattr(args, 'verbose', False))
+
+    def _stage(kind: str, label: str, detail: str | None = None) -> None:
+        if flow is not None:
+            flow.stage(kind, label, detail=detail)
+        else:
+            term.step('info', label, detail=detail, stream=sys.stdout)
 
     # --- Currency probes (before any install). Code currency alone decides
     # whether to install; stale host templates and pending fingerprint
@@ -802,10 +875,23 @@ def cmd_update(args) -> int:
     # The whole block is wrapped so a `--json` run reports a probe crash as a
     # versioned error envelope instead of a raw traceback; a non-json run
     # re-raises exactly as before (`raise` with no argument preserves it).
+    published_poll = None
+    published_target_version: str | None = None
     try:
         source_hash = _source_tree_hash(plan.install_spec)
         full = bool(getattr(args, 'full', False))
         code_current = (not full) and _code_current(source_hash, current_rt)
+        if source_hash is None and not full and not code_current:
+            published_target_version = _published_pin(plan.install_spec)
+            if published_target_version is None:
+                published_poll = auto_update.poll_pypi_latest()
+                if not published_poll.error:
+                    published_target_version = published_poll.latest_version
+            if published_target_version is not None:
+                code_current = _published_code_current(
+                    published_target_version,
+                    current_rt,
+                )
         seed_drift = None
         try:
             from daecore.daemon.auto_update import detect_seed_drift
@@ -845,21 +931,23 @@ def cmd_update(args) -> int:
         )
 
     if getattr(args, 'check', False):
+        mode = 'from source' if os.path.isdir(plan.install_spec) else 'from PyPI'
+        term.header('daecore update', mode, stream=sys.stdout)
         if seed_drift is not None:
-            term.step('info', 'seed drift',
+            term.step('warn', 'seed drift',
                       detail=(f'pipx-installed {seed_drift.seed_version} is '
                               f'newer than the active runtime '
                               f'{seed_drift.active_version} — `daecore update` converges'),
                       stream=sys.stdout)
         if not code_current:
-            term.step('info', 'update available',
+            term.step('warn', 'update available',
                       detail='run `daecore update` to apply', stream=sys.stdout)
         else:
             if templates_stale:
-                term.step('info', 'host configs stale',
+                term.step('warn', 'host configs stale',
                           detail='`daecore update` refreshes them', stream=sys.stdout)
             if reconcile_pending:
-                term.step('info', 'reconcile pending',
+                term.step('warn', 'reconcile pending',
                           detail='code is current — run `daecore reconcile`',
                           stream=sys.stdout)
             if not templates_stale and not reconcile_pending and seed_drift is None:
@@ -868,35 +956,89 @@ def cmd_update(args) -> int:
             (not code_current) or templates_stale or reconcile_pending
             or seed_drift is not None
         )
+        if drift:
+            term.summary(
+                'changes pending',
+                stream=sys.stdout,
+            )
         return exit_codes.DRIFT if drift else exit_codes.OK
+
+    if code_current and not templates_stale and not reconcile_pending:
+        term.summary('all up to date — nothing to install', stream=sys.stdout)
+        return exit_codes.OK
+
+    if activate_flow is not None:
+        flow = activate_flow()
+        mode = 'source tree' if os.path.isdir(plan.install_spec) else 'published package'
+        flow.stage(
+            'resolved',
+            'Resolve update plan',
+            detail=f'{mode} · {plan.install_spec}',
+        )
+        flow.stage(
+            'preflight',
+            'Assess update currency',
+            detail=(
+                'code update required'
+                if not code_current
+                else 'host or data convergence required'
+            ),
+        )
+        if not getattr(args, 'source', None) and os.path.isdir(plan.install_spec):
+            term.step(
+                'info',
+                'using recorded source',
+                detail=plan.install_spec,
+                stream=sys.stdout,
+            )
 
     if code_current:
         # Nothing to install. Converge whatever else went stale — templates
         # through setup, fingerprint drift through reconcile — and say so; a
         # run with nothing pending stays a one-line no-op.
-        if not templates_stale and not reconcile_pending:
-            term.summary('already up to date — nothing to install', stream=sys.stdout)
-            return exit_codes.OK
         setup_rc = 0
         if templates_stale:
-            with term.phases(stream=sys.stdout, verbose=verbose) as ph:
-                with ph.phase('refreshing host configs',
-                              settled='refreshed host configs') as p:
-                    setup_rc = _refresh_host_configs(daecore_exe_pre)
-                    if setup_rc != 0:
-                        p.fail(f'setup exit {setup_rc} — host configs may be stale',
-                               fix='daecore setup --host all --force')
+            if flow is not None:
+                flow.stage(
+                    'apply',
+                    'Refresh host configurations',
+                    detail='template drift on current runtime',
+                )
+            setup_rc = _refresh_host_configs(daecore_exe_pre)
+            if setup_rc != 0:
+                term.step(
+                    'fail',
+                    'host configuration refresh',
+                    detail=f'setup exit {setup_rc} — host configs may be stale',
+                    stream=sys.stdout,
+                )
+                term.fix_hint(
+                    'daecore setup --refresh-templates --yes --force',
+                    stream=sys.stdout,
+                )
         rec_rc = 0
         if reconcile_pending:
             # Run it directly through the current runtime's exe. No reinstall:
             # reconcile touches data, not executables, so a persistently-
             # failing reconcile never loops installs.
-            print()
             reconcile_cmd = [daecore_exe_pre]
             if getattr(args, 'config', None):
                 reconcile_cmd += ['--config', str(args.config)]
             reconcile_cmd.append('reconcile')
-            rec_rc = _run(reconcile_cmd, check=False, quiet=False, cwd=reconcile_cwd)
+            if flow is not None:
+                flow.stage(
+                    'apply',
+                    'Reconcile data fingerprints',
+                    detail='current runtime',
+                )
+            with term.suspend_live_output(stream=sys.stdout):
+                rec_rc = _run(
+                    reconcile_cmd,
+                    check=False,
+                    quiet=False,
+                    cwd=reconcile_cwd,
+                    env={'DAECORE_CLI_PARENT_FLOW': '1'},
+                )
             if rec_rc == exit_codes.DRIFT:
                 # Deferred, NOT converged: another holder has reconcile.lock, and
                 # the daemon will not auto-heal an expensive rebuild. This is an
@@ -906,16 +1048,25 @@ def cmd_update(args) -> int:
                                  'run `daecore reconcile` to converge',
                           stream=sys.stdout)
         if setup_rc != 0:
-            term.summary('update finished with errors', ok=False, stream=sys.stdout)
+            if flow is None:
+                term.summary('update failed', ok=False, stream=sys.stdout)
             return exit_codes.FAILED
         if rec_rc == exit_codes.DRIFT:
-            term.summary('reconcile pending — run `daecore reconcile`',
-                         ok=True, stream=sys.stdout)
+            if flow is not None:
+                flow.finish('partial', detail='reconcile pending; run `daecore reconcile`')
+            else:
+                term.summary('reconcile pending — run `daecore reconcile`',
+                             ok=True, stream=sys.stdout)
             return exit_codes.DRIFT
         if rec_rc != 0:
-            term.summary('update finished with errors', ok=False, stream=sys.stdout)
+            if flow is None:
+                term.summary('update failed', ok=False, stream=sys.stdout)
             return exit_codes.FAILED
-        term.summary('already up to date', ok=True, stream=sys.stdout)
+        if flow is not None:
+            flow.stage('verify', 'Verify convergence', detail='code current; drift cleared')
+            flow.finish('complete', detail='all up to date')
+        else:
+            term.summary('already up to date', ok=True, stream=sys.stdout)
         return exit_codes.OK
 
     if migrating:
@@ -924,10 +1075,19 @@ def cmd_update(args) -> int:
 
     # --- Resolve the target: build the wheel (--source) or PyPI latest. ---
     t_start = time.monotonic()
+    if flow is not None:
+        flow.stage(
+            'preflight',
+            'Resolve update artifact',
+            detail='build one wheel or pin a published version',
+        )
     try:
         built = _build_wheel_once(plan.install_spec)
     except RuntimeError as e:
-        print(f'ERROR: {e}', file=sys.stderr)
+        term.step(
+            'fail', 'update artifact build failed',
+            detail=f'{e}; the active runtime is unchanged', stream=sys.stderr,
+        )
         return exit_codes.FAILED
     if built is not None:
         artifact, base_version = built
@@ -944,10 +1104,16 @@ def cmd_update(args) -> int:
             # cross-major update after reviewing the changelog.
             target_version = pinned
         else:
-            poll = auto_update.poll_pypi_latest()
+            poll = published_poll or auto_update.poll_pypi_latest()
             if poll.error or not poll.latest_version:
-                print(f'ERROR: could not resolve a PyPI version to install: '
-                      f'{poll.error or "no version returned"}', file=sys.stderr)
+                term.step(
+                    'fail', 'could not resolve a PyPI version to install',
+                    detail=(
+                        f'{poll.error or "no version returned"}; the active '
+                        'runtime is unchanged'
+                    ),
+                    stream=sys.stderr,
+                )
                 return exit_codes.FAILED
             target_version = poll.latest_version
             # Same-major policy on the bare published run — the same rule the
@@ -969,11 +1135,10 @@ def cmd_update(args) -> int:
                     ),
                     stream=sys.stdout,
                 )
-                print(term.style(
-                    f'  run `daecore update --source daecore=={target_version}` '
-                    'to install a specific version explicitly',
-                    'dim', stream=sys.stdout,
-                ))
+                term.fix_hint(
+                    f'daecore update --source daecore=={target_version}',
+                    stream=sys.stdout,
+                )
                 return exit_codes.FAILED
             if not auto_update.is_same_major(target_version, plan.current_version):
                 term.step(
@@ -983,11 +1148,14 @@ def cmd_update(args) -> int:
                             'installed automatically'),
                     stream=sys.stdout,
                 )
-                print(term.style(
-                    f'  review the changelog, then run `daecore update '
-                    f'--source daecore=={target_version}` to install it',
-                    'dim', stream=sys.stdout,
-                ))
+                term.step(
+                    'info', 'review the changelog before crossing the major version',
+                    stream=sys.stdout,
+                )
+                term.fix_hint(
+                    f'daecore update --source daecore=={target_version}',
+                    stream=sys.stdout,
+                )
                 return exit_codes.FAILED
         pip_install = None  # the default seam installs daecore==<version>
 
@@ -1011,86 +1179,168 @@ def cmd_update(args) -> int:
             full_remove = existing
 
     lock = _update_lock_path()
+    _stage('preflight', 'Acquire update lock', str(lock))
     lock_handle = auto_update.acquire_update_lock(lock)
     if lock_handle is None:
-        print(
-            'ERROR: another daecore update is already in flight '
+        term.step(
+            'fail',
+            'another daecore update is already in flight '
             '(update.lock is held); wait for it to finish',
-            file=sys.stderr,
+            detail=(
+                'then re-run `daecore update`; the active runtime is unchanged'
+            ),
+            stream=sys.stderr,
         )
         return exit_codes.FAILED
+
+    # Linearize managed runtime mutation against full uninstall/purge. The
+    # update lock still arbitrates updater-vs-updater contention; this external
+    # lease independently ensures either update owns the runtime/daemon window
+    # or destructive maintenance owns the home-removal window, never both.
+    from daecore.daemon.lifecycle_gate import (
+        LifecycleGateError,
+        LifecycleMode,
+        acquire_lifecycle_lease,
+    )
+    _stage(
+        'preflight',
+        'Acquire maintenance lease',
+        'exclude uninstall and purge during runtime mutation',
+    )
+    try:
+        lifecycle_attempt = acquire_lifecycle_lease(
+            LifecycleMode.MAINTENANCE,
+            operation='update',
+        )
+    except (LifecycleGateError, OSError) as exc:
+        lock_handle.release()
+        with term.suspend_live_output(stream=sys.stderr):
+            data.emit(json.dumps({
+                'kind': 'daecore.lifecycle.maintenance',
+                'active': True,
+                'mode': None,
+                'operation': 'update',
+                'retryable': True,
+                'reason': f'lifecycle control unavailable: {type(exc).__name__}: {exc}',
+            }, sort_keys=True), stream=sys.stderr)
+        return exit_codes.FAILED
+    if lifecycle_attempt.lease is None:
+        lock_handle.release()
+        with term.suspend_live_output(stream=sys.stderr):
+            data.emit(json.dumps({
+                'kind': 'daecore.lifecycle.maintenance',
+                **lifecycle_attempt.decision.as_dict(),
+            }, sort_keys=True), stream=sys.stderr)
+        return exit_codes.FAILED
+    lifecycle_lease = lifecycle_attempt.lease
+
     host_rc = 0
     reconcile_rc: int | None = None   # None = no reconcile ran (nothing planned / skipped)
     new_venv: Path | None = None
     try:
         if full_remove is not None:
+            _stage('apply', 'Remove stale target runtime', str(full_remove))
             auto_update._safe_remove_tree(full_remove)
-        # The captured, non-streaming stages flow through ONE live phase group:
-        # each morphs the shared line and settles nothing on success (the
-        # receipt below is the verdict); --verbose settles each with sub-step
-        # detail, and any failure expands in place. The streamed reconcile runs
-        # AFTER the group closes — a live row and streamed subprocess output
-        # cannot share a stream.
-        with term.phases(stream=sys.stdout, verbose=verbose) as ph:
-            # 1. Install side-by-side + flip current (writes the rollback marker
-            #    and emits update.installed). Never touches the running runtime.
-            with ph.phase(f'installing runtime daecore-{target_version}',
-                          settled=f'installed daecore-{target_version}') as p:
-                outcome = auto_update.install_side_by_side(
-                    target_version=target_version,
-                    runtime_root=runtime_root,
-                    pip_install=pip_install,
-                )
-                if outcome.status == 'error':
-                    p.fail(outcome.detail or 'install failed')
-                    print(f'ERROR: {outcome.detail}', file=sys.stderr)
-                    return exit_codes.FAILED
-                _touch_lock(lock)
-                if outcome.status != 'installed':
-                    p.detail(outcome.status)
-            new_venv = outcome.target_dir
-            new_exe = str(_exe(new_venv, 'daecore'))
-            new_python = str(_exe(new_venv, 'python'))
+        # 1. Install side-by-side + flip current (writes the rollback marker
+        # and emits update.installed). Never touches the running runtime.
+        _stage(
+            'apply',
+            f'Install runtime daecore-{target_version}',
+            'side-by-side install + atomic current-pointer flip',
+        )
+        outcome = auto_update.install_side_by_side(
+            target_version=target_version,
+            runtime_root=runtime_root,
+            pip_install=pip_install,
+        )
+        if outcome.status == 'error':
+            term.step(
+                'fail', 'side-by-side runtime installation failed',
+                detail=(
+                    f'{outcome.detail}; the current runtime pointer was '
+                    'not promoted. Re-run `daecore update` after fixing the cause'
+                ),
+                stream=sys.stderr,
+            )
+            return exit_codes.FAILED
+        _touch_lock(lock)
+        if outcome.operation == 'adopted-existing':
+            term.step(
+                'info',
+                'runtime target',
+                detail=f'adopted existing daecore-{target_version}',
+                stream=sys.stdout,
+            )
+        new_venv = outcome.target_dir
+        new_exe = str(_exe(new_venv, 'daecore'))
+        new_python = str(_exe(new_venv, 'python'))
 
-            # 2. Re-apply an accelerated ONNX flavor the fresh venv lost (its
-            #    deps pull the CPU runtime). Best-effort — a failed restore
-            #    renders ✗ but never aborts; the runtime still serves on CPU.
-            gpu_package = _accelerated_gpu_package(str(_exe(pre_venv, 'python')))
-            if gpu_package and _accelerated_gpu_package(new_python) is None:
-                with ph.phase(f'restoring {gpu_package}',
-                              settled=f'restored {gpu_package}') as p:
-                    restore_rc = _run([new_python, '-m', 'pip', 'install',
-                                       '--force-reinstall', '--no-deps', gpu_package],
-                                      check=False, quiet=True)
-                    _touch_lock(lock)
-                    if restore_rc != 0:
-                        p.fail(f'restore exit {restore_rc} — runtime serves on CPU')
-
-            # 3. Stop the daemon AFTER the flip — the next MCP call / the restart
-            #    below relaunches from the freshly flipped runtime.
-            with ph.phase('stopping the daemon', settled='stopped the daemon') as p:
-                if not _stop_daemon():
-                    p.detail('daemon was not running')
+        # 2. Re-apply an accelerated ONNX flavor the fresh venv lost (its
+        # deps pull the CPU runtime). Best-effort — failure keeps CPU service.
+        gpu_package = _accelerated_gpu_package(str(_exe(pre_venv, 'python')))
+        if gpu_package and _accelerated_gpu_package(new_python) is None:
+            _stage('apply', f'Restore {gpu_package}', 'preserve accelerator flavor')
+            restore_rc = _run(
+                [
+                    new_python,
+                    '-m',
+                    'pip',
+                    'install',
+                    '--force-reinstall',
+                    '--no-deps',
+                    gpu_package,
+                ],
+                check=False,
+                quiet=True,
+            )
             _touch_lock(lock)
+            if restore_rc != 0:
+                term.step(
+                    'warn',
+                    f'{gpu_package} restore deferred',
+                    detail=f'exit {restore_rc}; runtime serves on CPU',
+                    stream=sys.stdout,
+                )
 
-            # 4. Warm the new runtime's models THROUGH the new exe, BEFORE
-            #    reconcile, so the first reconcile does not ambush a cold
-            #    classifier.
-            if not getattr(args, 'skip_warm', False):
-                with ph.phase('warming models', settled='warmed models') as p:
-                    warm_rc = _run([new_exe, 'runtime', 'warm'], check=False, quiet=True)
-                    _touch_lock(lock)
-                    if warm_rc != 0:
-                        p.fail('models will warm on first use')
+        # 3. Stop the daemon AFTER the flip — the next MCP call / restart below
+        # relaunches from the freshly flipped runtime.
+        _stage('apply', 'Stop daemon', 'quiesce the previous runtime')
+        if not _stop_daemon():
+            term.step('info', 'daemon', detail='already stopped', stream=sys.stdout)
+        _touch_lock(lock)
 
-            # 5. Host configs — global; refresh through the NEW exe.
-            with ph.phase('refreshing host configs',
-                          settled='refreshed host configs') as p:
-                host_rc = _refresh_host_configs(new_exe)
-                _touch_lock(lock)
-                if host_rc != 0:
-                    p.fail(f'setup exit {host_rc} — host configs may be stale',
-                           fix='daecore setup --host all --force')
+        # 4. Warm the new runtime before data reconciliation.
+        if not getattr(args, 'skip_warm', False):
+            _stage('apply', 'Warm runtime models', 'new runtime bundles')
+            warm_rc = _run(
+                [new_exe, 'runtime', 'warm'],
+                check=False,
+                quiet=True,
+            )
+            _touch_lock(lock)
+            if warm_rc != 0:
+                term.step(
+                    'warn',
+                    'model warmup deferred',
+                    detail='models will warm on first use',
+                    stream=sys.stdout,
+                )
+
+        # 5. Host configs — global; refresh through the NEW exe.
+        _stage('apply', 'Refresh host configurations', 'run through the new runtime')
+        host_rc = _refresh_host_configs(new_exe)
+        _touch_lock(lock)
+        if host_rc != 0:
+            term.step(
+                'fail',
+                'host configuration refresh',
+                detail=f'setup exit {host_rc}; host configs may be stale',
+                stream=sys.stdout,
+            )
+            term.fix_hint(
+                'daecore setup --refresh-templates --yes --force',
+                stream=sys.stdout,
+            )
 
         # 6. Reconcile — only when the NEW runtime actually plans work: a
         #    captured `reconcile --check` probe first, so a no-op never nests a
@@ -1102,12 +1352,23 @@ def cmd_update(args) -> int:
             if _reconcile_plan_empty(new_exe, getattr(args, 'config', None), reconcile_cwd):
                 _touch_lock(lock)
             else:
-                print()
+                _stage(
+                    'apply',
+                    'Reconcile data fingerprints',
+                    'stream through the new runtime',
+                )
                 reconcile_cmd = [new_exe]
                 if getattr(args, 'config', None):
                     reconcile_cmd += ['--config', str(args.config)]
                 reconcile_cmd.append('reconcile')
-                reconcile_rc = _run(reconcile_cmd, check=False, quiet=False, cwd=reconcile_cwd)
+                with term.suspend_live_output(stream=sys.stdout):
+                    reconcile_rc = _run(
+                        reconcile_cmd,
+                        check=False,
+                        quiet=False,
+                        cwd=reconcile_cwd,
+                        env={'DAECORE_CLI_PARENT_FLOW': '1'},
+                    )
                 if reconcile_rc == exit_codes.DRIFT:
                     # Deferred, NOT converged: another holder has reconcile.lock
                     # and the daemon won't auto-heal an expensive rebuild, so
@@ -1123,27 +1384,29 @@ def cmd_update(args) -> int:
         #    new_venv, but keying GC off new_venv while `current` is elsewhere
         #    (a build the pointer was never flipped onto) would delete the live
         #    `current` and brick the pointer. One health() snapshot yields both.
+        _stage('apply', 'Prune old runtimes', 'preserve current and rollback targets')
         rt_health = runtime.health()
         keep = {p for p in (rt_health.current_target, rt_health.rollback_target) if p is not None}
         locked = _gc_runtimes(runtime_root, keep=keep)
         if locked:
             term.step('warn', 'runtime gc',
                       detail=f'{len(locked)} dir(s) still in use — kept', stream=sys.stdout)
+
+        version_after = _installed_version(new_venv) if new_venv is not None else None
+        # Record currency while both mutation arbiters remain held. Otherwise
+        # uninstall could acquire maintenance after runtime GC and remove the
+        # home while this marker write recreated part of it.
+        if host_rc == 0:
+            _stage('apply', 'Record update currency', 'publish managed runtime receipt')
+            current_after = runtime.current_target()
+            _write_update_marker(
+                source_hash, version_after,
+                str(current_after) if current_after is not None else '',
+                source=plan.install_spec,
+            )
     finally:
         lock_handle.release()
-
-    total = term._fmt_secs(time.monotonic() - t_start)
-    version_after = _installed_version(new_venv) if new_venv is not None else None
-    # Record currency bound to the FLIPPED runtime target (not the source venv),
-    # so a later `_code_current` compares against runtime.current_target() —
-    # otherwise every post-flip run reads a stale binding and reinstalls.
-    if host_rc == 0:
-        current_after = runtime.current_target()
-        _write_update_marker(
-            source_hash, version_after,
-            str(current_after) if current_after is not None else '',
-            source=plan.install_spec,
-        )
+        lifecycle_lease.release()
 
     # A post-install reconcile that returned DRIFT is DEFERRED, not converged:
     # another holder had reconcile.lock, so the new runtime's (possibly
@@ -1163,20 +1426,51 @@ def cmd_update(args) -> int:
     # 8. Restart the daemon on the new runtime (unless opted out) — best-effort.
     restarted = False
     if final_rc in (exit_codes.OK, exit_codes.DRIFT) and not getattr(args, 'no_restart', False) and new_venv is not None:
-        with term.phases(stream=sys.stdout, verbose=verbose) as ph:
-            with ph.phase('restarting the daemon', settled='restarted the daemon') as p:
-                if _run([new_exe, 'restart'], check=False, quiet=True) == 0:
-                    restarted = True
-                else:
-                    p.fail('daemon will relaunch on the next tool call')
+        _stage('apply', 'Restart daemon', 'serve the new runtime immediately')
+        if _run([new_exe, 'restart'], check=False, quiet=True) == 0:
+            restarted = True
+        else:
+            term.step(
+                'warn',
+                'daemon restart deferred',
+                detail='daemon will relaunch on the next tool call',
+                stream=sys.stdout,
+            )
 
     # 9. Receipt.
+    total = term._fmt_secs(time.monotonic() - t_start)
+    _stage(
+        'verify',
+        'Verify update receipt',
+        f'target={version_after or "unknown"}; elapsed={total}',
+    )
     _update_receipt(
         plan.current_version, version_after, total,
         reconcile_rc=reconcile_rc, host_rc=host_rc,
         restarted=restarted, ok=(final_rc == exit_codes.OK),
         reconcile_deferred=(final_rc == exit_codes.DRIFT),
+        connected=flow is not None,
     )
+    if flow is not None:
+        complete_detail = (
+            f'adopted existing daecore-{target_version}; runtime current'
+            if outcome.operation == 'adopted-existing'
+            else 'runtime updated and current'
+        )
+        flow.finish(
+            'complete'
+            if final_rc == exit_codes.OK
+            else 'partial'
+            if final_rc == exit_codes.DRIFT
+            else 'failed',
+            detail=(
+                complete_detail
+                if final_rc == exit_codes.OK
+                else 'runtime updated; reconciliation remains pending'
+                if final_rc == exit_codes.DRIFT
+            else 'runtime receipt was not verified; inspect the preceding error'
+            ),
+        )
     return final_rc
 
 

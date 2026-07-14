@@ -1,4 +1,4 @@
-"""`reconcile --json` machine contract (S5 pilot).
+"""`reconcile --json` machine contract.
 
 The build-from-scratch contracted surface: exercises the envelope across the
 three states a machine consumer sees — no drift, drift planned, and a planning

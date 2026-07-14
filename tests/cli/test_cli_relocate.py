@@ -3,8 +3,131 @@ from __future__ import annotations
 import json
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+
+
+def test_disallowed_relocation_never_enters_apply_stage(
+    monkeypatch,
+    tmp_path,
+    capsys,
+):
+    from daecore.cli import relocate_commands
+
+    source = tmp_path / 'source'
+    target = tmp_path / 'target'
+    refusal = relocate_commands.RelocatePlan(
+        source=source,
+        target=target,
+        allowed=False,
+        reason='target filesystem refused (drive-remote)',
+        action_hint='choose a local target',
+    )
+    monkeypatch.setattr(
+        relocate_commands,
+        'plan_relocate_home',
+        lambda _source, _target: refusal,
+    )
+    monkeypatch.setattr(
+        relocate_commands,
+        'relocate_home',
+        lambda *_args, **_kwargs: pytest.fail('apply must not run'),
+    )
+
+    rc = relocate_commands.cmd_relocate_home(SimpleNamespace(
+        from_path=str(source),
+        to=str(target),
+        update_profile=False,
+        dry_run=False,
+        format='text',
+    ))
+
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert 'relocation preflight refused' in captured.err
+    assert 'apply:' not in captured.out
+    assert 'Failed — target filesystem refused' in captured.out
+
+
+def test_relocate_dry_run_has_one_connected_lifecycle_verdict(
+    monkeypatch, tmp_path, capsys,
+):
+    from daecore.cli import relocate_commands
+
+    source = tmp_path / 'source'
+    target = tmp_path / 'target'
+    source.mkdir()
+    plan = relocate_commands.RelocatePlan(
+        source=source,
+        target=target,
+        allowed=True,
+        reason='local filesystem accepted',
+        action_hint=None,
+    )
+    result = relocate_commands.RelocateResult(
+        source=source,
+        target=target,
+        moved=False,
+        dry_run=True,
+        detail='dry-run; no files moved',
+    )
+    monkeypatch.setattr(relocate_commands, 'plan_relocate_home', lambda *_a: plan)
+    monkeypatch.setattr(relocate_commands, 'relocate_home', lambda *_a, **_kw: result)
+
+    code = relocate_commands.cmd_relocate_home(
+        SimpleNamespace(
+            from_path=str(source), to=str(target), update_profile=False,
+            dry_run=True, format='text',
+        )
+    )
+
+    rendered = capsys.readouterr().out
+    assert code == 0
+    assert rendered.count('lifecycle: daecore store relocate') == 1
+    assert rendered.count('  Success! —') == 1
+
+
+def test_relocate_live_move_persists_unmodified_profile_guidance(
+    monkeypatch, tmp_path, capsys,
+):
+    from daecore.cli import relocate_commands
+
+    source = tmp_path / 'source'
+    target = tmp_path / 'target'
+    source.mkdir()
+    plan = relocate_commands.RelocatePlan(
+        source=source,
+        target=target,
+        allowed=True,
+        reason='local filesystem accepted',
+        action_hint=None,
+    )
+    result = relocate_commands.RelocateResult(
+        source=source,
+        target=target,
+        moved=True,
+        dry_run=False,
+        detail=f'moved DAECORE_HOME to {target}',
+    )
+    monkeypatch.setattr(relocate_commands, 'plan_relocate_home', lambda *_a: plan)
+    monkeypatch.setattr(relocate_commands, 'relocate_home', lambda *_a, **_kw: result)
+
+    code = relocate_commands.cmd_relocate_home(
+        SimpleNamespace(
+            from_path=str(source),
+            to=str(target),
+            update_profile=False,
+            dry_run=False,
+            format='text',
+        )
+    )
+
+    rendered = capsys.readouterr().out
+    assert code == 0
+    assert 'profile not modified' in rendered
+    assert '--update-profile' in rendered
+    assert rendered.count('  Success! —') == 1
 
 
 def test_relocate_home_refuses_virtualized_target(tmp_path):

@@ -10,6 +10,7 @@ downgrade is exercised and no assertion is coupled to an ANSI escape.
 from __future__ import annotations
 
 import os
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -97,7 +98,9 @@ def test_absorb_build_failure_keeps_registry_and_returns_1(tmp_path, capsys):
     registry = load_registry()
     assert registry is not None and len(registry.workspaces) == 1
     err = capsys.readouterr().err
-    assert "registered workspace" in err   # registration committed first
+    assert "workspace registration retained" in err
+    assert "indexing failed" in err
+    assert "workspace registered; corpus projection remains unavailable" in err
     assert "indexing failed" in err        # build failure surfaced, not a traceback
 
 
@@ -112,14 +115,13 @@ def test_absorb_emits_loading_states(tmp_path, capsys):
     assert rc == 0
     err = capsys.readouterr().err
 
-    # Source resolution is wrapped in a term.task spinner; off a TTY it prints
-    # the label once. The counted embed loop surfaces a term.Progress bar under
-    # the unified `ingesting` banner. Both must reach the operator, plus the
-    # two result lines.
-    assert "resolving sources" in err
-    assert "ingesting" in err
-    assert "registered workspace" in err
-    assert "index updated" in err
+    # Captured lifecycle output is compact: transient loader/progress and
+    # routine success states stay off the log; the final verdict remains.
+    assert "resolving sources" not in err
+    assert "ingesting" not in err
+    assert "registered workspace" not in err
+    assert "index updated" not in err
+    assert "Ready —" in err
     # capsys is not a TTY -> the plain/ASCII term tier; never raw ANSI.
     assert "\x1b[" not in err
 
@@ -135,7 +137,9 @@ def test_absorb_invalid_toml_fails_loud(tmp_path, capsys):
     # The resolving-sources task renders its failure result line, and the
     # diagnostic still reaches stderr. The build must not have run.
     assert "resolving sources" in err
-    assert "ERROR" in err
+    assert "workspace configuration is invalid" in err
+    assert "fix: daecore absorb" in err
+    assert "ERROR:" not in err
     assert load_registry().workspaces == ()
 
 
@@ -162,7 +166,8 @@ def test_absorb_empty_toml_sources_rejects_without_registering(tmp_path, capsys)
     rc = _absorb(root)
     assert rc == 1
     err = capsys.readouterr().err
-    assert "ERROR" in err
+    assert "workspace configuration is invalid" in err
+    assert "ERROR:" not in err
     assert "sources" in err
     assert load_registry().workspaces == ()
 
@@ -197,6 +202,9 @@ def test_absorb_toml_less_workspace_emits_no_daecore_toml(tmp_path, capsys):
 
     rc = _absorb(root)
     assert rc == 0
+    captured = capsys.readouterr()
+    assert captured.err.count("lifecycle: daecore absorb") == 1
+    assert captured.err.count("  Ready —") == 1
     registry = load_registry()
     assert registry is not None and len(registry.workspaces) == 1
     # The load-bearing assertion: absorb wrote no daecore.toml.
@@ -245,3 +253,90 @@ def test_absorb_path_derived_identity_warns_but_proceeds(tmp_path, capsys):
     assert "path-derived" in err
     assert "not portable" in err
     assert load_registry() is not None
+
+
+def test_absorb_yes_and_interactive_yes_apply_the_same_resolved_plan(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / 'repo-parity'
+    _make_workspace(
+        root,
+        doc_name='guide.md',
+        body='# Guide\n\nEnough durable documentation to make this workspace indexable.\n',
+    )
+    captured = []
+
+    def register(entry, *, expected_registry=None):
+        assert expected_registry is not None
+        captured.append(entry)
+        return SimpleNamespace(workspaces=(entry,))
+
+    monkeypatch.setattr('daecore.workspace.registry.register_workspace', register)
+    monkeypatch.setattr(
+        'daecore.retrieval.indexer.build_workspace_index',
+        lambda *_args, **_kwargs: {
+            'chunk_count': 1,
+            'workspaces': 1,
+            'scoped': False,
+        },
+    )
+    monkeypatch.setattr(
+        'daecore.cli.approval.sys.stdin',
+        SimpleNamespace(isatty=lambda: True),
+    )
+    monkeypatch.setattr('builtins.input', lambda: 'y')
+    monkeypatch.setattr(
+        'daecore.cli.absorb_commands.datetime',
+        SimpleNamespace(now=lambda _tz: datetime(2026, 7, 12, 12, 0, 0)),
+    )
+
+    interactive_rc = cmd_absorb(SimpleNamespace(path=str(root), yes=False))
+    yes_rc = cmd_absorb(SimpleNamespace(path=str(root), yes=True))
+
+    assert interactive_rc == yes_rc == 0
+    assert len(captured) == 2
+    assert captured[0] == captured[1]
+
+
+@pytest.mark.parametrize('mutation', ['config', 'source-membership', 'source-content'])
+def test_absorb_refuses_when_approved_source_plan_becomes_stale(
+    tmp_path, monkeypatch, capsys, mutation,
+):
+    """Prompt-window changes cannot widen or alter the approved intake."""
+    from daecore.cli.approval import ApprovalDecision, ApprovalStatus
+
+    root = tmp_path / 'repo-stale'
+    _make_workspace(
+        root,
+        doc_name='guide.md',
+        body='# Guide\n\nOriginal approved source content.\n',
+    )
+    guide = root / 'docs' / 'guide.md'
+
+    def approve(**_kwargs):
+        if mutation == 'config':
+            with (root / 'daecore.toml').open('a', encoding='utf-8') as fh:
+                fh.write('\n# concurrent operator edit\n')
+        elif mutation == 'source-membership':
+            (root / 'docs' / 'late.md').write_text(
+                '# Late\n\nNot part of the approved intake.\n', encoding='utf-8',
+            )
+        else:
+            guide.write_text(
+                '# Guide\n\nContent changed after approval.\n', encoding='utf-8',
+            )
+        return ApprovalDecision(ApprovalStatus.APPROVED, 'test approval')
+
+    built = []
+    monkeypatch.setattr('daecore.cli.approval.approve_binary', approve)
+    monkeypatch.setattr(
+        'daecore.retrieval.indexer.build_workspace_index',
+        lambda *_args, **_kwargs: built.append(True),
+    )
+
+    assert cmd_absorb(SimpleNamespace(path=str(root), yes=False)) == 1
+    assert load_registry().workspaces == ()
+    assert built == []
+    rendered = capsys.readouterr().err
+    assert 'interactive approval granted' in rendered
+    assert 'approved workspace intake no longer matches disk' in rendered

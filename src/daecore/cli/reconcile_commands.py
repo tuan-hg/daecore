@@ -19,6 +19,7 @@ contract instead of needing a second, potentially-divergent write here.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 
 from daecore import term
@@ -209,12 +210,11 @@ def _args_for(args, **overrides) -> argparse.Namespace:
     return ns
 
 
-def _run_rule(rule: ReconcileRule, args, config=None) -> int:
+def _run_rule(rule: ReconcileRule, args, config=None, *, flow=None) -> int:
     """Run one planned rule's reconcile action in-process. Each of
-    `cmd_refresh` / `cmd_reclassify` / `cmd_migrate_schema` renders its own
-    full styled output (headers/steps/summary) directly to stdout -- this
-    function does not capture or re-narrate it, only brackets it with the
-    plan-step announcement `cmd_reconcile` prints around the call.
+    `cmd_refresh` / `cmd_reclassify` / `cmd_migrate_schema` renders subordinate
+    detail through ``flow``. The owning reconcile lifecycle retains the only
+    command header, dependency-order phase kinds, and terminal verdict.
 
     `config`, when given (the daemon convergence pass), is the already-resolved
     config each underlying command reconciles against -- so a workspace-launch
@@ -233,7 +233,9 @@ def _run_rule(rule: ReconcileRule, args, config=None) -> int:
         # pre-existing `_reconcile_schema` / detached-updater
         # `reconcile_schema` behavior: those used to just HINT `daecore
         # refresh`; the reconcile registry now RUNS it.
-        rc = cmd_migrate_schema(_args_for(args), config_override=config)
+        rc = cmd_migrate_schema(
+            _args_for(args), config_override=config, flow=flow,
+        )
         if rc == NEEDS_REBUILD:
             term.step(
                 'info', 'schema',
@@ -243,17 +245,22 @@ def _run_rule(rule: ReconcileRule, args, config=None) -> int:
             return cmd_refresh(
                 _args_for(args, rebuild_global=True, reembed_only=False),
                 config_override=config,
+                connected=True,
+                flow=flow,
             )
         return rc
     if rule.name == 'embedder':
         return cmd_refresh(
             _args_for(args, rebuild_global=True, reembed_only=False),
             config_override=config,
+            connected=True,
+            flow=flow,
         )
     if rule.name == 'classifier':
         return cmd_reclassify(
             _args_for(args, all_workspaces=True, dry_run=False),
             config_override=config,
+            flow=flow,
         )
     raise ValueError(f'unknown reconcile rule: {rule.name}')  # pragma: no cover - registry is closed
 
@@ -306,19 +313,18 @@ def cmd_reconcile(args) -> int:
     if as_json:
         return _emit_reconcile_json(plan)
 
-    term.header('daecore reconcile', f'{len(plan)} planned', stream=sys.stdout)
     if not plan:
         term.summary('nothing to reconcile', ok=True, stream=sys.stdout)
         return exit_codes.OK
 
-    for rule in plan:
-        term.step(
-            'info', rule.name,
-            detail=f"cost={rule.cost}  ->  daecore {' '.join(rule.command)}",
-            stream=sys.stdout,
-        )
-
     if getattr(args, 'check', False):
+        term.header('daecore reconcile', f'{len(plan)} planned', stream=sys.stdout)
+        for rule in plan:
+            term.step(
+                'warn', rule.name,
+                detail=f"cost={rule.cost}  ->  daecore {' '.join(rule.command)}",
+                stream=sys.stdout,
+            )
         term.summary(
             f'{len(plan)} reconcile(s) planned -- --check, nothing run',
             ok=True, stream=sys.stdout,
@@ -335,69 +341,101 @@ def cmd_reconcile(args) -> int:
     # defers rather than double-running -- two concurrent refreshes would each
     # build a generational index and one would be wasted. Planning above is
     # lock-free; only the executing path contends.
-    from daecore.daemon.convergence import reconcile_lock_path
-    from daecore.daemon.filelock import acquire_held_lock
-    lock = acquire_held_lock(reconcile_lock_path())
-    if lock is None:
-        term.summary(
-            'a reconcile is already in progress (the daemon or another process '
-            'holds it) -- re-run `daecore reconcile` once it frees, or '
-            '`--check` to confirm convergence',
-            ok=True, stream=sys.stdout,
+    connected_child = os.environ.get('DAECORE_CLI_PARENT_FLOW') == '1'
+    lifecycle = (
+        term.child_flow(stream=sys.stdout)
+        if connected_child
+        else term.lifecycle('daecore reconcile', stream=sys.stdout)
+    )
+    with lifecycle as flow:
+        flow.stage(
+            'resolved',
+            'Resolve fingerprint drift',
+            detail=f'{len(plan)} reconciliation(s)',
         )
-        _emit_reconcile_deferred([rule.name for rule in plan])
-        # Deferred, not done: report DRIFT (drift still pending) rather than OK,
-        # so automation keying on the exit code never records a convergence this
-        # invocation did not perform. The peer holding the lock will converge;
-        # `daecore update` treats a deferred (DRIFT) post-install reconcile as
-        # acceptable rather than a failure.
-        return exit_codes.DRIFT
-
-    # A clean operator reconcile also clears any daemon-recorded backoff /
-    # retry-cap for the rules it fixes: doctor's reconcile-drift FAIL tells the
-    # operator to run `daecore reconcile` because "it clears the backoff and
-    # retries", and the daemon convergence executor is otherwise the ONLY writer
-    # of this file. Reading + writing it here, under the shared reconcile.lock
-    # this path already holds, keeps that a single-writer-at-a-time discipline.
-    from daecore.daemon.drift_state import (
-        clear_rule_failure,
-        read_rule_failures,
-        write_rule_failures,
-    )
-
-    overall_rc = 0
-    failures = read_rule_failures()
-    try:
         for rule in plan:
-            term.step('info', f'running: {rule.name}', stream=sys.stdout)
-            try:
-                rc = _run_rule(rule, args)
-            except Exception as exc:  # noqa: BLE001 - one rule's crash must never
-                # abort the run or corrupt state. Surface loudly, continue to the
-                # next rule, and leave this rule's anchor untouched (owned by the
-                # underlying command -- see module docstring) so the next update
-                # / reconcile re-attempts it.
-                term.step('fail', rule.name, detail=str(exc), stream=sys.stdout)
-                overall_rc = 1
-                continue
-            if rc != 0:
-                term.step('fail', rule.name, detail=f'exit {rc}', stream=sys.stdout)
-                overall_rc = 1
-            else:
-                term.step('ok', rule.name, stream=sys.stdout)
-                # Cleared only on a clean run: a still-failing rule keeps its
-                # cap so auto-convergence stays backed off from a broken rebuild.
-                if rule.name in failures:
-                    failures = clear_rule_failure(failures, rule.name)
-                    write_rule_failures(failures)
-    finally:
-        lock.release()
+            term.step(
+                'info', rule.name,
+                detail=f"cost={rule.cost}  ->  daecore {' '.join(rule.command)}",
+                stream=sys.stdout,
+            )
 
-    term.summary(
-        'reconcile complete' if overall_rc == 0 else 'reconcile finished with errors',
-        ok=overall_rc == 0, stream=sys.stdout,
-    )
-    return overall_rc
+        from daecore.daemon.convergence import reconcile_lock_path
+        from daecore.daemon.filelock import acquire_held_lock
+        flow.stage('preflight', 'Acquire reconcile lock', detail='single writer')
+        lock = acquire_held_lock(reconcile_lock_path())
+        if lock is None:
+            _emit_reconcile_deferred([rule.name for rule in plan])
+            flow.finish(
+                'partial',
+                detail='another reconcile is running; fingerprint drift remains',
+            )
+            return exit_codes.DRIFT
+
+        # A clean operator reconcile also clears any daemon-recorded backoff /
+        # retry-cap for the rules it fixes: doctor's reconcile-drift FAIL tells the
+        # operator to run `daecore reconcile` because "it clears the backoff and
+        # retries", and the daemon convergence executor is otherwise the ONLY writer
+        # of this file. Reading + writing it here, under the shared reconcile.lock
+        # this path already holds, keeps that a single-writer-at-a-time discipline.
+        from daecore.daemon.drift_state import (
+            clear_rule_failure,
+            read_rule_failures,
+            write_rule_failures,
+        )
+
+        overall_rc = 0
+        failures = read_rule_failures()
+        try:
+            for rule in plan:
+                flow.stage(
+                    'apply',
+                    f'Run {rule.name} reconciliation',
+                    detail=f'cost={rule.cost}',
+                )
+                try:
+                    # The delegated commands own their detailed output and may
+                    # start their own live renderer. Clear this rail's active row
+                    # for the whole call so nested output cannot interleave it.
+                    with term.suspend_live_output(stream=sys.stdout):
+                        rc = _run_rule(
+                            rule,
+                            args,
+                            flow=term.child_flow(stream=sys.stdout),
+                        )
+                except Exception as exc:  # noqa: BLE001 - isolate rule failures
+                    term.step('fail', rule.name, detail=str(exc), stream=sys.stdout)
+                    overall_rc = 1
+                    continue
+                if rc != 0:
+                    term.step('fail', rule.name, detail=f'exit {rc}', stream=sys.stdout)
+                    overall_rc = 1
+                else:
+                    term.step('ok', rule.name, stream=sys.stdout)
+                    if rule.name in failures:
+                        failures = clear_rule_failure(failures, rule.name)
+                        write_rule_failures(failures)
+        finally:
+            lock.release()
+
+        flow.stage(
+            'verify',
+            'Verify reconciliation receipts',
+            detail=(
+                'all anchors converged'
+                if overall_rc == 0
+                else 'one or more anchors remain stale'
+            ),
+        )
+        flow.finish(
+            'complete' if overall_rc == 0 else 'failed',
+            detail=(
+                'all fingerprints match expected state'
+                if overall_rc == 0
+                else 'one or more fingerprints still drift'
+            ),
+        )
+        return overall_rc
 
 
 def _emit_reconcile_deferred(rules: list[str]) -> None:

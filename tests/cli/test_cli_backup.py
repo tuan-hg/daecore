@@ -31,7 +31,10 @@ def test_cmd_backup_creates_full_backup(monkeypatch, tmp_path, capsys):
 
     assert backup_commands.cmd_backup(args) == 0
     assert calls['create'] == (config, backup_dir, True)
-    assert 'index=yes' in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert f'backup written to {backup_dir}' in out
+    assert out.count('lifecycle: daecore store backup') == 1
+    assert out.count('  Success! —') == 1
 
 
 def test_cmd_backup_reports_fs_unsafe_error_cleanly(monkeypatch, tmp_path, capsys):
@@ -47,7 +50,9 @@ def test_cmd_backup_reports_fs_unsafe_error_cleanly(monkeypatch, tmp_path, capsy
     # A guard-refused home surfaces a clean error + exit 1, never a traceback.
     assert backup_commands.cmd_backup(args) == 1
     err = capsys.readouterr().err
-    assert 'ERROR' in err and 'relocate first' in err
+    assert 'backup failed' in err and 'relocate first' in err
+    assert 'fix: daecore store relocate' in err
+    assert 'ERROR:' not in err
 
 
 def test_cmd_restore_reports_fs_unsafe_error_cleanly(monkeypatch, tmp_path, capsys):
@@ -212,7 +217,11 @@ def test_cmd_restore_passes_force_and_key_migration_confirmation(
 
     assert backup_commands.cmd_restore(args) == 0
     assert calls['restore'] == (config, backup_dir, True, True)
-    assert 'key migration confirmation recorded' in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert f'restored from {backup_dir}' in out
+    assert 'key migration confirmation recorded' in out
+    assert out.count('lifecycle: daecore store restore') == 1
+    assert out.count('  Success! —') == 1
 
 
 def test_cmd_restore_reports_restore_errors(monkeypatch, tmp_path, capsys):

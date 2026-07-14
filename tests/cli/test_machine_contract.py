@@ -12,6 +12,7 @@ Plus unit coverage of the envelope helpers themselves.
 from __future__ import annotations
 
 import argparse
+import inspect
 import io
 import json
 from contextlib import redirect_stdout
@@ -19,6 +20,7 @@ from contextlib import redirect_stdout
 import pytest
 
 from daecore.cli import exit_codes, machine
+from daecore.cli import parser as parser_module
 from daecore.cli.daemon_commands import cmd_doctor, cmd_status
 from daecore.cli.parser import build_parser
 from daecore.cli.update_commands import cmd_update
@@ -112,6 +114,42 @@ def test_emit_error_shape_and_extra_fields():
 def test_emit_error_stringifies_non_str_message():
     obj = _capture(lambda: machine.emit_error(ValueError('bad'), schema_version=1))
     assert obj['ok'] is False and 'bad' in obj['error']
+
+
+def test_guard_json_call_emits_one_error_envelope_and_returns_failure():
+    def _raise():
+        raise RuntimeError('probe failed')
+
+    captured = io.StringIO()
+    with redirect_stdout(captured):
+        ok, value = machine.guard_json_call(
+            _raise,
+            enabled=True,
+            schema_version=7,
+        )
+
+    assert ok is False
+    assert value is None
+    assert json.loads(captured.getvalue()) == {
+        'schema_version': 7,
+        'ok': False,
+        'error': 'probe failed',
+    }
+
+
+def test_unstable_json_help_uses_one_shared_notice_and_sentence_boundary():
+    source = inspect.getsource(parser_module)
+    assert source.count('JSON output is best-effort and not part of the') == 1
+
+    root = build_parser()
+    report = _subparsers_action(root).choices['report']
+    inspect_parser = _subparsers_action(report).choices['inspect']
+    format_action = next(
+        action for action in inspect_parser._actions if action.dest == 'format'
+    )
+    assert '(default: markdown). JSON output is best-effort' in format_action.help
+    help_text = inspect_parser.format_help()
+    assert '(default: markdown) JSON output' not in help_text
 
 
 # --- --json mutual exclusivity with mutating/interactive mode flags ---------

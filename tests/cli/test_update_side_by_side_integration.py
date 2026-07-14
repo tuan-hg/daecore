@@ -82,10 +82,16 @@ class _Harness:
         self.source.mkdir()
         (self.source / 'pyproject.toml').write_text('[project]\n', encoding='utf-8')
 
+        lifecycle_env = (
+            {'LOCALAPPDATA': str(tmp / 'local-app-data')}
+            if os.name == 'nt'
+            else {'XDG_RUNTIME_DIR': str(tmp / 'xdg-runtime')}
+        )
         self._stack.enter_context(mock.patch.dict(os.environ, {
             'DAECORE_HOME': str(self.home),
             'HOME': str(tmp / 'user-home'),
             'USERPROFILE': str(tmp / 'user-home'),
+            **lifecycle_env,
         }, clear=False))
 
         self.source_hash = 'abcd1234ef'
@@ -154,7 +160,8 @@ class SideBySideUpdateIntegrationTests(unittest.TestCase):
 
             new_exe = str(up._exe(target, 'daecore'))
             setup_call = next(
-                c for c in h.calls if c[-5:] == ['setup', '--host', 'all', '--yes', '--force']
+                c for c in h.calls
+                if c[-4:] == ['setup', '--refresh-templates', '--yes', '--force']
             )
             reconcile_call = next(c for c in h.calls if c[-1] == 'reconcile')
             self.assertEqual(setup_call[0], new_exe)
@@ -315,16 +322,17 @@ class SideBySideUpdateIntegrationTests(unittest.TestCase):
             ), contextlib.redirect_stdout(buf):
                 rc = h.update()
 
-            # The overall update still completes -- a failed GPU-flavor restore
-            # is best-effort and must not abort the update -- but the step
-            # itself must render FAIL.
+            # The overall update still completes: GPU-flavor restoration is
+            # best-effort, but it must remain a visible warning rather than a
+            # false success claim.
             self.assertEqual(rc, 0)
-            # The restore stage renders through term.phases(); a best-effort
-            # failure expands under the in-progress phase label ('restoring …',
-            # not the settled 'restored …'), and still exits 0.
-            statuses = _statuses_for(shape(buf.getvalue()), 'restoring onnxruntime-directml')
-            self.assertIn('FAIL', statuses)
+            statuses = _statuses_for(
+                shape(buf.getvalue()),
+                'onnxruntime-directml restore deferred',
+            )
+            self.assertIn('WARN', statuses)
             self.assertNotIn('OK', statuses)
+            self.assertNotIn('FAIL', statuses)
 
 
 if __name__ == '__main__':

@@ -7,12 +7,104 @@ usage errors keep exit 2.
 """
 from __future__ import annotations
 
+import argparse
+import json
 import sys
+from contextlib import ExitStack
+from pathlib import Path
 from unittest import mock
 
 import pytest
 
 from daecore.cli import parser as _parser
+
+_MATRIX_PATH = Path(__file__).parent / "fixtures" / "cli_state_matrix.json"
+
+
+def _matrix_leaf_names() -> tuple[str, ...]:
+    payload = json.loads(_MATRIX_PATH.read_text(encoding="utf-8"))
+    return tuple(sorted(payload["commands"]))
+
+
+def _leaf_id(command: str) -> str:
+    return command.replace(" ", "__")
+
+
+def _subparsers(parser: argparse.ArgumentParser) -> argparse._SubParsersAction:
+    actions = [
+        action
+        for action in parser._actions
+        if isinstance(action, argparse._SubParsersAction)
+    ]
+    assert len(actions) == 1
+    return actions[0]
+
+
+def _leaf_parser(
+    parser: argparse.ArgumentParser,
+    command: str,
+) -> argparse.ArgumentParser:
+    current = parser
+    for word in command.split():
+        current = _subparsers(current).choices[word]
+    return current
+
+
+def _leaf_defaults(
+    parser: argparse.ArgumentParser,
+    command: str,
+) -> dict[str, object]:
+    defaults: dict[str, object] = dict(parser._defaults)
+    current = parser
+    for word in command.split():
+        current = _subparsers(current).choices[word]
+        defaults.update(current._defaults)
+    return defaults
+
+
+def _argument_value(action: argparse.Action) -> str:
+    if action.choices:
+        return str(next(iter(action.choices)))
+    if action.type is int:
+        return "1"
+    if action.type is float:
+        return "0.5"
+    return "contract-probe"
+
+
+def _minimal_leaf_argv(
+    parser: argparse.ArgumentParser,
+    command: str,
+) -> list[str]:
+    """Build parseable argv without encoding a second hand-maintained census."""
+    argv = command.split()
+    leaf = _leaf_parser(parser, command)
+    selected: set[argparse.Action] = set()
+    for group in leaf._mutually_exclusive_groups:
+        if not group.required:
+            continue
+        action = group._group_actions[0]
+        selected.add(action)
+        argv.append(action.option_strings[0])
+        if action.nargs != 0:
+            argv.append(_argument_value(action))
+    for action in leaf._actions:
+        if isinstance(action, argparse._HelpAction | argparse._SubParsersAction):
+            continue
+        if action in selected:
+            continue
+        if action.option_strings:
+            if not action.required:
+                continue
+            argv.append(action.option_strings[0])
+            if action.nargs != 0:
+                argv.append(_argument_value(action))
+            continue
+        if action.nargs in ("?", "*"):
+            continue
+        count = action.nargs if isinstance(action.nargs, int) else 1
+        argv.extend(_argument_value(action) for _ in range(count))
+    return argv
 
 
 @pytest.fixture
@@ -100,6 +192,42 @@ def test_real_memory_handler_fs_refusal_crosses_clean_dispatch_boundary(
     assert not (crash_home / 'cli-crash.log').exists()
 
 
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ['daecore', 'memory', 'search', 'query'],
+        ['daecore', 'remember', 'durable fact'],
+    ],
+    ids=['read', 'mutating'],
+)
+def test_memory_handlers_render_encrypted_keystore_unavailable_as_designed_failure(
+    crash_home, monkeypatch, capsys, argv,
+):
+    """Representative read/write paths share the encrypted-store boundary."""
+    from daecore import memory
+    from daecore.memory.store import EcsRequiredButUnavailableError
+
+    def _refuse(_config):
+        raise EcsRequiredButUnavailableError(
+            'encrypted store exists but keystore is locked or absent'
+        )
+
+    monkeypatch.setattr(memory, 'MemoryStore', _refuse)
+    monkeypatch.setattr(sys, 'argv', argv)
+    with mock.patch.object(_parser, '_maybe_autonomous_forget_sweep'):
+        with pytest.raises(SystemExit) as exc:
+            _parser.main()
+
+    err = capsys.readouterr().err
+    assert exc.value.code == 1
+    assert 'encrypted memory store unavailable' in err
+    assert 'keystore is locked or absent' in err
+    assert 'fix: daecore doctor' in err
+    assert 'unexpected error' not in err
+    assert 'Traceback' not in err
+    assert not (crash_home / 'cli-crash.log').exists()
+
+
 def test_crash_log_pointer_is_real(crash_home, monkeypatch, capsys):
     def _boom(args):
         raise RuntimeError('logged')
@@ -143,6 +271,59 @@ def test_keyboard_interrupt_exits_130_with_aborted_line(
     assert code == 130
     assert 'aborted' in err
     assert 'Traceback' not in err
+
+
+@pytest.mark.parametrize("command", _matrix_leaf_names(), ids=_leaf_id)
+def test_each_parser_leaf_keyboard_interrupt_exits_130(
+    command,
+    crash_home,
+    monkeypatch,
+    capsys,
+):
+    """Every executable leaf reaches the real global Ctrl-C boundary."""
+    from daecore import cli as _cli
+
+    def _interrupt(_args):
+        raise KeyboardInterrupt
+
+    parser = _parser.build_parser()
+    argv = ["daecore", *_minimal_leaf_argv(parser, command)]
+    monkeypatch.setattr(sys, "argv", argv)
+
+    patches = [
+        mock.patch.object(_parser, "_maybe_autonomous_forget_sweep"),
+        mock.patch.object(_parser, "_maybe_capture_drift"),
+    ]
+    if command in {"setup", "install"}:
+        monkeypatch.setattr(_cli, f"cmd_{command}", _interrupt)
+    else:
+        words = command.split()
+        handlers = _parser._build_command_handlers()
+        if len(words) == 1:
+            handlers[words[0]] = _interrupt
+        else:
+            leaf = _leaf_parser(parser, command)
+            func_keys = [
+                key for key in _leaf_defaults(parser, command) if key.endswith("_func")
+            ]
+            assert len(func_keys) == 1, (command, func_keys)
+            leaf.set_defaults(**{func_keys[0]: _interrupt})
+            patches.append(mock.patch.object(_parser, "build_parser", return_value=parser))
+        patches.append(
+            mock.patch.object(_parser, "_build_command_handlers", return_value=handlers)
+        )
+
+    with ExitStack() as stack:
+        for patcher in patches:
+            stack.enter_context(patcher)
+        with pytest.raises(SystemExit) as exc:
+            _parser.main()
+
+    captured = capsys.readouterr()
+    assert exc.value.code == 130
+    assert captured.out == ""
+    assert "aborted" in captured.err
+    assert "Traceback" not in captured.err
 
 
 def test_usage_error_keeps_exit_2(crash_home, monkeypatch, capsys):

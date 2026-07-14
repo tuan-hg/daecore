@@ -1,4 +1,4 @@
-"""`runtime versions --json` machine contract (S5).
+"""`runtime versions --json` machine contract.
 
 Covers the states a machine consumer sees: at least one installed target
 (annotated current/rollback), no installed targets, and a gather failure --

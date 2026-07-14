@@ -1,10 +1,10 @@
 """CLI command for memory provenance explain payloads."""
 from __future__ import annotations
 
-import json
 import sys
 
-from daecore.cli import exit_codes
+from daecore import term
+from daecore.cli import data, exit_codes
 from daecore.cli.common import _load_config
 
 
@@ -16,16 +16,23 @@ def cmd_explain_memory(args) -> int:
     try:
         payload = explain_memory_record(MemoryStore(config), args.query)
     except MemoryExplainError as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+        term.step('fail', 'memory provenance unavailable', detail=str(exc), stream=sys.stderr)
+        term.fix_hint('daecore memory search <query>', stream=sys.stderr)
         return exit_codes.FAILED
     if args.format == "json":
-        print(json.dumps(payload, indent=2, sort_keys=True))
+        data.emit_json(payload)
     else:
-        print(f"# Memory provenance: {payload['entity']}")
-        print(f"- generated_by_activity: {payload['generated_by_activity']}")
-        print(f"- responsible_agent: {payload['responsible_agent']}")
-        print(f"- project_id: {payload['project_id']}")
-        print(f"- pssf_outcome: {payload['pssf_outcome']}")
+        data.emit(
+            "\n".join(
+                (
+                    f"# Memory provenance: {payload['entity']}",
+                    f"- generated_by_activity: {payload['generated_by_activity']}",
+                    f"- responsible_agent: {payload['responsible_agent']}",
+                    f"- project_id: {payload['project_id']}",
+                    f"- pssf_outcome: {payload['pssf_outcome']}",
+                )
+            )
+        )
     return exit_codes.OK
 
 

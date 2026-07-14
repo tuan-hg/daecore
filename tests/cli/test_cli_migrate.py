@@ -209,6 +209,9 @@ class MigrateDryRunDefaultTests(MigrateVerbTestsBase):
         # eyeball the migration before --no-dry-run.
         self.assertIn('records: 5', text)
         self.assertIn('events: 3', text)
+        self.assertIn('encryption preview ready · no changes applied', text)
+        self.assertIn('0.0s', text)
+        self.assertNotIn('lifecycle:', text)
         # store.enc is not written.
         self.assertFalse(
             (self._memory_dir / 'store.enc').exists(),
@@ -255,6 +258,8 @@ class MigrateMutateTests(MigrateVerbTestsBase):
             )
 
         self.assertEqual(rc, 0, f'migrate failed: stderr={err.getvalue()}')
+        self.assertEqual(out.getvalue().count('lifecycle: daecore store encrypt'), 1)
+        self.assertEqual(out.getvalue().count('  Success! --'), 1)
         # Canonical layout: <home>/projects/<id>/store.enc. The
         # historical <home>/memory/store.enc single-store layout is
         # gone — it was the source of a salt-convention masker that
@@ -271,6 +276,9 @@ class MigrateMutateTests(MigrateVerbTestsBase):
             'mutate must write the ECS marker last',
         )
         migrated_dir = self._memory_dir / MIGRATED_SUBDIR
+        self.assertIn('plaintext preserved', out.getvalue())
+        self.assertIn(str(migrated_dir), out.getvalue())
+        self.assertIn('cleanup available after 7d', out.getvalue())
         self.assertTrue(
             migrated_dir.exists(),
             'plaintext must be preserved at .migrated_plaintext/',

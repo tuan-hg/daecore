@@ -16,7 +16,9 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 
-def test_observability_reset_truncates_isolated_log(tmp_path, monkeypatch) -> None:
+def test_observability_reset_truncates_isolated_log(
+    tmp_path, monkeypatch, capsys,
+) -> None:
     log = tmp_path / 'queries.jsonl'
     log.write_text('{"tool":"recall_constraints"}\n{"tool":"brief"}\n', encoding='utf-8')
     monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(log))
@@ -25,6 +27,9 @@ def test_observability_reset_truncates_isolated_log(tmp_path, monkeypatch) -> No
 
     rc = cmd_observability_reset(argparse.Namespace())
     assert rc == 0
+    captured = capsys.readouterr()
+    assert "query log cleared" in captured.out
+    assert captured.err == ""
     # File still present (truncate keeps the file, empties content).
     assert log.exists()
     assert log.read_text(encoding='utf-8') == ''
@@ -41,7 +46,9 @@ def test_observability_reset_missing_file_is_success(tmp_path, monkeypatch) -> N
     assert rc == 0
 
 
-def test_observability_reset_returns_nonzero_on_truncate_failure(monkeypatch) -> None:
+def test_observability_reset_returns_nonzero_on_truncate_failure(
+    monkeypatch, capsys,
+) -> None:
     # cmd_observability_reset imports truncate from the query_log module inside
     # the function body, so patching the source binding is picked up at call.
     import daecore.cli.retrieval_commands as retrieval
@@ -51,6 +58,10 @@ def test_observability_reset_returns_nonzero_on_truncate_failure(monkeypatch) ->
 
     rc = retrieval.cmd_observability_reset(argparse.Namespace())
     assert rc == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "query log could not be cleared" in captured.err
+    assert "fix: daecore doctor" in captured.err
 
 
 def test_observability_reset_dispatch_wired() -> None:

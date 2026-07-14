@@ -80,8 +80,29 @@ class DoctorThreeStateTests(unittest.TestCase):
         self.assertIn('BREACH SIGNAL', out)
         self.assertIn('page_checksum_mismatch', out)
         self.assertIn('ESCALATION', out)
-        # No flat-render preamble.
-        self.assertNotIn('daecore doctor', out)
+        # The specialist view uses the shared command header/checklist grammar.
+        self.assertIn('daecore doctor', out)
+
+    def test_three_state_uses_shared_checklist_and_timed_terminal_verdict(self) -> None:
+        from daecore.cli import daemon_commands as dc
+
+        checks, _meta = self._stub_checks()
+        buf = io.StringIO()
+        with patch.object(sys, 'stdout', buf), \
+             patch.object(dc, '_load_config', return_value=_StubConfig(self._tmp)), \
+             patch('daecore.doctor.checks.run_all_checks', return_value=(checks, {})):
+            dc.cmd_doctor(self._make_args(three_state=True))
+
+        rendered = buf.getvalue()
+        self.assertIn('daecore doctor', rendered)
+        self.assertIn('BREACH SIGNAL', rendered)
+        self.assertIn('page_checksum_mismatch', rendered)
+        self.assertIn('fix: daecore archon acknowledge', rendered)
+        self.assertIn('ESCALATION', rendered)
+        self.assertIn('fix: daecore update', rendered)
+        self.assertIn('HEALTHY checks', rendered)
+        self.assertIn('doctor found action-required findings', rendered)
+        self.assertIn('0.0s', rendered)
 
     def test_three_state_auto_enabled_when_meta_enc_exists(self) -> None:
         from daecore.cli import daemon_commands as dc

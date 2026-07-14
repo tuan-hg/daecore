@@ -29,73 +29,128 @@ def _selector_from_args(args) -> ForgetSelector:
     )
 
 
-def _print_plan_warning(plan) -> None:
+def _print_plan_warning(plan, *, connected: bool = False) -> None:
     selector_type = plan.selector['type']
-    term.header('daecore store forget', 'scheduled destruction', stream=sys.stdout)
+    if not connected:
+        term.header('daecore store forget', 'scheduled destruction', stream=sys.stdout)
     if selector_type == 'all':
         term.step(
-            'fail',
-            f'CRITICAL: This will erase ALL {plan.record_count} '
-            'generated-memory record(s) under this Daecore install.',
+            'warn',
+            'Full generated-memory reset',
+            detail=(
+                f'will erase all {plan.record_count} generated-memory '
+                'record(s) under this Daecore install'
+            ),
             stream=sys.stdout,
         )
         term.step(
             'info',
             'Pre-Archon note: OS keychain re-auth is not wired yet; '
             'exact typed confirmation is required.',
+            persistent=True,
             stream=sys.stdout,
         )
     elif selector_type == 'scope':
         term.step(
-            'fail',
-            f'WARNING: This will erase {plan.record_count} '
-            f'generated-memory record(s) under scope {plan.selector["scope"]!r}.',
+            'warn',
+            'Scoped generated-memory reset',
+            detail=(
+                f'will erase {plan.record_count} generated-memory record(s) '
+                f'under scope {plan.selector["scope"]!r}'
+            ),
             stream=sys.stdout,
         )
     else:
         term.step(
-            'fail',
-            f'WARNING: This will erase {plan.record_count} '
-            f'generated-memory record(s) with {plan.selector["by"]} before '
-            f'{plan.selector["before"]}.',
+            'warn',
+            'Time-bounded generated-memory reset',
+            detail=(
+                f'will erase {plan.record_count} generated-memory record(s) '
+                f'with {plan.selector["by"]} before {plan.selector["before"]}'
+            ),
             stream=sys.stdout,
         )
-    print()
-    print(f'To confirm, type exactly: {plan.confirmation_phrase}')
+
+
+def _render_failure(label: str, exc: Exception, *, fix: str) -> None:
+    term.step('fail', label, detail=str(exc), stream=sys.stderr)
+    term.fix_hint(fix, stream=sys.stderr)
 
 
 def _schedule(args) -> int:
     config = _load_config(args)
-    try:
+    with term.lifecycle('daecore store forget', stream=sys.stdout) as flow:
         selector = _selector_from_args(args)
-        plan = plan_forget(config, selector)
-        _print_plan_warning(plan)
-        confirmation = input('> ')
-        if confirmation != plan.confirmation_phrase:
-            raise ForgetError('confirmation did not match the required phrase')
-        result = schedule_forget(
-            config,
-            selector,
-            confirmation=confirmation,
+        flow.stage('resolved', 'Resolve destructive plan', detail='generated memory')
+        try:
+            plan = plan_forget(config, selector)
+        except (ForgetError, OSError) as exc:
+            _render_failure(
+                'forget planning failed',
+                exc,
+                fix='daecore store forget --help',
+            )
+            flow.finish(
+                'failed',
+                detail='requested forget intent is ambiguous or unsafe; nothing changed',
+            )
+            return exit_codes.FAILED
+        flow.stage(
+            'preflight',
+            'Review blast radius',
+            detail=f'{plan.record_count} record(s)',
         )
-    except (ForgetError, OSError) as exc:
-        print(f'ERROR: {exc}', file=sys.stderr)
-        return 1
-    term.summary('Forget scheduled', stream=sys.stdout)
-    term.panel(
-        'forget operation',
-        [
-            ('forget_id', result.forget_id),
-            ('destruction_scheduled_for', format_time(result.execute_after)),
-            ('recovery_snapshot_expires_at', format_time(result.recovery_expires_at)),
-        ],
-        stream=sys.stdout,
-    )
-    print(
-        f'Run `daecore store forget --cancel {result.forget_id}` '
-        'to abort within the delay window.'
-    )
-    return 0
+        _print_plan_warning(plan, connected=True)
+        flow.stage('approval', 'Typed confirmation', detail='exact phrase required')
+        confirmed = term.typed_confirm(
+            'Confirm scheduled destruction',
+            plan.confirmation_phrase,
+            input_fn=input,
+        )
+        if not confirmed:
+            term.step(
+                'warn',
+                'forget scheduling canceled',
+                detail='confirmation did not match the required phrase',
+                stream=sys.stderr,
+            )
+            flow.finish('interrupted', detail='no forget operation was scheduled')
+            return exit_codes.FAILED
+        flow.approval_granted(detail='typed confirmation matched')
+        flow.stage('apply', 'Schedule delayed destruction', detail='with recovery snapshot')
+        try:
+            result = schedule_forget(
+                config,
+                selector,
+                confirmation=plan.confirmation_phrase,
+            )
+        except (ForgetError, OSError) as exc:
+            _render_failure(
+                'forget scheduling failed',
+                exc,
+                fix='daecore store forget --help',
+            )
+            flow.finish('failed', detail='forget operation was not scheduled')
+            return exit_codes.FAILED
+        flow.stage('verify', 'Schedule receipt', detail=result.forget_id)
+        term.panel(
+            'forget operation',
+            [
+                ('forget_id', result.forget_id),
+                ('destruction_scheduled_for', format_time(result.execute_after)),
+                ('recovery_snapshot_expires_at', format_time(result.recovery_expires_at)),
+            ],
+            stream=sys.stdout,
+        )
+        term.step(
+            'info',
+            'cancel within the delay window',
+            detail=f'daecore store forget --cancel {result.forget_id}',
+            persistent=True,
+            stream=sys.stdout,
+        )
+        flow.finish('complete', detail=f'Forget scheduled · {result.forget_id}')
+        return exit_codes.OK
 
 
 def _status(args) -> int:
@@ -109,6 +164,7 @@ def _status(args) -> int:
         ]
     if not operations:
         term.step('info', 'No pending forget operations.', stream=sys.stdout)
+        term.summary('no forget operations pending', stream=sys.stdout)
         return 0
     term.header('daecore store forget', 'pending operations', stream=sys.stdout)
     for operation in operations:
@@ -121,6 +177,9 @@ def _status(args) -> int:
             ),
             stream=sys.stdout,
         )
+    term.summary(
+        f'{len(operations)} forget operation(s) pending', stream=sys.stdout,
+    )
     return 0
 
 
@@ -129,9 +188,14 @@ def _cancel(args) -> int:
     try:
         operation = cancel_forget(config, args.cancel)
     except (ForgetError, OSError) as exc:
-        print(f'ERROR: {exc}', file=sys.stderr)
-        return 1
+        _render_failure(
+            'forget cancellation failed',
+            exc,
+            fix='daecore store forget --status',
+        )
+        return exit_codes.FAILED
     term.step('ok', f'canceled {operation.forget_id}', stream=sys.stdout)
+    term.summary('forget operation cancelled', stream=sys.stdout)
     return 0
 
 
@@ -140,10 +204,15 @@ def _execute_due(args) -> int:
     try:
         results = execute_due_forgets(config)
     except (ForgetError, OSError) as exc:
-        print(f'ERROR: {exc}', file=sys.stderr)
-        return 1
+        _render_failure(
+            'forget execution failed',
+            exc,
+            fix='daecore store forget --status',
+        )
+        return exit_codes.FAILED
     if not results:
         term.step('info', 'No due forget operations.', stream=sys.stdout)
+        term.summary('no forget operations due', stream=sys.stdout)
         return 0
     for result in results:
         term.step(
@@ -155,6 +224,9 @@ def _execute_due(args) -> int:
             ),
             stream=sys.stdout,
         )
+    term.summary(
+        f'executed {len(results)} forget operation(s)', stream=sys.stdout,
+    )
     return 0
 
 
@@ -174,17 +246,46 @@ def cmd_recover(args) -> int:
     # snapshot, reads every existing record/edge, merges, and rewrites the
     # store under lock — indeterminate blocking work proportional to store
     # size, so it spins while it runs.
-    try:
-        with term.task('recovering snapshot', stream=sys.stdout) as t:
-            result = recover_forget_snapshot(config, Path(args.snapshot))
-            t.stop(detail=f'{result.records_recovered} record(s)')
-    except (ForgetError, OSError) as exc:
-        print(f'ERROR: {exc}', file=sys.stderr)
-        return exit_codes.FAILED
-    term.step(
-        'ok',
-        f'recovered {result.records_recovered} record(s)',
-        detail=f'from {result.snapshot_path}',
-        stream=sys.stdout,
-    )
-    return exit_codes.OK
+    with term.lifecycle('daecore store recover', stream=sys.stdout) as flow:
+        flow.stage(
+            'resolved',
+            'Resolve recovery snapshot',
+            detail=str(Path(args.snapshot)),
+        )
+        flow.stage(
+            'apply',
+            'Restore forgotten records',
+            detail='lock-protected merge and rewrite',
+        )
+        try:
+            with term.task('recovering snapshot', stream=sys.stdout) as t:
+                result = recover_forget_snapshot(config, Path(args.snapshot))
+                t.stop(detail=f'{result.records_recovered} record(s)')
+        except (ForgetError, OSError) as exc:
+            _render_failure(
+                'forget recovery failed',
+                exc,
+                fix='daecore store forget --status',
+            )
+            flow.finish('failed', detail='recovery did not produce a receipt')
+            return exit_codes.FAILED
+        flow.stage(
+            'verify',
+            'Verify recovery receipt',
+            detail=f'{result.records_recovered} record(s)',
+        )
+        term.step(
+            'ok',
+            f'recovered {result.records_recovered} record(s)',
+            detail=f'from {result.snapshot_path}',
+            stream=sys.stdout,
+        )
+        record_label = (
+            f'{result.records_recovered} record'
+            f'{"" if result.records_recovered == 1 else "s"}'
+        )
+        flow.finish(
+            'complete',
+            detail=f'forget snapshot recovered · {record_label}',
+        )
+        return exit_codes.OK

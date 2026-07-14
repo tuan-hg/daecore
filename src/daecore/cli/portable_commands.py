@@ -11,8 +11,7 @@ Two code paths share this entry point:
     returns True for the active config. Decrypts the per-project
     ``store.enc`` databases, packs an inspectable tar.gz at the
     requested archive path, with TTY + keychain re-auth +
-    confirmation-sentence sovereignty gating
-    (F-encstore-export-non-interactive-without-flag).
+    confirmation-sentence sovereignty gating.
 
 The encrypted path is operator-explicit-only; the daemon's cached RSS
 master key is not used. Each invocation calls :func:`resolve_key`
@@ -73,6 +72,11 @@ ARCHIVE_SCHEMA_VERSION = 1
 changes; consumers (import path) refuse unknown versions."""
 
 
+def _render_failure(label: str, detail: str, *, fix: str) -> None:
+    term.step('fail', label, detail=detail, stream=sys.stderr)
+    term.fix_hint(fix, stream=sys.stderr)
+
+
 # ---------------------------------------------------------------------------
 # Top-level CLI entry points
 # ---------------------------------------------------------------------------
@@ -108,27 +112,46 @@ def _ecs_active(daecore_home: Path, config) -> bool:
 
 def cmd_export(args) -> int:
     if args.format != 'portable':
-        print(
-            f"ERROR: unsupported export format {args.format!r}",
-            file=sys.stderr,
+        _render_failure(
+            'unsupported export format',
+            repr(args.format),
+            fix='daecore store export --help',
         )
         return exit_codes.FAILED
     config = _load_config(args)
     daecore_home = _daecore_home_dir(config)
-    # Discriminate on home state, not on config flag alone. A migrated
-    # home with default config previously took the plaintext branch,
-    # which then auto-routed through the marker and dumped decrypted
-    # records without the sovereignty gate.
-    if _ecs_active(daecore_home, config):
-        return _cmd_export_encrypted(args, config)
-    term.header('daecore store export', 'portable JSONL archive', stream=sys.stdout)
-    # Reads the store and serializes every record to a JSONL archive — grows
-    # with the corpus, so a spinner covers the indeterminate write.
-    with term.task('export records', stream=sys.stdout) as t:
-        result = export_portable_archive(config, Path(args.archive))
-        t.stop(detail=f'{result.records_exported} record(s)')
-    term.summary(f'wrote {result.archive}', stream=sys.stdout)
-    return exit_codes.OK
+    with term.lifecycle('daecore store export', stream=sys.stdout) as flow:
+        flow.stage(
+            'resolved',
+            'Resolve portable export',
+            detail=str(Path(args.archive)),
+        )
+        # Discriminate on home state, not on config flag alone. A migrated
+        # home with default config previously took the plaintext branch,
+        # which then auto-routed through the marker and dumped decrypted
+        # records without the sovereignty gate.
+        if _ecs_active(daecore_home, config):
+            rc = _cmd_export_encrypted(args, config, flow=flow)
+        else:
+            flow.stage(
+                'apply',
+                'Validate and export records',
+                detail='portable JSONL archive',
+            )
+            result = export_portable_archive(config, Path(args.archive))
+            flow.stage(
+                'verify',
+                'Verify export receipt',
+                detail=f'{result.records_exported} record(s)',
+            )
+            flow.finish('complete', detail=f'wrote {result.archive}')
+            rc = exit_codes.OK
+        if not flow.finished:
+            flow.finish(
+                'complete' if rc == exit_codes.OK else 'failed',
+                detail='portable export did not reach a verified receipt',
+            )
+        return rc
 
 
 def _post_import_refresh(args) -> int:
@@ -149,37 +172,71 @@ def _post_import_refresh(args) -> int:
             'info', 'no workspace registered yet',
             detail='restored records project on your next `daecore absorb` / '
                    '`daecore refresh` (recall uses the lexical fallback until then)',
+            persistent=True,
             stream=sys.stdout,
         )
         return 0
     term.step('info', 'refreshing index', stream=sys.stdout)
     args.rebuild_global = True
-    return int(cmd_refresh(args))
+    # Refresh/indexer internals retain direct stderr progress. Keep it outside
+    # any active portable-import rail row.
+    with term.suspend_live_output(stream=sys.stderr):
+        return int(cmd_refresh(args, connected=True))
 
 
 def cmd_import(args) -> int:
     config = _load_config(args)
     daecore_home = _daecore_home_dir(config)
-    if _ecs_active(daecore_home, config):
-        return _cmd_import_encrypted(args, config)
-    term.header('daecore store import', 'portable JSONL archive', stream=sys.stdout)
-    # Parses the archive and writes every record into the store — indeterminate
-    # blocking work, so a spinner. The downstream refresh re-embeds the corpus
-    # and renders its own progress, so it stays a plain info step here.
-    try:
-        with term.task('import records', stream=sys.stdout) as t:
-            result = import_portable_archive(
-                config,
-                Path(args.archive),
-                force=bool(args.force),
+    with term.lifecycle('daecore store import', stream=sys.stdout) as flow:
+        flow.stage(
+            'resolved',
+            'Resolve portable import',
+            detail=str(Path(args.archive)),
+        )
+        if _ecs_active(daecore_home, config):
+            rc = _cmd_import_encrypted(args, config, flow=flow)
+        else:
+            flow.stage(
+                'apply',
+                'Validate and import records',
+                detail='archive schema + destination policy',
             )
-            t.stop(detail=f'{result.records_imported} record(s)')
-    except PortableImportError as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return exit_codes.FAILED
-    term.summary(f'imported from {result.archive}', stream=sys.stdout)
-    # Post-import projection of the global index, not an intake of cwd.
-    return _post_import_refresh(args)
+            try:
+                result = import_portable_archive(
+                    config,
+                    Path(args.archive),
+                    force=bool(args.force),
+                )
+            except PortableImportError as exc:
+                _render_failure(
+                    'portable import failed',
+                    str(exc),
+                    fix='daecore store import --help',
+                )
+                flow.finish('failed', detail='no verified portable import receipt')
+                return exit_codes.FAILED
+            flow.stage(
+                'verify',
+                'Project imported memory',
+                detail=f'{result.records_imported} record(s)',
+            )
+            refresh_rc = _post_import_refresh(args)
+            if refresh_rc != exit_codes.OK:
+                flow.finish(
+                    'failed',
+                    detail=(
+                        f'imported from {result.archive}; corpus projection is unavailable'
+                    ),
+                )
+                return refresh_rc
+            flow.finish('complete', detail=f'imported from {result.archive}')
+            rc = exit_codes.OK
+        if not flow.finished:
+            flow.finish(
+                'complete' if rc == exit_codes.OK else 'failed',
+                detail='portable import did not reach a verified receipt',
+            )
+        return rc
 
 
 # ---------------------------------------------------------------------------
@@ -187,12 +244,12 @@ def cmd_import(args) -> int:
 # ---------------------------------------------------------------------------
 
 
-def _cmd_export_encrypted(args, config) -> int:
+def _cmd_export_encrypted(args, config, *, flow) -> int:
     """Decrypt per-project store.enc data into a portable tar.gz archive.
 
     Sovereignty gate order (each step refuses on failure):
       1. TTY presence / explicit ``--non-interactive --confirm-decrypt-export``
-         pairing — F-encstore-export-non-interactive-without-flag.
+         pairing.
       2. Fresh ``resolve_key(encryption_required=True)`` call; daemon
          RSS-cached keys must not short-circuit this.
       3. Confirmation-sentence prompt on stdin (skipped only in the
@@ -204,26 +261,38 @@ def _cmd_export_encrypted(args, config) -> int:
     non_interactive = bool(getattr(args, 'non_interactive', False))
     confirm_decrypt = bool(getattr(args, 'confirm_decrypt_export', False))
     exclude_conversations = bool(getattr(args, 'exclude_conversations', False))
+    flow.stage(
+        'preflight',
+        'Validate encrypted export',
+        detail='TTY contract + keychain access + archive target',
+    )
 
     if non_interactive ^ confirm_decrypt:
         # Single-flag invocation is rejected: both must be present for
         # CI / non-interactive use to keep the sovereignty gate honest.
-        print(
-            'ERROR: F-encstore-export-non-interactive-without-flag: '
-            '--non-interactive and --confirm-decrypt-export must be '
-            'supplied together for non-interactive export.',
-            file=sys.stderr,
+        _render_failure(
+            'encrypted export refused',
+            (
+                '--non-interactive and --confirm-decrypt-export must be '
+                'supplied together'
+            ),
+            fix=(
+                'daecore store export --non-interactive '
+                '--confirm-decrypt-export --help'
+            ),
         )
         return exit_codes.FAILED
 
     # Gate 1: TTY presence. Both streams must be interactive; a piped
     # stdin confirmation is automation and must use the explicit flag pair.
     if not non_interactive and not (_stdout_is_tty() and _stdin_is_tty()):
-        print(
-            'ERROR: F-encstore-export-non-interactive-without-flag: '
-            'refusing to decrypt without an interactive stdin/stdout TTY. Pass '
-            '--non-interactive --confirm-decrypt-export together for CI use.',
-            file=sys.stderr,
+        _render_failure(
+            'encrypted export refused',
+            'interactive stdin/stdout TTY required',
+            fix=(
+                'daecore store export --non-interactive '
+                '--confirm-decrypt-export --help'
+            ),
         )
         return exit_codes.FAILED
 
@@ -238,37 +307,59 @@ def _cmd_export_encrypted(args, config) -> int:
             existing_store=True,
         )
     except KeystoreUnavailableError as exc:
-        print(f'ERROR: {exc}', file=sys.stderr)
+        _render_failure(
+            'encrypted export key access failed',
+            str(exc),
+            fix='daecore doctor',
+        )
         return exit_codes.FAILED
     if verdict.key is None:
-        print(
-            'ERROR: F-encstore-export-non-interactive-without-flag: '
-            'keychain re-authentication produced no key. Refusing decrypt.',
-            file=sys.stderr,
+        _render_failure(
+            'encrypted export key access failed',
+            'keychain re-authentication produced no key',
+            fix='daecore doctor',
         )
         return exit_codes.FAILED
     master_key = bytes(verdict.key)
 
     # Gate 3: confirmation sentence. Skipped only when the
     # non-interactive flag-pair is active (already validated above).
+    flow.stage(
+        'approval',
+        'Authorize decrypted content',
+        detail=(
+            'explicit unattended confirmation'
+            if non_interactive
+            else 'typed confirmation required'
+        ),
+    )
     if not non_interactive:
-        prompt = (
-            "Type '" + EXPORT_CONFIRMATION_SENTENCE + "' to proceed:\n"
-        )
-        sys.stdout.write(prompt)
-        sys.stdout.flush()
-        typed = _read_confirmation_line()
-        if typed.strip() != EXPORT_CONFIRMATION_SENTENCE:
-            print(
-                'ERROR: confirmation sentence did not match. Refusing '
-                'decrypt.',
-                file=sys.stderr,
+        if not term.typed_confirm(
+            'Authorize decrypted portable export',
+            EXPORT_CONFIRMATION_SENTENCE,
+            input_fn=_read_confirmation_line,
+        ):
+            _render_failure(
+                'encrypted export refused',
+                'confirmation sentence did not match',
+                fix='daecore store export --help',
             )
             return exit_codes.FAILED
+    flow.approval_granted(
+        detail=(
+            'unattended confirmation flags recorded'
+            if non_interactive
+            else 'typed confirmation matched'
+        ),
+    )
 
     # Gate cleared — assemble the archive.
     daecore_home = _daecore_home_dir(config)
-    term.header('daecore store export', 'encrypted portable archive', stream=sys.stdout)
+    flow.stage(
+        'apply',
+        'Decrypt and pack archive',
+        detail='portable encrypted export',
+    )
     staging = Path(tempfile.mkdtemp(prefix='daecore-export-stage-'))
     # Per-project SQLCipher decrypt → JSONL → gzip tarball: minutes on a large
     # encrypted home and dominated by compression, an indeterminate blocking op.
@@ -286,7 +377,12 @@ def _cmd_export_encrypted(args, config) -> int:
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 
-    term.summary(f'wrote {archive_path}', stream=sys.stdout)
+    flow.stage(
+        'verify',
+        'Verify encrypted export receipt',
+        detail=f'{record_count} record(s) across {project_count} project(s)',
+    )
+    flow.finish('complete', detail=f'wrote {archive_path}')
     return exit_codes.OK
 
 
@@ -368,7 +464,7 @@ def _announce_recovery_ro(state: dict) -> None:
         return
     state['printed'] = True
     term.step(
-        'info',
+        'warn',
         'reading store read-only',
         detail='filesystem flagged unsafe for active use',
         stream=sys.stdout,
@@ -667,78 +763,73 @@ def _read_confirmation_line() -> str:
 # ---------------------------------------------------------------------------
 
 
-def _cmd_import_encrypted(args, config) -> int:
+def _cmd_import_encrypted(args, config, *, flow) -> int:
     """Import a portable encrypted archive into the destination home.
 
     Sovereignty gate order (each step refuses on failure):
       1. TTY presence / explicit ``--non-interactive --confirm-decrypt-import``
-         pairing — F-encstore-import-without-confirm.
-      2. Confirmation-sentence prompt on stdin (skipped only in the
-         explicit non-interactive case after step 1 cleared).
-      3. Non-empty destination check — refuses unless ``--force``.
-      4. Fresh ``resolve_key(encryption_required=True)`` call; daemon
-         RSS-cached keys must not short-circuit this.
-      5. Archive extraction, checksum verification, and re-encryption
+         pairing.
+      2. Archive, destination, and filesystem preflight.
+      3. Read-only key access for an existing encrypted destination.
+      4. Confirmation-sentence prompt on stdin (skipped only in the
+         explicit non-interactive case after prior checks clear).
+      5. New destination key creation, when required, only after approval.
+      6. Archive extraction, checksum verification, and re-encryption
          under destination master key with rollback on failure.
     """
     archive_path = Path(args.archive)
     force = bool(getattr(args, 'force', False))
     non_interactive = bool(getattr(args, 'non_interactive', False))
     confirm_decrypt = bool(getattr(args, 'confirm_decrypt_import', False))
+    flow.stage(
+        'preflight',
+        'Validate encrypted import',
+        detail='archive + destination + filesystem + key policy',
+    )
 
     if non_interactive ^ confirm_decrypt:
         # Single-flag invocation is rejected: both must be present for
         # CI / non-interactive use to keep the sovereignty gate honest.
-        print(
-            'ERROR: F-encstore-import-without-confirm: '
-            '--non-interactive and --confirm-decrypt-import must be '
-            'supplied together for non-interactive import.',
-            file=sys.stderr,
+        _render_failure(
+            'encrypted import refused',
+            (
+                '--non-interactive and --confirm-decrypt-import must be '
+                'supplied together'
+            ),
+            fix=(
+                'daecore store import --non-interactive '
+                '--confirm-decrypt-import --help'
+            ),
         )
         return exit_codes.FAILED
 
     # Gate 1: TTY presence. Both streams must be interactive; a piped
     # stdin confirmation is automation and must use the explicit flag pair.
     if not non_interactive and not (_stdout_is_tty() and _stdin_is_tty()):
-        print(
-            'ERROR: F-encstore-import-without-confirm: '
-            'refusing to import without an interactive stdin/stdout TTY. Pass '
-            '--non-interactive --confirm-decrypt-import together for CI use.',
-            file=sys.stderr,
+        _render_failure(
+            'encrypted import refused',
+            'interactive stdin/stdout TTY required',
+            fix=(
+                'daecore store import --non-interactive '
+                '--confirm-decrypt-import --help'
+            ),
         )
         return exit_codes.FAILED
 
-    # Gate 2: confirmation sentence. Skipped only when the
-    # non-interactive flag-pair is active (already validated above).
-    if not non_interactive:
-        prompt = (
-            "Type '" + IMPORT_CONFIRMATION_SENTENCE + "' to proceed:\n"
-        )
-        sys.stdout.write(prompt)
-        sys.stdout.flush()
-        typed = _read_confirmation_line()
-        if typed.strip() != IMPORT_CONFIRMATION_SENTENCE:
-            print(
-                'ERROR: confirmation sentence did not match. Refusing '
-                'import.',
-                file=sys.stderr,
-            )
-            return exit_codes.FAILED
-
     if not archive_path.is_file():
-        print(
-            f'ERROR: portable archive not found: {archive_path}',
-            file=sys.stderr,
+        _render_failure(
+            'portable archive not found',
+            str(archive_path),
+            fix='daecore store import --help',
         )
         return exit_codes.FAILED
 
     daecore_home = _daecore_home_dir(config)
     if _has_existing_projects(daecore_home) and not force:
-        print(
-            'ERROR: F-encstore-import-into-non-empty-without-force: '
-            'destination already has project data; pass --force to '
-            'replace.',
-            file=sys.stderr,
+        _render_failure(
+            'encrypted import refused',
+            'destination already has project data; --force is required',
+            fix='daecore store import --force --help',
         )
         return exit_codes.FAILED
 
@@ -753,35 +844,102 @@ def _cmd_import_encrypted(args, config) -> int:
             ack_present=read_virtualization_ack() is not None,
         )
     except StoreFsUnsafeError as exc:
-        print(f'ERROR: encrypted import refused: {exc}', file=sys.stderr)
-        return exit_codes.FAILED
-
-    # Fresh keychain access for the destination home — same operator
-    # invariant as export: a daemon RSS cached key is never used as
-    # implicit operator consent.
-    try:
-        from daecore.security.keys import encrypted_artifacts_present
-
-        existing_store = encrypted_artifacts_present(daecore_home)
-        verdict = resolve_key(
-            config=config,
-            encryption_required=True,
-            create=not existing_store,
-            existing_store=existing_store,
-        )
-    except KeystoreUnavailableError as exc:
-        print(f'ERROR: {exc}', file=sys.stderr)
-        return exit_codes.FAILED
-    if verdict.key is None:
-        print(
-            'ERROR: keychain returned no key for destination home; '
-            'refusing import.',
-            file=sys.stderr,
+        _render_failure(
+            'encrypted import refused',
+            str(exc),
+            fix='daecore store relocate --to <safe-path>',
         )
         return exit_codes.FAILED
-    dest_master = bytes(verdict.key)
 
-    term.header('daecore store import', 'encrypted portable archive', stream=sys.stdout)
+    # Existing encrypted artifacts require a read-only key lookup before
+    # approval. A fresh destination cannot prove key creation without
+    # mutating the keychain, so that exact action remains part of apply.
+    from daecore.security.keys import encrypted_artifacts_present
+
+    existing_store = encrypted_artifacts_present(daecore_home)
+    dest_master: bytes | None = None
+    if existing_store:
+        try:
+            verdict = resolve_key(
+                config=config,
+                encryption_required=True,
+                create=False,
+                existing_store=True,
+            )
+        except KeystoreUnavailableError as exc:
+            _render_failure(
+                'encrypted import key access failed',
+                str(exc),
+                fix='daecore doctor',
+            )
+            return exit_codes.FAILED
+        if verdict.key is None:
+            _render_failure(
+                'encrypted import key access failed',
+                'keychain returned no key for destination home',
+                fix='daecore doctor',
+            )
+            return exit_codes.FAILED
+        dest_master = bytes(verdict.key)
+
+    flow.stage(
+        'approval',
+        'Authorize overwrite and re-encryption',
+        detail=(
+            'explicit unattended confirmation'
+            if non_interactive
+            else 'typed confirmation required'
+        ),
+    )
+    if not non_interactive:
+        if not term.typed_confirm(
+            'Authorize decrypted portable import',
+            IMPORT_CONFIRMATION_SENTENCE,
+            input_fn=_read_confirmation_line,
+        ):
+            _render_failure(
+                'encrypted import refused',
+                'confirmation sentence did not match',
+                fix='daecore store import --help',
+            )
+            return exit_codes.FAILED
+    flow.approval_granted(
+        detail=(
+            'unattended confirmation flags recorded'
+            if non_interactive
+            else 'typed confirmation matched'
+        ),
+    )
+
+    flow.stage(
+        'apply',
+        'Extract, verify, and re-encrypt',
+        detail='rollback-protected destination update',
+    )
+    if dest_master is None:
+        try:
+            verdict = resolve_key(
+                config=config,
+                encryption_required=True,
+                create=True,
+                existing_store=False,
+            )
+        except KeystoreUnavailableError as exc:
+            _render_failure(
+                'encrypted import key access failed',
+                str(exc),
+                fix='daecore doctor',
+            )
+            return exit_codes.FAILED
+        if verdict.key is None:
+            _render_failure(
+                'encrypted import key access failed',
+                'keychain returned no key for destination home',
+                fix='daecore doctor',
+            )
+            return exit_codes.FAILED
+        dest_master = bytes(verdict.key)
+
     staging = Path(tempfile.mkdtemp(prefix='daecore-import-stage-'))
     snapshot = _snapshot_import_targets(daecore_home)
     try:
@@ -810,23 +968,47 @@ def _cmd_import_encrypted(args, config) -> int:
             t.stop(detail=f'{record_count} record(s)')
     except PortableImportError as exc:
         _restore_import_targets(daecore_home, snapshot)
-        print(f'ERROR: {exc}', file=sys.stderr)
+        _render_failure(
+            'encrypted import failed; destination restored',
+            str(exc),
+            fix='daecore store import --help',
+        )
         return exit_codes.FAILED
     except OSError as exc:
         _restore_import_targets(daecore_home, snapshot)
-        print(f'ERROR: import commit marker failed: {exc}', file=sys.stderr)
+        _render_failure(
+            'encrypted import commit failed; destination restored',
+            str(exc),
+            fix='daecore doctor',
+        )
         return exit_codes.FAILED
     except Exception as exc:
         _restore_import_targets(daecore_home, snapshot)
-        print(f'ERROR: encrypted import failed: {exc}', file=sys.stderr)
+        _render_failure(
+            'encrypted import failed; destination restored',
+            str(exc),
+            fix='daecore doctor',
+        )
         return exit_codes.FAILED
     finally:
         shutil.rmtree(staging, ignore_errors=True)
         _cleanup_import_snapshot(snapshot)
 
-    term.summary(f'imported from {archive_path}', stream=sys.stdout)
+    flow.stage(
+        'verify',
+        'Project imported memory',
+        detail=f'{record_count} record(s)',
+    )
     # Post-import projection of the global index, not an intake of cwd.
-    return _post_import_refresh(args)
+    refresh_rc = _post_import_refresh(args)
+    if refresh_rc != exit_codes.OK:
+        flow.finish(
+            'failed',
+            detail=f'imported from {archive_path}; corpus projection is unavailable',
+        )
+        return refresh_rc
+    flow.finish('complete', detail=f'imported from {archive_path}')
+    return exit_codes.OK
 
 
 def _has_existing_projects(daecore_home: Path) -> bool:

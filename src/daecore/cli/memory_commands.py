@@ -6,8 +6,8 @@ import sys
 from datetime import UTC
 from pathlib import Path
 
-from daecore import envconf
-from daecore.cli import exit_codes
+from daecore import envconf, term
+from daecore.cli import data, exit_codes
 from daecore.cli.common import _load_config
 from daecore.cli.retrieval_commands import _query_variant_pairs
 
@@ -30,24 +30,58 @@ def cmd_maintain(args):
     )
     artifact_result = None
     if args.apply_safe:
-        artifact_result = write_safe_artifacts(
-            config,
-            report,
-            candidate_limit=args.candidate_limit,
-        )
+        from daecore.daemon.filelock import acquire_held_lock
+
+        lock_path = config.repo_root / '.daecore' / 'maintenance' / 'apply.lock'
+        lock = acquire_held_lock(lock_path)
+        if lock is None:
+            term.step(
+                'fail', 'maintenance artifact writer busy',
+                detail=str(lock_path), stream=sys.stderr,
+            )
+            term.fix_hint(
+                'daecore memory maintain --apply-safe', stream=sys.stderr,
+            )
+            return exit_codes.FAILED
+        try:
+            with lock:
+                artifact_result = write_safe_artifacts(
+                    config,
+                    report,
+                    candidate_limit=args.candidate_limit,
+                )
+        except KeyboardInterrupt:
+            term.aborted(
+                'derived artifact outcome is unknown; inspect maintenance '
+                'artifacts before retry',
+                stream=sys.stderr,
+            )
+            return exit_codes.INTERRUPTED
+        except OSError as exc:
+            term.step(
+                'fail',
+                'maintenance artifact write failed',
+                detail=f'{exc}; artifact outcome may be partial',
+                stream=sys.stderr,
+            )
+            term.fix_hint(
+                'daecore memory maintain --apply-safe', stream=sys.stderr,
+            )
+            return exit_codes.FAILED
     clean_report = {k: v for k, v in report.items() if not k.startswith('_')}
     if artifact_result is not None:
         clean_report['safe_artifacts'] = artifact_result
     if args.format == 'json':
-        print(json.dumps(clean_report, indent=2, sort_keys=True))
+        data.emit_json(clean_report)
     else:
-        print(render_maintenance_markdown(report))
+        lines = [render_maintenance_markdown(report)]
         if artifact_result is not None:
-            print("## Safe artifacts")
+            lines.append("## Safe artifacts")
             for path in artifact_result['written']:
-                print(f"- {path}")
+                lines.append(f"- {path}")
+        data.emit('\n'.join(lines))
     has_error = any(i.get('severity') == 'error' for i in report.get('issues', []))
-    return exit_codes.USAGE if has_error and args.fail_on_error else exit_codes.OK
+    return exit_codes.FAILED if has_error and args.fail_on_error else exit_codes.OK
 
 
 def _memory_store(args, config=None):
@@ -60,21 +94,160 @@ def _record_json(record) -> dict:
     return record.to_dict()
 
 
+def _render_atomic_write_interrupt(
+    exc: data.AtomicWriteInterrupted,
+    path: Path,
+    *,
+    noun: str,
+) -> int:
+    cleanup = (
+        'temporary output removed'
+        if exc.cleanup_complete
+        else 'temporary output may remain'
+    )
+    if exc.publication_state == 'not_published':
+        term.aborted(
+            f'prior output preserved at {path}; {cleanup}',
+            stream=sys.stderr,
+        )
+        return exit_codes.INTERRUPTED
+    if exc.publication_state == 'published':
+        detail = f'{noun} published before interruption; {cleanup}'
+    else:
+        detail = f'publication state unknown for {path}; {cleanup}'
+    term.aborted(detail, stream=sys.stderr)
+    term.fix_hint(f'inspect {path} before retrying', stream=sys.stderr)
+    return exit_codes.INTERRUPTED
+
+
+def _write_explicit_output(path: Path, text: str, *, verb: str) -> int:
+    """Write one caller-selected output without exposing a torn destination."""
+    try:
+        data.write_text_atomic(path, text)
+    except data.AtomicWriteInterrupted as exc:
+        return _render_atomic_write_interrupt(exc, path, noun='output')
+    except KeyboardInterrupt:
+        term.aborted(
+            f'output write interrupted at {path}; publication state unknown',
+            stream=sys.stderr,
+        )
+        term.fix_hint(f'inspect {path} before retrying', stream=sys.stderr)
+        return exit_codes.INTERRUPTED
+    except data.AtomicPublishBusyError as exc:
+        term.step(
+            'fail', 'output publication busy', detail=str(exc),
+            stream=sys.stderr,
+        )
+        term.fix_hint(f'daecore memory {verb} --help', stream=sys.stderr)
+        return exit_codes.FAILED
+    except data.AtomicPublishCleanupError as exc:
+        term.step(
+            'fail', 'output published but temporary-file cleanup failed',
+            detail=str(exc), stream=sys.stderr,
+        )
+        term.fix_hint(f'inspect {path} before retrying', stream=sys.stderr)
+        return exit_codes.FAILED
+    except data.DirectorySyncError as exc:
+        term.step(
+            'fail', 'output published but directory sync failed', detail=str(exc),
+            stream=sys.stderr,
+        )
+        term.fix_hint(f'inspect {path} before retrying', stream=sys.stderr)
+        return exit_codes.FAILED
+    except OSError as exc:
+        term.step(
+            'fail', 'output could not be written', detail=str(exc),
+            stream=sys.stderr,
+        )
+        term.fix_hint(f'daecore memory {verb} --help', stream=sys.stderr)
+        return exit_codes.FAILED
+    term.header(f'daecore memory {verb}', stream=sys.stdout)
+    term.summary(f'wrote {path}', stream=sys.stdout)
+    return exit_codes.OK
+
+
+def _load_golden_cases(path: Path, loader) -> tuple[list[dict] | None, int]:
+    try:
+        return loader(path), exit_codes.OK
+    except (OSError, ValueError) as exc:
+        term.step(
+            'fail', 'memory golden set missing or invalid', detail=str(exc),
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore memory bootstrap-golden', stream=sys.stderr)
+        return None, exit_codes.FAILED
+
+
+def _load_context_bundle(path: Path) -> tuple[object | None, int]:
+    try:
+        return json.loads(path.read_text(encoding='utf-8')), exit_codes.OK
+    except (OSError, ValueError) as exc:
+        term.step(
+            'fail', 'context bundle missing or invalid', detail=str(exc),
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore memory capture-context', stream=sys.stderr)
+        return None, exit_codes.FAILED
+
+
+def _render_store_busy(exc: BaseException, retry_command: str) -> int:
+    term.step('fail', 'memory store busy', detail=str(exc), stream=sys.stderr)
+    term.fix_hint(retry_command, stream=sys.stderr)
+    return exit_codes.FAILED
+
+
+def _render_store_io_failure(exc: OSError, retry_command: str) -> int:
+    term.step(
+        'fail',
+        'memory store I/O failed',
+        detail=f'{exc}; write outcome may be partial',
+        stream=sys.stderr,
+    )
+    term.fix_hint(retry_command, stream=sys.stderr)
+    return exit_codes.FAILED
+
+
+def _render_store_preview_io_failure(exc: OSError, retry_command: str) -> int:
+    term.step(
+        'fail',
+        'memory preview I/O failed',
+        detail=f'{exc}; preview requested no state changes',
+        stream=sys.stderr,
+    )
+    term.fix_hint(retry_command, stream=sys.stderr)
+    return exit_codes.FAILED
+
+
 def cmd_remember(args):
     """Write or reinforce a generated Daecore memory record."""
-    from daecore.memory import MemoryTier
+    from daecore.memory import MemoryStoreLockTimeout, MemoryTier
 
-    store = _memory_store(args)
-    record = store.remember(
-        args.content,
-        tier=MemoryTier(args.tier),
-        source=args.source,
-        scope=args.scope,
-    )
+    try:
+        store = _memory_store(args)
+        record = store.remember(
+            args.content,
+            tier=MemoryTier(args.tier),
+            source=args.source,
+            scope=args.scope,
+        )
+    except KeyboardInterrupt:
+        term.aborted(
+            'write outcome is unknown; inspect memory search before retry',
+            stream=sys.stderr,
+        )
+        return exit_codes.INTERRUPTED
+    except MemoryStoreLockTimeout as exc:
+        return _render_store_busy(exc, 'daecore remember <content>')
+    except OSError as exc:
+        return _render_store_io_failure(exc, 'daecore remember <content>')
     if args.format == 'json':
-        print(json.dumps(_record_json(record), indent=2, sort_keys=True))
+        data.emit_json(_record_json(record))
     else:
-        print(f"remembered {record.id} [{record.tier.value}] strength={record.strength:.3f}")
+        term.header('daecore remember', stream=sys.stdout)
+        term.summary(
+            f"remembered {record.id} [{record.tier.value}] strength={record.strength:.3f}",
+            stream=sys.stdout,
+        )
     return exit_codes.OK
 
 
@@ -217,14 +390,13 @@ def _restamp_corpus_chunks(config, corpus_rows: list[dict], *, classifier, on_pr
 
 
 def _anchor_classifier_version(config, store) -> None:
-    """Write the classifier_version anchor on SUCCESS only (part of the
-    self-reconciling reconcile registry): a
-    failed reclassify (a mid-loop exception propagates out of `cmd_reclassify`
-    uncaught, same as the pre-existing memory restamp loop) never reaches this
-    call, so the OLD anchor survives and the next `daecore update` /
-    `reclassify --all` re-attempts. Index-side write is skipped when no index
-    exists yet (nothing to anchor); store-side always runs (a MemoryStore
-    always has a memory_dir once constructed).
+    """Write the classifier-version anchors after successful reclassification.
+
+    Index-side write is skipped when no index exists yet (nothing to anchor);
+    store-side always runs (a MemoryStore always has a memory_dir once
+    constructed). The two storage surfaces cannot share one transaction, so an
+    interrupt can leave them split. Callers catch that interrupt and require a
+    safe ``reclassify --all`` rerun instead of printing a success summary.
 
     Only called for an `--all` run (see call sites): the anchor is a single
     GLOBAL key, and this reconcile registry's classifier rule always runs
@@ -249,7 +421,102 @@ def _anchor_classifier_version(config, store) -> None:
     write_store_meta(store, 'classifier_version', version)
 
 
-def cmd_reclassify(args, *, config_override=None) -> int:
+def _reclassify_retry_command(*, all_workspaces: bool) -> str:
+    return (
+        'daecore memory reclassify --all'
+        if all_workspaces
+        else 'daecore memory reclassify'
+    )
+
+
+def _render_reclassify_anchor_io_failure(
+    exc: OSError,
+    *,
+    backup_note: str,
+    empty_state: bool,
+) -> int:
+    data_note = (
+        'data reclassification completed (empty scope)'
+        if empty_state
+        else 'data reclassification completed'
+    )
+    term.step(
+        'fail',
+        'classifier anchor update failed',
+        detail=(
+            f'{exc}; {data_note}; classifier anchors may be split; {backup_note}'
+        ),
+        stream=sys.stderr,
+    )
+    term.fix_hint(
+        _reclassify_retry_command(all_workspaces=True),
+        stream=sys.stderr,
+    )
+    return exit_codes.FAILED
+
+
+def cmd_reclassify(args, *, config_override=None, flow=None) -> int:
+    """Serialize reclassification across memory records, corpus facets, and backup."""
+    from daecore.daemon.filelock import acquire_held_lock
+
+    all_ws = getattr(args, 'all_workspaces', False)
+    dry_run = bool(getattr(args, 'dry_run', False))
+
+    def _run(flow=None, *, finish_flow: bool = True) -> int:
+        config = config_override if config_override is not None else _load_config(args)
+        store = _memory_store(args, config)
+        lock_path = store.memory_dir / 'reclassify.lock'
+        if flow is not None:
+            flow.stage(
+                'preflight',
+                'Acquire reclassification lock',
+                detail=str(lock_path),
+            )
+        lock = acquire_held_lock(lock_path)
+        if lock is None:
+            term.step(
+                'fail', 'memory reclassification busy', detail=str(lock_path),
+                stream=sys.stderr,
+            )
+            retry = _reclassify_retry_command(all_workspaces=all_ws)
+            term.fix_hint(retry, stream=sys.stderr)
+            return exit_codes.FAILED
+        with lock:
+            return _cmd_reclassify_locked(
+                args,
+                config_override=config,
+                store_override=store,
+                flow=flow,
+                finish_flow=finish_flow,
+            )
+
+    if dry_run:
+        return _run()
+    if flow is not None:
+        return _run(flow, finish_flow=False)
+    with term.lifecycle('daecore memory reclassify', stream=sys.stdout) as flow:
+        flow.stage(
+            'resolved',
+            'Resolve reclassification request',
+            detail='all workspaces' if all_ws else 'current workspace',
+        )
+        rc = _run(flow)
+        if not flow.finished:
+            status = (
+                'complete'
+                if rc == exit_codes.OK
+                else 'interrupted'
+                if rc == exit_codes.INTERRUPTED
+                else 'failed'
+            )
+            flow.finish(status, detail='reclassification did not reach a verified receipt')
+        return rc
+
+
+def _cmd_reclassify_locked(
+    args, *, config_override=None, store_override=None, flow=None,
+    finish_flow: bool = True,
+) -> int:
     """Re-stamp memory records AND corpus chunks in scope through the
     comprehension classifier, then (on an `--all` run) anchor the classifier
     version so `daecore update`'s reconcile registry can detect a future
@@ -292,7 +559,7 @@ def cmd_reclassify(args, *, config_override=None) -> int:
     # the exact config the pass planned against; both the store and the corpus
     # side must read it, so resolve once and thread it into `_memory_store`.
     config = config_override if config_override is not None else _load_config(args)
-    store = _memory_store(args, config)
+    store = store_override if store_override is not None else _memory_store(args, config)
     records = store.list_records(include_inactive=True)
 
     # Scope by the record's origin workspace_id (mirrors `refresh`'s cwd
@@ -318,7 +585,17 @@ def cmd_reclassify(args, *, config_override=None) -> int:
         config, all_ws=all_ws, workspace_id=scope_workspace_id,
     )
 
-    term.header('daecore memory reclassify', scope_label, stream=sys.stdout)
+    if flow is not None:
+        flow.stage(
+            'resolved',
+            'Resolve reclassification scope',
+            detail=(
+                f'{len(in_scope)} memory record(s); '
+                f'{len(corpus_rows)} corpus chunk(s)'
+            ),
+        )
+    else:
+        term.header('daecore memory reclassify', scope_label, stream=sys.stdout)
     term.step('info', 'store', detail=str(store.memory_dir), stream=sys.stdout)
     stale = sum(1 for r in in_scope if needs_migration(r))
     term.step(
@@ -352,12 +629,38 @@ def cmd_reclassify(args, *, config_override=None) -> int:
         )
 
     if not in_scope and not corpus_rows:
-        term.summary('nothing to reclassify', ok=True, stream=sys.stdout)
         if all_ws:
             # Vacuously current: an empty store+corpus trivially matches any
             # classifier version. Anchor now so the reconcile registry does
             # not re-plan `reclassify --all` forever on an empty/new project.
-            _anchor_classifier_version(config, store)
+            try:
+                if flow is not None:
+                    flow.stage(
+                        'apply',
+                        'Anchor empty classifier state',
+                        detail='vacuously current store and corpus',
+                    )
+                _anchor_classifier_version(config, store)
+            except KeyboardInterrupt:
+                term.aborted(
+                    'empty-state classifier anchor update interrupted; '
+                    'classifier anchors may be split; safe to re-run '
+                    '`daecore memory reclassify --all`',
+                    stream=sys.stderr,
+                )
+                return exit_codes.INTERRUPTED
+            except OSError as exc:
+                return _render_reclassify_anchor_io_failure(
+                    exc,
+                    backup_note='backup skipped because no memory records were in scope',
+                    empty_state=True,
+                )
+        if flow is not None:
+            flow.stage('verify', 'Verify classifier anchors', detail='nothing in scope')
+            if finish_flow:
+                flow.finish('complete', detail='nothing to reclassify')
+        else:
+            term.summary('nothing to reclassify', ok=True, stream=sys.stdout)
         return exit_codes.OK
 
     if getattr(args, 'dry_run', False):
@@ -379,24 +682,74 @@ def cmd_reclassify(args, *, config_override=None) -> int:
         )
         return exit_codes.OK
 
-    with term.task('load classifier', stream=sys.stdout) as t:
-        classifier = cc.load_default()
-        if classifier is None:
-            t.stop('fail', detail='unavailable')
-            term.summary(
-                'comprehension classifier unavailable -- stage it first '
-                '(`daecore runtime warm`) or set DAECORE_COMPREHENSION_CLASSIFIER_DIR',
-                ok=False, stream=sys.stdout,
-            )
-            return exit_codes.FAILED
-        t.stop(detail=getattr(classifier, 'version', None) or 'ready')
+    if flow is not None:
+        flow.stage(
+            'preflight',
+            'Load comprehension classifier',
+            detail='classify-only; embeddings unchanged',
+        )
+    try:
+        with term.task('load classifier', stream=sys.stdout) as t:
+            classifier = cc.load_default()
+            if classifier is None:
+                t.stop('fail', detail='unavailable')
+                term.step(
+                    'info', 'classifier override',
+                    detail='set DAECORE_COMPREHENSION_CLASSIFIER_DIR',
+                    stream=sys.stdout,
+                )
+                term.fix_hint('daecore runtime warm', stream=sys.stdout)
+                if flow is not None and finish_flow:
+                    flow.finish('failed', detail='classifier unavailable; nothing changed')
+                else:
+                    term.summary(
+                        'comprehension classifier unavailable -- no records changed',
+                        ok=False, stream=sys.stdout,
+                    )
+                return exit_codes.FAILED
+            t.stop(detail=getattr(classifier, 'version', None) or 'ready')
+    except KeyboardInterrupt:
+        term.aborted(
+            'classifier load interrupted; no backup created and no records changed',
+            stream=sys.stderr,
+        )
+        return exit_codes.INTERRUPTED
 
     stamp = datetime.now(tz=UTC).strftime('%Y%m%dT%H%M%SZ')
     backup_dir = home() / 'backups' / f'reclassify-{stamp}'
     if in_scope:
-        with term.task('backup store', stream=sys.stdout) as t:
-            backup_store(store, backup_dir)
-            t.stop(detail=str(backup_dir))
+        if flow is not None:
+            flow.stage(
+                'apply',
+                'Create rollback backup',
+                detail=str(backup_dir),
+            )
+        try:
+            with term.task('backup store', stream=sys.stdout) as t:
+                backup_store(store, backup_dir)
+                t.stop(detail=str(backup_dir))
+        except KeyboardInterrupt:
+            term.aborted(
+                f'backup creation interrupted at {backup_dir}; '
+                'no reclassification started; inspect partial backup before retry',
+                stream=sys.stderr,
+            )
+            return exit_codes.INTERRUPTED
+        except OSError as exc:
+            term.step(
+                'fail',
+                'backup creation failed',
+                detail=(
+                    f'{exc}; no reclassification started; inspect partial backup '
+                    f'at {backup_dir}'
+                ),
+                stream=sys.stderr,
+            )
+            term.fix_hint(
+                _reclassify_retry_command(all_workspaces=all_ws),
+                stream=sys.stderr,
+            )
+            return exit_codes.FAILED
     else:
         # Nothing in the memory store is about to move this run (corpus-only
         # scope) -- `backup_store` refuses to "succeed" over zero data files
@@ -404,32 +757,94 @@ def cmd_reclassify(args, *, config_override=None) -> int:
         # skip it rather than let a corpus-only reclassify fail on a store
         # that legitimately has no records yet.
         term.step('skip', 'backup store', detail='no memory records in scope', stream=sys.stdout)
+    backup_summary = str(backup_dir) if in_scope else 'skipped — no memory records in scope'
 
     t0 = time.perf_counter()
     # The ONLY writes to this stream between open and close are
     # bar.update()/bar.set_note() -- a raw print here would inject a newline
     # mid-bar, freezing the in-place redraw and leaving a duplicate bar-shaped
     # line behind once the animation thread resumes.
-    if in_scope:
-        with term.Progress('reclassify', len(in_scope)) as bar:
-            # Batched: one classifier pass over all contents + one store write,
-            # not a per-record classify()+full-store-rewrite (the O(N^2) path).
-            restamp_records(store, in_scope, classifier=classifier, on_progress=bar.update)
-    if corpus_rows:
-        with term.Progress('reclassify (corpus)', len(corpus_rows)) as bar:
-            _restamp_corpus_chunks(
-                config, corpus_rows, classifier=classifier, on_progress=bar.update,
-            )
+    if flow is not None:
+        flow.stage(
+            'apply',
+            'Re-stamp memory and corpus facets',
+            detail=f'{len(in_scope) + len(corpus_rows)} item(s)',
+        )
+    try:
+        if in_scope:
+            with term.Progress('reclassify', len(in_scope)) as bar:
+                # Batched: one classifier pass over all contents + one store write,
+                # not a per-record classify()+full-store-rewrite (the O(N^2) path).
+                restamp_records(
+                    store, in_scope, classifier=classifier, on_progress=bar.update,
+                )
+        if corpus_rows:
+            with term.Progress('reclassify (corpus)', len(corpus_rows)) as bar:
+                _restamp_corpus_chunks(
+                    config, corpus_rows, classifier=classifier, on_progress=bar.update,
+                )
+    except KeyboardInterrupt:
+        state_note = (
+            f'backup retained at {backup_dir}; safe to re-run'
+            if in_scope
+            else 'corpus transaction rolls back; safe to re-run'
+        )
+        term.aborted(state_note, stream=sys.stderr)
+        return exit_codes.INTERRUPTED
     elapsed = time.perf_counter() - t0
 
     if all_ws:
-        _anchor_classifier_version(config, store)
+        if flow is not None:
+            flow.stage(
+                'verify',
+                'Publish classifier anchors',
+                detail='store and corpus convergence',
+            )
+        try:
+            _anchor_classifier_version(config, store)
+        except KeyboardInterrupt:
+            backup_note = (
+                f'backup retained at {backup_dir}'
+                if in_scope
+                else 'backup skipped because no memory records were in scope'
+            )
+            term.aborted(
+                'data reclassification completed, but classifier anchor update '
+                f'interrupted; classifier anchors may be split; {backup_note}; '
+                'safe to re-run `daecore memory reclassify --all`',
+                stream=sys.stderr,
+            )
+            return exit_codes.INTERRUPTED
+        except OSError as exc:
+            backup_note = (
+                f'backup retained at {backup_dir}'
+                if in_scope
+                else 'backup skipped because no memory records were in scope'
+            )
+            return _render_reclassify_anchor_io_failure(
+                exc,
+                backup_note=backup_note,
+                empty_state=False,
+            )
 
-    term.summary(
-        f'reclassified {len(in_scope)} record(s), {len(corpus_rows)} corpus chunk(s) '
-        f'(backup: {backup_dir})',
-        elapsed=term._fmt_secs(elapsed), ok=True, stream=sys.stdout,
+    detail = (
+        f'reclassified {len(in_scope)} record(s), {len(corpus_rows)} corpus chunk(s); '
+        f'backup: {backup_summary}'
     )
+    if flow is not None:
+        if not all_ws:
+            flow.stage(
+                'verify',
+                'Verify reclassification receipt',
+                detail=f'completed in {term._fmt_secs(elapsed)}',
+            )
+        if finish_flow:
+            flow.finish('complete', detail=detail)
+    else:
+        term.summary(
+            detail,
+            elapsed=term._fmt_secs(elapsed), ok=True, stream=sys.stdout,
+        )
     return exit_codes.OK
 
 
@@ -441,7 +856,7 @@ def cmd_memory_search(args):
     tier = MemoryTier(args.tier) if args.tier else None
     hits = search_memory(store, args.query, tier=tier, limit=args.limit)
     if args.format == 'json':
-        print(json.dumps([
+        data.emit_json([
             {
                 'id': hit.record.id,
                 'score': hit.score,
@@ -449,31 +864,52 @@ def cmd_memory_search(args):
                 'record': hit.record.to_dict(),
             }
             for hit in hits
-        ], indent=2, sort_keys=True))
+        ])
+    elif not hits:
+        term.step('info', 'no generated memory matched', stream=sys.stdout)
+        term.summary('no matching memories found', stream=sys.stdout)
     else:
+        lines: list[str] = []
         for hit in hits:
-            print(f"[{hit.score:.3f}] {hit.record.id} ({hit.record.tier.value}, {hit.record.state.value})")
-            print(f"  {hit.record.content}")
-            print(f"  reasons: {', '.join(hit.reasons)}")
+            lines.extend([
+                f"[{hit.score:.3f}] {hit.record.id} "
+                f"({hit.record.tier.value}, {hit.record.state.value})",
+                f"  {hit.record.content}",
+                f"  reasons: {', '.join(hit.reasons)}",
+            ])
+        data.emit('\n'.join(lines))
     return exit_codes.OK
 
 
 def cmd_brief(args):
     """Build an agent-facing memory brief and reinforce included memories."""
-    from daecore.memory import MemoryEventType, search_memory
+    from daecore.memory import MemoryEventType, MemoryStoreLockTimeout, search_memory
 
-    store = _memory_store(args)
-    hits = search_memory(store, args.query, limit=args.limit)
-    ids = [hit.record.id for hit in hits]
-    for hit in hits:
-        store.activate(
-            hit.record.id,
-            MemoryEventType.BRIEF,
-            reason='included in daecore brief',
-            coactivated_ids=[i for i in ids if i != hit.record.id],
+    try:
+        store = _memory_store(args)
+        hits = search_memory(store, args.query, limit=args.limit)
+        ids = [hit.record.id for hit in hits]
+        for hit in hits:
+            store.activate(
+                hit.record.id,
+                MemoryEventType.BRIEF,
+                reason='included in daecore brief',
+                coactivated_ids=[i for i in ids if i != hit.record.id],
+            )
+    except MemoryStoreLockTimeout as exc:
+        term.step('fail', 'memory store busy', detail=str(exc), stream=sys.stderr)
+        term.fix_hint(f'daecore brief {args.query}', stream=sys.stderr)
+        return exit_codes.FAILED
+    except KeyboardInterrupt:
+        term.aborted(
+            'completed activations may remain; inspect brief history before retry',
+            stream=sys.stderr,
         )
+        return exit_codes.INTERRUPTED
+    except OSError as exc:
+        return _render_store_io_failure(exc, f'daecore brief {args.query}')
     if args.format == 'json':
-        print(json.dumps([
+        data.emit_json([
             {
                 'id': hit.record.id,
                 'score': hit.score,
@@ -481,52 +917,108 @@ def cmd_brief(args):
                 'record': hit.record.to_dict(),
             }
             for hit in hits
-        ], indent=2, sort_keys=True))
+        ])
     else:
-        print(f"# Daecore memory brief: {args.query}\n")
+        lines = [f"# Daecore memory brief: {args.query}", ""]
         if not hits:
-            print('No generated memory matched.')
+            lines.append('No generated memory matched.')
         for hit in hits:
-            print(f"## {hit.record.id}")
-            print(f"- tier: `{hit.record.tier.value}`")
-            print(f"- score: `{hit.score:.3f}`")
-            print(f"- strength: `{hit.record.strength:.3f}`")
-            print(f"- reasons: `{', '.join(hit.reasons)}`")
-            print('')
-            print(hit.record.content)
-            print('')
+            lines.extend([
+                f"## {hit.record.id}",
+                f"- tier: `{hit.record.tier.value}`",
+                f"- score: `{hit.score:.3f}`",
+                f"- strength: `{hit.record.strength:.3f}`",
+                f"- reasons: `{', '.join(hit.reasons)}`",
+                "",
+                hit.record.content,
+                "",
+            ])
+        data.emit('\n'.join(lines))
     return exit_codes.OK
 
 
 def cmd_memory_activate(args):
     """Reinforce or weaken one generated memory record."""
-    from daecore.memory import MemoryEventType
+    from daecore.memory import MemoryEventType, MemoryStoreLockTimeout
 
-    record = _memory_store(args).activate(
-        args.id,
-        MemoryEventType(args.event),
-        reason=args.reason,
-        coactivated_ids=args.coactivate or [],
-    )
-    print(json.dumps(record.to_dict(), indent=2, sort_keys=True))
+    try:
+        record = _memory_store(args).activate(
+            args.id,
+            MemoryEventType(args.event),
+            reason=args.reason,
+            coactivated_ids=args.coactivate or [],
+        )
+    except KeyError:
+        term.step(
+            'fail', 'memory record not found', detail=args.id, stream=sys.stderr,
+        )
+        term.fix_hint('daecore memory search <query>', stream=sys.stderr)
+        term.step(
+            'info', 'create a record', detail='daecore remember <content>',
+            stream=sys.stderr,
+        )
+        return exit_codes.FAILED
+    except KeyboardInterrupt:
+        term.aborted(
+            'completed activation may remain; inspect the record before retry',
+            stream=sys.stderr,
+        )
+        return exit_codes.INTERRUPTED
+    except MemoryStoreLockTimeout as exc:
+        return _render_store_busy(exc, f'daecore memory activate {args.id}')
+    except OSError as exc:
+        return _render_store_io_failure(
+            exc, f'daecore memory activate {args.id}',
+        )
+    data.emit_json(record.to_dict())
     return exit_codes.OK
 
 
 def cmd_memory_decay(args):
     """Apply or preview adaptive memory decay."""
-    from daecore.memory import apply_decay
+    from daecore.memory import MemoryStoreLockTimeout, apply_decay
 
-    report = apply_decay(_memory_store(args), apply=args.apply)
-    print(json.dumps(report, indent=2, sort_keys=True))
+    try:
+        report = apply_decay(_memory_store(args), apply=args.apply)
+    except KeyboardInterrupt:
+        term.aborted(
+            'completed lifecycle changes may remain; preview decay before retry',
+            stream=sys.stderr,
+        )
+        return exit_codes.INTERRUPTED
+    except MemoryStoreLockTimeout as exc:
+        return _render_store_busy(exc, 'daecore memory decay --apply')
+    except OSError as exc:
+        if args.apply:
+            return _render_store_io_failure(exc, 'daecore memory decay --apply')
+        return _render_store_preview_io_failure(exc, 'daecore memory decay')
+    data.emit_json(report)
     return exit_codes.OK
 
 
 def cmd_memory_resolve(args):
     """Resolve generated-memory conflicts automatically."""
-    from daecore.memory import resolve_conflicts
+    from daecore.memory import MemoryStoreLockTimeout, resolve_conflicts
 
-    decisions = resolve_conflicts(_memory_store(args), apply=args.apply)
-    print(json.dumps([d.to_dict() for d in decisions], indent=2, sort_keys=True))
+    try:
+        decisions = resolve_conflicts(_memory_store(args), apply=args.apply)
+    except KeyboardInterrupt:
+        term.aborted(
+            'completed audited supersessions may remain; inspect conflicts before retry',
+            stream=sys.stderr,
+        )
+        return exit_codes.INTERRUPTED
+    except MemoryStoreLockTimeout as exc:
+        return _render_store_busy(exc, 'daecore memory resolve-conflicts --apply')
+    except OSError as exc:
+        if args.apply:
+            return _render_store_io_failure(
+                exc, 'daecore memory resolve-conflicts --apply',
+            )
+        return _render_store_preview_io_failure(
+            exc, 'daecore memory resolve-conflicts',
+        )
+    data.emit_json([d.to_dict() for d in decisions])
     return exit_codes.OK
 
 
@@ -536,52 +1028,107 @@ def cmd_memory_conflicts(args):
 
     packets = build_conflict_packets(_memory_store(args))
     if args.format == 'json':
-        print(json.dumps(packets, indent=2, sort_keys=True))
+        data.emit_json(packets)
         return exit_codes.OK
     if not packets:
-        print('No generated-memory conflicts found.')
+        term.step('info', 'no generated-memory conflicts found', stream=sys.stdout)
+        term.summary('no memory conflicts found', stream=sys.stdout)
         return exit_codes.OK
+    lines: list[str] = []
     for packet in packets:
-        print(f"## {packet['conflict_id']}")
-        print(f"- suggested_action: {packet['suggested_action']}")
-        print(f"- suggested_winner_id: {packet['suggested_winner_id']}")
-        print(f"- suggested_loser_id: {packet['suggested_loser_id']}")
-        print(f"- confidence: {packet['suggested_confidence']:.3f}")
-        print('- records:')
+        lines.extend([
+            f"## {packet['conflict_id']}",
+            f"- suggested_action: {packet['suggested_action']}",
+            f"- suggested_winner_id: {packet['suggested_winner_id']}",
+            f"- suggested_loser_id: {packet['suggested_loser_id']}",
+            f"- confidence: {packet['suggested_confidence']:.3f}",
+            '- records:',
+        ])
         for record in packet['records']:
-            print(f"  - {record['id']} [{record['tier']}/{record['state']}]: {record['content']}")
-        print('')
+            lines.append(
+                f"  - {record['id']} [{record['tier']}/{record['state']}]: "
+                f"{record['content']}"
+            )
+        lines.append('')
+    data.emit('\n'.join(lines))
     return exit_codes.OK
 
 
 def cmd_memory_apply_resolution(args):
     """Apply a primary-agent conflict-resolution decision JSON file."""
-    from daecore.memory import apply_agent_resolution
+    from daecore.memory import MemoryStoreLockTimeout, apply_agent_resolution
 
-    decision = json.loads(Path(args.decision).read_text(encoding='utf-8'))
-    result = apply_agent_resolution(
-        _memory_store(args),
-        decision,
-        min_confidence=args.min_confidence,
-    )
-    print(json.dumps(result, indent=2, sort_keys=True))
+    try:
+        decision = json.loads(Path(args.decision).read_text(encoding='utf-8'))
+    except (OSError, ValueError) as exc:
+        term.step(
+            'fail', 'resolution decision missing or invalid', detail=str(exc),
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore memory conflicts --format json', stream=sys.stderr)
+        return exit_codes.FAILED
+    try:
+        result = apply_agent_resolution(
+            _memory_store(args),
+            decision,
+            min_confidence=args.min_confidence,
+        )
+    except KeyboardInterrupt:
+        term.aborted(
+            'completed audited correction may remain; inspect conflicts before retry',
+            stream=sys.stderr,
+        )
+        return exit_codes.INTERRUPTED
+    except MemoryStoreLockTimeout as exc:
+        return _render_store_busy(
+            exc, f'daecore memory apply-resolution --decision {args.decision}',
+        )
+    except ValueError as exc:
+        term.step(
+            'fail', 'resolution decision could not be applied', detail=str(exc),
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore memory conflicts --format json', stream=sys.stderr)
+        return exit_codes.FAILED
+    except OSError as exc:
+        return _render_store_io_failure(
+            exc, f'daecore memory apply-resolution --decision {args.decision}',
+        )
+    data.emit_json(result)
     return exit_codes.OK
 
 
 def cmd_memory_synthesize(args):
     """Create coactivation synthesis candidates from repeated memory use."""
-    from daecore.memory import synthesize_coactivations
+    from daecore.memory import MemoryStoreLockTimeout, synthesize_coactivations
 
-    records = synthesize_coactivations(
-        _memory_store(args),
-        threshold=args.threshold,
-        apply=args.apply,
-    )
+    try:
+        records = synthesize_coactivations(
+            _memory_store(args),
+            threshold=args.threshold,
+            apply=args.apply,
+        )
+    except KeyboardInterrupt:
+        term.aborted(
+            'completed synthesis candidate may remain; preview synthesis before retry',
+            stream=sys.stderr,
+        )
+        return exit_codes.INTERRUPTED
+    except MemoryStoreLockTimeout as exc:
+        return _render_store_busy(exc, 'daecore memory synthesize --apply')
+    except OSError as exc:
+        if args.apply:
+            return _render_store_io_failure(
+                exc, 'daecore memory synthesize --apply',
+            )
+        return _render_store_preview_io_failure(
+            exc, f'daecore memory synthesize --threshold {args.threshold}',
+        )
     payload = [
         r.to_dict() if hasattr(r, 'to_dict') else r
         for r in records
     ]
-    print(json.dumps(payload, indent=2, sort_keys=True))
+    data.emit_json(payload)
     return exit_codes.OK
 
 
@@ -591,18 +1138,21 @@ def cmd_memory_budget(args):
 
     report = memory_budget_report(_memory_store(args))
     if args.format == 'json':
-        print(json.dumps(report, indent=2, sort_keys=True))
+        data.emit_json(report)
         return exit_codes.OK
-    print('# Memory budget')
-    print(f"- total_records: {report['total_records']}")
-    print(f"- active_records: {report['active_records']}")
-    print(f"- total_edges: {report['total_edges']}")
-    print(f"- total_bytes: {report['total_bytes']}")
+    lines = [
+        '# Memory budget',
+        f"- total_records: {report['total_records']}",
+        f"- active_records: {report['active_records']}",
+        f"- total_edges: {report['total_edges']}",
+        f"- total_bytes: {report['total_bytes']}",
+    ]
     for tier, detail in report['tiers'].items():
-        print(
+        lines.append(
             f"- {tier}: active={detail['active_count']}/{detail['active_cap']} "
             f"over={detail['over_active_cap']} bytes={detail['bytes']}"
         )
+    data.emit('\n'.join(lines))
     return exit_codes.OK
 
 
@@ -612,28 +1162,49 @@ def cmd_memory_graph(args):
 
     report = memory_graph_report(_memory_store(args))
     if args.format == 'json':
-        print(json.dumps(report, indent=2, sort_keys=True))
+        data.emit_json(report)
         return exit_codes.OK
-    print('# Memory graph')
-    print(f"- edge_count: {report['edge_count']}")
+    lines = ['# Memory graph', f"- edge_count: {report['edge_count']}"]
+    if not report['clusters']:
+        lines.append('- No coactivation clusters found.')
     for cluster in report['clusters']:
-        print(f"- cluster size={cluster['size']} records={', '.join(cluster['record_ids'])}")
+        lines.append(
+            f"- cluster size={cluster['size']} records={', '.join(cluster['record_ids'])}"
+        )
+    data.emit('\n'.join(lines))
     return exit_codes.OK
 
 
 def cmd_memory_compact(args):
     """Plan or apply safe generated-memory compaction."""
-    from daecore.memory import memory_compaction_plan
+    from daecore.memory import MemoryStoreLockTimeout, memory_compaction_plan
 
-    plan = memory_compaction_plan(_memory_store(args), apply=args.apply)
+    try:
+        plan = memory_compaction_plan(_memory_store(args), apply=args.apply)
+    except KeyboardInterrupt:
+        term.aborted(
+            'completed archive changes may remain; preview compaction before retry',
+            stream=sys.stderr,
+        )
+        return exit_codes.INTERRUPTED
+    except MemoryStoreLockTimeout as exc:
+        return _render_store_busy(exc, 'daecore memory compact --apply')
+    except OSError as exc:
+        if args.apply:
+            return _render_store_io_failure(exc, 'daecore memory compact --apply')
+        return _render_store_preview_io_failure(
+            exc, f'daecore memory compact --format {args.format}',
+        )
     if args.format == 'json':
-        print(json.dumps(plan, indent=2, sort_keys=True))
+        data.emit_json(plan)
         return exit_codes.OK
-    print('# Memory compaction')
-    print(f"- applied: {plan['applied']}")
-    print(f"- synthesis_candidates: {len(plan['synthesis_candidates'])}")
-    print(f"- archive_candidates: {len(plan['archive_candidates'])}")
-    print(f"- archived_ids: {len(plan['archived_ids'])}")
+    data.emit('\n'.join([
+        '# Memory compaction',
+        f"- applied: {plan['applied']}",
+        f"- synthesis_candidates: {len(plan['synthesis_candidates'])}",
+        f"- archive_candidates: {len(plan['archive_candidates'])}",
+        f"- archived_ids: {len(plan['archived_ids'])}",
+    ]))
     return exit_codes.OK
 
 
@@ -642,58 +1213,113 @@ def cmd_memory_sync_native(args):
     from daecore.memory.native_import import sync_native_memory_sources
 
     config = _load_config(args)
-    report = sync_native_memory_sources(
-        config,
-        project_root=config.repo_root,
-        confirm_detected=args.confirm_detected,
-    )
-    payload = {
-        'sources_detected': report.sources_detected,
-        'sources_selected': report.sources_selected,
-        'files_seen': report.files_seen,
-        'records_imported': report.records_imported,
-        'records_updated': report.records_updated,
-        'records_archived': report.records_archived,
-        'records_pruned': report.records_pruned,
-        'skipped_unchanged': report.skipped_unchanged,
-        'skipped_tombstoned': report.skipped_tombstoned,
-        'scanner_flagged': report.scanner_flagged,
-        'scanner_unavailable': report.scanner_unavailable,
-        'errors': list(report.errors),
-    }
-    if args.format == 'json':
-        print(json.dumps(payload, indent=2, sort_keys=True))
-        return exit_codes.OK if not report.errors else exit_codes.FAILED
-    print('# Native memory sync')
-    print(f"- sources: {report.sources_selected}/{report.sources_detected} selected")
-    print(f"- files_seen: {report.files_seen}")
-    print(
-        f"- records: {report.records_imported} imported, "
-        f"{report.records_updated} updated, "
-        f"{report.records_archived} archived, "
-        f"{report.records_pruned} pruned, "
-        f"{report.skipped_unchanged} unchanged"
-    )
-    if report.skipped_tombstoned:
-        print(f"- tombstoned_skips: {report.skipped_tombstoned}")
-    if report.scanner_flagged or report.scanner_unavailable:
-        print(
-            f"- scanner: {report.scanner_flagged} flagged, "
-            f"{report.scanner_unavailable} admitted unscanned"
+
+    def _sync():
+        return sync_native_memory_sources(
+            config,
+            project_root=config.repo_root,
+            confirm_detected=args.confirm_detected,
         )
-    if report.errors:
-        print(f"- errors: {len(report.errors)}", file=sys.stderr)
-        for error in report.errors:
-            print(f"  - {error}", file=sys.stderr)
-        return exit_codes.FAILED
-    return exit_codes.OK
+
+    if args.format == 'json':
+        try:
+            report = _sync()
+        except KeyboardInterrupt:
+            term.aborted(
+                'completed imports remain valid; synchronization is safe to re-run',
+                stream=sys.stderr,
+            )
+            return exit_codes.INTERRUPTED
+        payload = {
+            'sources_detected': report.sources_detected,
+            'sources_selected': report.sources_selected,
+            'files_seen': report.files_seen,
+            'records_imported': report.records_imported,
+            'records_updated': report.records_updated,
+            'records_archived': report.records_archived,
+            'records_pruned': report.records_pruned,
+            'skipped_unchanged': report.skipped_unchanged,
+            'skipped_tombstoned': report.skipped_tombstoned,
+            'scanner_flagged': report.scanner_flagged,
+            'scanner_unavailable': report.scanner_unavailable,
+            'errors': list(report.errors),
+        }
+        data.emit_json(payload)
+        return exit_codes.OK if not report.errors else exit_codes.FAILED
+
+    with term.lifecycle('daecore memory sync-native', stream=sys.stdout) as flow:
+        flow.stage(
+            'resolved',
+            'Resolve native-memory sources',
+            detail='explicitly consented Claude and Codex files',
+        )
+        flow.stage(
+            'apply',
+            'Synchronize native memory',
+            detail='scan + import + archive + prune',
+        )
+        try:
+            report = _sync()
+        except KeyboardInterrupt:
+            term.aborted(
+                'completed imports remain valid; synchronization is safe to re-run',
+                stream=sys.stderr,
+            )
+            flow.finish('interrupted', detail='completed imports remain valid')
+            return exit_codes.INTERRUPTED
+        flow.stage(
+            'verify',
+            'Verify synchronization receipt',
+            detail=f'{report.files_seen} file(s) scanned',
+        )
+        term.step(
+            'info', 'sources',
+            detail=f'{report.sources_selected}/{report.sources_detected} selected',
+            stream=sys.stdout,
+        )
+        term.step('info', 'files seen', detail=str(report.files_seen), stream=sys.stdout)
+        records_detail = (
+            f"{report.records_imported} imported, "
+            f"{report.records_updated} updated, "
+            f"{report.records_archived} archived, "
+            f"{report.records_pruned} pruned, "
+            f"{report.skipped_unchanged} unchanged"
+        )
+        term.step('info', 'records', detail=records_detail, stream=sys.stdout)
+        if report.skipped_tombstoned:
+            term.step(
+                'info', 'tombstoned skips',
+                detail=str(report.skipped_tombstoned), stream=sys.stdout,
+            )
+        if report.scanner_flagged or report.scanner_unavailable:
+            scanner_detail = (
+                f"{report.scanner_flagged} flagged, "
+                f"{report.scanner_unavailable} admitted unscanned"
+            )
+            term.step('warn', 'scanner', detail=scanner_detail, stream=sys.stdout)
+        if report.errors:
+            term.step(
+                'fail', 'native memory sync failed',
+                detail='; '.join(str(error) for error in report.errors),
+                stream=sys.stderr,
+            )
+            term.fix_hint('daecore memory sync-native', stream=sys.stderr)
+            flow.finish(
+                'failed',
+                detail='one or more native sources remain out of sync',
+            )
+            return exit_codes.FAILED
+        flow.finish('complete', detail='native memories synchronized')
+        return exit_codes.OK
 
 
 def cmd_memory_eval(args):
     """Evaluate generated-memory retrieval against a JSONL golden set."""
     from daecore.eval.memory import evaluate_memory_cases, load_memory_golden_set
 
-    cases = load_memory_golden_set(Path(args.golden))
+    cases, input_code = _load_golden_cases(Path(args.golden), load_memory_golden_set)
+    if cases is None:
+        return input_code
     context_only = [
         case.get('id') or case.get('query')
         for case in cases
@@ -705,12 +1331,11 @@ def cmd_memory_eval(args):
         )
     ]
     if context_only:
-        print(
-            "ERROR: daecore memory eval only accepts generated-memory "
-            "expected/forbidden cases. Use `daecore memory eval-context` "
-            f"for context-composition cases: {', '.join(map(str, context_only))}",
-            file=sys.stderr,
+        term.step(
+            'fail', 'context-composition cases are not supported',
+            detail=', '.join(map(str, context_only)), stream=sys.stderr,
         )
+        term.fix_hint('daecore memory eval-context', stream=sys.stderr)
         return exit_codes.FAILED
     gates = {
         'min_recall_at_k': args.min_recall_at_k,
@@ -720,7 +1345,7 @@ def cmd_memory_eval(args):
         'max_candidate_hit_rate': args.max_candidate_hit_rate,
     }
     result = evaluate_memory_cases(_memory_store(args), cases, gates=gates)
-    print(json.dumps(result, indent=2, sort_keys=True))
+    data.emit_json(result)
     return exit_codes.OK if result.get('passed') else exit_codes.FAILED
 
 
@@ -729,8 +1354,12 @@ def cmd_memory_eval_context(args):
     from daecore.eval.context import evaluate_context_bundle_cases
     from daecore.eval.memory import load_memory_golden_set
 
-    cases = load_memory_golden_set(Path(args.golden))
-    payload = json.loads(Path(args.bundle).read_text(encoding='utf-8'))
+    cases, input_code = _load_golden_cases(Path(args.golden), load_memory_golden_set)
+    if cases is None:
+        return input_code
+    payload, input_code = _load_context_bundle(Path(args.bundle))
+    if payload is None:
+        return input_code
     if isinstance(payload, dict) and 'sections' in payload:
         case_id = args.case_id or (cases[0]['id'] if cases else payload.get('query'))
         bundles: dict[str, dict] | list[dict] = {str(case_id): payload}
@@ -741,7 +1370,7 @@ def cmd_memory_eval_context(args):
     else:
         bundles = payload
     result = evaluate_context_bundle_cases(cases, bundles)
-    print(json.dumps(result, indent=2, sort_keys=True))
+    data.emit_json(result)
     return exit_codes.OK if result.get('passed') else exit_codes.FAILED
 
 
@@ -763,23 +1392,25 @@ def cmd_memory_capture_context(args):
 
     config = _load_config(args)
     if not index_exists(config.index_path):
-        print("ERROR: no index. Run `daecore refresh` first.", file=sys.stderr)
+        term.precondition('no index', 'refresh', stream=sys.stderr)
         return exit_codes.FAILED
     if _index_is_stale(config):
         if bool(envconf.get('DAECORE_AUTO_REFRESH_ON_STALE')):
-            print(
-                "daecore memory capture-context: index is stale; auto-refreshing "
-                "(DAECORE_AUTO_REFRESH_ON_STALE=1).",
-                file=sys.stderr,
+            term.step(
+                'info', 'index is stale; auto-refreshing',
+                detail='DAECORE_AUTO_REFRESH_ON_STALE=1', stream=sys.stderr,
             )
             build_index(config)
         else:
-            print(
-                "WARNING: index is stale; captured context metrics may not reflect current sources. "
-                "Run `daecore refresh` first, or set DAECORE_AUTO_REFRESH_ON_STALE=1.",
-                file=sys.stderr,
+            term.step(
+                'warn', 'index is stale',
+                detail='captured context metrics may not reflect current sources',
+                stream=sys.stderr,
             )
-    cases = load_memory_golden_set(Path(args.golden))
+            term.fix_hint('daecore refresh', stream=sys.stderr)
+    cases, input_code = _load_golden_cases(Path(args.golden), load_memory_golden_set)
+    if cases is None:
+        return input_code
     try:
         searcher = SemanticSearcher(
             str(config.index_path),
@@ -787,8 +1418,9 @@ def cmd_memory_capture_context(args):
             reranker_model=config.reranker_model,
         )
     except storage.SchemaMismatchError as e:
-        print(f"ERROR: {e}", file=sys.stderr)
-        return exit_codes.FAILED
+        term.step('warn', 'index schema mismatch', detail=str(e), stream=sys.stderr)
+        term.fix_hint('daecore refresh', stream=sys.stderr)
+        return exit_codes.DRIFT
     try:
         model = make_embedder(
             providers=query_path_providers(),
@@ -825,33 +1457,80 @@ def cmd_memory_capture_context(args):
     text = json.dumps(payload, indent=2, sort_keys=True) + '\n'
     if args.output:
         output = Path(args.output)
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(text, encoding='utf-8')
-        print(f'daecore memory capture-context: wrote {output}')
+        output_code = _write_explicit_output(output, text, verb='capture-context')
+        if output_code != exit_codes.OK:
+            return output_code
     else:
-        print(text, end='')
+        data.emit(text, end='')
     return exit_codes.OK
 
 
 def cmd_memory_bootstrap_golden(args):
     """Derive a starter generated-memory golden set from the local memory store."""
-    from daecore.eval.memory import build_memory_golden_cases, write_memory_golden_set
+    from daecore.eval.memory import build_memory_golden_cases
 
     config = _load_config(args)
     output = Path(args.output) if args.output else config.repo_root / 'eval' / 'memory_golden.jsonl'
     cases = build_memory_golden_cases(_memory_store(args), target_per_type=args.target_per_type)
     if not cases:
-        print('ERROR: no generated-memory records available for memory golden-set bootstrap', file=sys.stderr)
+        term.precondition('no generated-memory records', 'remember', stream=sys.stderr)
         return exit_codes.FAILED
+    text = ''.join(json.dumps(case, sort_keys=True) + '\n' for case in cases)
     try:
-        write_memory_golden_set(output, cases, overwrite=args.force)
+        data.write_text_atomic(output, text, overwrite=args.force)
+    except data.AtomicWriteInterrupted as exc:
+        return _render_atomic_write_interrupt(exc, output, noun='golden set')
+    except KeyboardInterrupt:
+        term.aborted(
+            f'golden set write interrupted at {output}; publication state unknown',
+            stream=sys.stderr,
+        )
+        term.fix_hint(f'inspect {output} before retrying', stream=sys.stderr)
+        return exit_codes.INTERRUPTED
     except FileExistsError as e:
-        print(f'ERROR: {e}. Re-run with --force to overwrite.', file=sys.stderr)
+        term.step('fail', 'golden set already exists', detail=str(e), stream=sys.stderr)
+        term.fix_hint(
+            f'daecore memory bootstrap-golden --output {output} --force',
+            stream=sys.stderr,
+        )
+        return exit_codes.FAILED
+    except data.AtomicPublishBusyError as exc:
+        term.step(
+            'fail', 'golden set publication busy', detail=str(exc),
+            stream=sys.stderr,
+        )
+        force_flag = ' --force' if args.force else ''
+        term.fix_hint(
+            f'daecore memory bootstrap-golden --output {output}{force_flag}',
+            stream=sys.stderr,
+        )
+        return exit_codes.FAILED
+    except data.AtomicPublishCleanupError as exc:
+        term.step(
+            'fail', 'golden set published but temporary-file cleanup failed',
+            detail=str(exc), stream=sys.stderr,
+        )
+        term.fix_hint(f'inspect {output} before retrying', stream=sys.stderr)
+        return exit_codes.FAILED
+    except data.DirectorySyncError as exc:
+        term.step(
+            'fail', 'golden set published but directory sync failed', detail=str(exc),
+            stream=sys.stderr,
+        )
+        term.fix_hint(f'inspect {output} before retrying', stream=sys.stderr)
+        return exit_codes.FAILED
+    except OSError as exc:
+        term.step(
+            'fail', 'golden set could not be written', detail=str(exc),
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore memory bootstrap-golden --help', stream=sys.stderr)
         return exit_codes.FAILED
     if args.format == 'json':
-        print(json.dumps({'output': str(output), 'case_count': len(cases), 'cases': cases}, indent=2, sort_keys=True))
+        data.emit_json({'output': str(output), 'case_count': len(cases), 'cases': cases})
     else:
-        print(f'daecore memory bootstrap-golden: wrote {len(cases)} case(s) to {output}')
+        term.header('daecore memory bootstrap-golden', stream=sys.stdout)
+        term.summary(f'wrote {len(cases)} case(s) to {output}', stream=sys.stdout)
     return exit_codes.OK
 
 
@@ -860,7 +1539,9 @@ def cmd_memory_baseline(args):
     from daecore.eval.memory import build_memory_eval_baseline, load_memory_golden_set
 
     golden_path = Path(args.golden)
-    cases = load_memory_golden_set(golden_path)
+    cases, input_code = _load_golden_cases(golden_path, load_memory_golden_set)
+    if cases is None:
+        return input_code
     gates = {
         'min_recall_at_k': args.min_recall_at_k,
         'max_forbidden_hit_rate': args.max_forbidden_hit_rate,
@@ -878,11 +1559,11 @@ def cmd_memory_baseline(args):
     text = json.dumps(baseline, indent=2, sort_keys=True) + '\n'
     if args.output:
         output = Path(args.output)
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(text, encoding='utf-8')
-        print(f'daecore memory baseline: wrote {output}')
+        output_code = _write_explicit_output(output, text, verb='baseline')
+        if output_code != exit_codes.OK:
+            return output_code
     else:
-        print(text, end='')
+        data.emit(text, end='')
     return exit_codes.FAILED if args.strict and not baseline['eval']['passed'] else exit_codes.OK
 
 
@@ -904,10 +1585,11 @@ def cmd_memory_export_training(args):
         text = ''.join(json.dumps(example, sort_keys=True) + '\n' for example in examples)
     if args.output:
         output = Path(args.output)
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(text, encoding='utf-8')
+        output_code = _write_explicit_output(output, text, verb='export-training')
+        if output_code != exit_codes.OK:
+            return output_code
     else:
-        print(text, end='')
+        data.emit(text, end='')
     return exit_codes.OK
 
 
@@ -919,6 +1601,7 @@ def cmd_correction_revert(args):
     """Undo a supersession at any time — operator parity for
     the agent-facing revert_correction MCP tool. Restores the target from
     its revert snapshot; cycles back an authored replacement. Idempotent."""
+    from daecore.memory import MemoryStoreLockTimeout
     from daecore.memory.correction import CorrectionError, revert_correction
 
     try:
@@ -928,13 +1611,35 @@ def cmd_correction_revert(args):
             runtime='operator',
             reason=args.reason,
         )
+    except KeyboardInterrupt:
+        term.aborted(
+            'completed revert may remain; inspect correction state before retry',
+            stream=sys.stderr,
+        )
+        return exit_codes.INTERRUPTED
+    except MemoryStoreLockTimeout as exc:
+        return _render_store_busy(
+            exc, f'daecore memory revert-correction {args.correction_id}',
+        )
     except CorrectionError as exc:
-        print(f'ERROR: {exc}', file=sys.stderr)
+        term.step(
+            'fail', 'correction could not be reverted', detail=str(exc),
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore memory revert-correction --help', stream=sys.stderr)
         return exit_codes.FAILED
-    print(json.dumps(result, indent=2, sort_keys=True))
+    except OSError as exc:
+        return _render_store_io_failure(
+            exc, f'daecore memory revert-correction {args.correction_id}',
+        )
+    data.emit_json(result)
     # The operator CLI has no daemon embedder, so it cannot re-embed the restored
     # record inline the way the agent-facing MCP revert does. Lexical recall works
     # immediately; dense/hybrid recall of the reverted record returns after a reindex.
-    print('Note: run `daecore refresh` to restore semantic recall of the reverted record.',
-          file=sys.stderr)
+    term.step(
+        'info', 'lexical recall restored',
+        detail='refresh restores semantic recall of the reverted record',
+        stream=sys.stderr,
+    )
+    term.fix_hint('daecore refresh', stream=sys.stderr)
     return exit_codes.OK

@@ -23,6 +23,7 @@ from daecore import term as _term  # noqa: E402
 
 _term.enable_windows_vt()
 
+from daecore.cli import approval as approval
 from daecore.cli import daemon_commands as daemon_commands
 from daecore.cli.absorb_commands import cmd_absorb
 from daecore.cli.align_commands import cmd_hosts

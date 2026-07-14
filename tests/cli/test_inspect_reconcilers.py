@@ -164,8 +164,29 @@ class CmdInspectReconcilersTests(unittest.TestCase):
         ):
             rc = cmd_inspect(self._args(fmt='markdown'))
         self.assertEqual(rc, 1)
-        # Error message goes to stderr in markdown mode.
-        self.assertIn('no reconciler snapshot', buf_err.getvalue())
+        self.assertEqual(buf_out.getvalue(), '')
+        error = buf_err.getvalue()
+        self.assertIn('no reconciler snapshot', error)
+        self.assertIn('fix: daecore restart', error)
+        self.assertNotIn('ERROR:', error)
+
+    def test_malformed_snapshot_is_command_precondition_with_restart_fix(self) -> None:
+        from daecore.cli.inspect_commands import cmd_inspect
+        self._snapshot.write_text('not valid json {{{', encoding='utf-8')
+        buf_out = io.StringIO()
+        buf_err = io.StringIO()
+        with (
+            patch.object(sys, 'stdout', buf_out),
+            patch.object(sys, 'stderr', buf_err),
+        ):
+            rc = cmd_inspect(self._args(fmt='markdown'))
+        self.assertEqual(rc, 1)
+        self.assertEqual(buf_out.getvalue(), '')
+        error = buf_err.getvalue()
+        self.assertIn('no reconciler snapshot', error)
+        self.assertIn('unreadable', error)
+        self.assertIn('fix: daecore restart', error)
+        self.assertNotIn('ERROR:', error)
 
     def test_markdown_renders_PENDING_state_for_unevaluated_reconcilers(self) -> None:
         from daecore.cli.inspect_commands import cmd_inspect

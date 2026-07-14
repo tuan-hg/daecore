@@ -57,40 +57,82 @@ def cmd_runtime_rollback(args) -> int:
         term.precondition('no rollback target', 'update')
         return exit_codes.FAILED
 
-    term.header('daecore runtime rollback', stream=sys.stdout)
-    update_commands._stop_daemon()
+    with term.lifecycle('daecore runtime rollback', stream=sys.stdout) as flow:
+        rolled_back_from = runtime.current_target()
+        flow.stage(
+            'resolved',
+            'Resolve rollback target',
+            detail=(
+                str(getattr(health, 'rollback_target', None) or 'recorded target')
+            ),
+        )
+        flow.stage(
+            'preflight',
+            'Validate runtime pointers',
+            detail=str(rolled_back_from or 'current target unavailable'),
+        )
+        flow.stage('apply', 'Stop daemon', detail='quiesce the active runtime')
+        if not update_commands._stop_daemon():
+            term.step('info', 'daemon', detail='already stopped', stream=sys.stdout)
 
-    rolled_back_from = runtime.current_target()
-    restored = runtime.rollback()
-    if restored is None:
-        term.step('fail', 'rollback failed',
-                  detail='no rollback target recorded', stream=sys.stdout)
-        return exit_codes.FAILED
+        flow.stage('apply', 'Restore previous runtime', detail='atomic pointer flip')
+        restored = runtime.rollback()
+        if restored is None:
+            term.fix_hint('daecore update', stream=sys.stdout)
+            flow.finish('failed', detail='rollback target disappeared before pointer flip')
+            return exit_codes.FAILED
 
-    target_version = update_commands._installed_version(restored)
+        target_version = update_commands._installed_version(restored)
+        flow.stage(
+            'verify',
+            'Record rollback evidence',
+            detail=f'{restored.name} ({target_version or "unknown"})',
+        )
+        from daecore.observability.event_log import append_daemon_event
+        append_daemon_event(
+            'update.rollback', 'info',
+            target_version=target_version,
+            target_dir=str(restored),
+            prior_dir=str(rolled_back_from) if rolled_back_from is not None else None,
+        )
 
-    from daecore.observability.event_log import append_daemon_event
-    append_daemon_event(
-        'update.rollback', 'info',
-        target_version=target_version,
-        target_dir=str(restored),
-        prior_dir=str(rolled_back_from) if rolled_back_from is not None else None,
-    )
+        flow.stage('verify', 'Restart daemon', detail='serve the restored runtime')
+        restart_rc = update_commands._run(
+            [str(update_commands._exe(restored, 'daecore')), 'restart'],
+            check=False, quiet=True,
+        )
+        if restart_rc != 0:
+            term.step(
+                'warn', 'daemon restart deferred',
+                detail=(
+                    'the restored runtime is active; the daemon relaunches on '
+                    'next tool call'
+                ),
+                stream=sys.stdout,
+            )
+            term.fix_hint('daecore restart', stream=sys.stdout)
 
-    update_commands._run(
-        [str(update_commands._exe(restored, 'daecore')), 'restart'],
-        check=False, quiet=True,
-    )
-
-    term.summary('rolled back', stream=sys.stdout)
-    term.panel('runtime rollback', [
-        ('rolled back to', f'{restored.name} ({target_version or "unknown"})'),
-        (
-            'rolled back from',
-            rolled_back_from.name if rolled_back_from is not None else 'unknown',
-        ),
-    ], stream=sys.stdout)
-    return exit_codes.OK
+        term.panel('runtime rollback', [
+            ('rolled back to', f'{restored.name} ({target_version or "unknown"})'),
+            (
+                'rolled back from',
+                rolled_back_from.name if rolled_back_from is not None else 'unknown',
+            ),
+            (
+                'daemon',
+                'restarted on restored runtime'
+                if restart_rc == 0 else 'relaunches on next tool call',
+            ),
+        ], stream=sys.stdout)
+        flow.finish(
+            'complete',
+            detail=(
+                f'active pointer restored to {restored.name}; daemon restarted'
+                if restart_rc == 0
+                else f'active pointer restored to {restored.name}; daemon restart deferred'
+            ),
+        )
+        return exit_codes.OK
 
 
 def _collect_runtime_targets() -> list[dict]:
@@ -201,15 +243,19 @@ def cmd_runtime_versions(args) -> int:
         for record in history:
             kind = str(record.get('kind', 'unknown'))
             bits = []
+            versions_seen: set[str] = set()
             timestamp = record.get('timestamp')
             if timestamp:
                 bits.append(str(timestamp))
             for field_name in ('target_version', 'current_version'):
                 value = record.get(field_name)
-                if value:
-                    bits.append(str(value))
+                rendered = str(value) if value else ''
+                if rendered and rendered not in versions_seen:
+                    bits.append(rendered)
+                    versions_seen.add(rendered)
             term.step('info', kind, detail='  '.join(bits) if bits else None, stream=sys.stdout)
 
+    term.summary('runtime inventory ready', stream=sys.stdout)
     return exit_codes.OK
 
 

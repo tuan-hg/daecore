@@ -19,11 +19,12 @@ from daecore.storage.janitor import execute_prune, plan_prune
 def cmd_prune(args) -> int:
     apply = bool(getattr(args, 'apply', False))
     actions = plan_prune(home())
-    term.header('daecore store prune', 'apply' if apply else 'dry-run', stream=sys.stdout)
     if not actions:
         term.summary('nothing to prune', ok=True, stream=sys.stdout)
         return exit_codes.OK
     total = sum(a.bytes for a in actions)
+    if not apply:
+        term.header('daecore store prune', 'dry-run', stream=sys.stdout)
     for a in actions:
         term.step(
             'info', a.kind,
@@ -37,10 +38,24 @@ def cmd_prune(args) -> int:
             ok=True, stream=sys.stdout,
         )
         return exit_codes.OK
-    report = execute_prune(actions)
-    term.summary(
-        f"pruned {report['deleted']} (skipped {report['skipped']}, "
-        f"{report['bytes_reclaimed']:,} B reclaimed)",
-        ok=True, stream=sys.stdout,
-    )
-    return exit_codes.OK
+    with term.lifecycle('daecore store prune', stream=sys.stdout) as flow:
+        flow.stage(
+            'resolved',
+            'Resolve prune plan',
+            detail=f'{len(actions)} artifact(s) · {total:,} B',
+        )
+        flow.stage('apply', 'Delete superseded artifacts', detail='append audit receipt')
+        report = execute_prune(actions)
+        flow.stage(
+            'verify',
+            'Verify prune receipt',
+            detail=(
+                f"deleted={report['deleted']}; skipped={report['skipped']}; "
+                f"reclaimed={report['bytes_reclaimed']:,} B"
+            ),
+        )
+        flow.finish(
+            'complete',
+            detail=f"pruned {report['deleted']} artifact(s)",
+        )
+        return exit_codes.OK

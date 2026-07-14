@@ -54,6 +54,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from daecore import term
 from daecore.cli import exit_codes
 from daecore.cli.common import _load_config
 
@@ -82,6 +83,11 @@ Plaintext preserved for 7 days so the operator can verify the
 encrypted store before destroying the only recoverable plaintext
 form.
 """
+
+
+def _render_failure(label: str, detail: str, *, fix: str) -> None:
+    term.step('fail', label, detail=detail, stream=sys.stderr)
+    term.fix_hint(fix, stream=sys.stderr)
 
 
 def _hash_records(records: dict[str, Any]) -> str:
@@ -132,33 +138,34 @@ def _run_active_fs_preflight(home: Path, *, force: bool) -> int | None:
     if verdict.status == 'indeterminate' or (
         verdict.status == 'unsafe' and not verdict.overridable
     ):
-        print(
-            'ERROR: daecore store encrypt refused. '
-            f'rule={verdict.rule}; {verdict.detail}; '
-            f'final_path={verdict.final_path}. '
-            '--force-virtualized-fs does not override this filesystem rule. '
-            'Move it with `daecore store relocate --to <local path>`.',
-            file=sys.stderr,
+        _render_failure(
+            'daecore store encrypt refused',
+            (
+                f'rule={verdict.rule}; {verdict.detail}; '
+                f'final_path={verdict.final_path}; '
+                '--force-virtualized-fs does not override this filesystem rule'
+            ),
+            fix='daecore store relocate --to <local-path>',
         )
-        return 2
+        return exit_codes.USAGE
 
     finding = _detect_virtualized(verdict.final_path)
     if verdict.status == 'safe' and finding is None:
         return None
     if finding is None:
-        print(
-            'ERROR: daecore store encrypt refused. '
+        _render_failure(
+            'daecore store encrypt refused',
             f'rule={verdict.rule}; {verdict.detail}',
-            file=sys.stderr,
+            fix='daecore doctor',
         )
-        return 2
+        return exit_codes.USAGE
     if not force:
-        print(
-            f'ERROR: daecore store encrypt refused. '
+        _render_failure(
+            'daecore store encrypt refused',
             f'{finding.detail} {finding.action_hint}',
-            file=sys.stderr,
+            fix='daecore store encrypt --force-virtualized-fs',
         )
-        return 2
+        return exit_codes.USAGE
     write_virtualization_ack(finding)
     return None
 
@@ -478,62 +485,113 @@ def _write_marker(home: Path) -> Path:
     return marker
 
 
-def _confirm_cleanup(memory_dir: Path, *, now: datetime) -> int:
+def _confirm_cleanup(memory_dir: Path, *, now: datetime, flow=None) -> int:
     """`--confirm-cleanup` mode: gated rmtree of ``.migrated_plaintext/``."""
     migrated_dir = memory_dir / MIGRATED_SUBDIR
+    if flow is not None:
+        flow.stage(
+            'preflight',
+            'Validate plaintext cleanup',
+            detail=f'{CLEANUP_GRACE_DAYS}-day grace + migration receipt',
+        )
     metadata_path = migrated_dir / METADATA_FILENAME
     if not metadata_path.exists():
-        print(
-            f"ERROR: no migration metadata found at {metadata_path}; "
-            f"nothing to clean up.",
-            file=sys.stderr,
+        _render_failure(
+            'plaintext cleanup refused',
+            f'no migration metadata found at {metadata_path}; nothing to clean up',
+            fix='daecore store encrypt',
         )
-        return 1
+        return exit_codes.FAILED
     try:
         metadata = json.loads(metadata_path.read_text(encoding='utf-8'))
     except json.JSONDecodeError as exc:
-        print(
-            f"ERROR: migration metadata is corrupt at {metadata_path}: {exc}",
-            file=sys.stderr,
+        _render_failure(
+            'plaintext cleanup refused',
+            f'migration metadata is corrupt at {metadata_path}: {exc}',
+            fix='daecore doctor',
         )
-        return 1
+        return exit_codes.FAILED
     migrated_at_str = metadata.get('migrated_at')
     if migrated_at_str is None:
-        print(
-            f"ERROR: migration metadata missing 'migrated_at' field at "
-            f"{metadata_path}",
-            file=sys.stderr,
+        _render_failure(
+            'plaintext cleanup refused',
+            f"migration metadata missing 'migrated_at' field at {metadata_path}",
+            fix='daecore doctor',
         )
-        return 1
+        return exit_codes.FAILED
     try:
         migrated_at = datetime.fromisoformat(migrated_at_str)
     except ValueError as exc:
-        print(
-            f"ERROR: migration metadata has unparseable 'migrated_at' "
-            f"({migrated_at_str!r}): {exc}",
-            file=sys.stderr,
+        _render_failure(
+            'plaintext cleanup refused',
+            (
+                "migration metadata has unparseable 'migrated_at' "
+                f'({migrated_at_str!r}): {exc}'
+            ),
+            fix='daecore doctor',
         )
-        return 1
+        return exit_codes.FAILED
     grace = timedelta(days=CLEANUP_GRACE_DAYS)
     age = now - migrated_at
     if age < grace:
         remaining = grace - age
-        print(
-            f"ERROR: --confirm-cleanup refused: migration is "
-            f"{age.days}d old; grace period is {CLEANUP_GRACE_DAYS}d. "
-            f"Retry in {remaining.days}d {remaining.seconds // 3600}h.",
-            file=sys.stderr,
+        _render_failure(
+            '--confirm-cleanup refused',
+            (
+                f'migration is {age.days}d old; grace period is '
+                f'{CLEANUP_GRACE_DAYS}d; retry in {remaining.days}d '
+                f'{remaining.seconds // 3600}h'
+            ),
+            fix='daecore store encrypt --confirm-cleanup',
         )
-        return 1
+        return exit_codes.FAILED
+    if flow is not None:
+        flow.stage('apply', 'Remove preserved plaintext', detail=str(migrated_dir))
     shutil.rmtree(migrated_dir, ignore_errors=False)
-    print(
-        f"daecore store encrypt: removed {migrated_dir} "
-        f"after {age.days}-day grace period."
-    )
-    return 0
+    if flow is not None:
+        flow.stage('verify', 'Verify plaintext cleanup', detail='migration receipt retained')
+        flow.finish(
+            'complete',
+            detail=f'removed preserved plaintext after {age.days}-day grace period',
+        )
+    else:
+        term.summary(
+            f'removed {migrated_dir} after {age.days}-day grace period',
+            stream=sys.stdout,
+        )
+    return exit_codes.OK
 
 
 def cmd_migrate_to_encrypted(args) -> int:
+    """Render the mutating encryption modes as one connected lifecycle."""
+    mutating = bool(
+        getattr(args, 'confirm_cleanup', False)
+        or getattr(args, 'no_dry_run', False)
+    )
+    if not mutating:
+        return _cmd_migrate_to_encrypted(args)
+
+    title = (
+        'daecore store encrypt cleanup'
+        if getattr(args, 'confirm_cleanup', False)
+        else 'daecore store encrypt'
+    )
+    with term.lifecycle(title, stream=sys.stdout) as flow:
+        flow.stage(
+            'resolved',
+            'Resolve encrypted-store operation',
+            detail='plaintext cleanup' if getattr(args, 'confirm_cleanup', False) else 'migration',
+        )
+        rc = _cmd_migrate_to_encrypted(args, flow=flow)
+        if not flow.finished:
+            flow.finish(
+                'complete' if rc == exit_codes.OK else 'failed',
+                detail='operation did not reach a verified receipt',
+            )
+        return rc
+
+
+def _cmd_migrate_to_encrypted(args, *, flow=None) -> int:
     """`daecore store encrypt` entry point — top-level CLI dispatch."""
     config = _load_config(args)
     memory_dir = _resolve_memory_dir(config)
@@ -543,8 +601,14 @@ def cmd_migrate_to_encrypted(args) -> int:
     # --confirm-cleanup is a separate verb mode; branch before the
     # migrate state machine so both modes cannot run accidentally.
     if getattr(args, 'confirm_cleanup', False):
-        return _confirm_cleanup(memory_dir, now=now)
+        return _confirm_cleanup(memory_dir, now=now, flow=flow)
 
+    if flow is not None:
+        flow.stage(
+            'preflight',
+            'Validate active filesystem',
+            detail=str(home),
+        )
     fs_rc = _run_active_fs_preflight(
         home,
         force=bool(getattr(args, 'force_virtualized_fs', False)),
@@ -556,6 +620,12 @@ def cmd_migrate_to_encrypted(args) -> int:
 
     # Read plaintext payload BEFORE deciding dry-run vs mutate, so the
     # operator gets a real per-table count in both modes.
+    if flow is not None:
+        flow.stage(
+            'preflight',
+            'Read plaintext migration plan',
+            detail=str(memory_dir),
+        )
     payload = _read_plaintext_payload(memory_dir)
     counts = {
         'records': len(payload['records']),
@@ -570,16 +640,14 @@ def cmd_migrate_to_encrypted(args) -> int:
     from daecore.memory.store import ECS_MARKER_FILENAME
     marker = home / ECS_MARKER_FILENAME
     if marker.exists():
-        if dry_run:
-            print(
-                f"daecore store encrypt (dry-run): marker present at "
-                f"{marker}; no migration needed."
-            )
-        else:
-            print(
-                f"daecore store encrypt: marker present at "
-                f"{marker}; no migration needed (idempotent)."
-            )
+        term.step(
+            'skip',
+            'marker present; no migration needed',
+            detail=f'{marker}; {"dry-run" if dry_run else "idempotent"}',
+            stream=sys.stdout,
+        )
+        if flow is not None:
+            flow.finish('complete', detail='encrypted store already current')
         return exit_codes.OK
 
     if dry_run:
@@ -590,24 +658,39 @@ def cmd_migrate_to_encrypted(args) -> int:
         preview_store_path = (
             home / 'projects' / preview_project_id / 'store.enc'
         )
-        print("daecore store encrypt (dry-run):")
-        print(f"  memory_dir: {memory_dir}")
-        print(f"  home:       {home}")
-        print(f"  project_id: {preview_project_id}")
+        term.header(
+            'daecore store encrypt',
+            'dry-run',
+            stream=sys.stdout,
+        )
+        term.step('info', f'memory_dir: {memory_dir}', stream=sys.stdout)
+        term.step('info', f'home: {home}', stream=sys.stdout)
+        term.step('info', f'project_id: {preview_project_id}', stream=sys.stdout)
         for kind, n in counts.items():
-            print(f"  {kind}: {n}")
-        print(
-            f"  encrypted store would be written to: {preview_store_path}"
+            term.step('info', f'{kind}: {n}', stream=sys.stdout)
+        term.step(
+            'info',
+            'encrypted store would be written to',
+            detail=str(preview_store_path),
+            stream=sys.stdout,
         )
-        print(
-            f"  plaintext would be preserved at:    "
-            f"{memory_dir / MIGRATED_SUBDIR}"
+        term.step(
+            'info',
+            'plaintext would be preserved at',
+            detail=str(memory_dir / MIGRATED_SUBDIR),
+            stream=sys.stdout,
         )
-        print(
-            f"  marker would be written at:         "
-            f"{home / ECS_MARKER_FILENAME}"
+        term.step(
+            'info',
+            'marker would be written at',
+            detail=str(home / ECS_MARKER_FILENAME),
+            stream=sys.stdout,
         )
-        print("  rerun with --no-dry-run to mutate.")
+        term.fix_hint('daecore store encrypt --no-dry-run', stream=sys.stdout)
+        term.summary(
+            'encryption preview ready · no changes applied',
+            stream=sys.stdout,
+        )
         return exit_codes.OK
 
     # ------------------------------------------------------------------
@@ -621,6 +704,16 @@ def cmd_migrate_to_encrypted(args) -> int:
             encrypted_artifacts_present,
         )
         existing_store = encrypted_artifacts_present(home)
+        if flow is not None:
+            flow.stage(
+                'preflight' if existing_store else 'apply',
+                'Resolve encryption key' if existing_store else 'Provision encryption key',
+                detail=(
+                    'read existing key material'
+                    if existing_store
+                    else 'first encrypted store authorization'
+                ),
+            )
         verdict = _keystore.resolve_key(
             config=config,
             encryption_required=True,
@@ -628,16 +721,20 @@ def cmd_migrate_to_encrypted(args) -> int:
             existing_store=existing_store,
         )
     except Exception as exc:
-        print(
-            f"ERROR: daecore store encrypt: keystore unavailable: {exc}",
-            file=sys.stderr,
+        _render_failure(
+            'keystore unavailable',
+            str(exc),
+            fix='daecore doctor',
         )
         return exit_codes.USAGE
     if verdict.key is None:
-        print(
-            "ERROR: daecore store encrypt: keystore returned no key; "
-            f"verdict.backend={verdict.backend.value} warning={verdict.warning!r}",
-            file=sys.stderr,
+        _render_failure(
+            'keystore returned no key',
+            (
+                f'verdict.backend={verdict.backend.value} '
+                f'warning={verdict.warning!r}'
+            ),
+            fix='daecore doctor',
         )
         return exit_codes.USAGE
     master_key = verdict.key
@@ -658,6 +755,12 @@ def cmd_migrate_to_encrypted(args) -> int:
     # Defensive: a partial run from a previous attempt could leave a
     # half-built store.enc behind. Remove it before opening a fresh
     # connection so the schema bootstrap runs on a clean file.
+    if flow is not None:
+        flow.stage(
+            'apply',
+            'Build encrypted peer store',
+            detail=f'{sum(counts.values())} row(s) · {sqlcipher_path}',
+        )
     if sqlcipher_path.exists():
         sqlcipher_path.unlink()
     enc_backend = SqlcipherBackend(project_dir, project_key)
@@ -673,6 +776,12 @@ def cmd_migrate_to_encrypted(args) -> int:
             enc_backend.write_conversations(payload['conversations'])
 
         # Verify: row counts + content hash for records.
+        if flow is not None:
+            flow.stage(
+                'verify',
+                'Verify encrypted peer',
+                detail='row counts + record content hash',
+            )
         loaded_records = enc_backend.read_records()
         loaded_events = enc_backend.list_events()
         loaded_edges = enc_backend.read_edges()
@@ -727,16 +836,26 @@ def cmd_migrate_to_encrypted(args) -> int:
             )
             enc_backend.close()
             sqlcipher_path.unlink(missing_ok=True)
-            print(
-                f"ERROR: daecore store encrypt: verification "
-                f"failed — {joined}. Plaintext left intact; encrypted "
-                f"store removed.",
-                file=sys.stderr,
+            _render_failure(
+                'encrypted migration verification failed',
+                f'{joined}; plaintext left intact; encrypted store removed',
+                fix='daecore doctor',
             )
+            if flow is not None:
+                flow.finish(
+                    'failed',
+                    detail='encrypted peer does not match the staged receipt',
+                )
             return exit_codes.FAILED
 
         # Verify-passed. Move plaintext aside, record metadata,
         # encrypt archon, then write the marker LAST.
+        if flow is not None:
+            flow.stage(
+                'apply',
+                'Commit encrypted migration',
+                detail='preserve plaintext, encrypt Archon, publish marker',
+            )
         _move_plaintext_to_migrated_subdir(
             memory_dir, now=now, counts=counts,
         )
@@ -764,29 +883,32 @@ def cmd_migrate_to_encrypted(args) -> int:
         except Exception as rollback_exc:
             # Rollback itself failed. Surface both errors so the operator
             # knows where plaintext currently lives ("`.migrated_plaintext/`").
-            print(
-                f"ERROR: daecore store encrypt: unexpected failure "
-                f"during mutate: {exc}. Rollback of moved plaintext also "
-                f"failed: {rollback_exc}. Plaintext may still live under "
-                f"{memory_dir / MIGRATED_SUBDIR}; restore manually before "
-                f"reopening the home.",
-                file=sys.stderr,
+            _render_failure(
+                'encrypted migration and rollback failed',
+                (
+                    f'{exc}; rollback of moved plaintext also failed: '
+                    f'{rollback_exc}; plaintext may still live under '
+                    f'{memory_dir / MIGRATED_SUBDIR}; restore manually before '
+                    'reopening the home'
+                ),
+                fix='daecore doctor',
             )
             return exit_codes.FAILED
         if restored:
-            print(
-                f"ERROR: daecore store encrypt: unexpected failure "
-                f"during mutate: {exc}. Rolled back {len(restored)} "
-                f"plaintext file(s) ({', '.join(restored)}) so the home "
-                f"reopens on JSONL with data intact.",
-                file=sys.stderr,
+            _render_failure(
+                'encrypted migration failed; plaintext restored',
+                (
+                    f'{exc}; Rolled back {len(restored)} plaintext file(s) '
+                    f"({', '.join(restored)}); home reopens on JSONL with "
+                    'data intact'
+                ),
+                fix='daecore store encrypt --no-dry-run',
             )
         else:
-            print(
-                f"ERROR: daecore store encrypt: unexpected failure "
-                f"during mutate: {exc}. No plaintext rollback needed (the "
-                f"failure occurred before any move).",
-                file=sys.stderr,
+            _render_failure(
+                'encrypted migration failed before commit',
+                f'{exc}; no plaintext rollback needed',
+                fix='daecore store encrypt --no-dry-run',
             )
         return exit_codes.FAILED
     finally:
@@ -795,15 +917,43 @@ def cmd_migrate_to_encrypted(args) -> int:
         except Exception:
             pass
 
-    print(
-        "daecore store encrypt: migration succeeded. "
-        f"Wrote {counts['records']} record(s), {counts['events']} event(s), "
-        f"{counts['edges']} edge(s), {counts['bindings']} binding(s), "
-        f"{counts['conversations']} conversation(s) into {sqlcipher_path}. "
-        f"Plaintext preserved at {memory_dir / MIGRATED_SUBDIR} "
-        f"for {CLEANUP_GRACE_DAYS}d; rerun with --confirm-cleanup after "
-        f"that window to remove."
+    term.step(
+        'ok',
+        'encrypted store written',
+        detail=(
+            f"records={counts['records']}; events={counts['events']}; "
+            f"edges={counts['edges']}; bindings={counts['bindings']}; "
+            f"conversations={counts['conversations']}; path={sqlcipher_path}"
+        ),
+        persistent=True,
+        stream=sys.stdout,
     )
+    term.step(
+        'info',
+        'plaintext preserved',
+        detail=(
+            f'{memory_dir / MIGRATED_SUBDIR}; cleanup available after '
+            f'{CLEANUP_GRACE_DAYS}d'
+        ),
+        persistent=True,
+        stream=sys.stdout,
+    )
+    term.fix_hint('daecore store encrypt --confirm-cleanup', stream=sys.stdout)
+    if flow is not None:
+        flow.stage(
+            'verify',
+            'Verify migration receipt',
+            detail=f'{sum(counts.values())} row(s) · marker published',
+        )
+        flow.finish(
+            'complete',
+            detail=f'encrypted store active at {sqlcipher_path}; {sum(counts.values())} row(s) verified',
+        )
+    else:
+        term.summary(
+            f'encrypted store active at {sqlcipher_path}; {sum(counts.values())} row(s) verified',
+            stream=sys.stdout,
+        )
     return exit_codes.OK
 
 

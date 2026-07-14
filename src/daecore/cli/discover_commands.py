@@ -35,7 +35,7 @@ from pathlib import Path
 
 from daecore import storage, term
 from daecore.admission import classify_workspace
-from daecore.cli import exit_codes
+from daecore.cli import data, exit_codes
 from daecore.cli.common import _load_config
 
 
@@ -97,7 +97,12 @@ def cmd_discover(args) -> int:
         if as_json:
             machine.emit_error(message, schema_version=_DISCOVER_JSON_SCHEMA)
             return exit_codes.FAILED
-        print(f"ERROR: {message}", file=sys.stderr)
+        term.step(
+            'fail', 'workspace path is not a directory', detail=str(root),
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore discover <path>', stream=sys.stderr)
+        term.summary('workspace discovery failed', ok=False, stream=sys.stderr)
         return exit_codes.FAILED
 
     embedder_model = _resolve_embedder_model(args)
@@ -116,25 +121,26 @@ def cmd_discover(args) -> int:
         model = _model_holder[0]
         return list(model.embed(texts, batch_size=EMBED_BATCH_SIZE, parallel=None))
 
-    try:
-        with term.task('running admission cascade', stream=sys.stderr):
+    with term.task('running admission cascade', stream=sys.stderr) as task:
+        try:
             # embedder_fingerprint intentionally omitted (defaults to None):
             # see the module docstring -- this keeps the preview from writing
             # to the persistent prototype-vector cache while still running
             # real Stage-2 scoring through the same `_embed_fn` above.
             report = classify_workspace(root, embed_fn=_embed_fn)
-    except Exception as exc:  # noqa: BLE001 — a walk/config failure must not traceback
-        if as_json:
-            machine.emit_error(str(exc), schema_version=_DISCOVER_JSON_SCHEMA)
+        except Exception as exc:  # noqa: BLE001 — a walk/config failure must not traceback
+            task.stop('fail', detail=f'{root}: {exc}')
+            if as_json:
+                machine.emit_error(str(exc), schema_version=_DISCOVER_JSON_SCHEMA)
+                return exit_codes.FAILED
+            term.fix_hint('daecore discover <path>', stream=sys.stderr)
             return exit_codes.FAILED
-        print(f"ERROR: admission cascade failed for {root}: {exc}", file=sys.stderr)
-        return exit_codes.FAILED
 
     if as_json:
         machine.emit_success(_report_to_dict(report), schema_version=_DISCOVER_JSON_SCHEMA)
         return exit_codes.OK
 
-    print(report.format_report())
+    data.emit(report.format_report())
     return exit_codes.OK
 
 

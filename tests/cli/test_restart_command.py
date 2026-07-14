@@ -118,12 +118,49 @@ class RestartFlowTests(unittest.TestCase):
         mocks['_terminate_pid'].assert_called_once_with(4242)
         mocks['_spawn_and_wait_with_backoff'].assert_called_once()
 
+    def test_success_has_one_connected_lifecycle_verdict(self):
+        code, out = self._run_captured()
+
+        self.assertEqual(code, 0)
+        closing = [
+            line.strip()
+            for line in out.splitlines()
+            if line.startswith((
+                '  Ready', '  Success!', '  Needs attention', '  Failed',
+            ))
+        ]
+        self.assertEqual(len(closing), 1)
+        self.assertTrue(closing[0].startswith('Ready -- restarted in '), closing)
+        self.assertIn('connected relays reattach', closing[0])
+        self.assertNotIn('restart complete', out)
+
     def test_stopped_daemon_is_simply_started(self):
         code, mocks = self._run(alive=False)
         self.assertEqual(code, 0)
         mocks['_request_daemon_replace'].assert_not_called()
         mocks['_terminate_pid'].assert_not_called()
         mocks['_spawn_and_wait_with_backoff'].assert_called_once()
+
+    def test_lifecycle_maintenance_refuses_restart_without_deferred_claim(self):
+        refusal = object()
+        output = io.StringIO()
+        with mock.patch(
+            f'{_LAUNCHER}._resolve_daemon_url',
+            return_value=('http://127.0.0.1:7424/mcp', '127.0.0.1', 7424, False),
+        ), mock.patch(
+            'daecore.daemon.spawn_guard.daemon_spawn_refusal',
+            return_value=refusal,
+        ), mock.patch(
+            'daecore.daemon.spawn_guard.render_daemon_spawn_refusal',
+        ) as render, redirect_stdout(output):
+            code = rc.cmd_restart(Namespace())
+
+        self.assertEqual(code, 1)
+        render.assert_called_once_with(refusal)
+        rendered = output.getvalue()
+        self.assertIn('restart refused while lifecycle maintenance is active', rendered)
+        self.assertNotIn('deferred', rendered)
+        self.assertNotIn('apply:', rendered)
 
     def test_termination_failure_aborts_before_spawn(self):
         code, mocks = self._run(terminate_ok=False)

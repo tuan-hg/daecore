@@ -15,10 +15,12 @@ from __future__ import annotations
 import json
 import logging
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
-from daecore.cli import exit_codes
+from daecore import term
+from daecore.cli import data, exit_codes
 
 logger = logging.getLogger(__name__)
 
@@ -63,30 +65,56 @@ def _resolve_master_key(home: Path):
 def _emit(args, payload: dict[str, Any]) -> None:
     fmt = getattr(args, 'format', None) or 'markdown'
     if fmt == 'json':
-        print(json.dumps(payload, indent=2, sort_keys=True, default=str))
+        data.emit(json.dumps(payload, indent=2, sort_keys=True, default=str))
     else:
-        print(_render_markdown(payload))
+        data.emit(_render_markdown(payload))
 
 
 def _emit_error(args, message: str) -> None:
     fmt = getattr(args, 'format', None) or 'markdown'
     if fmt == 'json':
-        print(json.dumps({'ok': False, 'error': message}, indent=2, sort_keys=True))
+        data.emit_json({'ok': False, 'error': message})
     else:
-        print(f'ERROR: {message}', file=sys.stderr)
+        term.step(
+            'fail', 'archon command refused', detail=message, stream=sys.stderr,
+        )
+        term.fix_hint('daecore archon --help', stream=sys.stderr)
+
+
+def _human_title(payload: dict[str, Any]) -> str:
+    if 'active' in payload:
+        return 'Breach status'
+    if 'acknowledged_at' in payload:
+        return 'Breach acknowledgement'
+    if 'feedback_id' in payload:
+        return 'Feedback receipt'
+    if 'global' in payload or 'projects' in payload:
+        return 'Feedback log'
+    return 'Archon decision log'
+
+
+def _human_value(value: Any) -> str:
+    if value is None:
+        return 'not set'
+    if value is True:
+        return 'yes'
+    if value is False:
+        return 'no'
+    if value == [] or value == {}:
+        return 'none'
+    if isinstance(value, list | dict):
+        return json.dumps(value, sort_keys=True, default=str)
+    return str(value)
 
 
 def _render_markdown(payload: dict[str, Any]) -> str:
-    ok = payload.get('ok')
-    head = 'OK' if ok else 'FAIL'
-    lines = [head]
+    status = 'healthy' if payload.get('ok') else 'attention required'
+    lines = [f'# {_human_title(payload)}', '', f'- status: {status}']
     for k, v in payload.items():
         if k == 'ok':
             continue
-        if isinstance(v, list | dict):
-            lines.append(f' {k}: {json.dumps(v, sort_keys=True, default=str)}')
-        else:
-            lines.append(f' {k}: {v}')
+        label = k.replace('_', ' ')
+        lines.append(f'- {label}: {_human_value(v)}')
     return '\n'.join(lines)
 
 
@@ -155,10 +183,20 @@ def cmd_breach_acknowledge(args) -> int:
     if not reason.strip():
         _emit_error(args, '--reason "." is required (non-empty)')
         return exit_codes.USAGE
-    # Gate 3: TTY confirmation sentence
+    fmt = getattr(args, 'format', None) or 'markdown'
+    machine_output = fmt == 'json'
+    # Gate 3: TTY confirmation sentence. Machine output is prompt-free: JSON
+    # callers must use the explicit unattended confirmation pair.
     is_tty = sys.stdin.isatty() if hasattr(sys.stdin, 'isatty') else False
     non_interactive = getattr(args, 'non_interactive', False)
     confirm_sentence = getattr(args, 'confirm_sentence', None) or ''
+    if machine_output and not non_interactive:
+        _emit_error(
+            args,
+            'JSON acknowledgement requires --non-interactive and the exact '
+            '--confirm-sentence; interactive prompts are disabled for machine output',
+        )
+        return exit_codes.USAGE
     if non_interactive:
         if confirm_sentence.strip() != BREACH_ACKNOWLEDGE_SENTENCE:
             _emit_error(
@@ -167,64 +205,119 @@ def cmd_breach_acknowledge(args) -> int:
                 f' {BREACH_ACKNOWLEDGE_SENTENCE!r}',
             )
             return exit_codes.USAGE
-    else:
-        if not is_tty:
-            _emit_error(
-                args,
-                'stdin is not a TTY; pass --non-interactive + --confirm-sentence '
-                'to acknowledge breach from a script',
-            )
-            return exit_codes.USAGE
-        print(
-            'Confirm breach acknowledgement by typing the following sentence EXACTLY:\n'
-            f' {BREACH_ACKNOWLEDGE_SENTENCE}\n'
-            '> ',
-            end='',
-            flush=True,
+    elif not is_tty:
+        _emit_error(
+            args,
+            'stdin is not a TTY; pass --non-interactive + --confirm-sentence '
+            'to acknowledge breach from a script',
         )
-        typed = sys.stdin.readline().rstrip('\n').strip()
-        if typed != BREACH_ACKNOWLEDGE_SENTENCE:
-            _emit_error(args, 'confirmation sentence did not match; breach NOT acknowledged')
-            return exit_codes.USAGE
-    # All gates passed — clear the breach. The acknowledgement MUST
+        return exit_codes.USAGE
+
+    # Resolve every durable prerequisite before interactive approval. The
+    # acknowledgement MUST
     # write a durable decision + chain_anchor_reset BEFORE the sentinel
     # is removed; that requires the master key + meta store. Refuse
     # acknowledgement when meta.enc is absent so a tamper incident
     # cannot be unlocked and disappear from the audit trail.
     from daecore.archon.breach import BreachWatcher
     from daecore.archon.decisions import DecisionLog
-    home = _resolve_home(args)
-    if not (home / 'meta.enc').exists():
-        _emit_error(
-            args,
-            f'meta.enc not found under {home}; refusing to acknowledge '
-            f'breach without a durable audit trail. Run `daecore install` '
-            f'or initialize the daemon meta-store first.',
-        )
-        return exit_codes.USAGE
-    watcher = BreachWatcher(home)
-    try:
-        master = _resolve_master_key(home)
-    except Exception as exc:
-        _emit_error(args, str(exc))
-        return exit_codes.USAGE
-    from daecore.storage.meta_store import open_meta_store
-    meta_store = open_meta_store(home, master)
-    decision_log = DecisionLog(meta_store)
-    try:
-        new_state = watcher.acknowledge(
-            reason=reason,
-            meta_store=meta_store,
-            decision_log=decision_log,
-        )
-    finally:
-        meta_store.close()
-    _emit(args, {
-        'ok': True,
-        'acknowledged_at': new_state.acknowledged_at,
-        'acknowledged_reason': new_state.acknowledged_reason,
-    })
-    return exit_codes.OK
+    lifecycle = (
+        term.lifecycle('daecore archon acknowledge', stream=sys.stdout)
+        if not machine_output
+        else nullcontext(None)
+    )
+    with lifecycle as flow:
+        if flow is not None:
+            flow.stage('resolved', 'Resolve acknowledgement', detail='breach sentinel + reason')
+        home = _resolve_home(args)
+        if not (home / 'meta.enc').exists():
+            message = (
+                f'meta.enc not found under {home}; refusing to acknowledge '
+                f'breach without a durable audit trail. Run `daecore install` '
+                f'or initialize the daemon meta-store first.'
+            )
+            _emit_error(args, message)
+            if flow is not None:
+                flow.finish('failed', detail='durable audit store is unavailable')
+            return exit_codes.USAGE
+        watcher = BreachWatcher(home)
+        if flow is not None:
+            flow.stage('preflight', 'Verify durable audit access', detail=str(home))
+        try:
+            master = _resolve_master_key(home)
+        except Exception as exc:
+            _emit_error(args, str(exc))
+            if flow is not None:
+                flow.finish(
+                    'failed',
+                    detail='durable key access unavailable; breach remains locked',
+                )
+            return exit_codes.USAGE
+        if flow is not None:
+            flow.stage(
+                'approval',
+                'Acknowledge potential tampering',
+                detail=(
+                    'explicit unattended sentence'
+                    if non_interactive
+                    else 'typed confirmation required'
+                ),
+            )
+        if not non_interactive:
+            confirmed = term.typed_confirm(
+                'Confirm breach acknowledgement.',
+                BREACH_ACKNOWLEDGE_SENTENCE,
+                stream=sys.stderr,
+                input_fn=sys.stdin.readline,
+            )
+            if not confirmed:
+                _emit_error(
+                    args,
+                    'confirmation sentence did not match; breach NOT acknowledged',
+                )
+                if flow is not None:
+                    flow.finish('interrupted', detail='breach remains locked')
+                return exit_codes.USAGE
+        if flow is not None:
+            flow.approval_granted(
+                detail=(
+                    'unattended confirmation sentence recorded'
+                    if non_interactive
+                    else 'typed confirmation matched'
+                ),
+            )
+            flow.stage('apply', 'Write audit and clear sentinel', detail='ordered durable commit')
+        from daecore.storage.meta_store import open_meta_store
+        meta_store = open_meta_store(home, master)
+        decision_log = DecisionLog(meta_store)
+        try:
+            new_state = watcher.acknowledge(
+                reason=reason,
+                meta_store=meta_store,
+                decision_log=decision_log,
+            )
+        finally:
+            meta_store.close()
+        if flow is not None:
+            flow.stage('verify', 'Verify acknowledgement receipt', detail='durable audit recorded')
+        payload = {
+            'ok': True,
+            'acknowledged_at': new_state.acknowledged_at,
+            'acknowledged_reason': new_state.acknowledged_reason,
+        }
+        if flow is None:
+            _emit(args, payload)
+        else:
+            term.step(
+                'ok', 'breach acknowledgement recorded',
+                detail=(
+                    f"at {new_state.acknowledged_at}; "
+                    f"reason={new_state.acknowledged_reason}"
+                ),
+                stream=sys.stdout,
+            )
+            flow.finish('complete', detail='breach acknowledged with durable evidence')
+        return exit_codes.OK
 
 
 # ----------------------------------------------------------------------
@@ -236,7 +329,11 @@ def cmd_feedback_submit(args) -> int:
     """Submit feedback through the intake pipeline."""
     home = _resolve_home(args)
     if not (home / 'meta.enc').exists():
-        _emit_error(args, f'meta.enc not found under {home}; daemon not initialized')
+        _emit_error(
+            args,
+            f'meta.enc not found under {home}; daemon not initialized; '
+            'run `daecore install` first',
+        )
         return exit_codes.USAGE
     try:
         master = _resolve_master_key(home)

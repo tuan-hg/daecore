@@ -850,11 +850,10 @@ class SovereigntyAndRollbackContractTests(unittest.TestCase):
         orig_load = portable_commands._load_config
         orig_isatty = portable_commands._stdout_is_tty
         portable_commands._load_config = lambda _args: plaintext_flag_config
-        # No TTY + no --non-interactive flag pair → the encrypted branch
-        # should refuse with the F-encstore-export-non-interactive-without-flag
-        # error. If the plaintext branch had run (i.e. the discriminator
-        # was still relying on the config flag), the plaintext path
-        # would not print that specific error string.
+        # No TTY + no --non-interactive flag pair makes the encrypted branch
+        # refuse. If the plaintext branch had run (i.e. the discriminator was
+        # still relying on the config flag), this TTY precondition would not
+        # have been evaluated.
         portable_commands._stdout_is_tty = lambda: False
         try:
             args = SimpleNamespace(
@@ -878,7 +877,7 @@ class SovereigntyAndRollbackContractTests(unittest.TestCase):
 
         self.assertEqual(rc, 1)
         self.assertIn(
-            'F-encstore-export-non-interactive-without-flag',
+            'interactive stdin/stdout TTY required',
             stderr_buf.getvalue(),
             'marker presence must route through the encrypted branch '
             'even when the config flag is False',

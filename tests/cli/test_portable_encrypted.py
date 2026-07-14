@@ -288,7 +288,7 @@ class PortableEncryptedExportTests(unittest.TestCase):
     # ---- Sovereignty gates -------------------------------------------------
 
     def test_export_refuses_non_tty_without_flag(self) -> None:
-        """isatty()=False + no --non-interactive flag → refuse + F-encstore-."""
+        """isatty()=False without explicit authorization is refused."""
         from daecore.cli import portable_commands
         args = self._build_args()
         original_load = portable_commands._load_config
@@ -374,7 +374,7 @@ class PortableEncryptedExportTests(unittest.TestCase):
         self.assertTrue(
             any(kw.get('encryption_required') is True for kw in call_log),
             'resolve_key must be called with encryption_required=True so '
-            'F-encstore-machine-derived-tier-refused applies.',
+            'machine-derived keys remain unavailable for encrypted export.',
         )
         self.assertTrue(
             all(kw.get('create') is False for kw in call_log),
@@ -539,9 +539,13 @@ class PortableEncryptedExportTests(unittest.TestCase):
     def test_export_exclude_conversations_opt_out(self) -> None:
         """--exclude-conversations omits the conversations.jsonl file."""
         args = self._build_args(exclude_conversations=True)
-        with _patched_resolve(self.MASTER_KEY):
+        output = io.StringIO()
+        with _patched_resolve(self.MASTER_KEY), patch.object(sys, 'stdout', output):
             rc = self._run_export(args)
         self.assertEqual(rc, 0)
+        rendered = output.getvalue()
+        self.assertEqual(rendered.count('lifecycle: daecore store export'), 1)
+        self.assertEqual(rendered.count('  Success! --'), 1)
         with tarfile.open(self._archive_path(), 'r:gz') as tar:
             names = tar.getnames()
         self.assertNotIn(

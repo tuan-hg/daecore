@@ -39,8 +39,7 @@ class HostConfigRefreshTests(unittest.TestCase):
             [
                 'C:/runtime/daecore.exe',
                 'setup',
-                '--host',
-                'all',
+                '--refresh-templates',
                 '--yes',
                 '--force',
             ],
@@ -198,6 +197,21 @@ class StopDaemonPidfileTests(unittest.TestCase):
 
 
 class CmdUpdateFlowTests(unittest.TestCase):
+    def setUp(self):
+        # Runtime-update orchestration tests are hermetic to the operator's
+        # external lifecycle control plane. Individual contention tests nest
+        # their own decision over this successful lease seam.
+        self._lifecycle_lease = mock.Mock()
+        self._lifecycle_patch = mock.patch(
+            'daecore.daemon.lifecycle_gate.acquire_lifecycle_lease',
+            return_value=SimpleNamespace(
+                lease=self._lifecycle_lease,
+                decision=None,
+            ),
+        )
+        self._lifecycle_patch.start()
+        self.addCleanup(self._lifecycle_patch.stop)
+
     def _args(self, **kw):
         base = {'source': None, 'check': False, 'no_refresh': False,
                 'no_reconcile': False, 'full': False}
@@ -285,7 +299,8 @@ class CmdUpdateFlowTests(unittest.TestCase):
 
     def _run_full(self, *, reconcile_rc=0, no_reconcile=False, workspace=True,
                   registry_label=None, gpu_probes=(None, None), no_restart=False,
-                  run_override=None, plan_empty=False):
+                  run_override=None, plan_empty=False,
+                  install_operation='installed'):
         """Drive the side-by-side update flow with the install seam
         (`auto_update.install_side_by_side`) mocked wholesale — these tests
         exercise `cmd_update`'s ORCHESTRATION (warm/host-config/reconcile/
@@ -316,6 +331,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         `cmd_update` skips the reconcile subprocess entirely."""
         calls: list[list[str]] = []
         lock_present_during_install: list[bool] = []
+        lifecycle_lease = mock.Mock()
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp)
             lock = ws / 'update.lock'
@@ -342,7 +358,11 @@ class CmdUpdateFlowTests(unittest.TestCase):
                 lock_present_during_install.append(contender is None)
                 if contender is not None:
                     contender.release()
-                return auto_update.InstallOutcome(status='installed', target_dir=new_venv)
+                return auto_update.InstallOutcome(
+                    status='installed',
+                    target_dir=new_venv,
+                    operation=install_operation,
+                )
 
             with mock.patch.object(up, '_venv_root', return_value=Path('C:/u/pipx/venvs/daecore')), \
                  mock.patch('daecore.daemon.runtime.current_target', return_value=None), \
@@ -363,6 +383,13 @@ class CmdUpdateFlowTests(unittest.TestCase):
                  mock.patch.object(up, '_reconcile_plan_empty', return_value=plan_empty), \
                  mock.patch.object(up, '_cwd_workspace_label', return_value=registry_label), \
                  mock.patch.object(up, '_gc_runtimes', return_value=[]), \
+                 mock.patch(
+                     'daecore.daemon.lifecycle_gate.acquire_lifecycle_lease',
+                     return_value=SimpleNamespace(
+                         lease=lifecycle_lease,
+                         decision=None,
+                     ),
+                 ), \
                  mock.patch.object(up.Path, 'cwd', return_value=ws), \
                  mock.patch.object(up, '_run', side_effect=_record):
                 rc = up.cmd_update(self._args(no_restart=no_restart, no_reconcile=no_reconcile))
@@ -400,6 +427,36 @@ class CmdUpdateFlowTests(unittest.TestCase):
         rc, calls, _, _ = self._run_full(reconcile_rc=0)
         self.assertEqual(rc, 0)
         self.assertEqual(calls[-1][-1], 'restart', calls)
+
+    def test_update_elapsed_includes_the_restart_step(self):
+        events = []
+        ticks = iter((10.0, 15.0))
+
+        def _clock():
+            events.append('clock')
+            return next(ticks)
+
+        def _run_override(cmd):
+            if cmd and cmd[-1] == 'restart':
+                events.append('restart')
+                return 0
+            return None
+
+        with mock.patch.object(up, 'time', SimpleNamespace(monotonic=_clock)), \
+             mock.patch.object(up, '_update_receipt') as receipt:
+            rc, _, _, _ = self._run_full(run_override=_run_override)
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(events, ['clock', 'restart', 'clock'])
+        self.assertEqual(receipt.call_args.args[2], '5.0s')
+
+    def test_update_renders_adopted_existing_runtime_as_the_settled_action(self):
+        output = io.StringIO()
+        with mock.patch('sys.stdout', output):
+            rc, _, _, _ = self._run_full(install_operation='adopted-existing')
+
+        self.assertEqual(rc, 0)
+        self.assertIn('adopted existing daecore-9.9.9', output.getvalue())
 
     def test_source_build_wheel_once_feeds_a_pip_install_closure(self):
         # A local --source tree builds its wheel exactly once and hands
@@ -534,6 +591,60 @@ class CmdUpdateFlowTests(unittest.TestCase):
         self.assertFalse(any('refresh' in c for c in calls))
         self.assertFalse(any('migrate-schema' in c for c in calls))
 
+    def test_streamed_reconcile_child_keeps_update_as_the_only_final_verdict(self):
+        from daecore.cli import reconcile_commands as reconcile
+        from daecore.cli.update_reconcile import ReconcileRule
+
+        child_plan = [
+            ReconcileRule(
+                name='classifier',
+                meta_key='classifier_key',
+                package_fp=lambda config=None: 'pkg',
+                command=['memory', 'reclassify', '--all'],
+                cost='cheap',
+                order=0,
+            )
+        ]
+
+        def _run_child(cmd):
+            if not cmd or cmd[-1] != 'reconcile':
+                return None
+            held = mock.Mock()
+            with mock.patch.object(reconcile, '_load_config', return_value=object()), \
+                 mock.patch.object(reconcile, '_eligible_rules', return_value=()), \
+                 mock.patch.object(reconcile, '_stored_fingerprints_for', return_value={}), \
+                 mock.patch.object(reconcile, '_package_fingerprints', return_value={}), \
+                 mock.patch.object(reconcile, 'plan_reconciliations', return_value=child_plan), \
+                 mock.patch.object(reconcile, '_run_rule', return_value=0), \
+                 mock.patch(
+                     'daecore.daemon.filelock.acquire_held_lock',
+                     return_value=held,
+                 ):
+                return reconcile.cmd_reconcile(Namespace(config=None, check=False))
+
+        output = io.StringIO()
+        with mock.patch.dict(
+            'os.environ', {'DAECORE_CLI_PARENT_FLOW': '1'}, clear=False,
+        ), mock.patch('sys.stdout', output):
+            rc, _calls, _, _ = self._run_full(run_override=_run_child)
+
+        self.assertEqual(rc, 0)
+        rendered = output.getvalue()
+        self.assertEqual(rendered.count('lifecycle: daecore update'), 1)
+        self.assertNotIn('lifecycle: daecore reconcile', rendered)
+        self.assertEqual(
+            rendered.count('  Success! -- runtime updated and current'),
+            1,
+        )
+        self.assertNotIn('resolved: Resolve update plan', rendered)
+        self.assertNotIn('preflight: Acquire update lock', rendered)
+        self.assertNotIn('apply: Install runtime', rendered)
+        self.assertNotIn('verify: Record update currency', rendered)
+        self.assertNotIn('Resolve fingerprint drift', rendered)
+        self.assertNotIn('Run classifier reconciliation', rendered)
+        self.assertNotIn('Verify reconciliation receipts', rendered)
+        self.assertNotIn('  classifier', rendered)
+
     def test_reconcile_failure_surfaces_but_records_install_currency(self):
         # A failing reconcile is surfaced (nonzero exit, no daemon restart) but
         # must NOT block the install-currency marker. Coupling the marker to
@@ -570,7 +681,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         rc, calls, _, _ = self._run_full(reconcile_rc=1, no_reconcile=True)
         self.assertEqual(rc, 0)   # host_rc alone gates success; reconcile never ran to fail it
         self.assertFalse(any(c[-1] == 'reconcile' for c in calls), calls)
-        self.assertTrue(any(c[-5:] == ['setup', '--host', 'all', '--yes', '--force'] for c in calls), calls)
+        self.assertTrue(any(c[-4:] == ['setup', '--refresh-templates', '--yes', '--force'] for c in calls), calls)
 
     def test_no_workspace_skips_workspace_steps(self):
         # cwd is neither a toml-configured nor a registry-absorbed workspace:
@@ -578,7 +689,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         # (index-scoped) is skipped.
         rc, calls, _, _ = self._run_full(reconcile_rc=0, workspace=False)
         self.assertEqual(rc, 0)
-        self.assertTrue(any(c[-5:] == ['setup', '--host', 'all', '--yes', '--force'] for c in calls), calls)
+        self.assertTrue(any(c[-4:] == ['setup', '--refresh-templates', '--yes', '--force'] for c in calls), calls)
         self.assertFalse(any(c[-1] == 'reconcile' for c in calls), calls)
         self.assertFalse(any('migrate-schema' in c for c in calls))
         self.assertFalse(any('refresh' in c for c in calls))
@@ -619,6 +730,62 @@ class CmdUpdateFlowTests(unittest.TestCase):
         self.assertEqual(install_attempts, [])
         self.assertEqual(calls, [])
 
+    def test_uninstall_maintenance_refuses_before_runtime_mutation_or_daemon_stop(self):
+        """The external lifecycle lease linearizes update against uninstall.
+
+        The guarded restart is too late to protect the earlier pointer flip and
+        daemon stop. A maintenance owner must therefore refuse the update after
+        updater contention is settled but before any managed-runtime mutation.
+        """
+        from daecore.cli import exit_codes
+        from daecore.daemon.lifecycle_gate import (
+            LeaseAttempt,
+            LifecycleMode,
+            MaintenanceDecision,
+        )
+
+        plan = up.UpdatePlan(
+            venv_root=Path('C:/u/pipx/venvs/daecore'),
+            install_spec='daecore',
+            current_version='1.0.0',
+        )
+        update_lock = mock.Mock()
+        decision = MaintenanceDecision(
+            active=True,
+            mode=LifecycleMode.MAINTENANCE,
+            operation='uninstall',
+            retryable=True,
+            reason='lifecycle maintenance/startup lease is active',
+        )
+        stderr = io.StringIO()
+        with mock.patch.object(up, 'build_plan', return_value=plan), \
+             mock.patch.object(up, '_source_tree_hash', return_value=None), \
+             mock.patch.object(up, '_code_current', return_value=False), \
+             mock.patch.object(up, '_build_wheel_once', return_value=None), \
+             mock.patch('daecore.daemon.runtime.current_target', return_value=None), \
+             mock.patch('daecore.daemon.auto_update.detect_seed_drift', return_value=None), \
+             mock.patch(
+                 'daecore.daemon.auto_update.poll_pypi_latest',
+                 return_value=auto_update.VersionPollResult(latest_version='1.1.0'),
+             ), \
+             mock.patch('daecore.daemon.auto_update.acquire_update_lock',
+                        return_value=update_lock), \
+             mock.patch('daecore.daemon.lifecycle_gate.acquire_lifecycle_lease',
+                        return_value=LeaseAttempt(lease=None, decision=decision)), \
+             mock.patch('daecore.daemon.auto_update.install_side_by_side') as install, \
+             mock.patch.object(up, '_stop_daemon') as stop, \
+             mock.patch.object(up.sys, 'stderr', stderr):
+            rc = up.cmd_update(self._args())
+
+        self.assertEqual(rc, exit_codes.FAILED)
+        install.assert_not_called()
+        stop.assert_not_called()
+        update_lock.release.assert_called_once_with()
+        payload = json.loads(stderr.getvalue().strip())
+        self.assertEqual(payload['kind'], 'daecore.lifecycle.maintenance')
+        self.assertEqual(payload['mode'], 'maintenance')
+        self.assertEqual(payload['operation'], 'uninstall')
+
     def test_clobbered_gpu_flavor_is_restored_after_install(self):
         # A dependency reinstall that pulls a plain onnxruntime over a GPU wheel
         # is detected and restored (matters on --full / a dep bump).
@@ -638,12 +805,13 @@ class CmdUpdateFlowTests(unittest.TestCase):
         self.assertFalse(any('onnxruntime-directml' in c for c in calls))
 
     def test_host_step_renders_setup_not_install_bootstrap(self):
-        # The host-config step must call `setup --host all --yes` (templates
+        # The host-config step must pass exact ownership-derived hosts with
+        # `--yes` (templates
         # only) — NOT the 5-verb `install` bootstrap that warms models + runs a
         # full re-embed. The latter was the 7m45s "host templates" regression.
         rc, calls, _, _ = self._run_full(reconcile_rc=0)
         self.assertEqual(rc, 0)
-        self.assertTrue(any(c[-5:] == ['setup', '--host', 'all', '--yes', '--force'] for c in calls), calls)
+        self.assertTrue(any(c[-4:] == ['setup', '--refresh-templates', '--yes', '--force'] for c in calls), calls)
         self.assertFalse(any(len(c) == 2 and c[1] == 'install' for c in calls), calls)
 
     def test_up_to_date_short_circuits_before_daemon_stop(self):
@@ -657,6 +825,41 @@ class CmdUpdateFlowTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         stop.assert_not_called()   # nothing stale -> never even stop the daemon
         run.assert_not_called()    # ...nor reinstall
+
+    def test_bare_published_same_version_is_a_true_noop(self):
+        from daecore.daemon import auto_update as au
+
+        plan = up.UpdatePlan(
+            venv_root=Path('C:/u/pipx/venvs/daecore'),
+            install_spec='daecore',
+            current_version='1.2.3',
+        )
+        active = Path('C:/u/.daecore/runtime/daecore-1.2.3')
+        out = io.StringIO()
+        with mock.patch.object(up, 'build_plan', return_value=plan), \
+             mock.patch('daecore.daemon.runtime.current_target', return_value=active), \
+             mock.patch.object(
+                 au,
+                 'poll_pypi_latest',
+                 return_value=au.VersionPollResult(latest_version='1.2.3'),
+             ) as poll, \
+             mock.patch.object(up, '_installed_version', return_value='1.2.3'), \
+             mock.patch.object(up, '_templates_current', return_value=True), \
+             mock.patch.object(au, 'detect_seed_drift', return_value=None), \
+             mock.patch.object(au, 'acquire_update_lock') as update_lock, \
+             mock.patch.object(au, 'install_side_by_side') as install, \
+             mock.patch.object(up, '_stop_daemon') as stop, \
+             mock.patch.object(up, '_run') as run, \
+             mock.patch.object(up.sys, 'stdout', out):
+            rc = up.cmd_update(self._args())
+
+        self.assertEqual(rc, 0)
+        self.assertIn('all up to date', out.getvalue())
+        poll.assert_called_once_with()
+        update_lock.assert_not_called()
+        install.assert_not_called()
+        stop.assert_not_called()
+        run.assert_not_called()
 
     def test_check_mode_reports_up_to_date(self):
         with mock.patch.object(up, '_venv_root', return_value=Path('C:/u/pipx/venvs/daecore')), \
@@ -692,6 +895,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         stop.assert_not_called()
         run.assert_not_called()
         self.assertIn('host configs stale', buf.getvalue())
+        self.assertIn('! host configs stale', buf.getvalue())
         self.assertNotIn('update available', buf.getvalue())
 
     def test_check_mode_newer_seed_reports_drift_and_update_available(self):
@@ -754,6 +958,54 @@ class CmdUpdateFlowTests(unittest.TestCase):
         run.assert_not_called()
         out = buf.getvalue()
         self.assertIn('cross-major release', out)
+        self.assertIn('--source daecore==2.0.0', out)
+
+    def test_newer_cross_major_pipx_seed_does_not_bypass_runtime_policy(self):
+        """The entry stub reports seed drift after re-execing into runtime/current.
+
+        An external pipx upgrade may already carry the new major in the seed,
+        but the bare managed updater must still compare against the active
+        runtime and refuse before acquiring either mutation lock.
+        """
+        import contextlib
+        import io
+
+        from daecore.cli import exit_codes
+        from daecore.daemon import auto_update as au
+        from daecore.daemon.auto_update import VersionPollResult
+
+        buf = io.StringIO()
+        plan = up.UpdatePlan(
+            venv_root=Path('C:/u/pipx/venvs/daecore'),
+            install_spec='daecore',
+            current_version='1.9.0',
+        )
+        drift = au.SeedDrift(seed_version='2.0.0', active_version='1.9.0')
+        with mock.patch.object(up, 'build_plan', return_value=plan), \
+             mock.patch('daecore.daemon.runtime.current_target',
+                        return_value=Path('C:/u/.daecore/runtime/daecore-1.9.0')), \
+             mock.patch.object(up, '_source_tree_hash', return_value=None), \
+             mock.patch.object(up, '_code_current', return_value=False), \
+             mock.patch.object(up, '_published_code_current', return_value=False), \
+             mock.patch.object(au, 'detect_seed_drift', return_value=drift), \
+             mock.patch.object(
+                 au,
+                 'poll_pypi_latest',
+                 return_value=VersionPollResult(latest_version='2.0.0'),
+             ), \
+             mock.patch.object(au, 'acquire_update_lock') as update_lock, \
+             mock.patch.object(au, 'install_side_by_side') as install, \
+             mock.patch.object(up, '_stop_daemon') as stop, \
+             contextlib.redirect_stdout(buf):
+            rc = up.cmd_update(self._args())
+
+        self.assertEqual(rc, exit_codes.FAILED)
+        update_lock.assert_not_called()
+        install.assert_not_called()
+        stop.assert_not_called()
+        out = buf.getvalue()
+        self.assertIn('cross-major release', out)
+        self.assertIn('installed 1.9.0', out)
         self.assertIn('--source daecore==2.0.0', out)
 
     def test_bare_published_update_refuses_when_current_version_unknown(self):
@@ -840,7 +1092,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
             rc = up.cmd_update(self._args())
         self.assertEqual(rc, 0)
         stop.assert_not_called()
-        self.assertTrue(any(c[-5:] == ['setup', '--host', 'all', '--yes', '--force'] for c in calls), calls)
+        self.assertTrue(any(c[-4:] == ['setup', '--refresh-templates', '--yes', '--force'] for c in calls), calls)
         self.assertEqual(len(calls), 1, calls)   # the setup refresh only — no install pipeline
 
     def test_stale_template_refresh_failure_exits_nonzero(self):
@@ -959,7 +1211,7 @@ class CmdUpdateFlowTests(unittest.TestCase):
         rp.assert_not_called()    # probe suppressed when --no-reconcile
 
     def test_setup_failure_blocks_success_and_marker(self):
-        # A failed `setup --host all --yes` must make the update exit nonzero
+        # A failed managed setup for the exact owned-host plan must make the update exit nonzero
         # and NOT write the no-op marker — otherwise the next run would
         # short-circuit over stale host wiring.
         rc, _calls, _, _ = self._run_full(
@@ -1078,6 +1330,30 @@ class CodeCurrencyTests(unittest.TestCase):
     def test_published_spec_never_current(self):
         self.assertFalse(up._code_current(None, Path('C:/rt/daecore-1')))
 
+    def test_matching_managed_published_runtime_is_current(self):
+        rt = Path('C:/rt/daecore-1.2.3')
+        with mock.patch.object(up, '_installed_version', return_value='1.2.3'):
+            self.assertTrue(up._published_code_current('1.2.3', rt))
+
+    def test_published_currency_requires_a_managed_runtime(self):
+        with mock.patch.object(up, '_installed_version') as installed:
+            self.assertFalse(up._published_code_current('1.2.3', None))
+        installed.assert_not_called()
+
+    def test_published_currency_rejects_version_or_target_identity_mismatch(self):
+        with mock.patch.object(up, '_installed_version', return_value='1.2.2'):
+            self.assertFalse(
+                up._published_code_current(
+                    '1.2.3', Path('C:/rt/daecore-1.2.3'),
+                )
+            )
+        with mock.patch.object(up, '_installed_version', return_value='1.2.3'):
+            self.assertFalse(
+                up._published_code_current(
+                    '1.2.3', Path('C:/rt/daecore-1.2.3+srcdeadbeef'),
+                )
+            )
+
     def test_hash_mismatch_not_current(self):
         rt = Path('C:/rt/daecore-1')
         with mock.patch.object(up, '_read_update_marker',
@@ -1115,14 +1391,14 @@ class GlobalOnlyTemplateStalenessTests(unittest.TestCase):
     cwd-fallback halves of this contract are pinned in CmdUpdateFlowTests."""
 
     def test_host_config_step_runs_without_workspace_in_cmd_update(self):
-        # cmd_update must call `setup --host all --yes` even without a workspace
+        # cmd_update must converge the exact owned-host plan even without a workspace
         # toml, so stale host files are refreshed in global-only installs.
         # Reuse CmdUpdateFlowTests._run_full with workspace=False.
         helper = CmdUpdateFlowTests()
         rc, calls, _, _ = helper._run_full(reconcile_rc=0, workspace=False)
         self.assertEqual(rc, 0)
         self.assertTrue(
-            any(c[-5:] == ['setup', '--host', 'all', '--yes', '--force'] for c in calls),
+            any(c[-4:] == ['setup', '--refresh-templates', '--yes', '--force'] for c in calls),
             f'setup not called in global-only update; calls={calls}',
         )
 

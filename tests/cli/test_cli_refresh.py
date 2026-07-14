@@ -108,8 +108,9 @@ def test_refresh_refuses_when_no_registry_at_all(monkeypatch, tmp_path, capsys):
 
     assert rc == 1
     err = capsys.readouterr().err
-    assert "No workspace registered" in err
-    assert "absorb" in err
+    assert "\u2717 no workspace registered" in err
+    assert "fix: daecore absorb <path>" in err
+    assert "ERROR:" not in err
 
 
 def test_refresh_proceeds_to_global_when_registered(monkeypatch, tmp_path):
@@ -239,7 +240,8 @@ def test_refresh_rebuild_global_refuses_when_registry_empty(
 
     assert rc == 1
     err = capsys.readouterr().err
-    assert "No workspace registered" in err
+    assert "\u2717 no workspace registered" in err
+    assert "fix: daecore absorb <path>" in err
 
 
 def test_cmd_refresh_always_full_rebuilds_no_incremental_mode(
@@ -292,7 +294,7 @@ def test_cmd_refresh_always_full_rebuilds_no_incremental_mode(
 
     captured = capsys.readouterr()
     assert calls == ["full"]
-    assert "mode=full" in captured.out
+    assert "Needs attention — indexed 0 chunk(s)" in captured.out
     # The retired incremental detail fields must not surface.
     assert "updated_files" not in captured.out
 
@@ -377,7 +379,6 @@ def test_refresh_skips_registered_workspace_with_missing_root(
     _register_cwd(repo)
 
     # Register a SECOND workspace whose root does not exist on disk.
-    from daecore.workspace.identity import identify_workspace
     from daecore.workspace.registry import WorkspaceEntry, register_workspace
 
     ghost_root = tmp_path / "deleted-repo"  # never created
@@ -476,7 +477,7 @@ def test_cmd_refresh_restarts_daemon_when_alive(monkeypatch, tmp_path):
     restart_calls = []
     monkeypatch.setattr(
         restart_commands, "cmd_restart",
-        lambda args: restart_calls.append(args),
+        lambda args, **_kwargs: restart_calls.append(args) or 0,
     )
 
     args = SimpleNamespace(incremental=False, reembed_only=False)
@@ -501,7 +502,7 @@ def test_cmd_refresh_warns_but_still_succeeds_when_restart_fails(monkeypatch, tm
     )
     from daecore.cli import restart_commands
 
-    def _boom(_args):
+    def _boom(_args, **_kwargs):
         raise RuntimeError("daemon busy")
 
     monkeypatch.setattr(restart_commands, "cmd_restart", _boom)
@@ -512,6 +513,51 @@ def test_cmd_refresh_warns_but_still_succeeds_when_restart_fails(monkeypatch, tm
     out = capsys.readouterr().out
     assert "automatic restart failed" in out
     assert "daecore restart" in out
+
+
+def test_refresh_composes_real_restart_under_one_ordered_terminal_verdict(
+    monkeypatch, tmp_path, capsys,
+):
+    """The restart child contributes detail, never a second lifecycle/final."""
+    monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _a: True)
+    monkeypatch.setattr(retrieval, "_load_config", lambda _a: _make_full_cfg(tmp_path))
+    monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
+    _patch_build_global(monkeypatch)
+    monkeypatch.setenv("DAECORE_ARTIFACT_PRUNE_DISABLED", "1")
+    monkeypatch.setattr(
+        "daecore.doctor.live_status.build_snapshot",
+        lambda **_kw: _make_alive_snap(),
+    )
+    monkeypatch.setattr("daecore.daemon.spawn_guard.daemon_spawn_refusal", lambda: None)
+    monkeypatch.setattr(
+        "daecore.scripts.mcp_launcher._resolve_daemon_url",
+        lambda: ("http://127.0.0.1:7424", "127.0.0.1", 7424, False),
+    )
+    health = iter((None, {"runtime_fingerprint": "new-runtime", "version": "1.2.3"}))
+    monkeypatch.setattr(
+        "daecore.scripts.mcp_launcher._read_daemon_health",
+        lambda *_args: next(health),
+    )
+    monkeypatch.setattr("daecore.scripts.mcp_launcher._tcp_alive", lambda *_a: False)
+    monkeypatch.setattr(
+        "daecore.scripts.mcp_launcher._spawn_and_wait_with_backoff",
+        lambda *_a: True,
+    )
+
+    rc = retrieval.cmd_refresh(SimpleNamespace(incremental=False, reembed_only=False))
+
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert out.count("lifecycle: daecore refresh") == 1
+    assert "lifecycle: daecore restart" not in out
+    assert out.count("  Ready — indexed ") == 1
+    kinds = [
+        line.strip().split(":", 1)[0]
+        for line in out.splitlines()
+        if line.startswith(("  resolved:", "  preflight:", "  apply:", "  verify:"))
+    ]
+    rank = {"resolved": 0, "preflight": 1, "apply": 2, "verify": 3}
+    assert [rank[kind] for kind in kinds] == sorted(rank[kind] for kind in kinds)
 
 
 def test_cmd_refresh_silent_when_daemon_not_alive(monkeypatch, tmp_path, capsys):

@@ -23,7 +23,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from daecore.cli import exit_codes
+from daecore import term
+from daecore.cli import data, exit_codes
 
 logger = logging.getLogger(__name__)
 
@@ -207,7 +208,11 @@ def cmd_verify_inclusion(args) -> int:
         return exit_codes.USAGE
     home = _resolve_home(args)
     if not (home / 'meta.enc').exists():
-        _emit_error(args, f'meta.enc not found under {home}; nothing to prove')
+        _emit_error(
+            args,
+            f'meta.enc not found under {home}; nothing to prove; '
+            'run `daecore install` first',
+        )
         return exit_codes.USAGE
     try:
         master = _resolve_master_key(home)
@@ -552,7 +557,11 @@ def cmd_anchor_export(args) -> int:
     """Export the latest checkpoint to an offline anchor file."""
     home = _resolve_home(args)
     if not (home / 'meta.enc').exists():
-        _emit_error(args, f'meta.enc not found under {home}; nothing to export')
+        _emit_error(
+            args,
+            f'meta.enc not found under {home}; nothing to export; '
+            'run `daecore install` first',
+        )
         return exit_codes.USAGE
     if not getattr(args, 'output', None):
         _emit_error(args, '--output is required for verify anchor')
@@ -609,31 +618,56 @@ def _emit(args, payload: dict[str, Any]) -> None:
     """Render the verb's result honoring the requested format."""
     fmt = getattr(args, 'format', None) or 'markdown'
     if fmt == 'json':
-        print(json.dumps(payload, indent=2, sort_keys=True))
+        data.emit_json(payload)
     else:
-        print(_render_markdown(payload))
+        data.emit(_render_markdown(payload))
 
 
 def _emit_error(args, message: str) -> None:
     fmt = getattr(args, 'format', None) or 'markdown'
     if fmt == 'json':
-        print(json.dumps({'ok': False, 'error': message}, indent=2, sort_keys=True))
+        data.emit_json({'ok': False, 'error': message})
     else:
-        print(f'ERROR: {message}', file=sys.stderr)
+        term.step(
+            'fail', 'verification command refused',
+            detail=message, stream=sys.stderr,
+        )
+        term.fix_hint('daecore verify --help', stream=sys.stderr)
+
+
+def _human_title(payload: dict[str, Any]) -> str:
+    if 'media' in payload or 'destination' in payload:
+        return 'Anchor export'
+    if 'decision_id' in payload or 'proof_self_consistent' in payload:
+        return 'Inclusion verification'
+    if 'checkpoints_checked' in payload:
+        return 'Checkpoint verification'
+    return 'Chain verification'
+
+
+def _human_value(value: Any) -> str:
+    if value is None:
+        return 'not set'
+    if value is True:
+        return 'yes'
+    if value is False:
+        return 'no'
+    if value == [] or value == {}:
+        return 'none'
+    if isinstance(value, list | dict):
+        return json.dumps(value, sort_keys=True, default=str)
+    return str(value)
 
 
 def _render_markdown(payload: dict[str, Any]) -> str:
-    """Render a verb result as compact markdown for the operator surface."""
-    ok = payload.get('ok')
-    head = 'OK' if ok else 'FAIL'
-    lines = [f'{head}']
+    """Render a compact, pipe-safe Markdown result with semantic labels."""
+    status = 'passed' if payload.get('ok') else 'attention required'
+    lines = [f'# {_human_title(payload)}', '', f'- status: {status}']
     for k, v in payload.items():
         if k == 'ok':
             continue
-        if isinstance(v, list | dict):
-            lines.append(f'  {k}: {json.dumps(v, sort_keys=True)}')
-        else:
-            lines.append(f'  {k}: {v}')
+        label = k.replace('_', ' ')
+        lines.append(f'- {label}: {_human_value(v)}')
     return '\n'.join(lines)
 
 

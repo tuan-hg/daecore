@@ -6,9 +6,7 @@ is the decision stream, not a rule inventory.
 """
 from __future__ import annotations
 
-import json
-
-from daecore.cli import exit_codes
+from daecore.cli import data, exit_codes
 from daecore.observability import salience_audit
 
 _DEFAULT_LIMIT = 50
@@ -62,12 +60,15 @@ def cmd_inspect_salience(args) -> int:
     for flag, label in (('aging', '--aging'), ('proposed', '--proposed'),
                         ('relay_skips', '--relay-skips')):
         if getattr(args, flag, False):
-            print(f'{label}: empty in v1 (proposer / relay-skip log land with Periodic Feedback).')
+            data.emit(
+                f'{label}: empty in v1 '
+                '(proposer / relay-skip log land with Periodic Feedback).'
+            )
             return exit_codes.OK
     limit = getattr(args, 'salience_limit', None) or _DEFAULT_LIMIT
     entries = salience_audit.read_entries(limit=limit)
     if getattr(args, 'format', None) == 'json':
-        print(json.dumps({'decisions': entries}, indent=2, sort_keys=True))
+        data.emit_json({'decisions': entries})
         return exit_codes.OK
-    print(_render_salience_markdown(entries), end='')
+    data.emit(_render_salience_markdown(entries), end='')
     return exit_codes.OK

@@ -17,11 +17,13 @@ from daecore.cli.common import _load_config
 
 
 def _daecore_version() -> str:
-    try:
-        from importlib.metadata import version
-        return version('daecore')
-    except Exception:  # noqa: BLE001 — version display is best-effort
-        return 'unknown'
+    # ``daecore.__version__`` already owns the installed-package/source-tree
+    # fallback. Calling importlib.metadata directly made source invocations
+    # print an unhelpful ``unknown`` subtitle even though the package version
+    # is available from ``daecore._version``.
+    from daecore import __version__
+
+    return __version__
 
 
 def _resolve_modes() -> dict:
@@ -164,6 +166,7 @@ def cmd_info(args) -> int:
     if info.get('config_error'):
         term.step('info', 'config', detail=f"not loaded ({info['config_error']})",
                   stream=sys.stdout)
+    term.summary('capability report ready', stream=sys.stdout)
     return exit_codes.OK
 
 

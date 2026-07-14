@@ -43,7 +43,7 @@ def test_no_diff_runs_nothing():
     run_rule.assert_not_called()
 
 
-def test_check_prints_plan_without_running_and_exits_drift():
+def test_check_prints_plan_without_running_and_exits_drift(capsys):
     # Exit-code contract: --check with work planned reports the drift as
     # exit 3 (DRIFT) — detected but deliberately not fixed — so callers can
     # key on the code without parsing output.
@@ -53,6 +53,9 @@ def test_check_prints_plan_without_running_and_exits_drift():
          mock.patch.object(rc, '_run_rule') as run_rule:
         assert rc.cmd_reconcile(_args(check=True)) == exit_codes.DRIFT
     run_rule.assert_not_called()
+    rendered = capsys.readouterr().out
+    assert '▲ schema' in rendered
+    assert '✔ 1 reconcile(s) planned' in rendered
 
 
 def test_check_with_empty_plan_exits_zero():
@@ -68,13 +71,16 @@ def test_planned_rules_run_in_order_and_return_0_on_success():
     plan = [_rule('schema', ['refresh', '--all'], order=0), _rule('classifier', ['reclassify', '--all'], order=1)]
     calls = []
     with mock.patch.object(rc, 'plan_reconciliations', return_value=plan), \
-         mock.patch.object(rc, '_run_rule', side_effect=lambda rule, args: calls.append(rule.name) or 0):
+         mock.patch.object(
+             rc, '_run_rule',
+             side_effect=lambda rule, args, **_kw: calls.append(rule.name) or 0,
+         ):
         assert rc.cmd_reconcile(_args()) == 0
     assert calls == ['schema', 'classifier']
 
 
 def test_execution_defers_when_reconcile_lock_is_held():
-    # S4c dedup: the shared `reconcile.lock` serializes the operator verb
+    # The shared `reconcile.lock` serializes the operator verb
     # against the daemon's auto-reconcile (and `update`'s post-install
     # subprocess). A second entrant defers and never runs a rule -- it never
     # queues, and never double-builds a generational index. It reports DRIFT
@@ -103,7 +109,7 @@ def test_a_failing_rule_does_not_abort_remaining_rules_and_returns_nonzero():
     plan = [_rule('schema', ['refresh', '--all'], order=0), _rule('classifier', ['reclassify', '--all'], order=1)]
     calls = []
 
-    def _side_effect(rule, args):
+    def _side_effect(rule, args, **_kw):
         calls.append(rule.name)
         if rule.name == 'schema':
             raise RuntimeError('boom')
@@ -165,6 +171,60 @@ def test_run_rule_classifier_runs_reclassify_all():
 def test_run_rule_unknown_name_raises():
     with pytest.raises(ValueError):
         rc._run_rule(_rule('mystery', ['nope']), _args())
+
+
+def test_reconcile_composes_real_refresh_under_one_ordered_terminal_verdict(
+    tmp_path, monkeypatch, capsys,
+):
+    """A real refresh child contributes detail without a nested command rail."""
+    from types import SimpleNamespace
+
+    from daecore.cli import retrieval_commands as retrieval
+    from daecore.retrieval import indexer
+
+    config = SimpleNamespace(index_path=tmp_path / 'index.db', sources=())
+    plan = [_rule('embedder', ['refresh', '--all'])]
+    monkeypatch.setattr(rc, '_load_config', lambda _args: config)
+    monkeypatch.setattr(rc, '_eligible_rules', lambda _config: ())
+    monkeypatch.setattr(rc, '_stored_fingerprints_for', lambda _config: {})
+    monkeypatch.setattr(rc, '_package_fingerprints', lambda *_a, **_kw: {})
+    monkeypatch.setattr(rc, 'plan_reconciliations', lambda *_a, **_kw: plan)
+    monkeypatch.setattr(retrieval, '_load_config', lambda _args: config)
+    monkeypatch.setattr(retrieval, '_require_registered_workspace', lambda _args: True)
+    monkeypatch.setattr('daecore.inference.accelerator.accelerator_notice', lambda: None)
+    monkeypatch.setattr(
+        'daecore.workspace.registry.load_registry',
+        lambda: SimpleNamespace(workspaces=[object()]),
+    )
+    monkeypatch.setattr(
+        indexer,
+        'build_global_index',
+        lambda _config, _registry: {
+            'chunk_count': 1,
+            'cached': 0,
+            'embedded': 1,
+            'workspaces': 1,
+        },
+    )
+    monkeypatch.setattr(
+        'daecore.doctor.live_status.build_snapshot',
+        lambda **_kw: {'alive': False},
+    )
+    monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
+
+    assert rc.cmd_reconcile(_args()) == 0
+
+    out = capsys.readouterr().out
+    assert out.count('lifecycle: daecore reconcile') == 1
+    assert 'lifecycle: daecore refresh' not in out
+    assert out.count('  Success! — all fingerprints match expected state') == 1
+    kinds = [
+        line.strip().split(':', 1)[0]
+        for line in out.splitlines()
+        if line.startswith(('  resolved:', '  preflight:', '  apply:', '  verify:'))
+    ]
+    rank = {'resolved': 0, 'preflight': 1, 'apply': 2, 'verify': 3}
+    assert [rank[kind] for kind in kinds] == sorted(rank[kind] for kind in kinds)
 
 
 def test_args_for_threads_through_operator_config_and_overrides():

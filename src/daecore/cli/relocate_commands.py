@@ -45,6 +45,7 @@ from datetime import datetime
 from pathlib import Path
 
 from daecore import term
+from daecore.cli import data, exit_codes
 from daecore.paths import home as daecore_home
 from daecore.storage.fs_safety import invalidate_path, probe_path_safety
 
@@ -235,6 +236,16 @@ def restart_daemon(target: Path) -> bool:
     Best-effort: returns True when spawn succeeded, False otherwise.
     Tests monkeypatch this to avoid spawning a real process.
     """
+    from daecore.daemon.spawn_guard import (
+        daemon_spawn_refusal,
+        render_daemon_spawn_refusal,
+    )
+
+    refusal = daemon_spawn_refusal()
+    if refusal is not None:
+        render_daemon_spawn_refusal(refusal)
+        return False
+
     env = os.environ.copy()
     env["DAECORE_HOME"] = str(target)
     cmd = [sys.executable, "-m", "daecore.scripts.mcp_launcher"]
@@ -478,42 +489,83 @@ def cmd_relocate_home(args) -> int:
     if as_json:
         # Machine-readable surface — no spinner, leave the JSON document untouched.
         result = _do_move()
-        print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
+        data.emit_json(result.to_dict())
         return 0 if result.moved or result.dry_run else 1
 
-    # Header before the work so the operator sees the target before the
-    # (potentially long) daemon-stop + full-tree copy + move + restart begins.
-    subtitle = "dry-run" if dry_run else None
-    term.header("daecore store relocate", subtitle, stream=sys.stdout)
-
-    # A live move stops the daemon, copies the whole DAECORE_HOME to a backup,
-    # moves it, and restarts the daemon — indeterminate blocking work, so it
-    # spins. dry-run is plan-only (instant): render it as a plain step, no
-    # spinner that would only flash.
-    if dry_run:
-        result = _do_move()
-    else:
-        with term.task("moving DAECORE_HOME", stream=sys.stdout) as t:
-            result = _do_move()
-            t.stop("ok" if result.moved else "fail",
-                   detail=str(target) if result.moved else result.detail)
-
-    payload = result.to_dict()
-    succeeded = bool(result.moved or result.dry_run)
-    term.step(
-        "ok" if succeeded else "fail", "relocate",
-        detail=payload["detail"], stream=sys.stdout,
-    )
-    term.step("info", "DAECORE_HOME", detail=str(result.target), stream=sys.stdout)
-    if result.marker:
-        term.step("info", "marker", detail=str(result.marker), stream=sys.stdout)
-    if not update_profile and result.moved:
-        _profile_note = (
-            "  Profile not modified (use --update-profile to write "
-            "DAECORE_HOME into ~/.bashrc, ~/.zshrc, or Windows user env)."
+    with term.lifecycle('daecore store relocate', stream=sys.stdout) as flow:
+        plan = plan_relocate_home(source, target)
+        flow.stage(
+            'resolved',
+            'Resolved relocation plan',
+            detail=f'{plan.source} -> {plan.target}',
         )
-        print(term.style(_profile_note, "dim", stream=sys.stdout))
-    return 0 if succeeded else 1
+        flow.stage(
+            'preflight',
+            'Target filesystem and ownership',
+            detail=plan.reason,
+        )
+        if not plan.allowed:
+            term.step(
+                'fail',
+                'relocation preflight refused',
+                detail=plan.reason,
+                stream=sys.stderr,
+            )
+            flow.finish('failed', detail=plan.reason)
+            return exit_codes.FAILED
+
+        # A live move stops the daemon, copies the whole DAECORE_HOME to a
+        # retired backup, moves it, and restarts the daemon. Dry-run keeps the
+        # exact plan but applies no writes.
+        flow.stage(
+            'apply',
+            'Apply relocation plan',
+            detail='dry-run' if dry_run else 'stop, back up, move, mark, restart',
+        )
+
+        if dry_run:
+            result = _do_move()
+        else:
+            with term.task("moving DAECORE_HOME", stream=sys.stdout) as t:
+                result = _do_move()
+                t.stop("ok" if result.moved else "fail",
+                       detail=str(target) if result.moved else result.detail)
+
+        payload = result.to_dict()
+        succeeded = bool(result.moved or result.dry_run)
+        term.step(
+            "ok" if succeeded else "fail", "relocate",
+            detail=payload["detail"], stream=sys.stdout,
+        )
+        term.step("info", "DAECORE_HOME", detail=str(result.target), stream=sys.stdout)
+        if result.marker:
+            term.step("info", "marker", detail=str(result.marker), stream=sys.stdout)
+        if not update_profile and result.moved:
+            term.step(
+                'info',
+                'profile not modified',
+                detail=(
+                    'use --update-profile to write DAECORE_HOME into '
+                    '~/.bashrc, ~/.zshrc, or Windows user env'
+                ),
+                persistent=True,
+                stream=sys.stdout,
+            )
+        flow.stage(
+            'verify',
+            'Verify relocated home',
+            detail=(
+                'dry-run remained write-free'
+                if dry_run
+                else f'moved={result.moved}; marker={bool(result.marker)}; '
+                     f'daemon_restarted={result.daemon_restarted}'
+            ),
+        )
+        flow.finish(
+            'complete' if succeeded else 'partial',
+            detail=result.detail,
+        )
+        return 0 if succeeded else 1
 
 
 __all__ = [

@@ -25,7 +25,6 @@ if str(SRC) not in sys.path:
 from daecore.cli import exit_codes  # noqa: E402
 from daecore.cli import runtime_commands as rtc  # noqa: E402
 
-
 # --- cmd_runtime (router) -----------------------------------------------------
 
 def test_router_dispatches_to_runtime_func():
@@ -70,7 +69,9 @@ def test_rollback_returning_none_fails_even_when_health_reports_rollback(monkeyp
     assert result == exit_codes.FAILED
 
 
-def test_successful_rollback_stops_daemon_emits_distinct_event_and_restarts(monkeypatch):
+def test_successful_rollback_stops_daemon_emits_distinct_event_and_restarts(
+    monkeypatch, capsys,
+):
     old = Path('/runtime/daecore-1.1.0')       # active before this call: rolled back FROM
     restored = Path('/runtime/daecore-1.0.0')  # runtime.rollback()'s return: rolled back TO
 
@@ -119,6 +120,9 @@ def test_successful_rollback_stops_daemon_emits_distinct_event_and_restarts(monk
     restart_cmd, restart_kwargs = run_calls[0]
     assert restart_cmd[-1] == 'restart'
     assert restart_kwargs.get('check') is False
+    rendered = capsys.readouterr().out
+    assert rendered.count('lifecycle: daecore runtime rollback') == 1
+    assert rendered.count('  Success! —') == 1
 
 
 def test_rollback_version_probe_failure_still_emits_event(monkeypatch):
@@ -144,6 +148,31 @@ def test_rollback_version_probe_failure_still_emits_event(monkeypatch):
     assert result == exit_codes.OK
     assert emitted['kind'] == 'update.rollback'
     assert emitted['target_version'] is None
+
+
+def test_rollback_restart_failure_is_reported_as_deferred(monkeypatch, capsys):
+    old = Path('/runtime/daecore-1.1.0')
+    restored = Path('/runtime/daecore-1.0.0')
+
+    monkeypatch.setattr(rtc.runtime, 'health', lambda: SimpleNamespace(has_rollback=True))
+    monkeypatch.setattr(rtc.update_commands, '_stop_daemon', lambda: True)
+    monkeypatch.setattr(rtc.runtime, 'current_target', lambda: old)
+    monkeypatch.setattr(rtc.runtime, 'rollback', lambda: restored)
+    monkeypatch.setattr(rtc.update_commands, '_installed_version', lambda p: '1.0.0')
+    monkeypatch.setattr(
+        'daecore.observability.event_log.append_daemon_event',
+        lambda *args, **kwargs: True,
+    )
+    monkeypatch.setattr(rtc.update_commands, '_run', lambda cmd, **kw: 1)
+
+    result = rtc.cmd_runtime_rollback(SimpleNamespace())
+
+    assert result == exit_codes.OK
+    out = capsys.readouterr().out
+    assert 'daemon restart deferred' in out
+    assert 'relaunches on next tool call' in out
+    assert 'daecore restart' in out
+    assert 'restarted on restored runtime' not in out
 
 
 # --- cmd_runtime_versions -------------------------------------------------------
@@ -215,6 +244,30 @@ def test_versions_handles_missing_runtime_root(tmp_path, monkeypatch, capsys):
     assert result == exit_codes.OK
     out = capsys.readouterr().out
     assert 'no installed runtime targets found' in out
+
+
+def test_versions_deduplicates_equal_target_and_current_versions(
+    tmp_path, monkeypatch, capsys,
+):
+    root = tmp_path / 'runtime'
+    root.mkdir()
+    monkeypatch.setattr(rtc, 'default_runtime_root', lambda: root)
+    monkeypatch.setattr(rtc.runtime, 'current_target', lambda: None)
+    monkeypatch.setattr(rtc.runtime, 'health', lambda: SimpleNamespace(rollback_target=None))
+    monkeypatch.setattr(
+        rtc,
+        'read_update_history',
+        lambda **kw: [{
+            'kind': 'update.installed',
+            'target_version': '1.2.0',
+            'current_version': '1.2.0',
+        }],
+    )
+
+    result = rtc.cmd_runtime_versions(SimpleNamespace())
+
+    assert result == exit_codes.OK
+    assert capsys.readouterr().out.count('1.2.0') == 1
 
 
 # --- semconv round-trip for update.rollback -------------------------------------

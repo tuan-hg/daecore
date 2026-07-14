@@ -1,10 +1,12 @@
 """`daecore migrate-schema` verb — exit-code contract the updater depends on."""
 from __future__ import annotations
 
+import io
 import shutil
 import tempfile
 import unittest
 from argparse import Namespace
+from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -59,7 +61,12 @@ class MigrateSchemaVerbTests(unittest.TestCase):
 
     def test_v13_index_migrates_in_place(self):
         _build_index(self.path, "13")
-        self.assertEqual(self._run(), 0)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(self._run(), 0)
+        rendered = out.getvalue()
+        self.assertEqual(rendered.count("lifecycle: daecore migrate-schema"), 1)
+        self.assertEqual(rendered.count("  Success! --"), 1)
         conn = storage.open_db(self.path)
         try:
             self.assertEqual(

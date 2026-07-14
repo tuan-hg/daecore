@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from daecore import envconf, term
-from daecore.cli import exit_codes
+from daecore.cli import data, exit_codes, machine
 from daecore.cli.common import _load_config, _load_daemon_config
 from daecore.daemon.identity import runtime_fingerprint
 from daecore.security.keys import bootstrap_master_key, derive_project_key
@@ -25,15 +25,16 @@ _LIFECYCLE_STATUS = {
 
 def _render_lifecycle_results(label: str, results) -> int:
     """Render SentinelResult rows as term steps; return exit code."""
-    term.header(label, stream=sys.stdout)
     if not results:
-        term.step(
-            'skip', 'no scope applied',
-            detail='project scope skipped (no project root supplied)',
-            stream=sys.stdout,
-        )
+        term.summary('no applicable scope changed', stream=sys.stdout)
         return 0
+    if all(r.status == 'noop' for r in results):
+        action = 'enabled' if 'enable' in label and 'disable' not in label else 'disabled'
+        term.summary(f'already {action} — nothing changed', stream=sys.stdout)
+        return 0
+    term.header(label, stream=sys.stdout)
     errors = 0
+    dry_run = any(str(r.status).startswith('dry-run-') for r in results)
     for r in results:
         status = _LIFECYCLE_STATUS.get(r.status, 'info')
         term.step(
@@ -42,6 +43,17 @@ def _render_lifecycle_results(label: str, results) -> int:
         )
         if r.status == 'error':
             errors += 1
+    term.summary(
+        'lifecycle preview failed'
+        if errors and dry_run
+        else 'lifecycle change failed'
+        if errors
+        else 'lifecycle preview ready · no changes applied'
+        if dry_run
+        else 'lifecycle state updated',
+        ok=errors == 0,
+        stream=sys.stdout,
+    )
     return 1 if errors else 0
 
 
@@ -109,6 +121,7 @@ def cmd_version(args):
     if not history:
         term.step('skip', 'update history', detail='no auto-update events recorded',
                   stream=sys.stdout)
+        term.summary('version details ready', stream=sys.stdout)
         return exit_codes.OK
     arrow = term.arrow(sys.stdout)
     term.step('info', 'recent updates', detail='newest first', stream=sys.stdout)
@@ -116,6 +129,7 @@ def cmd_version(args):
         ts = record.get('timestamp', '?')
         ver = record.get('target_version', '?')
         term.step('ok', f'{ts}  {arrow}  {ver}', stream=sys.stdout)
+    term.summary('version details ready', stream=sys.stdout)
     return exit_codes.OK
 
 
@@ -133,7 +147,6 @@ def cmd_status(args):
     """
     if getattr(args, 'live', False):
         if getattr(args, 'json', False):
-            from daecore.cli import machine
             machine.emit_error(
                 '--live cannot be combined with --json; --live is an interactive '
                 'refreshing view, --json emits a single machine snapshot. Use plain '
@@ -146,7 +159,7 @@ def cmd_status(args):
         return run_live(refresh_sec=refresh_sec)
 
     as_json = bool(getattr(args, 'json', False))
-    try:
+    def _gather_status():
         from daecore.sentinel.lifecycle import status as lifecycle_status
 
         project_root = Path(getattr(args, 'project_root', None) or Path.cwd()).resolve()
@@ -163,16 +176,39 @@ def cmd_status(args):
         _d_models_warm = _snap.get('models_warm')
         _d_models_str = 'warm' if _d_models_warm else ('cold' if _d_models_warm is not None else '-')
         _d_countdown = _snap.get('idle_countdown_sec')
-    except Exception as exc:  # noqa: BLE001 — a --json probe must fail as JSON,
-        # not as a traceback, so a machine consumer always parses an envelope.
-        if as_json:
-            from daecore.cli import machine
-            machine.emit_error(str(exc), schema_version=_STATUS_JSON_SCHEMA)
-            return exit_codes.FAILED
-        raise
+        return (
+            report,
+            project_root,
+            _daemon_alive,
+            _d_host,
+            _d_port,
+            _d_accel_label,
+            _d_models_warm,
+            _d_models_str,
+            _d_countdown,
+        )
+
+    gathered_ok, gathered = machine.guard_json_call(
+        _gather_status,
+        enabled=as_json,
+        schema_version=_STATUS_JSON_SCHEMA,
+    )
+    if not gathered_ok:
+        return exit_codes.FAILED
+    assert gathered is not None
+    (
+        report,
+        project_root,
+        _daemon_alive,
+        _d_host,
+        _d_port,
+        _d_accel_label,
+        _d_models_warm,
+        _d_models_str,
+        _d_countdown,
+    ) = gathered
 
     if as_json:
-        from daecore.cli import machine
         payload = {
             'daemon': {
                 'alive': _daemon_alive,
@@ -232,6 +268,7 @@ def cmd_status(args):
 
     for note in report.notes:
         term.step('info', note, stream=sys.stdout)
+    term.summary('status ready', stream=sys.stdout)
     return exit_codes.OK
 
 def _resolve_idle_timeout(argparse_default: int) -> int:
@@ -254,10 +291,10 @@ def _resolve_idle_timeout(argparse_default: int) -> int:
         try:
             return int(raw)
         except ValueError:
-            print(
-                f"WARN: DAECORE_IDLE_TIMEOUT_SEC={raw!r} is not an integer; "
-                f"falling back to daecore.toml / argparse default.",
-                file=sys.stderr,
+            term.step(
+                'warn', f'DAECORE_IDLE_TIMEOUT_SEC={raw!r} is not an integer',
+                detail='falling back to daecore.toml or the command default',
+                stream=sys.stderr,
             )
     try:
         cfg = _load_config(None)
@@ -327,9 +364,9 @@ def _preflight_embed_warmup() -> None:
         from daecore.server import _embed as _server_embed
         _server_embed("warmup")
     except Exception as exc:
-        print(
-            f"daecore daemon: pre-flight embedder warmup skipped ({exc})",
-            file=sys.stderr,
+        term.step(
+            'warn', 'pre-flight embedder warmup skipped', detail=str(exc),
+            stream=sys.stderr,
         )
 
 
@@ -347,9 +384,9 @@ def _preflight_warmup() -> None:
         from daecore.memory.engine import warm_write_classifier
         warm_write_classifier()
     except Exception as exc:  # noqa: BLE001 — classifier warmup is best-effort
-        print(
-            f"daecore daemon: pre-flight classifier warmup skipped ({exc})",
-            file=sys.stderr,
+        term.step(
+            'warn', 'pre-flight classifier warmup skipped', detail=str(exc),
+            stream=sys.stderr,
         )
 
 
@@ -368,6 +405,81 @@ def _ensure_daemon_store_filesystems(config) -> None:
 
 
 def cmd_serve(args):
+    """Acquire the external startup lease, then enter the daemon lifecycle."""
+    import json
+    import os
+
+    from daecore.daemon.lifecycle_gate import (
+        LifecycleGateError,
+        LifecycleMode,
+        acquire_lifecycle_lease,
+    )
+    from daecore.daemon.uninstall_transaction import (
+        INSTALL_TRANSACTION_ENV_VAR,
+        RecoveryStatus,
+        completed_uninstall_allows_install_start,
+        recover_uninstall_transaction,
+    )
+    from daecore.paths import home
+
+    # A crashed committed full uninstall owns startup semantically even after
+    # its process-scoped OS lease is released. Recover it before competing for
+    # startup; a verified full-uninstall tombstone returns ``uninstalled`` and
+    # deliberately does not revive the daemon. Scoped recovery never fences
+    # startup because it leaves the shared daemon intact.
+    install_transaction_id = os.environ.pop(INSTALL_TRANSACTION_ENV_VAR, None)
+    recovery = recover_uninstall_transaction()
+    install_start_allowed = completed_uninstall_allows_install_start(
+        install_transaction_id,
+        require_home=home(),
+    )
+    if not recovery.spawn_allowed and not install_start_allowed:
+        data.emit(json.dumps(recovery.as_dict(), sort_keys=True), stream=sys.stderr)
+        return (
+            exit_codes.OK
+            if recovery.status is RecoveryStatus.UNINSTALLED
+            else exit_codes.FAILED
+        )
+
+    try:
+        attempt = acquire_lifecycle_lease(
+            LifecycleMode.STARTUP,
+            operation='serve',
+        )
+    except (LifecycleGateError, OSError) as exc:
+        data.emit(json.dumps({
+            'kind': 'daecore.lifecycle.maintenance',
+            'active': True,
+            'mode': None,
+            'operation': 'serve',
+            'retryable': True,
+            'reason': f'lifecycle control unavailable: {type(exc).__name__}: {exc}',
+        }, sort_keys=True), stream=sys.stderr)
+        return exit_codes.FAILED
+    if attempt.lease is None:
+        payload = {
+            'kind': 'daecore.lifecycle.maintenance',
+            **attempt.decision.as_dict(),
+        }
+        data.emit(json.dumps(payload, sort_keys=True), stream=sys.stderr)
+        # A peer startup is equivalent to the existing daemon.lock race: the
+        # launcher waits for that peer's pidfile. Destructive maintenance is a
+        # real refusal and must stay non-zero.
+        return (
+            exit_codes.OK
+            if attempt.decision.mode is LifecycleMode.STARTUP
+            else exit_codes.FAILED
+        )
+    try:
+        return _cmd_serve_with_lifecycle_lease(args, startup_lease=attempt.lease)
+    finally:
+        # The pidfile writer normally releases this immediately after
+        # publication. This idempotent fallback covers every earlier return,
+        # SystemExit, bind failure, and server-start exception.
+        attempt.lease.release()
+
+
+def _cmd_serve_with_lifecycle_lease(args, *, startup_lease):
     """`daecore serve` — run the MCP server as a singleton HTTP daemon.
 
     Localhost-bind is enforced unless `--allow-remote` is explicit:
@@ -429,19 +541,19 @@ def cmd_serve(args):
                 # Surface the failure — a silent None here would quietly revert
                 # the served config + scheduler + reconciler to the launch-context
                 # config with no operator signal as to why.
-                print(
-                    f"daecore daemon: could not load the daemon config ({exc}); "
-                    "falling back to the launch-context config",
-                    file=sys.stderr,
+                term.step(
+                    'warn', 'could not load the daemon config',
+                    detail=f'{exc}; falling back to the launch-context config',
+                    stream=sys.stderr,
                 )
                 _daemon_cfg = None
             from daecore.storage.fs_safety import StoreFsUnsafeError
             try:
                 _ensure_daemon_store_filesystems(_daemon_cfg)
             except StoreFsUnsafeError as exc:
-                print(
-                    f"ERROR: daecore daemon refuses to start - {exc}",
-                    file=sys.stderr,
+                term.step(
+                    'fail', 'daemon store filesystem is unsafe', detail=str(exc),
+                    stream=sys.stderr,
                 )
                 raise SystemExit(exit_codes.USAGE) from None
             _bootstrap_cfg = _daemon_cfg
@@ -449,9 +561,9 @@ def cmd_serve(args):
             try:
                 _master_key = bootstrap_master_key(_bootstrap_cfg)
             except KeystoreUnavailableError as exc:
-                print(
-                    f"ERROR: daecore daemon refuses to start — {exc}",
-                    file=sys.stderr,
+                term.step(
+                    'fail', 'daemon keystore is unavailable', detail=str(exc),
+                    stream=sys.stderr,
                 )
                 raise SystemExit(exit_codes.USAGE) from None
             # In-process cache; per-project keys derive lazily on first
@@ -467,17 +579,23 @@ def cmd_serve(args):
 
             if host not in ('127.0.0.1', 'localhost', '::1'):
                 if not getattr(args, 'allow_remote', False):
-                    print(
-                        f"ERROR: refusing to bind Daecore daemon outside localhost ({host}). "
-                        f"The daemon has no auth/CSRF and exposes the full memory + write "
-                        f"surface. Pass --allow-remote only on a trusted dev network.",
-                        file=sys.stderr,
+                    term.step(
+                        'fail', 'remote daemon bind refused',
+                        detail=(
+                            f'{host} is outside localhost; the daemon has no auth or '
+                            'CSRF protection and exposes memory writes'
+                        ),
+                        stream=sys.stderr,
                     )
+                    term.fix_hint('daecore serve', stream=sys.stderr)
                     raise SystemExit(exit_codes.USAGE)
-                print(
-                    f"WARNING: binding outside localhost ({host}). Daecore daemon is "
-                    f"single-user; auth and CSRF are intentionally absent.",
-                    file=sys.stderr,
+                term.step(
+                    'warn', 'remote daemon bind',
+                    detail=(
+                        f'{host}; Daecore is single-user and has no auth or CSRF '
+                        'protection'
+                    ),
+                    stream=sys.stderr,
                 )
 
             # Fail-fast bind check — otherwise FastMCP can swallow OSError deep
@@ -487,20 +605,25 @@ def cmd_serve(args):
             try:
                 probe.bind((host, port))
             except OSError as e:
-                print(
-                    f"ERROR: cannot bind {host}:{port} — {e}. "
-                    f"Another Daecore daemon may already be running; "
-                    f"check the pidfile and use `taskkill /PID <pid>` to stop it.",
-                    file=sys.stderr,
+                term.step(
+                    'fail', f'cannot bind {host}:{port}',
+                    detail=(
+                        f'{e}; another daemon may already be running. Check the '
+                        'pidfile before stopping any process'
+                    ),
+                    stream=sys.stderr,
                 )
                 raise SystemExit(exit_codes.USAGE) from None
             finally:
                 probe.close()
 
-            print(
-                f"daecore daemon: pid={_os.getpid()} bind=http://{host}:{port}/mcp "
-                f"idle_timeout={idle_timeout}s pidfile={pidfile}",
-                file=sys.stderr,
+            term.step(
+                'info', 'starting Daecore daemon',
+                detail=(
+                    f'pid={_os.getpid()} bind=http://{host}:{port}/mcp '
+                    f'idle_timeout={idle_timeout}s pidfile={pidfile}'
+                ),
+                stream=sys.stderr,
             )
 
             # Inference warmup (embedder, then write-classifier) runs on a
@@ -533,9 +656,9 @@ def cmd_serve(args):
             try:
                 _start_scheduler(config=_daemon_cfg or _load_config(args))
             except Exception as exc:  # noqa: BLE001 — background tasks must not block serve
-                print(
-                    f"daecore daemon: scheduler startup skipped ({exc})",
-                    file=sys.stderr,
+                term.step(
+                    'warn', 'scheduler startup skipped', detail=str(exc),
+                    stream=sys.stderr,
                 )
 
             # Reconciler loop — dispatches every registered reconciler
@@ -556,9 +679,9 @@ def cmd_serve(args):
                     master_key=_master_key,
                 )
             except Exception as exc:  # noqa: BLE001 — background tasks must not block serve
-                print(
-                    f"daecore daemon: reconciler loop startup skipped ({exc})",
-                    file=sys.stderr,
+                term.step(
+                    'warn', 'reconciler loop startup skipped', detail=str(exc),
+                    stream=sys.stderr,
                 )
 
             # Auto-reconcile executor — converges drift the boot pass detected
@@ -568,9 +691,9 @@ def cmd_serve(args):
             try:
                 _start_convergence_executor(args, _daemon_cfg or _load_config(args))
             except Exception as exc:  # noqa: BLE001 — background tasks must not block serve
-                print(
-                    f"daecore daemon: convergence executor startup skipped ({exc})",
-                    file=sys.stderr,
+                term.step(
+                    'warn', 'convergence executor startup skipped', detail=str(exc),
+                    stream=sys.stderr,
                 )
 
             # Pidfile is written inside a startup thread that polls until the port is
@@ -612,35 +735,44 @@ def cmd_serve(args):
             def _write_pidfile_after_bind():
                 import socket as _sock
                 import time as _t
-                deadline = _t.monotonic() + 30.0
-                bound = False
-                while _t.monotonic() < deadline:
-                    try:
-                        with _sock.create_connection((host, port), timeout=1.0):
-                            bound = True
-                            break
-                    except OSError:
-                        _t.sleep(0.1)
-                if not bound:
-                    # The port never came live within the bind window — the daemon
-                    # is non-functional. Publishing a pidfile here would advertise a
-                    # daemon that isn't serving; consumers already treat a TCP-dead
-                    # pidfile as stale, but not writing one is strictly cleaner.
-                    print(
-                        f"WARN: {host}:{port} not live within 30s; "
-                        f"skipping pidfile write",
-                        file=sys.stderr,
-                    )
-                    return
-                pidfile.parent.mkdir(parents=True, exist_ok=True)
                 try:
-                    # Write-then-rename for atomicity — a launcher reading the
-                    # pidfile mid-write must never see a partial JSON document.
-                    tmp = pidfile.with_suffix('.tmp')
-                    tmp.write_text(_json.dumps(pidfile_data, indent=2, default=str))
-                    tmp.replace(pidfile)
-                except OSError as e:
-                    print(f"WARN: cannot write pidfile {pidfile}: {e}", file=sys.stderr)
+                    deadline = _t.monotonic() + 30.0
+                    bound = False
+                    while _t.monotonic() < deadline:
+                        try:
+                            with _sock.create_connection((host, port), timeout=1.0):
+                                bound = True
+                                break
+                        except OSError:
+                            _t.sleep(0.1)
+                    if not bound:
+                        # The port never came live within the bind window — the daemon
+                        # is non-functional. Publishing a pidfile here would advertise a
+                        # daemon that isn't serving; consumers already treat a TCP-dead
+                        # pidfile as stale, but not writing one is strictly cleaner.
+                        term.step(
+                            'warn', f'{host}:{port} was not live within 30s',
+                            detail='skipping pidfile write', stream=sys.stderr,
+                        )
+                        return
+                    pidfile.parent.mkdir(parents=True, exist_ok=True)
+                    try:
+                        # Write-then-rename for atomicity — a launcher reading the
+                        # pidfile mid-write must never see a partial JSON document.
+                        tmp = pidfile.with_suffix('.tmp')
+                        tmp.write_text(_json.dumps(pidfile_data, indent=2, default=str))
+                        tmp.replace(pidfile)
+                    except OSError as e:
+                        term.step(
+                            'warn', f'cannot write pidfile {pidfile}', detail=str(e),
+                            stream=sys.stderr,
+                        )
+                finally:
+                    # This closes the startup-vs-uninstall race: maintenance
+                    # cannot begin until bind/pidfile publication settles, and
+                    # the running daemon does not hold this external lease for
+                    # its lifetime.
+                    startup_lease.release()
 
             import threading as _threading
             _threading.Thread(
@@ -661,9 +793,9 @@ def cmd_serve(args):
         # Another daemon is in the bind/startup window. Exit cleanly so the
         # launcher's wait-for-pidfile retry resolves against the live daemon
         # without producing a confusing OSError.
-        print(
-            f"daecore daemon: another instance holds {_lock_path}; exiting.",
-            file=sys.stderr,
+        term.step(
+            'info', 'another daemon instance owns startup',
+            detail=f'{_lock_path} is held; exiting', stream=sys.stderr,
         )
         return exit_codes.OK
 
@@ -792,10 +924,10 @@ def _check_singleton(host: str, port: int, pidfile: Path) -> int | None:
         config_match = True  # one or both absent — no conflict to declare
 
     if not same_env or not config_match:
-        print(
-            f"daecore daemon: pidfile claims a different interpreter / config — "
-            f"refusing to start; manually clear {pidfile} to override.",
-            file=sys.stderr,
+        term.step(
+            'fail', 'pidfile claims a different interpreter or config',
+            detail=f'refusing to start; manually clear {pidfile} to override',
+            stream=sys.stderr,
         )
         return 2
 
@@ -808,9 +940,10 @@ def _check_singleton(host: str, port: int, pidfile: Path) -> int | None:
         pass
 
     if tcp_alive and claimed_host == host and claimed_port == port:
-        print(
-            f"daecore daemon: already running at {claimed_host}:{claimed_port} "
-            f"(pid {pid}) — exiting.",
+        term.step(
+            'info', 'daemon already running',
+            detail=f'{claimed_host}:{claimed_port} (pid {pid}); exiting',
+            stream=sys.stdout,
         )
         return 0
 
@@ -1424,10 +1557,13 @@ def _start_idle_watcher(idle_timeout_sec, pidfile):
             active = getattr(_server, '_active_request_count', 0)
             idle_for = now - last if last else now
             if idle_for >= idle_timeout_sec and active == 0:
-                print(
-                    f"daecore daemon: idle {idle_for:.0f}s > {idle_timeout_sec}s, exiting "
-                    f"(launcher will respawn on next client call).",
-                    file=sys.stderr,
+                term.step(
+                    'info', 'daemon idle timeout reached',
+                    detail=(
+                        f'{idle_for:.0f}s > {idle_timeout_sec}s; exiting. The '
+                        'launcher will respawn on the next client call'
+                    ),
+                    stream=sys.stderr,
                 )
                 try:
                     pidfile.unlink(missing_ok=True)
@@ -1443,7 +1579,7 @@ def _start_idle_watcher(idle_timeout_sec, pidfile):
 _DOCTOR_JSON_SCHEMA = 1
 
 
-def cmd_doctor(args):
+def cmd_doctor(args, *, config_override=None, connected: bool = False):
     """Run health checks on the install + workspace and surface anything broken.
 
     Exit code: 1 if any FAIL, 0 otherwise (WARN does not fail). Designed
@@ -1460,14 +1596,13 @@ def cmd_doctor(args):
     )
 
     try:
-        config = _load_config(args)
+        config = config_override if config_override is not None else _load_config(args)
     except Exception as e:
         if getattr(args, 'json', False):
             # A config that won't load is itself a valid, complete report — a
             # single-check FAIL, not a command-level internal error — so it
             # rides the SAME envelope + `ok: true` as any other doctor
             # verdict. Fields are unchanged; only schema_version/ok are added.
-            from daecore.cli import machine
             machine.emit_success({
                 'status': 'fail',
                 'summary': {'ok': 0, 'warn': 0, 'fail': 1, 'skip': 0},
@@ -1477,13 +1612,15 @@ def cmd_doctor(args):
                 'memory': None,
             }, schema_version=_DOCTOR_JSON_SCHEMA)
             return exit_codes.FAILED
-        term.header("daecore doctor", stream=sys.stdout)
+        if not connected:
+            term.header("daecore doctor", stream=sys.stdout)
         term.step('fail', 'config', detail=str(e), stream=sys.stdout)
-        term.summary(
-            'could not load daecore.toml — fix the config error before re-running',
-            ok=False,
-            stream=sys.stdout,
-        )
+        if not connected:
+            term.summary(
+                'could not load daecore.toml — fix the config error before re-running',
+                ok=False,
+                stream=sys.stdout,
+            )
         return exit_codes.FAILED
 
     project_root = Path(getattr(args, 'project_root', None) or Path.cwd()).resolve()
@@ -1505,24 +1642,27 @@ def cmd_doctor(args):
         or bool(getattr(args, 'three_state', False))
         or (_home_pre is not None and (_home_pre / 'meta.enc').exists())
     )
-    if _flat_human:
+    if _flat_human and not connected:
         term.header('daecore doctor', 'full checklist' if show_all else None,
                     stream=sys.stdout)
     import time as _time
     doctor_t0 = _time.monotonic()
     as_json = bool(getattr(args, 'json', False))
-    try:
+    def _run_checks():
         checks, memory_stats = run_all_checks(
             config, project_root, progress=emit_progress,
         )
-        summary = status_summary(checks)
-    except Exception as exc:  # noqa: BLE001 — a --json probe must fail as JSON,
-        # not as a traceback, so a machine consumer always parses an envelope.
-        if as_json:
-            from daecore.cli import machine
-            machine.emit_error(str(exc), schema_version=_DOCTOR_JSON_SCHEMA)
-            return exit_codes.FAILED
-        raise
+        return checks, memory_stats, status_summary(checks)
+
+    checks_ok, checked = machine.guard_json_call(
+        _run_checks,
+        enabled=as_json,
+        schema_version=_DOCTOR_JSON_SCHEMA,
+    )
+    if not checks_ok:
+        return exit_codes.FAILED
+    assert checked is not None
+    checks, memory_stats, summary = checked
 
     fails = summary['fail']
     warns = summary['warn']
@@ -1532,7 +1672,6 @@ def cmd_doctor(args):
     activations = summary.get('activation', 0)
 
     if as_json and getattr(args, 'fix', False):
-        from daecore.cli import machine
         machine.emit_error(
             '--fix cannot be combined with --json; a fix mutates state while --json '
             'emits a read-only report. Run `daecore doctor --fix` without --json.',
@@ -1541,27 +1680,36 @@ def cmd_doctor(args):
         return exit_codes.USAGE
 
     if getattr(args, 'fix', False):
-        return run_fix(
-            checks=checks,
-            memory_stats=memory_stats,
-            config=config,
-            project_root=project_root,
-            yes=bool(getattr(args, 'yes', False)),
-            dry_run=bool(getattr(args, 'dry_run', False)),
-            emit_json=bool(getattr(args, 'json', False)),
-        )
+        with term.lifecycle('daecore doctor --fix', stream=sys.stdout) as flow:
+            rc = run_fix(
+                checks=checks,
+                memory_stats=memory_stats,
+                config=config,
+                project_root=project_root,
+                yes=bool(getattr(args, 'yes', False)),
+                dry_run=bool(getattr(args, 'dry_run', False)),
+                flow=flow,
+            )
+            if not flow.finished:
+                flow.finish(
+                    'complete' if rc == 0 else 'failed',
+                    detail='doctor remediation exited without a final verdict',
+                )
+            return rc
 
     if as_json:
-        from daecore.cli import machine
         # Domain health (FAIL/ACTIVATION -> exit 1) is orthogonal to envelope
         # validity: the report below is complete and well-formed, so `ok`
         # stays true even when checks failed — only a build/serialize error
         # (caught here) makes `ok` false.
-        try:
-            payload = doctor_report(checks, memory_stats)
-        except Exception as exc:  # noqa: BLE001 — same "fail as JSON" guarantee
-            machine.emit_error(str(exc), schema_version=_DOCTOR_JSON_SCHEMA)
+        report_ok, payload = machine.guard_json_call(
+            lambda: doctor_report(checks, memory_stats),
+            enabled=True,
+            schema_version=_DOCTOR_JSON_SCHEMA,
+        )
+        if not report_ok:
             return exit_codes.FAILED
+        assert payload is not None
         machine.emit_success(payload, schema_version=_DOCTOR_JSON_SCHEMA)
         return exit_codes.FAILED if (fails or activations) else exit_codes.OK
 
@@ -1575,9 +1723,9 @@ def cmd_doctor(args):
     if three_state_requested or archon_active:
         from daecore.doctor.three_state import (
             HANDOFF_TEMPLATES_FILENAME,
+            _render_handoff,
             load_templates,
             partition_findings,
-            render_three_state,
         )
         templates = None
         if home_path is not None:
@@ -1601,21 +1749,111 @@ def cmd_doctor(args):
             except Exception:
                 templates = None
         view = partition_findings(checks)
-        print(render_three_state(view, templates=templates))
-        # Healthy-silent invariant: exit 0 when no problems.
-        if view.is_silent:
-            return exit_codes.OK
+        if not connected:
+            term.header('daecore doctor', 'specialist checks', stream=sys.stdout)
+
+        def _band(label, findings, *, action=None):
+            if not findings:
+                return
+            term.step(
+                'warn' if all(f.status != 'FAIL' for f in findings) else 'fail',
+                label,
+                detail=f'{len(findings)} finding(s)',
+                stream=sys.stdout,
+            )
+            term.report(
+                [
+                    (
+                        'fail' if f.status in {'FAIL', 'ACTIVATION'} else 'warn',
+                        f.name,
+                        f.message,
+                    )
+                    for f in findings
+                ],
+                stream=sys.stdout,
+            )
+            if action:
+                term.fix_hint(action, stream=sys.stdout)
+
+        _band(
+            'ACTIVATION — applicable feature inactive',
+            view.activation,
+        )
+        _band(
+            'BREACH SIGNAL — immediate operator action',
+            view.breach_signals,
+            action=(
+                'daecore archon acknowledge --acknowledge-breach '
+                '--reason "<reviewed reason>"'
+            ),
+        )
+        _band('INTERNAL — Archon handling', view.internal_handling)
+        _band(
+            'ESCALATION — upstream patch required',
+            view.upstream_patch_required,
+            action='daecore update',
+        )
+        _band(
+            'ESCALATION — operator hardware action',
+            view.operator_hardware_action,
+        )
+        for finding in view.operator_hardware_action:
+            handoff = _render_handoff(finding, templates=templates)
+            if handoff:
+                term.step(
+                    'info', f'{finding.name} AI handoff',
+                    detail=handoff,
+                    stream=sys.stdout,
+                )
+        term.step(
+            'ok', 'HEALTHY checks',
+            detail=f'{view.healthy_count} passed silently',
+            stream=sys.stdout,
+        )
         # ACTIVATION (applicable-but-inactive) joins breach/upstream/operator as
         # an exit-1 condition so an unwired layer fails the run. (DRIFT and other
         # advisory WARN-class findings route to internal_handling and stay 0.)
-        if (
+        failed = bool(
             view.activation
             or view.breach_signals
             or view.upstream_patch_required
             or view.operator_hardware_action
-        ):
-            return exit_codes.FAILED
-        return exit_codes.OK
+        )
+        rc = exit_codes.FAILED if failed else exit_codes.OK
+        elapsed = term._fmt_secs(_time.monotonic() - doctor_t0)
+        if failed:
+            term.step(
+                'info', 'next action',
+                detail='complete the surfaced handoff before rerunning checks',
+                persistent=True,
+                stream=sys.stdout,
+            )
+            term.fix_hint(
+                'daecore doctor',
+                stream=sys.stdout,
+            )
+        if connected:
+            term.step(
+                'fail' if failed else 'ok',
+                'doctor',
+                detail=(
+                    'action required; follow the handoff above'
+                    if failed
+                    else 'specialist checks complete'
+                ),
+                elapsed=elapsed,
+                stream=sys.stdout,
+            )
+        else:
+            term.summary(
+                'doctor found action-required findings'
+                if failed
+                else 'doctor checks complete',
+                elapsed=elapsed,
+                ok=not failed,
+                stream=sys.stdout,
+            )
+        return rc
 
     # WARN maps to the dedicated 'warn' term status (amber ▲) — a caution that
     # reads distinctly from INFO (cyan ·) and the muted SKIP (‒). OK -> 'ok',
@@ -1647,8 +1885,10 @@ def cmd_doctor(args):
         if verbose:
             for finding in checks:
                 if finding.detail:
-                    print(term.style(f'      {finding.name}: {finding.detail}',
-                                     'dim', stream=sys.stdout))
+                    term.step(
+                        'info', f'{finding.name} detail', detail=finding.detail,
+                        stream=sys.stdout,
+                    )
     else:
         # Problems-first: only the findings that need attention, each with its
         # own message (which carries any per-finding remediation). A clean run
@@ -1663,28 +1903,55 @@ def cmd_doctor(args):
                 stream=sys.stdout,
             )
             if verbose and finding.detail:
-                print(term.style('      ' + finding.detail, 'dim', stream=sys.stdout))
+                term.step(
+                    'info', f'{finding.name} detail', detail=finding.detail,
+                    stream=sys.stdout,
+                )
 
     if not surfaced:
         # Truly clean — the one bold verdict, carrying the passed count.
-        term.summary(f'all {passed} checks passed', elapsed=elapsed, stream=sys.stdout)
+        if connected:
+            term.step(
+                'ok', 'doctor', detail=f'all {passed} checks passed ({elapsed})',
+                stream=sys.stdout,
+            )
+        else:
+            term.summary(f'all {passed} checks passed', elapsed=elapsed, stream=sys.stdout)
         return exit_codes.OK
 
-    # Problems and/or advisories surfaced: a quiet dim tally rather than a bold
-    # verdict (the per-row glyphs already carry state), then the repair + `--all`
-    # pointers.
-    _render_doctor_tally(passed, total, warns, problems, elapsed=elapsed, stream=sys.stdout)
+    # Problems and/or advisories surfaced.  Put every pointer before the
+    # terminal verdict so the verdict remains the command's final line.
     if problems or warns:
         term.fix_hint('daecore doctor --fix', stream=sys.stdout)
     if not verbose and any(
         f.detail for f in (checks if show_all else surfaced)
     ):
-        print(term.style("  full lists with `daecore doctor --verbose`",
-                         'dim', stream=sys.stdout))
+        term.step(
+            'info', 'full lists', detail='daecore doctor --verbose',
+            stream=sys.stdout,
+        )
     if not show_all:
-        print(term.style("  see every check with `daecore doctor --all`",
-                         'dim', stream=sys.stdout))
-    return 1 if problems else 0
+        term.step(
+            'info', 'every check', detail='daecore doctor --all',
+            stream=sys.stdout,
+        )
+    tally = _doctor_tally_text(passed, total, warns, problems)
+    if connected:
+        term.step(
+            'fail' if problems else 'ok',
+            'doctor',
+            detail=tally,
+            elapsed=elapsed,
+            stream=sys.stdout,
+        )
+    else:
+        term.summary(
+            tally,
+            elapsed=elapsed,
+            ok=not problems,
+            stream=sys.stdout,
+        )
+    return exit_codes.FAILED if problems else exit_codes.OK
 
 
 def _resolve_doctor_home(config) -> Path | None:
@@ -1699,23 +1966,12 @@ def _resolve_doctor_home(config) -> Path | None:
         return None
 
 
-def _render_doctor_tally(
-    passed: int, total: int, warns: int, problems: int, *, elapsed: str, stream,
-) -> None:
-    """Render doctor's closing tally: a dim ``N of M checks passed [· W
-    warnings] [· P problems]`` line with the elapsed right-aligned dim.
-
-    A quiet summary, never a bold verdict — the per-row ``✗``/``▲``/``·``
-    glyphs above already carry the state. The bold ``✔ all N checks passed``
-    verdict is reserved for the all-clean case, which never reaches here.
-    """
-    sep = f' {term.glyph("·", stream)} '
+def _doctor_tally_text(passed: int, total: int, warns: int, problems: int) -> str:
+    """Return the concise doctor verdict shared by flat and connected views."""
+    sep = ' · '
     parts = [f'{passed} of {total} checks passed']
     if warns:
         parts.append(f'{warns} warning' if warns == 1 else f'{warns} warnings')
     if problems:
         parts.append(f'{problems} problem' if problems == 1 else f'{problems} problems')
-    body = '  ' + term.style(sep.join(parts), 'dim', stream=stream)
-    line = term._align_right(body, term.style(elapsed, 'dim', stream=stream), stream)
-    stream.write('\n' + line + '\n')
-    stream.flush()
+    return sep.join(parts)

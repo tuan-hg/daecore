@@ -18,7 +18,7 @@ def _stub_import(calls):
     return _import
 
 
-def test_cmd_import_with_workspace_rebuilds_index(monkeypatch, tmp_path):
+def test_cmd_import_with_workspace_rebuilds_index(monkeypatch, tmp_path, capsys):
     """With a workspace registered, import triggers the global rebuild."""
     import daecore.workspace.registry as registry
 
@@ -26,7 +26,7 @@ def test_cmd_import_with_workspace_rebuilds_index(monkeypatch, tmp_path):
     config = SimpleNamespace()
     calls: dict[str, object] = {}
 
-    def _refresh(args):
+    def _refresh(args, **_kwargs):
         calls['refresh'] = args
         return 0
 
@@ -45,9 +45,14 @@ def test_cmd_import_with_workspace_rebuilds_index(monkeypatch, tmp_path):
     assert calls['import'] == (config, archive, True)
     assert calls['refresh'] is args
     assert args.rebuild_global is True
+    out = capsys.readouterr().out
+    assert out.count('lifecycle: daecore store import') == 1
+    assert out.count('  Success! —') == 1
 
 
-def test_cmd_import_empty_registry_succeeds_without_refresh(monkeypatch, tmp_path):
+def test_cmd_import_empty_registry_succeeds_without_refresh(
+    monkeypatch, tmp_path, capsys,
+):
     """A fresh restore (no workspace yet) imports successfully and DEFERS the
     rebuild: records land in the store (recall via the lexical fallback until the
     next absorb/refresh projects them) instead of the import failing on the
@@ -75,3 +80,8 @@ def test_cmd_import_empty_registry_succeeds_without_refresh(monkeypatch, tmp_pat
     assert portable_commands.cmd_import(args) == 0
     assert calls['import'] == (config, archive, True)
     assert 'refresh' not in calls
+    rendered = capsys.readouterr().out
+    assert 'no workspace registered yet' in rendered
+    assert '`daecore absorb` / `daecore refresh`' in rendered
+    assert 'lexical fallback' in rendered
+    assert rendered.count('  Success! —') == 1

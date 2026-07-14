@@ -65,6 +65,44 @@ def test_cmd_forget_scope_requires_exact_confirmation(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert 'Forget scheduled' in out
     assert 'fg_123' in out
+    assert 'daecore store forget --cancel fg_123' in out
+    assert out.count('lifecycle: daecore store forget') == 1
+    assert out.count('  Success! —') == 1
+
+
+def test_full_reset_disclosure_survives_the_connected_lifecycle(monkeypatch, capsys):
+    config = SimpleNamespace()
+    now = datetime(2026, 5, 22, tzinfo=UTC)
+    plan = ForgetPlan(
+        selector={'type': 'all'},
+        record_ids=['mem_0', 'mem_1'],
+        record_count=2,
+        confirmation_phrase=required_confirmation_phrase(2),
+    )
+    result = ForgetScheduleResult(
+        forget_id='fg_full',
+        record_count=2,
+        execute_after=now + timedelta(hours=24),
+        recovery_expires_at=now + timedelta(days=31),
+    )
+    monkeypatch.setattr(forget_commands, '_load_config', lambda _args: config)
+    monkeypatch.setattr(forget_commands, 'plan_forget', lambda _config, _selector: plan)
+    monkeypatch.setattr(forget_commands, 'schedule_forget', lambda *_args, **_kwargs: result)
+    monkeypatch.setattr('builtins.input', lambda _prompt='': plan.confirmation_phrase)
+    args = SimpleNamespace(
+        scope=None,
+        before=None,
+        by='created_at',
+        all=True,
+        status=None,
+        cancel=None,
+        execute_due=False,
+    )
+
+    assert forget_commands.cmd_forget(args) == 0
+    rendered = capsys.readouterr().out
+    assert 'OS keychain re-auth is not wired yet' in rendered
+    assert 'typed confirmation matched' in rendered
 
 
 def test_cmd_forget_status_cancel_execute_due_and_recover(monkeypatch, capsys, tmp_path):
@@ -119,7 +157,10 @@ def test_cmd_forget_status_cancel_execute_due_and_recover(monkeypatch, capsys, t
         cancel=None,
         execute_due=False,
     )) == 0
-    assert 'fg_1' in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert 'fg_1' in out
+    assert '1 forget operation(s) pending' in out
+    assert '0.0s' in out
 
     assert forget_commands.cmd_forget(SimpleNamespace(
         scope=None,
@@ -130,7 +171,9 @@ def test_cmd_forget_status_cancel_execute_due_and_recover(monkeypatch, capsys, t
         cancel='fg_1',
         execute_due=False,
     )) == 0
-    assert 'canceled fg_1' in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert 'canceled fg_1' in out
+    assert 'forget operation cancelled' in out
 
     assert forget_commands.cmd_forget(SimpleNamespace(
         scope=None,
@@ -141,10 +184,15 @@ def test_cmd_forget_status_cancel_execute_due_and_recover(monkeypatch, capsys, t
         cancel=None,
         execute_due=True,
     )) == 0
-    assert 'executed fg_2' in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert 'executed fg_2' in out
+    assert 'executed 1 forget operation(s)' in out
 
     assert forget_commands.cmd_recover(SimpleNamespace(snapshot=str(tmp_path / 'snapshot'))) == 0
-    assert 'recovered 4 record' in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert 'forget snapshot recovered · 4 records' in out
+    assert out.count('lifecycle: daecore store recover') == 1
+    assert out.count('  Success! —') == 1
 
 
 def test_cmd_forget_reports_core_errors(monkeypatch, capsys):
@@ -166,7 +214,9 @@ def test_cmd_forget_reports_core_errors(monkeypatch, capsys):
     )
 
     assert forget_commands.cmd_forget(args) == 1
-    assert 'no matching records' in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert 'no matching records' in err
+    assert 'fix: daecore store forget --help' in err
 
 
 def test_cmd_forget_execute_due_reports_io_failures(monkeypatch, capsys):

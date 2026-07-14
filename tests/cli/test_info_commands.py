@@ -52,6 +52,12 @@ class ResolveModesTests(unittest.TestCase):
 
 
 class CmdInfoTests(unittest.TestCase):
+    def test_source_tree_version_uses_package_fallback(self):
+        from daecore import __version__
+        from daecore.cli.info_commands import _daecore_version
+
+        self.assertEqual(_daecore_version(), __version__)
+
     def test_json_degrades_without_config(self):
         with mock.patch.object(info, '_load_config', side_effect=RuntimeError('no toml')), \
              mock.patch('daecore.inference.comprehension_classifier.available', return_value=False):

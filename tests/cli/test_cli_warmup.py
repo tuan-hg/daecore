@@ -66,6 +66,10 @@ class WarmupCallTests:
         import argparse
 
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+        if sys.platform == 'win32':
+            monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local-app-data'))
+        else:
+            monkeypatch.setenv('XDG_RUNTIME_DIR', str(tmp_path / 'xdg-runtime'))
         args = argparse.Namespace(
             host='127.0.0.1',
             port=17424,
@@ -87,6 +91,9 @@ class WarmupCallTests:
             def start(self):
                 if self.name == 'daecore-warmup':
                     self.target()
+
+            def join(self, timeout=None):
+                return None
 
         with (
             patch('daecore.cli.daemon_commands._resolve_idle_timeout', return_value=28800),
@@ -111,6 +118,10 @@ class WarmupCallTests:
         import argparse
 
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+        if sys.platform == 'win32':
+            monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local-app-data'))
+        else:
+            monkeypatch.setenv('XDG_RUNTIME_DIR', str(tmp_path / 'xdg-runtime'))
         args = argparse.Namespace(
             host='127.0.0.1',
             port=17425,
@@ -136,6 +147,13 @@ class WarmupCallTests:
                 call_order.append(f'{self.name}:start')
                 if self.name == 'daecore-warmup':
                     self.target()
+
+            def join(self, timeout=None):
+                # The external lifecycle lease also owns a heartbeat thread.
+                # Its release path joins that thread before unlocking; this
+                # fake must preserve the Thread teardown protocol even though
+                # the ordering test intentionally runs no background worker.
+                return None
 
         with (
             patch('daecore.cli.daemon_commands._resolve_idle_timeout', return_value=28800),

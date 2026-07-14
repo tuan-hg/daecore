@@ -28,7 +28,10 @@ from __future__ import annotations
 
 import json
 import sys
-from typing import Any
+from collections.abc import Callable
+from typing import Any, TypeVar
+
+_T = TypeVar('_T')
 
 
 def emit_success(payload: dict[str, Any], *, schema_version: int) -> None:
@@ -59,6 +62,25 @@ def emit_error(
 def chrome(message: str) -> None:
     """Write a human aside to stderr so it never pollutes the JSON on stdout."""
     print(message, file=sys.stderr)
+
+
+def guard_json_call(
+    operation: Callable[[], _T], *, enabled: bool, schema_version: int,
+) -> tuple[bool, _T | None]:
+    """Run one machine-report builder and preserve a parseable failure path.
+
+    Human invocations retain the ordinary exception boundary. When machine
+    output is enabled, an unexpected builder failure becomes exactly one
+    versioned error envelope and a ``(False, None)`` result for the caller to
+    map to its command exit code.
+    """
+    try:
+        return True, operation()
+    except Exception as exc:
+        if not enabled:
+            raise
+        emit_error(str(exc), schema_version=schema_version)
+        return False, None
 
 
 # --- Coverage manifest -------------------------------------------------------
@@ -96,9 +118,9 @@ UNSTABLE: frozenset[str] = frozenset({
 })
 """Surfaces that emit JSON best-effort and declare themselves unstable in help.
 
-Populated from the S5 inventory; finalized against the live parser walk during
-the parser pass. Membership here is a deliberate "not yet contracted", not an
-oversight — the negative test still requires each to be listed."""
+Finalized against the live parser walk. Membership here is a deliberate
+"not yet contracted", not an oversight — the negative test still requires
+each surface to be listed."""
 
 __all__ = [
     'CONTRACTED',
@@ -106,4 +128,5 @@ __all__ = [
     'chrome',
     'emit_error',
     'emit_success',
+    'guard_json_call',
 ]

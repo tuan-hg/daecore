@@ -58,8 +58,9 @@ def test_discover_not_a_directory(tmp_path, capsys):
     rc = cmd_discover(SimpleNamespace(path=str(missing), json=False, config=None))
     assert rc == 1
     err = capsys.readouterr().err
-    assert 'not a directory' in err
-    assert 'daecore discover' in err
+    assert '\u2717 workspace path is not a directory' in err
+    assert 'fix: daecore discover <path>' in err
+    assert 'ERROR:' not in err
 
 
 def test_discover_admits_knowledge_root_doc_without_embedding(tmp_path, capsys):
@@ -180,5 +181,7 @@ def test_discover_admission_cascade_failure_is_reported(tmp_path, capsys):
 
     assert rc == 1
     err = capsys.readouterr().err
-    assert 'ERROR' in err
+    assert '\u2717 running admission cascade' in err
     assert 'walk boom' in err
+    assert 'fix: daecore discover <path>' in err
+    assert 'ERROR:' not in err

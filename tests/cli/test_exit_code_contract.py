@@ -50,7 +50,7 @@ def _scan_module(path: Path) -> list[str]:
 
     # `return <int>` inside a handler function.
     for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and _is_handler(node.name):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and _is_handler(node.name):
             for inner in ast.walk(node):
                 if isinstance(inner, ast.Return) and inner.value is not None and _int_literal(inner.value):
                     offenders.append(

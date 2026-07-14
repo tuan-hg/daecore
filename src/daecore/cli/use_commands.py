@@ -29,14 +29,14 @@ def cmd_use(args) -> int:
     try:
         registry = load_registry()
     except ValueError as e:
-        print(f"ERROR: {e}", file=sys.stderr)
+        term.step('fail', 'workspace registry unreadable', detail=str(e), stream=sys.stderr)
+        term.fix_hint('daecore doctor', stream=sys.stderr)
+        term.summary('workspace selection failed', ok=False, stream=sys.stderr)
         return exit_codes.FAILED
     if registry is None or not registry.workspaces:
-        print(
-            "No workspaces are registered. Run `daecore absorb <path>` first "
-            "(single-repo installs have nothing to switch).",
-            file=sys.stderr,
-        )
+        term.step('fail', 'no workspace registered', stream=sys.stderr)
+        term.fix_hint('daecore absorb <path>', stream=sys.stderr)
+        term.summary('workspace selection failed', ok=False, stream=sys.stderr)
         return exit_codes.FAILED
 
     active = read_active_workspace()
@@ -62,6 +62,7 @@ def cmd_use(args) -> int:
                        'run `daecore use <id-or-name>` to scope the corpus',
                 stream=sys.stderr,
             )
+        term.summary('workspace list ready', stream=sys.stderr)
         return exit_codes.OK
 
     # Resolve by id first, then by display name. The available-set is read from
@@ -75,10 +76,12 @@ def cmd_use(args) -> int:
         available = ", ".join(
             f"{w.workspace_id} ({w.display_name})" for w in registry.workspaces
         )
-        print(
-            f"ERROR: unknown workspace {target!r}. Registered: {available}",
-            file=sys.stderr,
+        term.step(
+            'fail', f'unknown workspace {target!r}',
+            detail=f'registered: {available}', stream=sys.stderr,
         )
+        term.fix_hint('daecore use <id-or-name>', stream=sys.stderr)
+        term.summary('workspace selection failed', ok=False, stream=sys.stderr)
         return exit_codes.FAILED
 
     write_active_workspace(entry.workspace_id)
@@ -88,6 +91,7 @@ def cmd_use(args) -> int:
         detail="scope='active' recalls now narrow the corpus to this workspace",
         stream=sys.stderr,
     )
+    term.summary('active workspace updated', stream=sys.stderr)
     return exit_codes.OK
 
 

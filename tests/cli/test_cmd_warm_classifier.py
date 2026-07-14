@@ -50,7 +50,12 @@ def test_classifier_stages_when_embedder_reranker_already_cached(capsys):
     out = capsys.readouterr().out
     assert rc == 0
     warm_clf.assert_called_once()
-    assert 'classifier' in out
+    # Successful classifier staging is a transient loader state under the
+    # lifecycle rail; the final receipt is the whole-bundle verdict.
+    assert 'Warm classifier bundle' not in out
+    assert 'models cached' in out
+    assert out.count('lifecycle: daecore runtime warm') == 1
+    assert out.count('  Success! —') == 1
     # Must NOT take the skip-all fast path when the classifier wasn't staged.
     assert 'already warm -- nothing to download' not in out
 
@@ -65,6 +70,8 @@ def test_all_cached_including_classifier_skips_everything(capsys):
     assert rc == 0
     warm_clf.assert_not_called()
     assert 'already warm -- nothing to download' in out
+    assert 'lifecycle:' not in out
+    assert '0.0s' in out
 
 
 def test_classifier_staging_failure_is_warn_not_fatal(capsys):
@@ -79,4 +86,7 @@ def test_classifier_staging_failure_is_warn_not_fatal(capsys):
         rc = cmd_warm(argparse.Namespace())
     captured = capsys.readouterr()
     assert rc == 0
-    assert 'classifier staging failed' in captured.err
+    assert '\u25b2 classifier' in captured.out
+    assert 'staging failed' in captured.out
+    assert 'fix: daecore runtime warm' in captured.out
+    assert captured.err == ''

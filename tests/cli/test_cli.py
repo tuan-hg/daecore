@@ -24,7 +24,9 @@ def _stub_deps():
 
 _stub_deps()
 from daecore import cli  # noqa: E402
-from daecore.cli.retrieval_commands import _format_duration_ms as _format_cli_duration_ms  # noqa: E402
+from daecore.cli.retrieval_commands import (  # noqa: E402
+    _format_duration_ms as _format_cli_duration_ms,
+)
 from daecore.config import load_config  # noqa: E402
 from daecore.doctor.checks import safe_run_check as _safe_run_check  # noqa: E402
 

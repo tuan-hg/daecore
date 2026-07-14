@@ -5,6 +5,7 @@ import sys
 import time
 from pathlib import Path
 
+from daecore import term
 from daecore.cli import exit_codes
 from daecore.cli.common import _load_config
 
@@ -23,17 +24,25 @@ def cmd_ui(args):
     port = args.port
     if host != '127.0.0.1' and host != 'localhost':
         if not getattr(args, 'allow_remote', False):
-            print(
-                f"ERROR: refusing to bind Daecore Console outside localhost ({host}). "
-                f"The UI has no auth or CSRF protection. Pass --allow-remote "
-                f"only on a trusted network.",
-                file=sys.stderr,
+            term.step(
+                'fail',
+                'remote console bind refused',
+                detail=(
+                    f'{host} is outside localhost; the UI has no auth or CSRF '
+                    'protection. Use --allow-remote only on a trusted network'
+                ),
+                stream=sys.stderr,
             )
+            term.fix_hint('daecore console', stream=sys.stderr)
             raise SystemExit(exit_codes.USAGE)
-        print(
-            f"WARNING: binding outside localhost ({host}) is not supported. "
-            f"Daecore Console is single-user; auth and CSRF are intentionally absent.",
-            file=sys.stderr,
+        term.step(
+            'warn',
+            'remote console bind',
+            detail=(
+                f'{host} is unsupported; Daecore Console is single-user and '
+                'has no auth or CSRF protection'
+            ),
+            stream=sys.stderr,
         )
 
     if args.demo:
@@ -44,32 +53,36 @@ def cmd_ui(args):
             config = _load_config(args)
             result = seed_demo_queries(config.index_path, query_log.log_path())
             if result.status == 'seeded':
-                print(
-                    f'daecore console --demo: seeded {result.written} synthetic queries '
-                    f'{result.detail}',
-                    file=sys.stderr,
+                term.step(
+                    'ok',
+                    'demo query seed',
+                    detail=f'{result.written} synthetic queries; {result.detail}',
+                    stream=sys.stderr,
                 )
             elif result.status == 'no_index':
-                print(
-                    f"WARN: demo seed skipped — {result.detail}.\n"
-                    "  Run `daecore refresh` first, then re-launch with --demo.",
-                    file=sys.stderr,
+                term.step(
+                    'warn', 'demo query seed skipped', detail=result.detail,
+                    stream=sys.stderr,
                 )
+                term.fix_hint('daecore refresh', stream=sys.stderr)
             elif result.status == 'no_chunks':
-                print(f'WARN: demo seed skipped — {result.detail}.', file=sys.stderr)
+                term.step(
+                    'warn', 'demo query seed skipped', detail=result.detail,
+                    stream=sys.stderr,
+                )
         except OSError as e:
-            print(f"WARN: demo seed failed: {e}", file=sys.stderr)
+            term.step('warn', 'demo query seed failed', detail=str(e), stream=sys.stderr)
 
     try:
         import uvicorn  # noqa: F401  — fail fast if [ui] extras missing
 
         from daecore.ui import create_app
     except ImportError:
-        print(
-            "ERROR: `daecore console` requires the [ui] extras.\n"
-            "  pip install 'daecore[ui]'",
-            file=sys.stderr,
+        term.step(
+            'fail', '`daecore console` requires the [ui] extras',
+            stream=sys.stderr,
         )
+        term.fix_hint("pip install 'daecore[ui]'", stream=sys.stderr)
         return exit_codes.FAILED
 
     # `--dev` spawns Vite alongside the backend so HMR + API come up in
@@ -82,10 +95,10 @@ def cmd_ui(args):
         if vite_proc is None:
             return exit_codes.FAILED
         if not _wait_for_port('127.0.0.1', 5173, timeout=20.0):
-            print(
-                "WARN: Vite didn't bind :5173 within 20s. The backend will still "
-                "start; check the pnpm output above for errors.",
-                file=sys.stderr,
+            term.step(
+                'warn', 'Vite did not bind :5173 within 20s',
+                detail='the backend will still start; check the pnpm output above',
+                stream=sys.stderr,
             )
 
     # Detect frontend bundle BEFORE opening the browser so a missing
@@ -95,17 +108,20 @@ def cmd_ui(args):
     static_dist = Path(__file__).resolve().parents[1] / 'ui' / 'static' / 'dist'
     bundle_present = (static_dist / 'index.html').is_file()
     if not bundle_present and not args.dev:
-        print(
-            "WARNING: Daecore Console frontend bundle is missing.\n"
-            f"  Expected: {static_dist}\n"
-            "  This wheel was built without the SPA bundle, OR you're\n"
-            "  running from a dev checkout that hasn't run `pnpm build`.\n"
-            "  The API at /api/* will still serve; the dashboard will not.\n"
-            "  Fix one of:\n"
-            "    pip install --upgrade daecore\n"
-            "    pnpm --prefix ui/console install && pnpm --prefix ui/console build\n"
-            "    daecore console --dev   (HMR; spawns Vite alongside the backend)",
-            file=sys.stderr,
+        term.step(
+            'warn', 'Daecore Console frontend bundle is missing',
+            detail=f'expected {static_dist}; the API will serve but the dashboard will not',
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore update --full', stream=sys.stderr)
+        term.step(
+            'info', 'development build',
+            detail='pnpm --prefix ui/console install && pnpm --prefix ui/console build',
+            stream=sys.stderr,
+        )
+        term.step(
+            'info', 'development server', detail='daecore console --dev',
+            stream=sys.stderr,
         )
         # Don't open the browser to a 503 page — uvicorn still runs the
         # API for any agent/tool that calls /api/* directly.
@@ -113,13 +129,19 @@ def cmd_ui(args):
 
     app = create_app()
     if args.dev:
-        print(
-            f"daecore console --dev: backend on http://{host}:{port}/, "
-            "Vite on http://127.0.0.1:5173/ (proxies /api → backend)",
-            file=sys.stderr,
+        term.step(
+            'info', 'starting console development services',
+            detail=(
+                f'backend http://{host}:{port}/; Vite http://127.0.0.1:5173/ '
+                '(proxies /api to backend)'
+            ),
+            stream=sys.stderr,
         )
     else:
-        print(f"daecore console: serving Console on http://{host}:{port}/", file=sys.stderr)
+        term.step(
+            'info', 'starting Daecore Console', detail=f'http://{host}:{port}/',
+            stream=sys.stderr,
+        )
     if not args.no_open:
         import webbrowser
         if args.dev:
@@ -164,23 +186,20 @@ def _spawn_vite_dev_server():
 
     ui_source = Path(__file__).resolve().parents[3] / 'ui' / 'console'
     if not (ui_source / 'package.json').is_file():
-        print(
-            "ERROR: `--dev` requires the frontend source tree at\n"
-            f"  {ui_source}\n"
-            "This wheel was built without ui/console/. Run `--dev` from a\n"
-            "checkout of daecore, or drop --dev and use the packaged\n"
-            "bundle.",
-            file=sys.stderr,
+        term.step(
+            'fail', '`daecore console --dev` requires the frontend source tree',
+            detail=f'{ui_source} is missing', stream=sys.stderr,
         )
+        term.fix_hint('daecore console', stream=sys.stderr)
         return None
 
     pnpm = shutil.which('pnpm')
     if pnpm is None:
-        print(
-            "ERROR: `--dev` needs `pnpm` on PATH. Install Node.js + pnpm,\n"
-            "or run `pnpm dev` and `daecore console` in separate terminals.",
-            file=sys.stderr,
+        term.step(
+            'fail', '`daecore console --dev` needs pnpm on PATH',
+            detail='install Node.js and pnpm', stream=sys.stderr,
         )
+        term.fix_hint('npm install --global pnpm', stream=sys.stderr)
         return None
 
     # New process group on both platforms — Vite is a grandchild of the
@@ -192,7 +211,9 @@ def _spawn_vite_dev_server():
     else:
         kwargs['start_new_session'] = True
 
-    print(f"daecore console --dev: spawning `pnpm dev` in {ui_source}", file=sys.stderr)
+    term.step(
+        'info', 'spawning pnpm dev', detail=str(ui_source), stream=sys.stderr,
+    )
     return subprocess.Popen([pnpm, 'dev'], **kwargs)
 
 
