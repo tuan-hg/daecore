@@ -951,8 +951,6 @@ class GlobalWatcherDispatchTests(unittest.TestCase):
         """
         from unittest.mock import patch
 
-        import numpy as np
-
         from daecore import storage
         from daecore.retrieval import indexer
 

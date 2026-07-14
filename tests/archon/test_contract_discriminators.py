@@ -61,7 +61,6 @@ class ReconcilerStateContractTests(unittest.TestCase):
 
     def test_every_state_has_severity_mapping(self) -> None:
         """``_publish`` must produce a LayerEvent for every state."""
-        from daecore.archon.bus import LayerId
         from daecore.archon.reconcilers._base import (
             ReconcilerEvaluation,
             ReconcilerState,
@@ -106,7 +105,7 @@ class BreachKindContractTests(unittest.TestCase):
         # The four detection paths (chain, mtime, page checksum, schema)
         # map 1:1 to the four BreachKind values. A new check method that
         # invented a fifth kind would need this test updated explicitly.
-        from daecore.archon.breach import BreachKind, BreachWatcher
+        from daecore.archon.breach import BreachKind
 
         public_kinds = {
             BreachKind.CHAIN_BREAK,

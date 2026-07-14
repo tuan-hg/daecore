@@ -13,9 +13,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import numpy as np
-
-from daecore import storage
 from daecore.config import FusionConfig
 from daecore.server.tools import recall as _recall
 from tests._server_test_helpers import (
@@ -24,8 +21,6 @@ from tests._server_test_helpers import (
     _stub_deps,
 )
 from tests.server.test_facet_routing import (
-    _DIM,
-    _EMBEDDER_LABEL,
     _build_facet_db,
     _open_searcher,
     _vec_for,

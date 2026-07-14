@@ -269,6 +269,7 @@ artifacts = [
 # Gradio/Jupyter.
 include = [
     "src/daecore/**",
+    "src/_daecore_entry.py",
     "pyproject.toml",
     "README.md",
     "LICENSE",

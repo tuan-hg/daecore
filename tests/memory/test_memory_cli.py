@@ -7,6 +7,8 @@ import types
 import unittest
 from pathlib import Path
 
+import pytest
+
 from daecore.memory import (
     MemoryEventType,
     MemoryState,
@@ -188,6 +190,7 @@ def _reclassify_args(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     monkeypatch.setenv("DAECORE_MEMORY_HOME", str(tmp_path / "mem"))
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
     return types.SimpleNamespace(config=str(cfg), dry_run=False, all_workspaces=False)
 
 
@@ -588,6 +591,120 @@ def test_cmd_reclassify_all_restamps_corpus_without_reembedding(tmp_path, monkey
     from daecore.memory.migrations.content_migration import read_store_meta
     store_meta = read_store_meta(MemoryStore(_load_config(args)))
     assert store_meta.get("classifier_version") == CLASSIFIER_BUNDLE.classifier_version
+
+
+def test_cmd_reclassify_all_supports_corpus_only_without_phantom_backup(
+    tmp_path, monkeypatch, capsys,
+):
+    """A corpus-only run skips backup and reports that truth in its summary."""
+    from daecore import cli
+    from daecore.cli.common import _load_config
+    from daecore.memory import MemoryStore
+
+    args = _reclassify_args(tmp_path, monkeypatch)
+    args.all_workspaces = True
+    chunk_id = _seed_corpus_chunk(
+        args, source_path="docs/corpus-only.md", content="Corpus only.",
+    )
+    monkeypatch.setattr(
+        "daecore.inference.comprehension_classifier.load_default",
+        lambda *a, **k: _FakeCorpusClassifier(),
+    )
+
+    assert cli.cmd_reclassify(args) == 0
+
+    output = capsys.readouterr().out
+    row = _read_chunk_row(args, chunk_id)
+    store = MemoryStore(_load_config(args))
+    assert row["classifier_version"] == "test-clf@fake"
+    assert store.list_records(include_inactive=True) == []
+    assert "backup store" in output
+    assert "no memory records in scope" in output
+    assert "backup: skipped" in output
+    assert not (tmp_path / "home" / "backups").exists()
+
+
+def test_cmd_reclassify_all_supports_memory_only_with_real_backup(
+    tmp_path, monkeypatch, capsys,
+):
+    """A memory-only run never needs a corpus row and retains a real backup."""
+    from daecore import cli
+    from daecore.cli.common import _load_config
+    from daecore.memory import MemoryStore
+
+    args = _reclassify_args(tmp_path, monkeypatch)
+    args.all_workspaces = True
+    _seed_posterior_less(
+        args, record_id="mem_only", declared="decision", workspace_id=None,
+    )
+    monkeypatch.setattr(
+        "daecore.inference.comprehension_classifier.load_default",
+        lambda *a, **k: _FakeCorpusClassifier(),
+    )
+
+    assert cli.cmd_reclassify(args) == 0
+
+    output = capsys.readouterr().out
+    store = MemoryStore(_load_config(args))
+    backups = list((tmp_path / "home" / "backups").glob("reclassify-*"))
+    assert store.get("mem_only").classifier_version == "test-clf@fake"
+    assert not _load_config(args).index_path.exists()
+    assert len(backups) == 1
+    assert any(path.is_file() for path in backups[0].rglob("*"))
+    assert f"backup: {backups[0]}" in output
+
+
+@pytest.mark.parametrize(
+    ("anchor_failure", "expected_code", "expected_failure_word"),
+    [
+        (KeyboardInterrupt(), 130, "interrupted"),
+        (OSError("anchor disk full"), 1, "failed"),
+    ],
+    ids=["interrupt", "oserror"],
+)
+def test_cmd_reclassify_anchor_failure_reports_actual_split_state(
+    tmp_path, monkeypatch, capsys,
+    anchor_failure, expected_code, expected_failure_word,
+):
+    """Index anchor may commit before store-anchor failure; report it honestly."""
+    from daecore import cli
+    from daecore.cli.common import _load_config
+    from daecore.inference.comprehension_classifier import CLASSIFIER_BUNDLE
+    from daecore.memory import MemoryStore
+    from daecore.memory.migrations.content_migration import read_store_meta
+
+    args = _reclassify_args(tmp_path, monkeypatch)
+    args.all_workspaces = True
+    chunk_id = _seed_corpus_chunk(
+        args, source_path="docs/split-anchor.md", content="Split anchor.",
+    )
+    monkeypatch.setattr(
+        "daecore.inference.comprehension_classifier.load_default",
+        lambda *a, **k: _FakeCorpusClassifier(),
+    )
+    monkeypatch.setattr(
+        "daecore.memory.migrations.content_migration.write_store_meta",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(anchor_failure),
+    )
+
+    assert cli.cmd_reclassify(args) == expected_code
+
+    captured = capsys.readouterr()
+    store = MemoryStore(_load_config(args))
+    assert _read_chunk_row(args, chunk_id)["classifier_version"] == "test-clf@fake"
+    assert _read_index_meta(args, "classifier_version") == (
+        CLASSIFIER_BUNDLE.classifier_version
+    )
+    assert read_store_meta(store).get("classifier_version") is None
+    assert expected_failure_word in captured.err
+    assert "data reclassification completed" in captured.err
+    assert "classifier anchors may be split" in captured.err
+    if isinstance(anchor_failure, OSError):
+        assert "backup skipped because no memory records were in scope" in captured.err
+        assert "fix: daecore memory reclassify --all" in captured.err
+    else:
+        assert "safe to re-run" in captured.err
+    assert "reclassified 0 record(s)" not in captured.out
 
 
 def test_cmd_reclassify_scoped_corpus_filters_by_workspace_and_skips_anchor(tmp_path, monkeypatch):

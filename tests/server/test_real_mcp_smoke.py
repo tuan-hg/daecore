@@ -129,7 +129,12 @@ class RealMcpImportTests:
             "- PATTERN: Real MCP smoke lesson for brief.\n",
             encoding="utf-8",
         )
-        config_path = tmp_path / "daecore.toml"
+        # The shared daemon deliberately owns one global config under
+        # DAECORE_HOME; a workspace-launch DAECORE_CONFIG is ignored by the
+        # server process. Put the fixture at that production-owned path so the
+        # smoke proves the real resolution contract instead of accidentally
+        # falling back to the production default model.
+        config_path = home / "daecore.toml"
         index_path = tmp_path / "index.db"
         config_path.write_text(
             "schema_version = 1\n"
@@ -190,17 +195,15 @@ async def main():
                 names = [tool.name for tool in listed.tools]
                 assert "health" in names, names
                 assert "brief" in names, names
+                assert "recall_history" in names, names
                 health = await session.call_tool("health", {{}})
                 assert not getattr(health, "isError", False), health
-                context = await session.call_tool(
-                    "brief",
-                    {{
-                        "task": "real MCP smoke call",
-                        "max_corpus": 1,
-                        "max_memory": 1,
-                    }},
-                )
-                assert not getattr(context, "isError", False), context
+                # Exercise a real read tool without making this transport smoke
+                # depend on a network model download. Model-backed retrieval is
+                # covered by its own integration tests; recall_history has no
+                # query embedding and still crosses the full MCP tool boundary.
+                history = await session.call_tool("recall_history", {{}})
+                assert not getattr(history, "isError", False), history
                 print("OK", len(names))
     finally:
         if pidfile.exists():
@@ -229,6 +232,94 @@ anyio.run(main)
 
         assert result.returncode == 0, (
             f"launcher MCP smoke failed: rc={result.returncode}\n"
+            f"stdout={result.stdout!r}\nstderr={result.stderr!r}"
+        )
+        assert result.stdout.startswith("OK "), result.stdout
+
+    @pytest.mark.smoke
+    def test_install_readiness_probe_uses_a_real_http_mcp_session(self, tmp_path):
+        """Install readiness must prove initialize + tools/list + health live."""
+        home = tmp_path / "install-home"
+        home.mkdir()
+        memory_home = tmp_path / "install-memory"
+        docs_dir = tmp_path / "install-docs"
+        docs_dir.mkdir()
+        (docs_dir / "lessons.md").write_text(
+            "- PATTERN: Live install-readiness probe lesson.\n",
+            encoding="utf-8",
+        )
+        config_path = tmp_path / "install-daecore.toml"
+        index_path = tmp_path / "install-index.db"
+        config_path.write_text(
+            "schema_version = 1\n"
+            "[index]\n"
+            f"path = '{str(index_path).replace(os.sep, '/')}'\n"
+            "[embedder]\n"
+            "model = 'BAAI/bge-base-en-v1.5'\n"
+            "[fusion]\n"
+            "mode = 'rrf'\n"
+            "[[sources]]\n"
+            "name = 'lessons'\n"
+            f"path = '{str(docs_dir / 'lessons.md').replace(os.sep, '/')}'\n",
+            encoding="utf-8",
+        )
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+
+        probe = f"""
+import json
+import os
+import signal
+from pathlib import Path
+from daecore.setup.install import _ensure_install_daemon, _probe_mcp_readiness
+
+home = Path({str(home)!r})
+pidfile = home / "daemon.pid"
+os.environ.update({{
+    "DAECORE_HOME": str(home),
+    "DAECORE_CONFIG": {str(config_path)!r},
+    "DAECORE_MEMORY_HOME": {str(memory_home)!r},
+    "DAECORE_DAEMON_MODE": "auto",
+    "DAECORE_DAEMON_PORT": {str(port)!r},
+    "DAECORE_DISABLE_MIGRATION": "1",
+    "DAECORE_EAGER_LOAD": "0",
+    "DAECORE_SPAWN_TIMEOUT": "20",
+}})
+os.environ.pop("DAECORE_DAEMON_URL", None)
+try:
+    url, error = _ensure_install_daemon()
+    assert url is not None, error
+    result = _probe_mcp_readiness(url)
+    assert result.verified, result
+    assert "health" in result.tool_names, result.tool_names
+    print("OK", len(result.tool_names))
+finally:
+    if pidfile.exists():
+        try:
+            pid = int(json.loads(pidfile.read_text(encoding="utf-8"))["pid"])
+        except Exception:
+            pid = 0
+        if pid > 0:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+"""
+        result = subprocess.run(
+            [PYTHON, "-c", probe],
+            capture_output=True,
+            text=True,
+            timeout=90,
+            env={
+                **{k: v for k, v in os.environ.items() if k != "DAECORE_CONFIG"},
+                "DAECORE_RERANK_MODE": "off",
+            },
+        )
+
+        assert result.returncode == 0, (
+            f"install MCP readiness probe failed: rc={result.returncode}\n"
             f"stdout={result.stdout!r}\nstderr={result.stderr!r}"
         )
         assert result.stdout.startswith("OK "), result.stdout

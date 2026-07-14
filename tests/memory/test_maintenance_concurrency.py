@@ -15,6 +15,8 @@ import types
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
+
 from daecore.memory import MemoryEventType, MemoryStore, MemoryTier
 from daecore.memory.budget import memory_compaction_plan
 from daecore.memory.decay import apply_decay
@@ -50,6 +52,53 @@ def test_budget_archive_rechecks_eligibility_under_lock():
         assert rec.id not in result['archived_ids']
         assert store.get(rec.id).state is not MemoryState.ARCHIVED
         assert store.get(rec.id).validated_use_count == 1
+
+
+@pytest.mark.parametrize("candidate_state", [MemoryState.DECAYED, MemoryState.EXPIRED])
+def test_budget_archives_each_selected_lifecycle_state_from_fresh_record(
+    candidate_state,
+):
+    """Both lifecycle states selected by the budget report remain archiveable.
+
+    The update injected after candidate selection also proves compaction patches
+    the fresh record instead of replacing it with its stale snapshot.
+    """
+    now = datetime(2026, 6, 24, tzinfo=UTC)
+    with tempfile.TemporaryDirectory() as td:
+        store = MemoryStore(_config(Path(td)))
+        rec = store.remember(
+            f"{candidate_state.value} archive candidate",
+            tier=MemoryTier.LONG,
+            now=now,
+        )
+        selected = store.get(rec.id)
+        selected.state = candidate_state
+        selected.strength = 0.0
+        selected.updated_at = now
+        store.update_many([selected])
+
+        real_patch = store.patch_matching_under_lock
+
+        def injecting_patch(**kwargs):
+            fresh = store.get(rec.id)
+            fresh.metadata["concurrent_marker"] = candidate_state.value
+            store.update_many([fresh])
+            return real_patch(**kwargs)
+
+        store.patch_matching_under_lock = injecting_patch
+        result = memory_compaction_plan(store, apply=True, now=now)
+
+        archived = store.get(rec.id)
+        archived_events = [
+            event
+            for event in store.list_events()
+            if event.record_id == rec.id
+            and event.event_type is MemoryEventType.ARCHIVED
+        ]
+        assert result["archived_ids"] == [rec.id]
+        assert archived.state is MemoryState.ARCHIVED
+        assert archived.metadata["concurrent_marker"] == candidate_state.value
+        assert len(archived_events) == 1
 
 
 def _demoted(store, record_id, now):

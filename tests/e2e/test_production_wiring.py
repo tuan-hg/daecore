@@ -18,7 +18,7 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from tests._helpers.e2e_daemon import spawn_daemon
+from tests._helpers.e2e_daemon import spawn_daemon  # noqa: E402
 
 
 @pytest.mark.e2e

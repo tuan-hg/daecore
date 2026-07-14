@@ -167,6 +167,14 @@ class CheckVersionDriftTests(unittest.TestCase):
         self.assertFalse(r.dense_usable or r.bm25_usable)
         self.assertTrue(r.refuse)
         self.assertFalse(r.degraded)
+        self.assertIn('daecore update', r.message)
+        self.assertNotIn('Upgrade daecore', r.message)
+
+    def test_multi_digit_minor_version_is_compared_component_wise(self):
+        self._build(version='13.10')
+        r = self._report()
+        self.assertEqual((r.kind, r.severity), ('schema-future', 'fail'))
+        self.assertTrue(r.refuse)
 
     def test_missing_fts_with_dim_mismatch_is_unusable(self):
         # Regression: the old missing-fts branch returned dense_usable=True

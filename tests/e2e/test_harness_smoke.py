@@ -12,8 +12,8 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.archon.reconcilers import EXPECTED_RECONCILER_IDS
-from tests._helpers.e2e_daemon import spawn_daemon
+from daecore.archon.reconcilers import EXPECTED_RECONCILER_IDS  # noqa: E402
+from tests._helpers.e2e_daemon import spawn_daemon  # noqa: E402
 
 
 @pytest.mark.e2e

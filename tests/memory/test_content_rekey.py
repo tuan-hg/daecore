@@ -6,9 +6,11 @@ Fixture stores only — never the live store.
 """
 from __future__ import annotations
 
+import io
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -544,10 +546,16 @@ class ContentRekeyCliDispatchTests(unittest.TestCase):
         except Exception:
             pass
         from daecore.cli.migration_v2_commands import cmd_migrate_content_rekey
-        rc = cmd_migrate_content_rekey(self._args(apply=False))
+        output = io.StringIO()
+        with redirect_stdout(output):
+            rc = cmd_migrate_content_rekey(self._args(apply=False))
         self.assertEqual(rc, 0)
-        rc = cmd_migrate_content_rekey(self._args(apply=True))
+        with redirect_stdout(output):
+            rc = cmd_migrate_content_rekey(self._args(apply=True))
         self.assertEqual(rc, 0)
+        rendered = output.getvalue()
+        self.assertEqual(rendered.count('lifecycle: daecore store rekey'), 2)
+        self.assertEqual(rendered.count('  Success! --'), 2)
         final = self._store()
         self.assertEqual(len(final.list_records(include_inactive=True)), 1)
         try:

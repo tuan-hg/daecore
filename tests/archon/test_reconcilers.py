@@ -175,8 +175,8 @@ class ChainIntegrityReconcilerTests(unittest.TestCase):
     def _seed_clean_meta(self, n: int = 3):
         from daecore.archon.chain import GENESIS_PREV_HASH, compute_row_hash
         from daecore.archon.decisions import make_decision
-        from daecore.time_utils import format_time
         from daecore.storage.meta_store import open_meta_store
+        from daecore.time_utils import format_time
 
         meta = open_meta_store(self._tmp, self._master)
         prev = GENESIS_PREV_HASH

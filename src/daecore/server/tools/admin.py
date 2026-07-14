@@ -41,10 +41,12 @@ def health(ctx: Context | None = None) -> str:
     config = _s._get_config()
     building = _s.index_build_in_progress()
     if not index_exists(config.index_path):
+        memory_block = _s._memory_health_block(config)
         body = (
             f"index missing at {config.index_path}\n"
             + ("first build in progress — serving empty until ready\n" if building
-               else "call refresh_archive() to build it")
+               else "call refresh_archive() to build it\n")
+            + memory_block
         )
         elapsed_ms = (time.perf_counter() - t0) * 1000
         return _s._wrap_with_banner(

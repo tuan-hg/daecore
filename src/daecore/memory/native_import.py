@@ -19,6 +19,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
+import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -66,6 +69,8 @@ _TEXT_SUFFIXES = {'.md', '.txt', '.json', '.jsonl'}
 # `load_default()`. An explicit instance (seam tests inject a deterministic one)
 # or `None` (force the observation-residual degraded path) is used verbatim.
 _AUTO_CLASSIFIER: Any = object()
+_CONSENT_WRITE_LOCK = threading.RLock()
+_CONSENT_LOCK_TIMEOUT_SECONDS = 5.0
 
 
 @dataclass(frozen=True)
@@ -210,11 +215,17 @@ def import_native_memory_sources(
     sources: list[NativeMemorySource] | tuple[NativeMemorySource, ...],
     *,
     classifier: Any = _AUTO_CLASSIFIER,
+    touch_unchanged: bool = True,
 ) -> NativeImportReport:
     """Import selected native-memory sources into the generated-memory store.
 
     This path is fail-open per file: unreadable files or scanner
     failures are recorded in the report and do not abort the install flow.
+
+    ``touch_unchanged=False`` preserves an existing successful scan receipt
+    byte-for-byte when every selected source is unchanged. Install uses that
+    mode so an already-ready rerun remains non-mutating; explicit sync keeps
+    the default timestamped scan receipt.
 
     Classify-only: `classifier` defaults to the resolved comprehension
     classifier (``load_default()``), threaded down so every imported record's
@@ -237,7 +248,9 @@ def import_native_memory_sources(
         sources_selected=len(sources),
         files_seen=sum(len(source.files) for source in sources),
     )
+    consent_before = consent_state()
     for source in sources:
+        changed_before = report.changed_records
         seen_record_ids: set[str] = set()
         archive_safe = True
         for item in source.files:
@@ -253,8 +266,13 @@ def import_native_memory_sources(
         if archive_safe:
             _archive_missing_native_records(store, source, seen_record_ids, report)
             _prune_expired_native_archives(store, source, report)
-    for source in sources:
-        record_import_complete(source)
+        prior_receipt = consent_before.get(source.consent_key, {})
+        if (
+            touch_unchanged
+            or report.changed_records > changed_before
+            or not prior_receipt.get('last_indexed_at')
+        ):
+            record_import_complete(source)
     return report
 
 
@@ -287,32 +305,34 @@ def has_consent(source: NativeMemorySource, state: dict[str, dict[str, Any]] | N
 
 def record_consent(source: NativeMemorySource, *, enabled: bool = True) -> None:
     """Persist user consent for one native-memory source."""
-    entries = consent_state()
-    now = _utc_now()
-    previous = entries.get(source.consent_key, {})
-    entries[source.consent_key] = {
-        **previous,
-        'kind': source.kind,
-        'enabled': bool(enabled),
-        'source_path': str(source.path),
-        'scope': source.scope,
-        'consent_key': source.consent_key,
-        'consented_at': previous.get('consented_at') or now,
-        'updated_at': now,
-    }
-    _save_consent_entries(entries)
+    with _consent_write_guard():
+        entries = consent_state()
+        now = _utc_now()
+        previous = entries.get(source.consent_key, {})
+        entries[source.consent_key] = {
+            **previous,
+            'kind': source.kind,
+            'enabled': bool(enabled),
+            'source_path': str(source.path),
+            'scope': source.scope,
+            'consent_key': source.consent_key,
+            'consented_at': previous.get('consented_at') or now,
+            'updated_at': now,
+        }
+        _save_consent_entries(entries)
 
 
 def record_import_complete(source: NativeMemorySource) -> None:
     """Update last_indexed_at after an import pass."""
-    entries = consent_state()
-    entry = entries.get(source.consent_key)
-    if not entry:
-        return
-    entry = dict(entry)
-    entry['last_indexed_at'] = _utc_now()
-    entries[source.consent_key] = entry
-    _save_consent_entries(entries)
+    with _consent_write_guard():
+        entries = consent_state()
+        entry = entries.get(source.consent_key)
+        if not entry:
+            return
+        entry = dict(entry)
+        entry['last_indexed_at'] = _utc_now()
+        entries[source.consent_key] = entry
+        _save_consent_entries(entries)
 
 
 def read_import_tombstones() -> list[dict[str, Any]]:
@@ -1074,15 +1094,37 @@ def _legacy_consent_key(entry: dict[str, Any]) -> str | None:
 
 
 def _save_consent_entries(entries: dict[str, dict[str, Any]]) -> None:
+    from daecore._atomic_file import atomic_write_bytes
+
     path = _consent_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         'schema_version': 1,
         'sources': sorted(entries.values(), key=lambda item: str(item.get('consent_key', ''))),
     }
-    tmp = path.with_suffix(path.suffix + '.tmp')
-    tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + '\n', encoding='utf-8')
-    os.replace(tmp, path)
+    encoded = (json.dumps(payload, indent=2, sort_keys=True) + '\n').encode('utf-8')
+    if not atomic_write_bytes(path, encoded):
+        raise OSError(f'could not atomically publish native-memory consent at {path}')
+
+
+@contextmanager
+def _consent_write_guard():
+    """Serialize consent read/modify/write across threads and processes."""
+    from daecore.daemon.filelock import acquire_held_lock
+
+    with _CONSENT_WRITE_LOCK:
+        lock_path = _consent_path().with_suffix('.lock')
+        deadline = time.monotonic() + _CONSENT_LOCK_TIMEOUT_SECONDS
+        held = acquire_held_lock(lock_path)
+        while held is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+            held = acquire_held_lock(lock_path)
+        if held is None:
+            raise TimeoutError(
+                f'timed out waiting for native-memory consent lock {lock_path}'
+            )
+        with held:
+            yield
 
 
 def _consent_path() -> Path:

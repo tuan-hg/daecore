@@ -19,7 +19,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from daecore.parsers import ChunkDict, builtin, induced_rules, register
+from daecore.parsers import (
+    ChunkDict,
+    builtin,
+    induced_rules,
+    read_source_text,
+    register,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -221,7 +227,7 @@ def parse_auto(
     ignored by that extractor.
     """
     try:
-        content = Path(filepath).read_text(encoding='utf-8', errors='replace')
+        content = read_source_text(filepath)
     except OSError:
         return []
     if not content.strip():

@@ -2,6 +2,7 @@
 import sys
 import types
 import unittest
+from pathlib import Path
 
 
 def _stub_deps():
@@ -14,6 +15,18 @@ def _stub_deps():
 
 _stub_deps()
 from daecore.retrieval import searcher  # noqa: E402
+
+
+class SearcherLifecycleTests(unittest.TestCase):
+    def test_missing_index_reload_clears_prior_drift_report(self):
+        instance = searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
+        instance.db_path = str(Path("definitely-missing-index.db"))
+        instance.conn = None
+        instance._drift = object()
+
+        instance._load()
+
+        self.assertIsNone(instance.drift_report)
 
 
 class RrfFuseTests(unittest.TestCase):

@@ -28,7 +28,7 @@ from daecore.term import task as _term_task
 
 def _autodetect_workspace_config(
     root: Path, *, embedder_model: str | None = None, embed_for_admission: bool = False,
-    scope_label: str | None = None,
+    scope_label: str | None = None, persistent_admission_cache: bool = True,
 ):
     """Build a Config for a workspace root with no `daecore.toml` via the
     corpus-admission cascade (convention discovery).
@@ -117,15 +117,30 @@ def _autodetect_workspace_config(
                 # prototype-vector cache instead of the ephemeral fallback.
                 report = _admission.classify_workspace(
                     root, embed_fn=_embed_fn,
-                    embedder_fingerprint=embedder_model or storage.EMBED_MODEL,
+                    embedder_fingerprint=(
+                        embedder_model or storage.EMBED_MODEL
+                        if persistent_admission_cache else None
+                    ),
+                    capture_content_snapshot=True,
                 )
         else:
             report = _admission.classify_workspace(
                 root, embed_fn=None,
                 embedder_fingerprint=embedder_model or storage.EMBED_MODEL,
             )
+        snapshot_store = report.content_snapshot_store
+        if not embed_for_admission and snapshot_store is not None:
+            snapshot_store.close()
+            snapshot_store = None
         data = _admission.build_config_data(report)
-        return _loader._build_config(data, None, root)
+        import dataclasses
+        resolved = dataclasses.replace(
+            _loader._build_config(data, None, root),
+            discovery_inventory=report.discovery_inventory,
+            discovery_snapshot_required=embed_for_admission,
+            discovery_content_snapshot_store=snapshot_store,
+        )
+        return _ix._freeze_build_source_plan(resolved)
     except Exception as e:  # noqa: BLE001 — one bad workspace must not kill the build
         print(
             f"  daecore: autodetect failed for {root} ({e}); skipping workspace",
@@ -296,6 +311,7 @@ def _discovery_lane_report(
     scope_label: str | None,
     roots: Sequence = (),
     overrides: Sequence = (),
+    persistent_admission_cache: bool = True,
 ):
     """Run the admission cascade over `root` for the two-lane HYBRID lane.
 
@@ -334,7 +350,10 @@ def _discovery_lane_report(
         model = _model_holder[0]
         return list(model.embed(texts, batch_size=_ix.EMBED_BATCH_SIZE, parallel=None))
 
-    fingerprint = embedder_model or storage.EMBED_MODEL
+    fingerprint = (
+        embedder_model or storage.EMBED_MODEL
+        if persistent_admission_cache else None
+    )
     try:
         if embed_for_admission:
             with _term_task(
@@ -344,6 +363,7 @@ def _discovery_lane_report(
                 return _admission.classify_workspace(
                     root, embed_fn=_embed_fn, roots=roots, overrides=overrides,
                     embedder_fingerprint=fingerprint,
+                    capture_content_snapshot=True,
                 )
         return _admission.classify_workspace(
             root, embed_fn=None, roots=roots, overrides=overrides,
@@ -362,6 +382,7 @@ def _discovery_lane_report(
 def _merge_discovery_lane(
     cfg: Config, *, embedder_model: str, embed_for_admission: bool,
     scope_label: str | None, skip_discovery_lane: bool,
+    persistent_admission_cache: bool = True,
 ) -> Config:
     """Two-lane hybrid discovery.
 
@@ -421,8 +442,21 @@ def _merge_discovery_lane(
             cfg.repo_root, embedder_model=embedder_model,
             embed_for_admission=embed_for_admission, scope_label=scope_label,
             roots=cfg.roots, overrides=cfg.overrides,
+            persistent_admission_cache=persistent_admission_cache,
         )
-        if report is None or not report.admitted:
+        if report is None:
+            return cfg
+        snapshot_store = report.content_snapshot_store
+        if not embed_for_admission and snapshot_store is not None:
+            snapshot_store.close()
+            snapshot_store = None
+        cfg = dataclasses.replace(
+            cfg,
+            discovery_inventory=report.discovery_inventory,
+            discovery_snapshot_required=embed_for_admission,
+            discovery_content_snapshot_store=snapshot_store,
+        )
+        if not report.admitted:
             return cfg
 
         declared_paths = set(_ix._collect_source_files(cfg))
@@ -539,6 +573,7 @@ def _resolve_workspace_config(
     entry, *, embedder_model: str, embed_for_admission: bool = False,
     manifest_index_path=None, scope_label: str | None = None,
     skip_discovery_lane: bool = False,
+    persistent_admission_cache: bool = True,
 ):
     """Resolve one registered workspace's indexing Config.
 
@@ -596,6 +631,7 @@ def _resolve_workspace_config(
         return _ix._autodetect_workspace_config(
             root, embedder_model=embedder_model, embed_for_admission=embed_for_admission,
             scope_label=scope_label,
+            persistent_admission_cache=persistent_admission_cache,
         )
 
     toml_path = root / 'daecore.toml'
@@ -649,15 +685,26 @@ def _resolve_workspace_config(
                     embed_for_admission=embed_for_admission,
                     scope_label=scope_label,
                     skip_discovery_lane=skip_discovery_lane,
+                    persistent_admission_cache=persistent_admission_cache,
                 )
     else:
         cfg = _toml_less_config()
     if cfg is None:
         return None
-    return dataclasses.replace(
+    resolved = dataclasses.replace(
         cfg,
         workspace_id=entry.workspace_id,
         repo_root=root,
         embedder_model=embedder_model,
         is_global=False,
     )
+    if embed_for_admission:
+        if resolved.discovery_content_snapshot_store is None:
+            from daecore.auto_init.walker import DiscoveryContentSnapshotStore
+
+            resolved = dataclasses.replace(
+                resolved,
+                discovery_content_snapshot_store=DiscoveryContentSnapshotStore(),
+            )
+        resolved = _ix._freeze_build_source_plan(resolved)
+    return resolved

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -281,6 +283,40 @@ def test_import_idempotency_updates_changed_content(tmp_path, monkeypatch):
     assert records[0].content == 'Updated raw memory.'
 
 
+def test_install_style_import_does_not_rewrite_unchanged_scan_receipt(
+    tmp_path, monkeypatch,
+):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    codex_memory = fake_home / '.codex' / 'memories'
+    codex_memory.mkdir(parents=True)
+    (codex_memory / 'raw_memories.md').write_text(
+        'Stable raw memory.',
+        encoding='utf-8',
+    )
+    source = discover_native_memory_sources(fake_home)[0]
+    record_consent(source)
+    cfg = _config(tmp_path)
+
+    first = import_native_memory_sources(
+        cfg,
+        [source],
+        classifier=None,
+        touch_unchanged=False,
+    )
+    receipt = fake_home / '.daecore' / 'external_imports.json'
+    first_payload = receipt.read_bytes()
+    second = import_native_memory_sources(
+        cfg,
+        [source],
+        classifier=None,
+        touch_unchanged=False,
+    )
+
+    assert first.records_imported == 1
+    assert second.skipped_unchanged == 1
+    assert receipt.read_bytes() == first_payload
+
+
 def test_import_uses_universal_parser_chunks(tmp_path, monkeypatch):
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
@@ -479,3 +515,26 @@ def test_consent_is_codex_user_wide_and_claude_per_project(tmp_path, monkeypatch
         encoding='utf-8',
     ))
     assert payload['schema_version'] == 1
+
+
+def test_concurrent_consent_updates_preserve_every_source(tmp_path, monkeypatch):
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    claude_memory = fake_home / '.claude' / 'projects' / '-tmp-project' / 'memory'
+    claude_memory.mkdir(parents=True)
+    (claude_memory / 'user_profile.md').write_text('User context.', encoding='utf-8')
+    codex_memory = fake_home / '.codex' / 'memories'
+    codex_memory.mkdir(parents=True)
+    (codex_memory / 'memory_summary.md').write_text('Summary.', encoding='utf-8')
+    sources = discover_native_memory_sources(fake_home)
+    overlap = threading.Barrier(len(sources))
+
+    def _record(source):
+        overlap.wait(timeout=5)
+        record_consent(source)
+
+    with ThreadPoolExecutor(max_workers=len(sources)) as pool:
+        list(pool.map(_record, sources))
+
+    state = consent_state()
+    assert set(state) == {source.consent_key for source in sources}
+    assert list((fake_home / '.daecore').glob('.external_imports.json.*.tmp')) == []

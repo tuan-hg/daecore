@@ -12,7 +12,9 @@ dispatch branch in `auto.py`, and a corpus fixture + label in `eval/parser/`.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +24,29 @@ ChunkDict = dict[str, Any]
 Parser = Callable[[Path, str, dict[str, Any], Path], list[ChunkDict]]
 
 _REGISTRY: dict[str, Parser] = {}
+_SOURCE_PATH_OVERRIDES: ContextVar[Mapping[Path, Path] | None] = ContextVar(
+    'daecore_source_text_overrides',
+    default=None,
+)
+
+
+@contextmanager
+def source_text_overrides(mapping: Mapping[Path, Path]):
+    """Make disk-backed discovery copies authoritative for one parse pass."""
+    token = _SOURCE_PATH_OVERRIDES.set(mapping)
+    try:
+        yield
+    finally:
+        _SOURCE_PATH_OVERRIDES.reset(token)
+
+
+def read_source_text(filepath: Path) -> str:
+    """Read parser input, preferring an admission-frozen content snapshot."""
+    overrides = _SOURCE_PATH_OVERRIDES.get()
+    resolved = Path(filepath).resolve()
+    if overrides is not None and resolved in overrides:
+        resolved = overrides[resolved]
+    return resolved.read_text(encoding='utf-8', errors='replace')
 
 
 def register(name: str):

@@ -75,6 +75,7 @@ def test_release_sdist_includes_public_docs_and_spa_artifacts() -> None:
     artifacts = set(sdist['artifacts'])
     assert {
         'src/daecore/**',
+        'src/_daecore_entry.py',
         'README.md',
         'LICENSE',
         'CHANGELOG.md',
@@ -87,8 +88,10 @@ def test_release_sdist_includes_public_docs_and_spa_artifacts() -> None:
 def test_readme_documents_canonical_install_and_language_limit() -> None:
     text = (ROOT / 'README.md').read_text(encoding='utf-8')
 
-    assert 'pipx install daecore' in text
-    assert 'daecore install --yes' in text
+    assert 'pipx upgrade --install daecore' in text
+    assert 'pipx install daecore' not in text
+    assert 'daecore update' in text
+    assert 'daecore install --host detected --yes' in text
     assert 'Language note: v1 defaults are English-focused' in text
     assert 'Alibaba-NLP/gte-modernbert-base' in text
     assert 'daecore/gte-reranker-modernbert' in text

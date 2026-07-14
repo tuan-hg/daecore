@@ -107,7 +107,7 @@ def read_snapshot(path: Path | None = None) -> DriftSnapshot | None:
     target = path or drift_state_path()
     try:
         raw = target.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeError):
         return None
     try:
         data = json.loads(raw)
@@ -355,7 +355,7 @@ def read_rule_failures(path: Path | None = None) -> dict[str, dict]:
     target = path or rule_failures_path()
     try:
         raw = target.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeError):
         return {}
     try:
         data = json.loads(raw)
@@ -462,6 +462,9 @@ def rule_is_eligible(
     if not next_at:
         return True
     try:
-        return datetime.now(UTC) >= datetime.fromisoformat(next_at)
-    except ValueError:
+        deadline = datetime.fromisoformat(next_at)
+        if deadline.tzinfo is None:
+            deadline = deadline.replace(tzinfo=UTC)
+        return datetime.now(UTC) >= deadline
+    except (TypeError, ValueError):
         return True

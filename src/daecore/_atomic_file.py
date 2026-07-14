@@ -2,9 +2,23 @@
 from __future__ import annotations
 
 import os
-import shutil
 import tempfile
 from pathlib import Path
+
+
+def _fsync_parent(path: Path) -> None:
+    """Best-effort directory sync so the replace survives a power loss."""
+    flags = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0)
+    try:
+        fd = os.open(path.parent, flags)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
 
 
 def atomic_copy_file(source: Path, dest: Path) -> bool:
@@ -14,6 +28,15 @@ def atomic_copy_file(source: Path, dest: Path) -> bool:
     cleanup. The existing destination is left unchanged unless the fully
     written and fsynced temp file reaches the final ``os.replace``.
     """
+    try:
+        payload = source.read_bytes()
+    except OSError:
+        return False
+    return atomic_write_bytes(dest, payload)
+
+
+def atomic_write_bytes(dest: Path, payload: bytes) -> bool:
+    """Publish already-resolved bytes through a durable atomic replace."""
     fd: int | None = None
     tmp_path: Path | None = None
     try:
@@ -34,11 +57,11 @@ def atomic_copy_file(source: Path, dest: Path) -> bool:
             raise
         fd = None
         with tmp_file:
-            with source.open('rb') as src_file:
-                shutil.copyfileobj(src_file, tmp_file)
+            tmp_file.write(payload)
             tmp_file.flush()
             os.fsync(tmp_file.fileno())
         os.replace(tmp_path, dest)
+        _fsync_parent(dest)
     except OSError:
         if fd is not None:
             try:
@@ -54,4 +77,4 @@ def atomic_copy_file(source: Path, dest: Path) -> bool:
     return True
 
 
-__all__ = ['atomic_copy_file']
+__all__ = ['atomic_copy_file', 'atomic_write_bytes']

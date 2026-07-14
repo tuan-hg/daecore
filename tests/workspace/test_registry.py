@@ -1,11 +1,17 @@
 """Unit tests for the global workspace registry."""
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
 import pytest
 
 from daecore.workspace.registry import (
-    WorkspaceEntry,
     Registry,
+    WorkspaceEntry,
     load_registry,
     register_workspace,
     registry_exists,
@@ -69,6 +75,60 @@ class TestRegisterIdempotency:
         register_workspace(_entry(pid="ws-bbb", name="b", root="C:\\p\\b"))
         loaded = load_registry()
         assert {p.workspace_id for p in loaded.workspaces} == {"ws-aaa", "ws-bbb"}
+
+    def test_writer_observes_external_cross_process_lock(self, tmp_path):
+        """Registry publication must wait behind the user-wide writer lease."""
+        from daecore.daemon.filelock import acquire_held_lock
+        from daecore.daemon.lifecycle_gate import lifecycle_state_dir
+
+        lock_path = lifecycle_state_dir() / 'workspace-registry.lock'
+        holder = acquire_held_lock(lock_path)
+        assert holder is not None
+        marker = tmp_path / 'registered'
+        env = os.environ.copy()
+        env['PYTHONPATH'] = str(Path(__file__).resolve().parents[2] / 'src')
+        script = (
+            'from pathlib import Path\n'
+            'from daecore.workspace.registry import WorkspaceEntry, register_workspace\n'
+            'register_workspace(WorkspaceEntry('
+            'workspace_id="ws-child", display_name="child", root_path="C:/child"))\n'
+            f'Path({str(marker)!r}).write_text("done", encoding="utf-8")\n'
+        )
+        proc = subprocess.Popen([sys.executable, '-c', script], env=env)
+        try:
+            time.sleep(0.25)
+            assert not marker.exists(), 'writer bypassed the held registry lease'
+        finally:
+            holder.release()
+        assert proc.wait(timeout=10) == 0
+        assert marker.read_text(encoding='utf-8') == 'done'
+
+    def test_competing_process_registrations_preserve_every_row(self, tmp_path):
+        """Concurrent absorbs serialize read/merge/publish as one transaction."""
+        workers = 8
+        gate = tmp_path / 'go'
+        env = os.environ.copy()
+        env['PYTHONPATH'] = str(Path(__file__).resolve().parents[2] / 'src')
+        processes = []
+        for index in range(workers):
+            script = (
+                'import time\n'
+                'from pathlib import Path\n'
+                'from daecore.workspace.registry import WorkspaceEntry, register_workspace\n'
+                f'gate = Path({str(gate)!r})\n'
+                'while not gate.exists(): time.sleep(0.005)\n'
+                'register_workspace(WorkspaceEntry('
+                f'workspace_id="ws-{index}", display_name="repo-{index}", '
+                f'root_path="C:/repo-{index}"))\n'
+            )
+            processes.append(subprocess.Popen([sys.executable, '-c', script], env=env))
+        gate.write_text('go', encoding='utf-8')
+        for proc in processes:
+            assert proc.wait(timeout=20) == 0
+
+        assert {entry.workspace_id for entry in load_registry().workspaces} == {
+            f'ws-{index}' for index in range(workers)
+        }
 
 
 class TestWorkspaceForPath:

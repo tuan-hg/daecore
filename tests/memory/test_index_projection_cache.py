@@ -2,7 +2,6 @@
 embeds genuine content misses (the symmetric fix to the corpus embed cache)."""
 from __future__ import annotations
 
-import sqlite3
 import tempfile
 import unittest
 from pathlib import Path

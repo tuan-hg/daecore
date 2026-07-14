@@ -46,8 +46,8 @@ class DetectedStore:
 
     @property
     def install_should_refuse(self) -> bool:
-        """Only the `newer` schema branch is fatal."""
-        return self.verdict == 'newer'
+        """Refuse when existing records cannot be proved safe to adopt."""
+        return self.verdict in ('newer', 'unreadable')
 
     @property
     def needs_forward_migration(self) -> bool:

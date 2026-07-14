@@ -20,6 +20,8 @@ ACTIVE_RETRIEVAL_STATES = {
     MemoryState.DECAYED,
 }
 
+ARCHIVE_ELIGIBLE_STATES = ACTIVE_RETRIEVAL_STATES | {MemoryState.EXPIRED}
+
 
 def memory_budget_report(
     store,
@@ -119,7 +121,11 @@ def memory_compaction_plan(
         # ARCHIVED event per match), so it never clobbers that concurrent update
         # the way a whole-record update_many of the stale snapshot would.
         store.patch_matching_under_lock(
-            match=lambda record: record.id in archive_ids and not record.validated_use_count,
+            match=lambda record: (
+                record.id in archive_ids
+                and record.state in ARCHIVE_ELIGIBLE_STATES
+                and not record.validated_use_count
+            ),
             patch=_archive,
             apply=True,
             event_type=MemoryEventType.ARCHIVED,

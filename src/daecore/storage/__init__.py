@@ -334,6 +334,46 @@ def open_db(
     return conn
 
 
+def open_db_readonly(db_path: str | Path) -> sqlite3.Connection:
+    """Open an existing index for evidence-only reads without disk mutation.
+
+    Unlike :func:`open_db`, this boundary never creates a parent/database,
+    changes journal mode, sets writer pragmas, or opens a write-capable
+    connection. It is intended for planning, applicability, and diagnostic
+    probes that run before operator approval.
+    """
+    from daecore.storage.index_generations import resolve_index_path
+
+    resolved = resolve_index_path(Path(db_path)).resolve(strict=False)
+    wal_path = Path(f'{resolved}-wal')
+    if wal_path.exists() and wal_path.stat().st_size:
+        raise sqlite3.OperationalError(
+            'read-only evidence probe refused an index with uncheckpointed WAL data'
+        )
+    # Serving generations are immutable after atomic publication. SQLite's
+    # immutable URI bit is required even with mode=ro: on a WAL-mode database,
+    # plain read-only open may create -wal/-shm sidecars. Refusing non-empty
+    # WAL above keeps legacy/live files conservative rather than ignoring
+    # uncheckpointed evidence.
+    uri = f'{resolved.as_uri()}?mode=ro&immutable=1'
+    conn = sqlite3.connect(
+        uri,
+        uri=True,
+        check_same_thread=False,
+    )
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.enable_load_extension(True)
+        sqlite_vec.load(conn)
+        conn.enable_load_extension(False)
+        conn.execute('PRAGMA query_only=ON')
+        conn.execute('PRAGMA busy_timeout=5000')
+    except Exception:
+        conn.close()
+        raise
+    return conn
+
+
 _ORPHAN_TABLES = (
     # Multi-vector / HQE retrieval lane: tables remained from a prior
     # schema after the lane was removed (it regressed MRR@10 in eval).
@@ -543,15 +583,28 @@ def _table_present(cur: sqlite3.Cursor, name: str) -> bool:
 
 
 def _schema_is_future(existing_version: str | None) -> bool:
-    """True only when `existing_version` parses as a float strictly greater
-    than SCHEMA_VERSION — an index written by a newer daecore whose layout
-    this build cannot assume is safe to read. `None`, `'pre-versioned'`, and
-    any other non-numeric value are old-or-unknown, never future, and must
-    not refuse here; they fall through to the ordinary degrade path."""
+    """True when a dotted numeric schema version is newer than this build.
+
+    Component-wise comparison keeps multi-digit components ordered correctly
+    (``13.10`` is newer than ``13.9``). ``None``, ``'pre-versioned'``, and
+    other non-numeric values are old-or-unknown, never future, and fall through
+    to the ordinary degrade path.
+    """
     if existing_version is None:
         return False
+
+    def _parts(value: object) -> tuple[int, ...]:
+        text = str(value)
+        raw_parts = text.split('.')
+        if not raw_parts or any(not part.isdigit() for part in raw_parts):
+            raise ValueError(text)
+        parts = [int(part) for part in raw_parts]
+        while len(parts) > 1 and parts[-1] == 0:
+            parts.pop()
+        return tuple(parts)
+
     try:
-        return float(existing_version) > float(SCHEMA_VERSION)
+        return _parts(existing_version) > _parts(SCHEMA_VERSION)
     except (ValueError, TypeError):
         return False
 
@@ -595,7 +648,7 @@ def check_version_drift(
         return DriftReport(
             'schema-future', 'fail', False, False, True,
             f'Index schema_version {existing_version} is newer than this daecore '
-            f'understands (v{SCHEMA_VERSION}); refusing to read it. Upgrade daecore, '
+            f'understands (v{SCHEMA_VERSION}); refusing to read it. Run `daecore update`, '
             f'or rebuild with `daecore refresh`.',
         )
 

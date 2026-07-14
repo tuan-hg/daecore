@@ -1,4 +1,4 @@
-"""Durable per-rule retry/backoff state helpers (S4c reconciliation lifecycle)."""
+"""Durable per-rule retry/backoff state helpers."""
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
@@ -49,6 +49,18 @@ def test_eligibility_gates_on_backoff_and_cap():
     ) is False  # retry cap reached — needs an operator reconcile to clear
 
 
+def test_eligibility_accepts_legacy_naive_utc_deadlines():
+    future = (datetime.now(UTC) + timedelta(hours=1)).replace(tzinfo=None).isoformat()
+    past = (datetime.now(UTC) - timedelta(hours=1)).replace(tzinfo=None).isoformat()
+
+    assert ds.rule_is_eligible(
+        {'schema': {'attempts': 1, 'next_eligible_at': future}}, 'schema',
+    ) is False
+    assert ds.rule_is_eligible(
+        {'schema': {'attempts': 1, 'next_eligible_at': past}}, 'schema',
+    ) is True
+
+
 # --- Retry-state persistence: its OWN single-writer file, not the snapshot ---
 
 
@@ -67,6 +79,16 @@ def test_read_rule_failures_tolerant_of_absence_and_corruption(tmp_path):
     mixed = tmp_path / 'mixed.json'
     mixed.write_text('{"schema": {"attempts": 1}, "junk": 7}', encoding='utf-8')
     assert ds.read_rule_failures(mixed) == {'schema': {'attempts': 1}}  # drop non-dict rows
+
+
+def test_drift_state_readers_tolerate_invalid_utf8(tmp_path):
+    snapshot = tmp_path / 'drift-state.json'
+    failures = tmp_path / 'reconcile-failures.json'
+    snapshot.write_bytes(b'\xff\xfe')
+    failures.write_bytes(b'\xff\xfe')
+
+    assert ds.read_snapshot(snapshot) is None
+    assert ds.read_rule_failures(failures) == {}
 
 
 def test_write_rule_failures_empty_map_durably_clears(tmp_path):

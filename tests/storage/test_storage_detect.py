@@ -215,12 +215,41 @@ def test_render_install_notice_messages(fake_daecore_home):
     assert 'Refusing install' in notice
 
 
-def test_install_should_refuse_only_on_newer(fake_daecore_home):
-    """`install_should_refuse` is the install-orchestrator's gate.
+def test_install_banner_recognises_current_encrypted_store(
+    fake_daecore_home, capsys,
+):
+    """A repeat install must not describe the current encrypted store as fresh."""
+    encrypted = fake_daecore_home / 'projects' / 'default' / 'store.enc'
+    encrypted.parent.mkdir(parents=True)
+    encrypted.write_bytes(b'encrypted-store')
 
-    Verify the property only fires for `newer` — older + same +
-    no-store all permit install to continue.
-    """
+    from daecore.setup.install import _detect_and_report_memory_store
+
+    detected = _detect_and_report_memory_store()
+
+    assert detected.verdict == 'no-store'  # legacy compatibility probe remains unchanged
+    out = capsys.readouterr().out
+    assert 'existing encrypted memory store detected' in out
+    assert 'fresh store' not in out
+
+
+def test_install_banner_fails_closed_when_current_store_probe_errors(
+    fake_daecore_home, monkeypatch,
+):
+    """An unreadable current-store path is not equivalent to no store."""
+    from daecore.setup.install import _detect_and_report_memory_store
+
+    monkeypatch.setattr(
+        'daecore.paths.store_presence',
+        lambda: ('error', 'PermissionError: denied'),
+    )
+
+    with pytest.raises(OSError, match='PermissionError: denied'):
+        _detect_and_report_memory_store()
+
+
+def test_install_should_refuse_on_newer_or_unreadable(fake_daecore_home):
+    """Existing memory must be both compatible and readable."""
     detected = detect_existing_store()  # no-store
     assert detected.install_should_refuse is False
 
@@ -228,6 +257,12 @@ def test_install_should_refuse_only_on_newer(fake_daecore_home):
     detected = detect_existing_store()
     assert detected.verdict == 'same'
     assert detected.install_should_refuse is False
+
+    records = fake_daecore_home / 'memory' / 'records.jsonl'
+    records.write_text('not-json\n', encoding='utf-8')
+    detected = detect_existing_store()
+    assert detected.verdict == 'unreadable'
+    assert detected.install_should_refuse is True
 
     # Newer.
     (fake_daecore_home / 'memory' / 'records.jsonl').unlink()
@@ -260,19 +295,20 @@ def test_run_install_short_circuits_on_newer_schema(
                             lambda _opts, _n=name: fired.append(_n) or 0)
 
     opts = InstallOptions(
-        skip=frozenset(),
+        skip=frozenset(install_mod.STEP_NAMES),
         yes=True,
         refresh_templates=False,
         project_root=project,
         config_path=None,
-        host=('all',),
+        host=('detected',),
         scope=None,
     )
     rc = run_install(opts)
     assert rc == 1
     assert fired == [], f'step runners should not have fired; got {fired}'
-    out = capsys.readouterr().out
-    assert 'Refusing install' in out
+    captured = capsys.readouterr()
+    assert 'memory-store compatibility refused install' in captured.err
+    assert 'newer' in captured.err
 
 
 def test_run_install_proceeds_on_same_schema(
@@ -291,19 +327,19 @@ def test_run_install_proceeds_on_same_schema(
                             lambda _opts, _n=name: 0)
 
     opts = InstallOptions(
-        skip=frozenset(),
+        skip=frozenset(install_mod.STEP_NAMES),
         yes=True,
         refresh_templates=False,
         project_root=project,
         config_path=None,
-        host=('all',),
+        host=('detected',),
         scope=None,
     )
     rc = run_install(opts)
-    assert rc == 0
-    out = capsys.readouterr().out
-    assert '4 records' in out
-    assert 'continuing' in out
+    assert rc == 4
+    captured = capsys.readouterr()
+    assert 'Needs attention' in captured.out
+    assert 'memory-store compatibility refused install' not in captured.err
 
 
 def test_run_install_proceeds_on_no_store(
@@ -321,15 +357,16 @@ def test_run_install_proceeds_on_no_store(
                             lambda _opts, _n=name: 0)
 
     opts = InstallOptions(
-        skip=frozenset(),
+        skip=frozenset(install_mod.STEP_NAMES),
         yes=True,
         refresh_templates=False,
         project_root=project,
         config_path=None,
-        host=('all',),
+        host=('detected',),
         scope=None,
     )
     rc = run_install(opts)
-    assert rc == 0
-    out = capsys.readouterr().out
-    assert 'no existing memory store' in out
+    assert rc == 4
+    captured = capsys.readouterr()
+    assert 'Needs attention' in captured.out
+    assert 'memory-store compatibility refused install' not in captured.err

@@ -13,11 +13,10 @@ from __future__ import annotations
 import pytest
 
 from daecore.memory.coordinates import EpistemicClass
-from daecore.salience.gate import _FLOOR_CLASSES, GateConfig, apply_gate
 from daecore.salience.candidate import SalienceCandidate
+from daecore.salience.gate import _FLOOR_CLASSES, GateConfig, apply_gate
 from daecore.salience.situation import SituationVector
 from daecore.salience.stats import SessionState
-
 
 # ---------------------------------------------------------------------------
 # 1. Enum shape
@@ -167,8 +166,8 @@ class TestRenameMigrationOnRead:
     also lives in tests/memory/test_schema_v1_v2_backcompat.py.)"""
 
     def test_legacy_on_disk_value_reads_back_as_confirmed(self, tmp_path):
-        from daecore.memory.store import MemoryStore
         from daecore.memory.schema import MemoryEventType
+        from daecore.memory.store import MemoryStore
         from daecore.time_utils import utc_now
 
         store = MemoryStore(tmp_path)

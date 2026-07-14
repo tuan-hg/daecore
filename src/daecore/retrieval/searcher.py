@@ -282,6 +282,7 @@ class SemanticSearcher:
         db_path,
         embedder_model: str | None = None,
         reranker_model: str | None = None,
+        announce_drift: bool = True,
     ):
         # Explicit `embedder_model` / `reranker_model` thread the
         # `Config.*` values through. `None` falls back to the env-time
@@ -295,6 +296,7 @@ class SemanticSearcher:
         self._reranker_init_attempted = False
         self._reranker_failed_at: float | None = None
         self._drift: storage.DriftReport | None = None
+        self._announce_drift = announce_drift
         self._rowids_cache: dict[str, set[int]] = {}
         self._facet_rowids_cache: dict[tuple, set[int]] = {}
         self._workspace_rowids_cache: dict[tuple, set[int]] = {}
@@ -319,6 +321,7 @@ class SemanticSearcher:
     # ------------------------------------------------------------------
 
     def _load(self):
+        self._drift = None
         # Resolve a logical index path to its installed generation before the
         # existence gate: the bare path may not exist under a pointer layout,
         # and bailing here would leave conn=None silently for a valid index.
@@ -345,7 +348,7 @@ class SemanticSearcher:
             self.conn = None
             raise storage.SchemaMismatchError(report.message)
         self._drift = report
-        if report.degraded:
+        if report.degraded and self._announce_drift:
             # Loud like the reranker fallback — a degrade must never be silent.
             print(f"daecore: index degraded — {report.message}", file=sys.stderr)
 

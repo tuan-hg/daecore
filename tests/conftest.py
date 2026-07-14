@@ -195,13 +195,25 @@ def _daecore_env_isolation(tmp_path):
     Snapshotting still matters because several legacy unittest-style tests
     mutate ``os.environ`` directly instead of using pytest's monkeypatch.
     """
-    managed_non_daecore = {'HOME', 'USERPROFILE', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR'}
+    managed_non_daecore = {
+        'HOME',
+        'USERPROFILE',
+        'CODEX_HOME',
+        'CLAUDE_CONFIG_DIR',
+        'LOCALAPPDATA',
+        'XDG_RUNTIME_DIR',
+        'XDG_STATE_HOME',
+    }
     snapshot = {
         k: v for k, v in os.environ.items()
         if k.startswith('DAECORE_') or k in managed_non_daecore
     }
     isolated = tmp_path / 'daecore-env'
     isolated_home = isolated / 'user-home'
+    # The production control plane must remain outside every removable home.
+    # Some tests deliberately model the whole ``tmp_path`` as DAECORE_HOME, so
+    # place the per-test platform control base in a sibling, not beneath it.
+    isolated_control = tmp_path.parent / 'daecore-control' / tmp_path.name
     for key in (
         'DAECORE_HOME',
         'DAECORE_MEMORY_HOME',
@@ -219,10 +231,16 @@ def _daecore_env_isolation(tmp_path):
     os.environ.update({
         'HOME': str(isolated_home),
         'USERPROFILE': str(isolated_home),
+        # The uninstall/startup control plane is intentionally independent of
+        # DAECORE_HOME. Tests must isolate the platform base explicitly so a
+        # real user-wide lifecycle or transaction record is never observed.
+        'LOCALAPPDATA': str(isolated_control / 'local-app-data'),
+        'XDG_STATE_HOME': str(isolated_control / 'xdg-state'),
         'DAECORE_QUERY_LOG_PATH': str(isolated / 'queries.jsonl'),
         'DAECORE_EVAL_CANDIDATES_PATH': str(isolated / 'eval_candidates.jsonl'),
         'DAECORE_REINDEX_LOG_PATH': str(isolated / 'reindex_events.jsonl'),
     })
+    os.environ.pop('XDG_RUNTIME_DIR', None)
     try:
         yield
     finally:

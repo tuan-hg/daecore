@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from daecore.time_utils import utc_now
 from daecore.salience.stats import SessionState, SessionStateRegistry
+from daecore.time_utils import utc_now
 
 
 class SessionStateTests:

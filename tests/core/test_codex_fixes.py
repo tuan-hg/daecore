@@ -226,15 +226,15 @@ class ScannerFlagPersistenceTests:
 
 class WarmupNonBlockingTests:
     def test_cli_source_spawns_warmup_on_thread(self):
-        """`cmd_serve` hands warmup to a background daemon thread."""
+        """The delegated serve lifecycle hands warmup to a daemon thread."""
         src = (ROOT / 'src' / 'daecore' / 'cli' / 'daemon_commands.py').read_text(encoding='utf-8')
-        start = src.find('def cmd_serve(')
+        start = src.find('def _cmd_serve_with_lifecycle_lease(')
         assert start >= 0
         end = src.find('\ndef ', start + 1)
         body = src[start:end] if end > 0 else src[start:]
 
         assert 'target=_preflight_warmup' in body, (
-            'cmd_serve must hand warmup to a background thread so a cold '
+            'the serve lifecycle must hand warmup to a background thread so a cold '
             'model load cannot exceed the launcher readiness budget'
         )
         direct_call_lines = [

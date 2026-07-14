@@ -15,7 +15,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import tempfile
+import threading
+import time
 import tomllib
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,6 +27,9 @@ from pathlib import Path
 from daecore.paths import home
 
 REGISTRY_VERSION = 1
+_ACTIVE_WORKSPACE_WRITE_LOCK = threading.Lock()
+_REGISTRY_LOCK_TIMEOUT_SECONDS = 10.0
+_REGISTRY_LOCK_POLL_SECONDS = 0.01
 
 
 @dataclass(frozen=True)
@@ -130,6 +137,33 @@ def registry_exists() -> bool:
     return registry_path().exists()
 
 
+def registry_writer_lock_path() -> Path:
+    """Stable user-wide writer lock outside the removable Daecore home."""
+    from daecore.daemon.lifecycle_gate import lifecycle_state_dir
+
+    return lifecycle_state_dir() / 'workspace-registry.lock'
+
+
+@contextmanager
+def _registry_writer_lock():
+    """Serialize registry read/compare/merge/publication across processes."""
+    from daecore.daemon.filelock import acquire_held_lock
+
+    deadline = time.monotonic() + _REGISTRY_LOCK_TIMEOUT_SECONDS
+    lock = acquire_held_lock(registry_writer_lock_path())
+    while lock is None and time.monotonic() < deadline:
+        time.sleep(_REGISTRY_LOCK_POLL_SECONDS)
+        lock = acquire_held_lock(registry_writer_lock_path())
+    if lock is None:
+        raise TimeoutError(
+            'timed out waiting for the workspace registry writer lock'
+        )
+    try:
+        yield
+    finally:
+        lock.release()
+
+
 def load_registry() -> Registry:
     """Load the registry, or an empty Registry when no registry file exists.
 
@@ -184,28 +218,45 @@ def load_registry() -> Registry:
     )
 
 
-def save_registry(registry: Registry) -> Path:
-    """Atomically write the registry to `$DAECORE_HOME/config.toml`."""
+def _save_registry_unlocked(registry: Registry) -> Path:
+    """Publish a registry while the caller owns the cross-process lock."""
+    from daecore._atomic_file import atomic_write_bytes
+
     path = registry_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    text = _emit_registry(registry)
-    tmp = path.with_suffix(".toml.tmp")
-    tmp.write_text(text, encoding="utf-8")
-    tmp.replace(path)
+    payload = _emit_registry(registry).encode('utf-8')
+    if not atomic_write_bytes(path, payload):
+        raise OSError(f'could not durably publish workspace registry {path}')
     return path
 
 
-def register_workspace(entry: WorkspaceEntry) -> Registry:
+def save_registry(registry: Registry) -> Path:
+    """Atomically write the registry under the user-wide writer lock."""
+    with _registry_writer_lock():
+        return _save_registry_unlocked(registry)
+
+
+def register_workspace(
+    entry: WorkspaceEntry,
+    *,
+    expected_registry: Registry | None = None,
+) -> Registry:
     """Add or replace `entry` (matched by workspace_id) and persist. Returns the
     updated registry. Idempotent: re-absorbing a workspace updates its row in
     place rather than duplicating it."""
-    current = load_registry()
-    kept = tuple(p for p in current.workspaces if p.workspace_id != entry.workspace_id)
-    updated = Registry(
-        workspaces=(*kept, entry),
-        registry_version=current.registry_version,
-    )
-    save_registry(updated)
+    with _registry_writer_lock():
+        current = load_registry()
+        if expected_registry is not None and current != expected_registry:
+            raise ValueError(
+                'workspace registry changed after action-plan resolution; '
+                'refusing to overwrite concurrent operator state'
+            )
+        kept = tuple(p for p in current.workspaces if p.workspace_id != entry.workspace_id)
+        updated = Registry(
+            workspaces=(*kept, entry),
+            registry_version=current.registry_version,
+        )
+        _save_registry_unlocked(updated)
     return updated
 
 
@@ -277,9 +328,30 @@ def write_active_workspace(workspace_id: str) -> Path:
         },
         ensure_ascii=False,
     )
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(payload, encoding="utf-8")
-    tmp.replace(path)
+    # Windows can transiently reject two concurrent replacements of the same
+    # destination even when each writer has its own temporary file. Serialize
+    # the narrow publish window in-process; cross-process writers still rely on
+    # the operating system's atomic same-directory replace.
+    with _ACTIVE_WORKSPACE_WRITE_LOCK:
+        tmp: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=path.parent,
+                prefix=f".{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as stream:
+                tmp = Path(stream.name)
+                stream.write(payload)
+            tmp.replace(path)
+        finally:
+            if tmp is not None:
+                try:
+                    tmp.unlink()
+                except FileNotFoundError:
+                    pass
     return path
 
 
@@ -331,6 +403,7 @@ __all__ = [
     "register_workspace",
     "registry_exists",
     "registry_path",
+    "registry_writer_lock_path",
     "save_registry",
     "active_workspace_path",
     "read_active_workspace",

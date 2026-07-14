@@ -1,8 +1,6 @@
 """Unit tests for the deterministic facet classifier."""
 from __future__ import annotations
 
-import pytest
-
 from daecore.config.schema import OverrideConfig, RootConfig
 from daecore.retrieval import facet_classifier as fc
 

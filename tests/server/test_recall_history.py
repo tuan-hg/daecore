@@ -208,13 +208,9 @@ class RecentMemoryItemsTests(unittest.TestCase):
             patch('daecore.server.search._s', create=True),
             patch('daecore.memory.MemoryStore', return_value=fake_store),
         ):
-            import daecore.server.search as _search_mod
-            orig_get_config = getattr(_search_mod, '_get_config_ref', None)
-
             # Patch via the lazy import path used inside _recent_memory_items
             import daecore.server as _sv
             orig_gc = _sv._get_config
-            orig_store = None
             import daecore.memory as _dm
             orig_store_cls = _dm.MemoryStore
 
@@ -249,8 +245,8 @@ class RecentMemoryItemsTests(unittest.TestCase):
             list_records=lambda include_inactive=False: recs,
         )
 
-        import daecore.server as _sv
         import daecore.memory as _dm
+        import daecore.server as _sv
         orig_gc = _sv._get_config
         orig_store_cls = _dm.MemoryStore
         _sv._get_config = lambda: types.SimpleNamespace()
@@ -276,8 +272,8 @@ class RecentMemoryItemsTests(unittest.TestCase):
         fake_store = types.SimpleNamespace(
             list_records=lambda include_inactive=False: [rec],
         )
-        import daecore.server as _sv
         import daecore.memory as _dm
+        import daecore.server as _sv
         orig_gc, orig_store_cls = _sv._get_config, _dm.MemoryStore
         _sv._get_config = lambda: types.SimpleNamespace()
         _dm.MemoryStore = lambda cfg: fake_store
@@ -307,8 +303,8 @@ class RecentMemoryItemsTests(unittest.TestCase):
             list_records=lambda include_inactive=False: recs,
         )
 
-        import daecore.server as _sv
         import daecore.memory as _dm
+        import daecore.server as _sv
         orig_gc = _sv._get_config
         orig_store_cls = _dm.MemoryStore
         _sv._get_config = lambda: types.SimpleNamespace()
@@ -374,8 +370,8 @@ class RecentMemoryItemsScopeTests(unittest.TestCase):
             repo_root='/tmp/project-a',
         )
 
-        import daecore.server as _sv
         import daecore.memory as _dm
+        import daecore.server as _sv
         orig_gc = _sv._get_config
         orig_store_cls = _dm.MemoryStore
         orig_detect = _sv._detect_scope

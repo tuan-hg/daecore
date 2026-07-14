@@ -187,7 +187,7 @@ class ClassifyBatchOrderTests(unittest.TestCase):
             with mock.patch.object(cc, 'BATCH_SIZE', 3):
                 stamps = clf.classify_batch(texts)
 
-        for t, s in zip(texts, stamps):
+        for t, s in zip(texts, stamps, strict=False):
             expected = min(len(t), cc.PREMISE_CHARS) / 10000.0
             for facet in FACETS:
                 self.assertAlmostEqual(s.posteriors[facet], expected)

@@ -89,6 +89,26 @@ class AutoToolRegistrationTests(unittest.TestCase):
 
 
 class HealthToolTests(unittest.TestCase):
+    def test_health_proves_memory_plane_when_index_is_missing(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        index_path = Path(tmp.name) / 'missing-index.db'
+        toml = f'[index]\npath = "{index_path.as_posix()}"\n' + _BASIC_TOML
+        server, _ = _load_server_with_config(toml)
+        old_memory_health_block = server._memory_health_block
+        server._memory_health_block = lambda _config: (
+            '  memory_path:   test-memory\n'
+            '  memories:      0 records (0 active), 0 events, 0 edges'
+        )
+        try:
+            out = server.health()
+        finally:
+            server._memory_health_block = old_memory_health_block
+
+        self.assertIn('index missing', out)
+        self.assertIn('memory_path:   test-memory', out)
+        self.assertIn('memories:      0 records', out)
+
     def test_health_reports_last_index_duration(self):
         from daecore import storage
         from daecore.retrieval.indexer import LAST_INDEX_DURATION_MS_META
@@ -125,6 +145,18 @@ class HealthToolTests(unittest.TestCase):
                 os.environ['DAECORE_MCP_TOOL_TIMEOUT_SEC'] = previous_timeout
 
         self.assertIn('last_index_duration: 1234 ms (1.23s)', out)
+
+
+class PublicToolInventoryTests(unittest.TestCase):
+    def test_registered_tools_match_authoritative_inventory_exactly(self):
+        # Reload through the shared isolation helper: earlier server tests
+        # intentionally mutate/reload the module and install a lightweight
+        # FastMCP double in sys.modules.
+        server, _ = _load_server_with_config(_BASIC_TOML)
+        from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES
+
+        registered = frozenset(server.mcp._tools)
+        self.assertEqual(registered, PUBLIC_MCP_TOOL_NAMES)
 
 
 class ReconstituteErrorsTests(unittest.TestCase):

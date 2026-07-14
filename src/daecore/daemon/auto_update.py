@@ -36,6 +36,12 @@ from typing import Any
 
 from daecore._atomic_file import atomic_copy_file
 from daecore.daemon._version_util import parse_version_tuple
+from daecore.daemon.filelock import (
+    HeldFileLock,
+    acquire_held_lock,
+    pid_is_alive,
+    read_lock_state,
+)
 
 PYPI_JSON_URL = 'https://pypi.org/pypi/daecore/json'
 """PyPI's per-project JSON metadata endpoint for daecore."""
@@ -95,75 +101,8 @@ class AutoUpdateCheckResult:
     install_outcome: InstallOutcome | None = None
 
 
-@dataclass
-class UpdateLock:
-    """Process-held exclusive lock for one update transaction."""
-
-    path: Path
-    _handle: Any
-    _unlock: Callable[[int], None]
-    _released: bool = False
-
-    def touch(self) -> None:
-        """Refresh the lock's mtime without changing ownership or state.
-
-        Legacy, non-authoritative hint only: readers decide "in progress"
-        from the JSON ``state``/``pid`` written at acquire time and the
-        recorded pid's liveness, never from elapsed mtime. Kept so any
-        reader that still glances at mtime sees it move during a long
-        install.
-        """
-        if self._released:
-            return
-        try:
-            os.utime(self.path, None)
-        except OSError:
-            pass
-
-    def release(self) -> None:
-        """Publish the idle state, stale its mtime, and release the OS lock.
-
-        The idle ``state`` is what every reader keys on; the staled mtime
-        is a legacy hint only, kept for any reader that predates the
-        pid-liveness protocol.
-        """
-        if self._released:
-            return
-        try:
-            try:
-                _write_update_lock_state(
-                    self._handle,
-                    {'pid': None, 'state': 'idle'},
-                )
-            except OSError:
-                pass
-            try:
-                stale = time.time() - 3600
-                os.utime(self.path, (stale, stale))
-            except OSError:
-                pass
-        finally:
-            try:
-                self._unlock(self._handle.fileno())
-            except OSError:
-                pass
-            finally:
-                self._handle.close()
-                self._released = True
-
-    def __enter__(self) -> UpdateLock:
-        return self
-
-    def __exit__(self, *_exc: object) -> None:
-        self.release()
-
-
-def _write_update_lock_state(handle: Any, payload: dict[str, Any]) -> None:
-    handle.seek(0)
-    handle.write(json.dumps(payload).encode('utf-8'))
-    handle.truncate()
-    handle.flush()
-    os.fsync(handle.fileno())
+UpdateLock = HeldFileLock
+"""Compatibility name for the shared process-held file-lock primitive."""
 
 
 def acquire_update_lock(lock_path: Path) -> UpdateLock | None:
@@ -177,59 +116,10 @@ def acquire_update_lock(lock_path: Path) -> UpdateLock | None:
     remains only as a best-effort freshness hint for any reader that
     predates the pid-liveness protocol.
     """
-    import errno as _errno
-
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    if os.name == 'nt':
-        import msvcrt
-
-        def _lock(fd: int) -> None:
-            os.lseek(fd, 0, os.SEEK_SET)
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-
-        def _unlock(fd: int) -> None:
-            os.lseek(fd, 0, os.SEEK_SET)
-            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-    else:
-        import fcntl
-
-        def _lock(fd: int) -> None:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-
-        def _unlock(fd: int) -> None:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-
-    flags = os.O_RDWR | os.O_CREAT | getattr(os, 'O_BINARY', 0)
-    raw_fd = os.open(lock_path, flags, 0o600)
-    try:
-        handle = os.fdopen(raw_fd, 'r+b')
-    except OSError:
-        os.close(raw_fd)
-        raise
-
-    try:
-        handle.seek(0)
-        try:
-            _lock(handle.fileno())
-        except OSError as exc:
-            if exc.errno in {_errno.EACCES, _errno.EAGAIN}:
-                handle.close()
-                return None
-            raise
-        try:
-            _write_update_lock_state(handle, {'pid': os.getpid(), 'state': 'active'})
-            os.utime(lock_path, None)
-        except OSError:
-            try:
-                _unlock(handle.fileno())
-            finally:
-                handle.close()
-            raise
-    except Exception:
-        if not handle.closed:
-            handle.close()
-        raise
-    return UpdateLock(path=lock_path, _handle=handle, _unlock=_unlock)
+    lock = acquire_held_lock(lock_path)
+    if lock is not None:
+        lock.touch()
+    return lock
 
 
 @dataclass
@@ -418,6 +308,7 @@ class InstallOutcome:
     status: str  # 'installed' | 'noop' | 'refused' | 'error'
     target_dir: Path | None = None
     detail: str = ''
+    operation: str = 'installed'  # 'installed' | 'adopted-existing' | 'noop' | 'error'
 
 
 def install_side_by_side(
@@ -470,6 +361,7 @@ def install_side_by_side(
                 status='noop',
                 target_dir=target_dir,
                 detail=f'already current: {target_dir}',
+                operation='noop',
             )
         # Adopt the existing complete build: skip create/pip, flip onto it.
         # When `current` is broken (points at a deleted dir) this also repairs
@@ -477,7 +369,7 @@ def install_side_by_side(
         return _flip_and_emit(
             root, target_dir, target_version,
             prior_dir=current_now, flip_current_symlink=flip_current_symlink,
-            detail_verb='adopted existing',
+            operation='adopted-existing',
         )
 
     # Absent, or an INCOMPLETE dir from an interrupted install: (re)build.
@@ -497,12 +389,13 @@ def install_side_by_side(
             status='error',
             target_dir=None,
             detail=f'install failed: {exc}',
+            operation='error',
         )
 
     return _flip_and_emit(
         root, target_dir, target_version,
         prior_dir=current_now, flip_current_symlink=flip_current_symlink,
-        detail_verb='installed',
+        operation='installed',
     )
 
 
@@ -545,7 +438,7 @@ def _flip_and_emit(
     *,
     prior_dir: Path | None,
     flip_current_symlink: Callable[[Path, Path], None] | None,
-    detail_verb: str,
+    operation: str,
 ) -> InstallOutcome:
     """Flip ``current`` onto ``target_dir`` and record the install event.
 
@@ -567,6 +460,7 @@ def _flip_and_emit(
             status='error',
             target_dir=target_dir,
             detail=f'symlink flip failed: {exc}',
+            operation='error',
         )
     _refresh_stable_relay(target_dir)
     _emit_install_event(
@@ -577,7 +471,11 @@ def _flip_and_emit(
     return InstallOutcome(
         status='installed',
         target_dir=target_dir,
-        detail=f'{detail_verb} {target_version} at {target_dir}',
+        detail=(
+            f'{"adopted existing" if operation == "adopted-existing" else "installed"} '
+            f'{target_version} at {target_dir}'
+        ),
+        operation=operation,
     )
 
 
@@ -753,53 +651,8 @@ def run_auto_update_check(
 
 
 def _update_lock_pid_is_alive(pid: int) -> bool:
-    """Liveness probe for the pid recorded in `update.lock`'s JSON state.
-
-    Mirrors `mcp_launcher._update_lock_pid_is_alive` -- duplicated rather
-    than imported. `mcp_launcher` is a thin, stdlib-only launcher that
-    must never import this (or any) daemon module, and this reader must
-    not import the launcher script either, so each side keeps its own
-    copy; keep the two bodies in sync if either changes.
-
-    Deliberately separate from a PROCESS_QUERY_LIMITED_INFORMATION-based
-    helper elsewhere in the codebase (`mcp_launcher._process_alive`,
-    `storage.janitor._pid_alive`): those treat a Windows ACCESS_DENIED as
-    "alive" -- a carve-out for daemons a sandboxed MCP host cannot
-    inspect. An update-lock holder is always this daemon's own spawned
-    updater (same user), so the minimal SYNCHRONIZE right is enough and a
-    plain OpenProcess failure means dead; no ACCESS_DENIED carve-out
-    applies here.
-
-    Windows: `OpenProcess(SYNCHRONIZE, False, pid)` -- a nonzero handle
-    means the pid is a live process (closed immediately; this is a probe,
-    not a retained handle). Never `os.kill` on Windows: signal 0 there can
-    actually terminate the target instead of merely probing it.
-
-    POSIX: `os.kill(pid, 0)` -- `ProcessLookupError` means the pid is
-    gone, `PermissionError` means it exists but signaling it needs a
-    privilege this process lacks (still alive), and a clean return also
-    means alive.
-    """
-    if pid <= 0:
-        return False
-    if os.name == 'nt':
-        import ctypes
-        synchronize = 0x00100000  # SYNCHRONIZE -- minimal right, just probing liveness
-        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-        handle = kernel32.OpenProcess(synchronize, False, pid)
-        if not handle:
-            return False
-        kernel32.CloseHandle(handle)
-        return True
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
+    """Compatibility wrapper around the shared held-lock liveness probe."""
+    return pid_is_alive(pid)
 
 
 def _read_update_lock_state(lock_path: Path) -> dict | None:
@@ -810,10 +663,7 @@ def _read_update_lock_state(lock_path: Path) -> dict | None:
     miss could let a second updater create+lock a NEW inode while the
     first is still mid-install.
     """
-    try:
-        return json.loads(lock_path.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return None
+    return read_lock_state(lock_path)
 
 
 def _manual_update_lock_is_fresh() -> bool:

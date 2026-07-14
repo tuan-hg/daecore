@@ -6,6 +6,7 @@ mirroring test_server_conflict_validation.py's harness.
 import tempfile
 import types
 import unittest
+from datetime import UTC
 from pathlib import Path
 
 from tests._server_test_helpers import (  # noqa: E402
@@ -45,6 +46,7 @@ class SyncRecordIndexTests(unittest.TestCase):
 
     def test_sync_dispatches_project_for_live_remove_for_terminal(self):
         from unittest.mock import patch
+
         from daecore.memory.schema import MemoryRecord, MemoryState, MemoryTier
         from daecore.server import lifecycle
         live = MemoryRecord(id='m1', content='x', tier=MemoryTier.LONG, state=MemoryState.ACTIVE)
@@ -58,6 +60,7 @@ class SyncRecordIndexTests(unittest.TestCase):
 
     def test_sync_safe_tolerates_none_and_contains_errors(self):
         from unittest.mock import patch
+
         from daecore.memory.schema import MemoryRecord, MemoryState, MemoryTier
         from daecore.server import lifecycle
         lifecycle._sync_record_index_safe(None)    # vanished record → no-op, must not raise
@@ -624,6 +627,7 @@ class TerminalCollapseGuardTests(unittest.TestCase):
         # crashed merge leaves the consolidated record minted HIDDEN, and a retry must
         # re-find + activate it (not mint a duplicate, not be blocked as "retired").
         from unittest import mock
+
         from daecore.memory.correction import CorrectionError
         from daecore.memory.schema import MemoryState
         server, _ = _load_server_with_config(_BASIC_TOML)
@@ -684,13 +688,13 @@ class AsOfReadOnlyTests(unittest.TestCase):
         # winner ('semantic') doesn't contain it, so current-state search misses.
         # The as_of historical augmentation must find the retired record and
         # resolve it to the belief at T.
-        from datetime import datetime, timezone
+        from datetime import datetime
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
             store = _fresh_store(server)
             old = store.remember('The primary index is lexical.', scope='daecore',
-                                 now=datetime(2026, 1, 1, tzinfo=timezone.utc))
+                                 now=datetime(2026, 1, 1, tzinfo=UTC))
             server.supersede_memory(
                 target_memory_id=old.id, correction_reason='switched the index strategy',
                 new_content='The primary index is semantic.',
@@ -704,7 +708,7 @@ class AsOfReadOnlyTests(unittest.TestCase):
         # a time-travel read must keep it hidden. Only SUPERSEDED predecessors are
         # historically resurrectable — re-admitting QUARANTINED/ARCHIVED/EXPIRED
         # would bypass the lifecycle gate.
-        from datetime import datetime, timezone
+        from datetime import datetime
 
         from daecore.memory.schema import MemoryState
         server, _ = _load_server_with_config(_BASIC_TOML)
@@ -712,7 +716,7 @@ class AsOfReadOnlyTests(unittest.TestCase):
             server._state._config = _temp_cfg(td)
             store = _fresh_store(server)
             rec = store.remember('Held flag is quarantinedtokenxyz.', scope='daecore',
-                                 now=datetime(2026, 1, 1, tzinfo=timezone.utc))
+                                 now=datetime(2026, 1, 1, tzinfo=UTC))
             # QUARANTINED is the runtime (MemoryState) axis the resolve_history
             # filter keys on; lifecycle_state is a separate axis, left valid.
             rec.state = MemoryState.QUARANTINED
@@ -726,15 +730,15 @@ class AsOfReadOnlyTests(unittest.TestCase):
         # term. One query term matches a current ACTIVE memory; the other lives ONLY
         # in a retired predecessor. Both must resolve at T — the historical
         # augmentation runs on EVERY as_of read, not only when the set is empty.
-        from datetime import datetime, timezone
+        from datetime import datetime
         server, _ = _load_server_with_config(_BASIC_TOML)
         with tempfile.TemporaryDirectory() as td:
             server._state._config = _temp_cfg(td)
             store = _fresh_store(server)
             store.remember('The deploy pipeline uses canaryword.', scope='daecore',
-                           now=datetime(2026, 1, 1, tzinfo=timezone.utc))
+                           now=datetime(2026, 1, 1, tzinfo=UTC))
             old = store.remember('The cache layer uses predword.', scope='daecore',
-                                 now=datetime(2026, 1, 1, tzinfo=timezone.utc))
+                                 now=datetime(2026, 1, 1, tzinfo=UTC))
             server.supersede_memory(
                 target_memory_id=old.id, correction_reason='swapped cache',
                 new_content='The cache layer uses replacementword.',

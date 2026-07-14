@@ -23,7 +23,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from daecore.parsers import ChunkDict, expand_paths, relpath
+from daecore.parsers import ChunkDict, expand_paths, read_source_text, relpath
 
 # ----------------------------------------------------------------------------
 # Helpers shared by parsers
@@ -382,26 +382,29 @@ def parse_dated_entries(
     current_date: str | None = None
     rel = relpath(filepath, repo_root)
 
-    with open(filepath, encoding='utf-8', errors='replace') as f:
-        for line in f:
-            line = line.strip()
-            date_match = re.match(r'^## (\d{4}-\d{2}-\d{2})', line)
-            if date_match:
-                current_date = date_match.group(1)
-                continue
-            if line.startswith('- ') and len(line) > 20:
-                type_match = label_re.match(line)
-                entry_type = type_match.group(1) if type_match else 'UNKNOWN'
-                embedded = bullet_date_re.match(line)
-                bullet_date = embedded.group(1) if embedded else current_date
-                _append_sized_chunks(
-                    chunks,
-                    source=source_name,
-                    source_path=rel,
-                    content=line[2:],
-                    date=bullet_date,
-                    type=entry_type,
-                )
+    try:
+        lines = read_source_text(filepath).splitlines()
+    except OSError:
+        return []
+    for line in lines:
+        line = line.strip()
+        date_match = re.match(r'^## (\d{4}-\d{2}-\d{2})', line)
+        if date_match:
+            current_date = date_match.group(1)
+            continue
+        if line.startswith('- ') and len(line) > 20:
+            type_match = label_re.match(line)
+            entry_type = type_match.group(1) if type_match else 'UNKNOWN'
+            embedded = bullet_date_re.match(line)
+            bullet_date = embedded.group(1) if embedded else current_date
+            _append_sized_chunks(
+                chunks,
+                source=source_name,
+                source_path=rel,
+                content=line[2:],
+                date=bullet_date,
+                type=entry_type,
+            )
     return chunks
 
 
@@ -448,66 +451,69 @@ def parse_dated_incidents(
     entry_re = re.compile(r'^(\d{4}-\d{2}-\d{2})\s*[-–—]?\s*(.*)')
     lead_dash_re = re.compile(r'^[-–—]\s*')  # one leading decoration dash only
 
-    with open(filepath, encoding='utf-8', errors='replace') as f:
-        for line in f:
-            stripped = line.strip()
-            if stripped.startswith('## '):
-                heading = stripped[3:].strip()
-                grp = group_re.match(heading)
-                if grp:
-                    # Compaction group header: a date context the entries below
-                    # inherit; the group line is not itself an entry.
-                    current_date = grp.group(1)
-                    current_title = None
-                    continue
-                # Entry header: drop a single leading decoration dash, then read
-                # an optional leading date. A dateless entry keeps the current
-                # date (nearest preceding dated entry / group header).
-                heading = lead_dash_re.sub('', heading).strip()
-                dated = entry_re.match(heading)
-                if dated:
-                    current_date = dated.group(1)
-                    current_title = dated.group(2).strip() or None
-                else:
-                    current_title = heading or None
-                    # A header leading with a year-like token that did NOT parse
-                    # as an ISO date (a localized date the grammar can't read) is
-                    # a new entry with an unreadable date: drop the inherited
-                    # date so its bullets are NULL-dated, not misdated to the
-                    # previous entry. Letter-leading titles still inherit (the
-                    # archive group-header / dateless-continuation case).
-                    if re.match(r'\d{4}', heading):
-                        current_date = None
+    try:
+        lines = read_source_text(filepath).splitlines()
+    except OSError:
+        return []
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith('## '):
+            heading = stripped[3:].strip()
+            grp = group_re.match(heading)
+            if grp:
+                # Compaction group header: a date context the entries below
+                # inherit; the group line is not itself an entry.
+                current_date = grp.group(1)
+                current_title = None
                 continue
-            if current_date is None and current_title is None:
-                # No header context at all — a bullet before any heading cannot
-                # be attached to an entry, so skip it. A bullet under a header
-                # whose date was unreadable (current_title set, current_date
-                # None) is still emitted below, NULL-dated rather than dropped.
-                continue
-            bullet_match = bullet_re.match(stripped)
-            if not bullet_match:
-                continue
-            label = bullet_match.group(1).strip()
-            body = bullet_match.group(2).strip()
-            if not body:
-                continue
-            date_label = current_date or 'undated'
-            if current_title is not None:
-                content = f"{current_title}\n**{label}:** {body}"
-                section_path = f'## {date_label} — {current_title} :: {label}'
+            # Entry header: drop a single leading decoration dash, then read
+            # an optional leading date. A dateless entry keeps the current
+            # date (nearest preceding dated entry / group header).
+            heading = lead_dash_re.sub('', heading).strip()
+            dated = entry_re.match(heading)
+            if dated:
+                current_date = dated.group(1)
+                current_title = dated.group(2).strip() or None
             else:
-                content = f"**{label}:** {body}"
-                section_path = f'## {date_label} :: {label}'
-            _append_sized_chunks(
-                chunks,
-                source=source_name,
-                source_path=rel,
-                content=content,
-                section_path=section_path,
-                date=current_date,
-                title=current_title,
-            )
+                current_title = heading or None
+                # A header leading with a year-like token that did NOT parse
+                # as an ISO date (a localized date the grammar can't read) is
+                # a new entry with an unreadable date: drop the inherited
+                # date so its bullets are NULL-dated, not misdated to the
+                # previous entry. Letter-leading titles still inherit (the
+                # archive group-header / dateless-continuation case).
+                if re.match(r'\d{4}', heading):
+                    current_date = None
+            continue
+        if current_date is None and current_title is None:
+            # No header context at all — a bullet before any heading cannot
+            # be attached to an entry, so skip it. A bullet under a header
+            # whose date was unreadable (current_title set, current_date
+            # None) is still emitted below, NULL-dated rather than dropped.
+            continue
+        bullet_match = bullet_re.match(stripped)
+        if not bullet_match:
+            continue
+        label = bullet_match.group(1).strip()
+        body = bullet_match.group(2).strip()
+        if not body:
+            continue
+        date_label = current_date or 'undated'
+        if current_title is not None:
+            content = f"{current_title}\n**{label}:** {body}"
+            section_path = f'## {date_label} — {current_title} :: {label}'
+        else:
+            content = f"**{label}:** {body}"
+            section_path = f'## {date_label} :: {label}'
+        _append_sized_chunks(
+            chunks,
+            source=source_name,
+            source_path=rel,
+            content=content,
+            section_path=section_path,
+            date=current_date,
+            title=current_title,
+        )
     return chunks
 
 
@@ -529,7 +535,7 @@ def parse_sections(
     """
     use_h1_title = bool(options.get("doc_title_from_first_h1", True))
     try:
-        content = Path(filepath).read_text(encoding='utf-8', errors='replace')
+        content = read_source_text(filepath)
     except OSError:
         return []
     if not content.strip():
@@ -567,7 +573,7 @@ def parse_titled_sections(
     date_from_filename = bool(options.get("date_from_filename", True))
 
     try:
-        content = Path(filepath).read_text(encoding='utf-8', errors='replace')
+        content = read_source_text(filepath)
     except OSError:
         return []
     if not content.strip():
@@ -679,8 +685,7 @@ def parse_jsonl_records(
     chunks: list[ChunkDict] = []
     rel = relpath(filepath, repo_root)
     try:
-        with open(filepath, encoding='utf-8', errors='replace') as f:
-            lines = f.readlines()
+        lines = read_source_text(filepath).splitlines()
     except OSError:
         return []
 
@@ -741,7 +746,7 @@ def parse_plaintext_blocks(
     stem becomes `title` (override with `title_from_filename = false`).
     """
     try:
-        content = Path(filepath).read_text(encoding='utf-8', errors='replace')
+        content = read_source_text(filepath)
     except OSError:
         return []
     if not content.strip():

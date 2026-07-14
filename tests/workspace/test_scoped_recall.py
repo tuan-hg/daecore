@@ -9,8 +9,11 @@ legacy rows visible), the C7a memory-span-all coherence fix, the
 """
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -97,6 +100,90 @@ class TestActiveWorkspaceHelpers:
         assert read_active_workspace() is None
         # Idempotent: clearing an absent pointer is a no-op, not an error.
         clear_active_workspace()
+
+    def test_concurrent_writes_use_collision_safe_atomic_temps(self, monkeypatch):
+        original_write_text = Path.write_text
+        original_replace = Path.replace
+        both_shared_temp_writes = threading.Barrier(2)
+        replace_sources = set()
+        replace_sources_lock = threading.Lock()
+
+        def _synchronize_after_temp_write(path, *args, **kwargs):
+            result = original_write_text(path, *args, **kwargs)
+            if path.name == "last_active.json.tmp":
+                both_shared_temp_writes.wait(timeout=5)
+            return result
+
+        def _reject_reused_temp_source(path, target):
+            with replace_sources_lock:
+                if path in replace_sources:
+                    raise FileExistsError(f"concurrent writers reused {path}")
+                replace_sources.add(path)
+            return original_replace(path, target)
+
+        monkeypatch.setattr(Path, "write_text", _synchronize_after_temp_write)
+        monkeypatch.setattr(Path, "replace", _reject_reused_temp_source)
+
+        errors = []
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [
+                pool.submit(write_active_workspace, workspace_id)
+                for workspace_id in ("ws-a", "ws-b")
+            ]
+            for future in futures:
+                try:
+                    future.result(timeout=5)
+                except Exception as exc:  # noqa: BLE001 - the assertion reports both writers
+                    errors.append(exc)
+
+        assert errors == []
+        pointer = active_workspace_path()
+        payload = json.loads(pointer.read_text(encoding="utf-8"))
+        assert payload["workspace_id"] in {"ws-a", "ws-b"}
+        assert list(pointer.parent.glob(".last_active.json.*.tmp")) == []
+
+    def test_interrupted_payload_write_cleans_temp_and_preserves_pointer(
+        self, monkeypatch,
+    ):
+        from daecore.workspace import registry as registry_module
+
+        write_active_workspace("ws-original")
+        pointer = active_workspace_path()
+        original_payload = pointer.read_text(encoding="utf-8")
+        original_named_temp = registry_module.tempfile.NamedTemporaryFile
+
+        def _interrupting_named_temp(*args, **kwargs):
+            real_context = original_named_temp(*args, **kwargs)
+
+            class _InterruptedContext:
+                def __enter__(self):
+                    stream = real_context.__enter__()
+
+                    class _InterruptedStream:
+                        name = stream.name
+
+                        def write(self, _payload):
+                            stream.write('{"partial"')
+                            stream.flush()
+                            raise KeyboardInterrupt
+
+                    return _InterruptedStream()
+
+                def __exit__(self, exc_type, exc, tb):
+                    return real_context.__exit__(exc_type, exc, tb)
+
+            return _InterruptedContext()
+
+        monkeypatch.setattr(
+            registry_module.tempfile, "NamedTemporaryFile", _interrupting_named_temp
+        )
+
+        with pytest.raises(KeyboardInterrupt):
+            write_active_workspace("ws-interrupted")
+
+        assert pointer.read_text(encoding="utf-8") == original_payload
+        assert read_active_workspace() == "ws-original"
+        assert list(pointer.parent.glob(".last_active.json.*.tmp")) == []
 
 
 # ---------------------------------------------------------------------------
@@ -979,12 +1066,32 @@ class TestUseCli:
         err = capsys.readouterr().err
         assert "ws-a" in err or "repo-a" in err
 
-    def test_unknown_errors(self, tmp_path):
+    def test_unknown_errors(self, tmp_path, capsys):
         register_workspace(_entry("ws-a", tmp_path / "a", "repo-a"))
         rc = cmd_use(SimpleNamespace(workspace="ws-z"))
         assert rc == 1
         assert read_active_workspace() is None
+        err = capsys.readouterr().err
+        assert "\u2717 unknown workspace 'ws-z'" in err
+        assert "fix: daecore use <id-or-name>" in err
+        assert "ERROR:" not in err
 
-    def test_no_registry_errors(self):
+    def test_no_registry_errors(self, capsys):
         rc = cmd_use(SimpleNamespace(workspace="ws-a"))
         assert rc == 1
+        err = capsys.readouterr().err
+        assert "\u2717 no workspace registered" in err
+        assert "fix: daecore absorb <path>" in err
+        assert "ERROR:" not in err
+
+    def test_unreadable_registry_errors_with_doctor_fix(self, monkeypatch, capsys):
+        monkeypatch.setattr(
+            "daecore.workspace.registry.load_registry",
+            lambda: (_ for _ in ()).throw(ValueError("malformed registry")),
+        )
+        rc = cmd_use(SimpleNamespace(workspace="ws-a"))
+        assert rc == 1
+        err = capsys.readouterr().err
+        assert "\u2717 workspace registry unreadable" in err
+        assert "malformed registry" in err
+        assert "fix: daecore doctor" in err

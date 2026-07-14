@@ -600,6 +600,7 @@ class InstallPrimitiveTests:
             flip_current_symlink=lambda link, tgt: flips.append(tgt),
         )
         assert outcome.status == 'installed'
+        assert outcome.operation == 'adopted-existing'
         assert create_called == []          # adopted, not rebuilt
         assert flips == [target]            # current flipped onto the existing build
 
@@ -722,10 +723,10 @@ class StableRelayRefreshTests:
             self._build_runtime_with_relay(target, new_body)
 
         def _boom(*args, **kwargs):
-            raise OSError('disk full mid-copy')
+            raise OSError('disk full before publication')
 
         with monkeypatch.context() as mp:
-            mp.setattr('shutil.copyfileobj', _boom)
+            mp.setattr(os, 'fsync', _boom)
             outcome = install_side_by_side(
                 target_version='0.2.0', runtime_root=runtime_root,
                 create_venv=fake_create,

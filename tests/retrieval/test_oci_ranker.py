@@ -8,7 +8,7 @@ constraints over ascending encodings).
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
@@ -21,7 +21,7 @@ from daecore.retrieval.oci_ranker import (
     rank,
 )
 
-NOW = datetime(2026, 6, 12, tzinfo=timezone.utc)
+NOW = datetime(2026, 6, 12, tzinfo=UTC)
 
 
 def _row(rowid, **coords):

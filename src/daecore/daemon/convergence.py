@@ -219,22 +219,26 @@ def run_convergence_pass(
         )
         return ConvergenceResult(status="deferred", deferred=True, reason="lock-held")
 
-    if config is None:
-        from daecore.cli.common import _load_config
-        config = _load_config(args)
+    try:
+        if config is None:
+            from daecore.cli.common import _load_config
+            config = _load_config(args)
 
-    # The rule executor: an injected seam (tests) or the default bound to THIS
-    # pass's resolved config, so every rule command reconciles the exact
-    # index/store the pass planned against — never one a workspace-launch env
-    # would redirect it to.
-    _run = run_rule or (lambda rule, args: _default_run_rule(rule, args, config))
+        # The rule executor: an injected seam (tests) or the default bound to THIS
+        # pass's resolved config, so every rule command reconciles the exact
+        # index/store the pass planned against — never one a workspace-launch env
+        # would redirect it to.
+        _run = run_rule or (lambda rule, args: _default_run_rule(rule, args, config))
 
-    # Auto-heal policy: background convergence auto-runs CHEAP rules
-    # only, and only when [update].auto_reconcile is on (default). EXPENSIVE
-    # rebuilds (schema / embedder re-index) ALWAYS stay operator-triggered — the
-    # drift is still detected + surfaced (snapshot + doctor + the event below),
-    # never a silent, unrequested background rebuild.
-    auto_reconcile = getattr(getattr(config, 'update', None), 'auto_reconcile', True)
+        # Auto-heal policy: background convergence auto-runs CHEAP rules
+        # only, and only when [update].auto_reconcile is on (default). EXPENSIVE
+        # rebuilds (schema / embedder re-index) ALWAYS stay operator-triggered — the
+        # drift is still detected + surfaced (snapshot + doctor + the event below),
+        # never a silent, unrequested background rebuild.
+        auto_reconcile = getattr(getattr(config, 'update', None), 'auto_reconcile', True)
+    except BaseException:
+        lock.release()
+        raise
 
     ran: list[str] = []
     failed: list[str] = []

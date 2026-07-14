@@ -26,7 +26,7 @@ from daecore.daemon.drift_state import (
     write_rule_failures,
     write_snapshot,
 )
-from daecore.daemon.filelock import acquire_held_lock
+from daecore.daemon.filelock import acquire_held_lock, lock_is_fresh
 
 _ARGS = argparse.Namespace(config=None)
 _RULES_BY_NAME = {r.name: r for r in RECONCILE_RULES}
@@ -208,6 +208,28 @@ def test_second_entrant_defers_on_held_lock(home):
     assert res.reason == "lock-held"
     assert calls == []  # never queues — skips
     assert any(e["kind"] == "reconcile.deferred" and e["reason"] == "lock-held" for e in _events())
+
+
+def test_config_load_failure_releases_reconcile_lock(home, monkeypatch):
+    _write_drift(["classifier"])
+    from daecore.cli import common as cli_common
+
+    def _fail_config(_args):
+        raise RuntimeError("config unreadable")
+
+    monkeypatch.setattr(cli_common, "_load_config", _fail_config)
+    with pytest.raises(RuntimeError, match="config unreadable"):
+        cv.run_convergence_pass(
+            _ARGS,
+            plan_drift=_plan("classifier"),
+            run_rule=_ok,
+            update_in_flight=lambda: False,
+        )
+
+    assert not lock_is_fresh(cv.reconcile_lock_path())
+    recovered = acquire_held_lock(cv.reconcile_lock_path())
+    assert recovered is not None
+    recovered.release()
 
 
 def test_failure_records_backoff_then_next_pass_skips(home):
