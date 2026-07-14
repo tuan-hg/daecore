@@ -149,6 +149,14 @@ _REGISTRY: dict[str, EnvVar] = {
         '(process plumbing, not an operator knob)',
         OwnerCategory.DAEMON,
     ),
+    'DAECORE_INSTALL_TRANSACTION_ID': EnvVar(
+        'DAECORE_INSTALL_TRANSACTION_ID', str, None,
+        'Exact completed full-uninstall transaction temporarily passed by an '
+        'approved install to its readiness daemon child; consumed before the '
+        'daemon enters its long-lived environment (process plumbing, not an '
+        'operator knob)',
+        OwnerCategory.DAEMON,
+    ),
     'DAECORE_CLI': EnvVar(
         'DAECORE_CLI', Path, None,
         'Absolute path to the venv `daecore` console script. Rendered into the '
@@ -170,6 +178,19 @@ _REGISTRY: dict[str, EnvVar] = {
     'DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME': EnvVar(
         'DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', bool, False,
         'Allow setup to render MCP host configs from an editable/source runtime',
+        OwnerCategory.SETUP,
+    ),
+    'DAECORE_REFRESH_WORKSPACE_ID': EnvVar(
+        'DAECORE_REFRESH_WORKSPACE_ID', str, '',
+        'Restrict an install-spawned cold refresh to its approved workspace id '
+        '(process plumbing, not an operator knob)',
+        OwnerCategory.SETUP,
+    ),
+    'DAECORE_INSTALL_CONFIG_FINGERPRINT': EnvVar(
+        'DAECORE_INSTALL_CONFIG_FINGERPRINT', str, '',
+        'Restrict an install-spawned cold warm/refresh process to the exact '
+        'approved model and source configuration (process plumbing, not an '
+        'operator knob)',
         OwnerCategory.SETUP,
     ),
     'DAECORE_ALLOW_OUTSIDE_REPO': EnvVar(

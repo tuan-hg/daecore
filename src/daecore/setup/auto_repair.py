@@ -14,12 +14,69 @@ under ``.claude/hooks/chains/*.js`` whose target hook file is absent.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
+from daecore._atomic_file import atomic_write_bytes
+
 _QUOTED_PATH_RE = re.compile(r"""["'](?P<path>[^"']+?\.js)["']""")
+
+
+@dataclass(frozen=True)
+class FileSnapshot:
+    """Exact bytes and identity captured for compare-and-swap validation."""
+
+    path: Path
+    exists: bool
+    content_hash: str | None
+    payload: bytes | None
+
+
+@dataclass(frozen=True)
+class ScrubFilePlan:
+    """One frozen orphan-reference edit derived from ``snapshot``."""
+
+    snapshot: FileSnapshot
+    output: bytes | None
+    removed_count: int = 0
+
+
+@dataclass(frozen=True)
+class ProjectArtifactMigrationPlan:
+    """Exact legacy removals and cleanup edits resolved before approval."""
+
+    project_root: Path
+    artifacts: tuple[FileSnapshot, ...]
+    settings: ScrubFilePlan
+    dispatchers: tuple[ScrubFilePlan, ...]
+    dispatcher_members: tuple[Path, ...]
+
+    @property
+    def removed_count(self) -> int:
+        return len(self.artifacts)
+
+    @property
+    def scrubbed_count(self) -> int:
+        return self.settings.removed_count + sum(
+            plan.removed_count for plan in self.dispatchers
+        )
+
+
+def _snapshot(path: Path) -> FileSnapshot:
+    try:
+        payload = path.read_bytes()
+    except FileNotFoundError:
+        return FileSnapshot(path, False, None, None)
+    return FileSnapshot(
+        path,
+        True,
+        hashlib.sha256(payload).hexdigest(),
+        payload,
+    )
 
 
 def _path_key(path: Path) -> str:
@@ -75,31 +132,24 @@ def _dispatcher_targets_removed_file(
     return False
 
 
-def scrub_settings_json_orphan_blocks(
+def _plan_settings_json_orphan_blocks(
     project_root: Path,
     removed_files: list[Path],
-) -> int:
-    """Remove hook blocks from ``.claude/settings.json`` whose
-    ``hooks[].command`` references a just-deleted file.
-
-    Returns the number of blocks scrubbed. Idempotent: no-op when
-    ``settings.json`` is absent, malformed, or contains no matching
-    orphans.
-    """
-    settings_path = project_root / '.claude' / 'settings.json'
-    if not settings_path.is_file():
-        return 0
+) -> ScrubFilePlan:
+    settings = _snapshot(project_root / '.claude' / 'settings.json')
+    if settings.payload is None:
+        return ScrubFilePlan(settings, None)
     try:
-        data = json.loads(settings_path.read_text(encoding='utf-8'))
-    except (OSError, json.JSONDecodeError):
-        return 0
+        data = json.loads(settings.payload.decode('utf-8'))
+    except json.JSONDecodeError:
+        return ScrubFilePlan(settings, settings.payload)
     hooks_section = data.get('hooks')
     if not isinstance(hooks_section, dict):
-        return 0
+        return ScrubFilePlan(settings, settings.payload)
 
     removed_file_keys = {_path_key(p) for p in removed_files}
     if not removed_file_keys:
-        return 0
+        return ScrubFilePlan(settings, settings.payload)
 
     scrubbed = 0
     for event_name, entries in list(hooks_section.items()):
@@ -126,36 +176,30 @@ def scrub_settings_json_orphan_blocks(
                 kept.append(entry)
         hooks_section[event_name] = kept
 
-    if scrubbed > 0:
-        tmp = settings_path.with_suffix(settings_path.suffix + '.daecore-migrate.tmp')
-        tmp.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
-        os.replace(tmp, settings_path)
-    return scrubbed
+    output = (
+        (json.dumps(data, indent=2) + '\n').encode('utf-8')
+        if scrubbed
+        else settings.payload
+    )
+    return ScrubFilePlan(settings, output, scrubbed)
 
 
-def scrub_dispatcher_orphan_entries(
+def _plan_dispatcher_orphan_entries(
     project_root: Path,
     removed_files: list[Path],
-) -> int:
-    """Remove ``['name', '../sub/<stem>']`` lines from
-    ``.claude/hooks/chains/*.js`` when ``<stem>`` is a just-deleted hook.
-
-    Returns total lines removed. Line-based scan avoids a JS parser
-    dependency; adjacent comments may be orphaned in the kept output.
-    """
+) -> tuple[tuple[ScrubFilePlan, ...], tuple[Path, ...]]:
     chains_dir = project_root / '.claude' / 'hooks' / 'chains'
     if not chains_dir.is_dir():
-        return 0
+        return (), ()
     removed_file_keys = {_path_key(p) for p in removed_files}
-    if not removed_file_keys:
-        return 0
-
-    total_removed = 0
-    for dispatcher in sorted(chains_dir.glob('*.js')):
-        try:
-            text = dispatcher.read_text(encoding='utf-8')
-        except OSError:
+    members = tuple(sorted(chains_dir.glob('*.js')))
+    plans: list[ScrubFilePlan] = []
+    for dispatcher in members:
+        snapshot = _snapshot(dispatcher)
+        if snapshot.payload is None:
+            plans.append(ScrubFilePlan(snapshot, None))
             continue
+        text = snapshot.payload.decode('utf-8')
         lines = text.splitlines(keepends=True)
         kept = []
         dropped = 0
@@ -164,15 +208,126 @@ def scrub_dispatcher_orphan_entries(
                 dropped += 1
                 continue
             kept.append(line)
-        if dropped > 0:
-            tmp = dispatcher.with_suffix('.js.daecore-migrate.tmp')
-            tmp.write_text(''.join(kept), encoding='utf-8')
-            os.replace(tmp, dispatcher)
-            total_removed += dropped
-    return total_removed
+        output = ''.join(kept).encode('utf-8') if dropped else snapshot.payload
+        plans.append(ScrubFilePlan(snapshot, output, dropped))
+    return tuple(plans), members
+
+
+def resolve_project_artifact_migration(
+    project_root: Path,
+    artifacts: list[Path],
+) -> ProjectArtifactMigrationPlan:
+    """Resolve every migration deletion and scrub against exact bytes."""
+    artifact_snapshots = tuple(_snapshot(path) for path in artifacts)
+    missing = [str(snapshot.path) for snapshot in artifact_snapshots if not snapshot.exists]
+    if missing:
+        raise OSError(f'legacy artifact changed during plan resolution: {missing[0]}')
+    settings = _plan_settings_json_orphan_blocks(project_root, artifacts)
+    dispatchers, members = _plan_dispatcher_orphan_entries(project_root, artifacts)
+    return ProjectArtifactMigrationPlan(
+        project_root=project_root,
+        artifacts=artifact_snapshots,
+        settings=settings,
+        dispatchers=dispatchers,
+        dispatcher_members=members,
+    )
+
+
+def _snapshot_mismatch(snapshot: FileSnapshot) -> str | None:
+    try:
+        actual = _snapshot(snapshot.path)
+    except OSError as exc:
+        return f'{snapshot.path}: could not validate preimage: {exc}'
+    if actual.exists != snapshot.exists:
+        return f'{snapshot.path}: existence changed after plan resolution'
+    if actual.content_hash != snapshot.content_hash:
+        return f'{snapshot.path}: content changed after plan resolution'
+    return None
+
+
+def validate_project_artifact_migration(
+    plan: ProjectArtifactMigrationPlan,
+) -> str | None:
+    """Return the first stale-plan reason, or ``None`` when still applicable."""
+    current_members = tuple(sorted(
+        (plan.project_root / '.claude' / 'hooks' / 'chains').glob('*.js')
+    ))
+    if current_members != plan.dispatcher_members:
+        return 'legacy dispatcher membership changed after plan resolution'
+    snapshots = (
+        *plan.artifacts,
+        plan.settings.snapshot,
+        *(item.snapshot for item in plan.dispatchers),
+    )
+    for snapshot in snapshots:
+        mismatch = _snapshot_mismatch(snapshot)
+        if mismatch:
+            return mismatch
+    return None
+
+
+def apply_project_artifact_migration(
+    plan: ProjectArtifactMigrationPlan,
+) -> tuple[int, int]:
+    """Apply one validated migration plan without rediscovery."""
+    mismatch = validate_project_artifact_migration(plan)
+    if mismatch:
+        raise OSError(mismatch)
+    removed = 0
+    for snapshot in plan.artifacts:
+        mismatch = _snapshot_mismatch(snapshot)
+        if mismatch:
+            raise OSError(mismatch)
+        snapshot.path.unlink()
+        removed += 1
+    scrubbed = 0
+    for scrub in (plan.settings, *plan.dispatchers):
+        if not scrub.removed_count:
+            continue
+        mismatch = _snapshot_mismatch(scrub.snapshot)
+        if mismatch:
+            raise OSError(mismatch)
+        if scrub.output is None or not atomic_write_bytes(scrub.snapshot.path, scrub.output):
+            raise OSError(f'could not publish migration scrub: {scrub.snapshot.path}')
+        scrubbed += scrub.removed_count
+    return removed, scrubbed
+
+
+def scrub_settings_json_orphan_blocks(
+    project_root: Path,
+    removed_files: list[Path],
+) -> int:
+    """Compatibility wrapper for one immediate settings scrub."""
+    plan = _plan_settings_json_orphan_blocks(project_root, removed_files)
+    if not plan.removed_count:
+        return 0
+    if _snapshot_mismatch(plan.snapshot) or plan.output is None:
+        return 0
+    return plan.removed_count if atomic_write_bytes(plan.snapshot.path, plan.output) else 0
+
+
+def scrub_dispatcher_orphan_entries(
+    project_root: Path,
+    removed_files: list[Path],
+) -> int:
+    """Compatibility wrapper for immediate dispatcher scrubs."""
+    plans, _members = _plan_dispatcher_orphan_entries(project_root, removed_files)
+    total = 0
+    for plan in plans:
+        if not plan.removed_count or plan.output is None:
+            continue
+        if _snapshot_mismatch(plan.snapshot):
+            continue
+        if atomic_write_bytes(plan.snapshot.path, plan.output):
+            total += plan.removed_count
+    return total
 
 
 __all__ = [
+    'ProjectArtifactMigrationPlan',
+    'apply_project_artifact_migration',
+    'resolve_project_artifact_migration',
     'scrub_settings_json_orphan_blocks',
     'scrub_dispatcher_orphan_entries',
+    'validate_project_artifact_migration',
 ]

@@ -43,7 +43,6 @@ from daecore.retrieval.indexer import ScannerUnavailableError  # noqa: E402
 from daecore.storage.index_generations import index_exists  # noqa: E402
 from daecore.workspace.registry import (  # noqa: E402
     WorkspaceEntry,
-    load_registry,
     register_workspace,
 )
 

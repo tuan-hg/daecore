@@ -45,6 +45,19 @@ from daecore.retrieval import indexer  # noqa: E402
 class _FakeCfg:
     """Minimal stand-in for the Config that loader._build_config returns."""
     is_global: bool = True
+    repo_root: Path = Path('.')
+    sources: tuple = ()
+    discovery_inventory: object | None = None
+    discovery_snapshot_required: bool = False
+    discovery_content_snapshot_store: object | None = None
+
+
+def _report():
+    """Minimal admission report carrying the build-snapshot seam."""
+    return types.SimpleNamespace(
+        content_snapshot_store=None,
+        discovery_inventory=None,
+    )
 
 
 class AdmissionLoaderTuiTests(unittest.TestCase):
@@ -55,8 +68,11 @@ class AdmissionLoaderTuiTests(unittest.TestCase):
             root = Path(td)
             with mock.patch('daecore.admission.classify_workspace') as classify, \
                  mock.patch('daecore.admission.build_config_data', return_value={}), \
-                 mock.patch('daecore.config.loader._build_config', return_value=_FakeCfg()):
-                classify.return_value = object()
+                 mock.patch(
+                     'daecore.config.loader._build_config',
+                     return_value=_FakeCfg(repo_root=root),
+                 ):
+                classify.return_value = _report()
                 buf = io.StringIO()
                 with redirect_stderr(buf):
                     cfg = indexer._autodetect_workspace_config(
@@ -82,9 +98,12 @@ class AdmissionLoaderTuiTests(unittest.TestCase):
         # global build (the per-workspace chunk line uses the same name).
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            with mock.patch('daecore.admission.classify_workspace', return_value=object()), \
+            with mock.patch('daecore.admission.classify_workspace', return_value=_report()), \
                  mock.patch('daecore.admission.build_config_data', return_value={}), \
-                 mock.patch('daecore.config.loader._build_config', return_value=_FakeCfg()):
+                 mock.patch(
+                     'daecore.config.loader._build_config',
+                     return_value=_FakeCfg(repo_root=root),
+                 ):
                 buf = io.StringIO()
                 with redirect_stderr(buf):
                     indexer._autodetect_workspace_config(

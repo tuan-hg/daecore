@@ -718,7 +718,7 @@ def test_watcher_resolve_uses_pinned_manifest_not_failopen_superset(tmp_path, mo
     from daecore import storage
     conn = storage.open_db(str(cfg.index_path))
     try:
-        manifest = storage.get_meta(conn, f"workspace_source_manifest:ws-m2")
+        manifest = storage.get_meta(conn, "workspace_source_manifest:ws-m2")
     finally:
         conn.close()
     assert manifest, "build must persist a manifest for the cascade workspace (oscillation-guard write)"

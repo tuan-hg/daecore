@@ -45,6 +45,16 @@ def test_pidfile_written_after_bind(tmp_path):
     env["DAECORE_HOME"] = str(home)
     env["DAECORE_EAGER_LOAD"] = "0"   # skip ONNX warmup to speed up test
     env["PYTHONPATH"] = pythonpath
+    platform_control = tmp_path / "platform-control"
+    if os.name == "nt":
+        platform_base = platform_control / "local-app-data"
+        env["LOCALAPPDATA"] = str(platform_base)
+        expected_control = platform_base / "DaecoreControl" / "control"
+    else:
+        env.pop("XDG_RUNTIME_DIR", None)
+        platform_base = platform_control / "xdg-state"
+        env["XDG_STATE_HOME"] = str(platform_base)
+        expected_control = platform_base / "daecore-control" / "control"
 
     cmd = [
         sys.executable, "-m", "daecore.cli", "serve",
@@ -87,6 +97,9 @@ def test_pidfile_written_after_bind(tmp_path):
 
         assert port_live, "daemon HTTP port never came live within 45s"
         assert pidfile.exists(), "pidfile never appeared after daemon started"
+        assert expected_control.exists(), (
+            "daemon startup did not use the test-owned platform control root"
+        )
 
         # When pidfile appears, port must already be (or become) live within 2s.
         # This confirms the post-bind write ordering: daemon writes pidfile only

@@ -7,6 +7,7 @@ to disk.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -52,6 +53,7 @@ class HostPlan:
     enabled: bool
     items: list[PlanItem] = field(default_factory=list)
     skip_reason: str | None = None
+    planning_error: str | None = None
 
 
 @dataclass
@@ -65,6 +67,54 @@ class PlanItem:
     merge_plan: MergePlan
     scope: str = 'project'
     """`project` or `user` — drives where the file lands and what scope it advertises."""
+    expected_exists: bool | None = None
+    expected_content_hash: str | None = None
+    preimage_error: str | None = None
+
+
+@dataclass(frozen=True)
+class _TargetSnapshot:
+    """Exact target bytes used to compute one merge payload and its CAS."""
+
+    text: str | None
+    exists: bool
+    content_hash: str | None
+
+
+def _read_target_snapshot(path: Path) -> _TargetSnapshot:
+    """Read a target once so planning and compare-and-swap share a preimage."""
+    try:
+        payload = path.read_bytes()
+    except FileNotFoundError:
+        return _TargetSnapshot(text=None, exists=False, content_hash=None)
+    return _TargetSnapshot(
+        text=payload.decode('utf-8'),
+        exists=True,
+        content_hash=hashlib.sha256(payload).hexdigest(),
+    )
+
+
+def _plan_item(
+    *,
+    target_path: Path,
+    engine: MergeEngine,
+    template_text: str,
+    template_hash: str,
+    merge_plan: MergePlan,
+    scope: str,
+    snapshot: _TargetSnapshot,
+) -> PlanItem:
+    """Bind a merge plan to the exact target snapshot that produced it."""
+    return PlanItem(
+        target_path=target_path,
+        engine=engine,
+        template_text=template_text,
+        template_hash=template_hash,
+        merge_plan=merge_plan,
+        scope=scope,
+        expected_exists=snapshot.exists,
+        expected_content_hash=snapshot.content_hash,
+    )
 
 
 def build_plan(
@@ -94,7 +144,13 @@ def build_plan(
         try:
             return fn()
         except (SetupError, OSError, ValueError) as exc:
-            return HostPlan(host=host, enabled=False, skip_reason=f'planning error: {exc}')
+            detail = f'planning error: {exc}'
+            return HostPlan(
+                host=host,
+                enabled=False,
+                skip_reason=detail,
+                planning_error=detail,
+            )
 
     if enabled_hosts.get('agents_md', False):
         plans.append(safely('agents_md', lambda: _plan_agents_md(
@@ -157,18 +213,24 @@ def _plan_agents_md(
 
     items: list[PlanItem] = []
     for target in _resolve_agents_md_targets(signal, project_root, strategy=strategy):
-        existing = target.read_text(encoding='utf-8') if target.exists() else None
+        snapshot = _read_target_snapshot(target)
         engine = MarkdownSectionEngine()
-        merge_plan = engine.plan(existing, template_text, params.daecore_version, template_hash=template_hash)
+        merge_plan = engine.plan(
+            snapshot.text,
+            template_text,
+            params.daecore_version,
+            template_hash=template_hash,
+        )
         merge_plan.target_path = target
         items.append(
-            PlanItem(
+            _plan_item(
                 target_path=target,
                 engine=engine,
                 template_text=template_text,
                 template_hash=template_hash,
                 merge_plan=merge_plan,
                 scope='project',
+                snapshot=snapshot,
             )
         )
     return HostPlan(host='agents_md', enabled=True, items=items)
@@ -244,22 +306,23 @@ def _plan_claude_md(
     items: list[PlanItem] = []
     for target in signal.project_paths:
         engine = MarkdownSectionEngine()
-        existing = target.read_text(encoding='utf-8') if target.exists() else None
+        snapshot = _read_target_snapshot(target)
         merge_plan = engine.plan(
-            existing,
+            snapshot.text,
             template_text,
             params.daecore_version,
             template_hash=template_hash,
         )
         merge_plan.target_path = target
         items.append(
-            PlanItem(
+            _plan_item(
                 target_path=target,
                 engine=engine,
                 template_text=template_text,
                 template_hash=template_hash,
                 merge_plan=merge_plan,
                 scope='project',
+                snapshot=snapshot,
             )
         )
     return HostPlan(host='claude_md', enabled=True, items=items)
@@ -343,24 +406,23 @@ def _plan_claude(
     # scope round-trip cleanly under --check.
     settings_hash = compute_content_hash(normalise_newlines(raw_settings))
     json_engine = JsonPatchEngine()
-    existing_settings = (
-        settings_target.read_text(encoding='utf-8') if settings_target.exists() else None
-    )
+    settings_snapshot = _read_target_snapshot(settings_target)
     settings_plan = json_engine.plan(
-        existing_settings,
+        settings_snapshot.text,
         settings_text,
         params.daecore_version,
         template_hash=settings_hash,
     )
     settings_plan.target_path = settings_target
     items.append(
-        PlanItem(
+        _plan_item(
             target_path=settings_target,
             engine=json_engine,
             template_text=settings_text,
             template_hash=settings_hash,
             merge_plan=settings_plan,
             scope=scope,
+            snapshot=settings_snapshot,
         )
     )
 
@@ -371,26 +433,23 @@ def _plan_claude(
         instructions_hash = compute_content_hash(normalise_newlines(raw_instructions))
         instructions_target = user_claude / 'CLAUDE.md'
         instructions_engine = MarkdownSectionEngine()
-        existing_instructions = (
-            instructions_target.read_text(encoding='utf-8')
-            if instructions_target.exists()
-            else None
-        )
+        instructions_snapshot = _read_target_snapshot(instructions_target)
         instructions_plan = instructions_engine.plan(
-            existing_instructions,
+            instructions_snapshot.text,
             instructions_text,
             params.daecore_version,
             template_hash=instructions_hash,
         )
         instructions_plan.target_path = instructions_target
         items.append(
-            PlanItem(
+            _plan_item(
                 target_path=instructions_target,
                 engine=instructions_engine,
                 template_text=instructions_text,
                 template_hash=instructions_hash,
                 merge_plan=instructions_plan,
                 scope='user',
+                snapshot=instructions_snapshot,
             )
         )
 
@@ -415,24 +474,23 @@ def _plan_claude(
     mcp_text = render(raw_mcp, mcp_params)
     mcp_hash = compute_content_hash(normalise_newlines(raw_mcp))
     mcp_engine = JsonPatchEngine()
-    existing_mcp = (
-        mcp_target.read_text(encoding='utf-8') if mcp_target.exists() else None
-    )
+    mcp_snapshot = _read_target_snapshot(mcp_target)
     mcp_plan = mcp_engine.plan(
-        existing_mcp,
+        mcp_snapshot.text,
         mcp_text,
         params.daecore_version,
         template_hash=mcp_hash,
     )
     mcp_plan.target_path = mcp_target
     items.append(
-        PlanItem(
+        _plan_item(
             target_path=mcp_target,
             engine=mcp_engine,
             template_text=mcp_text,
             template_hash=mcp_hash,
             merge_plan=mcp_plan,
             scope=scope,
+            snapshot=mcp_snapshot,
         )
     )
 
@@ -459,29 +517,36 @@ def _plan_codex(
     tmpl_hash = compute_content_hash(normalise_newlines(tmpl_path.read_text(encoding='utf-8')))
     engine = TomlBlockEngine()
 
-    targets: list[tuple[Path, str]] = [(signal.user_paths[0], 'user')]
+    targets: list[tuple[Path, str, _TargetSnapshot | None]] = [
+        (signal.user_paths[0], 'user', None)
+    ]
     for project_path in signal.project_paths:
+        project_snapshot = _read_target_snapshot(project_path)
         if (
-            project_path.exists()
-            and _codex_config_mentions_daecore(
-                project_path.read_text(encoding='utf-8')
-            )
+            project_snapshot.text is not None
+            and _codex_config_mentions_daecore(project_snapshot.text)
         ):
-            targets.append((project_path, 'project'))
+            targets.append((project_path, 'project', project_snapshot))
 
     items: list[PlanItem] = []
-    for target, item_scope in targets:
-        existing = target.read_text(encoding='utf-8') if target.exists() else None
-        plan = engine.plan(existing, tmpl, params.daecore_version, template_hash=tmpl_hash)
+    for target, item_scope, existing_snapshot in targets:
+        snapshot = existing_snapshot or _read_target_snapshot(target)
+        plan = engine.plan(
+            snapshot.text,
+            tmpl,
+            params.daecore_version,
+            template_hash=tmpl_hash,
+        )
         plan.target_path = target
         items.append(
-            PlanItem(
+            _plan_item(
                 target_path=target,
                 engine=engine,
                 template_text=tmpl,
                 template_hash=tmpl_hash,
                 merge_plan=plan,
                 scope=item_scope,
+                snapshot=snapshot,
             )
         )
     return HostPlan(
@@ -525,58 +590,64 @@ def _plan_cursor(
     tmpl = render(tmpl_path.read_text(encoding='utf-8'), params)
     tmpl_hash = compute_content_hash(normalise_newlines(tmpl_path.read_text(encoding='utf-8')))
     engine = MdcEngine()
-    existing = target.read_text(encoding='utf-8') if target.exists() else None
-    plan = engine.plan(existing, tmpl, params.daecore_version, template_hash=tmpl_hash)
+    snapshot = _read_target_snapshot(target)
+    plan = engine.plan(
+        snapshot.text,
+        tmpl,
+        params.daecore_version,
+        template_hash=tmpl_hash,
+    )
     plan.target_path = target
 
     items = [
-        PlanItem(
+        _plan_item(
             target_path=target,
             engine=engine,
             template_text=tmpl,
             template_hash=tmpl_hash,
             merge_plan=plan,
             scope=scope,
+            snapshot=snapshot,
         )
     ]
 
-    mcp_targets: list[tuple[Path, str]] = []
+    mcp_targets: list[tuple[Path, str, _TargetSnapshot | None]] = []
     user_mcp = Path.home() / '.cursor' / 'mcp.json'
     project_mcp = project_root / '.cursor' / 'mcp.json'
     if scope == 'user':
-        mcp_targets.append((user_mcp, 'user'))
+        mcp_targets.append((user_mcp, 'user', None))
+        project_mcp_snapshot = _read_target_snapshot(project_mcp)
         if (
-            project_mcp.exists()
-            and _cursor_mcp_mentions_daecore(project_mcp.read_text(encoding='utf-8'))
+            project_mcp_snapshot.text is not None
+            and _cursor_mcp_mentions_daecore(project_mcp_snapshot.text)
         ):
-            mcp_targets.append((project_mcp, 'project'))
+            mcp_targets.append((project_mcp, 'project', project_mcp_snapshot))
     else:
-        mcp_targets.append((project_mcp, 'project'))
+        mcp_targets.append((project_mcp, 'project', None))
 
     mcp_tmpl_path = template_root() / 'cursor' / 'mcp.json.patch'
     mcp_tmpl_raw = mcp_tmpl_path.read_text(encoding='utf-8')
     mcp_tmpl = render(mcp_tmpl_raw, params)
     mcp_tmpl_hash = compute_content_hash(normalise_newlines(mcp_tmpl_raw))
     mcp_engine = JsonPatchEngine()
-    for mcp_target, item_scope in mcp_targets:
-        existing_mcp = (
-            mcp_target.read_text(encoding='utf-8') if mcp_target.exists() else None
-        )
+    for mcp_target, item_scope, existing_snapshot in mcp_targets:
+        mcp_snapshot = existing_snapshot or _read_target_snapshot(mcp_target)
         mcp_plan = mcp_engine.plan(
-            existing_mcp,
+            mcp_snapshot.text,
             mcp_tmpl,
             params.daecore_version,
             template_hash=mcp_tmpl_hash,
         )
         mcp_plan.target_path = mcp_target
         items.append(
-            PlanItem(
+            _plan_item(
                 target_path=mcp_target,
                 engine=mcp_engine,
                 template_text=mcp_tmpl,
                 template_hash=mcp_tmpl_hash,
                 merge_plan=mcp_plan,
                 scope=item_scope,
+                snapshot=mcp_snapshot,
             )
         )
 
@@ -607,20 +678,26 @@ def _plan_copilot(signal: HostSignal, params: RenderParams, project_root: Path) 
     tmpl = render(tmpl_path.read_text(encoding='utf-8'), params)
     tmpl_hash = compute_content_hash(normalise_newlines(tmpl_path.read_text(encoding='utf-8')))
     engine = MarkdownSectionEngine()
-    existing = target.read_text(encoding='utf-8') if target.exists() else None
-    plan = engine.plan(existing, tmpl, params.daecore_version, template_hash=tmpl_hash)
+    snapshot = _read_target_snapshot(target)
+    plan = engine.plan(
+        snapshot.text,
+        tmpl,
+        params.daecore_version,
+        template_hash=tmpl_hash,
+    )
     plan.target_path = target
     return HostPlan(
         host='copilot',
         enabled=True,
         items=[
-            PlanItem(
+            _plan_item(
                 target_path=target,
                 engine=engine,
                 template_text=tmpl,
                 template_hash=tmpl_hash,
                 merge_plan=plan,
                 scope='project',
+                snapshot=snapshot,
             )
         ],
     )
@@ -646,14 +723,20 @@ def _plain_file_item(
     raw = template_path.read_text(encoding='utf-8')
     rendered = render(raw, params) if strip_render else raw
     tmpl_hash = compute_content_hash(normalise_newlines(raw))
-    existing = target.read_text(encoding='utf-8') if target.exists() else None
-    plan = engine.plan(existing, rendered, params.daecore_version, template_hash=tmpl_hash)
+    snapshot = _read_target_snapshot(target)
+    plan = engine.plan(
+        snapshot.text,
+        rendered,
+        params.daecore_version,
+        template_hash=tmpl_hash,
+    )
     plan.target_path = target
-    return PlanItem(
+    return _plan_item(
         target_path=target,
         engine=engine,
         template_text=rendered,
         template_hash=tmpl_hash,
         merge_plan=plan,
         scope=scope,
+        snapshot=snapshot,
     )

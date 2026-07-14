@@ -58,3 +58,15 @@ def test_acknowledgement_round_trip_is_durable_json(tmp_path):
     assert loaded['path'] == str(finding.path)
     assert loaded['fs_virtualization_acknowledged'] is True
     assert json.loads(ack_path.read_text(encoding='utf-8')) == loaded
+
+
+def test_repeated_identical_acknowledgement_is_byte_stable(tmp_path):
+    daecore_home = tmp_path / '.daecore'
+    finding = detect_virtualized_path(tmp_path / 'Dropbox' / '.daecore')
+    assert finding is not None
+
+    ack_path = write_virtualization_ack(finding, daecore_home=daecore_home)
+    first = ack_path.read_bytes()
+    write_virtualization_ack(finding, daecore_home=daecore_home)
+
+    assert ack_path.read_bytes() == first

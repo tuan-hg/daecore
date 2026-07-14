@@ -47,6 +47,7 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import json
+import os
 import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
@@ -59,7 +60,14 @@ from daecore.admission.prototypes import (
     EXCL_LO,
     ProtoScorer,
 )
-from daecore.auto_init.walker import Candidate, ExcludedPath, discover_candidates
+from daecore.auto_init.walker import (
+    Candidate,
+    CandidateFingerprint,
+    DiscoveryContentSnapshotStore,
+    DiscoveryInventory,
+    ExcludedPath,
+    discover_candidates,
+)
 from daecore.config.schema import CONFIG_SCHEMA_VERSION
 
 Verdict = Literal['admit', 'reject', 'unsure']
@@ -168,6 +176,8 @@ class AdmissionReport:
     rejected: tuple[FileVerdict, ...]
     unsure: tuple[FileVerdict, ...]   # flagged admits (uncertain-band + fail-open), for review
     walker_excluded: tuple[ExcludedPath, ...] = ()
+    discovery_inventory: DiscoveryInventory | None = None
+    content_snapshot_store: DiscoveryContentSnapshotStore | None = None
 
     @property
     def admitted_paths(self) -> tuple[str, ...]:
@@ -329,6 +339,176 @@ def _read_sample(path: Path, n_bytes: int, *, offset: int = 0) -> str | None:
     return raw.decode('utf-8', errors='replace')
 
 
+def _snapshot_candidate(candidate: Candidate, destination: Path | None) -> Candidate:
+    """Capture samples, a full hash, and parser bytes from one stream."""
+    max_chars = ADMISSION_SAMPLE_MAX_CHARS
+    with candidate.path.open('rb') as stream:
+        snapshot = destination.open('xb') if destination is not None else None
+        try:
+            captured_candidate = _snapshot_candidate_stream(
+                candidate,
+                stream,
+                snapshot,
+                max_chars=max_chars,
+            )
+        finally:
+            if snapshot is not None:
+                snapshot.close()
+    return captured_candidate
+
+
+def _snapshot_candidate_stream(
+    candidate: Candidate,
+    stream,
+    snapshot,
+    *,
+    max_chars: int,
+) -> Candidate:
+    """Read one already-open candidate stream exactly once."""
+    before = os.fstat(stream.fileno())
+    size = before.st_size
+    ranges: dict[str, tuple[int, int]] = {
+        'sniff': (0, min(size, SNIFF_SAMPLE_BYTES)),
+    }
+    if size <= max_chars:
+        ranges['admission_head'] = (0, min(size, max_chars))
+    else:
+        head_chars = max_chars // 2
+        win_chars = max_chars // 4
+        ranges.update({
+            'admission_head': (0, min(size, head_chars)),
+            'admission_mid': (size // 2, min(size, size // 2 + win_chars)),
+            'admission_late': (
+                (size * 3) // 4,
+                min(size, (size * 3) // 4 + win_chars),
+            ),
+        })
+    captured = {name: bytearray() for name in ranges}
+    digest = hashlib.sha256()
+    position = 0
+    while block := stream.read(1024 * 1024):
+        digest.update(block)
+        if snapshot is not None:
+            snapshot.write(block)
+        block_end = position + len(block)
+        for name, (start, end) in ranges.items():
+            overlap_start = max(start, position)
+            overlap_end = min(end, block_end)
+            if overlap_start < overlap_end:
+                captured[name].extend(
+                    block[overlap_start - position:overlap_end - position]
+                )
+        position = block_end
+    after = os.fstat(stream.fileno())
+    if (
+        position != size
+        or after.st_size != before.st_size
+        or after.st_mtime_ns != before.st_mtime_ns
+    ):
+        raise OSError('candidate changed while admission snapshot was being captured')
+
+    def _decode(name: str) -> str:
+        return bytes(captured.get(name, b'')).decode('utf-8', errors='replace')
+
+    sniff_sample = _decode('sniff')
+    if size <= max_chars:
+        admission_sample = _decode('admission_head')[:max_chars]
+    else:
+        windows = [
+            sample
+            for sample in (
+                _decode('admission_head'),
+                _decode('admission_mid'),
+                _decode('admission_late'),
+            )
+            if sample
+        ]
+        admission_sample = '\n[...]\n'.join(windows)[:max_chars]
+    return replace(
+        candidate,
+        size_bytes=size,
+        snapshot_sha256=digest.hexdigest(),
+        snapshot_sniff_sample=sniff_sample,
+        snapshot_admission_sample=admission_sample,
+    )
+
+
+def _snapshot_admission_inputs(
+    root: Path,
+    candidates: Sequence[Candidate],
+    *,
+    capture_content_snapshot: bool,
+) -> tuple[
+    list[Candidate],
+    DiscoveryInventory,
+    list[tuple[bool, str]],
+    DiscoveryContentSnapshotStore | None,
+]:
+    """Freeze the exact bytes used by admission and their inventory receipt."""
+    snapshots: list[Candidate] = []
+    fingerprints: list[CandidateFingerprint] = []
+    content_store = (
+        DiscoveryContentSnapshotStore()
+        if capture_content_snapshot
+        else None
+    )
+    complete = True
+    error: str | None = None
+    for candidate in candidates:
+        destination = (
+            content_store.destination_for(candidate.rel_path)
+            if content_store is not None
+            else None
+        )
+        try:
+            snapshot = _snapshot_candidate(candidate, destination)
+        except OSError as exc:
+            if destination is not None:
+                destination.unlink(missing_ok=True)
+            complete = False
+            error = error or type(exc).__name__
+            snapshot = replace(candidate, snapshot_failed=True)
+        else:
+            if content_store is not None and destination is not None:
+                content_store.register(
+                    candidate.rel_path,
+                    destination,
+                    snapshot.snapshot_sha256,
+                    original_path=candidate.path,
+                )
+        snapshots.append(snapshot)
+        if snapshot.snapshot_sha256 is not None:
+            fingerprints.append(CandidateFingerprint(
+                rel_path=snapshot.rel_path,
+                sha256=snapshot.snapshot_sha256,
+            ))
+
+    ignore_path = root / '.daecoreignore'
+    try:
+        ignore_bytes = ignore_path.read_bytes() if ignore_path.is_file() else None
+    except OSError as exc:
+        complete = False
+        error = error or type(exc).__name__
+        ignore_bytes = None
+    ignore_sha256 = (
+        hashlib.sha256(ignore_bytes).hexdigest()
+        if ignore_bytes is not None
+        else None
+    )
+    ignore_rules = (
+        _compile_ignore(ignore_bytes.decode('utf-8'))
+        if ignore_bytes is not None
+        else []
+    )
+    inventory = DiscoveryInventory(
+        candidates=tuple(sorted(fingerprints, key=lambda item: item.rel_path)),
+        ignore_sha256=ignore_sha256,
+        complete=complete,
+        error=error,
+    )
+    return snapshots, inventory, ignore_rules, content_store
+
+
 
 # Reason-string prefixes `_is_data_dump` returns for its two signals.
 # `stage1_classify` checks these to decide whether a dump verdict is
@@ -425,7 +605,15 @@ def stage1_classify(
     if ignore_rules and _is_ignored(rel, list(ignore_rules)):
         return FileVerdict(rel, 'reject', 'stage1', 'matched .daecoreignore')
 
-    sample = _read_sample(candidate.path, SNIFF_SAMPLE_BYTES)
+    sample = (
+        None
+        if candidate.snapshot_failed
+        else (
+            candidate.snapshot_sniff_sample
+            if candidate.snapshot_sha256 is not None
+            else _read_sample(candidate.path, SNIFF_SAMPLE_BYTES)
+        )
+    )
     if sample is None:
         # Unreadable now (race / permissions): fail-open to UNSURE, let the
         # prototype gate (or the fail-open path) decide rather than silently drop.
@@ -531,7 +719,15 @@ def _score_prototypes(
     scoreable: list[Candidate] = []
     samples: list[str] = []
     for c in unsure_candidates:
-        sample = _read_admission_sample(c.path)
+        sample = (
+            None
+            if c.snapshot_failed
+            else (
+                c.snapshot_admission_sample
+                if c.snapshot_sha256 is not None
+                else _read_admission_sample(c.path)
+            )
+        )
         if sample is None or not sample.strip():
             v = FileVerdict(
                 c.rel_path, 'admit', 'stage2',
@@ -662,6 +858,7 @@ def classify_workspace(
     roots: Sequence = (),
     overrides: Sequence = (),
     embedder_fingerprint: str | None = None,
+    capture_content_snapshot: bool = False,
 ) -> AdmissionReport:
     """Run the full cascade over `root`, returning an operator-reviewable report.
 
@@ -682,13 +879,27 @@ def classify_workspace(
     prototype-vector cache; when None (the current indexer reality) Stage-2
     caches vectors ephemerally rather than under a guessed key in the shared
     home cache (see `stage2_admit_unsure`).
+
+    `capture_content_snapshot` is reserved for authoritative build resolves.
+    It writes every walker candidate to a short-lived disk store so parsing and
+    source-derived facet planning consume the exact bytes admission hashed.
+    Read-only discovery and daemon/watcher resolves leave it False and retain
+    no corpus copy.
     """
     root = root.resolve()
     candidates, walker_excluded = discover_candidates(
         root, extra_skip_dirs=extra_skip_dirs,
     )
-
-    ignore_rules = load_ignore_rules(root)
+    (
+        candidates,
+        discovery_inventory,
+        ignore_rules,
+        content_snapshot_store,
+    ) = _snapshot_admission_inputs(
+        root,
+        candidates,
+        capture_content_snapshot=capture_content_snapshot,
+    )
     by_path: dict[str, Candidate] = {c.rel_path: c for c in candidates}
     stage1 = [stage1_classify(c, ignore_rules) for c in candidates]
 
@@ -755,13 +966,14 @@ def classify_workspace(
     rejected.sort(key=lambda v: v.rel_path)
 
     flagged_report = tuple(v for v in admitted if v.rel_path in flagged_paths)
-
     return AdmissionReport(
         root=root,
         admitted=tuple(admitted),
         rejected=tuple(rejected),
         unsure=flagged_report,
         walker_excluded=tuple(walker_excluded),
+        discovery_inventory=discovery_inventory,
+        content_snapshot_store=content_snapshot_store,
     )
 
 

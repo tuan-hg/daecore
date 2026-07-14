@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 
 from daecore.config import load_config
+from daecore.retrieval import indexer
 from daecore.storage.index_generations import (
     generation_path,
     read_pointer,
@@ -26,7 +27,6 @@ from daecore.workspace.registry import (
     load_registry,
     register_workspace,
 )
-from daecore.retrieval import indexer
 
 _TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 

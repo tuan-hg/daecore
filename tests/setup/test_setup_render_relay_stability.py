@@ -261,10 +261,10 @@ class ProvisionStableRelayIsAtomicTests:
         fake_source.write_bytes(b'# new relay body\n')
 
         def _boom(*args, **kwargs):
-            raise OSError('disk full mid-copy')
+            raise OSError('disk full before publication')
 
         with monkeypatch.context() as mp:
-            mp.setattr('shutil.copyfileobj', _boom)
+            mp.setattr(os, 'fsync', _boom)
             result = provision_stable_relay(source=fake_source)
 
         assert result is None
@@ -283,10 +283,10 @@ class ProvisionStableRelayIsAtomicTests:
         fake_source.write_bytes(b'# new relay body\n')
 
         def _boom(*args, **kwargs):
-            raise OSError('disk full mid-copy')
+            raise OSError('disk full before publication')
 
         with monkeypatch.context() as mp:
-            mp.setattr('shutil.copyfileobj', _boom)
+            mp.setattr(os, 'fsync', _boom)
             failed_result = provision_stable_relay(source=fake_source)
         assert failed_result is None
         assert not relay_script_path().exists()

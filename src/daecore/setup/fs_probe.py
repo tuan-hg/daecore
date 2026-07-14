@@ -91,11 +91,19 @@ def write_virtualization_ack(
 ) -> Path:
     """Persist the operator's virtualized-filesystem acknowledgement."""
     path = _ack_path(daecore_home)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
+    stable_payload = {
         **asdict(finding),
         'path': str(finding.path),
         'fs_virtualization_acknowledged': True,
+    }
+    existing = read_virtualization_ack(daecore_home=daecore_home)
+    if existing is not None and all(
+        existing.get(key) == value for key, value in stable_payload.items()
+    ):
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        **stable_payload,
         'acknowledged_at': datetime.now(UTC).isoformat(),
     }
     path.write_text(

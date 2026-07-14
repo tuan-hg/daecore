@@ -64,6 +64,81 @@ from daecore.term import task as _term_task
 _PART_SUFFIX_RE = re.compile(r'\s*\(part \d+/\d+\)\s*$')
 _BARE_PART_RE = re.compile(r'^part \d+/\d+$')
 
+_DISCOVERY_INVENTORY_SCHEMA = 2
+
+
+class DiscoveryInputsChangedError(RuntimeError):
+    """Discovery inputs changed after admission and before publication."""
+
+
+def _ws_discovery_inventory_key(workspace_id: str) -> str:
+    return f'workspace_discovery_inventory:{workspace_id}'
+
+
+def _discovery_candidate_inventory(config: Config) -> dict:
+    """Return a fresh content-addressed candidate inventory."""
+    from daecore.auto_init.walker import capture_discovery_inventory
+
+    return _discovery_inventory_payload(
+        capture_discovery_inventory(Path(config.repo_root)),
+    )
+
+
+def _discovery_inventory_payload(snapshot) -> dict:
+    """Serialize an immutable admission snapshot for index metadata."""
+    return {
+        'schema_version': _DISCOVERY_INVENTORY_SCHEMA,
+        'complete': bool(snapshot.complete),
+        'candidates': [
+            {'path': item.rel_path, 'sha256': item.sha256}
+            for item in snapshot.candidates
+        ],
+        'ignore_sha256': snapshot.ignore_sha256,
+        **({'error': snapshot.error} if snapshot.error else {}),
+    }
+
+
+def _frozen_discovery_inventory(config: Config) -> dict:
+    """Return admission's frozen snapshot, or an explicit incomplete receipt."""
+    frozen = getattr(config, 'discovery_inventory', None)
+    if frozen is None:
+        return {
+            'schema_version': _DISCOVERY_INVENTORY_SCHEMA,
+            'complete': False,
+            'candidates': [],
+            'ignore_sha256': None,
+            'error': 'AdmissionSnapshotUnavailable',
+        }
+    return _discovery_inventory_payload(frozen)
+
+
+def _validated_discovery_inventory(config: Config) -> dict:
+    """Revalidate and return the exact snapshot admission evaluated.
+
+    The fresh walk is only a publication guard.  Its result is never persisted
+    in place of the admission snapshot: if any path, content hash, ignore file,
+    or completeness state differs, the build is discarded.
+    """
+    frozen = getattr(config, 'discovery_inventory', None)
+    if frozen is None:
+        if getattr(config, 'discovery_snapshot_required', False):
+            raise DiscoveryInputsChangedError(
+                'workspace discovery admission snapshot is unavailable; retry the build'
+            )
+        return _frozen_discovery_inventory(config)
+    if not frozen.complete:
+        raise DiscoveryInputsChangedError(
+            'workspace discovery admission snapshot is incomplete; retry the build'
+        )
+    from daecore.auto_init.walker import capture_discovery_inventory
+
+    current = capture_discovery_inventory(Path(config.repo_root))
+    if current != frozen:
+        raise DiscoveryInputsChangedError(
+            'workspace discovery inputs changed after admission; retry the build'
+        )
+    return _discovery_inventory_payload(frozen)
+
 
 def group_logical_sections(chunks: list[dict]) -> list[list[dict]]:
     """Regroup `(part N/M)` chunk fragments of one section into a logical unit.
@@ -229,7 +304,7 @@ def _index_is_stale(config: Config) -> bool:
     # because the file stays locked.
     conn = None
     try:
-        conn = storage.open_db(str(config.index_path))
+        conn = storage.open_db_readonly(str(config.index_path))
         index_epoch = _indexed_at_threshold(conn)
         stored_config_hash = storage.get_meta(conn, 'config_hash')
     except Exception:
@@ -632,13 +707,116 @@ def _collect_chunks(config: Config) -> list[dict]:
     Flagged chunks are routed to quarantine and excluded from the index.
     Non-auto sources are passed through unchanged.
     """
+    from daecore.parsers import source_text_overrides
+
     raw: list[dict] = []
-    for source in config.sources:
-        chunks = collect_for_source(source, config.repo_root)
-        if getattr(source, 'parser', None) == 'auto':
-            chunks = _scan_and_filter_auto_chunks(chunks)
-        raw.extend(chunks)
+    snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
+    if (
+        getattr(config, 'discovery_snapshot_required', False)
+        or getattr(config, 'discovery_inventory', None) is not None
+    ) and (
+        snapshot_store is None or snapshot_store.closed
+    ):
+        raise DiscoveryInputsChangedError(
+            'workspace discovery content snapshot is unavailable or already consumed; '
+            'resolve a new build plan'
+        )
+    if snapshot_store is not None and not snapshot_store.has_source_plan:
+        raise DiscoveryInputsChangedError(
+            'workspace discovery source plan is unavailable; resolve a new build plan'
+        )
+    _validated_build_source_plan(config)
+    source_overrides = (
+        snapshot_store.source_mapping(config.repo_root)
+        if snapshot_store is not None
+        else {}
+    )
+    with source_text_overrides(source_overrides):
+        for source in config.sources:
+            chunks = _collect_source_chunks(config, source)
+            if getattr(source, 'parser', None) == 'auto':
+                chunks = _scan_and_filter_auto_chunks(chunks)
+            raw.extend(chunks)
     return raw
+
+
+def _collect_source_chunks(config: Config, source) -> list[dict]:
+    """Parse one source from its frozen membership when a build plan exists."""
+    snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
+    if snapshot_store is None:
+        return collect_for_source(source, config.repo_root)
+    from daecore.parsers import get as get_parser
+
+    parser = get_parser(source.parser)
+    chunks: list[dict] = []
+    for path in snapshot_store.planned_source_paths(config.repo_root, source.name):
+        chunks.extend(parser(
+            path,
+            source.name,
+            source.parser_options,
+            config.repo_root,
+        ))
+    return chunks
+
+
+def _freeze_build_source_plan(config: Config) -> Config:
+    """Freeze exact per-source path membership and any non-walker bytes."""
+    snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
+    if snapshot_store is None or snapshot_store.has_source_plan:
+        return config
+    paths_by_source = {
+        source.name: tuple(expand_paths(
+            source.path,
+            source.path_glob,
+            source.glob,
+            source.recursive,
+            config.repo_root,
+            exclude_globs=source.exclude_globs,
+        ))
+        for source in config.sources
+    }
+    snapshot_store.freeze_source_plan(config.repo_root, paths_by_source)
+    return config
+
+
+def _validated_build_source_plan(config: Config) -> None:
+    """Refuse when current source membership or bytes differ from resolution."""
+    snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
+    if snapshot_store is None:
+        return
+    from daecore.auto_init.walker import CandidateFingerprint, _sha256_file
+
+    try:
+        snapshot_store.validate_snapshots()
+        current_paths = tuple(sorted(set(_collect_source_files(config))))
+        current = tuple(sorted(
+            (
+                CandidateFingerprint(
+                    rel_path=snapshot_store.source_key(config.repo_root, path),
+                    sha256=_sha256_file(path),
+                )
+                for path in current_paths
+            ),
+            key=lambda item: item.rel_path,
+        ))
+    except (OSError, ValueError) as exc:
+        raise DiscoveryInputsChangedError(
+            'workspace source plan could not be revalidated; retry the build'
+        ) from exc
+    if current != snapshot_store.source_inventory:
+        raise DiscoveryInputsChangedError(
+            'workspace source membership or content changed after resolution; '
+            'retry the build'
+        )
+
+
+def _release_discovery_content_snapshot(config: Config) -> Config:
+    """Delete transient candidate copies while retaining one-shot metadata."""
+    snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
+    if snapshot_store is None:
+        return config
+    snapshot_store.close()
+    return config
 
 
 def _scan_and_filter_auto_chunks(chunks: list[dict]) -> list[dict]:
@@ -700,6 +878,27 @@ def _collect_source_files(config: Config) -> list[Path]:
             if src.is_file():
                 out.append(src.resolve())
     return out
+
+
+def _validate_source_preimages(
+    preimages: tuple[tuple[Path, str], ...] | None,
+) -> None:
+    """Refuse an approved build when its exact source bytes have changed."""
+    if preimages is None:
+        return
+    import hashlib
+
+    for path, expected_hash in preimages:
+        try:
+            actual_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError as exc:
+            raise RuntimeError(
+                f'approved source file is no longer readable: {path}: {exc}'
+            ) from exc
+        if actual_hash != expected_hash:
+            raise RuntimeError(
+                f'approved source file changed before index publication: {path}'
+            )
 
 
 def _group_chunks_by_shape(chunks: list[dict]) -> dict[str, list[dict]]:
@@ -888,7 +1087,11 @@ def _doc_frontmatter(config: Config, source_path: str | None, cache: dict) -> tu
     fm: dict = {}
     head = ''
     try:
-        head = _source_path_to_abs(config, source_path).read_text(
+        source = _source_path_to_abs(config, source_path)
+        snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
+        if snapshot_store is not None:
+            source = snapshot_store.snapshot_for(config.repo_root, source) or source
+        head = source.read_text(
             encoding='utf-8', errors='replace',
         )[:4096]
         fm = _fc.parse_frontmatter(head)
@@ -2142,11 +2345,21 @@ def _collect_chunks_no_auto(config: Config) -> list[dict]:
     scanner is unavailable and the user has explicitly chosen to proceed
     with a partial index (testing / known-broken environments).
     """
+    from daecore.parsers import source_text_overrides
+
     raw: list[dict] = []
-    for source in config.sources:
-        if getattr(source, 'parser', None) == 'auto':
-            continue
-        raw.extend(collect_for_source(source, config.repo_root))
+    snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
+    _validated_build_source_plan(config)
+    source_overrides = (
+        snapshot_store.source_mapping(config.repo_root)
+        if snapshot_store is not None
+        else {}
+    )
+    with source_text_overrides(source_overrides):
+        for source in config.sources:
+            if getattr(source, 'parser', None) == 'auto':
+                continue
+            raw.extend(_collect_source_chunks(config, source))
     return raw
 
 
@@ -2489,6 +2702,11 @@ def _build_global_index_core(
     *,
     cache_source_path: str | None = None,
     allow_scanner_fallback: bool = False,
+    workspace_config_overrides: dict[str, Config] | None = None,
+    workspace_source_preimages: (
+        dict[str, tuple[tuple[Path, str], ...]] | None
+    ) = None,
+    resolved_workspace_configs: dict[str, Config] | None = None,
 ) -> dict:
     """Build the shared multi-workspace index at `db_path` (NO snapshot/swap).
 
@@ -2515,7 +2733,15 @@ def _build_global_index_core(
     Callers own atomicity (temp-build + atomic swap) and the empty-rebuild
     guard — see `build_global_index`. Graph references are populated per-workspace
     after the corpus insert (no-op for workspaces with graph disabled).
+
+    ``resolved_workspace_configs`` is the caller-owned lifetime boundary for
+    discovery content snapshots.  The caller must validate and release every
+    returned config after the final artifact validation/publication step.
     """
+    if resolved_workspace_configs is None:
+        raise ValueError(
+            '_build_global_index_core requires a snapshot lifetime owner'
+        )
     effective_embedder = config.embedder_model
     effective_dim = storage.infer_embed_dim(effective_embedder)
 
@@ -2581,6 +2807,8 @@ def _build_global_index_core(
         # temp-build swap as the chunks -- NOT mid-loop, which would both collide
         # with the explicit BEGIN and de-atomize the manifest from its corpus.
         manifest_by_wsid: dict[str, str] = {}
+        discovery_inventory_by_wsid: dict[str, str] = {}
+        discovery_inventory_required: set[str] = set()
         # Facet PLANS (deterministic resolve + warm-cache hits, NO GPU) gathered
         # per workspace so the unified `ingesting` bar can be sized before any
         # model loads. `classifier` is the shared global singleton (load_default)
@@ -2589,14 +2817,31 @@ def _build_global_index_core(
         facet_plans: list[dict] = []
         classifier = None
         for entry in registry.workspaces:
-            pcfg = _resolve_workspace_config(
-                entry, embedder_model=effective_embedder, embed_for_admission=True,
-                scope_label='all workspaces',
+            pcfg = (
+                workspace_config_overrides.get(entry.workspace_id)
+                if workspace_config_overrides is not None
+                else None
             )
+            if pcfg is None:
+                pcfg = _resolve_workspace_config(
+                    entry, embedder_model=effective_embedder, embed_for_admission=True,
+                    scope_label='all workspaces',
+                )
             if pcfg is None:
                 skipped.append(entry.workspace_id)
                 continue
+            # The caller owns this build snapshot through final publication
+            # validation.  Register it before parsing so an exception at any
+            # later stage still has a deterministic cleanup owner.
+            if resolved_workspace_configs is not None:
+                resolved_workspace_configs[entry.workspace_id] = pcfg
             discovered_names = _discovered_source_names(entry, pcfg)
+            expected_preimages = (
+                workspace_source_preimages.get(entry.workspace_id)
+                if workspace_source_preimages is not None
+                else None
+            )
+            _validate_source_preimages(expected_preimages)
             try:
                 raw = _collect_chunks(pcfg)
             except ScannerUnavailableError:
@@ -2658,6 +2903,8 @@ def _build_global_index_core(
                     )
             except Exception:  # noqa: BLE001 — manifest is an optimization
                 pass
+            if pcfg.discovery.cascade or not (Path(entry.root_path) / 'daecore.toml').exists():
+                discovery_inventory_required.add(entry.workspace_id)
             all_chunks.extend(raw)
             print(
                 f"  workspace {entry.display_name} ({entry.workspace_id}): "
@@ -2800,6 +3047,15 @@ def _build_global_index_core(
             from uuid import uuid4 as _uuid4
 
             from daecore.config.schema import _effective_embedder_max_seq
+            # Revalidate immediately before publication. Persist the frozen
+            # admission snapshot, never this guard walk's independently
+            # observed candidate set.
+            for _wsid in discovery_inventory_required:
+                discovery_inventory_by_wsid[_wsid] = json.dumps(
+                    _frozen_discovery_inventory(cfg_by_wsid[_wsid]),
+                    sort_keys=True,
+                    separators=(',', ':'),
+                )
             cur = conn.cursor()
             cur.execute('BEGIN')
             try:
@@ -2831,6 +3087,12 @@ def _build_global_index_core(
                 # inside the already-open explicit tx needs no BEGIN of its own).
                 for _wsid, _manifest in manifest_by_wsid.items():
                     storage.set_meta(conn, _ws_source_manifest_key(_wsid), _manifest)
+                for _wsid, _inventory in discovery_inventory_by_wsid.items():
+                    storage.set_meta(
+                        conn,
+                        _ws_discovery_inventory_key(_wsid),
+                        _inventory,
+                    )
                 conn.commit()
             except Exception:
                 conn.rollback()
@@ -2866,6 +3128,11 @@ def _build_global_index_core(
             )
             if embedder is not None:
                 del embedder
+        # Last core-level check: graph extraction and memory projection may run
+        # after metadata is written. A changed input discards this candidate
+        # generation instead of allowing a stale receipt to escape.
+        for _wsid in discovery_inventory_required:
+            _validated_discovery_inventory(cfg_by_wsid[_wsid])
         n = storage.get_chunk_count(conn)
         return {
             'chunk_count': n,
@@ -2892,7 +3159,15 @@ def _discard_generation(target: Path) -> None:
             pass
 
 
-def build_global_index(config: Config, registry) -> dict:
+def build_global_index(
+    config: Config,
+    registry,
+    *,
+    workspace_config_overrides: dict[str, Config] | None = None,
+    workspace_source_preimages: (
+        dict[str, tuple[tuple[Path, str], ...]] | None
+    ) = None,
+) -> dict:
     """Atomic global rebuild from the registry. Used by `daecore absorb` /
     `daecore refresh`.
 
@@ -2918,46 +3193,74 @@ def build_global_index(config: Config, registry) -> dict:
     target = gens.begin_generation(src_path)
 
     allow_empty = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
+    resolved_workspace_configs: dict[str, Config] = {}
     try:
-        result = _build_global_index_core(
-            dataclasses.replace(config, index_path=target),
-            registry,
-            str(target),
-            cache_source_path=str(serving),
-            # The empty-rebuild opt-out also relaxes the per-workspace scanner
-            # gate (proceed with non-auto sources when the scanner is missing).
-            allow_scanner_fallback=allow_empty,
-        )
-    except BaseException:
-        # The serving generation was never touched; clear the partial target so
-        # an orphan can't accrete (the janitor and the next build also sweep
-        # it). BaseException so a KeyboardInterrupt mid-embed is cleaned too.
-        _discard_generation(target)
-        raise
+        try:
+            result = _build_global_index_core(
+                dataclasses.replace(config, index_path=target),
+                registry,
+                str(target),
+                cache_source_path=str(serving),
+                # The empty-rebuild opt-out also relaxes the per-workspace scanner
+                # gate (proceed with non-auto sources when the scanner is missing).
+                allow_scanner_fallback=allow_empty,
+                workspace_config_overrides=workspace_config_overrides,
+                workspace_source_preimages=workspace_source_preimages,
+                resolved_workspace_configs=resolved_workspace_configs,
+            )
+        except BaseException:
+            # The serving generation was never touched; clear the partial target so
+            # an orphan can't accrete (the janitor and the next build also sweep
+            # it). BaseException so a KeyboardInterrupt mid-embed is cleaned too.
+            _discard_generation(target)
+            raise
 
-    if (
-        result.get('chunk_count', 0) == 0
-        and _existing_index_is_populated(str(serving))
-        and not allow_empty
-    ):
-        _discard_generation(target)
-        raise EmptyRebuildError(
-            "global rebuild produced 0 chunks across all registered workspaces "
-            "but the existing index is non-empty — refusing to wipe it. Check "
-            "the registered workspace roots for moved/empty repos. Set "
-            "DAECORE_ALLOW_EMPTY_REBUILD=1 to force."
-        )
+        if (
+            result.get('chunk_count', 0) == 0
+            and _existing_index_is_populated(str(serving))
+            and not allow_empty
+        ):
+            _discard_generation(target)
+            raise EmptyRebuildError(
+                "global rebuild produced 0 chunks across all registered workspaces "
+                "but the existing index is non-empty — refusing to wipe it. Check "
+                "the registered workspace roots for moved/empty repos. Set "
+                "DAECORE_ALLOW_EMPTY_REBUILD=1 to force."
+            )
 
-    try:
-        gens.commit_generation(src_path, target)  # quick_check + atomic pointer flip
-    except BaseException:
-        _discard_generation(target)
-        raise
-    gens.prune_generations(src_path)
-    return result
+        try:
+            if workspace_source_preimages is not None:
+                for preimages in workspace_source_preimages.values():
+                    _validate_source_preimages(preimages)
+            for entry in registry.workspaces:
+                pcfg = resolved_workspace_configs.get(entry.workspace_id)
+                if pcfg is not None:
+                    _validated_build_source_plan(pcfg)
+                    if (
+                        pcfg.discovery.cascade
+                        or not (Path(entry.root_path) / 'daecore.toml').exists()
+                    ):
+                        _validated_discovery_inventory(pcfg)
+            gens.commit_generation(src_path, target)  # quick_check + atomic pointer flip
+        except BaseException:
+            _discard_generation(target)
+            raise
+        gens.prune_generations(src_path)
+        return result
+    finally:
+        for pcfg in resolved_workspace_configs.values():
+            _release_discovery_content_snapshot(pcfg)
 
 
-def build_workspace_index(config: Config, registry, workspace_id: str) -> dict:
+def build_workspace_index(
+    config: Config,
+    registry,
+    workspace_id: str,
+    *,
+    workspace_config_override: Config | None = None,
+    workspace_config_overrides: dict[str, Config] | None = None,
+    expected_source_preimages: tuple[tuple[Path, str], ...] | None = None,
+) -> dict:
     """Incrementally (re)index ONLY `workspace_id` into the shared global index,
     surgically replacing that workspace's rows in one transaction and leaving
     every OTHER workspace + the memory store untouched. `daecore absorb <dir>`
@@ -2988,10 +3291,25 @@ def build_workspace_index(config: Config, registry, workspace_id: str) -> dict:
     entry = next(
         (e for e in registry.workspaces if e.workspace_id == workspace_id), None,
     )
-    if (entry is None or len(registry.workspaces) <= 1
-            or not serving.exists()
-            or not _existing_index_is_populated(str(serving))):
-        return build_global_index(config, registry)
+    if workspace_config_overrides is None:
+        workspace_config_overrides = (
+            {workspace_id: workspace_config_override}
+            if workspace_config_override is not None else None
+        )
+    elif workspace_config_override is None:
+        workspace_config_override = workspace_config_overrides.get(workspace_id)
+    source_preimages = (
+        {workspace_id: expected_source_preimages}
+        if expected_source_preimages is not None else None
+    )
+    if _workspace_refresh_requires_global(config, registry, workspace_id):
+        if workspace_config_overrides is None and source_preimages is None:
+            return build_global_index(config, registry)
+        return build_global_index(
+            config, registry,
+            workspace_config_overrides=workspace_config_overrides,
+            workspace_source_preimages=source_preimages,
+        )
 
     effective_embedder = config.embedder_model
     effective_dim = storage.infer_embed_dim(effective_embedder)
@@ -3002,9 +3320,15 @@ def build_workspace_index(config: Config, registry, workspace_id: str) -> dict:
         probe.close()
     if idx_model and idx_model != effective_embedder:
         # Whole index is stale under a new embedder — only a full rebuild is correct.
-        return build_global_index(config, registry)
+        if workspace_config_overrides is None and source_preimages is None:
+            return build_global_index(config, registry)
+        return build_global_index(
+            config, registry,
+            workspace_config_overrides=workspace_config_overrides,
+            workspace_source_preimages=source_preimages,
+        )
 
-    pcfg = _resolve_workspace_config(
+    pcfg = workspace_config_override or _resolve_workspace_config(
         entry, embedder_model=effective_embedder, embed_for_admission=True,
     )
     if pcfg is None:
@@ -3013,21 +3337,26 @@ def build_workspace_index(config: Config, registry, workspace_id: str) -> dict:
     # Same opt-out the global core reads (~2582): lets an operator force a
     # populated→empty scoped wipe past the fail-closed empty-result guard below.
     allow_empty = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
-    raw = _collect_chunks(pcfg)  # ScannerUnavailableError propagates (fail-closed), as in the full build
-    raw = _enrich_chunks_after_parse(pcfg, raw, full_corpus=True)
-    for c in raw:
-        c['workspace_id'] = workspace_id
-
-    # Copy the serving generation to the next one and mutate the COPY. VACUUM
-    # INTO reads a consistent WAL snapshot, so it is correct even while the
-    # daemon writes the serving file (see index_snapshot.py for the rationale
-    # against plain file copies of a WAL-mode database).
-    target = gens.begin_generation(src_path)
-    snap = storage.open_db(str(serving))
     try:
-        snap.execute('VACUUM INTO ?', (str(target),))
-    finally:
-        snap.close()
+        _validate_source_preimages(expected_source_preimages)
+        # ScannerUnavailableError propagates fail-closed, as in the full build.
+        raw = _collect_chunks(pcfg)
+        raw = _enrich_chunks_after_parse(pcfg, raw, full_corpus=True)
+        for c in raw:
+            c['workspace_id'] = workspace_id
+
+        # Copy the serving generation to the next one and mutate the COPY.
+        # VACUUM INTO reads a consistent WAL snapshot, so it is correct even
+        # while the daemon writes the serving file.
+        target = gens.begin_generation(src_path)
+        snap = storage.open_db(str(serving))
+        try:
+            snap.execute('VACUUM INTO ?', (str(target),))
+        finally:
+            snap.close()
+    except BaseException:
+        pcfg = _release_discovery_content_snapshot(pcfg)
+        raise
 
     try:
         result = _build_workspace_rows_into(
@@ -3036,12 +3365,45 @@ def build_workspace_index(config: Config, registry, workspace_id: str) -> dict:
             effective_embedder=effective_embedder, effective_dim=effective_dim,
             discovered_names=discovered_names, allow_empty=allow_empty,
         )
+        _validate_source_preimages(expected_source_preimages)
+        _validated_build_source_plan(pcfg)
+        if pcfg.discovery.cascade or not (Path(entry.root_path) / 'daecore.toml').exists():
+            _validated_discovery_inventory(pcfg)
         gens.commit_generation(src_path, target)  # quick_check + atomic pointer flip
     except BaseException:
         _discard_generation(target)
         raise
+    finally:
+        pcfg = _release_discovery_content_snapshot(pcfg)
     gens.prune_generations(src_path)
     return result
+
+
+def _workspace_refresh_requires_global(config: Config, registry, workspace_id: str) -> bool:
+    """Read-only projection of the scoped builder's full-rebuild fallbacks."""
+    from daecore.storage import index_generations as gens
+
+    entry = next(
+        (item for item in registry.workspaces if item.workspace_id == workspace_id),
+        None,
+    )
+    serving = gens.resolve_index_path(Path(config.index_path))
+    if (
+        entry is None
+        or len(registry.workspaces) <= 1
+        or not serving.exists()
+        or not _existing_index_is_populated(str(serving))
+    ):
+        return True
+    try:
+        probe = storage.open_db(str(serving))
+        try:
+            indexed_model = storage.get_meta(probe, 'embedder_model')
+        finally:
+            probe.close()
+    except Exception:  # noqa: BLE001 - uncertainty requires the safe full path
+        return True
+    return bool(indexed_model and indexed_model != config.embedder_model)
 
 
 def _build_workspace_rows_into(
@@ -3253,6 +3615,13 @@ def _build_workspace_rows_into(
                         )
                 except Exception:  # noqa: BLE001 — manifest is an optimization
                     pass
+                if pcfg.discovery.cascade or not (Path(entry.root_path) / 'daecore.toml').exists():
+                    inventory = _frozen_discovery_inventory(pcfg)
+                    storage.set_meta(
+                        conn,
+                        _ws_discovery_inventory_key(workspace_id),
+                        json.dumps(inventory, sort_keys=True, separators=(',', ':')),
+                    )
 
                 # Graph refs populated INSIDE the corpus tx so the refresh is
                 # atomic with the replacement: a ref-extraction failure after a
@@ -3269,6 +3638,11 @@ def _build_workspace_rows_into(
                     n_refs = _populate_references_locked(
                         conn, ded_chunks, ded_ids, pcfg,
                     )
+                _validated_build_source_plan(pcfg)
+                if pcfg.discovery.cascade or not (
+                    Path(entry.root_path) / 'daecore.toml'
+                ).exists():
+                    _validated_discovery_inventory(pcfg)
                 conn.commit()
             except Exception:
                 conn.rollback()
@@ -3326,16 +3700,32 @@ def build_index_into(config: Config, dest_path: str) -> dict:
     # silently skips the cache — every rebuild would cold re-embed the corpus.
     from daecore.storage.index_generations import resolve_index_path
     cache_source = str(resolve_index_path(Path(config.index_path)))
-    result = _build_global_index_core(
-        dataclasses.replace(config, index_path=Path(dest_path)),
-        registry, dest_path,
-        cache_source_path=cache_source,
-        allow_scanner_fallback=False,
-    )
-    duration_ms = (time.perf_counter() - started) * 1000
-    result[LAST_INDEX_DURATION_MS_META] = duration_ms
-    _record_last_index_duration(dest_path, duration_ms)
-    return result
+    resolved_workspace_configs: dict[str, Config] = {}
+    try:
+        result = _build_global_index_core(
+            dataclasses.replace(config, index_path=Path(dest_path)),
+            registry, dest_path,
+            cache_source_path=cache_source,
+            allow_scanner_fallback=False,
+            resolved_workspace_configs=resolved_workspace_configs,
+        )
+        for entry in registry.workspaces:
+            pcfg = resolved_workspace_configs.get(entry.workspace_id)
+            if pcfg is None:
+                continue
+            _validated_build_source_plan(pcfg)
+            if (
+                pcfg.discovery.cascade
+                or not (Path(entry.root_path) / 'daecore.toml').exists()
+            ):
+                _validated_discovery_inventory(pcfg)
+        duration_ms = (time.perf_counter() - started) * 1000
+        result[LAST_INDEX_DURATION_MS_META] = duration_ms
+        _record_last_index_duration(dest_path, duration_ms)
+        return result
+    finally:
+        for pcfg in resolved_workspace_configs.values():
+            _release_discovery_content_snapshot(pcfg)
 
 
 def _record_last_index_duration(db_path: str, duration_ms: float) -> None:

@@ -90,7 +90,7 @@ def test_codex_render_params_falls_back_to_python_module(monkeypatch, tmp_path):
 #
 # `approval_mode` used to be a static "approve" literal in the template that
 # docs told operators to hand-edit to "auto". `daecore update` runs setup's
-# force-converge (`setup --host all --yes --force`), which re-renders every
+# force-converge (exact owned hosts plus `--yes --force`), which re-renders every
 # Daecore-owned block from scratch on every invocation, silently discarding
 # that hand-edit. These tests cover the fix: `approval_mode` is now a
 # Daecore-config value (`SetupConfig.codex_approval_mode`, `[setup.codex]
@@ -130,7 +130,7 @@ def test_codex_template_config_auto_renders_all_tool_blocks():
 
 def test_codex_template_force_converge_preserves_persisted_auto_setting(tmp_path):
     """The preservation guarantee: `daecore update` internally runs `setup
-    --host all --yes --force`, which re-renders the Codex block from scratch
+    exact owned hosts with `--yes --force`, which re-renders the Codex block from scratch
     on EVERY run. Simulate two independent `daecore setup` invocations (the
     initial run, then the force-converge run `update` triggers) that both
     load the SAME persisted daecore.toml from disk -- if the render path

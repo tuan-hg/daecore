@@ -16,7 +16,9 @@ and are expected to change; these tests pin the banding LOGIC
 """
 from __future__ import annotations
 
+import json
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -81,6 +83,17 @@ def test_load_prototypes_is_cached_and_reentrant():
     second = load_prototypes()
     assert first is not second
     assert [p.id for p in first] == [p.id for p in second]
+
+
+def test_embedded_runbook_prototypes_match_their_public_docs():
+    """Doc-derived exemplars must not preserve superseded operator guidance."""
+    root = Path(__file__).resolve().parents[2]
+    prototype_path = root / "src" / "daecore" / "data" / "admission_prototypes.jsonl"
+    rows = [json.loads(line) for line in prototype_path.read_text(encoding="utf-8").splitlines()]
+    by_path = {row.get("path"): row for row in rows}
+
+    for relative in ("docs/configuring.md", "docs/quickstart.md", "docs/setup.md"):
+        assert by_path[relative]["content"] == (root / relative).read_text(encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------

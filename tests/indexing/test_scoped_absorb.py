@@ -7,37 +7,37 @@ so the delete+insert isolation guarantee is actually exercised.
 from __future__ import annotations
 
 import os
-import time
-from dataclasses import dataclass
-from pathlib import Path
-from types import SimpleNamespace
-from unittest import mock
-
-import numpy as np
-import pytest
 
 # ---------------------------------------------------------------------------
 # sys.path bootstrap (mirrors conftest.py — safe to repeat, idempotent)
 # ---------------------------------------------------------------------------
 import sys as _sys
+import time
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+import pytest
+
 _SRC = str(Path(__file__).resolve().parents[2] / "src")
 if _SRC not in _sys.path:
     _sys.path.insert(0, _SRC)
 
-from daecore import storage
-from daecore.retrieval import indexer as _indexer
-from daecore.retrieval.indexer import (
+from daecore import storage  # noqa: E402
+from daecore.retrieval import indexer as _indexer  # noqa: E402
+from daecore.retrieval.indexer import (  # noqa: E402
     EmptyRebuildError,
     build_global_index,
     build_workspace_index,
 )
+
 # Builds (global AND scoped — build_workspace_index VACUUM-INTO-copies the
 # serving generation and commits via pointer flip) install generationally:
 # the bare logical index.db filename is never written, so existence checks
 # must go through the pointer. Reads in this module already self-resolve via
 # storage.open_db.
-from daecore.storage.index_generations import index_exists
-from daecore.workspace.registry import Registry, WorkspaceEntry
+from daecore.storage.index_generations import index_exists  # noqa: E402
+from daecore.workspace.registry import Registry, WorkspaceEntry  # noqa: E402
 
 # Default model is Alibaba-NLP/gte-modernbert-base → 768d
 _MODEL = "Alibaba-NLP/gte-modernbert-base"
@@ -204,6 +204,7 @@ class TestFallbacksToFullRebuild:
         registry = Registry(workspaces=(entry_a, entry_b))
 
         import dataclasses
+
         from daecore.config import load_config
         cfg_base = load_config(root_a / "daecore.toml", repo_root=root_a)
         cfg_mismatched = dataclasses.replace(
@@ -213,13 +214,27 @@ class TestFallbacksToFullRebuild:
             is_global=True,
         )
 
-        called = [False]
-        with mock.patch("daecore.retrieval.indexer.build_global_index",
-                        side_effect=self._sentinel_rebuild(called)):
+        overrides = {"ws-a": cfg_mismatched}
+        source_preimages = ((root_a / "README.md", "approved-sha256"),)
+        with mock.patch(
+            "daecore.retrieval.indexer.build_global_index",
+            return_value={"status": "rebuilt"},
+        ) as rebuild:
             with _patch_embedder(), _patch_classifier():
-                build_workspace_index(cfg_mismatched, registry, "ws-a")
+                build_workspace_index(
+                    cfg_mismatched,
+                    registry,
+                    "ws-a",
+                    workspace_config_overrides=overrides,
+                    expected_source_preimages=source_preimages,
+                )
 
-        assert called[0], "embedder mismatch should fall back to build_global_index"
+        rebuild.assert_called_once_with(
+            cfg_mismatched,
+            registry,
+            workspace_config_overrides=overrides,
+            workspace_source_preimages={"ws-a": source_preimages},
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -357,29 +372,47 @@ class TestManifestWritten:
         registry = Registry(workspaces=(entry_anchor, entry_tl))
         cfg_anchor = _load_config(root_anchor, index_path)
 
-        with _patch_embedder(seed=1), _patch_classifier():
+        with _patch_embedder(seed=1), _patch_classifier(), mock.patch(
+            'daecore.retrieval.indexer._validated_discovery_inventory',
+            wraps=_indexer._validated_discovery_inventory,
+        ) as global_validate:
             with mock.patch.dict(os.environ):
                 os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
                 build_global_index(cfg_anchor, registry)
+        assert global_validate.call_count == 4, (
+            'each discovery workspace must be checked when metadata is written '
+            'and again immediately before the generation pointer flip'
+        )
 
         assert index_exists(index_path)
 
         # Now do a scoped re-absorb of ws-toml-less via build_workspace_index
         # We patch _resolve_workspace_config to return a minimal autodetect config
         # so we don't need the real admission cascade to run.
-        from daecore.config import load_config as _lc
         import dataclasses
+
+        from daecore.config import load_config as _lc
 
         # Build a minimal config for the toml-less workspace pointing at its docs
         toml_less_cfg = _lc(root_anchor / "daecore.toml", repo_root=root_toml_less)
         # Redirect sources path to the toml-less docs
+        from daecore.admission import classify_workspace
+
+        admission_report = classify_workspace(
+            root_toml_less,
+            embed_fn=None,
+            capture_content_snapshot=True,
+        )
         toml_less_cfg = dataclasses.replace(
             toml_less_cfg,
             workspace_id="ws-toml-less",
             repo_root=root_toml_less,
             embedder_model=_MODEL,
             is_global=False,
+            discovery_inventory=admission_report.discovery_inventory,
+            discovery_content_snapshot_store=admission_report.content_snapshot_store,
         )
+        toml_less_cfg = _indexer._freeze_build_source_plan(toml_less_cfg)
 
         def _fake_resolve(entry, *, embedder_model, embed_for_admission=False,
                           manifest_index_path=None):
@@ -388,17 +421,26 @@ class TestManifestWritten:
             return None
 
         with mock.patch("daecore.retrieval.indexer._resolve_workspace_config",
-                        side_effect=_fake_resolve):
+                        side_effect=_fake_resolve), mock.patch(
+            'daecore.retrieval.indexer._validated_discovery_inventory',
+            wraps=_indexer._validated_discovery_inventory,
+        ) as scoped_validate:
             with _patch_embedder(seed=2), _patch_classifier():
                 with mock.patch.dict(os.environ):
                     os.environ.pop("DAECORE_COMPREHENSION_CLASSIFIER_DIR", None)
-                    result = build_workspace_index(cfg_anchor, registry, "ws-toml-less")
+                    build_workspace_index(cfg_anchor, registry, "ws-toml-less")
+        assert scoped_validate.call_count == 2, (
+            'scoped publication must revalidate once inside the candidate '
+            'generation and once immediately before its pointer flip'
+        )
 
         # The toml-less workspace should have written a manifest meta key
         # (because root_toml_less has no daecore.toml)
         conn_m = storage.open_db(str(index_path))
-        manifest_key = f"workspace_source_manifest:ws-toml-less"
+        manifest_key = "workspace_source_manifest:ws-toml-less"
         manifest_val = storage.get_meta(conn_m, manifest_key)
+        inventory_key = "workspace_discovery_inventory:ws-toml-less"
+        inventory_val = storage.get_meta(conn_m, inventory_key)
         conn_m.close()
 
         assert manifest_val is not None, (
@@ -407,6 +449,15 @@ class TestManifestWritten:
         import json
         parsed = json.loads(manifest_val)
         assert "sources" in parsed, "manifest should contain 'sources' key"
+        assert inventory_val is not None, (
+            f"expected discovery inventory key '{inventory_key}' to be written"
+        )
+        inventory = json.loads(inventory_val)
+        assert inventory['complete'] is True
+        assert any(
+            item['path'] == 'docs/doc.md'
+            for item in inventory['candidates']
+        )
 
 
 # ---------------------------------------------------------------------------

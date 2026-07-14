@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 # Bump when the daecore.toml schema breaks back-compat. Mismatches surface
 # as a hard error from `load_config`; users see the conflict immediately.
@@ -533,6 +534,24 @@ class Config:
     is_global: bool = False
     workspace_id: str | None = None
     registry_signature: str | None = None
+    # Build-transient snapshot from the exact convention-discovery admission
+    # pass. It is never parsed from TOML and never contributes to the config
+    # signature; index publication revalidates it before persisting metadata.
+    discovery_inventory: Any | None = field(
+        default=None,
+        repr=False,
+        compare=False,
+    )
+    discovery_snapshot_required: bool = field(
+        default=False,
+        repr=False,
+        compare=False,
+    )
+    discovery_content_snapshot_store: Any | None = field(
+        default=None,
+        repr=False,
+        compare=False,
+    )
 
     def index_signature(self) -> str:
         """Stable hash of the config fields that affect the index *contents*.

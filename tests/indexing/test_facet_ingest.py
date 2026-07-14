@@ -30,7 +30,6 @@ from daecore.config import (
     SourceConfig,
 )
 from daecore.config.schema import OverrideConfig
-from daecore.retrieval import facet_classifier as fc
 from daecore.retrieval import indexer
 from daecore.storage.index_generations import resolve_index_path
 from daecore.workspace.registry import (
@@ -682,8 +681,8 @@ class ClassifyAndStampHelperTests(unittest.TestCase):
         # Warm-rebuild fast path: a chunk whose chunk_id is in the facet cache
         # with a matching (classifier_version, tau_version) reuses the cached
         # stamp and does NOT re-invoke the GPU classifier.
-        from daecore.inference.comprehension_classifier import FacetStamps
         from daecore import storage
+        from daecore.inference.comprehension_classifier import FacetStamps
 
         cfg = replace(self.cfg, sources=(
             SourceConfig(name="general", path_glob="general/**/*.md", embedding_eligible=True),
@@ -717,8 +716,8 @@ class ClassifyAndStampHelperTests(unittest.TestCase):
     def test_classify_cache_invalidates_on_version_change(self) -> None:
         # A cached stamp whose classifier_version != the current classifier's is
         # ignored — the chunk is re-classified so a model update re-stamps.
-        from daecore.inference.comprehension_classifier import FacetStamps
         from daecore import storage
+        from daecore.inference.comprehension_classifier import FacetStamps
 
         cfg = replace(self.cfg, sources=(
             SourceConfig(name="general", path_glob="general/**/*.md", embedding_eligible=True),

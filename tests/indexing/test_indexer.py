@@ -4,6 +4,7 @@ The generational build/install primitives (`daecore.storage.index_generations`)
 are exercised independently of the full embed-and-write pipeline so the suite
 runs without the sqlite-vec C extension or any embedder model.
 """
+import json
 import os
 import sqlite3
 import sys
@@ -731,6 +732,290 @@ class RefreshScopeLabelTests(unittest.TestCase):
                     self._fake_entry(tmp), embedder_model='m', embed_for_admission=True,
                 )
             self.assertIsNone(auto.call_args.kwargs.get('scope_label'))
+
+
+class DiscoveryInventoryPublicationTests(unittest.TestCase):
+    """A build may publish only the candidate snapshot admission evaluated."""
+
+    def test_authoritative_build_refuses_a_missing_admission_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = types.SimpleNamespace(
+                repo_root=Path(tmp),
+                discovery_inventory=None,
+                discovery_snapshot_required=True,
+            )
+
+            with self.assertRaises(indexer.DiscoveryInputsChangedError):
+                indexer._validated_discovery_inventory(config)
+
+    def test_late_candidate_after_admission_refuses_publication(self):
+        from daecore.auto_init.walker import capture_discovery_inventory
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            docs = root / 'docs'
+            docs.mkdir()
+            (docs / 'admitted.md').write_text('# Admitted\n', encoding='utf-8')
+            frozen = capture_discovery_inventory(root)
+            config = types.SimpleNamespace(
+                repo_root=root,
+                discovery_inventory=frozen,
+            )
+
+            (docs / 'late.md').write_text('# Late arrival\n', encoding='utf-8')
+
+            with self.assertRaises(indexer.DiscoveryInputsChangedError):
+                indexer._validated_discovery_inventory(config)
+
+    def test_parser_consumes_the_same_frozen_bytes_as_admission(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            docs = root / 'docs'
+            docs.mkdir()
+            guide = docs / 'guide.md'
+            original = (
+                '---\ntype: decision\n---\n# Original\n\n'
+                'Operator-authored procedure from snapshot A.\n'
+            )
+            transient = (
+                '---\ntype: trap\n---\n# Transient\n\n'
+                'Content B must never enter the candidate index.\n'
+            )
+            guide.write_text(original, encoding='utf-8')
+            config = indexer._autodetect_workspace_config(
+                root,
+                embed_for_admission=True,
+            )
+            self.assertIsNotNone(config)
+            snapshot_store = config.discovery_content_snapshot_store
+            self.assertIsNotNone(snapshot_store)
+            snapshot_paths = snapshot_store.source_mapping(root)
+            self.assertTrue(snapshot_paths)
+            self.assertTrue(all(path.is_file() for path in snapshot_paths.values()))
+
+            real_collect = indexer._collect_source_chunks
+
+            def mutate_during_collection(cfg, source):
+                guide.write_text(transient, encoding='utf-8')
+                return real_collect(cfg, source)
+
+            with mock.patch.object(
+                indexer,
+                '_collect_source_chunks',
+                side_effect=mutate_during_collection,
+            ):
+                chunks = indexer._collect_chunks(config)
+            frontmatter, head = indexer._doc_frontmatter(
+                config,
+                'docs/guide.md',
+                {},
+            )
+            config = indexer._release_discovery_content_snapshot(config)
+            self.assertTrue(snapshot_store.closed)
+            guide.write_text(original, encoding='utf-8')
+
+            rendered = '\n'.join(chunk['content'] for chunk in chunks)
+            self.assertIn('Operator-authored procedure from snapshot A', rendered)
+            self.assertNotIn('Content B must never enter', rendered)
+            self.assertEqual(frontmatter.get('type'), 'decision')
+            self.assertIn('Operator-authored procedure from snapshot A', head)
+            with self.assertRaises(indexer.DiscoveryInputsChangedError):
+                indexer._collect_chunks(config)
+            indexer._validated_discovery_inventory(config)
+
+    def test_declared_rejected_candidate_also_parses_from_disk_snapshot(self):
+        from daecore.workspace.registry import WorkspaceEntry
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            docs = root / 'docs'
+            docs.mkdir()
+            events = docs / 'events.jsonl'
+            original = '\n'.join(
+                json.dumps({'message': f'ORIGINAL_SNAPSHOT_{i}', 'value': i})
+                for i in range(20)
+            )
+            transient = '\n'.join(
+                json.dumps({'message': f'TRANSIENT_BUILD_BYTES_{i}', 'value': i})
+                for i in range(20)
+            )
+            events.write_text(original, encoding='utf-8')
+            (root / 'daecore.toml').write_text(
+                'schema_version = 1\n\n'
+                '[[sources]]\n'
+                'name = "events"\n'
+                'path = "docs/events.jsonl"\n',
+                encoding='utf-8',
+            )
+            entry = WorkspaceEntry(
+                workspace_id='declared-rejected',
+                display_name='declared-rejected',
+                root_path=str(root),
+                sources_origin='toml',
+            )
+            config = indexer._resolve_workspace_config(
+                entry,
+                embedder_model='test-model',
+                embed_for_admission=True,
+            )
+            self.assertIsNotNone(config)
+
+            real_collect = indexer._collect_source_chunks
+
+            def mutate_during_collection(cfg, source):
+                events.write_text(transient, encoding='utf-8')
+                return real_collect(cfg, source)
+
+            with mock.patch.object(
+                indexer,
+                '_collect_source_chunks',
+                side_effect=mutate_during_collection,
+            ):
+                chunks = indexer._collect_chunks(config)
+            config = indexer._release_discovery_content_snapshot(config)
+            events.write_text(original, encoding='utf-8')
+
+            rendered = '\n'.join(chunk['content'] for chunk in chunks)
+            self.assertIn('ORIGINAL_SNAPSHOT', rendered)
+            self.assertNotIn('TRANSIENT_BUILD_BYTES', rendered)
+            indexer._validated_discovery_inventory(config)
+
+    def test_late_glob_match_cannot_enter_frozen_source_plan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            docs = root / 'docs'
+            docs.mkdir()
+            (docs / 'a.md').write_text('# A\n\nApproved source.\n', encoding='utf-8')
+            late = docs / 'late.md'
+            config = indexer._autodetect_workspace_config(
+                root,
+                embed_for_admission=True,
+            )
+            self.assertIsNotNone(config)
+            real_collect = indexer._collect_source_chunks
+
+            def add_late_during_collection(cfg, source):
+                late.write_text(
+                    '# Late\n\nLATE_TRANSIENT_BYTES\n',
+                    encoding='utf-8',
+                )
+                return real_collect(cfg, source)
+
+            with mock.patch.object(
+                indexer,
+                '_collect_source_chunks',
+                side_effect=add_late_during_collection,
+            ):
+                chunks = indexer._collect_chunks(config)
+            late.unlink()
+            try:
+                rendered = '\n'.join(chunk['content'] for chunk in chunks)
+                self.assertNotIn('LATE_TRANSIENT_BYTES', rendered)
+                indexer._validated_build_source_plan(config)
+            finally:
+                indexer._release_discovery_content_snapshot(config)
+            indexer._validated_discovery_inventory(config)
+
+    def test_hot_path_resolution_does_not_retain_candidate_copies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            docs = root / 'docs'
+            docs.mkdir()
+            (docs / 'guide.md').write_text('# Guide\n\nStable notes.\n', encoding='utf-8')
+
+            config = indexer._autodetect_workspace_config(
+                root,
+                embed_for_admission=False,
+            )
+
+            self.assertIsNotNone(config)
+            self.assertIsNone(config.discovery_content_snapshot_store)
+
+    def test_declared_non_walker_source_is_snapshotted(self):
+        from daecore.workspace.registry import WorkspaceEntry
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skipped = root / 'tests'
+            skipped.mkdir()
+            note = skipped / 'note.md'
+            original = '# Original\n\nDECLARED_NON_WALKER_A\n'
+            transient = '# Transient\n\nDECLARED_NON_WALKER_B\n'
+            note.write_text(original, encoding='utf-8')
+            (root / 'daecore.toml').write_text(
+                'schema_version = 1\n\n'
+                '[[sources]]\n'
+                'name = "declared"\n'
+                'path = "tests/note.md"\n',
+                encoding='utf-8',
+            )
+            entry = WorkspaceEntry(
+                workspace_id='declared-non-walker',
+                display_name='declared-non-walker',
+                root_path=str(root),
+                sources_origin='toml',
+            )
+            config = indexer._resolve_workspace_config(
+                entry,
+                embedder_model='test-model',
+                embed_for_admission=True,
+            )
+            self.assertIsNotNone(config)
+            real_collect = indexer._collect_source_chunks
+
+            def mutate_during_collection(cfg, source):
+                note.write_text(transient, encoding='utf-8')
+                return real_collect(cfg, source)
+
+            with mock.patch.object(
+                indexer,
+                '_collect_source_chunks',
+                side_effect=mutate_during_collection,
+            ):
+                chunks = indexer._collect_chunks(config)
+            note.write_text(original, encoding='utf-8')
+            try:
+                rendered = '\n'.join(chunk['content'] for chunk in chunks)
+                self.assertIn('DECLARED_NON_WALKER_A', rendered)
+                self.assertNotIn('DECLARED_NON_WALKER_B', rendered)
+                indexer._validated_build_source_plan(config)
+            finally:
+                indexer._release_discovery_content_snapshot(config)
+            indexer._validated_discovery_inventory(config)
+
+    def test_overlapping_declared_sources_share_one_inventory_entry(self):
+        from daecore.workspace.registry import WorkspaceEntry
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            docs = root / 'docs'
+            docs.mkdir()
+            (docs / 'shared.md').write_text('# Shared\n\nOne file.\n', encoding='utf-8')
+            (root / 'daecore.toml').write_text(
+                'schema_version = 1\n\n'
+                '[[sources]]\nname = "first"\npath = "docs/shared.md"\n\n'
+                '[[sources]]\nname = "second"\npath = "docs/shared.md"\n',
+                encoding='utf-8',
+            )
+            entry = WorkspaceEntry(
+                workspace_id='overlap',
+                display_name='overlap',
+                root_path=str(root),
+                sources_origin='toml',
+            )
+            config = indexer._resolve_workspace_config(
+                entry,
+                embedder_model='test-model',
+                embed_for_admission=True,
+            )
+            self.assertIsNotNone(config)
+
+            self.assertEqual(
+                len(config.discovery_content_snapshot_store.source_inventory),
+                1,
+            )
+            indexer._validated_build_source_plan(config)
+            indexer._release_discovery_content_snapshot(config)
 
 
 class ConcurrentWriterSafetyTests(unittest.TestCase):

@@ -7,22 +7,29 @@ from tests without going through argparse.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import _version
+from .. import _version, term
+from ..cli import data
 from ..cli.help_screens import DesignedVerbParser
 from .auto_repair import (
-    scrub_dispatcher_orphan_entries as _scrub_dispatcher_orphan_entries,
-)
-from .auto_repair import (
-    scrub_settings_json_orphan_blocks as _scrub_settings_json_orphan_blocks,
+    ProjectArtifactMigrationPlan,
+    apply_project_artifact_migration,
+    resolve_project_artifact_migration,
+    validate_project_artifact_migration,
 )
 from .config import load_setup_config
 from .detection import detect_all, detect_project_scope_artefacts
-from .execute import ApplyOutcome, apply_plans, provision_stable_relay
+from .execute import (
+    ApplyOutcome,
+    apply_plans,
+    provision_stable_relay,
+    validate_plan_preimages,
+)
 from .merge import MergeAction
 from .plan import HostPlan, PlanItem, build_plan
 from .plan_file import SAMPLE_PLAN_YAML, load_plan_file
@@ -40,16 +47,23 @@ ACTION_SYMBOL = {
     MergeAction.ORPHAN_FILE_NO_MARKER: 'ORPHAN',
 }
 
-# term.step status per planned action — a write lands `ok`, a no-op `skip`,
-# a customized/orphan file `info` (needs operator attention, not a write).
-_ACTION_STATUS = {
-    MergeAction.CREATE: 'ok',
-    MergeAction.MERGE_SECTION: 'ok',
-    MergeAction.MERGE_KEYS: 'ok',
-    MergeAction.STALE_REFRESH: 'ok',
-    MergeAction.CUSTOMIZED: 'info',
+# A resolved plan has not applied anything yet: pending writes are neutral,
+# while ambiguous/customized inputs are warnings.  The check surface uses a
+# separate warning map below because every displayed row is unresolved drift.
+_PLAN_ACTION_STATUS = {
+    MergeAction.CREATE: 'info',
+    MergeAction.MERGE_SECTION: 'info',
+    MergeAction.MERGE_KEYS: 'info',
+    MergeAction.STALE_REFRESH: 'info',
+    MergeAction.CUSTOMIZED: 'warn',
     MergeAction.NOOP: 'skip',
-    MergeAction.ORPHAN_FILE_NO_MARKER: 'info',
+    MergeAction.ORPHAN_FILE_NO_MARKER: 'warn',
+}
+
+_CHECK_ACTION_STATUS = {
+    action: 'warn'
+    for action in MergeAction
+    if action is not MergeAction.NOOP
 }
 
 
@@ -72,6 +86,49 @@ class CliOptions:
     prompt_on_tty: bool = False
     migrate: bool = False
     allow_editable_runtime: bool = False
+    owned_only: bool = False
+
+
+@dataclass(frozen=True)
+class StableRelayPlan:
+    """Read-only stable-relay action resolved before setup approval."""
+
+    source: Path | None
+    destination: Path
+    needs_write: bool
+    error: str | None = None
+    payload: bytes | None = None
+    destination_exists: bool | None = None
+    destination_hash: str | None = None
+    applicable: bool = True
+
+
+@dataclass(frozen=True)
+class ResolvedSetupPlan:
+    """Concrete setup actions frozen before any approval or mutation."""
+
+    options: CliOptions
+    host_plans: tuple[HostPlan, ...]
+    relay: StableRelayPlan | None = None
+    project_artefacts: tuple[Path, ...] = ()
+    migration: ProjectArtifactMigrationPlan | None = None
+    relay_dependent_items: tuple[tuple[HostPlan, PlanItem], ...] = ()
+    has_migration: bool = False
+    has_actions: bool = False
+
+    @property
+    def selected_hosts(self) -> tuple[str, ...]:
+        return tuple(plan.host for plan in self.host_plans if plan.enabled)
+
+    @property
+    def write_count(self) -> int:
+        return sum(
+            1
+            for host_plan in self.host_plans
+            if host_plan.enabled
+            for item in host_plan.items
+            if item.merge_plan.is_writable
+        )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -84,16 +141,27 @@ def build_parser() -> argparse.ArgumentParser:
         prog='daecore setup',
         description='Wire Daecore into agent hosts (Claude Code, Codex, Cursor, Copilot, AGENTS.md).',
     )
-    p.add_argument(
+    selector = p.add_mutually_exclusive_group()
+    selector.add_argument(
         '--host',
         action='append',
-        choices=list(HOST_NAMES) + ['all'],
-        help='Install one or more named hosts (or `all`). Repeatable.',
+        choices=[*HOST_NAMES, 'detected'],
+        help=(
+            'Install one or more exact host names. Repeatable. Use `detected` '
+            'to explicitly select the same detection-backed defaults offered '
+            'by the interactive picker.'
+        ),
     )
-    p.add_argument('--plan', type=Path, help='Path to a YAML plan file (`-` for stdin).')
+    selector.add_argument(
+        '--plan', type=Path, help='Path to a YAML plan file (`-` for stdin).',
+    )
     p.add_argument('--emit-plan', action='store_true', help='Print a sample plan YAML to stdout.')
     p.add_argument('--dry-run', action='store_true', help='Compute writes; never touch disk.')
-    p.add_argument('--yes', action='store_true', help='Skip the confirmation prompt.')
+    p.add_argument(
+        '--yes',
+        action='store_true',
+        help='Approve the same resolved setup plan that an interactive yes would apply.',
+    )
     p.add_argument('--force', action='store_true', help='Re-write even when versions match.')
     p.add_argument(
         '--refresh-templates',
@@ -135,12 +203,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.emit_plan:
-        print(SAMPLE_PLAN_YAML, end='')
+        data.emit(SAMPLE_PLAN_YAML, end='')
         return 0
 
     is_tty = sys.stdin.isatty()
     interactive = is_tty and not args.yes and not args.plan and not args.host
-    prompt_on_tty = is_tty and not args.yes and not args.force
+    prompt_on_tty = is_tty and not args.yes
     options = CliOptions(
         hosts=tuple(args.host or ()),
         plan_file=args.plan,
@@ -160,22 +228,51 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     try:
-        return _run(options)
+        if options.check:
+            return _run(options)
+        with term.lifecycle('daecore setup', stream=sys.stdout) as flow:
+            rc = _run(options, flow=flow)
+            if not flow.finished:
+                flow.finish(
+                    'complete' if rc == 0 else 'failed',
+                    detail='setup did not reach a terminal apply verdict',
+                )
+            return rc
     except ValueError as exc:
-        print(f'ERROR: {exc}', file=sys.stderr)
+        term.step('fail', 'setup refused', detail=str(exc), stream=sys.stderr)
+        term.fix_hint('daecore setup --help', stream=sys.stderr)
         return 2
 
 
-def _run(opts: CliOptions) -> int:
-    from daecore import term
+def resolve_setup_plan(
+    opts: CliOptions,
+    *,
+    flow=None,
+    connected: bool = False,
+) -> ResolvedSetupPlan | int:
+    """Resolve and preflight the complete setup plan without applying it.
 
+    The integer return values are terminal resolution outcomes (usage,
+    cancellation, or failed preflight). A returned ``ResolvedSetupPlan`` is
+    the only object accepted by the approval and apply phases.
+    """
     setup_config = load_setup_config(opts.config_path)
     # Host detection walks the project tree (recursive CLAUDE.md DFS) plus
     # several home-dir probes — perceptible on a large repo, so it gets a
     # spinner. Captured/prompt-free, so the task region can never block.
-    with term.task('detect agent hosts', stream=sys.stdout) as _t:
+    if flow is not None:
+        flow.stage(
+            'resolved',
+            'Detect agent hosts',
+            detail='workspace and user integrations',
+        )
         signals = detect_all(opts.project_root)
-        _t.stop(detail=f'{sum(1 for s in signals.values() if s.detected)} detected')
+    else:
+        with term.task('detect agent hosts', stream=sys.stdout) as _t:
+            signals = detect_all(opts.project_root)
+            _t.stop(
+                detail=f'{sum(1 for s in signals.values() if s.detected)} detected'
+            )
     # Only bake a real, existing daecore.toml into host configs' DAECORE_CONFIG.
     # A convention-only workspace has none; baking its nonexistent path makes the
     # loader warn to stderr on every machine-readable command. Templates and the
@@ -187,6 +284,7 @@ def _run(opts: CliOptions) -> int:
         _derived = (opts.project_root / 'daecore.toml').resolve()
         config_path = str(_derived) if _derived.exists() else ''
     plan_file_scopes: dict[str, str] | None = None
+    ownership_derived = False
     if opts.plan_file is not None:
         parsed = load_plan_file(opts.plan_file)
         enabled = dict(parsed.enabled_hosts)
@@ -201,30 +299,42 @@ def _run(opts: CliOptions) -> int:
     elif opts.hosts:
         enabled = _enabled_from_flags(opts.hosts, signals)
         strategy = 'prefer-plural'
-    elif opts.refresh_templates or opts.check:
-        # `--refresh-templates` / `--check` without explicit hosts walks every
-        # host that has Daecore artifacts on disk OR a positive detection
-        # signal, so re-running setup after install doesn't drop hosts.
-        enabled = {h: signals[h].detected for h in HOST_NAMES}
+    elif opts.owned_only or opts.refresh_templates or opts.check:
+        # Managed refresh/check resolves ownership from frozen merge actions
+        # below. Start with every adapter solely so the read-only planner can
+        # inspect its targets; mere positive detection never becomes selection.
+        enabled = dict.fromkeys(HOST_NAMES, True)
+        ownership_derived = True
         strategy = 'prefer-plural'
     elif opts.interactive:
         try:
-            enabled = _interactive_pick(signals)
+            if flow is not None:
+                detected = sum(1 for signal in signals.values() if signal.detected)
+                flow.stage(
+                    'resolved',
+                    'Select agent hosts',
+                    detail=f'{detected} detected · space toggles selection',
+                )
+            enabled = _interactive_pick(
+                signals,
+                connected=connected or flow is not None,
+            )
         except KeyboardInterrupt:
-            print('aborted.', file=sys.stderr)
+            term.aborted('host selection canceled; nothing was changed', stream=sys.stderr)
             return 130
         strategy = 'prefer-plural'
     else:
-        print(
-            'ERROR: not running interactively; pass --host, --plan, --check, '
-            '--refresh-templates, '
-            'or --emit-plan to specify what to do.',
-            file=sys.stderr,
+        term.step(
+            'fail',
+            'setup selection required',
+            detail=(
+                'non-interactive runs must pass --host, --plan, --check, '
+                '--refresh-templates, or --emit-plan'
+            ),
+            stream=sys.stderr,
         )
+        term.fix_hint('daecore setup --host detected --yes', stream=sys.stderr)
         return 2
-
-    _validate_runtime_isolation(enabled, opts)
-
     render_params = build_render_params(
         daecore_version=_version.__version__,
         daemon_port=setup_config.daemon_port,
@@ -243,7 +353,12 @@ def _run(opts: CliOptions) -> int:
     # hashes the content, and diffs it against the on-disk target through the
     # merge engine. Perceptible across several hosts; pure computation with no
     # prompt, so the spinner body is hang-safe.
-    with term.task('render host templates', stream=sys.stdout) as _t:
+    if flow is not None:
+        flow.stage(
+            'preflight',
+            'Resolve host templates',
+            detail=f'{sum(1 for active in enabled.values() if active)} selected',
+        )
         plans = build_plan(
             signals=signals,
             enabled_hosts=enabled,
@@ -253,135 +368,461 @@ def _run(opts: CliOptions) -> int:
             agents_md_strategy=strategy,
             host_scopes=host_scopes,
         )
-        _t.stop(detail=f'{sum(1 for p in plans if p.enabled)} host(s) planned')
+    else:
+        with term.task('render host templates', stream=sys.stdout) as _t:
+            plans = build_plan(
+                signals=signals,
+                enabled_hosts=enabled,
+                setup_config=setup_config,
+                render_params=render_params,
+                project_root=opts.project_root,
+                agents_md_strategy=strategy,
+                host_scopes=host_scopes,
+            )
+            _t.stop(
+                detail=f'{sum(1 for p in plans if p.enabled)} host(s) planned'
+            )
+
+    if ownership_derived:
+        owned_hosts = _owned_hosts_from_plans(plans)
+        enabled = {host: host in owned_hosts for host in HOST_NAMES}
+        for host_plan in plans:
+            if host_plan.host not in owned_hosts:
+                host_plan.enabled = False
+                host_plan.skip_reason = 'no Daecore-owned host artifact found'
+
+    _validate_runtime_isolation(enabled, opts)
+    if flow is not None:
+        flow.stage(
+            'preflight',
+            'Host and runtime validation',
+            detail=f'{sum(1 for active in enabled.values() if active)} host(s)',
+        )
+
+    planning_errors = [plan for plan in plans if plan.planning_error]
+    if planning_errors:
+        for host_plan in planning_errors:
+            term.step(
+                'fail',
+                f'{host_plan.host} planning failed',
+                detail=host_plan.planning_error,
+                stream=sys.stderr,
+            )
+        if flow is not None:
+            flow.finish(
+                'failed',
+                detail='selected host plans are not safe to apply; nothing changed',
+            )
+        else:
+            term.summary(
+                'setup preflight failed — nothing was changed',
+                ok=False,
+                stream=sys.stderr,
+            )
+        return 1
 
     if opts.check:
-        return _do_check(plans, project_root=opts.project_root)
+        return ResolvedSetupPlan(options=opts, host_plans=tuple(plans))
 
-    # Provision the stable relay copy host MCP configs point at
-    # (`daecore.paths.relay_script_path`). Unconditional on every real run --
-    # independent of which hosts are enabled or whether any host CONFIG file
-    # actually needs writing -- so the copy is never left to coincide with an
-    # unrelated template change. `--check` already returned above; `--dry-run`
-    # must not touch disk (and so never needs the relay to be on disk either).
-    #
-    # A failed copy is a soft warning ONLY when nothing on this run would
-    # actually reference the stable path. When a planned write's rendered
-    # content DOES reference it (`references_stable_relay`, the precise,
-    # render.py-derived signal -- not a guess based on host name), applying
-    # that write anyway would commit an MCP client to a launch target that
-    # does not exist on disk. `relay_blocked_items` collects exactly those
-    # (host, item) pairs so the apply step below can withhold them instead
-    # of writing them, and the run can fail instead of warning.
-    relay_failed = not opts.dry_run and provision_stable_relay() is None
-    relay_blocked_items: list[tuple[HostPlan, PlanItem]] = []
-    if relay_failed:
-        relay_blocked_items = [
-            (host_plan, item)
+    # Resolve every remaining action without mutation. Stable-relay publication
+    # and legacy project-artifact migration used to run before the setup
+    # confirmation; both now belong to the unchanged plan applied below.
+    relay_dependent_items = [
+        (host_plan, item)
+        for host_plan in plans
+        if host_plan.enabled
+        for item in host_plan.items
+        if references_stable_relay(item.template_text)
+    ]
+    if relay_dependent_items:
+        relay_plan = _build_stable_relay_plan()
+    else:
+        from daecore.paths import relay_script_path
+
+        relay_plan = StableRelayPlan(
+            source=None,
+            destination=relay_script_path(),
+            needs_write=False,
+            applicable=False,
+        )
+    project_artefacts = detect_project_scope_artefacts(opts.project_root)
+    migration_plan: ProjectArtifactMigrationPlan | None = None
+    if project_artefacts and opts.migrate:
+        try:
+            migration_plan = resolve_project_artifact_migration(
+                opts.project_root,
+                project_artefacts,
+            )
+        except (OSError, ValueError) as exc:
+            term.step(
+                'fail',
+                'legacy migration preflight',
+                detail=str(exc),
+                stream=sys.stderr,
+            )
+            if flow is not None:
+                flow.finish(
+                    'failed',
+                    detail='legacy host artifacts could not be mapped safely; nothing changed',
+                )
+            else:
+                term.summary(
+                    'setup preflight failed — nothing was changed',
+                    ok=False,
+                    stream=sys.stderr,
+                )
+            return 1
+    if project_artefacts and not opts.migrate:
+        term.step(
+            'warn',
+            'Project-scope artefacts detected',
+            detail=f'{len(project_artefacts)} legacy path(s)',
+            stream=sys.stdout,
+        )
+        for p in project_artefacts:
+            term.step('info', 'legacy artifact', detail=str(p), stream=sys.stdout)
+        term.step(
+            'info',
+            'remove legacy artifacts before relying on user-scope hooks',
+            stream=sys.stdout,
+        )
+        term.step(
+            'info',
+            'project-scope alternative',
+            detail='keep the artifacts and pass --scope project',
+            stream=sys.stdout,
+        )
+    elif project_artefacts and opts.migrate:
+        for p in project_artefacts:
+            term.step(
+                'skip' if opts.dry_run else 'warn',
+                'legacy artifact',
+                detail=f'{"dry-run: would remove" if opts.dry_run else "remove"}: {p}',
+                stream=sys.stdout,
+            )
+
+    if flow is not None:
+        write_count = sum(
+            1
             for host_plan in plans
             if host_plan.enabled
             for item in host_plan.items
-            if item.merge_plan.is_writable and references_stable_relay(item.template_text)
-        ]
-        if relay_blocked_items:
-            hosts = ', '.join(sorted({hp.host for hp, _ in relay_blocked_items}))
-            term.step(
-                'fail', 'relay path',
-                detail='could not provision the stable MCP relay copy -- refusing '
-                       f'to write relay-referencing config for: {hosts}',
-                stream=sys.stdout,
+            if item.merge_plan.is_writable
+        )
+        flow.stage(
+            'resolved',
+            'Resolved setup plan',
+            detail=f'{write_count} host write(s); relay='
+                   f'{"publish" if relay_plan.needs_write else "current"}',
+        )
+    _print_plan_summary(plans, connected=connected or flow is not None)
+    _print_dependency_plan(
+        relay_plan,
+        project_artefacts,
+        migrate=opts.migrate,
+        migration=migration_plan,
+    )
+
+    if relay_plan.error and relay_dependent_items:
+        hosts = ', '.join(sorted({hp.host for hp, _ in relay_dependent_items}))
+        term.step(
+            'fail',
+            'relay preflight',
+            detail=f'{relay_plan.error}; relay-referencing writes blocked for: {hosts}',
+            stream=sys.stdout,
+        )
+        if flow is not None:
+            flow.finish(
+                'failed',
+                detail='stable relay could not be verified; host files unchanged',
             )
         else:
-            term.step(
-                'warn', 'relay path',
-                detail='could not provision the stable MCP relay copy -- host '
-                       'configs may reference a path a future `daecore update` GCs',
+            term.summary(
+                'setup preflight failed — nothing was changed',
+                ok=False,
                 stream=sys.stdout,
             )
+        return 1
 
-    project_artefacts = detect_project_scope_artefacts(opts.project_root)
-    if project_artefacts and not opts.migrate:
-        print()
-        print('  Project-scope artefacts detected:')
-        for p in project_artefacts:
-            print(f'    {p}')
-        print('  These will fire alongside the new user-scope hooks unless removed.')
-        print('  Remove them before relying on user-scope hooks, or keep them and pass --scope project.')
-    elif project_artefacts and opts.migrate:
-        removed_files: list[Path] = []
-        for p in project_artefacts:
-            if opts.dry_run:
-                print(f'  dry-run: would remove {p}')
-                continue
-            try:
-                p.unlink()
-                removed_files.append(p)
-                print(f'  removed: {p}')
-            except OSError as exc:
-                print(f'  WARN could not remove {p}: {exc}', file=sys.stderr)
-        # Migrate is incomplete unless it also scrubs the references those
-        # files left behind in (a) workspace settings.json sentinel-owned
-        # blocks and (b) chain dispatcher arrays. Without scrub, the
-        # dispatcher fires the deleted-file path (silent ENOENT) and
-        # `setup-split-scope` keeps flagging stale entries.
-        if removed_files:
-            scrubbed_blocks = _scrub_settings_json_orphan_blocks(
-                opts.project_root, removed_files,
-            )
-            scrubbed_lines = _scrub_dispatcher_orphan_entries(
-                opts.project_root, removed_files,
-            )
-            if scrubbed_blocks:
-                print(f'  scrubbed: {scrubbed_blocks} orphan settings '
-                      f'block(s) from .claude/settings.json')
-            if scrubbed_lines:
-                print(f'  scrubbed: {scrubbed_lines} orphan dispatcher '
-                      f'entr{"y" if scrubbed_lines == 1 else "ies"} '
-                      f'from .claude/hooks/chains/')
+    has_migration = migration_plan is not None
+    has_actions = _has_writes(plans) or relay_plan.needs_write or has_migration
+    return ResolvedSetupPlan(
+        options=opts,
+        host_plans=tuple(plans),
+        relay=relay_plan,
+        project_artefacts=tuple(project_artefacts),
+        migration=migration_plan,
+        relay_dependent_items=tuple(relay_dependent_items),
+        has_migration=has_migration,
+        has_actions=has_actions,
+    )
 
-    _print_plan_summary(plans)
 
-    if not _has_writes(plans):
-        term.summary('Setup is current — nothing to do.', stream=sys.stdout)
-        return 0
+def approve_setup_plan(plan: ResolvedSetupPlan, *, flow=None) -> int | None:
+    """Approve ``plan`` without changing its mutation policy.
 
-    # Template-refresh prompt fires on any TTY (regardless of --host), because
-    # the prompt is about CUSTOMIZED files, not host picking.
-    if opts.refresh_templates and opts.prompt_on_tty:
+    Returns ``None`` when approved, otherwise the command exit code. The only
+    permitted plan refinement is the standalone interactive refresh picker,
+    which resolves explicit per-file approvals before apply. Install passes a
+    plan already covered by its top-level approval and does not call this
+    function.
+    """
+    opts = plan.options
+    plans = list(plan.host_plans)
+
+    # Refresh has a per-file selection flow. An interactive [a]ll and --yes
+    # both approve every displayed action; declines become NOOP before apply.
+    approved_by_refresh_prompt = False
+    if (
+        opts.refresh_templates
+        and opts.prompt_on_tty
+        and not opts.dry_run
+        and _has_writes(plans)
+    ):
         _interactive_refresh_templates_prompt(plans)
+        approved_by_refresh_prompt = _has_writes(plans)
 
-    # Non-interactive CI safety: any CUSTOMIZED items still require
-    # explicit --yes or --force, otherwise abort with a clear error.
-    if opts.refresh_templates and not opts.prompt_on_tty and not opts.yes and not opts.force:
-        from .merge import MergeAction as _MA  # local alias to avoid shadowing
-        customized = [
-            (hp.host, item)
-            for hp in plans if hp.enabled
-            for item in hp.items if item.merge_plan.action == _MA.CUSTOMIZED
-        ]
-        if customized:
-            print('\nERROR: --refresh-templates in non-TTY mode requires --yes or --force '
-                  'to overwrite customized files:', file=sys.stderr)
-            for host, item in customized:
-                print(f'  [{host}] {_shorten_path(item.target_path)}',
-                      file=sys.stderr)
-            return 2
+    dependency_approval_required = bool(
+        (plan.relay is not None and plan.relay.needs_write)
+        or plan.has_migration
+    )
+    if not approved_by_refresh_prompt or dependency_approval_required:
+        from daecore.cli.approval import approve_binary
 
-    if not opts.yes and not opts.dry_run and opts.interactive and not opts.refresh_templates:
-        if not _confirm('\nProceed?'):
-            print('aborted.', file=sys.stderr)
+        if flow is not None:
+            flow.stage(
+                'preflight' if opts.dry_run else 'approval',
+                'Approval',
+                detail=(
+                    'dry-run; destructive approval not required'
+                    if opts.dry_run
+                    else '--yes' if opts.yes else 'interactive confirmation'
+                ),
+            )
+        decision = approve_binary(
+            prompt=(
+                'Apply this resolved setup plan, including relay/migration actions?'
+                if dependency_approval_required
+                else 'Apply this resolved setup plan?'
+            ),
+            assume_yes=opts.yes,
+            dry_run=opts.dry_run,
+            stream=sys.stderr,
+        )
+        if not decision.approved:
+            if decision.detail:
+                term.step(
+                    'fail', 'setup approval refused', detail=decision.detail,
+                    stream=sys.stderr,
+                )
+            term.aborted('setup plan was not applied', stream=sys.stderr)
+            if flow is not None:
+                flow.finish(
+                    'failed' if decision.status.value == 'refused' else 'interrupted',
+                    detail='setup plan was not approved',
+                )
+            return 2 if decision.status.value == 'refused' else 1
+        if flow is not None and not opts.dry_run:
+            flow.approval_granted(
+                detail=(
+                    '--yes approval recorded'
+                    if opts.yes
+                    else 'interactive approval granted'
+                ),
+            )
+    elif flow is not None:
+        flow.stage('approval', 'Approval', detail='interactive per-file selection')
+        flow.approval_granted(detail='interactive per-file selection approved')
+    return None
+
+
+def validate_setup_plan(plan: ResolvedSetupPlan) -> str | None:
+    """Revalidate every frozen setup preimage before the first mutation."""
+    opts = plan.options
+    host_mismatch = validate_plan_preimages(
+        list(plan.host_plans),
+        include_customized=opts.refresh_templates or opts.force,
+    )
+    if host_mismatch:
+        return host_mismatch
+
+    relay = plan.relay
+    if relay is None:
+        return 'setup plan is missing its stable-relay preflight'
+    if relay.destination_exists is not None:
+        try:
+            actual_exists = relay.destination.exists()
+            if actual_exists != relay.destination_exists:
+                return 'stable relay existence changed after setup plan resolution'
+            if actual_exists:
+                actual_hash = hashlib.sha256(relay.destination.read_bytes()).hexdigest()
+                if actual_hash != relay.destination_hash:
+                    return 'stable relay content changed after setup plan resolution'
+        except OSError as exc:
+            return f'could not validate stable relay preimage: {exc}'
+
+    if plan.migration is not None:
+        migration_mismatch = validate_project_artifact_migration(plan.migration)
+        if migration_mismatch:
+            return migration_mismatch
+    return None
+
+
+def apply_setup_plan(
+    plan: ResolvedSetupPlan,
+    *,
+    flow=None,
+    connected: bool = False,
+    allow_completed_uninstall: bool = False,
+) -> int:
+    """Apply one approved plan under the user-wide host-writer lease.
+
+    ``allow_completed_uninstall`` is reserved for the enclosing install DAG:
+    it permits that already-approved rebuild to restore host wiring while the
+    completed full-uninstall tombstone continues fencing every daemon spawn.
+    Pending or failed recovery always blocks, and standalone setup never opts
+    into this exception.
+    """
+    from daecore.daemon.uninstall_transaction import (
+        RecoveryStatus,
+        inspect_uninstall_transaction,
+        recover_uninstall_transaction,
+    )
+
+    recovery = (
+        inspect_uninstall_transaction()
+        if plan.options.dry_run
+        else recover_uninstall_transaction()
+    )
+    blocked = recovery.status in {
+        RecoveryStatus.FAILED,
+        RecoveryStatus.PENDING,
+    } or (
+        recovery.status is RecoveryStatus.UNINSTALLED
+        and not allow_completed_uninstall
+    )
+    if blocked:
+        term.step(
+            'fail',
+            'setup blocked by uninstall state',
+            detail=(
+                'run `daecore install` to rebuild the uninstalled system'
+                if recovery.status is RecoveryStatus.UNINSTALLED
+                else recovery.reason
+            ),
+            stream=sys.stderr,
+        )
+        return 1
+    if plan.options.dry_run:
+        return _apply_setup_plan_locked(plan, flow=flow, connected=connected)
+
+    from daecore.daemon.lifecycle_gate import acquire_host_config_lease
+
+    try:
+        attempt = acquire_host_config_lease(operation='setup')
+    except OSError as exc:
+        term.step(
+            'fail', 'host configuration writer unavailable',
+            detail=f'{type(exc).__name__}: {exc}', stream=sys.stderr,
+        )
+        return 1
+    if attempt.lease is None:
+        term.step(
+            'fail', 'host configuration writer busy',
+            detail=attempt.decision.reason, stream=sys.stderr,
+        )
+        return 1
+    try:
+        return _apply_setup_plan_locked(plan, flow=flow, connected=connected)
+    finally:
+        attempt.lease.release()
+
+
+def _apply_setup_plan_locked(
+    plan: ResolvedSetupPlan,
+    *,
+    flow=None,
+    connected: bool = False,
+) -> int:
+    """Apply exactly one approved setup plan; this function never prompts."""
+    opts = plan.options
+    plans = list(plan.host_plans)
+    relay_plan = plan.relay
+    if relay_plan is None:
+        raise ValueError('setup apply requires a fully resolved relay plan')
+    relay_dependent_items = list(plan.relay_dependent_items)
+
+    stale = validate_setup_plan(plan)
+    if stale:
+        term.step(
+            'fail',
+            'setup plan is stale',
+            detail=f'{stale}; nothing was changed',
+            stream=sys.stderr,
+        )
+        if flow is not None:
+            flow.finish(
+                'failed',
+                detail='approved host plan no longer matches disk; nothing changed',
+            )
+        return 1
+
+    # Approval is complete. Only this region may publish the relay, migrate
+    # project artifacts, or write host configuration.
+    if flow is not None:
+        flow.stage(
+            'apply',
+            'Apply setup plan',
+            detail='dry-run' if opts.dry_run else 'publish relay and host configuration',
+        )
+    relay_failed = False
+    if relay_plan.needs_write:
+        if opts.dry_run:
+            term.step(
+                'skip', 'stable relay', detail='dry-run; would publish', stream=sys.stdout,
+            )
+        else:
+            relay_failed = provision_stable_relay(
+                payload=relay_plan.payload,
+                expected_exists=relay_plan.destination_exists,
+                expected_hash=relay_plan.destination_hash,
+            ) is None
+            term.step(
+                'fail' if relay_failed else 'ok',
+                'stable relay',
+                detail=(relay_plan.error if relay_failed else str(relay_plan.destination)),
+                stream=sys.stdout,
+            )
+    elif relay_plan.error:
+        term.step('warn', 'stable relay', detail=relay_plan.error, stream=sys.stdout)
+
+    relay_blocked_items = relay_dependent_items if relay_failed else []
+    if relay_blocked_items:
+        hosts = ', '.join(sorted({hp.host for hp, _ in relay_blocked_items}))
+        term.step(
+            'fail', 'relay path',
+            detail='could not provision the stable MCP relay copy -- refusing '
+                   f'to write relay-referencing config for: {hosts}',
+            stream=sys.stdout,
+        )
+
+    if plan.has_migration:
+        migration_ok = _apply_project_artifact_migration(
+            plan.migration,
+            dry_run=opts.dry_run,
+        )
+        if not migration_ok:
+            if flow is not None:
+                flow.finish(
+                    'failed',
+                    detail='legacy host configuration remains in place',
+                )
             return 1
 
     skip_customized = not opts.refresh_templates and not opts.force
-    # Interactive `--refresh-templates` already took per-file consent: the operator
-    # saw each diff and answered [y]es/[a]ll (declines were turned into NOOP above),
-    # so approved CUSTOMIZED files are overwritten in place and the marker re-stamped
-    # — the drift actually clears. Non-interactive bulk refresh (`--yes`, no per-file
-    # review) keeps the non-destructive `<target>.new` sidecar so un-reviewed edits
-    # are never clobbered; `--force` always overwrites.
-    sidecar_customized = (
-        opts.refresh_templates and not opts.force and not opts.prompt_on_tty
-    )
+    # Interactive [y]/[a] and --yes approve the same customized replacements.
+    # Sidecars remain an apply primitive but are not a second CLI meaning of yes.
+    sidecar_customized = False
     # Withhold any relay-blocked items from what actually reaches disk --
     # `apply_plans` never learns they existed, so it cannot write them by
     # falling through some other branch. Everything else in `plans` is
@@ -396,6 +837,7 @@ def _run(opts: CliOptions) -> int:
                 enabled=host_plan.enabled,
                 items=[it for it in host_plan.items if id(it) not in blocked_ids],
                 skip_reason=host_plan.skip_reason,
+                planning_error=host_plan.planning_error,
             )
             if any(id(it) in blocked_ids for it in host_plan.items)
             else host_plan
@@ -424,12 +866,276 @@ def _run(opts: CliOptions) -> int:
                     ),
                 )
             )
+        count_label = 'would_write' if opts.dry_run else 'written'
         _t.stop(
             'fail' if report.failed else 'ok',
-            detail=f'written={report.written} noop={report.noop} failed={report.failed}',
+            detail=(
+                f'{count_label}={report.written} '
+                f'noop={report.noop} failed={report.failed}'
+            ),
         )
-    _print_apply_report(report, dry_run=opts.dry_run)
-    return 0 if report.all_ok else 1
+    _print_apply_report(
+        report,
+        dry_run=opts.dry_run,
+        render_verdict=not connected,
+    )
+    rc = 0 if report.all_ok and not relay_failed else 1
+    if flow is not None:
+        flow.stage(
+            'verify',
+            'Verify setup plan' if opts.dry_run else 'Verify host configuration',
+            detail=(
+                f'{"would_write" if opts.dry_run else "written"}={report.written}; '
+                f'noop={report.noop}; failed={report.failed}'
+            ),
+        )
+        flow.finish(
+            'ready' if rc == 0 else 'failed',
+            detail=(
+                'dry-run verified; no changes applied'
+                if rc == 0 and opts.dry_run
+                else (
+                    f'host configuration verified; written={report.written}; '
+                    f'unchanged={report.noop}'
+                )
+                if rc == 0
+                else 'required host actions remain unresolved'
+            ),
+        )
+    return rc
+
+
+def _run(opts: CliOptions, *, flow=None) -> int:
+    from daecore.daemon.uninstall_transaction import (
+        RecoveryStatus,
+        inspect_uninstall_transaction,
+        recover_uninstall_transaction,
+    )
+
+    recovery = (
+        inspect_uninstall_transaction()
+        if opts.dry_run or opts.check
+        else recover_uninstall_transaction()
+    )
+    if recovery.status in {
+        RecoveryStatus.FAILED,
+        RecoveryStatus.PENDING,
+        RecoveryStatus.UNINSTALLED,
+    }:
+        term.step(
+            'fail',
+            'setup cannot supersede uninstall state',
+            detail=(
+                'run `daecore install` to rebuild the uninstalled system'
+                if recovery.status is RecoveryStatus.UNINSTALLED
+                else recovery.reason
+            ),
+            stream=sys.stderr,
+        )
+        if flow is not None:
+            flow.finish('failed', detail='uninstall state still requires recovery')
+        return 1
+    if recovery.status in {RecoveryStatus.RECOVERED, RecoveryStatus.ROLLED_BACK}:
+        term.step(
+            'ok',
+            'prior uninstall recovery applied',
+            detail=recovery.reason,
+            persistent=True,
+            stream=sys.stdout,
+        )
+    resolved = resolve_setup_plan(opts, flow=flow)
+    if isinstance(resolved, int):
+        return resolved
+    if opts.check:
+        return _do_check(list(resolved.host_plans), project_root=opts.project_root)
+    if not resolved.has_actions:
+        # A NOOP is still a claimed postcondition. Validate it through the
+        # same apply boundary so a file removed/changed during planning cannot
+        # be reported as current.
+        rc = apply_setup_plan(resolved, flow=flow)
+        if flow is None and rc == 0:
+            term.summary('Setup is current — nothing to do.', stream=sys.stdout)
+        return rc
+    approval_rc = approve_setup_plan(resolved, flow=flow)
+    if approval_rc is not None:
+        return approval_rc
+    return apply_setup_plan(resolved, flow=flow)
+
+
+def _build_stable_relay_plan() -> StableRelayPlan:
+    """Resolve stable-relay source/destination and whether bytes would change."""
+    from daecore.paths import relay_script_path
+
+    destination = relay_script_path()
+    try:
+        import daecore.scripts.mcp_relay as relay_module
+    except ImportError as exc:
+        return StableRelayPlan(
+            source=None,
+            destination=destination,
+            needs_write=False,
+            error=f'cannot import the stable relay source: {exc}',
+        )
+    module_file = getattr(relay_module, '__file__', None)
+    source = Path(module_file) if module_file else None
+    if source is None or not source.is_file():
+        return StableRelayPlan(
+            source=source,
+            destination=destination,
+            needs_write=False,
+            error='the active runtime does not contain mcp_relay.py',
+        )
+    try:
+        payload = source.read_bytes()
+        try:
+            destination_payload = destination.read_bytes()
+        except FileNotFoundError:
+            destination_payload = None
+        destination_exists = destination_payload is not None
+        destination_hash = (
+            hashlib.sha256(destination_payload).hexdigest()
+            if destination_payload is not None
+            else None
+        )
+        if destination_payload == payload:
+            return StableRelayPlan(
+                source,
+                destination,
+                needs_write=False,
+                payload=payload,
+                destination_exists=destination_exists,
+                destination_hash=destination_hash,
+            )
+        ancestor = destination.parent
+        while not ancestor.exists() and ancestor != ancestor.parent:
+            ancestor = ancestor.parent
+        if not ancestor.is_dir() or not os.access(ancestor, os.W_OK):
+            return StableRelayPlan(
+                source,
+                destination,
+                needs_write=False,
+                error=f'stable relay destination is not writable: {destination.parent}',
+                payload=payload,
+                destination_exists=destination_exists,
+                destination_hash=destination_hash,
+            )
+    except OSError as exc:
+        return StableRelayPlan(
+            source,
+            destination,
+            needs_write=False,
+            error=f'cannot preflight stable relay publication: {exc}',
+        )
+    return StableRelayPlan(
+        source,
+        destination,
+        needs_write=True,
+        payload=payload,
+        destination_exists=destination_exists,
+        destination_hash=destination_hash,
+    )
+
+
+def _print_dependency_plan(
+    relay_plan: StableRelayPlan,
+    project_artefacts: list[Path],
+    *,
+    migrate: bool,
+    migration: ProjectArtifactMigrationPlan | None = None,
+) -> None:
+    """Render non-host actions that share setup's approval boundary."""
+    from daecore import term
+
+    if not relay_plan.applicable:
+        term.step(
+            'skip', 'stable relay', detail='not required by selected hosts',
+            stream=sys.stdout,
+        )
+    elif relay_plan.error:
+        term.step('warn', 'stable relay', detail=relay_plan.error, stream=sys.stdout)
+    elif relay_plan.needs_write:
+        term.step(
+            'info',
+            'stable relay',
+            detail=f'publish {relay_plan.destination}',
+            stream=sys.stdout,
+        )
+    else:
+        term.step('skip', 'stable relay', detail='current', stream=sys.stdout)
+    if migrate and project_artefacts:
+        term.step(
+            'info',
+            'legacy project artifacts',
+            detail=f'remove {len(project_artefacts)} and scrub owned references',
+            stream=sys.stdout,
+        )
+    if migration is not None:
+        if migration.settings.removed_count:
+            term.step(
+                'info',
+                'migration scrub',
+                detail=(
+                    f'{migration.settings.snapshot.path} '
+                    f'({migration.settings.removed_count} block(s))'
+                ),
+                stream=sys.stdout,
+            )
+        for scrub in migration.dispatchers:
+            if scrub.removed_count:
+                term.step(
+                    'info',
+                    'migration scrub',
+                    detail=f'{scrub.snapshot.path} ({scrub.removed_count} line(s))',
+                    stream=sys.stdout,
+                )
+
+
+def _apply_project_artifact_migration(
+    migration: ProjectArtifactMigrationPlan | None,
+    *,
+    dry_run: bool,
+) -> bool:
+    """Apply the already-resolved legacy artifact migration after approval."""
+    if dry_run or migration is None:
+        return True
+    try:
+        removed, _scrubbed = apply_project_artifact_migration(migration)
+    except OSError as exc:
+        term.step(
+            'fail',
+            'legacy artifact migration failed',
+            detail=str(exc),
+            stream=sys.stderr,
+        )
+        return False
+    if removed:
+        term.step(
+            'ok',
+            'removed legacy artifacts',
+            detail=f'{removed} exact preflighted path(s)',
+            stream=sys.stdout,
+        )
+    settings_scrubbed = migration.settings.removed_count
+    dispatcher_scrubbed = sum(
+        plan.removed_count for plan in migration.dispatchers
+    )
+    if settings_scrubbed:
+        term.step(
+            'ok',
+            f'scrubbed: {settings_scrubbed} orphan settings '
+            f'block{"" if settings_scrubbed == 1 else "s"}',
+            detail='from exact preflighted .claude/settings.json',
+            stream=sys.stdout,
+        )
+    if dispatcher_scrubbed:
+        term.step(
+            'ok',
+            f'scrubbed: {dispatcher_scrubbed} orphan dispatcher '
+            f'entr{"y" if dispatcher_scrubbed == 1 else "ies"}',
+            detail='from exact preflighted .claude/hooks/chains/',
+            stream=sys.stdout,
+        )
+    return True
 
 
 def _interactive_refresh_templates_prompt(plans: list[HostPlan]) -> None:
@@ -459,14 +1165,31 @@ def _interactive_refresh_templates_prompt(plans: list[HostPlan]) -> None:
                 continue
             label = ACTION_SYMBOL[item.merge_plan.action]
             path = _shorten_path(item.target_path)
-            print(f'\n[{label}] {path}')
+            term.step(
+                'info',
+                f'[{label}] {path}',
+                detail=item.merge_plan.rationale,
+                stream=sys.stderr,
+            )
             if item.merge_plan.diff_preview:
-                print('  --- diff (first 30 lines) ---')
-                for line in item.merge_plan.diff_preview.splitlines()[:30]:
-                    print(f'    {line}')
+                preview = '\n'.join(
+                    f'    {line}'
+                    for line in item.merge_plan.diff_preview.splitlines()[:30]
+                )
+                term.block('  diff (first 30 lines)\n' + preview, stream=sys.stderr)
             try:
-                ans = input('apply? [y]es/[n]o/[a]ll/[q]uit: ').strip().lower()
-            except EOFError:
+                ans = term.choose(
+                    'Apply this managed replacement?',
+                    [
+                        ('y', 'yes, apply this file'),
+                        ('n', 'no, keep this file'),
+                        ('a', 'apply this and all remaining files'),
+                        ('q', 'quit and keep every remaining file'),
+                    ],
+                    default='n',
+                    stream=sys.stderr,
+                )
+            except (EOFError, RuntimeError):
                 ans = 'n'
             if ans.startswith('a'):
                 accept_all = True
@@ -522,10 +1245,39 @@ def _validate_runtime_isolation(enabled: dict[str, bool], opts: CliOptions) -> N
 
 def _enabled_from_flags(hosts: tuple[str, ...], signals: dict) -> dict[str, bool]:
     """Translate `--host` flags into the enabled-hosts mapping."""
-    if 'all' in hosts:
-        return {h: signals[h].detected for h in HOST_NAMES}
-    explicit = {h: True for h in hosts}
-    return explicit
+    unknown = sorted(set(hosts) - {*HOST_NAMES, 'detected'})
+    if unknown:
+        raise ValueError(
+            f'unknown host selector(s): {", ".join(unknown)}; use an exact host '
+            'name or the explicit `detected` strategy'
+        )
+    enabled = {host: False for host in HOST_NAMES}
+    if 'detected' in hosts:
+        for host in HOST_NAMES:
+            enabled[host] = bool(signals[host].detected)
+    for host in hosts:
+        if host != 'detected':
+            enabled[host] = True
+    return enabled
+
+
+def _owned_hosts_from_plans(plans: list[HostPlan]) -> set[str]:
+    """Return hosts with affirmative Daecore ownership evidence on disk.
+
+    CREATE/MERGE actions prove only that an adapter *could* be installed into
+    an absent or user-owned surface. Only current, stale, or customized
+    Daecore-managed regions establish ownership for managed refresh/update.
+    """
+    ownership_actions = {
+        MergeAction.NOOP,
+        MergeAction.STALE_REFRESH,
+        MergeAction.CUSTOMIZED,
+    }
+    return {
+        host_plan.host
+        for host_plan in plans
+        if any(item.merge_plan.action in ownership_actions for item in host_plan.items)
+    }
 
 
 # Per-host display for the picker: (name, scope tag, what `daecore setup` writes).
@@ -545,15 +1297,19 @@ _SCOPE_W = max(len(v[1]) for v in _HOST_DISPLAY.values())
 # Grouped so the scope model is legible at a glance: user-scope integrations
 # install once for every workspace; workspace primers are opt-in files
 # committed into the workspace.
-_PICK_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ('agent integrations  —  user-scope (one setup reaches every workspace)',
+_PICK_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ('Agent integrations', 'user scope · every workspace',
      ('claude', 'codex', 'cursor')),
-    ('workspace primers  —  opt-in, committed into the workspace',
+    ('Workspace primers', 'project scope · committed with workspace',
      ('agents_md', 'claude_md', 'copilot')),
 )
 
 
-def _interactive_pick(signals: dict) -> dict[str, bool]:
+def _interactive_pick(
+    signals: dict,
+    *,
+    connected: bool = False,
+) -> dict[str, bool]:
     """Render the questionary checklist; return enabled-hosts mapping.
 
     Falls back to a plain stdin loop when `questionary` isn't installed,
@@ -561,78 +1317,83 @@ def _interactive_pick(signals: dict) -> dict[str, bool]:
     """
     try:
         import questionary
-        from prompt_toolkit.styles import Style
     except ImportError:
-        return _stdin_pick(signals)
+        return _stdin_pick(signals, connected=connected)
 
-    # The CURSOR row gets an explicit accent BACKGROUND BAR so "where am I" is
-    # unmistakable at a glance; a CHECKED row is green. We choose the bar colour
-    # rather than questionary's default reverse-video, which inverts a row's
-    # fg/bg unpredictably across themes and reads as an unexplained highlight.
-    qstyle = Style([
-        ('qmark', 'fg:#00afaf bold'),
-        ('question', 'bold'),
-        ('instruction', 'fg:#808080 italic'),
-        ('separator', 'fg:#808080'),
-        ('pointer', 'fg:#00d7ff bold'),
-        ('highlighted', 'fg:#ffffff bold bg:#005f87'),
-        ('selected', 'fg:#5faf87 bold'),
-        ('text', ''),
-        ('disabled', 'fg:#808080 italic'),
-    ])
+    from daecore.term._questionary import (
+        CHECKLIST_INSTRUCTION,
+        checklist_separator,
+        checklist_style,
+        checklist_title,
+    )
 
     name_w = max(len(v[0]) for v in _HOST_DISPLAY.values())
     choices: list = []
-    for title, hosts in _PICK_GROUPS:
-        choices.append(questionary.Separator(f'  {title}'))
+    for title, context, hosts in _PICK_GROUPS:
+        choices.append(questionary.Separator(checklist_separator(title, context)))
         for host in hosts:
             name, scope, desc = _HOST_DISPLAY[host]
-            label = f'{name:<{name_w}}  {scope:<{_SCOPE_W}}  {desc}'
+            label = checklist_title(
+                name,
+                scope,
+                desc,
+                name_width=name_w,
+                meta_width=_SCOPE_W,
+            )
             choices.append(questionary.Choice(label, value=host, checked=signals[host].detected))
 
-    print()
-    print('  daecore setup  —  choose which agent hosts to wire into Daecore')
-    picked = questionary.checkbox(
-        'Select hosts to set up:',
-        choices=choices,
-        instruction='(space toggles  ·  enter confirms)',
-        style=qstyle,
-    ).ask()
+    if not connected:
+        term.header(
+            'daecore setup',
+            'choose agent hosts',
+            stream=sys.stderr,
+        )
+    with term.suspend_live_output(stream=sys.stderr):
+        picked = questionary.checkbox(
+            'Select hosts to set up:',
+            choices=choices,
+            instruction=CHECKLIST_INSTRUCTION,
+            style=checklist_style(),
+        ).ask()
     if picked is None:
         raise KeyboardInterrupt
     return {h: (h in picked) for h in HOST_NAMES}
 
 
-def _stdin_pick(signals: dict) -> dict[str, bool]:
+def _stdin_pick(
+    signals: dict,
+    *,
+    connected: bool = False,
+) -> dict[str, bool]:
     """Plain y/n fallback for when questionary (the TTY UI) isn't available."""
-    print('\n  daecore setup  —  pick hosts (Enter keeps the [default]):')
+    if not connected:
+        term.header('daecore setup', 'pick hosts', stream=sys.stderr)
     name_w = max(len(v[0]) for v in _HOST_DISPLAY.values())
     enabled: dict[str, bool] = {}
-    for _title, hosts in _PICK_GROUPS:
+    for _title, _context, hosts in _PICK_GROUPS:
         for host in hosts:
             name, scope, desc = _HOST_DISPLAY[host]
             default_on = signals[host].detected
-            tag = 'Y/n' if default_on else 'y/N'
             try:
-                ans = input(f'  {name:<{name_w}}  {scope:<{_SCOPE_W}}  {desc}  [{tag}] ').strip().lower()
-            except EOFError:
-                ans = ''
-            enabled[host] = default_on if ans == '' else ans.startswith('y')
+                enabled[host] = term.confirm(
+                    f'{name:<{name_w}}  {scope:<{_SCOPE_W}}  {desc}',
+                    default=default_on,
+                    stream=sys.stderr,
+                )
+            except (EOFError, RuntimeError):
+                enabled[host] = default_on
     return enabled
 
 
-def _confirm(prompt: str) -> bool:
-    try:
-        ans = input(f'{prompt} [y/N] ').strip().lower()
-    except EOFError:
-        return False
-    return ans.startswith('y')
-
-
-def _print_plan_summary(plans: list[HostPlan]) -> None:
+def _print_plan_summary(
+    plans: list[HostPlan],
+    *,
+    connected: bool = False,
+) -> None:
     from daecore import term
 
-    term.header('daecore setup', 'plan', stream=sys.stdout)
+    if not connected:
+        term.header('daecore setup', 'plan', stream=sys.stdout)
     rows = []
     for host_plan in plans:
         if not host_plan.enabled:
@@ -641,14 +1402,19 @@ def _print_plan_summary(plans: list[HostPlan]) -> None:
         for item in host_plan.items:
             action = item.merge_plan.action
             rows.append((
-                _ACTION_STATUS.get(action, 'info'),
+                _PLAN_ACTION_STATUS.get(action, 'info'),
                 _shorten_path(item.target_path),
                 f'[{ACTION_SYMBOL[action]}] {item.merge_plan.rationale}',
             ))
     term.report(rows, stream=sys.stdout)
 
 
-def _print_apply_report(report, *, dry_run: bool) -> None:
+def _print_apply_report(
+    report,
+    *,
+    dry_run: bool,
+    render_verdict: bool = True,
+) -> None:
     from daecore import term
 
     label = 'DRY-RUN' if dry_run else 'APPLY'
@@ -660,12 +1426,16 @@ def _print_apply_report(report, *, dry_run: bool) -> None:
             ],
             stream=sys.stdout,
         )
-    term.summary(
-        f'{label} summary: written={report.written} '
-        f'sidecars={report.sidecars} noop={report.noop} failed={report.failed}',
-        ok=not report.failed,
-        stream=sys.stdout,
-    )
+    if render_verdict:
+        writes_label = 'would_write' if dry_run else 'written'
+        sidecars_label = 'would_sidecar' if dry_run else 'sidecars'
+        term.summary(
+            f'{label} summary: {writes_label}={report.written} '
+            f'{sidecars_label}={report.sidecars} '
+            f'noop={report.noop} failed={report.failed}',
+            ok=not report.failed,
+            stream=sys.stdout,
+        )
 
 
 def _do_check(plans: list[HostPlan], *, project_root: Path | None = None) -> int:
@@ -684,7 +1454,7 @@ def _do_check(plans: list[HostPlan], *, project_root: Path | None = None) -> int
                           MergeAction.CUSTOMIZED):
                 stale += 1
                 rows.append((
-                    _ACTION_STATUS.get(action, 'info'),
+                    _CHECK_ACTION_STATUS.get(action, 'warn'),
                     _shorten_path(item.target_path),
                     f'[{ACTION_SYMBOL[action]}] {item.merge_plan.rationale}',
                 ))

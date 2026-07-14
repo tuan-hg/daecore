@@ -11,6 +11,7 @@ Covers the apply_plans sidecar contract:
 """
 from __future__ import annotations
 
+import hashlib
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,6 +41,17 @@ class _FakePlanItem:
     target_path: Path
     merge_plan: MergePlan
     engine: object
+    expected_exists: bool | None = None
+    expected_content_hash: str | None = None
+    preimage_error: str | None = None
+
+    def __post_init__(self):
+        self.expected_exists = self.target_path.exists()
+        self.expected_content_hash = (
+            hashlib.sha256(self.target_path.read_bytes()).hexdigest()
+            if self.expected_exists
+            else None
+        )
 
 
 @dataclass
@@ -122,7 +134,8 @@ class SidecarBehaviorTests:
         assert 'customised' in (outcome.error or '').lower()
 
     def test_force_overwrites_customized_when_skip_disabled(self, tmp_path):
-        # `daecore update` runs `setup --host all --yes --force`, which sets
+        # `daecore update` passes exact ownership-derived hosts with
+        # `--yes --force`, which sets
         # skip_customized=False + sidecar_customized=False so a CUSTOMIZED
         # Daecore-owned block is CONVERGED (overwritten to the template) rather
         # than skipped or sidecar'd. This is the apply-layer behavior that makes
@@ -193,12 +206,13 @@ class SidecarBehaviorTests:
 class ApplyReportSidecarsAccessorTests:
     def test_sidecars_property_counts_only_sidecar_outcomes(self, tmp_path):
         # Two CUSTOMIZED items with payload → two sidecars.
+        targets = [tmp_path / f'config-{i}.json' for i in range(2)]
+        for target in targets:
+            target.write_text('user', encoding='utf-8')
         items = [
-            _customized_item(tmp_path / f'config-{i}.json', f'payload-{i}')
-            for i in range(2)
+            _customized_item(target, f'payload-{i}')
+            for i, target in enumerate(targets)
         ]
-        for it in items:
-            it.target_path.write_text('user', encoding='utf-8')
         report = apply_plans(_host_plan(items), sidecar_customized=True)
         assert report.sidecars == 2
 
@@ -215,4 +229,4 @@ class ApplyReportSidecarsAccessorTests:
 
         out = capsys.readouterr().out
         assert 'DRY-RUN summary:' in out
-        assert 'sidecars=1' in out
+        assert 'would_sidecar=1' in out

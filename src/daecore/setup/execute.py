@@ -6,10 +6,11 @@ per-item status so the CLI can print a final summary.
 """
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from daecore._atomic_file import atomic_copy_file
+from daecore._atomic_file import atomic_write_bytes
 
 from .merge import MergeAction, SetupError
 from .plan import HostPlan, PlanItem
@@ -82,6 +83,12 @@ def apply_plans(
         for item in host_plan.items:
             action = item.merge_plan.action
             if action == MergeAction.NOOP:
+                stale = _preimage_mismatch(item)
+                if stale:
+                    report.outcomes.append(
+                        ApplyOutcome(item=item, status='failed', error=stale)
+                    )
+                    continue
                 report.outcomes.append(ApplyOutcome(item=item, status='noop'))
                 continue
             if action == MergeAction.ORPHAN_FILE_NO_MARKER:
@@ -95,6 +102,12 @@ def apply_plans(
                 continue
             if action == MergeAction.CUSTOMIZED:
                 if sidecar_customized:
+                    stale = _preimage_mismatch(item)
+                    if stale:
+                        report.outcomes.append(
+                            ApplyOutcome(item=item, status='failed', error=stale)
+                        )
+                        continue
                     outcome = _write_sidecar(item, dry_run=dry_run)
                     report.outcomes.append(outcome)
                     continue
@@ -110,6 +123,12 @@ def apply_plans(
                         )
                     )
                     continue
+            stale = _preimage_mismatch(item)
+            if stale:
+                report.outcomes.append(
+                    ApplyOutcome(item=item, status='failed', error=stale)
+                )
+                continue
             if dry_run:
                 report.outcomes.append(ApplyOutcome(item=item, status='written'))
                 continue
@@ -126,6 +145,50 @@ def apply_plans(
                     ApplyOutcome(item=item, status='failed', error=f'I/O: {exc}')
                 )
     return report
+
+
+def validate_plan_preimages(
+    plans: list[HostPlan],
+    *,
+    include_customized: bool,
+) -> str | None:
+    """Validate every target that the approved setup plan may mutate."""
+    for host_plan in plans:
+        if not host_plan.enabled:
+            continue
+        for item in host_plan.items:
+            action = item.merge_plan.action
+            if action == MergeAction.ORPHAN_FILE_NO_MARKER:
+                continue
+            if action == MergeAction.CUSTOMIZED and not include_customized:
+                continue
+            mismatch = _preimage_mismatch(item)
+            if mismatch:
+                return f'{item.target_path}: {mismatch}'
+    return None
+
+
+def _preimage_mismatch(item: PlanItem) -> str | None:
+    """Return a fail-closed stale-plan reason for one target, else ``None``."""
+    error = getattr(item, 'preimage_error', None)
+    if error:
+        return str(error)
+    expected_exists = getattr(item, 'expected_exists', None)
+    if expected_exists is None:
+        return 'setup plan is missing a target preimage; refusing stale write'
+    path = item.target_path
+    try:
+        actual_exists = path.exists()
+        if actual_exists != expected_exists:
+            return 'target existence changed after setup plan resolution'
+        if not actual_exists:
+            return None
+        actual_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError as exc:
+        return f'could not validate target preimage: {exc}'
+    if actual_hash != getattr(item, 'expected_content_hash', None):
+        return 'target content changed after setup plan resolution'
+    return None
 
 
 def _write_sidecar(item: PlanItem, *, dry_run: bool) -> ApplyOutcome:
@@ -170,7 +233,13 @@ def _is_writable(path: Path) -> bool:
         return False
 
 
-def provision_stable_relay(*, source: Path | None = None) -> Path | None:
+def provision_stable_relay(
+    *,
+    source: Path | None = None,
+    payload: bytes | None = None,
+    expected_exists: bool | None = None,
+    expected_hash: str | None = None,
+) -> Path | None:
     """Copy the active runtime's ``mcp_relay.py`` to the stable, GC-immune path.
 
     Host MCP configs render the relay-script arg as
@@ -198,7 +267,7 @@ def provision_stable_relay(*, source: Path | None = None) -> Path | None:
     never observe a half-written file here, and a failed copy must never
     corrupt whatever relay was already serving those hosts.
     """
-    if source is None:
+    if source is None and payload is None:
         try:
             import daecore.scripts.mcp_relay as _relay_module
         except ImportError:
@@ -208,15 +277,28 @@ def provision_stable_relay(*, source: Path | None = None) -> Path | None:
             return None
         source = Path(module_file)
 
-    if not source.is_file():
-        return None
+    if payload is None:
+        if source is None or not source.is_file():
+            return None
+        try:
+            payload = source.read_bytes()
+        except OSError:
+            return None
 
     from daecore.paths import relay_script_path
     dest = relay_script_path()
     try:
+        if expected_exists is not None:
+            actual_exists = dest.exists()
+            if actual_exists != expected_exists:
+                return None
+            if actual_exists:
+                actual_hash = hashlib.sha256(dest.read_bytes()).hexdigest()
+                if actual_hash != expected_hash:
+                    return None
         dest.parent.mkdir(parents=True, exist_ok=True)
     except OSError:
         return None
-    if not atomic_copy_file(source, dest):
+    if not atomic_write_bytes(dest, payload):
         return None
     return dest

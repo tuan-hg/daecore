@@ -25,10 +25,12 @@ class EntryStubVarsTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {
             'DAECORE_REEXEC': '1',
             'DAECORE_SEED_VENV': 'C:/pipx/venvs/daecore',
+            'DAECORE_INSTALL_TRANSACTION_ID': 'completed-uninstall-id',
         }, clear=False):
             unknown = envconf.unknown_env_vars()
         self.assertNotIn('DAECORE_REEXEC', unknown)
         self.assertNotIn('DAECORE_SEED_VENV', unknown)
+        self.assertNotIn('DAECORE_INSTALL_TRANSACTION_ID', unknown)
 
 
 class GetTests(unittest.TestCase):

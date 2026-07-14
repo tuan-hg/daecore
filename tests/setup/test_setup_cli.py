@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -15,6 +16,106 @@ ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
+
+
+def test_interactive_host_picker_uses_columnar_no_fill_checklist(
+    monkeypatch, capsys,
+) -> None:
+    from daecore.setup import cli
+
+    captured: dict[str, object] = {}
+
+    class Separator:
+        def __init__(self, title):
+            self.title = title
+
+    class Choice:
+        def __init__(self, title, *, value, checked):
+            self.title = title
+            self.value = value
+            self.checked = checked
+
+    def checkbox(message, **kwargs):
+        captured.update(message=message, **kwargs)
+        return SimpleNamespace(ask=lambda: ['codex', 'agents_md'])
+
+    fake_questionary = SimpleNamespace(
+        Separator=Separator,
+        Choice=Choice,
+        checkbox=checkbox,
+    )
+    monkeypatch.setitem(sys.modules, 'questionary', fake_questionary)
+    signals = {
+        host: SimpleNamespace(detected=host in {'codex', 'agents_md'})
+        for host in cli.HOST_NAMES
+    }
+
+    selected = cli._interactive_pick(signals)
+
+    assert selected['codex'] is True
+    assert selected['agents_md'] is True
+    assert selected['claude'] is False
+    assert captured['message'] == 'Select hosts to set up:'
+    assert captured['instruction'] == '↑↓ move  ·  space toggle  ·  enter confirm'
+    choices = captured['choices']
+    item_titles = [choice.title for choice in choices if isinstance(choice, Choice)]
+    assert item_titles
+    assert all(isinstance(title, list) for title in item_titles)
+    separator_titles = [
+        choice.title for choice in choices if isinstance(choice, Separator)
+    ]
+    assert separator_titles == [
+        '── Agent integrations · user scope · every workspace ──',
+        '── Workspace primers · project scope · committed with workspace ──',
+    ]
+    rules = dict(captured['style'].style_rules)
+    assert 'bg:' not in rules['selected']
+    assert 'noreverse' in rules['selected']
+    capsys.readouterr()
+
+
+def test_connected_host_picker_does_not_repeat_command_header(
+    monkeypatch, capsys,
+) -> None:
+    from daecore.setup import cli
+
+    fake_questionary = SimpleNamespace(
+        Separator=lambda title: SimpleNamespace(title=title),
+        Choice=lambda title, **kwargs: SimpleNamespace(title=title, **kwargs),
+        checkbox=lambda *_args, **_kwargs: SimpleNamespace(ask=lambda: []),
+    )
+    monkeypatch.setitem(sys.modules, 'questionary', fake_questionary)
+    signals = {
+        host: SimpleNamespace(detected=False)
+        for host in cli.HOST_NAMES
+    }
+
+    cli._interactive_pick(signals, connected=True)
+
+    assert 'daecore setup' not in capsys.readouterr().err
+
+
+def test_setup_check_refusal_uses_designed_error_frame(
+    monkeypatch, tmp_path, capsys,
+) -> None:
+    from daecore.setup import cli
+
+    def _refuse(_options, **_kwargs):
+        raise ValueError('editable runtime requires an explicit override')
+
+    monkeypatch.setattr(cli, '_run', _refuse)
+
+    code = cli.main([
+        '--check', '--host', 'detected', '--project-root', str(tmp_path),
+    ])
+
+    captured = capsys.readouterr()
+    assert code == 2
+    assert captured.out == ''
+    assert 'setup refused' in captured.err
+    assert 'editable runtime requires an explicit override' in captured.err
+    assert 'fix: daecore setup --help' in captured.err
+    assert 'unexpected error' not in captured.err
 
 
 @pytest.fixture
@@ -114,6 +215,41 @@ class CliTests:
         assert 'daecore setup plan v1' in out
         assert 'hosts:' in out
 
+    def test_retired_all_selector_is_rejected(self):
+        from daecore.setup import cli
+
+        with pytest.raises(SystemExit) as exc:
+            cli.build_parser().parse_args(['--host', 'all'])
+        assert exc.value.code == 2
+
+    def test_host_and_plan_selectors_are_mutually_exclusive(self, tmp_path):
+        from daecore.setup import cli
+
+        with pytest.raises(SystemExit) as exc:
+            cli.build_parser().parse_args([
+                '--host', 'codex', '--plan', str(tmp_path / 'setup.yaml'),
+            ])
+        assert exc.value.code == 2
+
+    def test_owned_refresh_does_not_onboard_newly_detected_host(
+        self, scaffolded,
+    ):
+        from daecore.setup import cli
+
+        assert cli.main([
+            '--host', 'codex', '--yes', '--project-root', str(scaffolded),
+        ]) == 0
+        claude_settings = scaffolded / '_home' / '.claude' / 'settings.json'
+        assert not claude_settings.exists()
+
+        assert cli.main([
+            '--refresh-templates', '--yes', '--force',
+            '--project-root', str(scaffolded),
+        ]) == 0
+
+        assert not claude_settings.exists()
+        assert (scaffolded / '_home' / '.codex' / 'config.toml').exists()
+
     def test_mcp_hosts_refuse_editable_runtime_without_opt_in(self, scaffolded, monkeypatch, capsys):
         from daecore.setup import cli
 
@@ -147,33 +283,45 @@ class CliTests:
 
         assert rc == 0
 
-    def test_dry_run_writes_no_files(self, scaffolded):
+    def test_dry_run_writes_no_files(self, scaffolded, capsys):
         from daecore.setup import cli
-        rc = cli.main(['--host', 'all', '--dry-run', '--yes',
+        rc = cli.main(['--host', 'detected', '--dry-run', '--yes',
                        '--project-root', str(scaffolded)])
         assert rc == 0
         # No host files were materialised — only the pre-existing
         # AGENTS.md is still around with its original content.
         assert (scaffolded / 'AGENTS.md').read_text(encoding='utf-8').startswith('# Project')
         assert not (scaffolded / '.claude' / 'settings.json').exists()
+        out = capsys.readouterr().out
+        assert out.count('lifecycle: daecore setup') == 1
+        assert out.count('  Ready —') == 1
+        assert 'would_write=' in out
+        assert 'dry-run verified; no changes applied' in out
+        assert 'setup plan applied' not in out
 
     def test_apply_then_check_is_idempotent(self, scaffolded, capsys):
         from daecore.setup import cli
-        rc1 = cli.main(['--host', 'all', '--yes',
+        rc1 = cli.main(['--host', 'detected', '--yes',
                         '--project-root', str(scaffolded)])
         assert rc1 == 0
         # After apply, --check should report all current.
-        rc2 = cli.main(['--host', 'all', '--check',
+        rc2 = cli.main(['--host', 'detected', '--check',
                         '--project-root', str(scaffolded)])
         assert rc2 == 0
         out = capsys.readouterr().out
         assert 'All Daecore setup artifacts are current.' in out
 
-    def test_check_returns_1_on_fresh_project(self, scaffolded):
+    def test_check_returns_1_on_fresh_project(self, scaffolded, capsys):
         from daecore.setup import cli
-        rc = cli.main(['--host', 'all', '--check',
+        rc = cli.main(['--host', 'detected', '--check',
                        '--project-root', str(scaffolded)])
         assert rc == 1
+        out = capsys.readouterr().out
+        assert 'lifecycle:' not in out
+        assert 'file(s) need update' in out
+        assert '0.0s' in out
+        assert '▲' in out
+        assert '✓' not in out
 
     def test_codex_setup_replaces_existing_non_sentinel_daecore_block(self, scaffolded):
         from daecore.setup import cli
@@ -286,7 +434,7 @@ class CliTests:
 
     def test_user_scope_default_places_hooks_in_home(self, scaffolded):
         from daecore.setup import cli
-        rc = cli.main(['--host', 'all', '--yes',
+        rc = cli.main(['--host', 'detected', '--yes',
                        '--project-root', str(scaffolded)])
         assert rc == 0
         # Hooks under fake home (the monkeypatched HOME/USERPROFILE).
@@ -343,7 +491,7 @@ class CliTests:
     ):
         from daecore.setup import cli
 
-        rc = cli.main(['--host', 'all', '--yes',
+        rc = cli.main(['--host', 'detected', '--yes',
                        '--project-root', str(fresh_scaffolded)])
 
         assert rc == 0
@@ -395,14 +543,14 @@ class CliTests:
         artefact = scaffolded / '.claude' / 'hooks' / 'session' / 'session-daecore-first-banner.js'
         artefact.parent.mkdir(parents=True, exist_ok=True)
         artefact.write_text('// project-scope\n', encoding='utf-8')
-        rc = cli.main(['--host', 'all', '--yes',
+        rc = cli.main(['--host', 'detected', '--yes',
                        '--project-root', str(scaffolded)])
         assert rc == 0
         out = capsys.readouterr().out
         assert 'Project-scope artefacts detected' in out
         assert '--migrate' not in out
         assert artefact.exists(), 'no --migrate, project-scope file should survive'
-        rc = cli.main(['--host', 'all', '--yes', '--migrate',
+        rc = cli.main(['--host', 'detected', '--yes', '--migrate',
                        '--project-root', str(scaffolded)])
         assert rc == 0
         assert not artefact.exists(), '--migrate should remove project-scope artefact'
@@ -439,12 +587,12 @@ class CliTests:
             },
         }, indent=2), encoding='utf-8')
 
-        rc = cli.main(['--host', 'all', '--yes', '--migrate',
+        rc = cli.main(['--host', 'detected', '--yes', '--migrate',
                        '--project-root', str(scaffolded)])
         assert rc == 0
 
         out = capsys.readouterr().out
-        assert 'scrubbed: 1 orphan settings block' in out
+        assert 'Ready — host configuration verified; written=18; unchanged=0' in out
 
         survivors = json.loads(settings_path.read_text(encoding='utf-8'))
         stop_entries = survivors['hooks']['Stop']
@@ -472,12 +620,12 @@ class CliTests:
             encoding='utf-8',
         )
 
-        rc = cli.main(['--host', 'all', '--yes', '--migrate',
+        rc = cli.main(['--host', 'detected', '--yes', '--migrate',
                        '--project-root', str(scaffolded)])
         assert rc == 0
 
         out = capsys.readouterr().out
-        assert 'scrubbed: 1 orphan dispatcher' in out
+        assert 'Ready — host configuration verified; written=18; unchanged=0' in out
 
         survivor = dispatcher.read_text(encoding='utf-8')
         assert 'stop-daecore-write-nudge' not in survivor
@@ -504,7 +652,7 @@ class CliTests:
         ]}}
         settings_path.write_text(json.dumps(original_settings, indent=2), encoding='utf-8')
 
-        rc = cli.main(['--host', 'all', '--yes', '--migrate',
+        rc = cli.main(['--host', 'detected', '--yes', '--migrate',
                        '--project-root', str(scaffolded)])
         assert rc == 0
 
@@ -533,7 +681,7 @@ class CliTests:
         }, indent=2)
         settings_path.write_text(original_settings, encoding='utf-8')
 
-        rc = cli.main(['--host', 'all', '--yes', '--migrate', '--dry-run',
+        rc = cli.main(['--host', 'detected', '--yes', '--migrate', '--dry-run',
                        '--project-root', str(scaffolded)])
         assert rc == 0
 
@@ -544,7 +692,7 @@ class CliTests:
 
     def test_scope_project_override_writes_everything_in_repo(self, scaffolded, capsys):
         from daecore.setup import cli
-        rc = cli.main(['--host', 'all', '--yes', '--scope', 'project',
+        rc = cli.main(['--host', 'detected', '--yes', '--scope', 'project',
                        '--project-root', str(scaffolded)])
         assert rc == 0
         # All Claude hooks now in the repo.
@@ -560,7 +708,7 @@ class CliTests:
         assert not (fake_home / '.cursor' / 'rules').exists()
         assert not (fake_home / '.cursor' / 'mcp.json').exists()
 
-        rc = cli.main(['--host', 'all', '--check', '--scope', 'project',
+        rc = cli.main(['--host', 'detected', '--check', '--scope', 'project',
                        '--project-root', str(scaffolded)])
         assert rc == 0
         out = capsys.readouterr().out
@@ -852,6 +1000,414 @@ class ScopeAndDelegationRegressionTests:
         assert '/USER/EDITED/path.js' not in cmd  # overwritten back to the template
         assert not (settings_path.parent / 'settings.json.new').exists()  # no sidecar
 
+    def test_yes_refresh_overwrites_same_customized_target_as_interactive_all(
+        self, scaffolded,
+    ):
+        from daecore.setup import cli
+
+        assert cli.main(['--host', 'claude', '--yes',
+                         '--project-root', str(scaffolded)]) == 0
+        settings_path = scaffolded / '_home' / '.claude' / 'settings.json'
+        data = json.loads(settings_path.read_text(encoding='utf-8'))
+        for entry in data['hooks']['SessionStart']:
+            if entry.get('_daecore_owned') == 'claude.hooks.session-start-banner@1':
+                entry['hooks'][0]['command'] = 'node "/USER/EDITED/path.js"'
+        settings_path.write_text(json.dumps(data, indent=2), encoding='utf-8')
+
+        rc = cli.main([
+            '--host', 'claude', '--refresh-templates', '--yes',
+            '--project-root', str(scaffolded),
+        ])
+
+        assert rc == 0
+        post = json.loads(settings_path.read_text(encoding='utf-8'))
+        cmd = post['hooks']['SessionStart'][0]['hooks'][0]['command']
+        assert '/USER/EDITED/path.js' not in cmd
+        assert not settings_path.with_name('settings.json.new').exists()
+
+    def test_explicit_host_decline_precedes_relay_migration_and_host_writes(
+        self, scaffolded, monkeypatch,
+    ):
+        from daecore.setup import cli
+
+        artefact = (
+            scaffolded / '.claude' / 'hooks' / 'session'
+            / 'session-daecore-first-banner.js'
+        )
+        artefact.parent.mkdir(parents=True, exist_ok=True)
+        artefact.write_text('// project-scope\n', encoding='utf-8')
+        monkeypatch.setattr(
+            cli.sys,
+            'stdin',
+            type('S', (), {'isatty': lambda self: True})(),
+        )
+        monkeypatch.setattr('builtins.input', lambda *_args, **_kwargs: 'n')
+        monkeypatch.setattr(
+            cli,
+            'provision_stable_relay',
+            lambda *args, **kwargs: pytest.fail(
+                'relay publication must follow approval',
+            ),
+        )
+
+        rc = cli.main([
+            '--host', 'claude', '--migrate',
+            '--project-root', str(scaffolded),
+        ])
+
+        assert rc == 1
+        assert artefact.exists(), 'migration must not run before approval'
+        assert not (scaffolded / '_home' / '.claude' / 'settings.json').exists()
+
+    def test_explicit_host_non_tty_requires_yes_before_any_write(
+        self, scaffolded, monkeypatch,
+    ):
+        from daecore.setup import cli
+
+        monkeypatch.setattr(
+            cli.sys,
+            'stdin',
+            type('S', (), {'isatty': lambda self: False})(),
+        )
+        monkeypatch.setattr(
+            cli,
+            'provision_stable_relay',
+            lambda *args, **kwargs: pytest.fail(
+                'non-interactive refusal must precede relay publication',
+            ),
+        )
+
+        rc = cli.main([
+            '--host', 'claude', '--project-root', str(scaffolded),
+        ])
+
+        assert rc == 2
+        assert not (scaffolded / '_home' / '.claude' / 'settings.json').exists()
+
+    def test_force_does_not_replace_setup_approval_in_non_tty(
+        self, scaffolded, monkeypatch,
+    ):
+        from daecore.setup import cli
+
+        monkeypatch.setattr(
+            cli.sys,
+            'stdin',
+            type('S', (), {'isatty': lambda self: False})(),
+        )
+
+        rc = cli.main([
+            '--host', 'claude', '--force', '--project-root', str(scaffolded),
+        ])
+
+        assert rc == 2
+        assert not (scaffolded / '_home' / '.claude' / 'settings.json').exists()
+
+    def test_plan_wide_preimage_failure_precedes_every_setup_mutation(
+        self, scaffolded,
+    ):
+        from daecore.setup import cli
+
+        opts = cli.CliOptions(
+            hosts=('detected',),
+            plan_file=None,
+            dry_run=False,
+            yes=True,
+            force=False,
+            refresh_templates=False,
+            check=False,
+            emit_plan=False,
+            scope=None,
+            project_root=scaffolded,
+            config_path=None,
+            interactive=False,
+            allow_editable_runtime=True,
+        )
+        resolved = cli.resolve_setup_plan(opts, connected=True)
+        assert not isinstance(resolved, int)
+
+        # This target is later than AGENTS.md in the host plan. Creating it
+        # after resolution must abort the whole plan before AGENTS.md or the
+        # stable relay is touched.
+        changed = scaffolded / '_home' / '.claude' / 'settings.json'
+        changed.parent.mkdir(parents=True, exist_ok=True)
+        changed.write_text('{"operator": true}\n', encoding='utf-8')
+        agents_before = (scaffolded / 'AGENTS.md').read_bytes()
+
+        rc = cli.apply_setup_plan(resolved)
+
+        assert rc == 1
+        assert (scaffolded / 'AGENTS.md').read_bytes() == agents_before
+        assert changed.read_text(encoding='utf-8') == '{"operator": true}\n'
+
+    def test_only_install_rebuild_may_apply_setup_behind_completed_uninstall(
+        self, monkeypatch,
+    ):
+        from types import SimpleNamespace
+
+        from daecore.daemon.uninstall_transaction import (
+            RecoveryResult,
+            RecoveryStatus,
+        )
+        from daecore.setup import cli
+
+        recovery = RecoveryResult(
+            RecoveryStatus.UNINSTALLED,
+            False,
+            'system was uninstalled',
+            disposition='uninstalled',
+        )
+        monkeypatch.setattr(
+            'daecore.daemon.uninstall_transaction.recover_uninstall_transaction',
+            lambda: recovery,
+        )
+        released: list[bool] = []
+        lease = SimpleNamespace(release=lambda: released.append(True))
+        monkeypatch.setattr(
+            'daecore.daemon.lifecycle_gate.acquire_host_config_lease',
+            lambda **_kwargs: SimpleNamespace(lease=lease, decision=None),
+        )
+        applied: list[object] = []
+        monkeypatch.setattr(
+            cli,
+            '_apply_setup_plan_locked',
+            lambda plan, **_kwargs: applied.append(plan) or 0,
+        )
+        plan = SimpleNamespace(options=SimpleNamespace(dry_run=False))
+
+        assert cli.apply_setup_plan(plan) == 1
+        assert applied == []
+
+        assert cli.apply_setup_plan(
+            plan,
+            allow_completed_uninstall=True,
+        ) == 0
+        assert applied == [plan]
+        assert released == [True]
+
+    def test_noop_target_preimage_change_refuses_the_entire_setup_plan(
+        self, scaffolded,
+    ):
+        from daecore.setup import cli
+        from daecore.setup.merge import MergeAction
+
+        assert cli.main([
+            '--host', 'agents_md', '--yes', '--project-root', str(scaffolded),
+        ]) == 0
+        opts = cli.CliOptions(
+            hosts=('agents_md',), plan_file=None, dry_run=False, yes=True,
+            force=False, refresh_templates=False, check=False,
+            emit_plan=False, scope=None, project_root=scaffolded,
+            config_path=None, interactive=False,
+            allow_editable_runtime=True,
+        )
+        resolved = cli.resolve_setup_plan(opts, connected=True)
+        assert not isinstance(resolved, int)
+        agents_item = next(
+            item
+            for host_plan in resolved.host_plans
+            for item in host_plan.items
+            if item.target_path == scaffolded / 'AGENTS.md'
+        )
+        assert agents_item.merge_plan.action == MergeAction.NOOP
+
+        target = scaffolded / 'AGENTS.md'
+        target.write_text(
+            target.read_text(encoding='utf-8') + '\n# operator edit after planning\n',
+            encoding='utf-8',
+        )
+        edited = target.read_bytes()
+
+        assert cli.apply_setup_plan(resolved) == 1
+        assert target.read_bytes() == edited
+
+    def test_agents_md_only_plan_has_no_stable_relay_action(self, scaffolded):
+        from daecore.setup import cli
+
+        opts = cli.CliOptions(
+            hosts=('agents_md',), plan_file=None, dry_run=False, yes=True,
+            force=False, refresh_templates=False, check=False,
+            emit_plan=False, scope=None, project_root=scaffolded,
+            config_path=None, interactive=False,
+            allow_editable_runtime=True,
+        )
+
+        resolved = cli.resolve_setup_plan(opts, connected=True)
+
+        assert not isinstance(resolved, int)
+        assert resolved.relay is not None
+        assert resolved.relay.needs_write is False
+        assert resolved.relay_dependent_items == ()
+
+    def test_yes_approves_one_refresh_and_migration_plan(self, scaffolded):
+        from daecore.setup import cli
+
+        assert cli.main([
+            '--host', 'claude', '--yes', '--project-root', str(scaffolded),
+        ]) == 0
+        settings = scaffolded / '_home' / '.claude' / 'settings.json'
+        payload = json.loads(settings.read_text(encoding='utf-8'))
+        for entry in payload['hooks']['SessionStart']:
+            if entry.get('_daecore_owned') == 'claude.hooks.session-start-banner@1':
+                entry['hooks'][0]['command'] = 'node "/USER/EDITED/path.js"'
+        settings.write_text(json.dumps(payload, indent=2), encoding='utf-8')
+        legacy = (
+            scaffolded / '.claude' / 'hooks' / 'session'
+            / 'session-daecore-first-banner.js'
+        )
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        legacy.write_text('// legacy project hook\n', encoding='utf-8')
+
+        rc = cli.main([
+            '--host', 'claude', '--refresh-templates', '--migrate', '--yes',
+            '--project-root', str(scaffolded),
+        ])
+
+        assert rc == 0
+        assert not legacy.exists()
+        updated = settings.read_text(encoding='utf-8')
+        assert '/USER/EDITED/path.js' not in updated
+
+    def test_migration_scrub_preimage_failure_keeps_artifact_and_hosts_unchanged(
+        self, scaffolded,
+    ):
+        from daecore.setup import cli
+
+        artefact = (
+            scaffolded / '.claude' / 'hooks' / 'stop'
+            / 'stop-daecore-write-nudge.js'
+        )
+        artefact.parent.mkdir(parents=True, exist_ok=True)
+        artefact.write_text('// legacy\n', encoding='utf-8')
+        settings = scaffolded / '.claude' / 'settings.json'
+        settings.write_text(json.dumps({
+            'hooks': {'Stop': [{
+                '_daecore_owned': 'claude.hooks.stop-write-nudge@1',
+                'hooks': [{'command': (
+                    'node "${CLAUDE_PROJECT_DIR}/.claude/hooks/stop/'
+                    'stop-daecore-write-nudge.js"'
+                )}],
+            }]},
+        }), encoding='utf-8')
+        opts = cli.CliOptions(
+            hosts=('agents_md',), plan_file=None, dry_run=False, yes=True,
+            force=False, refresh_templates=False, check=False,
+            emit_plan=False, scope=None, project_root=scaffolded,
+            config_path=None, interactive=False, migrate=True,
+            allow_editable_runtime=True,
+        )
+        resolved = cli.resolve_setup_plan(opts, connected=True)
+        assert not isinstance(resolved, int)
+        agents_before = (scaffolded / 'AGENTS.md').read_bytes()
+        settings.write_text('{"operator": "changed after approval"}\n', encoding='utf-8')
+
+        rc = cli.apply_setup_plan(resolved)
+
+        assert rc == 1
+        assert artefact.exists()
+        assert (scaffolded / 'AGENTS.md').read_bytes() == agents_before
+
+    def test_stable_relay_apply_uses_frozen_payload_not_live_source(
+        self, tmp_path, monkeypatch,
+    ):
+        from daecore.paths import relay_script_path
+        from daecore.setup import cli
+
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+        destination = relay_script_path()
+        source = tmp_path / 'mcp_relay.py'
+        source.write_bytes(b'approved relay bytes\n')
+        opts = cli.CliOptions(
+            hosts=(), plan_file=None, dry_run=False, yes=True, force=False,
+            refresh_templates=False, check=False, emit_plan=False, scope=None,
+            project_root=tmp_path, config_path=None, interactive=False,
+        )
+        plan = cli.ResolvedSetupPlan(
+            options=opts,
+            host_plans=(),
+            relay=cli.StableRelayPlan(
+                source=source,
+                destination=destination,
+                needs_write=True,
+                payload=source.read_bytes(),
+                destination_exists=False,
+                destination_hash=None,
+            ),
+            has_actions=True,
+        )
+        source.write_bytes(b'changed after approval\n')
+
+        assert cli.apply_setup_plan(plan) == 0
+        assert destination.read_bytes() == b'approved relay bytes\n'
+
+    def test_invalid_utf8_in_selected_host_is_failed_preflight(
+        self, scaffolded, capsys,
+    ):
+        from daecore.setup import cli
+
+        (scaffolded / 'AGENTS.md').write_bytes(b'\xff\xfe')
+
+        rc = cli.main([
+            '--host', 'agents_md', '--yes', '--allow-editable-runtime',
+            '--project-root', str(scaffolded),
+        ])
+
+        assert rc == 1
+        assert 'agents_md planning failed' in capsys.readouterr().err
+        assert not (scaffolded / '_home' / '.claude' / 'settings.json').exists()
+
+    def test_setup_yes_and_interactive_yes_produce_equivalent_mutations(
+        self, tmp_path, monkeypatch,
+    ):
+        from daecore.setup import cli
+        from daecore.setup import render as render_mod
+
+        monkeypatch.setenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', '1')
+        monkeypatch.setattr(render_mod, '_base_python_executable', lambda: None)
+        monkeypatch.setattr(render_mod, '_resolve_relay_path', lambda: None)
+        monkeypatch.setattr(
+            render_mod,
+            '_console_script',
+            lambda name: f'C:/bin/{name}.exe',
+        )
+
+        def run(label: str, *, assume_yes: bool) -> tuple[int, dict[str, bytes]]:
+            root = tmp_path / label
+            root.mkdir()
+            home = root / '_home'
+            home.mkdir()
+            codex_home = home / '.codex'
+            codex_home.mkdir()
+            monkeypatch.setenv('HOME', str(home))
+            monkeypatch.setenv('USERPROFILE', str(home))
+            monkeypatch.setenv('CODEX_HOME', str(codex_home))
+            monkeypatch.chdir(root)
+            monkeypatch.setattr(
+                cli.sys,
+                'stdin',
+                type('S', (), {'isatty': lambda self: True})(),
+            )
+            monkeypatch.setattr('builtins.input', lambda *_args, **_kwargs: 'y')
+            argv = ['--host', 'codex', '--project-root', str(root)]
+            if assume_yes:
+                argv.append('--yes')
+            rc = cli.main(argv)
+            files = {
+                str(path.relative_to(root)).replace('\\', '/'): path.read_bytes()
+                for path in root.rglob('*')
+                if path.is_file()
+            }
+            return rc, files
+
+        interactive_rc, interactive_files = run('interactive', assume_yes=False)
+        yes_rc, yes_files = run('unattended', assume_yes=True)
+
+        assert interactive_rc == yes_rc == 0
+        assert interactive_files.keys() == yes_files.keys()
+        for path in interactive_files:
+            left = interactive_files[path].replace(b'interactive', b'<root>')
+            right = yes_files[path].replace(b'unattended', b'<root>')
+            assert left == right, path
+
     def test_setup_upgrade_flag_is_removed(self):
         from daecore.setup import cli
 
@@ -992,3 +1548,43 @@ class ScopeAndDelegationRegressionTests:
         from daecore.setup.render import _resolve_launcher_path
         path = _resolve_launcher_path()
         assert 'mcp_launcher.py' in path
+
+
+def test_recovery_receipt_survives_standalone_setup_lifecycle(
+    monkeypatch, capsys,
+):
+    from daecore import term
+    from daecore.daemon.uninstall_transaction import RecoveryResult, RecoveryStatus
+    from daecore.setup import cli
+
+    recovery = RecoveryResult(
+        RecoveryStatus.RECOVERED,
+        True,
+        'staged host changes were restored before setup',
+        transaction_id='tx-setup-recovery',
+    )
+    monkeypatch.setattr(
+        'daecore.daemon.uninstall_transaction.recover_uninstall_transaction',
+        lambda: recovery,
+    )
+    resolved = SimpleNamespace(has_actions=False)
+    monkeypatch.setattr(cli, 'resolve_setup_plan', lambda _opts, **_kwargs: resolved)
+
+    def apply_setup_plan(_plan, *, flow=None, **_kwargs):
+        flow.finish(
+            'ready',
+            detail='host configuration verified; written=0; unchanged=1',
+        )
+        return 0
+
+    monkeypatch.setattr(cli, 'apply_setup_plan', apply_setup_plan)
+    opts = SimpleNamespace(dry_run=False, check=False)
+
+    with term.lifecycle('daecore setup') as flow:
+        rc = cli._run(opts, flow=flow)
+
+    rendered = capsys.readouterr().out
+    assert rc == 0
+    assert 'prior uninstall recovery applied' in rendered
+    assert 'staged host changes were restored before setup' in rendered
+    assert rendered.count('  Ready —') == 1

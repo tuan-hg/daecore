@@ -26,6 +26,7 @@ loading the production gte embedder in a multi-test file native-crashes the run.
 """
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 import sqlite3
@@ -518,22 +519,20 @@ def test_stage2_whitespace_only_sample_admits_and_flags_without_embedding(tmp_pa
 
 
 def test_stage2_none_sample_admits_and_flags_without_embedding(tmp_path, monkeypatch):
-    """An IO-race unreadable Stage-2 sample (`_read_admission_sample` returns
-    None) must also admit+flag without ever reaching `embed_fn` -- a direct
-    monkeypatch, since a real IO race is not portably reproducible."""
+    """An unreadable admission snapshot must fail open without embedding."""
     from daecore.admission import cascade as admission_mod
 
     _inject_stub_prototypes(monkeypatch)
     _write(tmp_path, "RACY.md", _unsure_note("RACY_SAMPLE"))
 
-    real_read = admission_mod._read_admission_sample
+    real_snapshot = admission_mod._snapshot_candidate
 
-    def _flaky_read(path):
-        if path.name == "RACY.md":
-            return None
-        return real_read(path)
+    def _flaky_snapshot(candidate, destination):
+        if candidate.path.name == "RACY.md":
+            raise OSError('simulated read race')
+        return real_snapshot(candidate, destination)
 
-    monkeypatch.setattr(admission_mod, "_read_admission_sample", _flaky_read)
+    monkeypatch.setattr(admission_mod, "_snapshot_candidate", _flaky_snapshot)
 
     embedder = _MarkerEmbedder(
         {"KNOWMARK": _KNOW, "JUNKMARK": _JUNK, "RACY_SAMPLE": _JUNK}, default=_JUNK,
@@ -741,6 +740,65 @@ def test_format_report_omits_flagged_section_when_nothing_flagged():
     )
     text = report.format_report()
     assert "flagged=0" in text
+
+
+def test_classify_report_fingerprints_the_exact_walker_candidates(tmp_path):
+    """The admission report owns the candidate snapshot used by the build.
+
+    Persisting a later independent walk can certify files that admission never
+    evaluated.  The snapshot therefore includes content fingerprints captured
+    from the same candidate list that feeds Stage 1 and Stage 2.
+    """
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    guide = docs / "guide.md"
+    guide.write_text("# Guide\n\nOperator-authored knowledge.\n", encoding="utf-8")
+
+    report = classify_workspace(tmp_path, embed_fn=None)
+
+    assert report.discovery_inventory is not None
+    assert report.discovery_inventory.complete is True
+    fingerprints = {
+        item.rel_path: item.sha256
+        for item in report.discovery_inventory.candidates
+    }
+    assert fingerprints["docs/guide.md"] == hashlib.sha256(guide.read_bytes()).hexdigest()
+
+
+def test_admission_evaluates_the_same_bytes_recorded_in_its_inventory(
+    tmp_path, monkeypatch,
+):
+    """An endpoint-equal ABA rewrite must not decouple verdict from receipt."""
+    from daecore.admission import cascade
+
+    docs = tmp_path / 'docs'
+    docs.mkdir()
+    guide = docs / 'guide.jsonl'
+    original = '# Guide\n\nOperator-authored knowledge and procedure.\n'
+    machine_dump = '\n'.join(
+        f'{{"ts": {i}, "event": "generated"}}' for i in range(20)
+    )
+    guide.write_text(original, encoding='utf-8')
+    original_hash = hashlib.sha256(guide.read_bytes()).hexdigest()
+    real_snapshot = cascade._snapshot_admission_inputs
+
+    def snapshot_then_rewrite(root, candidates, *, capture_content_snapshot):
+        captured = real_snapshot(
+            root,
+            candidates,
+            capture_content_snapshot=capture_content_snapshot,
+        )
+        guide.write_text(machine_dump, encoding='utf-8')
+        return captured
+
+    monkeypatch.setattr(cascade, '_snapshot_admission_inputs', snapshot_then_rewrite)
+
+    report = classify_workspace(tmp_path, embed_fn=None)
+    guide.write_text(original, encoding='utf-8')
+
+    assert 'docs/guide.jsonl' in report.admitted_paths
+    assert report.discovery_inventory is not None
+    assert report.discovery_inventory.candidates[0].sha256 == original_hash
 
 
 # ---------------------------------------------------------------------------
