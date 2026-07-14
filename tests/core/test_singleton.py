@@ -25,7 +25,7 @@ def _bind_free_port() -> tuple[socket.socket, int]:
     return srv, srv.getsockname()[1]
 
 
-def test_singleton_returns_0_when_alive_daemon_matches(monkeypatch, tmp_path):
+def test_singleton_returns_0_when_alive_daemon_matches(monkeypatch, tmp_path, capsys):
     """When pidfile points at a live TCP socket with matching env, return 0."""
     import daecore.cli as cli
 
@@ -56,15 +56,11 @@ def test_singleton_returns_0_when_alive_daemon_matches(monkeypatch, tmp_path):
             "config": None,
         }), encoding="utf-8")
 
-        captured = []
-        monkeypatch.setattr("builtins.print", lambda *a, **kw: captured.append(" ".join(str(x) for x in a)))
-
         result = cli._check_singleton("127.0.0.1", port, pidfile)
 
         assert result == 0, f"expected 0, got {result!r}"
-        assert any("already running" in line for line in captured), (
-            f"expected 'already running' in output, got: {captured}"
-        )
+        captured = capsys.readouterr()
+        assert "already running" in captured.out
     finally:
         srv.close()
 

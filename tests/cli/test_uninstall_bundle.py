@@ -13,6 +13,7 @@ and the keychain wipe must cover every account daecore writes.
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import sys
 import types
@@ -113,6 +114,8 @@ def _uninstall_args(*, purge: bool, yes: bool, tmp: Path, dry_run: bool = False,
     # AGENTS.md / .mcp.json.
     return argparse.Namespace(
         project_root=str(tmp), scope=scope, dry_run=dry_run, purge=purge, yes=yes,
+        # This fixture exercises mechanics, not the purge confirmation matrix.
+        confirm_purge='PURGE' if purge and yes else None,
     )
 
 
@@ -416,6 +419,47 @@ def test_cmd_uninstall_foreign_home_fails_and_preserves_everything(
     out = capsys.readouterr().out
     assert 'no Daecore-authored artifact' in out
     assert 'memory bundle' not in out  # no bundle claim for a refused dir
+
+
+def test_recovery_receipt_survives_uninstall_lifecycle(
+    tmp_path, monkeypatch, capsys,
+):
+    from daecore.cli import setup_commands
+    from daecore.daemon.uninstall_transaction import RecoveryResult, RecoveryStatus
+    from daecore.setup.uninstall import UninstallItem, UninstallReport
+
+    recovery = RecoveryResult(
+        RecoveryStatus.ROLLED_BACK,
+        True,
+        'interrupted uninstall staging was rolled back',
+        transaction_id='tx-uninstall-recovery',
+    )
+    monkeypatch.setattr(
+        'daecore.daemon.uninstall_transaction.recover_uninstall_transaction',
+        lambda: recovery,
+    )
+    monkeypatch.setattr(uninstall, 'build_uninstall_plan', lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(uninstall, 'resolve_uninstall_plan', lambda items: items)
+    failure = UninstallReport(
+        item=UninstallItem(
+            target_path=tmp_path / 'unsafe-host-target',
+            kind='remove',
+            rationale='test refusal after recovery',
+        ),
+        status='error',
+        detail='host target changed after planning',
+    )
+    monkeypatch.setattr(uninstall, 'validate_uninstall_plan', lambda _items: [failure])
+
+    rc = setup_commands.cmd_uninstall(
+        _uninstall_args(purge=False, yes=True, tmp=tmp_path),
+    )
+
+    rendered = capsys.readouterr().out
+    assert rc == 1
+    assert 'prior uninstall recovery applied' in rendered
+    assert 'interrupted uninstall staging was rolled back' in rendered
+    assert rendered.count('  Failed —') == 1
 
 
 def test_cmd_uninstall_purge_refused_home_is_not_wiped(tmp_path, monkeypatch):
@@ -790,7 +834,7 @@ def test_delete_all_keys_backend_unavailable(monkeypatch):
 # Install adoption
 # --------------------------------------------------------------------------
 
-def test_adopt_announces_and_consumes_manifest(tmp_path, monkeypatch, capsys):
+def test_adopt_announces_and_retains_manifest_until_readiness(tmp_path, monkeypatch, capsys):
     from daecore.setup import install
     home = tmp_path / '.daecore'
     home.mkdir()
@@ -799,20 +843,20 @@ def test_adopt_announces_and_consumes_manifest(tmp_path, monkeypatch, capsys):
         created_at='2026-07-09T08:00:00+00:00',
     )
     monkeypatch.setattr(uninstall, 'home', lambda: home)
-    assert install._adopt_orphaned_bundle() is True
+    assert install._adopt_orphaned_bundle() is not None
     out = capsys.readouterr().out
     assert 'restored memory store' in out
     assert '7 records' in out
     assert 'saved 2026-07-09' in out
-    assert uninstall.read_orphaned_manifest(home) is None  # consumed
+    assert uninstall.read_orphaned_manifest(home) is not None
 
 
-def test_adopt_no_manifest_returns_false(tmp_path, monkeypatch):
+def test_adopt_no_manifest_returns_none(tmp_path, monkeypatch):
     from daecore.setup import install
     home = tmp_path / '.daecore'
     home.mkdir()
     monkeypatch.setattr(uninstall, 'home', lambda: home)
-    assert install._adopt_orphaned_bundle() is False
+    assert install._adopt_orphaned_bundle() is None
 
 
 def test_adopt_null_count_omits_number(tmp_path, monkeypatch, capsys):
@@ -852,8 +896,177 @@ def test_cmd_uninstall_default_reduces_and_writes_manifest(tmp_path, monkeypatch
     manifest = uninstall.read_orphaned_manifest(home)
     assert manifest is not None
     assert manifest['daecore_version'] == '1.2.3'
+    from daecore.daemon.uninstall_transaction import read_uninstall_transaction
+
+    transaction = read_uninstall_transaction()
+    assert transaction is not None
+    assert transaction.phase == 'complete'
+    assert transaction.disposition == 'uninstalled'
+    assert transaction.intent['manifest']['record_count'] is None
+    assert {
+        'daemon-stopped',
+        'host-unwired',
+        'home-reduced',
+        'manifest-written',
+        'final-state-verified',
+    }.issubset(transaction.completed_steps)
     out = capsys.readouterr().out
-    assert 'preserved' in out
+    assert 'recoverable memory bundle retained' in out
+
+
+def test_cmd_uninstall_precommit_failure_leaves_prepared_staging_for_rollback(
+    tmp_path,
+    monkeypatch,
+):
+    from daecore.cli import setup_commands
+    from daecore.daemon import uninstall_transaction
+
+    home = _make_home(tmp_path)
+    monkeypatch.setattr('daecore.paths.home', lambda: home)
+    monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
+    monkeypatch.setattr(
+        uninstall_transaction,
+        'commit_uninstall_transaction',
+        lambda _transaction: (_ for _ in ()).throw(OSError('commit fsync failed')),
+    )
+
+    rc = setup_commands.cmd_uninstall(
+        _uninstall_args(purge=False, yes=True, tmp=tmp_path),
+    )
+
+    assert rc == 1
+    assert (home / 'index.db.gen-0001').exists()
+    record = uninstall_transaction.read_uninstall_transaction()
+    assert record is not None
+    assert record.phase == 'prepared'
+
+    recovered = uninstall_transaction.recover_uninstall_transaction()
+    assert recovered.status is uninstall_transaction.RecoveryStatus.ROLLED_BACK
+    assert (home / 'index.db.gen-0001').exists()
+
+
+def test_cmd_uninstall_postcommit_crash_rolls_exact_plan_forward(
+    tmp_path,
+    monkeypatch,
+):
+    from daecore.cli import setup_commands
+    from daecore.daemon import uninstall_transaction
+
+    home = _make_home(tmp_path)
+    monkeypatch.setattr('daecore.paths.home', lambda: home)
+    monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
+    original_apply = setup_commands._apply_uninstall_plan
+    attempts = {'count': 0}
+
+    def crash_once(**kwargs):
+        attempts['count'] += 1
+        if attempts['count'] == 1:
+            kwargs['checkpoint']('host-unwired')
+            raise RuntimeError('simulated process death after commit')
+        return original_apply(**kwargs)
+
+    monkeypatch.setattr(setup_commands, '_apply_uninstall_plan', crash_once)
+
+    rc = setup_commands.cmd_uninstall(
+        _uninstall_args(purge=False, yes=True, tmp=tmp_path),
+    )
+    assert rc == 1
+    pending = uninstall_transaction.read_uninstall_transaction()
+    assert pending is not None
+    assert pending.phase == 'recovery_failed'
+    assert pending.disposition == 'recovery_required'
+
+    recovered = uninstall_transaction.recover_uninstall_transaction()
+
+    assert recovered.status is uninstall_transaction.RecoveryStatus.UNINSTALLED
+    assert recovered.spawn_allowed is False
+    assert not (home / 'index.db.gen-0001').exists()
+    assert uninstall.read_orphaned_manifest(home) is not None
+
+
+def test_cmd_uninstall_interactive_yes_and_flag_yes_apply_equivalent_plan(
+    tmp_path,
+    monkeypatch,
+):
+    """Ordinary ``--yes`` answers only the same frozen binary plan question."""
+    from daecore.cli import approval, setup_commands, update_commands
+
+    roots = {
+        'interactive': tmp_path / 'interactive',
+        'unattended': tmp_path / 'unattended',
+    }
+    homes = {name: _make_home(root) for name, root in roots.items()}
+    active = {'home': homes['interactive']}
+    monkeypatch.setattr('daecore.paths.home', lambda: active['home'])
+    monkeypatch.setattr(uninstall, '_resolve_store_key', lambda config=None: None)
+    monkeypatch.setattr(
+        'daecore.daemon.auto_update._current_package_version',
+        lambda: '1.2.3',
+    )
+    stop_calls: list[Path] = []
+    monkeypatch.setattr(
+        update_commands,
+        '_stop_daemon',
+        lambda: stop_calls.append(active['home']) or True,
+    )
+    confirm_calls: list[str] = []
+    monkeypatch.setattr(
+        approval.term,
+        'confirm',
+        lambda prompt, **_kwargs: confirm_calls.append(prompt) or True,
+    )
+
+    released: list[str] = []
+
+    class _Lease:
+        def release(self):
+            released.append('released')
+
+    monkeypatch.setattr(
+        'daecore.daemon.lifecycle_gate.acquire_lifecycle_lease',
+        lambda *_args, **_kwargs: types.SimpleNamespace(
+            lease=_Lease(),
+            decision=None,
+        ),
+    )
+
+    active['home'] = homes['interactive']
+    interactive_rc = setup_commands.cmd_uninstall(
+        _uninstall_args(
+            purge=False,
+            yes=False,
+            tmp=roots['interactive'],
+        ),
+    )
+    active['home'] = homes['unattended']
+    unattended_rc = setup_commands.cmd_uninstall(
+        _uninstall_args(
+            purge=False,
+            yes=True,
+            tmp=roots['unattended'],
+        ),
+    )
+
+    def _state(home: Path):
+        directories: list[str] = []
+        files: dict[str, object] = {}
+        for path in sorted(home.rglob('*')):
+            relative = path.relative_to(home).as_posix()
+            if path.is_dir():
+                directories.append(relative)
+            elif path.name == 'orphaned.json':
+                payload = json.loads(path.read_text(encoding='utf-8'))
+                payload.pop('created_at', None)
+                files[relative] = payload
+            else:
+                files[relative] = path.read_bytes()
+        return directories, files
+
+    assert interactive_rc == unattended_rc == 0
+    assert _state(homes['interactive']) == _state(homes['unattended'])
+    assert stop_calls == [homes['interactive'], homes['unattended']]
+    assert len(confirm_calls) == 1
+    assert len(released) == 2
 
 
 def test_cmd_uninstall_purge_removes_bundle_and_keychain(tmp_path, monkeypatch):
@@ -980,6 +1193,99 @@ def test_cmd_uninstall_purge_linked_store_residue_fails_run(tmp_path, monkeypatc
     assert rc != 0  # honest failure: store residue survived the purge
     assert (external / 'store.enc').exists()  # bytes provably survived
 
+    # The logical link is gone now, so rediscovery under ``home`` cannot find
+    # the surviving physical target.  Recovery must retain that approved
+    # target in the journal and remain failed until the bytes are actually
+    # absent; it must never tombstone this transaction as purged.
+    from daecore.daemon.uninstall_transaction import (
+        RecoveryStatus,
+        read_uninstall_transaction,
+        recover_uninstall_transaction,
+    )
+
+    journal = read_uninstall_transaction()
+    assert journal is not None
+    physical_targets = {
+        target['physical_path']
+        for target in journal.intent['store_targets']
+        if target['terminal_state'] == 'absent'
+    }
+    assert str(external.resolve()) in physical_targets
+
+    recovery = recover_uninstall_transaction()
+
+    assert recovery.status is RecoveryStatus.FAILED
+    assert recovery.spawn_allowed is False
+    assert 'physical store target still exists' in recovery.reason
+    assert read_uninstall_transaction().disposition == 'recovery_required'
+
+    # Once the operator removes the frozen physical target, the same durable
+    # transaction can converge.  Recovery does not depend on rediscovering the
+    # now-absent logical link.
+    shutil.rmtree(external)
+    recovery = recover_uninstall_transaction()
+
+    assert recovery.status is RecoveryStatus.UNINSTALLED
+    assert recovery.spawn_allowed is False
+    assert recovery.disposition == 'purged'
+    assert read_uninstall_transaction().disposition == 'purged'
+
+
+def test_cmd_uninstall_refuses_mutation_when_daemon_stop_is_not_proven(
+    tmp_path, monkeypatch,
+):
+    """A false stop result plus a held singleton is failure, not absence."""
+    from daecore.cli import setup_commands
+
+    home = _make_home(tmp_path)
+    monkeypatch.setattr('daecore.paths.home', lambda: home)
+    monkeypatch.setattr('daecore.paths.effective_home', lambda: home)
+    import daecore.cli.update_commands as _uc
+    monkeypatch.setattr(_uc, '_stop_daemon', lambda: False)
+    import daecore.daemon.lock as _daemon_lock
+    monkeypatch.setattr(
+        _daemon_lock,
+        'read_lock_owner',
+        lambda _path: (4242, '2026-07-13T00:00:00+00:00'),
+    )
+    applied: list[str] = []
+    monkeypatch.setattr(
+        uninstall,
+        'apply_uninstall',
+        lambda _items, *, dry_run: applied.append('host-unwired') or [],
+    )
+    import daecore.daemon.auto_update as _au
+    monkeypatch.setattr(_au, '_current_package_version', lambda: '1.2.3')
+
+    rc = setup_commands.cmd_uninstall(
+        _uninstall_args(purge=False, yes=True, tmp=tmp_path),
+    )
+
+    assert rc != 0
+    assert applied == []
+    assert (home / 'projects' / 'default' / 'store.enc').exists()
+    from daecore.daemon.uninstall_transaction import read_uninstall_transaction
+    journal = read_uninstall_transaction()
+    assert journal is not None
+    assert 'daemon-stopped' not in journal.completed_steps
+
+
+def test_daemon_stop_false_is_safe_only_when_singleton_is_proven_absent(
+    tmp_path, monkeypatch,
+):
+    """No pidfile is not enough; the singleton lock is the absence proof."""
+    import daecore.cli.update_commands as _uc
+    import daecore.daemon.lock as _daemon_lock
+    from daecore.cli import setup_commands
+
+    monkeypatch.setattr(_uc, '_stop_daemon', lambda: False)
+    monkeypatch.setattr(_daemon_lock, 'read_lock_owner', lambda _path: None)
+
+    status, detail = setup_commands._stop_daemon_for_uninstall(tmp_path)
+
+    assert status == 'absent'
+    assert detail == 'daemon singleton proven absent'
+
 
 def test_cmd_uninstall_scope_user_unwires_only(tmp_path, monkeypatch, capsys):
     # A scoped run must never touch the global home: the system, index,
@@ -1007,7 +1313,7 @@ def test_cmd_uninstall_scope_user_unwires_only(tmp_path, monkeypatch, capsys):
     assert (home / 'projects' / 'default' / 'store.enc').exists()
     assert uninstall.read_orphaned_manifest(home) is None  # no manifest
     out = capsys.readouterr().out
-    assert 'host integration unwired' in out
+    assert 'host wiring removed for scope=user' in out
     assert 'system removed' not in out
 
 
@@ -1052,6 +1358,18 @@ def test_cmd_uninstall_purge_preflight_aborts_on_unavailable_backend(
     assert (home / '.keystore').exists()
     out = capsys.readouterr().out
     assert 'keychain backend not usable' in out
+    closing = [
+        line.strip()
+        for line in out.splitlines()
+        if line.startswith((
+            '  Success!', '  Needs attention', '  Failed', '  Cancelled',
+        ))
+    ]
+    assert len(closing) == 1
+    assert closing[0].startswith(
+        'Failed — keychain preflight refused purge; nothing was removed  [',
+    )
+    assert 'aborted' not in out
 
 
 def test_cmd_uninstall_purge_midrun_backend_loss_fails_run(tmp_path, monkeypatch, capsys):
@@ -1128,7 +1446,9 @@ def test_cmd_uninstall_purge_keychain_failure_fails_run(tmp_path, monkeypatch, c
     assert (home / 'projects' / 'default' / 'store.enc').exists()
 
 
-def test_cmd_uninstall_default_confirm_abort_removes_nothing(tmp_path, monkeypatch):
+def test_cmd_uninstall_default_confirm_abort_removes_nothing(
+    tmp_path, monkeypatch, capsys,
+):
     from daecore.cli import setup_commands
     home = _make_home(tmp_path)
     monkeypatch.setattr('daecore.paths.home', lambda: home)
@@ -1137,6 +1457,19 @@ def test_cmd_uninstall_default_confirm_abort_removes_nothing(tmp_path, monkeypat
     assert rc != 0
     assert (home / 'index.db.gen-0001').exists()  # aborted before any removal
     assert (home / 'projects' / 'default' / 'store.enc').exists()
+    out = capsys.readouterr().out
+    closing = [
+        line.strip()
+        for line in out.splitlines()
+        if line.startswith((
+            '  Success!', '  Needs attention', '  Failed', '  Cancelled',
+        ))
+    ]
+    assert len(closing) == 1
+    assert closing[0].startswith(
+        'Failed — destructive intent was not confirmed; nothing was removed  [',
+    )
+    assert 'aborted' not in out
 
 
 def test_cmd_uninstall_round_trip_install_adopts(tmp_path, monkeypatch, capsys):
@@ -1155,11 +1488,11 @@ def test_cmd_uninstall_round_trip_install_adopts(tmp_path, monkeypatch, capsys):
     setup_commands.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path))
     capsys.readouterr()
     assert uninstall.read_orphaned_manifest(home) is not None
-    # Install adopts it: announces + consumes the manifest, store still present.
-    assert install._adopt_orphaned_bundle() is True
+    # Install announces it but retains recovery evidence until live readiness.
+    assert install._adopt_orphaned_bundle() is not None
     out = capsys.readouterr().out
     assert 'restored memory store' in out
-    assert uninstall.read_orphaned_manifest(home) is None
+    assert uninstall.read_orphaned_manifest(home) is not None
     assert (home / 'projects' / 'default' / 'store.enc').exists()
 
 
@@ -1439,7 +1772,7 @@ def test_cmd_uninstall_default_split_home_preserves_external_store_and_counts_it
     assert manifest is not None
     assert manifest['record_count'] == 2
     out = capsys.readouterr().out
-    assert 'preserved' in out
+    assert 'recoverable memory bundle retained' in out
 
 
 def test_cmd_uninstall_purge_split_home_preserves_foreign_keystore_and_manifest(

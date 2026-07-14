@@ -82,6 +82,8 @@ reader can act on an out-of-band cancel while a call is outstanding.
 """
 from __future__ import annotations
 
+import errno
+import hashlib
 import json
 import os
 import socket
@@ -1089,6 +1091,221 @@ def run_relay(
 # Daemon spawn (cold start) WITHOUT importing daecore.
 # --------------------------------------------------------------------------- #
 
+_LIFECYCLE_LOCK_BYTE = 1 << 29
+
+
+def _lifecycle_lock_path() -> Path:
+    """Mirror daemon.lifecycle_gate's external per-user control path."""
+    if os.name == 'nt':
+        base = os.environ.get('LOCALAPPDATA')
+        root = Path(base) if base else Path.home() / 'AppData' / 'Local'
+        return root / 'DaecoreControl' / 'control' / 'lifecycle.lock'
+    runtime = os.environ.get('XDG_RUNTIME_DIR')
+    state = os.environ.get('XDG_STATE_HOME')
+    if runtime:
+        return Path(runtime) / 'daecore-control' / 'control' / 'lifecycle.lock'
+    root = Path(state) if state else Path.home() / '.local' / 'state'
+    return root / 'daecore-control' / 'control' / 'lifecycle.lock'
+
+
+def _uninstall_journal_path() -> Path:
+    """Mirror the durable external uninstall journal without importing Daecore."""
+    if os.name == 'nt':
+        return _lifecycle_lock_path().with_name('uninstall-transaction.json')
+    state = os.environ.get('XDG_STATE_HOME')
+    root = Path(state) if state else Path.home() / '.local' / 'state'
+    return root / 'daecore-control' / 'control' / 'uninstall-transaction.json'
+
+
+def _native_uninstall_failure(reason: str) -> dict:
+    return {
+        'kind': 'daecore.lifecycle.uninstall-recovery',
+        'status': 'failed',
+        'spawn_allowed': False,
+        'retryable': False,
+        'reason': reason,
+    }
+
+
+def _native_uninstall_spawn_refusal() -> dict | None:
+    """Refuse startup for a committed/full or completed uninstall journal."""
+    path = _uninstall_journal_path()
+    try:
+        payload = json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        return _native_uninstall_failure(
+            f'cannot verify uninstall journal: {type(exc).__name__}: {exc}',
+        )
+    intent = payload.get('intent') if isinstance(payload, dict) else None
+    expected_hash = payload.get('plan_hash') if isinstance(payload, dict) else None
+    if (
+        not isinstance(payload, dict)
+        or payload.get('schema_version') != 1
+        or not isinstance(intent, dict)
+        or not isinstance(expected_hash, str)
+    ):
+        return _native_uninstall_failure(
+            'uninstall journal is missing its committed intent',
+        )
+    actual_hash = hashlib.sha256(json.dumps(
+        intent,
+        sort_keys=True,
+        separators=(',', ':'),
+        ensure_ascii=False,
+    ).encode('utf-8')).hexdigest()
+    if actual_hash != expected_hash:
+        return _native_uninstall_failure('uninstall journal plan hash mismatch')
+    scope = intent.get('scope')
+    purge = intent.get('purge')
+    system_removal = intent.get('system_removal')
+    phase = payload.get('phase')
+    disposition = payload.get('disposition')
+    completed = payload.get('completed_steps')
+    if (
+        scope not in {'user', 'project', 'all'}
+        or not isinstance(purge, bool)
+        or not isinstance(system_removal, bool)
+        or system_removal is not (scope == 'all')
+        or (purge and scope != 'all')
+    ):
+        return _native_uninstall_failure(
+            'uninstall journal scope or removal intent is invalid',
+        )
+    if (
+        not isinstance(payload.get('transaction_id'), str)
+        or not payload['transaction_id']
+        or not isinstance(payload.get('created_at'), str)
+        or not isinstance(payload.get('updated_at'), str)
+        or not isinstance(completed, list)
+        or not all(isinstance(step, str) and step for step in completed)
+    ):
+        return _native_uninstall_failure(
+            'uninstall journal transaction metadata is invalid',
+        )
+    if phase == 'prepared':
+        # No live mutation is authorised yet. Let the central serve entry roll
+        # staging back under the authoritative leases.
+        if disposition != 'staged' or completed:
+            return _native_uninstall_failure(
+                'prepared uninstall journal disposition is invalid',
+            )
+        return None
+    recoverable = {'committed', 'applying', 'verifying', 'recovery_failed'}
+    if phase in recoverable:
+        if disposition != 'recovery_required':
+            return _native_uninstall_failure(
+                'recoverable uninstall journal disposition is invalid',
+            )
+        if scope in {'user', 'project'}:
+            return None
+        status = 'pending'
+        retryable = True
+        reason = 'committed full uninstall requires automatic recovery'
+    elif phase == 'complete':
+        expected = 'purged' if purge else 'uninstalled' if scope == 'all' else 'scoped_complete'
+        if disposition not in {'rolled_back', expected}:
+            return _native_uninstall_failure(
+                'uninstall journal disposition is inconsistent with intent',
+            )
+        if disposition in {'rolled_back', 'scoped_complete'}:
+            return None
+        status = 'uninstalled'
+        retryable = False
+        reason = 'Daecore is uninstalled; run daecore install before startup'
+    else:
+        return _native_uninstall_failure('uninstall journal phase is invalid')
+    return {
+        'kind': 'daecore.lifecycle.uninstall-recovery',
+        'status': status,
+        'spawn_allowed': False,
+        'retryable': retryable,
+        'transaction_id': payload.get('transaction_id'),
+        'scope': 'all',
+        'disposition': disposition,
+        'reason': reason,
+    }
+
+
+def _native_lifecycle_spawn_refusal() -> dict | None:
+    """Probe the OS-held lifecycle lease without importing ``daecore``.
+
+    The JSON body is diagnostic only; stale metadata never refuses a spawn
+    once the OS lease is free. Failure to verify is fail-closed and retryable.
+    """
+    path = _lifecycle_lock_path()
+    if not path.exists():
+        return None
+    fd: int | None = None
+    unlock_lock = None
+    acquired = False
+    try:
+        flags = os.O_RDWR | os.O_CREAT | getattr(os, 'O_BINARY', 0)
+        fd = os.open(path, flags, 0o600)
+        if os.name == 'nt':
+            import msvcrt
+
+            def lock() -> None:
+                os.lseek(fd, _LIFECYCLE_LOCK_BYTE, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+
+            def unlock_lock() -> None:
+                os.lseek(fd, _LIFECYCLE_LOCK_BYTE, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            def lock() -> None:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+            def unlock_lock() -> None:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        try:
+            lock()
+            acquired = True
+        except OSError as exc:
+            if exc.errno not in {errno.EACCES, errno.EAGAIN}:
+                raise
+            try:
+                payload = json.loads(path.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                payload = {}
+            return {
+                'kind': 'daecore.lifecycle.maintenance',
+                'active': True,
+                'mode': payload.get('mode'),
+                'operation': payload.get('operation'),
+                'retryable': True,
+                'owner_pid': payload.get('owner_pid'),
+                'owner_start_identity': payload.get('owner_start_identity'),
+                'correlation_id': payload.get('correlation_id'),
+                'reason': 'lifecycle maintenance/startup lease is active',
+            }
+        unlock_lock()
+        acquired = False
+        return None
+    except OSError as exc:
+        return {
+            'kind': 'daecore.lifecycle.maintenance',
+            'active': True,
+            'mode': None,
+            'operation': None,
+            'retryable': True,
+            'owner_pid': None,
+            'owner_start_identity': None,
+            'correlation_id': None,
+            'reason': f'cannot verify lifecycle control lease: {type(exc).__name__}: {exc}',
+        }
+    finally:
+        if fd is not None:
+            if acquired and unlock_lock is not None:
+                try:
+                    unlock_lock()
+                except OSError:
+                    pass
+            os.close(fd)
+
 def _daecore_serve_command() -> list[str] | None:
     """Resolve the argv prefix that starts the daemon, WITHOUT importing daecore.
 
@@ -1150,6 +1367,15 @@ def _maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
     """Best-effort cold-start: shell out to the venv ``daecore serve`` (no
     daecore import). Returns True once the daemon binds, False otherwise."""
     import subprocess
+
+    refusal = _native_lifecycle_spawn_refusal()
+    if refusal is not None:
+        print(json.dumps(refusal, sort_keys=True), file=sys.stderr)
+        return False
+    refusal = _native_uninstall_spawn_refusal()
+    if refusal is not None:
+        print(json.dumps(refusal, sort_keys=True), file=sys.stderr)
+        return False
 
     prefix = _windowless_prefix(_daecore_serve_command())
     if prefix is None:

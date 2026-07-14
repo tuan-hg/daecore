@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from daecore.daemon import filelock
+from daecore.daemon import auto_update, filelock
 
 
 def test_acquire_then_contention_then_reacquire(tmp_path):
@@ -38,3 +38,19 @@ def test_missing_or_idle_not_fresh(tmp_path):
     idle = tmp_path / 'idle.lock'
     idle.write_text(json.dumps({'pid': None, 'state': 'idle'}), encoding='utf-8')
     assert not filelock.lock_is_fresh(idle)
+
+
+def test_pid_probe_treats_unclassified_oserror_as_not_alive(monkeypatch):
+    monkeypatch.setattr(filelock.os, 'name', 'posix')
+
+    def _unavailable(_pid, _signal):
+        raise OSError('process table unavailable')
+
+    monkeypatch.setattr(filelock.os, 'kill', _unavailable)
+    assert filelock.pid_is_alive(4242) is False
+
+
+def test_update_lock_reuses_the_shared_held_handle_primitive(tmp_path):
+    lock = auto_update.acquire_update_lock(tmp_path / 'update.lock')
+    assert isinstance(lock, filelock.HeldFileLock)
+    lock.release()

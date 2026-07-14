@@ -61,7 +61,7 @@ def _neutralise_cmd_serve_side_effects(monkeypatch, cli_daemon, srv_mod):
 
 class CmdServeLockWiringTests:
 
-    def test_cmd_serve_acquires_daemon_lock(self, monkeypatch, tmp_path):
+    def test_cmd_serve_acquires_daemon_lock(self, monkeypatch, tmp_path, capsys):
         """cmd_serve must call acquire_exclusive on $DAECORE_HOME/daemon.lock."""
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
@@ -87,6 +87,10 @@ class CmdServeLockWiringTests:
             f"expected exactly one acquire_exclusive call, got {len(acquired_paths)}"
         )
         assert acquired_paths[0] == tmp_path / 'daemon.lock'
+        rendered = capsys.readouterr().err
+        assert 'starting Daecore daemon' in rendered
+        assert 'complete' not in rendered.lower()
+        assert '0.0s' not in rendered
 
     def test_cmd_serve_exits_zero_on_lock_held(self, monkeypatch, tmp_path):
         """Concurrent second-daemon start must exit cleanly on LockHeldError."""

@@ -1,0 +1,448 @@
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from argparse import Namespace
+from pathlib import Path
+
+import pytest
+
+from daecore.daemon.lifecycle_gate import (
+    LifecycleMode,
+    UnsafeControlPathError,
+    acquire_host_config_lease,
+    acquire_lifecycle_lease,
+    host_config_lock_path,
+    lifecycle_control_dir,
+    lifecycle_lock_path,
+    lifecycle_state_dir,
+    process_start_identity,
+    read_host_config_decision,
+    read_lifecycle_decision,
+)
+from daecore.daemon.uninstall_transaction import uninstall_journal_path
+
+
+@pytest.fixture
+def isolated_control(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    system_home = tmp_path / 'system-home'
+    memory_home = tmp_path / 'memory-home'
+    monkeypatch.setenv('DAECORE_HOME', str(system_home))
+    # The env surface names memory_root; effective_home() is its parent.
+    monkeypatch.setenv('DAECORE_MEMORY_HOME', str(memory_home / 'projects'))
+    if os.name == 'nt':
+        base = tmp_path / 'local-app-data'
+        monkeypatch.setenv('LOCALAPPDATA', str(base))
+        expected = base / 'DaecoreControl' / 'control'
+    else:
+        base = tmp_path / 'xdg-state'
+        monkeypatch.delenv('XDG_RUNTIME_DIR', raising=False)
+        monkeypatch.setenv('XDG_STATE_HOME', str(base))
+        expected = base / 'daecore-control' / 'control'
+    return expected
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows LOCALAPPDATA contract')
+def test_recommended_localappdata_home_does_not_overlap_control_plane(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The documented local home must not contain the external uninstall gate."""
+    base = tmp_path / 'local-app-data'
+    recommended_home = base / 'daecore'
+    monkeypatch.setenv('LOCALAPPDATA', str(base))
+    monkeypatch.setenv('DAECORE_HOME', str(recommended_home))
+    monkeypatch.delenv('DAECORE_MEMORY_HOME', raising=False)
+
+    control = lifecycle_control_dir()
+
+    assert control == base / 'DaecoreControl' / 'control'
+    assert not control.is_relative_to(recommended_home)
+
+
+def test_control_directory_is_external_to_both_removable_homes(
+    isolated_control: Path,
+) -> None:
+    control = lifecycle_control_dir()
+
+    assert control == isolated_control
+    assert not control.is_relative_to(Path(os.environ['DAECORE_HOME']))
+    assert not control.is_relative_to(Path(os.environ['DAECORE_MEMORY_HOME']))
+
+
+def test_uninstall_journal_uses_persistent_external_state_namespace(
+    isolated_control: Path,
+) -> None:
+    """Durable crash recovery must not live in reboot-cleared runtime state."""
+    import inspect
+
+    assert uninstall_journal_path().parent == lifecycle_state_dir()
+    assert 'XDG_RUNTIME_DIR' not in inspect.getsource(lifecycle_state_dir)
+
+
+def test_control_directory_inside_removable_home_fails_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if os.name == 'nt':
+        base = tmp_path / 'local-app-data'
+        monkeypatch.setenv('LOCALAPPDATA', str(base))
+        monkeypatch.setenv('DAECORE_HOME', str(base))
+    else:
+        base = tmp_path / 'xdg-state'
+        monkeypatch.delenv('XDG_RUNTIME_DIR', raising=False)
+        monkeypatch.setenv('XDG_STATE_HOME', str(base))
+        monkeypatch.setenv('DAECORE_HOME', str(base))
+    monkeypatch.delenv('DAECORE_MEMORY_HOME', raising=False)
+
+    with pytest.raises(UnsafeControlPathError):
+        lifecycle_control_dir()
+
+
+def test_maintenance_lease_publishes_structured_owner_and_releases(
+    isolated_control: Path,
+) -> None:
+    attempt = acquire_lifecycle_lease(
+        LifecycleMode.MAINTENANCE,
+        operation='uninstall',
+    )
+    assert attempt.lease is not None
+    try:
+        decision = read_lifecycle_decision()
+        assert decision.active is True
+        assert decision.mode is LifecycleMode.MAINTENANCE
+        assert decision.operation == 'uninstall'
+        assert decision.owner_pid == os.getpid()
+        assert decision.owner_start_identity == process_start_identity(os.getpid())
+        assert decision.retryable is True
+        assert decision.correlation_id
+
+        payload = json.loads(lifecycle_lock_path().read_text(encoding='utf-8'))
+        assert payload['schema_version'] == 1
+        assert payload['heartbeat_at'] >= payload['acquired_at']
+    finally:
+        attempt.lease.release()
+
+    assert read_lifecycle_decision().active is False
+
+
+def test_second_entrant_gets_structured_maintenance_refusal(
+    isolated_control: Path,
+) -> None:
+    first = acquire_lifecycle_lease(
+        LifecycleMode.MAINTENANCE,
+        operation='purge',
+    )
+    assert first.lease is not None
+    try:
+        second = acquire_lifecycle_lease(
+            LifecycleMode.STARTUP,
+            operation='serve',
+        )
+        assert second.lease is None
+        assert second.decision.active is True
+        assert second.decision.mode is LifecycleMode.MAINTENANCE
+        assert second.decision.operation == 'purge'
+        assert second.decision.retryable is True
+    finally:
+        first.lease.release()
+
+
+def test_host_config_writer_lease_is_independent_from_daemon_startup(
+    isolated_control: Path,
+) -> None:
+    writer = acquire_host_config_lease(operation='setup')
+    assert writer.lease is not None
+    try:
+        assert writer.lease.path == host_config_lock_path()
+        assert read_host_config_decision().active is True
+
+        competing_writer = acquire_host_config_lease(operation='uninstall-project')
+        assert competing_writer.lease is None
+        assert competing_writer.decision.mode is LifecycleMode.HOST_CONFIG
+        assert competing_writer.decision.operation == 'setup'
+
+        startup = acquire_lifecycle_lease(
+            LifecycleMode.STARTUP,
+            operation='serve',
+        )
+        assert startup.lease is not None
+        startup.lease.release()
+    finally:
+        writer.lease.release()
+
+    assert read_host_config_decision().active is False
+
+
+def test_stale_metadata_with_reused_pid_identity_does_not_lock_forever(
+    isolated_control: Path,
+) -> None:
+    path = lifecycle_lock_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({
+            'schema_version': 1,
+            'state': 'active',
+            'mode': 'maintenance',
+            'operation': 'purge',
+            'owner_pid': os.getpid(),
+            'owner_start_identity': 'different-process-start',
+            'acquired_at': 1.0,
+            'heartbeat_at': 1.0,
+            'correlation_id': 'stale',
+        }),
+        encoding='utf-8',
+    )
+
+    decision = read_lifecycle_decision()
+    assert decision.active is False
+    assert decision.reason == 'stale lifecycle metadata; OS lease is free'
+
+    attempt = acquire_lifecycle_lease(
+        LifecycleMode.STARTUP,
+        operation='serve',
+    )
+    assert attempt.lease is not None
+    attempt.lease.release()
+
+
+def test_killed_owner_releases_os_lease_and_next_process_recovers(
+    isolated_control: Path,
+    tmp_path: Path,
+) -> None:
+    env = os.environ.copy()
+    env['PYTHONPATH'] = str(Path(__file__).resolve().parents[2] / 'src')
+    script = (
+        'import time\n'
+        'from daecore.daemon.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease\n'
+        'attempt = acquire_lifecycle_lease(LifecycleMode.MAINTENANCE, operation="purge")\n'
+        'assert attempt.lease is not None\n'
+        'print("READY", flush=True)\n'
+        'time.sleep(60)\n'
+    )
+    proc = subprocess.Popen(
+        [sys.executable, '-c', script],
+        cwd=tmp_path,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stdout is not None
+        assert proc.stdout.readline().strip() == 'READY'
+        assert read_lifecycle_decision().active is True
+    finally:
+        proc.kill()
+        proc.wait(timeout=10)
+
+    recovered = acquire_lifecycle_lease(
+        LifecycleMode.STARTUP,
+        operation='serve',
+    )
+    assert recovered.lease is not None
+    recovered.lease.release()
+
+
+@pytest.mark.parametrize('operation', ['uninstall', 'purge'])
+def test_real_startup_owner_wins_before_destructive_maintenance(
+    isolated_control: Path,
+    tmp_path: Path,
+    operation: str,
+) -> None:
+    """The opposite race ordering is safe: startup settles before removal."""
+    env = os.environ.copy()
+    env['PYTHONPATH'] = str(Path(__file__).resolve().parents[2] / 'src')
+    script = (
+        'import time\n'
+        'from daecore.daemon.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease\n'
+        'attempt = acquire_lifecycle_lease(LifecycleMode.STARTUP, operation="serve")\n'
+        'assert attempt.lease is not None\n'
+        'print("READY", flush=True)\n'
+        'time.sleep(60)\n'
+    )
+    proc = subprocess.Popen(
+        [sys.executable, '-c', script],
+        cwd=tmp_path,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stdout is not None
+        assert proc.stdout.readline().strip() == 'READY'
+        contender = acquire_lifecycle_lease(
+            LifecycleMode.MAINTENANCE,
+            operation=operation,
+        )
+        assert contender.lease is None
+        assert contender.decision.mode is LifecycleMode.STARTUP
+        assert contender.decision.operation == 'serve'
+    finally:
+        proc.kill()
+        proc.wait(timeout=10)
+
+    retry = acquire_lifecycle_lease(
+        LifecycleMode.MAINTENANCE,
+        operation=operation,
+    )
+    assert retry.lease is not None
+    retry.lease.release()
+
+
+def test_cmd_serve_refuses_maintenance_before_singleton_or_bind(
+    isolated_control: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from daecore.cli import daemon_commands, exit_codes
+
+    maintenance = acquire_lifecycle_lease(
+        LifecycleMode.MAINTENANCE,
+        operation='uninstall',
+    )
+    assert maintenance.lease is not None
+    monkeypatch.setattr(
+        daemon_commands,
+        '_check_singleton',
+        lambda *_args, **_kwargs: pytest.fail(
+            'maintenance refusal must precede singleton inspection',
+        ),
+    )
+    args = Namespace(
+        host='127.0.0.1',
+        port=7424,
+        idle_timeout_sec=0,
+        pidfile=str(tmp_path / 'daemon.pid'),
+        allow_remote=False,
+    )
+    try:
+        rc = daemon_commands.cmd_serve(args)
+    finally:
+        maintenance.lease.release()
+
+    assert rc == exit_codes.FAILED
+    payload = json.loads(capsys.readouterr().err.strip())
+    assert payload['kind'] == 'daecore.lifecycle.maintenance'
+    assert payload['active'] is True
+    assert payload['mode'] == 'maintenance'
+    assert payload['operation'] == 'uninstall'
+    assert payload['retryable'] is True
+
+
+def test_cmd_serve_returns_uninstalled_tombstone_without_singleton_or_bind(
+    isolated_control: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from daecore.cli import daemon_commands, exit_codes
+    from daecore.daemon.uninstall_transaction import (
+        begin_uninstall_transaction,
+        build_uninstall_intent,
+        commit_uninstall_transaction,
+        complete_uninstall_transaction,
+    )
+
+    intent = build_uninstall_intent(
+        items=[],
+        scope='all',
+        purge=False,
+        system_home=tmp_path / 'home',
+        store_home=tmp_path / 'home',
+        store_relocated=False,
+        home_id=None,
+        manifest_version='1.0.0',
+        manifest_created_at='2026-07-13T00:00:00+00:00',
+        record_count=None,
+    )
+    transaction = begin_uninstall_transaction(intent)
+    commit_uninstall_transaction(transaction)
+    complete_uninstall_transaction(
+        transaction.transaction_id,
+        disposition='uninstalled',
+    )
+    monkeypatch.setattr(
+        daemon_commands,
+        '_check_singleton',
+        lambda *_args, **_kwargs: pytest.fail(
+            'uninstalled tombstone must precede singleton inspection',
+        ),
+    )
+
+    rc = daemon_commands.cmd_serve(Namespace(
+        host='127.0.0.1',
+        port=7424,
+        idle_timeout_sec=0,
+        pidfile=str(tmp_path / 'daemon.pid'),
+        allow_remote=False,
+    ))
+
+    assert rc == exit_codes.OK
+    payload = json.loads(capsys.readouterr().err.strip())
+    assert payload['kind'] == 'daecore.lifecycle.uninstall-recovery'
+    assert payload['status'] == 'uninstalled'
+    assert payload['spawn_allowed'] is False
+
+
+def test_cmd_serve_accepts_only_the_matching_approved_install_start(
+    isolated_control: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from daecore.cli import daemon_commands, exit_codes
+    from daecore.daemon.uninstall_transaction import (
+        INSTALL_TRANSACTION_ENV_VAR,
+        begin_uninstall_transaction,
+        build_uninstall_intent,
+        commit_uninstall_transaction,
+        complete_uninstall_transaction,
+    )
+
+    system_home = Path(os.environ['DAECORE_HOME'])
+    system_home.mkdir(parents=True)
+    intent = build_uninstall_intent(
+        items=[],
+        scope='all',
+        purge=True,
+        system_home=system_home,
+        store_home=system_home,
+        store_relocated=False,
+        home_id=None,
+        manifest_version='1.0.0',
+        manifest_created_at='2026-07-13T00:00:00+00:00',
+        record_count=None,
+    )
+    transaction = begin_uninstall_transaction(intent)
+    commit_uninstall_transaction(transaction)
+    complete_uninstall_transaction(
+        transaction.transaction_id,
+        disposition='purged',
+    )
+    monkeypatch.setenv(INSTALL_TRANSACTION_ENV_VAR, transaction.transaction_id)
+
+    def run_authorized(_args, *, startup_lease):
+        assert startup_lease is not None
+        assert INSTALL_TRANSACTION_ENV_VAR not in os.environ
+        return exit_codes.OK
+
+    monkeypatch.setattr(
+        daemon_commands,
+        '_cmd_serve_with_lifecycle_lease',
+        run_authorized,
+    )
+
+    rc = daemon_commands.cmd_serve(Namespace(
+        host='127.0.0.1',
+        port=7424,
+        idle_timeout_sec=0,
+        pidfile=str(system_home / 'daemon.pid'),
+        allow_remote=False,
+    ))
+
+    assert rc == exit_codes.OK
+    assert uninstall_journal_path().exists()

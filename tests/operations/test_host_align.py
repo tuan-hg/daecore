@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 
 def test_host_alignment_reports_drift_without_writing(tmp_path):
@@ -199,6 +200,73 @@ def test_host_alignment_apply_false_does_not_write_marker(tmp_path, monkeypatch)
     assert report.changed == 0
     assert restart_calls == []
     assert not host_align.align_marker_path().exists()
+
+
+def test_host_alignment_preview_renders_drift_as_warning_not_failure(
+    tmp_path, monkeypatch, capsys,
+):
+    from daecore.cli import align_commands
+    from daecore.operations.host_align import HostAlignReport, HostConfigResult
+
+    path = tmp_path / "config.toml"
+    report = HostAlignReport(
+        hosts=[
+            HostConfigResult(
+                path=str(path),
+                found=True,
+                drift=True,
+                changed=False,
+                detail="command points at an older runtime",
+            )
+        ],
+    )
+    monkeypatch.setattr(align_commands, "align_hosts", lambda *_a, **_kw: report)
+
+    code = align_commands.cmd_hosts(
+        SimpleNamespace(config=[str(path)], apply=False, format="text")
+    )
+
+    rendered = capsys.readouterr().out
+    assert code == 0
+    assert "\u25b2" in rendered
+    assert "\u2717" not in rendered
+    assert "host alignment checked \u00b7 1 checked \u00b7 1 drifted" in rendered
+
+
+def test_host_alignment_apply_has_one_connected_lifecycle_verdict(
+    tmp_path, monkeypatch, capsys,
+):
+    from daecore.cli import align_commands
+    from daecore.operations.host_align import HostAlignReport, HostConfigResult
+
+    path = tmp_path / "config.toml"
+    plan = HostAlignReport(
+        hosts=[
+            HostConfigResult(
+                path=str(path), found=True, drift=True, changed=False,
+                detail="older runtime",
+            )
+        ]
+    )
+    applied = HostAlignReport(
+        hosts=[
+            HostConfigResult(
+                path=str(path), found=True, drift=False, changed=True,
+                detail="aligned",
+            )
+        ]
+    )
+    reports = iter((plan, applied))
+    monkeypatch.setattr(align_commands, "align_hosts", lambda *_a, **_kw: next(reports))
+
+    code = align_commands.cmd_hosts(
+        SimpleNamespace(config=[str(path)], apply=True, format="text")
+    )
+
+    rendered = capsys.readouterr().out
+    assert code == 0
+    assert rendered.count("lifecycle: daecore runtime hosts") == 1
+    assert rendered.count("  Success! —") == 1
 
 
 def test_read_align_marker_returns_none_when_absent(tmp_path, monkeypatch):

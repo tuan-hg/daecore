@@ -876,6 +876,47 @@ def test_acquire_spawn_lock_retries_transient_permission_error(monkeypatch, tmp_
     assert launcher._acquire_spawn_lock(timeout_sec=1.0) == 99
 
 
+def test_spawn_lock_uses_one_external_user_control_namespace(
+    monkeypatch, tmp_path,
+):
+    if os.name == 'nt':
+        monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local-app-data'))
+    else:
+        monkeypatch.delenv('XDG_RUNTIME_DIR', raising=False)
+        monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path / 'xdg-state'))
+    launcher = load_launcher(monkeypatch, tmp_path)
+    first_home = Path(os.environ['DAECORE_HOME'])
+    first = launcher._spawn_lock_path()
+
+    second_home = tmp_path / 'other-home'
+    monkeypatch.setenv('DAECORE_HOME', str(second_home))
+    second = launcher._spawn_lock_path()
+
+    assert first == second
+    assert first.name == 'spawn.lock'
+    assert first_home not in first.parents
+    assert second_home not in first.parents
+
+
+def test_spawn_lock_acquisition_does_not_recreate_a_removed_home(
+    monkeypatch, tmp_path,
+):
+    if os.name == 'nt':
+        monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local-app-data'))
+    else:
+        monkeypatch.delenv('XDG_RUNTIME_DIR', raising=False)
+        monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path / 'xdg-state'))
+    launcher = load_launcher(monkeypatch, tmp_path)
+    removed_home = Path(os.environ['DAECORE_HOME'])
+    assert not removed_home.exists()
+
+    fd = launcher._acquire_spawn_lock(timeout_sec=0.1)
+    assert fd is not None
+    launcher._release_spawn_lock(fd)
+
+    assert not removed_home.exists()
+
+
 def test_recover_untrusted_daemon_terminates_trusted_unhealthy_daemon(monkeypatch, tmp_path):
     launcher = load_launcher(monkeypatch, tmp_path)
     calls = []
@@ -960,6 +1001,47 @@ def test_auto_mode_waits_for_peer_spawn_when_spawn_lock_unavailable(monkeypatch,
         ("wait", "127.0.0.1", 7424, 60.0, False),
         ("proxy", "http://127.0.0.1:7424/mcp"),
     ]
+
+
+def test_spawn_retry_waits_when_peer_startup_owns_lifecycle_lease(
+    monkeypatch, tmp_path,
+):
+    from daecore.daemon.lifecycle_gate import LifecycleMode, MaintenanceDecision
+
+    launcher = load_launcher(monkeypatch, tmp_path)
+    monkeypatch.setenv('DAECORE_SPAWN_TIMEOUT', '1')
+    monkeypatch.setenv('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC', '10')
+    calls = []
+    spawn_results = iter([
+        None,
+        MaintenanceDecision(
+            active=True,
+            mode=LifecycleMode.STARTUP,
+            operation='serve',
+            retryable=True,
+            reason='peer daemon startup is in progress',
+        ),
+    ])
+    wait_results = iter([False, True])
+    monkeypatch.setattr(launcher, '_tcp_alive', lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(
+        launcher,
+        '_spawn_daemon_detached',
+        lambda *_args, **_kwargs: calls.append('spawn') or next(spawn_results),
+    )
+    monkeypatch.setattr(
+        launcher,
+        '_wait_for_daemon',
+        lambda *_args, **_kwargs: calls.append('wait') or next(wait_results),
+    )
+    monkeypatch.setattr(
+        launcher,
+        '_daemon_alive_and_trusted',
+        lambda *_args, **_kwargs: True,
+    )
+
+    assert launcher._spawn_and_wait_with_backoff('127.0.0.1', 7424, False)
+    assert calls == ['spawn', 'wait', 'spawn', 'wait']
 
 
 def test_auto_mode_exits_when_spawn_lock_unavailable_and_peer_never_binds(

@@ -168,7 +168,14 @@ def _pidfile_path() -> Path:
 
 
 def _spawn_lock_path() -> Path:
-    return _daecore_home() / "spawn.lock"
+    # The launch race is user-wide, just like the lifecycle lease. Keeping
+    # this lock inside DAECORE_HOME lets a post-purge client recreate the home
+    # before the external uninstall tombstone refuses its child. Use the same
+    # non-removable control namespace so home overrides cannot create parallel
+    # spawn domains and a refused startup remains genuinely write-free there.
+    from daecore.daemon.lifecycle_gate import lifecycle_control_dir
+
+    return lifecycle_control_dir() / "spawn.lock"
 
 
 def _update_lock_path() -> Path:
@@ -982,7 +989,25 @@ def _wait_for_daemon(
     return False
 
 
-def _spawn_daemon_detached(host: str, port: int) -> None:
+def _render_uninstall_spawn_refusal():
+    """Render and return the durable uninstall barrier, when present."""
+    from daecore.daemon.spawn_guard import (
+        render_daemon_spawn_refusal,
+        uninstall_spawn_refusal,
+    )
+
+    refusal = uninstall_spawn_refusal()
+    if refusal is not None:
+        render_daemon_spawn_refusal(refusal)
+    return refusal
+
+
+def _spawn_daemon_detached(
+    host: str,
+    port: int,
+    *,
+    install_transaction_id: str | None = None,
+):
     """Spawn `daecore serve` as a detached background process.
 
     Stdio handles are redirected to DEVNULL so the daemon never
@@ -993,7 +1018,23 @@ def _spawn_daemon_detached(host: str, port: int) -> None:
     full env is forwarded so DAECORE_CONFIG / DAECORE_LORA_* / PYTHONPATH
     propagate — otherwise a custom-pathed launcher would spawn a
     daemon reading stale defaults.
+    Returns ``None`` after creating the child. When lifecycle maintenance or a
+    peer startup owns the external lease, returns its structured decision and
+    does not create a process. ``daecore serve`` independently acquires the
+    STARTUP lease, closing the advisory check-to-spawn race.
     """
+    from daecore.daemon.spawn_guard import (
+        daemon_spawn_refusal,
+        render_daemon_spawn_refusal,
+    )
+
+    refusal = daemon_spawn_refusal(
+        install_transaction_id=install_transaction_id,
+    )
+    if refusal is not None:
+        render_daemon_spawn_refusal(refusal)
+        return refusal
+
     daemon_python = _daemon_python_executable()
     cmd = [
         daemon_python, "-m", "daecore.cli", "serve",
@@ -1001,13 +1042,19 @@ def _spawn_daemon_detached(host: str, port: int) -> None:
         "--port", str(port),
     ]
 
+    spawn_env = _daemon_spawn_env(daemon_python)
+    if install_transaction_id is not None:
+        from daecore.daemon.uninstall_transaction import INSTALL_TRANSACTION_ENV_VAR
+
+        spawn_env[INSTALL_TRANSACTION_ENV_VAR] = install_transaction_id
+
     kwargs: dict = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,
         "stderr": subprocess.DEVNULL,
         "close_fds": True,
         "cwd": os.getcwd(),
-        "env": _daemon_spawn_env(daemon_python),
+        "env": spawn_env,
     }
 
     if os.name == "nt":
@@ -1313,6 +1360,8 @@ def _ensure_daemon_for_reconnect(
     on a fingerprint mismatch — that, plus the existing handshake replay +
     tools/list_changed nudge, is what makes a `daecore update` reconnect
     transparently without the host re-running `/mcp`."""
+    if _render_uninstall_spawn_refusal() is not None:
+        return False
     if _tcp_alive(host, port):
         return _daemon_alive_and_trusted(
             host, port, explicit_url=explicit_url, adopt_compatible=True,
@@ -1328,7 +1377,8 @@ def _ensure_daemon_for_reconnect(
         )
     try:
         if not _tcp_alive(host, port):
-            _spawn_daemon_detached(host, port)
+            if _spawn_daemon_detached(host, port) is not None:
+                return False
         return _wait_for_daemon(
             host, port, timeout_sec=timeout_sec, explicit_url=explicit_url,
             adopt_compatible=True,
@@ -1639,7 +1689,13 @@ def _record_proxy_connection_closed(
         pass
 
 
-def _spawn_and_wait_with_backoff(host: str, port: int, explicit_url: bool) -> bool:
+def _spawn_and_wait_with_backoff(
+    host: str,
+    port: int,
+    explicit_url: bool,
+    *,
+    install_transaction_id: str | None = None,
+) -> bool:
     """Spawn the daemon and wait for bind; retry with exponential backoff.
 
     Why backoff: cold ONNX/sqlite_vec loads can spike past the configured
@@ -1667,7 +1723,24 @@ def _spawn_and_wait_with_backoff(host: str, port: int, explicit_url: bool) -> bo
             if _tcp_alive(host, port):
                 return _daemon_alive_and_trusted(host, port, explicit_url=explicit_url)
         if not _tcp_alive(host, port):
-            _spawn_daemon_detached(host, port)
+            spawn_refusal = (
+                _spawn_daemon_detached(
+                    host,
+                    port,
+                    install_transaction_id=install_transaction_id,
+                )
+                if install_transaction_id is not None
+                else _spawn_daemon_detached(host, port)
+            )
+            if spawn_refusal is not None:
+                refusal_mode = getattr(spawn_refusal, 'mode', None)
+                refusal_mode = getattr(refusal_mode, 'value', refusal_mode)
+                if refusal_mode != 'startup':
+                    # Destructive maintenance and durable uninstall barriers
+                    # are terminal. A peer STARTUP owner is different: that
+                    # process is already doing the work this launcher needs,
+                    # so keep the existing bounded wait/backoff path.
+                    return False
         timeout = budget.cap_timeout(min(base_timeout * (2 ** (attempt - 1)), _ATTEMPT_CEILING))
         if timeout <= 0:
             print(budget_exceeded_message(host, port), file=sys.stderr)
@@ -1698,6 +1771,14 @@ def _route_and_run() -> None:
             "retry after it completes.",
             file=sys.stderr,
         )
+        sys.exit(2)
+
+    # A completed full uninstall/purge is durable state, not a transient
+    # peer-startup lease. Refuse it before DAECORE_DAEMON_MODE=off can start an
+    # in-process server and before any spawn-lock path runs. The lock itself is
+    # external, but this ordering also preserves the precise structured reason
+    # instead of appending a misleading "failed to bind" error.
+    if _render_uninstall_spawn_refusal() is not None:
         sys.exit(2)
 
     mode = _env_get('DAECORE_DAEMON_MODE').lower()

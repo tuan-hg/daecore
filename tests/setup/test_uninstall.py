@@ -12,6 +12,7 @@ Verifies the uninstall contract:
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -37,13 +38,18 @@ def fake_home(monkeypatch, tmp_path):
     home = tmp_path / '_home'
     home.mkdir()
     monkeypatch.setattr(Path, 'home', classmethod(lambda cls: home))
+    if os.name == 'nt':
+        monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local-app-data'))
+    else:
+        monkeypatch.delenv('XDG_RUNTIME_DIR', raising=False)
+        monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path / 'xdg-state'))
     return home
 
 
 def _seed_install(fake_home: Path, project_root: Path) -> None:
     """Drop a minimal Daecore install surface across both scopes.
 
-    Mirrors what `daecore setup --host all` would produce so the
+    Mirrors what `daecore setup --host detected` would produce so the
     uninstall round-trip can be tested without invoking setup.
     """
     # User-scope Stop hook with sentinel.
@@ -218,6 +224,31 @@ def test_uninstall_dry_run_does_not_modify_disk(fake_home, tmp_path):
     assert any('dry-run' in r.detail for r in removed_reports)
 
 
+def test_uninstall_stale_later_target_aborts_entire_host_plan(fake_home, tmp_path):
+    """No early target is removed when a later approved preimage changed."""
+    project = tmp_path / 'project'
+    project.mkdir()
+    _seed_install(fake_home, project)
+    stop_hook = (
+        fake_home / '.claude' / 'hooks' / 'stop' / 'stop-daecore-write-nudge.js'
+    )
+    mcp = project / '.mcp.json'
+    items = build_uninstall_plan(project, scope='all')
+
+    doc = json.loads(mcp.read_text(encoding='utf-8'))
+    doc['operator_note'] = 'concurrent edit after approval'
+    mcp.write_text(json.dumps(doc), encoding='utf-8')
+
+    reports = apply_uninstall(items, dry_run=False)
+
+    assert stop_hook.exists(), 'plan-wide CAS must precede the first unlink'
+    assert 'daecore' in json.loads(mcp.read_text(encoding='utf-8'))['mcpServers']
+    assert any(
+        report.status == 'error' and 'content changed' in report.detail
+        for report in reports
+    )
+
+
 def test_uninstall_is_idempotent_on_partial_state(fake_home, tmp_path):
     project = tmp_path / 'project'
     project.mkdir()
@@ -353,6 +384,7 @@ def _uninstall_args(project_root: Path, **overrides) -> SimpleNamespace:
         dry_run=False,
         purge=False,
         yes=True,
+        confirm_purge=None,
     )
     defaults.update(overrides)
     return SimpleNamespace(**defaults)
@@ -414,7 +446,10 @@ def test_cmd_uninstall_default_preserves_memory_and_shows_receipt(
     records = fake_home / '.daecore' / 'memory' / 'records.jsonl'
     assert records.exists(), 'default uninstall must preserve the memory store'
     out = capsys.readouterr().out
-    assert 'preserved' in out
+    assert 'recoverable memory bundle retained' in out
+    assert 'pipx uninstall daecore' in out
+    assert out.count('lifecycle: daecore uninstall') == 1
+    assert out.count('  Success! —') == 1
 
 
 def test_cmd_uninstall_stops_running_daemon_first(fake_home, tmp_path, monkeypatch):
@@ -428,6 +463,182 @@ def test_cmd_uninstall_stops_running_daemon_first(fake_home, tmp_path, monkeypat
 
     assert rc == exit_codes.OK
     assert calls == [True]
+
+
+def test_cmd_uninstall_prompt_window_change_refuses_before_daemon_stop(
+    fake_home, tmp_path, monkeypatch,
+):
+    from daecore.cli.approval import ApprovalDecision, ApprovalStatus
+
+    project = tmp_path / 'project'
+    project.mkdir()
+    _seed_install(fake_home, project)
+    mcp = project / '.mcp.json'
+
+    def approve(**_kwargs):
+        doc = json.loads(mcp.read_text(encoding='utf-8'))
+        doc['operator_note'] = 'changed while confirmation was open'
+        mcp.write_text(json.dumps(doc), encoding='utf-8')
+        return ApprovalDecision(ApprovalStatus.APPROVED, 'test approval')
+
+    monkeypatch.setattr('daecore.cli.approval.approve_binary', approve)
+
+    def _boom():
+        raise AssertionError('stale-plan refusal must precede daemon stop')
+
+    import daecore.cli.update_commands as _uc
+    monkeypatch.setattr(_uc, '_stop_daemon', _boom)
+
+    rc = cmd_uninstall(_uninstall_args(project, yes=False))
+
+    assert rc == exit_codes.FAILED
+    assert (fake_home / '.daecore').exists()
+    assert 'daecore' in json.loads(mcp.read_text(encoding='utf-8'))['mcpServers']
+
+
+def test_cmd_uninstall_home_swap_refuses_before_daemon_stop_or_host_unwiring(
+    fake_home, tmp_path, monkeypatch,
+):
+    from daecore.cli.approval import ApprovalDecision, ApprovalStatus
+
+    project = tmp_path / 'project'
+    project.mkdir()
+    _seed_install(fake_home, project)
+    system_home = fake_home / '.daecore'
+    original_home = fake_home / '.daecore-before-approval'
+    mcp = project / '.mcp.json'
+
+    def approve(**_kwargs):
+        system_home.rename(original_home)
+        system_home.mkdir()
+        (system_home / 'operator-owned.txt').write_text('keep', encoding='utf-8')
+        return ApprovalDecision(ApprovalStatus.APPROVED, 'test approval')
+
+    monkeypatch.setattr('daecore.cli.approval.approve_binary', approve)
+    stopped: list[bool] = []
+    import daecore.cli.update_commands as _uc
+    monkeypatch.setattr(_uc, '_stop_daemon', lambda: (stopped.append(True), True)[1])
+
+    rc = cmd_uninstall(_uninstall_args(project, yes=False))
+
+    assert rc == exit_codes.FAILED
+    assert stopped == []
+    assert (system_home / 'operator-owned.txt').read_text(encoding='utf-8') == 'keep'
+    assert 'daecore' in json.loads(mcp.read_text(encoding='utf-8'))['mcpServers']
+
+
+def test_cmd_purge_relocated_store_swap_refuses_before_any_mutation(
+    fake_home, tmp_path, monkeypatch,
+):
+    project = tmp_path / 'project'
+    project.mkdir()
+    _seed_install(fake_home, project)
+    store_home = tmp_path / 'relocated-store'
+    records = store_home / 'memory' / 'records.jsonl'
+    records.parent.mkdir(parents=True)
+    records.write_text(
+        json.dumps({'id': 'r', 'schema_version': 1, 'content': 'memory'}) + '\n',
+        encoding='utf-8',
+    )
+    monkeypatch.setenv('DAECORE_MEMORY_HOME', str(records.parent))
+    original_store = tmp_path / 'relocated-store-before-approval'
+    mcp = project / '.mcp.json'
+
+    monkeypatch.setattr(
+        'daecore.cli.approval.sys.stdin',
+        SimpleNamespace(isatty=lambda: True),
+    )
+
+    def confirm(*_args, **_kwargs):
+        store_home.rename(original_store)
+        store_home.mkdir()
+        (store_home / 'operator-owned.txt').write_text('keep', encoding='utf-8')
+        return True
+
+    monkeypatch.setattr('daecore.term.typed_confirm', confirm)
+    stopped: list[bool] = []
+    import daecore.cli.update_commands as _uc
+    monkeypatch.setattr(_uc, '_stop_daemon', lambda: (stopped.append(True), True)[1])
+
+    rc = cmd_uninstall(_uninstall_args(project, purge=True, yes=False))
+
+    assert rc == exit_codes.FAILED
+    assert stopped == []
+    assert (store_home / 'operator-owned.txt').read_text(encoding='utf-8') == 'keep'
+    assert 'daecore' in json.loads(mcp.read_text(encoding='utf-8'))['mcpServers']
+
+
+def test_cmd_uninstall_holds_maintenance_lease_through_final_receipt(
+    fake_home, tmp_path, monkeypatch,
+):
+    from daecore.daemon.lifecycle_gate import (
+        LifecycleMode,
+        read_lifecycle_decision,
+    )
+
+    project = tmp_path / 'project'
+    project.mkdir()
+    observed: list[str] = []
+
+    def _stop() -> bool:
+        decision = read_lifecycle_decision()
+        assert decision.active is True
+        assert decision.mode is LifecycleMode.MAINTENANCE
+        assert decision.operation == 'uninstall'
+        observed.append('stop')
+        return True
+
+    import daecore.cli.update_commands as _uc
+    monkeypatch.setattr(_uc, '_stop_daemon', _stop)
+    original_step = __import__('daecore.term', fromlist=['step']).step
+
+    def _step(status, label, **kwargs):
+        if label == 'uninstall result':
+            decision = read_lifecycle_decision()
+            assert decision.active is True
+            assert decision.mode is LifecycleMode.MAINTENANCE
+            observed.append('receipt')
+        return original_step(status, label, **kwargs)
+
+    monkeypatch.setattr('daecore.term.step', _step)
+
+    rc = cmd_uninstall(_uninstall_args(project))
+
+    assert rc == exit_codes.OK
+    assert observed == ['stop', 'receipt']
+    assert read_lifecycle_decision().active is False
+
+
+def test_cmd_uninstall_maintenance_contention_refuses_before_mutation(
+    fake_home, tmp_path, monkeypatch, capsys,
+):
+    from daecore.daemon.lifecycle_gate import (
+        LifecycleMode,
+        acquire_lifecycle_lease,
+    )
+
+    project = tmp_path / 'project'
+    project.mkdir()
+    _seed_install(fake_home, project)
+
+    def _boom() -> bool:
+        raise AssertionError('maintenance contention must precede daemon stop')
+
+    import daecore.cli.update_commands as _uc
+    monkeypatch.setattr(_uc, '_stop_daemon', _boom)
+    owner = acquire_lifecycle_lease(
+        LifecycleMode.MAINTENANCE,
+        operation='other-maintenance',
+    )
+    assert owner.lease is not None
+    try:
+        rc = cmd_uninstall(_uninstall_args(project))
+    finally:
+        owner.lease.release()
+
+    assert rc == exit_codes.FAILED
+    assert (fake_home / '.daecore').exists()
+    assert 'other-maintenance' in capsys.readouterr().err
 
 
 def test_cmd_uninstall_dry_run_never_stops_daemon(fake_home, tmp_path, monkeypatch):
@@ -450,6 +661,10 @@ def test_cmd_uninstall_purge_declined_keeps_home(fake_home, tmp_path, monkeypatc
     project.mkdir()
     _seed_install(fake_home, project)
     _never_stop_daemon(monkeypatch)
+    monkeypatch.setattr(
+        'daecore.cli.approval.sys.stdin',
+        SimpleNamespace(isatty=lambda: True),
+    )
     monkeypatch.setattr('daecore.term.typed_confirm', lambda *a, **kw: False)
 
     rc = cmd_uninstall(_uninstall_args(project, purge=True, yes=False))
@@ -463,6 +678,10 @@ def test_cmd_uninstall_purge_confirmed_wipes_home(fake_home, tmp_path, monkeypat
     project.mkdir()
     _seed_install(fake_home, project)
     _never_stop_daemon(monkeypatch)
+    monkeypatch.setattr(
+        'daecore.cli.approval.sys.stdin',
+        SimpleNamespace(isatty=lambda: True),
+    )
     monkeypatch.setattr('daecore.term.typed_confirm', lambda *a, **kw: True)
 
     rc = cmd_uninstall(_uninstall_args(project, purge=True, yes=False))
@@ -471,11 +690,17 @@ def test_cmd_uninstall_purge_confirmed_wipes_home(fake_home, tmp_path, monkeypat
     assert not (fake_home / '.daecore').exists()
 
 
-def test_cmd_uninstall_purge_yes_skips_typed_confirm(fake_home, tmp_path, monkeypatch):
+def test_cmd_uninstall_purge_yes_alone_refuses_before_mutation(
+    fake_home, tmp_path, monkeypatch,
+):
     project = tmp_path / 'project'
     project.mkdir()
     _seed_install(fake_home, project)
-    _never_stop_daemon(monkeypatch)
+    def _boom():
+        raise AssertionError('refusal must happen before daemon stop')
+
+    import daecore.cli.update_commands as _uc
+    monkeypatch.setattr(_uc, '_stop_daemon', _boom)
 
     def _boom(*a, **kw):
         raise AssertionError('typed_confirm must not be called when --yes is passed')
@@ -484,8 +709,116 @@ def test_cmd_uninstall_purge_yes_skips_typed_confirm(fake_home, tmp_path, monkey
 
     rc = cmd_uninstall(_uninstall_args(project, purge=True, yes=True))
 
+    assert rc == exit_codes.FAILED
+    assert (fake_home / '.daecore').exists()
+
+
+def test_cmd_uninstall_confirm_purge_alone_refuses_noninteractive(
+    fake_home, tmp_path, monkeypatch,
+):
+    project = tmp_path / 'project'
+    project.mkdir()
+    _seed_install(fake_home, project)
+    monkeypatch.setattr(
+        'daecore.cli.approval.sys.stdin',
+        SimpleNamespace(isatty=lambda: False),
+    )
+
+    def _boom():
+        raise AssertionError('refusal must happen before daemon stop')
+
+    import daecore.cli.update_commands as _uc
+    monkeypatch.setattr(_uc, '_stop_daemon', _boom)
+
+    rc = cmd_uninstall(_uninstall_args(
+        project,
+        purge=True,
+        yes=False,
+        confirm_purge='PURGE',
+    ))
+
+    assert rc == exit_codes.FAILED
+    assert (fake_home / '.daecore').exists()
+
+
+def test_cmd_uninstall_purge_wrong_composite_token_refuses_before_mutation(
+    fake_home, tmp_path, monkeypatch,
+):
+    project = tmp_path / 'project'
+    project.mkdir()
+    _seed_install(fake_home, project)
+
+    def _boom():
+        raise AssertionError('refusal must happen before daemon stop')
+
+    import daecore.cli.update_commands as _uc
+    monkeypatch.setattr(_uc, '_stop_daemon', _boom)
+
+    rc = cmd_uninstall(_uninstall_args(
+        project,
+        purge=True,
+        yes=True,
+        confirm_purge='purge',
+    ))
+
+    assert rc == exit_codes.FAILED
+    assert (fake_home / '.daecore').exists()
+
+
+def test_cmd_uninstall_purge_composite_confirmation_wipes_home(
+    fake_home, tmp_path, monkeypatch,
+):
+    project = tmp_path / 'project'
+    project.mkdir()
+    _seed_install(fake_home, project)
+    _never_stop_daemon(monkeypatch)
+
+    def _boom(*_args, **_kwargs):
+        raise AssertionError('valid unattended composite must not prompt')
+
+    monkeypatch.setattr('daecore.term.typed_confirm', _boom)
+
+    rc = cmd_uninstall(_uninstall_args(
+        project,
+        purge=True,
+        yes=True,
+        confirm_purge='PURGE',
+    ))
+
     assert rc == exit_codes.OK
     assert not (fake_home / '.daecore').exists()
+
+
+def test_cmd_uninstall_purge_dry_run_needs_no_confirmation(
+    fake_home, tmp_path, monkeypatch, capsys,
+):
+    project = tmp_path / 'project'
+    project.mkdir()
+    _seed_install(fake_home, project)
+
+    def _boom(*_args, **_kwargs):
+        raise AssertionError('purge dry-run must neither prompt nor stop the daemon')
+
+    monkeypatch.setattr('daecore.term.typed_confirm', _boom)
+    import daecore.cli.update_commands as _uc
+    monkeypatch.setattr(_uc, '_stop_daemon', _boom)
+
+    rc = cmd_uninstall(_uninstall_args(
+        project,
+        purge=True,
+        dry_run=True,
+        yes=False,
+        confirm_purge=None,
+    ))
+
+    assert rc == exit_codes.OK
+    assert (fake_home / '.daecore').exists()
+    rendered = capsys.readouterr().out
+    assert 'approval:' not in rendered
+    assert 'dry-run remained write-free' in rendered
+    assert 'artifact(s) unwired' not in rendered
+    assert 'system removed' not in rendered
+    assert 'purged — store, keys, and manifest removed' not in rendered
 
 
 def test_cmd_uninstall_self_delete_failure_degrades_to_warning(

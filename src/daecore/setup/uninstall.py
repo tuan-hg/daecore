@@ -29,10 +29,11 @@ the CLI iterates the plan and applies each item.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -81,6 +82,15 @@ class UninstallItem:
     sentinel_substring: str | None = None
     # Human-readable rationale shown in --dry-run output.
     rationale: str = ''
+    # Concrete action resolved before approval. ``unresolved`` is accepted only
+    # as a construction state; :func:`resolve_uninstall_plan` replaces it.
+    planned_status: str = 'unresolved'
+    planned_detail: str = ''
+    preimage_exists: bool | None = None
+    preimage_hash: str | None = None
+    # Exact replacement bytes. ``None`` means either no write or an approved
+    # whole-file unlink, distinguished by ``kind`` + ``planned_status``.
+    payload: bytes | None = None
 
 
 @dataclass
@@ -115,7 +125,137 @@ def build_uninstall_plan(
     if scope in ('project', 'all'):
         items.extend(_project_scope_targets(project_root))
 
-    return items
+    return resolve_uninstall_plan(items)
+
+
+def resolve_uninstall_plan(items: list[UninstallItem]) -> list[UninstallItem]:
+    """Resolve every host target into an exact, immutable removal payload."""
+    return [
+        item if item.planned_status != 'unresolved' else _resolve_uninstall_item(item)
+        for item in items
+    ]
+
+
+def _resolve_uninstall_item(item: UninstallItem) -> UninstallItem:
+    """Read one target once and freeze its removal result and preimage."""
+    try:
+        existing_bytes = item.target_path.read_bytes()
+    except FileNotFoundError:
+        return replace(
+            item,
+            planned_status='noop',
+            planned_detail='file absent',
+            preimage_exists=False,
+            preimage_hash=None,
+        )
+    except OSError as exc:
+        return replace(
+            item,
+            planned_status='error',
+            planned_detail=f'{type(exc).__name__}: {exc}',
+            preimage_exists=True,
+        )
+
+    preimage_hash = hashlib.sha256(existing_bytes).hexdigest()
+    try:
+        existing = existing_bytes.decode('utf-8')
+        if item.kind == 'delete-file':
+            expected = item.sentinel_substring or '_daecore_owned:'
+            if expected not in existing:
+                return replace(
+                    item,
+                    planned_status='skip',
+                    planned_detail=(
+                        f'lacks expected sentinel substring {expected!r}; '
+                        'refusing to delete'
+                    ),
+                    preimage_exists=True,
+                    preimage_hash=preimage_hash,
+                )
+            return replace(
+                item,
+                planned_status='removed',
+                planned_detail='unlinked',
+                preimage_exists=True,
+                preimage_hash=preimage_hash,
+            )
+        if item.kind == 'json-remove-by-sentinel':
+            payload, removed, detail = _plan_json_remove(
+                item, existing, op='upsert-by-sentinel',
+            )
+        elif item.kind == 'json-remove-by-key':
+            payload, removed, detail = _plan_json_remove(
+                item, existing, op='upsert-by-key',
+            )
+        elif item.kind == 'markdown-remove-section':
+            eng = MarkdownSectionEngine(
+                section=item.md_section or 'daecore-memory-layer',
+            )
+            new_text, removed = eng.remove(existing)
+            payload = new_text.encode('utf-8') if removed else None
+            detail = 'section stripped' if removed else 'section absent'
+        elif item.kind == 'toml-remove-blocks':
+            eng = TomlBlockEngine()
+            new_text, removed = eng.remove(existing, sentinels=item.sentinels)
+            payload = new_text.encode('utf-8') if removed else None
+            detail = (
+                f'stripped {len(item.sentinels)} block sentinel(s)'
+                if removed else 'block(s) absent'
+            )
+        else:
+            return replace(
+                item,
+                planned_status='error',
+                planned_detail=f'unknown kind {item.kind!r}',
+                preimage_exists=True,
+                preimage_hash=preimage_hash,
+            )
+    except Exception as exc:  # noqa: BLE001 - planning fails closed per target
+        return replace(
+            item,
+            planned_status='error',
+            planned_detail=f'{type(exc).__name__}: {exc}',
+            preimage_exists=True,
+            preimage_hash=preimage_hash,
+        )
+
+    return replace(
+        item,
+        planned_status='removed' if removed else 'noop',
+        planned_detail=detail,
+        preimage_exists=True,
+        preimage_hash=preimage_hash,
+        payload=payload,
+    )
+
+
+def _plan_json_remove(
+    item: UninstallItem,
+    existing: str,
+    *,
+    op: str,
+) -> tuple[bytes | None, bool, str]:
+    """Resolve a JSON removal without retaining a live merge-engine callback."""
+    eng = JsonPatchEngine()
+    remove_op = (
+        'remove-by-sentinel' if op == 'upsert-by-sentinel' else 'remove-by-key'
+    )
+    patches = [
+        {'op': remove_op, 'path': path, 'sentinel': sentinel}
+        for path, sentinel in zip(item.json_paths, item.sentinels, strict=False)
+    ]
+    patch_doc = json.dumps({
+        '_daecore_setup_version': '0',
+        'patches': patches,
+    })
+    merge_plan = eng.plan(existing, patch_doc, '0', template_hash='uninstall')
+    if merge_plan.action == MergeAction.NOOP or merge_plan.payload is None:
+        return None, False, 'already unwound'
+    return (
+        merge_plan.payload.encode('utf-8'),
+        True,
+        f'stripped {len(patches)} sentinel(s)',
+    )
 
 
 # Canonical Daecore-owned Claude-hook filenames. The full list lives
@@ -344,118 +484,100 @@ def apply_uninstall(
     `dry_run=True` evaluates the action's effect (would-remove? noop?
     error?) without touching disk.
     """
-    reports: list[UninstallReport] = []
+    resolved = resolve_uninstall_plan(items)
+    stale = validate_uninstall_plan(resolved)
+    if stale:
+        stale_by_path = {report.item.target_path: report for report in stale}
+        return [
+            stale_by_path.get(item.target_path) or UninstallReport(
+                item=item,
+                status='skip',
+                detail='approved uninstall plan was not applied because a target is stale',
+            )
+            for item in resolved
+        ]
+    return [_apply_one(item, dry_run=dry_run) for item in resolved]
+
+
+def validate_uninstall_plan(items: list[UninstallItem]) -> list[UninstallReport]:
+    """Validate every target preimage before any host mutation begins."""
+    failures: list[UninstallReport] = []
     for item in items:
-        reports.append(_apply_one(item, dry_run=dry_run))
-    return reports
+        if item.planned_status == 'unresolved':
+            failures.append(UninstallReport(
+                item=item,
+                status='error',
+                detail='uninstall target was not resolved before approval',
+            ))
+            continue
+        if item.planned_status == 'error':
+            failures.append(UninstallReport(
+                item=item,
+                status='error',
+                detail=f'uninstall target could not be planned: {item.planned_detail}',
+            ))
+            continue
+        try:
+            current = item.target_path.read_bytes()
+        except FileNotFoundError:
+            current = None
+        except OSError as exc:
+            failures.append(UninstallReport(
+                item=item,
+                status='error',
+                detail=f'could not validate approved target: {type(exc).__name__}: {exc}',
+            ))
+            continue
+        exists = current is not None
+        if exists != item.preimage_exists:
+            failures.append(UninstallReport(
+                item=item,
+                status='error',
+                detail='target existence changed after uninstall plan resolution',
+            ))
+            continue
+        actual_hash = hashlib.sha256(current).hexdigest() if current is not None else None
+        if actual_hash != item.preimage_hash:
+            failures.append(UninstallReport(
+                item=item,
+                status='error',
+                detail='target content changed after uninstall plan resolution',
+            ))
+    return failures
 
 
 def _apply_one(item: UninstallItem, *, dry_run: bool) -> UninstallReport:
-    if not item.target_path.exists():
-        return UninstallReport(item=item, status='noop', detail='file absent')
-
+    if item.planned_status != 'removed':
+        return UninstallReport(
+            item=item,
+            status=item.planned_status,
+            detail=item.planned_detail,
+        )
+    if dry_run:
+        return UninstallReport(
+            item=item,
+            status='removed',
+            detail=f'dry-run: would {item.planned_detail}',
+        )
     try:
         if item.kind == 'delete-file':
-            return _apply_delete_file(item, dry_run=dry_run)
-        if item.kind == 'json-remove-by-sentinel':
-            return _apply_json_remove(item, dry_run=dry_run, op='upsert-by-sentinel')
-        if item.kind == 'json-remove-by-key':
-            return _apply_json_remove(item, dry_run=dry_run, op='upsert-by-key')
-        if item.kind == 'markdown-remove-section':
-            return _apply_markdown_remove(item, dry_run=dry_run)
-        if item.kind == 'toml-remove-blocks':
-            return _apply_toml_remove(item, dry_run=dry_run)
-        return UninstallReport(item=item, status='error', detail=f'unknown kind {item.kind!r}')
-    except Exception as exc:  # noqa: BLE001
-        return UninstallReport(item=item, status='error', detail=f'{type(exc).__name__}: {exc}')
+            item.target_path.unlink()
+        else:
+            from daecore._atomic_file import atomic_write_bytes
 
-
-def _apply_delete_file(item: UninstallItem, *, dry_run: bool) -> UninstallReport:
-    try:
-        text = item.target_path.read_text(encoding='utf-8')
+            if item.payload is None or not atomic_write_bytes(item.target_path, item.payload):
+                return UninstallReport(
+                    item=item,
+                    status='error',
+                    detail='could not publish the approved uninstall payload',
+                )
     except OSError as exc:
-        return UninstallReport(item=item, status='error', detail=str(exc))
-    expected = item.sentinel_substring or '_daecore_owned:'
-    if expected not in text:
-        # Sentinel-missing file — refuse to delete blindly. The sentinel-
-        # orphan path is handled by `daecore doctor --fix`, which can
-        # offer a backup + delete flow. Uninstall stays conservative.
         return UninstallReport(
-            item=item, status='skip',
-            detail=f'lacks expected sentinel substring {expected!r}; refusing to delete',
+            item=item,
+            status='error',
+            detail=f'{type(exc).__name__}: {exc}',
         )
-    if dry_run:
-        return UninstallReport(item=item, status='removed', detail='dry-run: would unlink')
-    item.target_path.unlink()
-    return UninstallReport(item=item, status='removed', detail='unlinked')
-
-
-def _apply_json_remove(
-    item: UninstallItem,
-    *,
-    dry_run: bool,
-    op: str,
-) -> UninstallReport:
-    """Use JsonPatchEngine.plan with synthetic remove patches to unwind."""
-    eng = JsonPatchEngine()
-    existing = item.target_path.read_text(encoding='utf-8')
-    remove_op = (
-        'remove-by-sentinel' if op == 'upsert-by-sentinel' else 'remove-by-key'
-    )
-    patches = [
-        {'op': remove_op, 'path': path, 'sentinel': sentinel}
-        for path, sentinel in zip(item.json_paths, item.sentinels, strict=False)
-    ]
-    patch_doc = json.dumps({
-        '_daecore_setup_version': '0',
-        'patches': patches,
-    })
-    plan = eng.plan(existing, patch_doc, '0', template_hash='uninstall')
-    # If the plan produced no-op (already unwound), the payload matches
-    # the existing text. Detect that and emit noop.
-    if plan.action == MergeAction.NOOP or plan.payload is None:
-        return UninstallReport(item=item, status='noop', detail='already unwound')
-    if dry_run:
-        return UninstallReport(
-            item=item, status='removed',
-            detail=f'dry-run: would strip {len(patches)} sentinel(s)',
-        )
-    eng.apply(item.target_path, plan)
-    return UninstallReport(
-        item=item, status='removed',
-        detail=f'stripped {len(patches)} sentinel(s)',
-    )
-
-
-def _apply_markdown_remove(item: UninstallItem, *, dry_run: bool) -> UninstallReport:
-    eng = MarkdownSectionEngine(section=item.md_section or 'daecore-memory-layer')
-    existing = item.target_path.read_text(encoding='utf-8')
-    new_text, removed = eng.remove(existing)
-    if not removed:
-        return UninstallReport(item=item, status='noop', detail='section absent')
-    if dry_run:
-        return UninstallReport(
-            item=item, status='removed', detail='dry-run: would strip section',
-        )
-    item.target_path.write_text(new_text, encoding='utf-8', newline='\n')
-    return UninstallReport(item=item, status='removed', detail='section stripped')
-
-
-def _apply_toml_remove(item: UninstallItem, *, dry_run: bool) -> UninstallReport:
-    eng = TomlBlockEngine()
-    existing = item.target_path.read_text(encoding='utf-8')
-    new_text, removed = eng.remove(existing, sentinels=item.sentinels)
-    if not removed:
-        return UninstallReport(item=item, status='noop', detail='block(s) absent')
-    if dry_run:
-        return UninstallReport(
-            item=item, status='removed', detail='dry-run: would strip block(s)',
-        )
-    item.target_path.write_text(new_text, encoding='utf-8', newline='\n')
-    return UninstallReport(
-        item=item, status='removed',
-        detail=f'stripped {len(item.sentinels)} block sentinel(s)',
-    )
+    return UninstallReport(item=item, status='removed', detail=item.planned_detail)
 
 
 # === Orphaned memory bundle: reduce / count / manifest / purge ===
@@ -664,6 +786,92 @@ def _refuse_home_reduction(target: Path) -> str | None:
             f'{target} contains no Daecore-authored artifact (config, runtime, '
             'index, store, or key material) — refusing to remove its contents'
         )
+    return None
+
+
+def preflight_home_reduction(target: Path) -> str | None:
+    """Return a blast-radius refusal before an uninstall approval boundary.
+
+    The destructive reducers retain their own fail-closed checks. This public
+    read-only probe lets the command validate the exact same target before it
+    asks for approval or stops the daemon.
+    """
+    if not target.exists():
+        return None
+    return _refuse_home_reduction(target)
+
+
+@dataclass(frozen=True)
+class HomeSafetyProof:
+    """Frozen filesystem identity for a destructive home operation.
+
+    The ownership predicates prove that a path is eligible at one instant;
+    this proof additionally binds approval to the same directory entry and,
+    for purge, the same recognised store directories. It intentionally does
+    not hash mutable store contents, which the running daemon may update before
+    the maintenance lease is acquired.
+    """
+
+    target: Path
+    resolved_target: Path
+    target_identity: tuple[int, int, int, int] | None
+    includes_stores: bool
+    store_identities: tuple[tuple[str, Path, tuple[int, int, int, int]], ...]
+
+
+def _filesystem_identity(path: Path) -> tuple[int, int, int, int]:
+    stat = path.stat(follow_symlinks=False)
+    return (stat.st_dev, stat.st_ino, stat.st_ctime_ns, stat.st_mode)
+
+
+def freeze_home_safety(
+    target: Path, *, include_stores: bool = False,
+) -> HomeSafetyProof:
+    """Capture the path identities that one approved destructive plan owns."""
+    from daecore.paths import memory_store_dirs
+
+    target = Path(target)
+    exists = target.exists() or _is_fs_link(target)
+    resolved = target.resolve(strict=False)
+    target_identity = _filesystem_identity(target) if exists else None
+    stores: list[tuple[str, Path, tuple[int, int, int, int]]] = []
+    if exists and include_stores:
+        for store in sorted(memory_store_dirs(target)):
+            stores.append((
+                str(store.relative_to(target)),
+                store.resolve(strict=False),
+                _filesystem_identity(store),
+            ))
+    return HomeSafetyProof(
+        target=target,
+        resolved_target=resolved,
+        target_identity=target_identity,
+        includes_stores=include_stores,
+        store_identities=tuple(stores),
+    )
+
+
+def revalidate_home_safety(proof: HomeSafetyProof) -> str | None:
+    """Return why a frozen destructive target is no longer the approved one."""
+    try:
+        current = freeze_home_safety(
+            proof.target,
+            include_stores=proof.includes_stores,
+        )
+    except OSError as exc:
+        return (
+            f'cannot revalidate {proof.target} '
+            f'({type(exc).__name__}: {exc})'
+        )
+    if current.resolved_target != proof.resolved_target:
+        return f'{proof.target} resolves to a different location after approval'
+    if current.target_identity != proof.target_identity:
+        return f'{proof.target} was replaced after approval'
+    if current.store_identities != proof.store_identities:
+        return f'{proof.target} memory-store set changed after approval'
+    refusal = preflight_home_reduction(proof.target)
+    if refusal is not None:
+        return refusal
     return None
 
 

@@ -6,6 +6,7 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const childProcess = require('node:child_process');
+const crypto = require('node:crypto');
 const http = require('node:http');
 const os = require('node:os');
 
@@ -19,6 +20,7 @@ const RENDERED_PORT = '{{daemon_port}}';
 const IDLE_TIMEOUT_SEC = '28800';
 const MCP_RATE_LIMIT_PER_MIN = '180';
 const TRUTHY = new Set(['1', 'true', 'yes', 'on']);
+const LIFECYCLE_HEARTBEAT_MAX_AGE_MS = 15000;
 
 function renderedValue(value) {
   if (!value || /^\{\{.*\}\}$/.test(value)) return '';
@@ -68,6 +70,49 @@ function pidFile() {
   return path.join(daecoreHome(), 'daemon.pid');
 }
 
+function lifecycleLockFile() {
+  if (process.platform === 'win32') {
+    const base = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+    return path.join(base, 'DaecoreControl', 'control', 'lifecycle.lock');
+  }
+  if (process.env.XDG_RUNTIME_DIR) {
+    return path.join(process.env.XDG_RUNTIME_DIR, 'daecore-control', 'control', 'lifecycle.lock');
+  }
+  const base = process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state');
+  return path.join(base, 'daecore-control', 'control', 'lifecycle.lock');
+}
+
+function uninstallJournalFile() {
+  if (process.platform === 'win32') {
+    return path.join(path.dirname(lifecycleLockFile()), 'uninstall-transaction.json');
+  }
+  const base = process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state');
+  return path.join(base, 'daecore-control', 'control', 'uninstall-transaction.json');
+}
+
+function canonicalJson(value) {
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalJson).join(',')}]`;
+  }
+  if (value && typeof value === 'object') {
+    const entries = Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`);
+    return `{${entries.join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function uninstallRecoveryFailure(reason) {
+  return {
+    kind: 'daecore.lifecycle.uninstall-recovery',
+    status: 'failed',
+    spawn_allowed: false,
+    retryable: false,
+    reason,
+  };
+}
+
 function pidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
@@ -106,6 +151,120 @@ function daemonAlive() {
     pid = info.pid;
   }
   return Number.isInteger(pid) && pid > 0 && pidAlive(pid);
+}
+
+function lifecycleMaintenance(nowMs = Date.now()) {
+  // Node has no stdlib byte-range-lock probe. The Python launcher and `serve`
+  // enforce the OS lease authoritatively; this hook observes its heartbeat so
+  // it can defer without spawning a child. A crashed owner becomes eligible
+  // after the bounded freshness window and can never create a permanent lock.
+  let info;
+  try {
+    info = JSON.parse(fs.readFileSync(lifecycleLockFile(), 'utf8'));
+  } catch {
+    return null;
+  }
+  if (!info || info.state !== 'active') return null;
+  const heartbeatMs = Number(info.heartbeat_at) * 1000;
+  if (!Number.isFinite(heartbeatMs)) return null;
+  if (nowMs - heartbeatMs > LIFECYCLE_HEARTBEAT_MAX_AGE_MS) return null;
+  if (!pidAlive(info.owner_pid)) return null;
+  return {
+    kind: 'daecore.lifecycle.maintenance',
+    active: true,
+    mode: info.mode || null,
+    operation: info.operation || null,
+    retryable: true,
+    owner_pid: Number.isInteger(info.owner_pid) ? info.owner_pid : null,
+    owner_start_identity: info.owner_start_identity || null,
+    correlation_id: info.correlation_id || null,
+    reason: 'lifecycle maintenance/startup lease is active',
+  };
+}
+
+function uninstallRecovery() {
+  let info;
+  try {
+    info = JSON.parse(fs.readFileSync(uninstallJournalFile(), 'utf8'));
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return null;
+    return uninstallRecoveryFailure(
+      `cannot verify uninstall journal: ${e && e.message ? e.message : String(e)}`,
+    );
+  }
+  if (!info || info.schema_version !== 1 || !info.intent || typeof info.plan_hash !== 'string') {
+    return uninstallRecoveryFailure('uninstall journal is missing its committed intent');
+  }
+  const actualHash = crypto
+    .createHash('sha256')
+    .update(canonicalJson(info.intent), 'utf8')
+    .digest('hex');
+  if (actualHash !== info.plan_hash) {
+    return uninstallRecoveryFailure('uninstall journal plan hash mismatch');
+  }
+  const scope = info.intent.scope;
+  const purge = info.intent.purge;
+  const systemRemoval = info.intent.system_removal;
+  const completed = info.completed_steps;
+  if (
+    !['user', 'project', 'all'].includes(scope) ||
+    typeof purge !== 'boolean' ||
+    typeof systemRemoval !== 'boolean' ||
+    systemRemoval !== (scope === 'all') ||
+    (purge && scope !== 'all')
+  ) {
+    return uninstallRecoveryFailure('uninstall journal scope or removal intent is invalid');
+  }
+  if (
+    typeof info.transaction_id !== 'string' || !info.transaction_id ||
+    typeof info.created_at !== 'string' ||
+    typeof info.updated_at !== 'string' ||
+    !Array.isArray(completed) ||
+    !completed.every((step) => typeof step === 'string' && step.length > 0)
+  ) {
+    return uninstallRecoveryFailure('uninstall journal transaction metadata is invalid');
+  }
+  if (info.phase === 'prepared') {
+    if (info.disposition !== 'staged' || completed.length > 0) {
+      return uninstallRecoveryFailure('prepared uninstall journal disposition is invalid');
+    }
+    return null;
+  }
+  const recoverable = ['committed', 'applying', 'verifying', 'recovery_failed'];
+  if (recoverable.includes(info.phase)) {
+    if (info.disposition !== 'recovery_required') {
+      return uninstallRecoveryFailure('recoverable uninstall journal disposition is invalid');
+    }
+    if (['user', 'project'].includes(scope)) return null;
+    return {
+      kind: 'daecore.lifecycle.uninstall-recovery',
+      status: 'pending',
+      spawn_allowed: false,
+      retryable: true,
+      transaction_id: info.transaction_id,
+      scope: 'all',
+      disposition: info.disposition,
+      reason: 'committed full uninstall requires automatic recovery',
+    };
+  }
+  if (info.phase === 'complete') {
+    const expected = purge ? 'purged' : scope === 'all' ? 'uninstalled' : 'scoped_complete';
+    if (!['rolled_back', expected].includes(info.disposition)) {
+      return uninstallRecoveryFailure('uninstall journal disposition is inconsistent with intent');
+    }
+    if (['rolled_back', 'scoped_complete'].includes(info.disposition)) return null;
+    return {
+      kind: 'daecore.lifecycle.uninstall-recovery',
+      status: 'uninstalled',
+      spawn_allowed: false,
+      retryable: false,
+      transaction_id: info.transaction_id || null,
+      scope: 'all',
+      disposition: info.disposition,
+      reason: 'Daecore is uninstalled; run daecore install before startup',
+    };
+  }
+  return uninstallRecoveryFailure('uninstall journal phase or disposition is invalid');
 }
 
 function cliCandidates() {
@@ -155,6 +314,22 @@ function daemonEnv(root = projectDir()) {
 }
 
 function spawnDaemon() {
+  const maintenance = lifecycleMaintenance();
+  if (maintenance) {
+    return {
+      spawned: false,
+      maintenance,
+      error: 'daemon spawn deferred while Daecore maintenance is active',
+    };
+  }
+  const recovery = uninstallRecovery();
+  if (recovery) {
+    return {
+      spawned: false,
+      maintenance: recovery,
+      error: 'daemon spawn deferred by Daecore uninstall recovery',
+    };
+  }
   const root = projectDir();
   const env = daemonEnv(root);
   const resolved = resolveDaecoreCli(env);
@@ -225,9 +400,15 @@ async function run() {
   // the MCP launcher is the default daemon autostart owner.
   if (await daemonServing()) return null;
   const res = spawnDaemon();
+  if (res.maintenance) {
+    return {
+      maintenance: res.maintenance,
+      stderr: `${JSON.stringify(res.maintenance)}\n`,
+    };
+  }
   if (res.spawned) {
     return {
-      stderr: `[daecore-daemon] spawned pid=${res.pid} on ${daemonHost()}:${daemonPort()} (idle-timeout ${IDLE_TIMEOUT_SEC}s)\n`,
+      stderr: `[daecore-daemon] startup requested pid=${res.pid} on ${daemonHost()}:${daemonPort()} (central readiness pending; idle-timeout ${IDLE_TIMEOUT_SEC}s)\n`,
     };
   }
   return { stderr: `[daecore-daemon] auto-spawn skipped: ${res.error}\n` };
@@ -242,6 +423,10 @@ module.exports = {
   daemonServing,
   disabled,
   cliCandidates,
+  lifecycleLockFile,
+  lifecycleMaintenance,
+  uninstallJournalFile,
+  uninstallRecovery,
   pidAlive,
   resolveDaecoreCli,
   run,

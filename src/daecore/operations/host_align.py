@@ -80,6 +80,76 @@ def align_hosts(
 
     Both behaviors are best-effort. Failures degrade silently.
     """
+    if not apply:
+        return _align_hosts_locked(
+            config_paths,
+            canonical_command=canonical_command,
+            canonical_args=canonical_args,
+            apply=False,
+            restart_daemon_fn=restart_daemon_fn,
+            write_marker_fn=write_marker_fn,
+        )
+
+    from daecore.daemon.lifecycle_gate import acquire_host_config_lease
+    from daecore.daemon.uninstall_transaction import (
+        RecoveryStatus,
+        recover_uninstall_transaction,
+    )
+
+    recovery = recover_uninstall_transaction()
+    if recovery.status in {
+        RecoveryStatus.FAILED,
+        RecoveryStatus.PENDING,
+        RecoveryStatus.UNINSTALLED,
+    }:
+        return HostAlignReport([HostConfigResult(
+            '<uninstall-recovery>',
+            True,
+            True,
+            False,
+            recovery.reason,
+        )])
+    try:
+        attempt = acquire_host_config_lease(operation='hosts-align')
+    except OSError as exc:
+        return HostAlignReport([HostConfigResult(
+            '<host-config-lock>',
+            True,
+            True,
+            False,
+            f'{type(exc).__name__}: {exc}',
+        )])
+    if attempt.lease is None:
+        return HostAlignReport([HostConfigResult(
+            '<host-config-lock>',
+            True,
+            True,
+            False,
+            attempt.decision.reason,
+        )])
+    try:
+        return _align_hosts_locked(
+            config_paths,
+            canonical_command=canonical_command,
+            canonical_args=canonical_args,
+            apply=True,
+            restart_daemon_fn=restart_daemon_fn,
+            write_marker_fn=write_marker_fn,
+        )
+    finally:
+        attempt.lease.release()
+
+
+def _align_hosts_locked(
+    config_paths: list[Path],
+    *,
+    canonical_command: str | None = None,
+    canonical_args: list[str] | None = None,
+    apply: bool = False,
+    restart_daemon_fn: Callable[[], bool] | None = None,
+    write_marker_fn: Callable[[int, str | None], Path | None] | None = None,
+) -> HostAlignReport:
+    """Align host files after the caller acquired any required writer lease."""
     results: list[HostConfigResult] = []
     if canonical_command is not None:
         expected_command = canonical_command
@@ -219,6 +289,16 @@ def _probe_daemon_restart() -> bool:
     Best-effort: returns True on a successful detach spawn, False
     otherwise. Tests inject ``restart_daemon_fn`` to bypass.
     """
+    from daecore.daemon.spawn_guard import (
+        daemon_spawn_refusal,
+        render_daemon_spawn_refusal,
+    )
+
+    refusal = daemon_spawn_refusal()
+    if refusal is not None:
+        render_daemon_spawn_refusal(refusal)
+        return False
+
     try:
         from daecore import envconf as _envconf
 
@@ -275,11 +355,13 @@ def _align_mcp_json(
         return HostConfigResult(str(path), True, False, False, "no daecore MCP entry")
     old_command = str(entry.get("command") or "")
     old_args = list(entry.get("args") or [])
-    drift = old_command != canonical_command or old_args != canonical_args
+    content_hash_stale = _json_content_hash_stale(data)
+    drift = (
+        old_command != canonical_command
+        or old_args != canonical_args
+        or content_hash_stale
+    )
     if not drift:
-        if apply and _restamp_json_content_hash(data):
-            path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-            return HostConfigResult(str(path), True, False, True, "content hash restamped")
         return HostConfigResult(str(path), True, False, False, "already aligned")
     if apply:
         entry["command"] = canonical_command
@@ -291,7 +373,13 @@ def _align_mcp_json(
         True,
         True,
         apply,
-        f"{old_command} {old_args} -> {canonical_command} {canonical_args}",
+        (
+            "content hash requires restamp"
+            if content_hash_stale
+            and old_command == canonical_command
+            and old_args == canonical_args
+            else f"{old_command} {old_args} -> {canonical_command} {canonical_args}"
+        ),
     )
 
 
@@ -320,6 +408,23 @@ def _restamp_json_content_hash(data: dict[str, Any]) -> bool:
             data["_daecore_setup_content_hash"] = current
             return True
     return False
+
+
+def _json_content_hash_stale(data: dict[str, Any]) -> bool:
+    """Check a managed JSON host preimage without mutating the plan."""
+    if "_daecore_setup_content_hash" not in data:
+        return False
+    try:
+        from daecore.sentinel.hashing import compute_content_hash
+        from daecore.setup.merge.json_patch import _canonical_json, _collect_owned_payload
+    except Exception:  # noqa: BLE001
+        return False
+    owned = _collect_owned_payload(data)
+    return bool(
+        owned
+        and data["_daecore_setup_content_hash"]
+        != compute_content_hash(_canonical_json(owned))
+    )
 
 
 def _align_codex_toml(
