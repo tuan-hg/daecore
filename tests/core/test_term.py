@@ -7,6 +7,7 @@ import sys
 import pytest
 
 from daecore import term
+from tests.term.shape import terminal_screen
 
 
 class TestConfirm:
@@ -120,6 +121,295 @@ class TestStatusHelpers:
         assert "ctx" in text and "version  0.1.0" in text and "index  v13.1" in text
         for ch in "╭╮╰╯│+|":  # no border chars on any tier
             assert ch not in text
+
+
+class TestLifecycleRail:
+    class _TTY(io.StringIO):
+        encoding = "utf-8"
+
+        def isatty(self):
+            return True
+
+    class _AsciiTTY(io.StringIO):
+        encoding = "cp1252"
+
+        def isatty(self):
+            return True
+
+    def test_unicode_tty_connects_lifecycle_stages(self, monkeypatch):
+        monkeypatch.delenv("NO_COLOR", raising=False)
+        monkeypatch.setenv("FORCE_COLOR", "1")
+        out = self._TTY()
+
+        with term.lifecycle("daecore install", stream=out) as flow:
+            flow.stage("resolved", "Resolved plan", detail="6 actions")
+            flow.stage("approval", "Approval", detail="interactive yes")
+            flow.stage("apply", "Apply", detail="host config + workspace")
+            flow.finish("ready", detail="MCP health verified")
+
+        text = out.getvalue()
+        visible = '\n'.join(terminal_screen(text))
+        assert "\r\x1b[2K" in text
+        assert "┌" in visible and "└" in visible
+        assert "Approval" in visible
+        assert "Resolved plan" not in visible and "Apply" not in visible
+        assert "✓" in visible and "Ready" in visible and "MCP health verified" in visible
+        assert '\x1b[34' not in text and '\x1b[35' not in text
+
+    def test_ascii_tty_has_safe_connected_fallback(self, monkeypatch):
+        monkeypatch.setenv("NO_COLOR", "1")
+        monkeypatch.setattr(term.time, "monotonic", lambda: 100.0)
+        out = self._AsciiTTY()
+
+        with term.lifecycle("uninstall", stream=out) as flow:
+            flow.stage("preflight", "Preflight", detail="safe")
+            flow.finish("complete")
+
+        text = out.getvalue()
+        assert text.splitlines() == [
+            "  lifecycle: uninstall",
+            "  Success!  [0.0s]",
+        ]
+        text.encode("ascii")
+
+    def test_pipe_is_append_only_and_chrome_light(self, monkeypatch):
+        monkeypatch.setattr(term.time, "monotonic", lambda: 100.0)
+        out = io.StringIO()
+
+        with term.lifecycle("install", stream=out) as flow:
+            flow.stage("resolved", "Resolved plan", detail="6 actions")
+            flow.finish("partial", detail="warm skipped")
+
+        assert out.getvalue().splitlines() == [
+            "  lifecycle: install",
+            "  Needs attention -- warm skipped  [0.0s]",
+        ]
+        assert "\x1b[" not in out.getvalue()
+        assert "\r" not in out.getvalue()
+
+    def test_context_without_finish_closes_as_interrupted(self, monkeypatch):
+        monkeypatch.setenv("NO_COLOR", "1")
+        monkeypatch.setattr(term.time, "monotonic", lambda: 100.0)
+        out = self._TTY()
+
+        with term.lifecycle("install", stream=out):
+            pass
+
+        assert out.getvalue().splitlines()[-1] == "  Cancelled  [0.0s]"
+
+    def test_keyboard_interrupt_closes_as_interrupted(self, monkeypatch):
+        monkeypatch.setenv("NO_COLOR", "1")
+        monkeypatch.setattr(term.time, "monotonic", lambda: 100.0)
+        out = self._TTY()
+
+        with pytest.raises(KeyboardInterrupt):
+            with term.lifecycle("install", stream=out):
+                raise KeyboardInterrupt
+
+        assert out.getvalue().splitlines()[-1] == "  Cancelled  [0.0s]"
+
+    def test_narrow_tty_wraps_detail_inside_the_rail(self, monkeypatch):
+        monkeypatch.delenv("NO_COLOR", raising=False)
+        monkeypatch.setenv("FORCE_COLOR", "1")
+        monkeypatch.setenv("COLUMNS", "32")
+        out = self._TTY()
+
+        with term.lifecycle("install", stream=out) as flow:
+            flow.stage(
+                "resolved",
+                "Resolved plan",
+                detail="host wiring, native memory, workspace indexing, daemon readiness",
+            )
+            flow.finish(
+                "ready",
+                detail=(
+                    "MCP verified, host wiring current, and workspace index "
+                    "ready for every selected agent"
+                ),
+            )
+
+        lines = terminal_screen(out.getvalue())
+        assert len(lines) > 5
+        assert all(len(line) <= 32 for line in lines)
+        assert all(line.startswith(("┌", "│", "└")) for line in lines)
+
+    def test_terminal_verdict_reports_deterministic_elapsed_time(self, monkeypatch):
+        monkeypatch.setenv("NO_COLOR", "1")
+        ticks = iter((100.0, 102.5))
+        monkeypatch.setattr(term.time, "monotonic", lambda: next(ticks))
+        out = self._TTY()
+
+        with term.lifecycle("install", stream=out) as flow:
+            flow.finish("ready")
+
+        assert out.getvalue().splitlines()[-1] == "  Ready  [2.5s]"
+
+    def test_failure_close_uses_red_failure_glyph(self, monkeypatch):
+        monkeypatch.delenv("NO_COLOR", raising=False)
+        monkeypatch.setenv("FORCE_COLOR", "1")
+        out = self._TTY()
+
+        with term.lifecycle("install", stream=out) as flow:
+            flow.stage("verify", "Verify readiness")
+            flow.finish("failed", detail="MCP health failed")
+
+        plain = term._ANSI_RE.sub('', out.getvalue())
+        assert "└  ✗ Failed — MCP health failed" in plain
+
+    def test_inherited_child_output_suspends_and_redraws_active_row(self, monkeypatch):
+        monkeypatch.delenv("NO_COLOR", raising=False)
+        monkeypatch.setenv("FORCE_COLOR", "1")
+        out = self._TTY()
+
+        with term.lifecycle("install", stream=out) as flow:
+            flow.stage("apply", "Apply approved plan")
+            with term.suspend_live_output(stream=out):
+                out.write("child process output\n")
+            flow.finish("complete")
+
+        visible = '\n'.join(terminal_screen(out.getvalue()))
+        assert "child process output" in visible
+        assert "Apply approved plan" not in visible
+        assert "✓" in visible
+
+    def test_stderr_prompt_output_suspends_stdout_rail_on_shared_console(
+        self, monkeypatch,
+    ):
+        monkeypatch.delenv("NO_COLOR", raising=False)
+        monkeypatch.setenv("FORCE_COLOR", "1")
+        shared: list[str] = []
+
+        class SharedTTY:
+            encoding = 'utf-8'
+
+            def isatty(self):
+                return True
+
+            def write(self, value):
+                shared.append(value)
+
+            def flush(self):
+                return None
+
+        stdout = SharedTTY()
+        stderr = SharedTTY()
+
+        with term.lifecycle('setup', stream=stdout) as flow:
+            flow.stage('approval', 'Approval')
+            term.step('fail', 'prompt refused', stream=stderr)
+            flow.finish('failed')
+
+        raw = ''.join(shared)
+        assert '\r\x1b[2K' in raw
+        assert '◆  Approval  ✗ prompt refused' not in term._ANSI_RE.sub('', raw)
+        assert raw.count('Approval') >= 2
+
+    def test_prompt_suite_suspends_and_restores_shared_console_rail(
+        self, monkeypatch,
+    ):
+        monkeypatch.delenv("NO_COLOR", raising=False)
+        monkeypatch.setenv("FORCE_COLOR", "1")
+        shared: list[str] = []
+
+        class SharedTTY:
+            encoding = "utf-8"
+
+            def isatty(self):
+                return True
+
+            def write(self, value):
+                shared.append(value)
+
+            def flush(self):
+                return None
+
+        stdout = SharedTTY()
+        stderr = SharedTTY()
+
+        def answer(value):
+            def read():
+                shared.append(value + "\n")
+                return value
+
+            return read
+
+        with term.lifecycle("setup", stream=stdout) as flow:
+            flow.stage("approval", "Approval")
+            assert term.ask(
+                "workspace?",
+                stream=stderr,
+                input_fn=answer("repo"),
+            ) == "repo"
+            assert term.choose(
+                "host?",
+                ["claude", "codex"],
+                stream=stderr,
+                input_fn=answer("2"),
+            ) == "codex"
+            assert term.typed_confirm(
+                "purge?",
+                "PURGE",
+                stream=stderr,
+                input_fn=answer("PURGE"),
+            )
+            flow.finish("complete")
+
+        raw = "".join(shared)
+        plain = term._ANSI_RE.sub("", raw)
+        assert raw.count("\r\x1b[2K") >= 3
+        assert raw.count("Approval") >= 4
+        assert "Approvalworkspace?" not in plain
+        assert "Approvalhost?" not in plain
+        assert "Approvalpurge?" not in plain
+
+    def test_lifecycle_preserves_stdio_for_nested_progress(self, monkeypatch):
+        """A live lifecycle must not let Rich replace process-wide stdio.
+
+        Indexing constructs its progress bar from ``sys.stderr`` after the
+        outer lifecycle row has started.  If Rich has replaced stderr with a
+        ``FileProxy``, the bar loses its UTF-8 capability and every carriage-
+        return frame is appended to the lifecycle console as a new row.
+        """
+        monkeypatch.delenv("NO_COLOR", raising=False)
+        monkeypatch.setenv("FORCE_COLOR", "1")
+        monkeypatch.setenv("COLUMNS", "90")
+        shared: list[str] = []
+
+        class SharedTTY:
+            encoding = "utf-8"
+
+            def isatty(self):
+                return True
+
+            def write(self, value):
+                shared.append(value)
+                return len(value)
+
+            def flush(self):
+                return None
+
+        stdout = SharedTTY()
+        stderr = SharedTTY()
+        monkeypatch.setattr(sys, "stdout", stdout)
+        monkeypatch.setattr(sys, "stderr", stderr)
+
+        with term.lifecycle("daecore refresh", stream=sys.stdout) as flow:
+            flow.stage("apply", "Build and publish index generation")
+            assert sys.stdout is stdout
+            assert sys.stderr is stderr
+            with term.Progress(
+                "  ingesting", 100, stream=sys.stderr, min_interval=0.0,
+            ) as progress:
+                for done in (0, 2, 5, 7, 8, 10, 11, 12):
+                    progress.update(done)
+            flow.finish("ready")
+
+        raw = "".join(shared)
+        visible = terminal_screen(raw)
+        assert "[........................]" not in raw
+        assert all("ingesting" not in row for row in visible)
+        assert visible[0] == "┌  daecore refresh"
+        assert visible[-1].startswith("└  ✓ Ready")
 
 
 class TestReport:

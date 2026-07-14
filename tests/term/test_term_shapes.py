@@ -21,7 +21,7 @@ if str(SRC) not in sys.path:
 
 from daecore import term  # noqa: E402
 
-from .shape import assert_clean, shape, strip_ansi  # noqa: E402
+from .shape import assert_clean, shape, strip_ansi, terminal_screen  # noqa: E402
 from .streams import ColorTTY, Plain  # noqa: E402
 
 
@@ -150,30 +150,39 @@ class BrandBannerTests(unittest.TestCase):
         term.brand_banner(stream=s)
         self.assertEqual(s.getvalue(), '')  # chrome never reaches pipes
 
-    def test_tty_renders_wordmark_version_and_tagline(self):
+    def test_tty_renders_wordmark_version_and_tagline_without_a_logo(self):
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
             s = ColorTTY()
             term.brand_banner(version='9.9.9', stream=s)
         text = s.getvalue()
-        self.assertIn('D A E C ○ R E', text)   # tracked wordmark, ring-O
-        self.assertIn('⣿', text)               # the memory-dots ramp
+        plain = strip_ansi(text)
+        self.assertIn('D A E C ◉ R E', plain)
+        self.assertEqual(plain.count('◉'), 1)
+        self.assertNotIn('⣿', plain)
+        self.assertNotIn('[DC]', plain)
+        self.assertNotIn('╭', plain)
+        self.assertIn('\x1b[36;1mD A E C ◉ R E', text)
         self.assertIn('v9.9.9', text)
         self.assertIn('agent context layer', text)
 
-    def test_monogram_weight_renders_the_exact_dc_mark(self):
-        from daecore.term._brand import _MONOGRAM
+    def test_legacy_logo_keywords_cannot_select_a_logo(self):
         with mock.patch.dict(os.environ, {'FORCE_COLOR': '1', 'NO_COLOR': ''}, clear=False):
             s = ColorTTY()
-            term.brand_banner(version='9.9.9', monogram=True, stream=s)
-        text = s.getvalue()
-        # Left→right shading splits each row into per-third color spans, so the
-        # glyphs are pixel-exact only once the interleaved SGR codes are stripped.
-        plain = strip_ansi(text)
-        for row in _MONOGRAM:
-            self.assertIn(row, plain)      # pixel-exact rows, unaltered
-        self.assertIn('D A E C ○ R E', text)
+            term.brand_banner(
+                version='9.9.9',
+                tagline='all up to date',
+                monogram=True,
+                compact=True,
+                stream=s,
+            )
+        plain = strip_ansi(s.getvalue())
+        self.assertIn('D A E C ◉ R E', plain)
+        self.assertNotIn('[DC]', plain)
+        self.assertFalse(any(0x2800 <= ord(ch) <= 0x28FF for ch in plain))
+        self.assertNotIn('╭', plain)
+        self.assertIn('all up to date', plain)
 
-    def test_monogram_falls_back_to_ramp_off_utf8(self):
+    def test_wordmark_falls_back_to_plain_name_off_utf8(self):
         class _AsciiTTY(io.StringIO):
             encoding = 'cp1252'
 
@@ -181,11 +190,12 @@ class BrandBannerTests(unittest.TestCase):
                 return True
         with mock.patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False):
             s = _AsciiTTY()
-            term.brand_banner(version='1.0.0', monogram=True, stream=s)
+            term.brand_banner(version='1.0.0', monogram=True, compact=True, stream=s)
         text = s.getvalue()
-        self.assertIn('.:+##', text)       # ramp fallback
         self.assertIn('D A E C O R E', text)
-        self.assertNotIn('⣿', text)
+        self.assertNotIn('[DC]', text)
+        self.assertNotIn('◉', text)
+        self.assertNotIn('╭', text)
 
     def test_never_raises_on_broken_stream(self):
         class _Broken:
@@ -294,6 +304,15 @@ class PhaseStreamTests(unittest.TestCase):
                 p.detail('hidden sub-step')
         self.assertNotIn('hidden sub-step', quiet.getvalue())
 
+    def test_phase_can_replace_its_settled_label_after_work_resolves(self):
+        s = Plain()
+        with term.phases(stream=s) as ph:
+            with ph.phase('installing runtime', settled='installed runtime') as p:
+                p.settle('adopted existing runtime')
+        joined = '\n'.join(shape(s.getvalue()))
+        self.assertIn('adopted existing runtime', joined)
+        self.assertNotIn('installed runtime', joined)
+
 
 class SingleLineLiveTests(unittest.TestCase):
     """Default TTY mode: the group owns ONE morphing live line — states flow
@@ -382,6 +401,236 @@ class LiveRegionGuardTests(unittest.TestCase):
             p2.update(1)
             self.assertIsNotNone(p2._rich)
             p2.close()
+
+
+class LifecycleSingleRegionTests(unittest.TestCase):
+    def _color_env(self):
+        return mock.patch.dict(
+            os.environ,
+            {'FORCE_COLOR': '1', 'NO_COLOR': ''},
+            clear=False,
+        )
+
+    def test_routine_stages_morph_while_receipts_and_anomalies_persist(self):
+        with self._color_env():
+            s = ColorTTY()
+            with term.lifecycle('daecore update', stream=s) as flow:
+                flow.stage('resolved', 'Resolve update plan')
+                flow.stage('preflight', 'Acquire update lock')
+                flow.stage('approval', 'Approval', detail='--yes')
+                flow.stage('apply', 'Install runtime')
+                term.step('ok', 'runtime installed', stream=s)
+                active = '\n'.join(terminal_screen(s.getvalue()))
+                self.assertIn('runtime installed', active)
+                term.step('warn', 'runtime restart deferred', stream=s)
+                flow.stage('verify', 'Verify runtime')
+                flow.finish('complete', detail='runtime current')
+
+        visible = '\n'.join(terminal_screen(s.getvalue()))
+        self.assertIn('daecore update', visible)
+        self.assertIn('Approval — --yes', visible)
+        self.assertIn('runtime restart deferred', visible)
+        self.assertIn('Success! — runtime current', visible)
+        self.assertNotIn('Resolve update plan', visible)
+        self.assertNotIn('Acquire update lock', visible)
+        self.assertNotIn('Install runtime', visible)
+        self.assertNotIn('runtime installed', visible)
+        self.assertNotIn('Verify runtime', visible)
+
+    def test_captured_lifecycle_is_compact_and_buffers_approval(self):
+        s = Plain()
+        with mock.patch.object(term.time, 'monotonic', return_value=100.0):
+            with term.lifecycle('daecore update', stream=s) as flow:
+                flow.stage('resolved', 'Resolve update plan')
+                flow.stage('approval', 'Approval', detail='--yes')
+                flow.stage('apply', 'Install runtime')
+                term.step('ok', 'runtime installed', stream=s)
+                term.step('info', 'runtime receipt recorded', stream=s)
+                flow.stage('verify', 'Verify runtime')
+                flow.finish('complete', detail='runtime current')
+
+        self.assertEqual(
+            s.getvalue().splitlines(),
+            [
+                '  lifecycle: daecore update',
+                '  approval: Approval -- --yes',
+                '  Success! -- runtime current  [0.0s]',
+            ],
+        )
+
+    def test_granted_approval_receipt_replaces_prospective_prompt_detail(self):
+        s = Plain()
+        with term.lifecycle('daecore mutate', stream=s) as flow:
+            flow.stage('approval', 'Typed confirmation', detail='exact phrase required')
+            flow.approval_granted(detail='typed confirmation matched')
+            flow.stage('apply', 'Apply frozen plan')
+            flow.finish('complete', detail='mutation verified')
+
+        rendered = s.getvalue()
+        self.assertIn(
+            'approval: Typed confirmation -- typed confirmation matched',
+            rendered,
+        )
+        self.assertNotIn('exact phrase required', rendered)
+
+    def test_granted_approval_persists_when_stale_plan_fails_before_apply(self):
+        s = Plain()
+        with term.lifecycle('daecore mutate', stream=s) as flow:
+            flow.stage('approval', 'Approval', detail='interactive confirmation')
+            flow.approval_granted(detail='interactive approval granted')
+            flow.finish('failed', detail='approved plan became stale; nothing changed')
+
+        rendered = s.getvalue()
+        self.assertIn(
+            'approval: Approval -- interactive approval granted',
+            rendered,
+        )
+        self.assertIn('Failed -- approved plan became stale', rendered)
+
+    def test_explicit_receipt_persists_while_routine_info_remains_transient(self):
+        s = Plain()
+        with mock.patch.object(term.time, 'monotonic', return_value=100.0):
+            with term.lifecycle('daecore install', stream=s) as flow:
+                flow.stage('apply', 'Apply install plan')
+                term.step('info', 'routine event', stream=s)
+                term.step(
+                    'info',
+                    'approval recorded',
+                    detail='--yes',
+                    persistent=True,
+                    stream=s,
+                )
+                flow.finish('ready', detail='tools verified')
+
+        rendered = s.getvalue()
+        self.assertNotIn('routine event', rendered)
+        self.assertIn('approval recorded -- --yes', rendered)
+        self.assertIn('Ready -- tools verified', rendered)
+
+    def test_refused_approval_never_becomes_an_approval_receipt(self):
+        s = Plain()
+        with mock.patch.object(term.time, 'monotonic', return_value=100.0):
+            with term.lifecycle('daecore uninstall', stream=s) as flow:
+                flow.stage('preflight', 'Validate uninstall plan')
+                flow.stage('approval', 'Destructive intent', detail='interactive')
+                flow.finish('interrupted', detail='approval not granted')
+
+        rendered = s.getvalue()
+        self.assertNotIn('approval:', rendered)
+        self.assertNotIn('Destructive intent', rendered)
+        self.assertIn('Cancelled -- approval not granted', rendered)
+
+    def test_nested_task_uses_lifecycle_loader_without_success_rows(self):
+        with self._color_env():
+            s = ColorTTY()
+            with term.lifecycle('daecore install', stream=s) as flow:
+                flow.stage('apply', 'Prepare runtime')
+                with term.task('Warm runtime models', stream=s):
+                    active = '\n'.join(terminal_screen(s.getvalue()))
+                    self.assertIn('Warm runtime models', active)
+                flow.stage('verify', 'Verify runtime')
+                flow.finish('ready')
+
+        visible = '\n'.join(terminal_screen(s.getvalue()))
+        self.assertNotIn('Warm runtime models', visible)
+        self.assertNotIn('Prepare runtime', visible)
+        self.assertNotIn('Verify runtime', visible)
+        self.assertIn('Ready', visible)
+
+    def test_nested_task_failure_persists(self):
+        s = Plain()
+        with term.lifecycle('daecore install', stream=s) as flow:
+            flow.stage('apply', 'Prepare runtime')
+            with term.task('Warm runtime models', stream=s) as task:
+                task.stop('fail', detail='model download failed')
+            flow.finish('failed')
+
+        rendered = s.getvalue()
+        self.assertIn('Warm runtime models -- model download failed', rendered)
+        self.assertNotIn('Prepare runtime', rendered)
+
+    def test_nested_progress_borrows_row_and_suppresses_milestones(self):
+        s = Plain()
+        with mock.patch.object(term.time, 'monotonic', return_value=100.0):
+            with term.lifecycle('daecore refresh', stream=s) as flow:
+                flow.stage('apply', 'Build index')
+                with term.Progress('Embedding files', 10, stream=s) as progress:
+                    progress.update(5)
+                    progress.update(10)
+                flow.stage('verify', 'Verify generation')
+                flow.finish('complete')
+
+        rendered = s.getvalue()
+        self.assertNotIn('Embedding files', rendered)
+        self.assertNotIn('Build index', rendered)
+        self.assertNotIn('Verify generation', rendered)
+        self.assertEqual(rendered.count('Success!'), 1)
+
+    def test_nested_progress_failure_persists(self):
+        s = Plain()
+        with term.lifecycle('daecore refresh', stream=s) as flow:
+            flow.stage('apply', 'Build index')
+            progress = term.Progress('Embedding files', 10, stream=s)
+            with progress:
+                progress.update(3)
+                progress.close('fail')
+            flow.finish('failed')
+
+        rendered = s.getvalue()
+        self.assertIn('Embedding files -- failed', rendered)
+        self.assertNotIn('Embedding files: 30%', rendered)
+
+    def test_nested_progress_bar_is_visible_only_while_work_is_active(self):
+        with self._color_env():
+            s = ColorTTY()
+            with term.lifecycle('daecore refresh', stream=s) as flow:
+                flow.stage('apply', 'Build index')
+                with term.Progress('Embedding files', 10, stream=s) as progress:
+                    progress.update(5)
+                    active = '\n'.join(terminal_screen(s.getvalue()))
+                    self.assertIn('Embedding files', active)
+                    self.assertIn('50%', active)
+                flow.finish('complete')
+
+        visible = '\n'.join(terminal_screen(s.getvalue()))
+        self.assertNotIn('Embedding files', visible)
+        self.assertIn('Success!', visible)
+
+    def test_connected_child_flow_suppresses_routine_captured_rows(self):
+        s = Plain()
+        flow = term.child_flow(stream=s)
+        flow.stage('resolved', 'Resolve child plan')
+        flow.stage('apply', 'Apply child plan', detail='one target')
+        flow.finish('complete')
+
+        self.assertEqual(s.getvalue(), '')
+
+    def test_connected_child_flow_keeps_one_loader_row_on_tty(self):
+        with self._color_env():
+            s = ColorTTY()
+            flow = term.child_flow(stream=s)
+            flow.stage('resolved', 'Resolve child plan')
+            first = '\n'.join(terminal_screen(s.getvalue()))
+            self.assertIn('Resolve child plan', first)
+
+            flow.stage('apply', 'Apply child plan', detail='one target')
+            second = '\n'.join(terminal_screen(s.getvalue()))
+            self.assertIn('Apply child plan', second)
+            self.assertNotIn('Resolve child plan', second)
+
+            flow.finish('complete')
+
+        self.assertNotIn('Apply child plan', '\n'.join(terminal_screen(s.getvalue())))
+
+    def test_connected_child_flow_releases_output_boundary_on_exception(self):
+        s = Plain()
+        with self.assertRaisesRegex(RuntimeError, 'child failed'):
+            with term.child_flow(stream=s) as flow:
+                flow.stage('apply', 'Apply child plan')
+                raise RuntimeError('child failed')
+
+        term.step('info', 'parent output restored', stream=s)
+        self.assertIn('parent output restored', s.getvalue())
 
 
 class LazyRichTests(unittest.TestCase):

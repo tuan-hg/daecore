@@ -8,6 +8,7 @@ terminal, and WARN must read distinctly from SKIP/INFO.
 """
 from __future__ import annotations
 
+import ast
 import io
 import os
 import sys
@@ -21,6 +22,57 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from daecore import term  # noqa: E402
+
+
+def test_rich_imports_are_confined_to_terminal_facade():
+    """Command/domain modules must not bypass the shared rendering boundary."""
+    package_root = SRC / 'daecore'
+    violations = []
+    for path in package_root.rglob('*.py'):
+        if path.is_relative_to(package_root / 'term'):
+            continue
+        tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                modules = [node.module or '']
+            else:
+                continue
+            if any(module == 'rich' or module.startswith('rich.') for module in modules):
+                violations.append(f'{path.relative_to(package_root)}:{node.lineno}')
+    assert violations == []
+
+
+def test_rich_live_renderers_never_replace_process_stdio():
+    """Daecore coordinates live output; Rich must not proxy global streams."""
+    package_root = SRC / 'daecore' / 'term'
+    live_calls: list[str] = []
+    violations: list[str] = []
+    for path in package_root.rglob('*.py'):
+        tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if isinstance(node.func, ast.Name):
+                constructor = node.func.id
+            else:
+                continue
+            if constructor not in {'_RichProgress', 'Live'}:
+                continue
+            location = f'{path.relative_to(package_root)}:{node.lineno}'
+            live_calls.append(location)
+            values = {keyword.arg: keyword.value for keyword in node.keywords}
+            for option in ('redirect_stdout', 'redirect_stderr'):
+                value = values.get(option)
+                if not (
+                    isinstance(value, ast.Constant)
+                    and value.value is False
+                ):
+                    violations.append(f'{location}:{option}')
+
+    assert len(live_calls) == 4
+    assert violations == []
 
 
 class _ColorTTY(io.StringIO):
@@ -84,6 +136,22 @@ class StatusVocabTests(unittest.TestCase):
 
     def test_warn_glyph_has_ascii_fallback(self):
         self.assertEqual(term.glyph('▲', _Plain()), '!')
+
+
+class RenderedBlockTests(unittest.TestCase):
+    def test_multiline_block_preserves_owned_hierarchy_without_header_chrome(self):
+        s = _Plain()
+
+        term.block('SECTION\n  finding\n\nNEXT\n  action', stream=s)
+
+        self.assertEqual(s.getvalue(), 'SECTION\n  finding\n\nNEXT\n  action\n')
+
+    def test_block_does_not_duplicate_an_existing_final_newline(self):
+        s = _Plain()
+
+        term.block('already complete\n', stream=s)
+
+        self.assertEqual(s.getvalue(), 'already complete\n')
 
 
 class PanelTests(unittest.TestCase):

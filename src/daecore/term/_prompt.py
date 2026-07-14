@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import sys
 
-from . import glyph, style
+from . import glyph, style, suspend_live_output
 
 
 def _out(stream):
@@ -19,17 +19,25 @@ def _out(stream):
 
 
 def _require_interactive(what: str, input_fn):
-    if input_fn is not None:
-        return input_fn
-    try:
-        is_tty = bool(sys.stdin.isatty())
-    except Exception:  # noqa: BLE001 — a stream without isatty is non-interactive
-        is_tty = False
-    if not is_tty:
-        raise RuntimeError(
-            f'refusing to prompt for {what} on a non-interactive stream'
-        )
-    return input
+    if input_fn is None:
+        try:
+            is_tty = bool(sys.stdin.isatty())
+        except Exception:  # noqa: BLE001 — a stream without isatty is non-interactive
+            is_tty = False
+        if not is_tty:
+            raise RuntimeError(
+                f'refusing to prompt for {what} on a non-interactive stream'
+            )
+        input_fn = input
+    reader = input_fn
+    def read():
+        try:
+            return reader()
+        except EOFError as exc:
+            raise RuntimeError(
+                f'refusing to prompt for {what}: input stream closed'
+            ) from exc
+    return read
 
 
 def typed_confirm(prompt: str, expected: str, *, stream=None, input_fn=None) -> bool:
@@ -41,12 +49,20 @@ def typed_confirm(prompt: str, expected: str, *, stream=None, input_fn=None) -> 
     """
     out = _out(stream)
     input_fn = _require_interactive('typed confirmation', input_fn)
-    out.write(f'{prompt}\n')
-    out.write('  ' + style(f"type '{expected}' to proceed, anything else aborts", 'dim',
-                           stream=out) + '\n')
-    out.write('> ')
-    out.flush()
-    return (input_fn() or '').strip() == expected
+    with suspend_live_output(stream=out):
+        out.write(f'{prompt}\n')
+        out.write(
+            '  '
+            + style(
+                f"type '{expected}' to proceed, anything else aborts",
+                'dim',
+                stream=out,
+            )
+            + '\n'
+        )
+        out.write('> ')
+        out.flush()
+        return (input_fn() or '').strip() == expected
 
 
 def ask(prompt: str, *, default: str | None = None, stream=None, input_fn=None) -> str:
@@ -64,9 +80,10 @@ def ask(prompt: str, *, default: str | None = None, stream=None, input_fn=None) 
             return default
     input_fn = _require_interactive('input', input_fn)
     suffix = '  ' + style(f'[{default}]', 'dim', stream=out) if default is not None else ''
-    out.write(f'{prompt}{suffix} ')
-    out.flush()
-    raw = (input_fn() or '').strip()
+    with suspend_live_output(stream=out):
+        out.write(f'{prompt}{suffix} ')
+        out.flush()
+        raw = (input_fn() or '').strip()
     if not raw and default is not None:
         return default
     return raw
@@ -109,30 +126,35 @@ def choose(
             return default
     input_fn = _require_interactive('a selection', input_fn)
 
-    out.write(f'{prompt}\n')
-    for i, (value, desc) in enumerate(norm, start=1):
-        marker = ' ' + style('(default)', 'dim', stream=out) if value == default else ''
-        line = f'  {style(str(i), "cyan", stream=out)}. {value}{marker}'
-        if desc:
-            line += '  ' + style(desc, 'dim', stream=out)
-        out.write(line + '\n')
-    hint = f'[1-{len(norm)}]' if len(norm) > 1 else '[1]'
-    while True:
-        out.write(style(f'select {hint}: ', 'dim', stream=out))
-        out.flush()
-        raw = (input_fn() or '').strip()
-        if not raw and default is not None:
-            return default
-        if raw in values:
-            return raw
-        try:
-            idx = int(raw)
-            if 1 <= idx <= len(norm):
-                return values[idx - 1]
-        except ValueError:
-            pass
-        mark = style(glyph('✗', out), 'red', stream=out)
-        out.write(f'  {mark} not a valid choice\n')
+    with suspend_live_output(stream=out):
+        out.write(f'{prompt}\n')
+        for i, (value, desc) in enumerate(norm, start=1):
+            marker = (
+                ' ' + style('(default)', 'dim', stream=out)
+                if value == default
+                else ''
+            )
+            line = f'  {style(str(i), "cyan", stream=out)}. {value}{marker}'
+            if desc:
+                line += '  ' + style(desc, 'dim', stream=out)
+            out.write(line + '\n')
+        hint = f'[1-{len(norm)}]' if len(norm) > 1 else '[1]'
+        while True:
+            out.write(style(f'select {hint}: ', 'dim', stream=out))
+            out.flush()
+            raw = (input_fn() or '').strip()
+            if not raw and default is not None:
+                return default
+            if raw in values:
+                return raw
+            try:
+                idx = int(raw)
+                if 1 <= idx <= len(norm):
+                    return values[idx - 1]
+            except ValueError:
+                pass
+            mark = style(glyph('✗', out), 'red', stream=out)
+            out.write(f'  {mark} not a valid choice\n')
 
 
 __all__ = ['typed_confirm', 'ask', 'choose']

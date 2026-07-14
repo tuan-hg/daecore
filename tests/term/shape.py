@@ -66,3 +66,67 @@ def assert_clean(text: str, *, tier: str) -> None:
     if tier in ('piped', 'ascii'):
         non_ascii = {ch for ch in text if ord(ch) > 127}
         assert not non_ascii, f'non-ASCII leaked into an ASCII tier: {sorted(non_ascii)!r}'
+
+
+def terminal_screen(text: str) -> list[str]:
+    """Apply the small ANSI cursor subset emitted by Rich live regions.
+
+    Raw capture contains every repaint, so searching it mistakes transient
+    frames for scrollback.  This tiny terminal model applies carriage return,
+    line erase, cursor movement, and SGR before returning the visible screen.
+    It intentionally rejects no unknown CSI command: unsupported decoration is
+    ignored while printable content remains testable.
+    """
+    rows: list[list[str]] = [[]]
+    row = 0
+    col = 0
+    index = 0
+
+    def ensure(target: int) -> None:
+        while len(rows) <= target:
+            rows.append([])
+
+    while index < len(text):
+        char = text[index]
+        if char == '\x1b' and index + 1 < len(text) and text[index + 1] == '[':
+            end = index + 2
+            while end < len(text) and not ('@' <= text[end] <= '~'):
+                end += 1
+            if end >= len(text):
+                break
+            params = text[index + 2:end]
+            command = text[end]
+            numeric = params.lstrip('?').split(';')[0]
+            amount = int(numeric) if numeric.isdigit() and int(numeric) > 0 else 1
+            if command == 'K' and params in {'2', '2;'}:
+                rows[row] = []
+                col = 0
+            elif command == 'A':
+                row = max(0, row - amount)
+                col = 0
+            elif command == 'B':
+                row += amount
+                ensure(row)
+                col = 0
+            elif command == 'C':
+                col += amount
+            elif command == 'D':
+                col = max(0, col - amount)
+            index = end + 1
+            continue
+        if char == '\r':
+            col = 0
+        elif char == '\n':
+            row += 1
+            col = 0
+            ensure(row)
+        elif char >= ' ':
+            ensure(row)
+            current = rows[row]
+            if col >= len(current):
+                current.extend(' ' for _ in range(col - len(current) + 1))
+            current[col] = char
+            col += 1
+        index += 1
+
+    return [''.join(line).rstrip() for line in rows if ''.join(line).strip()]
